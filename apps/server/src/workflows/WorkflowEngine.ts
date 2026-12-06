@@ -1410,26 +1410,28 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
 
   // Initial cancellation and retry sweeps must not both stop the same turn.
   const recovery = yield* Semaphore.make(1);
-  const recoverCancels = recovery.withPermit(
-    Effect.flatMap(store.cancelsCutShort(END_STEP), (rows) =>
-      Effect.forEach(
-        rows,
-        (row) =>
-          Effect.gen(function* () {
-            if (row.ended_at === null || cancelling.has(row.run_id) || ending.has(row.run_id)) {
-              return;
-            }
-            const engine = byTag.get(row.engine_tag);
-            if (engine !== undefined) yield* withEngine(engine.interrupt(row.run_id));
-            yield* stopSteps(row.run_id);
-          }),
-        { discard: true, concurrency: STOP_CONCURRENCY },
+  const recoverCancels = recovery
+    .withPermit(
+      Effect.flatMap(store.cancelsCutShort(END_STEP), (rows) =>
+        Effect.forEach(
+          rows,
+          (row) =>
+            Effect.gen(function* () {
+              if (row.ended_at === null || cancelling.has(row.run_id) || ending.has(row.run_id)) {
+                return;
+              }
+              const engine = byTag.get(row.engine_tag);
+              if (engine !== undefined) yield* withEngine(engine.interrupt(row.run_id));
+              yield* stopSteps(row.run_id);
+            }),
+          { discard: true, concurrency: STOP_CONCURRENCY },
+        ),
       ),
-    ),
-  ).pipe(
-    // A stop an update refused is still owed: the next pass tries it again.
-    Effect.catchTags({ UpdateAdmissionRefused: () => Effect.void }),
-  );
+    )
+    .pipe(
+      // A stop an update refused is still owed: the next pass tries it again.
+      Effect.catchTags({ UpdateAdmissionRefused: () => Effect.void }),
+    );
   const cancelRun = Effect.fn("WorkflowEngine.cancelRun")(function* (
     row: WorkflowStore.RunRow,
     reason: string | undefined,

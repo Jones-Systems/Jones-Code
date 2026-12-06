@@ -20,7 +20,12 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfigModule from "../config.ts";
 import { writeServiceState } from "../serviceLauncher.ts";
-import { SERVICE_LAUNCHER_PROTOCOL, SERVICE_STATE_FILE, type ServiceUpdateRecord, SERVICE_STOP_MARKER_FILE } from "./serviceProtocol.ts";
+import {
+  SERVICE_LAUNCHER_PROTOCOL,
+  SERVICE_STATE_FILE,
+  type ServiceUpdateRecord,
+  SERVICE_STOP_MARKER_FILE,
+} from "./serviceProtocol.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as AgentAwarenessRelay from "../relay/AgentAwarenessRelay.ts";
 import { CLOUD_CLI_DESIRED_LINK_SECRET } from "./CliState.ts";

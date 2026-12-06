@@ -28,7 +28,10 @@ import {
   composerLayoutPromptClassName,
   composerLayoutPlaceholderClassName,
 } from "./ComposerLayout";
-import { ComposerSurface, composerMainSurfaceClassName } from "../../components/chat/ComposerSurface";
+import {
+  ComposerSurface,
+  composerMainSurfaceClassName,
+} from "../../components/chat/ComposerSurface";
 import { ComposerControl } from "../../components/chat/ComposerControl";
 import { ComposerPrimaryActions } from "../../components/chat/ComposerPrimaryActions";
 import { DraftHeroProjectHeading } from "../../components/chat/DraftHeroProjectHeading";
@@ -731,7 +734,10 @@ function ShortcutRailsFixture({
                     onSubmit={(event) => event.preventDefault()}
                   >
                     {host ? createPortal(shortcuts, host) : null}
-                    <div data-chat-composer-main-surface="true" className={composerMainSurfaceClassName()}>
+                    <div
+                      data-chat-composer-main-surface="true"
+                      className={composerMainSurfaceClassName()}
+                    >
                       <ComposerLayoutBody>
                         <ComposerPromptEditorTiptap
                           editorRef={editorRef}

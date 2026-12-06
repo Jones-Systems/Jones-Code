@@ -15,7 +15,20 @@ import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as SupersededTerminalTrace from "../../../jones/orchestration/SupersededTerminalTrace.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ProviderDriverKind, type ServerProvider, ThreadId, type OrchestrationV2ThreadShell, OrchestratorMcpThreadImportInput, type ModelSelection, type ProjectScript, type RuntimeMode, GitCommandError } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ProviderDriverKind,
+  type ServerProvider,
+  ThreadId,
+  type OrchestrationV2ThreadShell,
+  OrchestratorMcpThreadImportInput,
+  type ModelSelection,
+  type ProjectScript,
+  type RuntimeMode,
+  GitCommandError,
+} from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Cause from "effect/Cause";

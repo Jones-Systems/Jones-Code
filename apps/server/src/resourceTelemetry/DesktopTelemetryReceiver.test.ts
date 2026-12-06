@@ -11,7 +11,10 @@ import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import { describe, expect } from "vite-plus/test";
 
-import { makeApplyDesktopShellEnvironmentSnapshot, requireDesktopTelemetryWriteProgress } from "./DesktopTelemetryReceiver.ts";
+import {
+  makeApplyDesktopShellEnvironmentSnapshot,
+  requireDesktopTelemetryWriteProgress,
+} from "./DesktopTelemetryReceiver.ts";
 
 describe("DesktopTelemetryReceiver", () => {
   it.effect("updates live TLS trust when shell certificates arrive after startup", () =>

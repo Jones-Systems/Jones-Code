@@ -20,7 +20,11 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
-import { makeEventNdjsonLogStore, type PendingRecord, writeBatchedMessages } from "./EventNdjsonLogger.ts";
+import {
+  makeEventNdjsonLogStore,
+  type PendingRecord,
+  writeBatchedMessages,
+} from "./EventNdjsonLogger.ts";
 const decodeUnknownJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 function ownedLogPath(basePath: string, segment: string): string {

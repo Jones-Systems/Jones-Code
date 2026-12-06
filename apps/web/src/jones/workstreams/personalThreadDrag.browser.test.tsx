@@ -506,7 +506,9 @@ describe("personal thread pointer placement", () => {
       await act(() => pointer(document, "pointermove", at));
       expect(destination.hasAttribute("data-thread-drop-target")).toBe(true);
       await act(() =>
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true })),
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }),
+        ),
       );
       expect(screen.container.querySelector("[data-thread-drop-target]")).toBeNull();
       expect(setup.placeThread).not.toHaveBeenCalled();
@@ -575,7 +577,9 @@ describe("personal thread pointer placement", () => {
     await start(row(screen.container, source), edge);
     await act(() => vi.advanceTimersByTime(200));
     expect(viewport.scrollTop).toBeLessThan(150);
-    await act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape" })));
+    await act(() =>
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape" })),
+    );
     const top = viewport.scrollTop;
     await act(() => vi.advanceTimersByTime(200));
     expect(viewport.scrollTop).toBe(top);
@@ -826,7 +830,9 @@ describe("personal thread pointer placement", () => {
       else
         await act(() => {
           if (cancel === "Escape")
-            document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+            document.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }),
+            );
           else pointer(document, "pointercancel", at, 0);
         });
       expect(document.querySelector("[data-personal-thread-drag]")).toBeNull();

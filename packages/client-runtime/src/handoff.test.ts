@@ -113,5 +113,4 @@ describe("model switch change", () => {
       resolveModelSwitchChange({ from: selection("gpt"), to: explicit }, providers),
     ).toBeNull();
   });
-
 });

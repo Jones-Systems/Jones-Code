@@ -157,4 +157,3 @@ test("resolves a fallback PR with a redacted head repo and exact main baseline",
   assert.equal(outputs.baseline_run_id, "1");
   assert.equal(outputs.baseline_matches_base, "true");
 });
-

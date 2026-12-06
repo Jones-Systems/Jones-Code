@@ -168,7 +168,9 @@ it("inserts only the header thread after leaving the sidebar and supports Escape
 
   await pointer(source, "pointerdown", 312, 18);
   await pointer(document, "pointermove", 120, 18);
-  await act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape" })));
+  await act(() =>
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape" })),
+  );
   await pointer(document, "pointerup", 120, 18);
   expect(place).not.toHaveBeenCalled();
   expect(document.querySelector("[data-thread-title-insertion]")).toBeNull();

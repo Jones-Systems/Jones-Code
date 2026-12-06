@@ -1,6 +1,21 @@
 import { assert, describe, it, vi } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { CommandId, type ChatAttachment, EventId, MessageId, NodeId, ProjectId, ProviderDriverKind, ProviderInstanceId, ProviderThreadId, RunId, TextGenerationError, ThreadId, TurnItemId, ChatAttachmentId } from "@t3tools/contracts";
+import {
+  CommandId,
+  type ChatAttachment,
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderThreadId,
+  RunId,
+  TextGenerationError,
+  ThreadId,
+  TurnItemId,
+  ChatAttachmentId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";

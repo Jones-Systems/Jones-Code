@@ -11,7 +11,12 @@ import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
-import { buildClaudeCapabilitiesProbeQueryOptions, probeClaudeWorkspaceSnapshot, readClaudeQueryUsage, probeClaudeCapabilities } from "./ClaudeProvider.ts";
+import {
+  buildClaudeCapabilitiesProbeQueryOptions,
+  probeClaudeWorkspaceSnapshot,
+  readClaudeQueryUsage,
+  probeClaudeCapabilities,
+} from "./ClaudeProvider.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NonBlockingSpawner from "../process/NonBlockingSpawner.ts";
 import * as TestClock from "effect/testing/TestClock";

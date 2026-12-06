@@ -17,10 +17,7 @@ import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ServerConfig from "./config.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ServerLogger from "./serverLogger.ts";
-import {
-  maybeOpenBrowser,
-  openStartupBrowser,
-} from "./serverRuntimeStartup.ts";
+import { maybeOpenBrowser, openStartupBrowser } from "./serverRuntimeStartup.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import { logStartupPairingIssued } from "./jones/startupAccessLogging.ts";
 

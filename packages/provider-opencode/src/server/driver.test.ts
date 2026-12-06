@@ -944,7 +944,7 @@ it.layer(Layer.mergeAll(layer, Layer.succeed(OpenCodeRuntime.OpenCodeRuntime, op
         assert.strictEqual(unreadable.workspaceModelsPending, true);
       }),
     );
-},
+  },
 );
 
 it.layer(layerUpdate)("OpenCodeDriver updates", (it) => {

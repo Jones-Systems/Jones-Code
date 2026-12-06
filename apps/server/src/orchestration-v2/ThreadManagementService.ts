@@ -1581,9 +1581,7 @@ const make = Effect.gen(function* () {
             ),
       ),
     ).pipe(
-      Stream.mapEffect(() =>
-        readRuns.pipe(Effect.flatMap(evaluateAndWatch)),
-      ),
+      Stream.mapEffect(() => readRuns.pipe(Effect.flatMap(evaluateAndWatch))),
       Stream.filter((current) => current.settled || current.questionChanged),
       Stream.runHead,
       Effect.timeoutOption(Duration.millis(Math.max(1, input.timeoutMs))),

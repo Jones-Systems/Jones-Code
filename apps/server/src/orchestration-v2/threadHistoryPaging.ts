@@ -396,7 +396,8 @@ export function createThreadHistoryPageBudget(
     !(
       selected >= maxItems ||
       (turnLimit !== undefined &&
-        (userTurns >= turnLimit || rawTurns >= (policy.maxRawTurns ?? THREAD_HISTORY_MAX_RAW_TURNS)))
+        (userTurns >= turnLimit ||
+          rawTurns >= (policy.maxRawTurns ?? THREAD_HISTORY_MAX_RAW_TURNS)))
     );
   return {
     canAccept,
@@ -406,7 +407,8 @@ export function createThreadHistoryPageBudget(
         (selected >= maxItems ||
           encodedBytes + row.encodedBytes > policy.maxEncodedBytes ||
           (turnLimit !== undefined &&
-            (userTurns >= turnLimit || rawTurns >= (policy.maxRawTurns ?? THREAD_HISTORY_MAX_RAW_TURNS))))
+            (userTurns >= turnLimit ||
+              rawTurns >= (policy.maxRawTurns ?? THREAD_HISTORY_MAX_RAW_TURNS))))
       ) {
         return false;
       }

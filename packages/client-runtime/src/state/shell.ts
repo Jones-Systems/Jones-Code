@@ -554,7 +554,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     const now = yield* Clock.currentTimeMillis;
     const outcome = yield* SubscriptionRef.modify(state, (initial) => {
       if (!canCommit()) {
-        return [{ receivedAuthoritativeSnapshot: false, snapshotRequired: false }, initial] as const;
+        return [
+          { receivedAuthoritativeSnapshot: false, snapshotRequired: false },
+          initial,
+        ] as const;
       }
       const session = readSession();
       let waiting = Ref.getUnsafe(awaitingCompletion);
@@ -903,7 +906,10 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         pendingLinkRows = new Set();
         const live = Ref.getUnsafe(latestLive);
         if (Option.isSome(live)) {
-          MutableRef.set(latestLive.ref, Option.some({ snapshot: next, origin: live.value.origin }));
+          MutableRef.set(
+            latestLive.ref,
+            Option.some({ snapshot: next, origin: live.value.origin }),
+          );
           Queue.offerUnsafe(persistence, next);
         }
         return [undefined, changed ? { ...current, snapshot: Option.some(next) } : current];
@@ -1228,7 +1234,8 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         // advertises shell flags in its descriptor predates neither the completion marker nor
         // the refresh option, and one that lacks the latter ignores it.
         const configPending = config === null && verification !== undefined;
-        const supportsCompletionMarker = configPending || config?.shellResumeCompletionMarker === true;
+        const supportsCompletionMarker =
+          configPending || config?.shellResumeCompletionMarker === true;
         const refreshSubscription = configPending
           ? { acceptThreadRefresh: true as const }
           : shellRefreshSubscription(config ?? {});

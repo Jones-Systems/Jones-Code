@@ -1261,12 +1261,7 @@ describe("ProviderInstanceRegistry — all drivers slice", () => {
         openCode!.textGeneration,
       ];
       expect(new Set(textGenerations).size).toBe(textGenerations.length);
-      const snapshots = [
-        codex!.snapshot,
-        claude!.snapshot,
-        cursor!.snapshot,
-        openCode!.snapshot,
-      ];
+      const snapshots = [codex!.snapshot, claude!.snapshot, cursor!.snapshot, openCode!.snapshot];
       expect(new Set(snapshots).size).toBe(snapshots.length);
 
       const codexSnapshot = yield* codex!.snapshot.getSnapshot;

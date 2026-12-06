@@ -554,7 +554,9 @@ describe("personal thread composer reference drags", () => {
       else
         await act(() => {
           if (cancel === "Escape")
-            document.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape", code: "Escape" }));
+            document.dispatchEvent(
+              new KeyboardEvent("keydown", { bubbles: true, key: "Escape", code: "Escape" }),
+            );
           else dragPointer(document, "pointercancel", at, 0);
         });
       expect(composer.hasAttribute("data-thread-context-over")).toBe(false);

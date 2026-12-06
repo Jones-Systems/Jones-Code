@@ -3666,7 +3666,7 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
         assert.isNull(followup?.result);
       }),
     );
-},
+  },
 );
 
 it.effect.each([false, true])(
@@ -3838,7 +3838,7 @@ it.layer(layerTestWithSettings({ autoResumeLimitedThreads: true }))(
         );
       }),
     );
-},
+  },
 );
 
 it.layer(layerTest)("a usage-limited delegated child with auto-resume off", (it) => {

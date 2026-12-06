@@ -554,24 +554,22 @@ describe("connection onboarding", () => {
   it.effect.each([
     { label: "read-only", scopes: ["orchestration:read"] },
     { label: "administrative", scopes: AuthAdministrativeScopes },
-  ] as const)(
-    "preserves the $label grant when pairing a remote environment",
-    ({ scopes }) =>
-      Effect.gen(function* () {
-        const registration = yield* preparePairingRegistration({
-          host: "remote.example.test",
-          pairingCode: "pairing-token",
-        });
+  ] as const)("preserves the $label grant when pairing a remote environment", ({ scopes }) =>
+    Effect.gen(function* () {
+      const registration = yield* preparePairingRegistration({
+        host: "remote.example.test",
+        pairingCode: "pairing-token",
+      });
 
-        assert(registration.credential._tag === "BearerConnectionCredential");
-        const session = yield* fetchRemoteSessionState({
-          httpBaseUrl: registration.profile.httpBaseUrl,
-          bearerToken: registration.credential.token,
-        });
+      assert(registration.credential._tag === "BearerConnectionCredential");
+      const session = yield* fetchRemoteSessionState({
+        httpBaseUrl: registration.profile.httpBaseUrl,
+        bearerToken: registration.credential.token,
+      });
 
-        expect(session.authenticated).toBe(true);
-        expect(session.scopes).toEqual(scopes);
-      }).pipe(Effect.provide(layerPairingOnboarding({ grantScopes: scopes }))),
+      expect(session.authenticated).toBe(true);
+      expect(session.scopes).toEqual(scopes);
+    }).pipe(Effect.provide(layerPairingOnboarding({ grantScopes: scopes }))),
   );
 
   it.effect.each([

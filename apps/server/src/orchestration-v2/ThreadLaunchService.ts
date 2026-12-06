@@ -1677,7 +1677,9 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
             projectId: input.projectId,
             projectCwd: project.workspaceRoot,
             worktreePath: setupCwd,
-            canWriteCommand: projectCommandsNow.pipe(Effect.map((policy) => policy === "permitted")),
+            canWriteCommand: projectCommandsNow.pipe(
+              Effect.map((policy) => policy === "permitted"),
+            ),
             ...(tracked
               ? {
                   observeCompletion: {
