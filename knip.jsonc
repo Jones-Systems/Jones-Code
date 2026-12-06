@@ -230,8 +230,9 @@
       "ignoreDependencies": ["@astrojs/check", "@t3tools/docs"],
     },
     "apps/mobile-nitro": {
-      // Retained release helper; the Nitro CD workflow that runs it stays disabled in Jones.
-      "entry": ["scripts/ios-release-identity.ts"],
+      // An explicit entry replaces knip's default entries, so list the app entry too.
+      // The release helper is retained; the Nitro CD workflow that runs it stays disabled in Jones.
+      "entry": ["src/index.tsx", "scripts/ios-release-identity.ts"],
       // A ui primitive the trial's thread and PR screens adopt next; nothing renders it yet.
       "ignore": ["src/ui/EnvironmentConnectionNotice.tsx"],
     },

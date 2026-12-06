@@ -817,7 +817,7 @@ function processDepth(
   return depth;
 }
 
-export function capturePosixOwnershipLedger(input: {
+function capturePosixOwnershipLedger(input: {
   readonly controller: AcpPosixProcessTreeController;
   readonly ledger: Map<string, AcpOwnedPosixProcess>;
   readonly root?: AcpPosixOwnershipRoot;
