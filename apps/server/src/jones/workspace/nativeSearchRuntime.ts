@@ -2072,7 +2072,9 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
               );
         return rawLineMatches.length > 0
           ? readRawLinesForMatches(cwd, path, rawLineMatches)
-          : Effect.succeed(undefined);
+          : // `mapMatch` reads the page as a Map or undefined; `Effect.void` would widen it to void.
+            // @effect-diagnostics-next-line effectSucceedWithVoid:off
+            Effect.succeed(undefined);
       },
       mapMatch: (match, rawLines) => {
         if (isIgnoredPath(ignoredPaths, match.relativePath, hostIsWindows)) return undefined;

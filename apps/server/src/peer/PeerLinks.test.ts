@@ -37,7 +37,9 @@ import {
 import * as PeerMcpClient from "./PeerMcpClient.ts";
 import * as DateTime from "effect/DateTime";
 import * as HttpRouter from "effect/http/HttpRouter";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - The HTTPS test server needs certificate bytes.
 import * as NodeFS from "node:fs";
+// @effect-diagnostics-next-line nodeBuiltinImport:off - A peer with a certificate this machine does not trust.
 import * as NodeHttps from "node:https";
 import { layerReaderDatabase, traceSqlRouting } from "../persistence/testkit/SqliteRouting.ts";
 
