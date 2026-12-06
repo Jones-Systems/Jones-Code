@@ -4121,7 +4121,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           nextAdoption,
           stream: yield* next.processExit === undefined
             ? events
-            : withOwnedReconnectDeadline(whileAlive(next.processExit, events)),
+            : withOwnedReconnectDeadline(whileAlive(next.processExit, events), next.retire),
         };
       }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
       const previous = currentScope;
@@ -4179,7 +4179,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           : whileAlive(exited, reconcile());
       }).pipe(Effect.provideService(OpenCode2EventProducerContext, producer.origin));
       // A process can remain alive while its recovery reads stop answering.
-      yield* next.processExit === undefined ? recover : withOwnedReconnectDeadline(recover);
+      yield* next.processExit === undefined
+        ? recover
+        : withOwnedReconnectDeadline(recover, next.retire);
       return { stream, producer };
     }).pipe(
       Effect.retry({

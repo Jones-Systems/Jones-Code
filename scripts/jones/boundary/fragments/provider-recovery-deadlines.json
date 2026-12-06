@@ -6,7 +6,7 @@
     "packages/provider-opencode/src/server/jones/reconnectDeadline.ts",
     "packages/provider-opencode/src/server/jones/reconnectDeadline.test.ts"
   ],
-  "hookPaths": [],
+  "hookPaths": ["packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.ts"],
   "tombstones": [],
   "allowedImports": [
     {

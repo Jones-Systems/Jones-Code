@@ -22,8 +22,10 @@ import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import { OpenCodeRuntime } from "../OpenCodeRuntime.ts";
 import * as OpenCode2Adapter from "../v2/adapter.ts";
-import { OpenCode2Server, type OpenCode2Connection } from "../v2/OpenCode2Server.ts";
+import { OpenCode2Client } from "../v2/OpenCode2Client.ts";
+import * as OpenCode2Server from "../v2/OpenCode2Server.ts";
 
 const cwd = "/work/opencode";
 const threadId = ThreadId.make("opencode-reconnect-deadline");
@@ -56,14 +58,16 @@ const turnInput = {
 
 describe("OpenCode owned reconnect deadline", () => {
   it.effect.each(["session.active", "message.list"] as const)(
-    "settles the prior turn when %s stays silent and the process stays alive",
+    "settles the turn and retires the process when %s stays silent",
     (stallAt) =>
       Effect.gen(function* () {
         const disconnect = yield* Deferred.make<void>();
         const reading = yield* Deferred.make<void>();
         const abandoned = yield* Deferred.make<void>();
+        const retirementRequested = yield* Deferred.make<void>();
+        const firstProcessExit = yield* Deferred.make<number>();
         let subscriptions = 0;
-        let leases = 0;
+        let launches = 0;
         let sessions = 0;
         let prompts = 0;
         const stall = Deferred.succeed(reading, undefined).pipe(
@@ -71,6 +75,7 @@ describe("OpenCode owned reconnect deadline", () => {
           Effect.onInterrupt(() => Deferred.succeed(abandoned, undefined)),
         );
         const client = {
+          server: { info: () => Effect.succeed({ version: "2.0.28" }) },
           model: {
             list: () =>
               Effect.succeed({
@@ -100,12 +105,8 @@ describe("OpenCode owned reconnect deadline", () => {
           },
           message: { list: () => stall },
         } as unknown as OpenCodeClient;
-        const connection: OpenCode2Connection = {
+        const api = {
           client,
-          url: "http://127.0.0.1",
-          version: "2.0.28",
-          external: false,
-          processExit: Effect.never,
           events: Effect.sync(() =>
             ++subscriptions === 1
               ? Stream.fromEffect(Deferred.await(disconnect)).pipe(Stream.drain)
@@ -115,22 +116,45 @@ describe("OpenCode owned reconnect deadline", () => {
           imageJobs: () => Effect.succeed([]),
           readImage: () => Effect.die("Unexpected image read"),
         };
-        const adapter = yield* OpenCode2Adapter.make(instanceId).pipe(
-          Effect.provideService(OpenCode2Server, {
-            withConnection: (use) =>
-              Effect.sync(() => {
-                leases += 1;
-              }).pipe(
-                Effect.andThen(use(connection)),
-                Effect.ensuring(
-                  Effect.sync(() => {
-                    leases -= 1;
-                  }),
-                ),
-              ),
-            forget: Effect.void,
-            connections: Stream.empty,
+        const server = yield* OpenCode2Server.make({
+          binaryPath: "opencode",
+          serverUrl: "",
+          serverPassword: "",
+          directory: cwd,
+          environment: {},
+        }).pipe(
+          Effect.provideService(OpenCode2Client, { connect: () => Effect.succeed(api) }),
+          Effect.provideService(OpenCodeRuntime, {
+            startOpenCodeServerProcess: ({ verify }) =>
+              Effect.gen(function* () {
+                const launch = ++launches;
+                const url = `http://127.0.0.1:${4000 + launch}`;
+                if (launch === 1) {
+                  yield* Effect.addFinalizer(() =>
+                    Deferred.succeed(retirementRequested, undefined).pipe(Effect.asVoid),
+                  );
+                }
+                return {
+                  url,
+                  version: yield* verify!(url),
+                  isRunning: Effect.sync(() =>
+                    launch === 1 ? !Deferred.isDoneUnsafe(firstProcessExit) : true,
+                  ),
+                  exitCode: launch === 1 ? Deferred.await(firstProcessExit) : Effect.never,
+                };
+              }),
+            connectToOpenCodeServer: () => Effect.die("Unexpected server connection"),
+            runOpenCodeCommand: () => Effect.die("Unexpected CLI command"),
+            createOpenCodeSdkClient: () => {
+              throw new Error("Unexpected SDK client creation");
+            },
+            loadOpenCodeInventory: () => Effect.die("Unexpected inventory read"),
+            loadOpenCodeSkills: () => Effect.die("Unexpected skills read"),
           }),
+        );
+        const firstConnection = yield* server.withConnection(Effect.succeed);
+        const adapter = yield* OpenCode2Adapter.make(instanceId).pipe(
+          Effect.provideService(OpenCode2Server.OpenCode2Server, server),
         );
         const runtime = yield* adapter.openSession(sessionInput);
         const providerThread = yield* runtime.ensureThread(sessionInput);
@@ -141,12 +165,15 @@ describe("OpenCode owned reconnect deadline", () => {
         const collected = yield* Effect.forkChild(Stream.runCollect(runtime.events));
         yield* Deferred.succeed(disconnect, undefined);
         yield* Deferred.await(reading);
+        yield* TestClock.adjust("299 seconds");
         const queuedStart = yield* Effect.forkChild(runtime.startTurn(originalTurn));
-        yield* TestClock.adjust("14 seconds");
         assert.isUndefined(collected.pollUnsafe());
         assert.isUndefined(queuedStart.pollUnsafe());
         yield* TestClock.adjust("1 second");
         yield* Deferred.await(abandoned);
+        yield* Deferred.await(retirementRequested);
+        // An unconfirmed exit still lets the session settle, while the owner remains fenced.
+        yield* TestClock.adjust("5 seconds");
 
         const events = yield* Fiber.join(collected);
         const terminal = events.filter((event) => event.type === "turn.terminal");
@@ -163,12 +190,23 @@ describe("OpenCode owned reconnect deadline", () => {
         const nextError = yield* Fiber.join(queuedStart).pipe(Effect.flip);
         assert.propertyVal(nextError, "cause", runtime.providerSession.lastError);
         assert.equal(subscriptions, 2);
-        assert.equal(leases, 0);
+        assert.equal(launches, 1);
+
+        const borrowing = yield* Effect.forkChild(server.withConnection(Effect.succeed));
+        yield* TestClock.adjust("1 second");
+        assert.isUndefined(borrowing.pollUnsafe());
+        assert.equal(launches, 1);
+        yield* Deferred.succeed(firstProcessExit, 0);
+        const replacementConnection = yield* Fiber.join(borrowing);
+        assert.notStrictEqual(replacementConnection, firstConnection);
+        assert.notEqual(replacementConnection.url, firstConnection.url);
+        assert.equal(launches, 2);
 
         const replacement = yield* adapter.openSession(sessionInput);
         const replacementThread = yield* replacement.ensureThread(sessionInput);
         yield* replacement.startTurn({ ...turnInput, providerThread: replacementThread });
         assert.equal(prompts, 2);
+        assert.equal(launches, 2);
       }).pipe(
         Effect.provide(
           Layer.mergeAll(

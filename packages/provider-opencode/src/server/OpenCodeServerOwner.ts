@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
@@ -14,6 +15,7 @@ const OPENCODE_SERVER_IDLE_TTL = "30 seconds";
 interface OpenCodeServerOwnerState {
   server: OpenCodeRuntime.OpenCodeServerProcess | null;
   serverScope: Scope.Closeable | null;
+  retiring: OpenCodeRuntime.OpenCodeServerProcess | null;
   borrowers: number;
   idleCloseFiber: Fiber.Fiber<void, never> | null;
 }
@@ -45,6 +47,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
   const state: OpenCodeServerOwnerState = {
     server: null,
     serverScope: null,
+    retiring: null,
     borrowers: 0,
     idleCloseFiber: null,
   };
@@ -71,6 +74,34 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     }
   });
 
+  const confirmRetirement = Effect.fn("OpenCodeServerOwner.confirmRetirement")(function* () {
+    const server = state.retiring;
+    if (server === null) return;
+    const exited = yield* server.exitCode.pipe(
+      Effect.timeoutOption("5 seconds"),
+      Effect.interruptible,
+    );
+    if (Option.isNone(exited)) {
+      return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
+        operation: "retireOpenCodeServerProcess",
+        detail: "The retired OpenCode server has not confirmed its exit.",
+      });
+    }
+    state.retiring = null;
+  });
+
+  const retire = (server: OpenCodeRuntime.OpenCodeServerProcess) =>
+    mutex.withPermit(
+      Effect.gen(function* () {
+        if (state.server === server) {
+          state.retiring = server;
+          yield* cancelIdleClose();
+          yield* closeServer(server);
+        }
+        if (state.retiring === server) yield* confirmRetirement();
+      }).pipe(Effect.uninterruptible),
+    );
+
   const watchServerExit = Effect.fn("OpenCodeServerOwner.watchServerExit")(function* (
     server: OpenCodeRuntime.OpenCodeServerProcess,
   ) {
@@ -90,6 +121,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     mutex.withPermit(
       Effect.gen(function* () {
         yield* cancelIdleClose();
+        yield* confirmRetirement();
         if (state.server !== null) {
           if (yield* state.server.isRunning) {
             state.borrowers += 1;
@@ -186,7 +218,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     ),
   );
 
-  return OpenCodeServerOwner.of({
+  const service = OpenCodeServerOwner.of({
     withServer: Effect.fn("OpenCodeServerOwner.withServer")(function (
       use,
       creationHooks,
@@ -214,6 +246,7 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
       );
     }),
   });
+  return { ...service, retire };
 });
 
 /** @public */

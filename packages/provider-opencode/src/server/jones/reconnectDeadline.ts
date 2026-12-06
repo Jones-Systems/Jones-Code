@@ -12,10 +12,18 @@ export class OpenCodeReconnectDeadlineError extends Schema.TaggedError<OpenCodeR
 
 export const isOpenCodeReconnectDeadlineError = Schema.is(OpenCodeReconnectDeadlineError);
 
-export const withOwnedReconnectDeadline = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+export const withOwnedReconnectDeadline = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  retire: Effect.Effect<void, unknown> | undefined,
+) =>
   effect.pipe(
     Effect.timeoutOrElse({
-      duration: "15 seconds",
-      orElse: () => Effect.fail(new OpenCodeReconnectDeadlineError()),
+      // Owned recovery can legitimately spend several minutes on history reads or transient retries.
+      duration: "5 minutes",
+      orElse: () =>
+        (retire ?? Effect.void).pipe(
+          Effect.ignore({ log: true }),
+          Effect.andThen(Effect.fail(new OpenCodeReconnectDeadlineError())),
+        ),
     }),
   );

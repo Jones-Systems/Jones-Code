@@ -30,6 +30,8 @@ export interface OpenCode2Connection extends OpenCode2Client.OpenCode2Api {
   };
   /** Only owned processes have an authoritative lifetime signal. */
   readonly processExit?: Effect.Effect<void>;
+  /** Retires this exact owned process and fences replacements until it exits. */
+  readonly retire?: Effect.Effect<void, OpenCodeRuntime.OpenCodeRuntimeError>;
 }
 
 export class OpenCode2Server extends Context.Service<
@@ -218,6 +220,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
                     }
                   : {}),
                 processExit: server.exitCode.pipe(Effect.asVoid),
+                retire: owner.retire(server),
               };
             }
             return use(latest);
