@@ -57,6 +57,7 @@ import {
 } from "./adapter.ts";
 import { makePiRpcConnection, type PiRpcRecord } from "./rpc.ts";
 import { loadMcpBridge } from "./mcpBridge.testkit.ts";
+import { testPiPromptAcknowledgmentSettlement } from "./jones/promptAcknowledgmentSettlement.testkit.ts";
 import { PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtensionSource.ts";
 import { turnItemOutputText } from "../../../client-runtime/src/work-log/itemDetail.ts";
 
@@ -178,7 +179,7 @@ interface FakePi {
   readonly failNextState: (skip?: number) => void;
   readonly failNextThinking: () => void;
   readonly deferNextLifecycle: (
-    type: "switch_session" | "new_session" | "fork" | "prompt" | "abort",
+    type: "switch_session" | "new_session" | "fork" | "prompt" | "abort" | "clear_queue",
   ) => void;
   readonly deferNextModelSelection: () => void;
   readonly queueModels: (models: ReadonlyArray<unknown>) => void;
@@ -607,8 +608,14 @@ const openRuntime = Effect.fnUntraced(function* (
     ...(initialNativeThreadId === undefined ? {} : { initialNativeThreadId }),
   });
   const emitted = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+  const terminals: Array<
+    Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "turn.terminal" }>
+  > = [];
   yield* runtime.events.pipe(
-    Stream.runForEach((event) => Queue.offer(emitted, event)),
+    Stream.runForEach((event) => {
+      if (event.type === "turn.terminal") terminals.push(event);
+      return Queue.offer(emitted, event);
+    }),
     Effect.forkScoped,
   );
   const takeEvent = (predicate: (event: ProviderAdapter.ProviderAdapterV2Event) => boolean) =>
@@ -618,7 +625,7 @@ const openRuntime = Effect.fnUntraced(function* (
         if (predicate(event)) return event;
       }
     });
-  return { runtime, takeEvent };
+  return { runtime, takeEvent, terminals };
 });
 
 const makeAppThread = Effect.fnUntraced(function* (model: string, threadId = THREAD_ID) {
@@ -682,7 +689,27 @@ const startTurn = Effect.fnUntraced(function* (
   });
 });
 
+export type PiPromptAcknowledgmentTestHarness = {
+  readonly makeFakePi: typeof makeFakePi;
+  readonly openRuntime: typeof openRuntime;
+  readonly startTurn: typeof startTurn;
+  readonly threadId: typeof THREAD_ID;
+  readonly modelSelection: typeof modelSelection;
+  readonly runtimePolicy: typeof runtimePolicy;
+  readonly layerTest: typeof layerTest;
+};
+
 describe("PiAdapterV2", () => {
+  testPiPromptAcknowledgmentSettlement({
+    makeFakePi,
+    openRuntime,
+    startTurn,
+    threadId: THREAD_ID,
+    modelSelection,
+    runtimePolicy,
+    layerTest,
+  });
+
   it.effect(
     "replaces keyed extension statuses while idle without producing conversation items",
     () =>
