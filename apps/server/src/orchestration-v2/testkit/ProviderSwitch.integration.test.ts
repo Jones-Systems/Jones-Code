@@ -566,8 +566,14 @@ function makeTestAdapter(input: {
           respondToRuntimeRequest: () => Effect.void,
           readThreadSnapshot: () =>
             unimplemented(input.driver, "readThreadSnapshot unused in provider switch test"),
-          rollbackThread: ({ providerThread }) =>
-            input.rollback === undefined
+          rollbackThread: ({ providerThread: rolledBack }) => {
+            // A real adapter hands back a fresh provider thread here, which has observed no runtime;
+            // the predecessor's identity must not ride along into the replacement.
+            const { runtimeIdentity: predecessorIdentity, ...withoutIdentity } = rolledBack;
+            void predecessorIdentity;
+            const providerThread =
+              input.rollback === "replaces_provider_thread" ? withoutIdentity : rolledBack;
+            return input.rollback === undefined
               ? unimplemented(input.driver, "rollbackThread unused in provider switch test")
               : Effect.succeed({
                   providerThread:
@@ -591,7 +597,8 @@ function makeTestAdapter(input: {
                   providerTurns: [],
                   messages: [],
                   runtimeRequests: [],
-                }),
+                });
+          },
           // This adapter never forks natively. Jones falls back to portable context only when the
           // adapter proves the source was left unforked, which a stub that does nothing can say.
           forkThread: ({ sourceProviderThread }) =>
@@ -2894,7 +2901,7 @@ describe("orchestration v2 provider switching", () => {
                     nativeId: thread.nativeThreadRef?.nativeId ?? null,
                   })),
                   errors: finalProjection.turnItems.flatMap((item) =>
-                    item.type === "error" ? [item.failure.message] : [],
+                    item.type === "error" ? [item.failure] : [],
                   ),
                 })}`,
               );
