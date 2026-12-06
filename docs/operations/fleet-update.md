@@ -65,6 +65,27 @@ for it ([recovery space](../user/updating.md#recovery-space)).
    ([clear an old plan](../user/updating.md#clear-an-old-plan-after-a-manual-install)).
    Then remove the stage directory that the script printed.
 
+If apply stops with a held receipt before it swaps the app, later manual
+installs and in-app updates refuse until the hold is settled. Keep the stage
+directory: settlement needs the original plan file. A receipt stopped at
+`preparing` made no recovery pair, app copy or swap; one stopped at `paired`
+settles only after a staged-app integrity failure. Other holds need manual
+reconciliation. Its `diagnostics` name any process and descriptor that blocked
+quiescence. Using a helper that contains the settlement for that stage, inspect
+first, then settle with the `proofSha256` that inspect returned:
+
+```sh
+/usr/bin/python3 -I -B HELPER --manifest ~/.t3/runtime/jones-active-install.json \
+  --inspect-manual-settlement TRANSACTION_ID --manual-plan PLAN
+/usr/bin/python3 -I -B HELPER --manifest ~/.t3/runtime/jones-active-install.json \
+  --settle-manual-install TRANSACTION_ID --manual-plan PLAN --plan-sha256 PROOF_SHA256
+```
+
+Settlement keeps the receipt and adds an `aborted-before-swap.json` marker. For
+a `preparing` hold it then releases the recorded recovery reserve. The Laptop
+app may keep running during this settlement; it only rechecks that the app and
+install record are unchanged. Stage the build again before the next apply.
+
 ## Service hosts
 
 Use a new Install status plan that selects the hosts, or **Settings →

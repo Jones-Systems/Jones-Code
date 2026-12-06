@@ -2070,6 +2070,225 @@ activation_lock.close()
 
   it.each([
     "success",
+    "legacy-receipt",
+    "clone-or-copy",
+    "response-lost",
+    "release-interrupted",
+    "active-changed",
+    "installed-app-changed",
+    "backup-present",
+    "incoming-present",
+    "pair-present",
+    "stopped-at-paired",
+    "stopped-at-swap-intent",
+    "phase-not-held",
+    "reserve-replaced",
+    "reserve-missing",
+    "journal-reserve-present",
+    "unknown-file",
+    "reserve-ownership-uncertain",
+    "writer-alive",
+    "changed-plan-bytes",
+    "maintenance",
+    "stale-proof",
+  ])("settles a manual hold stopped while preparing only with exact proof: %s", async (fault) => {
+    const f = await fixture();
+    try {
+      const definitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0];
+      const setup = activationScenario.split("\nevents = []")[0];
+      const scenario = String.raw`
+import errno
+from types import SimpleNamespace
+clone_required = manual_fault != 'clone-or-copy'
+expected = dict(installed)
+durable(manifest_path, expected)
+plan['expectedManifestSha256'] = digest(manifest_path)
+captured = {'pid': 123, 'startSec': 100, 'startUsec': 42, 'executable': expected['executablePath']}
+plan['processes'] = [captured]
+if clone_required: plan['stateRecovery'] = 'clone-required'
+durable(plan_path, plan, True)
+running = {'captured': True}
+def kernel_identity(pid):
+    assert pid == captured['pid']
+    if running['captured']: return captured
+    raise KernelProcessError('process-exited', 'proc_pidinfo', errno.ESRCH)
+kernel_process_identity = kernel_identity
+def stop(proofs):
+    assert proofs == [captured]
+    running['captured'] = False
+stop_exact = stop
+def fixture_clone(source, target, flags):
+    shutil.copy2(os.fsdecode(source), os.fsdecode(target))
+    return 0
+darwin_clonefile = lambda: fixture_clone
+def forbidden(*args, **kwargs): raise AssertionError('A preparing hold crossed into pairing, copying or swapping')
+pair_state = prepare_bundle = swap_bundle = launch = forbidden
+# A Chromium helper still maps a profile file after the captured app exits, as on the Laptop.
+lsof_calls = []
+native_run = subprocess.run
+helper_mapping = 'p4242\ncJones Code Helper\nftxt\na \ntREG\nn' + str(profile / 'GPUCache' / 'data_0') + '\n'
+def observed_lsof(command, *args, **kwargs):
+    if command[0] != '/usr/sbin/lsof': return native_run(command, *args, **kwargs)
+    lsof_calls.append(command)
+    return SimpleNamespace(returncode=0, stdout=helper_mapping, stderr='')
+subprocess.run = observed_lsof
+clock = [1000.0]
+time.monotonic = lambda: clock[0]
+time.sleep = lambda delay: clock.__setitem__(0, clock[0] + delay)
+activation_lock = manifest_path.with_name('jones-activation.lock').open('x+')
+activation_lock.write('jones-activation-lock-v1\n')
+activation_lock.flush()
+fcntl.flock(activation_lock, fcntl.LOCK_EX)
+retention_exclusion_descriptor, retention_exclusion_held = activation_lock.fileno(), True
+manifest_bytes, installed_digest = manifest_path.read_bytes(), app_digest(previous_app)
+try: manual_install(plan_path, digest(plan_path), apply=True, clone_required=clone_required)
+except QuiescenceError as error: assert str(error) == 'Native descriptor access is unknown; recovery held.', str(error)
+else: raise AssertionError('The mapped helper descriptor was accepted')
+assert len(lsof_calls) > 1, 'Quiescence did not recheck the exiting helper'
+directory, = (manifest_path.parent / 'jones-manual-installs').iterdir()
+identifier = directory.name
+receipt_path, marker = directory / 'receipt.json', directory / 'aborted-before-swap.json'
+reserve = directory / 'recovery-reserve.bin'
+stable = previous_app
+previous = stable.with_name(stable.name + '.jones-previous-' + expected['generation'])
+incoming = stable.with_name(stable.name + '.jones-incoming-' + identifier)
+receipt = read(receipt_path)
+assert receipt['phase'] == 'held' and receipt['stoppedAt'] == 'preparing'
+assert receipt['message'] == 'Native descriptor access is unknown; recovery held.'
+assert receipt['diagnostics'] == {'error': 'descriptor-access-unknown', 'call': 'lsof', 'attempts': len(lsof_calls), 'descriptorCount': 1,
+    'descriptors': 'pid=4242 command=Jones Code Helper fd=txt type=REG access=blank path=GPUCache'}, receipt['diagnostics']
+if clone_required:
+    assert [item['purpose'] for item in receipt['recoveryReserves']] == ['journal', 'recovery']
+    assert sorted(p.name for p in directory.iterdir()) == ['receipt.json', 'recovery-reserve.bin']
+else:
+    assert 'recoveryReserves' not in receipt and sorted(p.name for p in directory.iterdir()) == ['receipt.json']
+assert manifest_path.read_bytes() == manifest_bytes and app_digest(previous_app) == installed_digest
+assert not previous.exists() and not incoming.exists() and not (directory / 'previous-pair').exists()
+if manual_fault == 'legacy-receipt':
+    # The Laptop's hold predates descriptor diagnostics.
+    durable(receipt_path, {key: value for key, value in receipt.items() if key != 'diagnostics'})
+    receipt = read(receipt_path)
+# In-app updates use the same manual gate as Laptop startup inspection.
+handle = '9' * 64
+startup_selection = manifest_path.parent / 'jones-updates' / 'staging' / (expected['sourceSha'] + '-' + handle + '.json')
+durable(startup_selection, {'schema': 1, 'source': 'jones-actions', 'home': expected['home'], 'profile': expected['profile'],
+    'currentVersion': expected['version'], 'installedSource': expected['sourceSha'], 'active': expected, 'app': {'handle': handle}})
+def startup(): return inspect_laptop_startup(handle, startup_selection, digest(startup_selection), digest(manifest_path))
+def refused(action):
+    try: action()
+    except (RuntimeError, SelectionRefused, OSError): return
+    raise AssertionError('Accepted unproved preparing settlement: ' + manual_fault)
+def blocked():
+    refused(lambda: manual_install_plan(plan_path, digest(plan_path), clone_required))
+    assert startup()['reason'] == 'manual-install-pending'
+    refused(lambda: database_admission(read(manifest_path)))
+blocked()
+receipt_digest = digest(receipt_path)
+reserve_identity = (reserve.stat().st_dev, reserve.stat().st_ino) if clone_required else None
+calls_before = len(lsof_calls)
+if manual_fault == 'active-changed': durable(manifest_path, dict(expected, generation='other'))
+if manual_fault == 'installed-app-changed': (previous_app / 'Contents/MacOS/Jones').write_bytes(b'changed installed executable')
+if manual_fault == 'backup-present': shutil.copytree(previous_app, previous, symlinks=True)
+if manual_fault == 'incoming-present': shutil.copytree(candidate_app, incoming, symlinks=True)
+if manual_fault == 'pair-present': (directory / 'previous-pair').mkdir(mode=0o700)
+if manual_fault == 'stopped-at-paired': durable(receipt_path, dict(receipt, stoppedAt='paired'))
+if manual_fault == 'stopped-at-swap-intent': durable(receipt_path, dict(receipt, stoppedAt='swap-intent'))
+if manual_fault == 'phase-not-held': durable(receipt_path, dict(receipt, phase='preparing'))
+if manual_fault == 'reserve-replaced':
+    reserve.rename(root / 'original-reserve')
+    shutil.copy2(root / 'original-reserve', reserve)
+if manual_fault == 'reserve-missing': reserve.unlink()
+if manual_fault == 'journal-reserve-present': (directory / 'recovery-journal-reserve.bin').write_bytes(b'unknown')
+if manual_fault == 'unknown-file': (directory / 'manual-install.log').write_bytes(b'unknown')
+if manual_fault == 'reserve-ownership-uncertain':
+    durable(receipt_path, dict(receipt, message=receipt['message'] + '; recovery reserve ownership uncertain'))
+if manual_fault == 'writer-alive': running['captured'] = True
+if manual_fault == 'changed-plan-bytes': plan_path.write_bytes(plan_path.read_bytes() + b'\n')
+if manual_fault == 'maintenance': (manifest_path.parent / 'jones-maintenance').mkdir()
+settles = manual_fault in ('success', 'legacy-receipt', 'clone-or-copy', 'response-lost', 'release-interrupted', 'stale-proof')
+if not settles:
+    refused(lambda: manual_settlement(identifier, plan_path))
+    refused(lambda: manual_settlement(identifier, plan_path, '0' * 64))
+    assert not marker.exists() and not list(directory.glob('manual-settlement-proof-*'))
+    if manual_fault not in ('stopped-at-paired', 'stopped-at-swap-intent', 'phase-not-held', 'reserve-ownership-uncertain'):
+        assert digest(receipt_path) == receipt_digest
+    if manual_fault not in ('reserve-replaced', 'reserve-missing'):
+        assert (reserve.stat().st_dev, reserve.stat().st_ino) == reserve_identity
+    if manual_fault != 'maintenance': refused(lambda: manual_install_plan(plan_path, digest(plan_path), clone_required))
+    try: trusted = manual_aborted_before_swap(directory)
+    except (RuntimeError, SelectionRefused, OSError): trusted = False
+    assert not trusted
+else:
+    result = manual_settlement(identifier, plan_path)
+    proof = result['proofSha256']
+    assert result == {'status': 'ready', 'proofSha256': proof, 'transactionId': identifier, 'stoppedAt': 'preparing'}
+    # The relaunched app may hold the same files: settlement never relies on quiescence.
+    assert len(lsof_calls) == calls_before
+    assert not marker.exists() and (reserve.exists() == clone_required)
+    witness = directory / ('manual-settlement-proof-' + proof + '.json')
+    if manual_fault == 'stale-proof':
+        refused(lambda: manual_settlement(identifier, plan_path, '0' * 64))
+        assert not marker.exists() and reserve.exists()
+        blocked()
+    else:
+        if manual_fault == 'response-lost':
+            sync = sync_parent
+            def lose_response(path):
+                sync(path)
+                if path == marker: raise OSError('Synthetic interruption after durable commit')
+            sync_parent = lose_response
+            try: refused(lambda: manual_settlement(identifier, plan_path, proof))
+            finally: sync_parent = sync
+            assert marker.samefile(witness) and reserve.exists() and manual_aborted_before_swap(directory)
+        if manual_fault == 'release-interrupted':
+            release = release_recovery_reserve
+            def interrupted(*args, **kwargs): raise OSError('Synthetic interruption before reserve release')
+            release_recovery_reserve = interrupted
+            try: refused(lambda: manual_settlement(identifier, plan_path, proof))
+            finally: release_recovery_reserve = release
+            assert marker.samefile(witness) and reserve.exists() and manual_aborted_before_swap(directory)
+        settled = manual_settlement(identifier, plan_path, proof)
+        assert settled == {'status': 'settled', 'proofSha256': proof, 'transactionId': identifier, 'recoveryReserves': 'released'}, settled
+        assert marker.is_file() and marker.samefile(witness) and marker.stat().st_nlink == 2
+        assert not reserve.exists() and sorted(p.name for p in directory.iterdir()) == sorted(['receipt.json', marker.name, witness.name])
+        # The failure receipt is retained unchanged for audit history.
+        assert digest(receipt_path) == receipt_digest and read(receipt_path)['stoppedAt'] == 'preparing'
+        assert manual_aborted_before_swap(directory)
+        committed_marker = marker.read_bytes()
+        assert manual_settlement(identifier, plan_path, proof)['status'] == 'settled'
+        assert manual_settlement(identifier, plan_path)['status'] == 'settled' and marker.read_bytes() == committed_marker
+        # Settlement unblocks the manual route, startup inspection and database admission.
+        assert manual_install(plan_path, digest(plan_path), clone_required=clone_required)['status'] == 'ready'
+        assert startup()['status'] == 'settled'
+        database_admission(read(manifest_path))
+        assert manifest_path.read_bytes() == manifest_bytes and app_digest(previous_app) == installed_digest
+        assert not previous.exists() and not incoming.exists()
+        # A reappeared reserve or a replaced receipt is no longer trusted.
+        if manual_fault == 'success':
+            (directory / 'recovery-reserve.bin').write_bytes(b'reappeared')
+            refused(lambda: manual_abort_record(directory))
+            refused(lambda: manual_install_plan(plan_path, digest(plan_path), clone_required))
+            assert startup()['status'] == 'refused'
+            refused(lambda: database_admission(read(manifest_path)))
+            (directory / 'recovery-reserve.bin').unlink()
+            assert manual_aborted_before_swap(directory)
+            durable(receipt_path, dict(read(receipt_path), message='replaced'))
+            refused(lambda: manual_abort_record(directory))
+            refused(lambda: manual_install_plan(plan_path, digest(plan_path), clone_required))
+activation_lock.close()
+`;
+      runPython(
+        definitions + "\n" + setup + "\n" + manualInstallSetup + "\n" + scenario,
+        [f.directory, "success", fault],
+        { encoding: "utf8", timeout: 20000 },
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it.each([
+    "success",
     "stale-admission",
     "wrong-bundle",
     "wrong-artifact",
@@ -3670,7 +3889,14 @@ for birth in ('Sa 10 Okt 08:20:14 2026', '2026年10月10日 08:20:14'):
     const scenario = String.raw`
 expected = {'databasePath': '/synthetic/state.sqlite', 'profile': '/synthetic/profile'}
 pathlib.Path.exists = lambda path: True
-calls = []
+calls, waits = [], []
+# Each recheck waits on a synthetic clock; persistent refusals exhaust the bounded window.
+clock = [0.0]
+time.monotonic = lambda: clock[0]
+def wait(delay):
+    waits.append(delay)
+    clock[0] += delay
+time.sleep = wait
 def inspect(output, code=0, error=''):
     def run(command, **kwargs):
         calls.append(command)
@@ -3678,6 +3904,7 @@ def inspect(output, code=0, error=''):
     subprocess.run = run
     prove_quiescence(expected)
 inspect('p12\nf3\nar\n')
+assert calls[0][:3] == ['/usr/sbin/lsof', '-F', 'pcfatn'] and waits == []
 assert calls[0][calls[0].index('+D') + 1] == '/synthetic/profile'
 assert '/synthetic/state.sqlite' in calls[0]
 assert '/synthetic/state.sqlite-wal' in calls[0]
@@ -3704,6 +3931,145 @@ else: raise AssertionError('Read-only output with scoped diagnostics was accepte
 try: inspect('', 1, "lsof: WARNING: can't stat() /synthetic/profile/Local Storage/leveldb\nOutput information may be incomplete.")
 except RuntimeError: pass
 else: raise AssertionError('An incomplete profile inspection was accepted')
+`;
+    runPython(`${nativeFunctions}\n${scenario}`, [], {
+      encoding: "utf8",
+      maxBuffer: 1024 * 1024,
+      timeout: 10000,
+    });
+  });
+
+  it("rechecks transient helper descriptors, then fails closed with sanitized diagnostics", () => {
+    const nativeFunctions = jonesNativeHelperSource.split(
+      "\nparser = argparse.ArgumentParser()",
+    )[0];
+    const scenario = String.raw`
+expected = {'databasePath': '/synthetic/state/state.sqlite', 'profile': '/synthetic/profile'}
+pathlib.Path.exists = lambda path: True
+clock, waits, calls = [0.0], [], []
+time.monotonic = lambda: clock[0]
+def wait(delay):
+    waits.append(delay)
+    clock[0] += delay
+time.sleep = wait
+def observe(outputs):
+    pending = iter(outputs)
+    calls.clear(); waits.clear()
+    def run(command, **kwargs):
+        assert command[:3] == ['/usr/sbin/lsof', '-F', 'pcfatn']
+        calls.append(command)
+        return type('Result', (), {'returncode': 0, 'stdout': next(pending), 'stderr': ''})()
+    subprocess.run = run
+def refused(outputs, message, error):
+    observe(outputs)
+    started = clock[0]
+    try: prove_quiescence(expected)
+    except QuiescenceError as failure:
+        assert str(failure) == message, str(failure)
+        assert failure.diagnostic['error'] == error and failure.diagnostic['call'] == 'lsof'
+        assert failure.diagnostic['attempts'] == len(calls) > 1
+        assert clock[0] - started <= QUIESCENCE_SETTLE_SECONDS
+        return failure.diagnostic
+    raise AssertionError('Persistent descriptor access was accepted')
+mapped = 'p4242\ncJones Code Helper\nftxt\na \ntREG\nn/synthetic/profile/GPUCache/data_0\n'
+writer = 'p4243\ncJones Code Helper\nf12\nau\ntREG\nn/synthetic/profile/Cookies\n'
+reader = 'p12\ncJones Code\nf3\nar\ntREG\nn/synthetic/state/state.sqlite\n'
+# An exiting helper's mapped file and write descriptor clear within the bounded recheck.
+observe([mapped + writer, mapped, reader])
+prove_quiescence(expected)
+assert len(calls) == 3 and waits == [0.25, 0.5]
+observe([reader])
+prove_quiescence(expected)
+assert len(calls) == 1 and waits == []
+# Persistent outsiders fail closed and say exactly which descriptor blocked.
+diagnostic = refused([mapped] * 20, 'Native descriptor access is unknown; recovery held.', 'descriptor-access-unknown')
+assert diagnostic['descriptorCount'] == 1
+assert diagnostic['descriptors'] == 'pid=4242 command=Jones Code Helper fd=txt type=REG access=blank path=GPUCache'
+assert 'data_0' not in json.dumps(diagnostic)
+diagnostic = refused([mapped + writer] * 20, 'Native state still has open writers; recovery held.', 'descriptor-writer')
+assert diagnostic['descriptors'] == ('pid=4242 command=Jones Code Helper fd=txt type=REG access=blank path=GPUCache; '
+                                     'pid=4243 command=Jones Code Helper fd=12 type=REG access=u path=Cookies')
+diagnostic = refused(['p77\ncOutside;rm -rf\nf9\ntREG\nn/elsewhere/secret-name\n'] * 20, 'Native descriptor access is missing; recovery held.', 'descriptor-access-missing')
+assert diagnostic['descriptors'] == 'pid=77 command=Outside?rm -rf fd=9 type=REG access=missing path=other'
+many = ''.join('p' + str(100 + i) + '\ncHelper\nf' + str(i) + '\nau\ntREG\nn/synthetic/profile/Store' + str(i) + '\n' for i in range(20))
+diagnostic = refused([many] * 20, 'Native state still has open writers; recovery held.', 'descriptor-writer')
+assert diagnostic['descriptorCount'] == 20 and diagnostic['descriptors'].endswith('; +12 more') and len(diagnostic['descriptors']) <= 1024
+assert all(isinstance(value, (str, int)) for value in diagnostic.values())
+# Malformed output and failed inspection are not transient and are never retried.
+for output in ('p12\nc\nf3\nax\nc-late\n', 'pnot-a-pid\n', 'unparsed'):
+    observe([output])
+    try: prove_quiescence(expected)
+    except QuiescenceError: raise AssertionError('Malformed output was treated as a transient descriptor')
+    except RuntimeError as error: assert str(error) == 'Native file-writer output was invalid.'
+    else: raise AssertionError('Malformed output was accepted')
+    assert len(calls) == 1 and waits == []
+`;
+    runPython(`${nativeFunctions}\n${scenario}`, [], {
+      encoding: "utf8",
+      maxBuffer: 1024 * 1024,
+      timeout: 10000,
+    });
+  });
+
+  it("awaits only exact kernel-lineage helpers of stopped app processes and never signals them", () => {
+    const nativeFunctions = jonesNativeHelperSource.split(
+      "\nparser = argparse.ArgumentParser()",
+    )[0];
+    const scenario = String.raw`
+def identity(pid, executable): return {'pid': pid, 'startSec': 1000 + pid, 'startUsec': 7, 'executable': executable}
+main = identity(100, '/Applications/Jones Code.app/Contents/MacOS/Jones Code')
+backend = identity(110, main['executable'])
+gpu = identity(101, '/Applications/Jones Code.app/Contents/Frameworks/Jones Code Helper (GPU).app/Contents/MacOS/Jones Code Helper (GPU)')
+network = identity(102, '/Applications/Jones Code.app/Contents/Frameworks/Jones Code Helper.app/Contents/MacOS/Jones Code Helper')
+renderer = identity(103, '/Applications/Jones Code.app/Contents/Frameworks/Jones Code Helper (Renderer).app/Contents/MacOS/Jones Code Helper (Renderer)')
+stranger = identity(104, '/usr/bin/unrelated')
+children = {100: [101, 102, 104, os.getpid()], 101: [103], 102: [], 103: [], 110: []}
+# 104 was listed as a child but its own kernel parent is launchd: lineage changed, so it is ignored.
+parents = {101: 100, 102: 100, 103: 101, 104: 1}
+processes = {proof['pid']: proof for proof in (main, backend, gpu, network, renderer, stranger)}
+running, polls, signals, listed = set(), {}, [], []
+clock = [0.0]
+time.monotonic = lambda: clock[0]
+time.sleep = lambda delay: clock.__setitem__(0, clock[0] + delay)
+def kernel_child_pids(pid):
+    listed.append(pid)
+    return children[pid]
+def kernel_process_sample(pid):
+    if pid not in running: raise KernelProcessError('process-exited', 'proc_pidinfo')
+    return processes[pid], parents[pid]
+def kernel_process_identity(pid):
+    if pid not in running: raise KernelProcessError('process-exited', 'proc_pidinfo')
+    polls[pid] = polls.get(pid, 0) + 1
+    if pid == 102 and polls[pid] > 3: running.discard(pid)  # the network helper exits a little later
+    return processes[pid]
+def kill(pid, sig):
+    signals.append((pid, sig))
+    running.discard(pid)
+    if pid == 100: running.discard(101); running.discard(103)
+os.kill = kill
+running.update((100, 101, 102, 103, 104, 110))
+stop_exact([main, backend])
+assert signals == [(100, signal.SIGTERM), (110, signal.SIGTERM)], signals
+assert 102 not in running and 104 in running, 'Waited on an outsider or returned before the exiting helper'
+assert listed == [100, 102, 101, 103, 110], listed
+assert clock[0] < HELPER_EXIT_SECONDS
+# A helper that outlives the bounded wait is left to quiescence; it is never signaled.
+running.clear(); signals.clear(); polls.clear(); clock[0] = 0.0
+running.update((100, 101, 103))
+os.kill = lambda pid, sig: (signals.append((pid, sig)), running.discard(pid))
+stop_exact([main])
+assert signals == [(100, signal.SIGTERM)] and 101 in running and 103 in running
+assert HELPER_EXIT_SECONDS <= clock[0] <= HELPER_EXIT_SECONDS + 0.2
+# Inspection gaps grant nothing: the helper list is empty and only owned proofs are stopped.
+def unavailable(pid): raise KernelProcessError('unsupported-platform', 'libSystem')
+kernel_child_pids = unavailable
+running.clear(); signals.clear(); clock[0] = 0.0
+running.update((100, 101))
+stop_exact([main])
+assert signals == [(100, signal.SIGTERM)] and clock[0] == 0.0
+# Legacy proofs have no kernel lineage; no child listing is attempted.
+listed.clear(); kernel_child_pids = lambda pid: listed.append(pid) or []
+assert owned_helper_processes({'pid': 100, 'identity': 'legacy'}) == [] and listed == []
 `;
     runPython(`${nativeFunctions}\n${scenario}`, [], {
       encoding: "utf8",

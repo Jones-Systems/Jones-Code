@@ -12,7 +12,10 @@ import type {
 
 export interface InstallStatusDevice extends InstallPlanDeviceObservation {
   readonly environmentId: EnvironmentId;
+  /** The compact display name, such as "Mini". */
   readonly label: string;
+  /** The full device name for hover and technical details, such as "MJones’s Mac mini". */
+  readonly fullLabel?: string;
   readonly lastObservedAt?: string;
   readonly directStatus?: true;
 }
@@ -33,6 +36,8 @@ export interface InstallStatusSnapshot {
   readonly nativeRefusal: string | null;
   readonly previewSelection: readonly JonesInstallPlanSelection[];
   readonly error: string | null;
+  /** A device whose details open with the next displayed plan, such as a Recovery history jump. */
+  readonly focusEnvironmentId: EnvironmentId | null;
   /** Automatic status refresh results by environment, written by the status poller. */
   readonly pollHealth: Readonly<Partial<Record<EnvironmentId, StatusPollHealth>>>;
 }
@@ -123,6 +128,7 @@ export function createInstallStatusStore() {
     nativeRefusal: null,
     previewSelection: [],
     error: null,
+    focusEnvironmentId: null,
     pollHealth: {},
   };
   const listeners = new Set<() => void>();
@@ -218,7 +224,11 @@ export function createInstallStatusStore() {
       for (const listener of listeners) listener();
       return !stale;
     },
-    open(showLast = false, planId = showLast ? snapshot.native?.last?.planId : undefined) {
+    open(
+      showLast = false,
+      planId = showLast ? snapshot.native?.last?.planId : undefined,
+      focusEnvironmentId: EnvironmentId | null = null,
+    ) {
       const id = (showLast ? planId : snapshot.native?.current?.planId) ?? "preview";
       this.update({
         open: true,
@@ -226,6 +236,7 @@ export function createInstallStatusStore() {
         historySelection: snapshot.historySelection + 1,
         historyPlanId: planId ?? null,
         collapsed: collapsedByPlan.get(id) ?? false,
+        focusEnvironmentId,
       });
     },
     collapse(collapsed: boolean) {

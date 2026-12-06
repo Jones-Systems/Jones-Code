@@ -125,6 +125,7 @@
       "tests": [
         "apps/mobile/src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx",
         "apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx",
+        "apps/mobile/src/jones/modelOptions/useModelPickerFavoritesOnly.test.tsx",
         "apps/mobile/src/jones/mobileOrchestrator/answerNotices.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/answerReplyDrafts.test.ts",
         "apps/mobile/src/reactCompilerCoverage.test.ts",
@@ -3256,7 +3257,9 @@
         "apps/web/src/jones/installStatus/entrypoints.test.ts",
         "apps/web/src/jones/installStatus/execution.test.ts",
         "apps/web/src/jones/installStatus/executionJournal.test.ts",
+        "apps/web/src/jones/installStatus/deviceNames.test.ts",
         "apps/web/src/jones/installStatus/panelUi.test.ts",
+        "apps/web/src/jones/installStatus/statusSummary.test.ts",
         "apps/web/src/jones/installStatus/recoveryReview.browser.test.tsx",
         "apps/web/src/jones/installStatus/webReviewAuthority.test.ts",
         "apps/web/src/jones/updates/ExactSourceUpdateAction.browser.test.tsx",
