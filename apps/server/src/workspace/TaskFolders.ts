@@ -78,8 +78,38 @@ export interface TaskFolderPlan {
   readonly repositories: ReadonlyArray<ProjectTrackedFolder>;
   /** Every tracked Git folder. None is linked into a plain project folder: a link is the original. */
   readonly trackedRepositories: ReadonlyArray<string>;
+  /** The project's own `worktreeLayout.create` makes the checkouts, whichever were selected. */
+  readonly laysOutFolder: boolean;
   readonly realTrackedRepositories: ReadonlyMap<string, string>;
 }
+
+/**
+ * Refuses a plan for a plain project folder that leaves out every tracked repository, so an
+ * agent's worktree does not start as a folder with none of them. A project that is a repository
+ * always gets its own worktree, and one with a layout command makes its own checkouts.
+ */
+export const requireSomeRepository = (
+  plan: TaskFolderPlan | null,
+): Effect.Effect<void, TaskFolderError> => {
+  if (
+    plan === null ||
+    plan.projectIsRepository ||
+    plan.laysOutFolder ||
+    plan.repositories.length > 0 ||
+    plan.trackedRepositories.length === 0
+  )
+    return Effect.void;
+  const tracked = plan.trackedRepositories.length;
+  return Effect.fail(
+    new TaskFolderError({
+      operation: "plan",
+      detail:
+        tracked > TASK_FOLDER_DEFAULT_REPOSITORIES_MAX
+          ? `The project tracks ${tracked} repositories, more than the ${TASK_FOLDER_DEFAULT_REPOSITORIES_MAX} a worktree gets by default, so the worktree would hold none of them.`
+          : "None of the project's repositories can get a worktree, so the worktree would hold none of them.",
+    }),
+  );
+};
 
 interface TaskFolderRemoval {
   readonly removed: ReadonlyArray<string>;
@@ -316,7 +346,7 @@ const failureDetail = (cause: unknown) =>
       : String(cause);
 
 /** The deepest folder that holds every one of `folders`, or null when they share none. */
-export const commonAncestor = (path: Path.Path, folders: ReadonlyArray<string>) => {
+const commonAncestor = (path: Path.Path, folders: ReadonlyArray<string>) => {
   let ancestor = folders[0]!;
   for (const folder of folders.slice(1)) {
     while (!isWithinRoot(path, folder, ancestor)) {
@@ -333,7 +363,7 @@ export const commonAncestor = (path: Path.Path, folders: ReadonlyArray<string>) 
  * The folder a task folder mirrors: the deepest one holding the project and every tracked
  * repository that shares a root with it. The rest are `unreachable` and cannot be laid out.
  */
-export const layoutAnchor = (
+const layoutAnchor = (
   path: Path.Path,
   projectRoot: string,
   repositories: ReadonlyArray<string>,
@@ -778,9 +808,21 @@ const make = Effect.gen(function* () {
       tracked.map((folder) => folder.path),
     );
     const reachable = tracked.filter((folder) => !unreachable.includes(folder.path));
+    // A repository with no commit yet has nothing to branch from, so it is left out.
+    const withCommits = (folders: ReadonlyArray<ProjectTrackedFolder>) =>
+      Effect.filter(
+        folders,
+        (folder) =>
+          git
+            .hasCommit({ cwd: folder.path, refName: "HEAD" })
+            .pipe(Effect.orElseSucceed(() => true)),
+        { concurrency: REPOSITORY_CONCURRENCY },
+      );
     let repositories: ReadonlyArray<ProjectTrackedFolder>;
     if (input.repositories === undefined) {
-      repositories = reachable.length <= TASK_FOLDER_DEFAULT_REPOSITORIES_MAX ? reachable : [];
+      // Counted after the unborn ones go, as the clients' checklist counts them.
+      const eligible = yield* withCommits(reachable);
+      repositories = eligible.length <= TASK_FOLDER_DEFAULT_REPOSITORIES_MAX ? eligible : [];
     } else {
       const selected = new Map<string, ProjectTrackedFolder>();
       for (const requested of input.repositories) {
@@ -805,15 +847,8 @@ const make = Effect.gen(function* () {
         }
         selected.set(folder.path, folder);
       }
-      repositories = [...selected.values()];
+      repositories = yield* withCommits([...selected.values()]);
     }
-    // A repository with no commit yet has nothing to branch from, so it is left out.
-    repositories = yield* Effect.filter(
-      repositories,
-      (folder) =>
-        git.hasCommit({ cwd: folder.path, refName: "HEAD" }).pipe(Effect.orElseSucceed(() => true)),
-      { concurrency: REPOSITORY_CONCURRENCY },
-    );
     const realTrackedRepositories = new Map(
       yield* Effect.forEach(reachable, (folder) =>
         fileSystem.realPath(folder.path).pipe(
@@ -833,6 +868,7 @@ const make = Effect.gen(function* () {
       anchor,
       repositories: repositories.map(({ name, path: folderPath }) => ({ name, path: folderPath })),
       trackedRepositories: reachable.map((folder) => folder.path),
+      laysOutFolder: layout?.create !== undefined,
       realTrackedRepositories,
     };
   });

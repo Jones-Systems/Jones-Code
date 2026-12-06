@@ -77,19 +77,19 @@ export function OrchestratorThreadScreen(props: StaticScreenProps<OrchestratorTh
                 onClose: () => navigation.goBack(),
                 actions: [
                   {
-                    accessibilityLabel: gt("Previous thread"),
+                    accessibilityLabel: gt`Previous thread`,
                     icon: "arrow.left",
                     onPress: () => open(previous),
                     disabled: !previous,
                   },
                   {
-                    accessibilityLabel: gt("Next thread"),
+                    accessibilityLabel: gt`Next thread`,
                     icon: "arrow.right",
                     onPress: () => open(next),
                     disabled: !next,
                   },
                   {
-                    accessibilityLabel: gt("Return to Orchestrator composer"),
+                    accessibilityLabel: gt`Return to Orchestrator composer`,
                     icon: "square.and.pencil",
                     onPress: () => {
                       setView("compose");

@@ -58,7 +58,7 @@ function FixtureContent({
     activityRun: null,
     localPreparing: false,
     sendQueuesBehindSetup: false,
-    followUpSent: false,
+    userMessages: [],
   });
   return <output>{result.worktreeSetup?.sequence ?? "none"}</output>;
 }

@@ -29,6 +29,7 @@ import { AuthMcpClientAccess } from "./auth.ts";
 import {
   ContextTransferId,
   EnvironmentId,
+  GitRefName,
   IsoDateTime,
   MessageId,
   NodeId,
@@ -74,6 +75,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { DelegatedTaskWorkspaceFields } from "./jones/delegatedTaskWorkspace.ts";
 import { DelegatedTaskSupervisionFields } from "./jones/delegatedTaskSupervision.ts";
 import { DelegatedTaskNativeSession } from "./jones/delegatedTaskNativeSession.ts";
+import { ScheduledTaskDiagnosticsFields } from "./jones/scheduledTaskDiagnostics.ts";
 import { DelegatedTaskLivenessFields } from "./jones/delegatedTaskLiveness.ts";
 import {
   ThreadContentEvidence,
@@ -695,6 +697,8 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
   hasMore: Schema.Boolean,
   /** null when nothing is older than the page. Missing from peers that only read forward. */
   earlierPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  /** How to read the rest of cut-off items; present only when an item has `textTruncated`. */
+  note: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
@@ -789,7 +793,9 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   runId: Schema.optional(RunId),
-  timeoutMs: Schema.optional(Schema.Finite),
+  timeoutMs: Schema.optional(Schema.Finite).annotate({
+    description: "Default 30000, max 45000.",
+  }),
   untilDelegatedWorkSettled: Schema.optional(
     Schema.Boolean.annotate({
       description:
@@ -923,7 +929,7 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
   interactionMode: Schema.optional(ProviderInteractionMode),
   /** The checkout the thread works in here, already prepared. Omit for the project root. */
   worktreePath: Schema.optional(TrimmedNonEmptyString),
-  branch: Schema.optional(TrimmedNonEmptyString),
+  branch: Schema.optional(GitRefName),
   /**
    * The thread's git work, uploaded with t3_attachment_prepare_upload: a
    * bundle of its branch and working tree. It lands in a new worktree here,
@@ -933,7 +939,7 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
     Schema.Struct({
       attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
       uploadToken: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
-      branch: Schema.NullOr(TrimmedNonEmptyString),
+      branch: Schema.NullOr(GitRefName),
       tip: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
       snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
     }),
@@ -1130,6 +1136,7 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
+  ...ScheduledTaskDiagnosticsFields,
   webhookUrl: Schema.optional(Schema.String).annotate({
     description:
       "Webhook bearer URL, returned only on task creation to callers allowed to run it. Lists and updates omit it; the user can copy it from Settings. Creation may omit it without T3 Connect remote access or run permission.",

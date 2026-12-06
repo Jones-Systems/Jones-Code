@@ -12,7 +12,7 @@ import { RepoFreshnessBlocker } from "@t3tools/contracts/jones/repoFreshness";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult } from "effect/reactivity";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ChevronRightIcon, GitBranchIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 
@@ -65,7 +65,7 @@ const blockerText = {
   fetch_or_auth_failed: msg("The remote check failed. The count is from the last verified check."),
   checkout_policy: msg("The checkout’s Git configuration requires a manual update."),
   checkout_unverified: msg("The checkout could not be verified for a safe update."),
-} satisfies Record<RepoFreshnessBlocker, ReturnType<typeof msg>>;
+} satisfies Record<RepoFreshnessBlocker, string>;
 
 function HealthRow({
   row,
@@ -89,23 +89,8 @@ function HealthRow({
       <div className="wrap-break-word font-medium">{row.projectTitle}</div>
       <div className="wrap-break-word text-muted-foreground">
         {typeof behindSinceMs === "number"
-          ? gt(
-              "{environment} · {branch} · {duration} behind · {count, plural, one {{count} commit} other {{count} commits}}",
-              {
-                environment: row.environmentLabel,
-                branch: branchName,
-                duration: formatBehindDuration(behindSinceMs, nowMs),
-                count: behindCount,
-              },
-            )
-          : gt(
-              "{environment} · {branch} · {count, plural, one {{count} commit behind} other {{count} commits behind}}",
-              {
-                environment: row.environmentLabel,
-                branch: branchName,
-                count: behindCount,
-              },
-            )}
+          ? gt`${{ environment: row.environmentLabel }} · ${{ branch: branchName }} · ${{ duration: formatBehindDuration(behindSinceMs, nowMs) }} behind · ${{ count: behindCount }} ${plural({ behindCount }, { one: "commit", other: "commits" })}`
+          : gt`${{ environment: row.environmentLabel }} · ${{ branch: branchName }} · ${{ count: behindCount }} ${plural({ behindCount }, { one: "commit behind", other: "commits behind" })}`}
       </div>
       {blocker !== null ? (
         <div className="text-muted-foreground">{m(blockerText[blocker])}</div>
@@ -171,12 +156,13 @@ function HealthToastBody({
       {checking > 0 ? (
         <p role="status" className="flex items-center gap-1.5 py-1 text-xs text-muted-foreground">
           <Spinner size="sm" aria-hidden="true" />
-          {gt(
-            "{count, plural, one {Checking {count} project…} other {Checking {count} projects…}}",
+          {gt`${plural(
+            { count: checking },
             {
-              count: checking,
+              one: part`Checking ${{ count: checking }} project…`,
+              other: part`Checking ${{ count: checking }} projects…`,
             },
-          )}
+          )}`}
         </p>
       ) : null}
       <div id={detailsId} hidden={!expanded}>
@@ -246,11 +232,14 @@ export function RepoFreshnessNotice() {
     const branch = first.localDefault.branchName;
     const count = visible.length;
     const title = visible.every((row) => row.localDefault.branchName === branch)
-      ? gt(
-          "{count, plural, one {{count} project behind or blocked on {branch}} other {{count} projects behind or blocked on {branch}}}",
-          { count, branch },
-        )
-      : gt("{count} projects behind or blocked on their default branches", { count });
+      ? gt`${plural(
+          { count },
+          {
+            one: part`${{ count }} project behind or blocked on ${{ branch }}`,
+            other: part`${{ count }} projects behind or blocked on ${{ branch }}`,
+          },
+        )}`
+      : gt`${{ count }} projects behind or blocked on their default branches`;
     const options = stackedThreadToast({
       title,
       type: "warning",

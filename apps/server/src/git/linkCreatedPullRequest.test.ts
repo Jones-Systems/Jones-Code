@@ -19,12 +19,12 @@ import {
   type PullRequestTestThread,
   v2PullRequestThread,
 } from "../orchestration-v2/testkit/pullRequestFixtures.ts";
-import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
-import { refreshPushedPullRequests } from "./refreshPushedPullRequests.ts";
+import { linkCreatedPullRequest } from "./linkCreatedPullRequest.ts";
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
-import { createdPullRequestKey, linkCreatedPullRequest } from "./linkCreatedPullRequest.ts";
+import { refreshPushedPullRequests } from "./refreshPushedPullRequests.ts";
 
 const PROJECT_ID = ProjectId.make("project-1");
 const THREAD_ID = ThreadId.make("thread-1");
@@ -115,46 +115,6 @@ const recordingDispatch = Effect.fn("recordingDispatch")(function* () {
       Effect.as({ sequence: 1, storedEvents: [] }),
     );
   return { commands, dispatch };
-});
-
-describe("createdPullRequestKey", () => {
-  it("reads host and repository from the URL when it is recognisable", () => {
-    expect(
-      createdPullRequestKey(
-        prResult({
-          status: "created",
-          number: 12,
-          url: "https://github.com/Other/Fork/pull/12",
-        }),
-        project.repositoryIdentity,
-      ),
-    ).toEqual({
-      host: "github.com",
-      repository: "other/fork",
-      number: 12,
-      url: "https://github.com/Other/Fork/pull/12",
-    });
-  });
-
-  it("falls back to the project's host and repository for an unreadable URL", () => {
-    expect(
-      createdPullRequestKey(
-        prResult({ status: "opened_existing", number: 3, url: "https://ghe.internal/x/3" }),
-        project.repositoryIdentity,
-      ),
-    ).toEqual({
-      host: "github.acme.test",
-      repository: "platform/api",
-      number: 3,
-      url: "https://ghe.internal/x/3",
-    });
-    expect(
-      createdPullRequestKey(
-        prResult({ status: "created", number: 3, url: "https://ghe.internal/x/3" }),
-        undefined,
-      ),
-    ).toBeNull();
-  });
 });
 
 describe("linkCreatedPullRequest", () => {

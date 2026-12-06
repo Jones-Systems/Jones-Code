@@ -5,7 +5,7 @@ import {
   deriveThreadFeedPresentation,
   LIVE_ACTIVITY_ROW_ID,
   type ThreadFeedEntry,
-} from "../lib/threadActivity";
+} from "@t3tools/client-runtime/work-log/thread-feed";
 
 it("updates the same mobile activity slot from connection to startup to confirmed thinking", () => {
   const startedAt = "2026-11-14T13:00:00.000Z";

@@ -76,6 +76,7 @@ vi.mock("../state/entities", () => ({
     title: "Thread",
     branch: "main",
     worktreePath: null,
+    lineage: { relationshipToParent: null },
     runtime: null,
     latestRun: state.hasCompletedRun ? { completedAt: "2026-11-25T12:00:00.000Z" } : null,
     settledOverride: state.settled ? "settled" : null,
@@ -89,6 +90,10 @@ vi.mock("../jones/settlementRestore/settlementRestore", () => ({
     recordEffect(`undo-settle:${threadRef.threadId}`);
     return AsyncResult.success(undefined);
   },
+}));
+vi.mock("../state/threadWorkspace", () => ({
+  openThreadWorkspaceDialog: () => recordEffect("move-workspace"),
+  readCanMoveThreadWorkspace: (environmentId: string) => state.granted.has(environmentId),
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
 vi.mock("../state/threads", () => ({

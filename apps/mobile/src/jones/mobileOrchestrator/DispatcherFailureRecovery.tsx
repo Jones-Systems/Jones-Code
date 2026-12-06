@@ -342,7 +342,7 @@ function DispatcherFailureCard({
       orchestratorRequest(rawText, identity.routingRequestId, undefined, answerReply, preamble);
     let text = makeText();
     if (text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
-      setRetryError(gt("The recovered request is too long to send."));
+      setRetryError(gt`The recovered request is too long to send.`);
       return;
     }
     let prepared = await prepareRetry(text);
@@ -350,13 +350,13 @@ function DispatcherFailureCard({
       preamble = "full";
       text = makeText();
       if (text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
-        setRetryError(gt("The recovered request is too long to send."));
+        setRetryError(gt`The recovered request is too long to send.`);
         return;
       }
       prepared = await prepareRetry(text);
     }
     if (prepared._tag !== "Success") {
-      setRetryError(gt("Could not prepare the dispatcher retry."));
+      setRetryError(gt`Could not prepare the dispatcher retry.`);
       return;
     }
     const next = { ...identity, preamble, ...(answerReply ? { answerReply } : {}) };
@@ -404,7 +404,7 @@ function DispatcherFailureCard({
       await editRecord((current) =>
         current.retry?.messageId === next.messageId ? { ...current, retry: undefined } : current,
       );
-      setRetryError(gt("The retry was not delivered. Check the dispatcher and try again."));
+      setRetryError(gt`The retry was not delivered. Check the dispatcher and try again.`);
     } else if (status === "accepted") {
       await editRecord((current) =>
         current.retry?.messageId === next.messageId
@@ -426,10 +426,10 @@ function DispatcherFailureCard({
     runId === undefined || runId === record.runId ? record.failure : undefined;
   const displayedFailure = failure ?? retainedFailure;
   const failureDetail = displayedFailure
-    ? failure?.message || retainedFailure?.message || gt("Failure details unavailable.")
+    ? failure?.message || retainedFailure?.message || gt`Failure details unavailable.`
     : undefined;
   const title = displayedFailure
-    ? gt("Dispatcher failed")
+    ? gt`Dispatcher failed`
     : dispatcherStatus(observation?.run?.status ?? null, observation?.run?.startedAt === null, gt);
   return (
     <OrchestratorRecoveryNotice
@@ -467,8 +467,8 @@ function DispatcherFailureCard({
                   retryTarget &&
                   scopedThreadKey(retryTarget.environmentId, retryTarget.threadId) !==
                     scopedThreadKey(record.environmentId, record.threadId)
-                    ? gt("Retry with selected dispatcher")
-                    : gt("Retry"),
+                    ? gt`Retry with selected dispatcher`
+                    : gt`Retry`,
                 disabled: busy || !canRetry,
                 onPress: () => void retryRequest(),
               },
@@ -476,15 +476,15 @@ function DispatcherFailureCard({
           : []),
         ...(displayedFailure
           ? [
-              { label: gt("Change provider/model"), onPress: () => actions.onChangeModel(record) },
-              { label: gt("Change dispatcher"), onPress: actions.onChangeDispatcher },
+              { label: gt`Change provider/model`, onPress: () => actions.onChangeModel(record) },
+              { label: gt`Change dispatcher`, onPress: actions.onChangeDispatcher },
             ]
           : []),
-        { label: gt("Open dispatcher"), onPress: () => actions.onOpenDispatcher(record) },
+        { label: gt`Open dispatcher`, onPress: () => actions.onOpenDispatcher(record) },
         ...(state.history.hasMoreHistory || deferredWork.length > 0
           ? [
               {
-                label: gt("Check routing"),
+                label: gt`Check routing`,
                 disabled: checking || state.history.loading,
                 onPress: () => void checkRouting(),
               },
@@ -502,7 +502,7 @@ function DispatcherFailureCard({
       ) : null}
       {record.retry ? (
         <Text className="text-sm text-foreground-muted">
-          {gt("Retry delivery is unconfirmed. Check the dispatcher before sending again.")}
+          {gt`Retry delivery is unconfirmed. Check the dispatcher before sending again.`}
         </Text>
       ) : displayedFailure &&
         !outcome.canRetry &&
@@ -513,17 +513,17 @@ function DispatcherFailureCard({
           historyError ||
           calls.length === 0) ? (
         <Text className="text-sm text-foreground-muted">
-          {gt("Routing is unconfirmed. Open the dispatcher to check before sending again.")}
+          {gt`Routing is unconfirmed. Open the dispatcher to check before sending again.`}
         </Text>
       ) : outcome.canRetry && !attachmentsAvailable ? (
         <Text className="text-sm text-foreground-muted">
-          {gt("Retry from the original environment to reuse the attachments.")}
+          {gt`Retry from the original environment to reuse the attachments.`}
         </Text>
       ) : null}
       {outcome.destinations.map((target) => (
         <Button
           key={scopedThreadKey(target.environmentId, target.threadId)}
-          label={gt("Open routed thread {thread}", { thread: target.threadId })}
+          label={gt`Open routed thread ${{ thread: target.threadId }}`}
           tone="text"
           size="compact"
           onPress={() => openThread(target)}
@@ -548,8 +548,8 @@ function DispatcherFailureCard({
           message={
             retryError ??
             (storageError
-              ? gt("Could not save dispatcher recovery.")
-              : gt("Could not load the original routing history."))
+              ? gt`Could not save dispatcher recovery.`
+              : gt`Could not load the original routing history.`)
           }
           tone="danger"
         />
@@ -611,12 +611,12 @@ function DispatcherRoutingCall({
   return (
     <Text className="text-sm text-foreground-muted">
       {evidence?.kind === "held"
-        ? gt("Routing is held for review.")
+        ? gt`Routing is held for review.`
         : evidence?.kind === "declined"
-          ? gt("The receiving environment declined the routing request.")
+          ? gt`The receiving environment declined the routing request.`
           : evidence?.kind === "attach-required"
-            ? gt("Routing requires an attached checkout.")
-            : gt("A routing operation is unconfirmed. Retry is paused.")}
+            ? gt`Routing requires an attached checkout.`
+            : gt`A routing operation is unconfirmed. Retry is paused.`}
     </Text>
   );
 }

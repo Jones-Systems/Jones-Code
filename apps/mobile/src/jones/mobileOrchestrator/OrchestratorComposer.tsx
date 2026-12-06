@@ -257,7 +257,7 @@ export function OrchestratorComposer(props: {
     (provider) => provider.instanceId === selection?.instanceId,
   );
   const model = provider?.models.find((candidate) => candidate.slug === selection?.model);
-  const modelName = model?.name ?? selection?.model ?? gt("Model");
+  const modelName = model?.name ?? selection?.model ?? gt`Model`;
   const modelLabel = provider?.displayName ? `${provider.displayName} · ${modelName}` : modelName;
   const descriptors = resolveProviderOptionDescriptors({
     capabilities: model?.capabilities,
@@ -283,7 +283,7 @@ export function OrchestratorComposer(props: {
     rememberComposerDraftSelection(draftKey, getComposerDraftSnapshot(draftKey).text, selection);
   const voice = useVoiceInputController({
     ownerKey: draftKey,
-    label: gt("Orchestrator"),
+    label: gt`Orchestrator`,
     readDraftMessage: () => getComposerDraftSnapshot(draftKey).text,
     selection: editorSelection ?? { start: text.length, end: text.length },
     disabled: saving || draftBlocked,
@@ -356,10 +356,13 @@ export function OrchestratorComposer(props: {
       });
   };
   const afterEditorFlush = (action: () => void) => {
-    void runComposerAction(async () => {
-      await inputRef.current?.flushPendingInput();
-      action();
-    }, gt("Could not save the current editor contents."));
+    void runComposerAction(
+      async () => {
+        await inputRef.current?.flushPendingInput();
+        action();
+      },
+      gt`Could not save the current editor contents.`,
+    );
   };
 
   const queueMessage = async (key: string) => {
@@ -379,7 +382,7 @@ export function OrchestratorComposer(props: {
       preamble,
     );
     if (request.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
-      setFeedback(gt("This request is too long to send. Shorten it and try again."));
+      setFeedback(gt`This request is too long to send. Shorten it and try again.`);
       return;
     }
     const messageId = MessageId.make(metadata.messageId);
@@ -410,10 +413,13 @@ export function OrchestratorComposer(props: {
   const send = async () => {
     if (inFlight.current || draftBlocked || voice.blocksSubmission || !canQueue) return;
     if (nativeImageSubmit.deferSend()) return;
-    await runComposerAction(async () => {
-      await inputRef.current?.flushPendingInput();
-      await queueMessage(draftKey);
-    }, gt("Could not save the message. Your draft is still here."));
+    await runComposerAction(
+      async () => {
+        await inputRef.current?.flushPendingInput();
+        await queueMessage(draftKey);
+      },
+      gt`Could not save the message. Your draft is still here.`,
+    );
   };
   const nativeImageSubmit = useSubmitAfterNativeImages({
     draftKey,
@@ -434,9 +440,9 @@ export function OrchestratorComposer(props: {
       onDismiss={() => clearThreadComposerError(draftKey)}
     />
   ) : orchestratorSubmission ? (
-    <Notice message={gt("Recovering the saved request…")} />
+    <Notice message={gt`Recovering the saved request…`} />
   ) : pending.length > unknown.length ? (
-    <Notice message={gt("Waiting to reach the dispatcher.")} />
+    <Notice message={gt`Waiting to reach the dispatcher.`} />
   ) : null;
   const quickOptions = selection && optionsKey ? descriptors.filter(isQuickModelOption) : [];
   const recoveryBlocked = saving || draftBlocked || voice.blocksSubmission || pendingImageCount > 0;
@@ -444,7 +450,7 @@ export function OrchestratorComposer(props: {
     setDismissedNotices((current) => new Set([...current, key]));
   const hideKeyboardButton = showHideKeyboard ? (
     <ComposerToolbarButton
-      accessibilityLabel={gt("Hide keyboard")}
+      accessibilityLabel={gt`Hide keyboard`}
       icon={{ ios: "keyboard.chevron.compact.down", android: "keyboard_hide" }}
       showChevron={false}
       onPress={dismissKeyboard}
@@ -468,11 +474,11 @@ export function OrchestratorComposer(props: {
                     <Button
                       label={
                         target?.title ??
-                        (dispatcherRef ? gt("Saved dispatcher") : gt("Choose dispatcher"))
+                        (dispatcherRef ? gt`Saved dispatcher` : gt`Choose dispatcher`)
                       }
                       accessibilityLabel={
                         target
-                          ? gt("Change dispatcher, currently {thread}", { thread: target.title })
+                          ? gt`Change dispatcher, currently ${{ thread: target.title }}`
                           : undefined
                       }
                       icon="point.3.connected.trianglepath.dotted"
@@ -482,7 +488,7 @@ export function OrchestratorComposer(props: {
                     />
                     {target ? (
                       <Button
-                        label={gt("Open dispatcher")}
+                        label={gt`Open dispatcher`}
                         tone="text"
                         size="compact"
                         onPress={() => openDispatcher(props.savedTarget)}
@@ -498,14 +504,14 @@ export function OrchestratorComposer(props: {
                 {/* Stays in place while dictating, so the row never reflows under the thumb. */}
                 <View className="w-32 shrink-0">
                   <Button
-                    label={gt("Send")}
+                    label={gt`Send`}
                     icon="arrow.up"
                     tone="primary"
                     fullWidth
                     loading={saving}
                     disabled={sendDisabled}
                     accessibilityHint={
-                      voice.blocksSubmission ? gt("Finish dictation to send.") : undefined
+                      voice.blocksSubmission ? gt`Finish dictation to send.` : undefined
                     }
                     onPress={() => void send()}
                   />
@@ -513,9 +519,7 @@ export function OrchestratorComposer(props: {
               </View>
               {limitedRouting && !blockedReason ? (
                 <Text className="text-sm text-foreground-muted">
-                  {gt(
-                    "This environment does not advertise Jones Code Workstreams. Thread routing depends on the dispatcher’s tools.",
-                  )}
+                  {gt`This environment does not advertise Jones Code Workstreams. Thread routing depends on the dispatcher’s tools.`}
                 </Text>
               ) : null}
               {props.setupMessage || blockedReason ? (
@@ -525,24 +529,24 @@ export function OrchestratorComposer(props: {
               ) : null}
               {props.onAddEnvironment ? (
                 <Button
-                  label={gt("Add environment")}
+                  label={gt`Add environment`}
                   size="compact"
                   onPress={props.onAddEnvironment}
                 />
               ) : null}
               {props.onCreateChat ? (
-                <Button label={gt("Create a chat")} size="compact" onPress={props.onCreateChat} />
+                <Button label={gt`Create a chat`} size="compact" onPress={props.onCreateChat} />
               ) : null}
               {offline && environmentId && runtime?.connectionState !== "connecting" && target ? (
                 <Button
-                  label={gt("Reconnect")}
+                  label={gt`Reconnect`}
                   size="compact"
                   onPress={() => void retryEnvironment(environmentId)}
                 />
               ) : null}
               {dispatcherRef && !target ? (
                 <Button
-                  label={gt("Open dispatcher")}
+                  label={gt`Open dispatcher`}
                   tone="text"
                   size="compact"
                   onPress={() => openDispatcher(dispatcherRef)}
@@ -588,16 +592,16 @@ export function OrchestratorComposer(props: {
                 return (
                   <OrchestratorRecoveryNotice
                     key={noticeKey}
-                    title={gt("Delivered · Needs clarification")}
+                    title={gt`Delivered · Needs clarification`}
                     text={request.text}
                     onOpen={openClarification}
                     actions={[
                       {
-                        label: gt("View clarification"),
+                        label: gt`View clarification`,
                         onPress: openClarification,
                       },
                       {
-                        label: gt("Open dispatcher"),
+                        label: gt`Open dispatcher`,
                         onPress: () => openDispatcher(dispatcherRef),
                       },
                     ]}
@@ -610,29 +614,29 @@ export function OrchestratorComposer(props: {
                   key={clarificationReplyKey(reply)}
                   title={
                     reply.state === "accepted"
-                      ? gt("Clarification delivered")
+                      ? gt`Clarification delivered`
                       : reply.state === "unavailable"
-                        ? gt("Clarification unavailable")
+                        ? gt`Clarification unavailable`
                         : reply.state === "issued"
-                          ? gt("Clarification delivery unconfirmed")
-                          : gt("Clarification reply saved on device")
+                          ? gt`Clarification delivery unconfirmed`
+                          : gt`Clarification reply saved on device`
                   }
                   text={reply.text}
                   detail={
                     reply.state === "unavailable"
-                      ? gt("This question is no longer available here. Your reply is still saved.")
+                      ? gt`This question is no longer available here. Your reply is still saved.`
                       : reply.state === "issued"
-                        ? gt("The original reply is kept for delivery reconciliation.")
+                        ? gt`The original reply is kept for delivery reconciliation.`
                         : reply.state === "queued"
-                          ? (blockedReason ?? gt("Waiting for dispatcher state."))
+                          ? (blockedReason ?? gt`Waiting for dispatcher state.`)
                           : undefined
                   }
-                  actions={[{ label: gt("Open dispatcher"), onPress: () => openDispatcher(reply) }]}
+                  actions={[{ label: gt`Open dispatcher`, onPress: () => openDispatcher(reply) }]}
                   onDismiss={
                     reply.state === "accepted" || reply.state === "unavailable"
                       ? () =>
                           void dismissClarificationReply(reply).catch(() =>
-                            setFeedback(gt("Could not dismiss this reply.")),
+                            setFeedback(gt`Could not dismiss this reply.`),
                           )
                       : undefined
                   }
@@ -643,17 +647,17 @@ export function OrchestratorComposer(props: {
                   {orchestratorFailure ? (
                     <OrchestratorRecoveryNotice
                       key={orchestratorFailure.messageId}
-                      title={gt("Send failed · Draft recovered")}
+                      title={gt`Send failed · Draft recovered`}
                       text={orchestratorFailure.text}
                       detail={orchestratorFailure.reason}
                       actions={[
                         {
-                          label: gt("Edit recovered draft"),
+                          label: gt`Edit recovered draft`,
                           disabled: recoveryBlocked,
                           onPress: () => inputRef.current?.focus(),
                         },
                         {
-                          label: gt("Clear message"),
+                          label: gt`Clear message`,
                           disabled: recoveryBlocked,
                           onPress: () => {
                             if (inFlight.current) return;
@@ -680,47 +684,50 @@ export function OrchestratorComposer(props: {
                 const delivered = queuedThreadDeliveryStatus(message) === "accepted";
                 const reason =
                   index > 0
-                    ? gt("Waiting for earlier requests.")
-                    : (blockedReason ?? gt("Waiting to send."));
+                    ? gt`Waiting for earlier requests.`
+                    : (blockedReason ?? gt`Waiting to send.`);
                 return (
                   <OrchestratorRecoveryNotice
                     key={message.messageId}
                     title={
                       sending
-                        ? gt("Sending")
+                        ? gt`Sending`
                         : unconfirmed
-                          ? gt("Delivery unconfirmed")
+                          ? gt`Delivery unconfirmed`
                           : delivered
-                            ? gt("Delivered to dispatcher")
-                            : gt("Saved on device")
+                            ? gt`Delivered to dispatcher`
+                            : gt`Saved on device`
                     }
                     text={recoverOrchestratorDraft(message.text)}
                     detail={
                       sending || delivered
                         ? undefined
                         : unconfirmed
-                          ? gt("The original submission is kept for delivery reconciliation.")
+                          ? gt`The original submission is kept for delivery reconciliation.`
                           : reason
                     }
                     actions={[
                       ...(message.issuance?.state === "unissued"
                         ? [
                             {
-                              label: gt("Move to draft"),
+                              label: gt`Move to draft`,
                               disabled: sending || recoveryBlocked,
                               onPress: () =>
-                                void runComposerAction(async () => {
-                                  await inputRef.current?.flushPendingInput();
-                                  const reply = await editSavedOrchestratorRequest(message);
-                                  if (reply) props.onOpenReply?.(reply);
-                                  else if (answerReply) props.onOpenOrdinaryDraft?.();
-                                  else inputRef.current?.focus();
-                                }, gt("Could not move the request. Check the dispatcher draft and queue.")),
+                                void runComposerAction(
+                                  async () => {
+                                    await inputRef.current?.flushPendingInput();
+                                    const reply = await editSavedOrchestratorRequest(message);
+                                    if (reply) props.onOpenReply?.(reply);
+                                    else if (answerReply) props.onOpenOrdinaryDraft?.();
+                                    else inputRef.current?.focus();
+                                  },
+                                  gt`Could not move the request. Check the dispatcher draft and queue.`,
+                                ),
                             },
                           ]
                         : []),
                       {
-                        label: gt("Open dispatcher"),
+                        label: gt`Open dispatcher`,
                         onPress: () => openDispatcher(dispatcherRef),
                       },
                     ]}
@@ -750,7 +757,7 @@ export function OrchestratorComposer(props: {
             <View className="flex-row items-center gap-2 rounded-xl bg-grouped-card px-3 py-2">
               <View className="min-w-0 flex-1 gap-0.5">
                 <Text className="font-t3-medium text-foreground" numberOfLines={1}>
-                  {gt("Replying to {title}", { title: answerReply.originTitle })}
+                  {gt`Replying to ${{ title: answerReply.originTitle }}`}
                 </Text>
                 {answerReply.excerpt ? (
                   <Text className="text-sm text-foreground-muted" numberOfLines={2}>
@@ -759,7 +766,7 @@ export function OrchestratorComposer(props: {
                 ) : null}
               </View>
               <Button
-                label={gt("Remove reply")}
+                label={gt`Remove reply`}
                 size="compact"
                 tone="text"
                 disabled={recoveryBlocked}
@@ -771,20 +778,21 @@ export function OrchestratorComposer(props: {
             <View className="flex-row items-center justify-between gap-2">
               <Text className="flex-1 text-sm text-foreground-muted">
                 {legacyUnconfirmedDraft
-                  ? gt(
-                      "This earlier copy is saved. Check the original submission in the dispatcher.",
-                    )
-                  : gt("Editing an unconfirmed message")}
+                  ? gt`This earlier copy is saved. Check the original submission in the dispatcher.`
+                  : gt`Editing an unconfirmed message`}
               </Text>
               <Button
-                label={gt("Discard this draft")}
+                label={gt`Discard this draft`}
                 tone="text"
                 size="compact"
                 disabled={recoveryBlocked}
                 onPress={() =>
-                  void runComposerAction(async () => {
-                    clearComposerDraft(recoveryDraftKey);
-                  }, gt("Could not close this draft."))
+                  void runComposerAction(
+                    async () => {
+                      clearComposerDraft(recoveryDraftKey);
+                    },
+                    gt`Could not close this draft.`,
+                  )
                 }
               />
             </View>
@@ -823,7 +831,7 @@ export function OrchestratorComposer(props: {
                   }
                 />
                 <Text className="text-xs text-foreground-muted">
-                  {gt("The dispatcher can give the destination a reference to these attachments.")}
+                  {gt`The dispatcher can give the destination a reference to these attachments.`}
                 </Text>
               </View>
             ) : null}
@@ -859,7 +867,7 @@ export function OrchestratorComposer(props: {
               onPasteImagesPending={(delta) => setPendingImageCount((count) => count + delta)}
               readResetGeneration={readResetGeneration}
               readOnly={saving || draftBlocked || voice.freezesEditor}
-              placeholder={gt("What should I route?")}
+              placeholder={gt`What should I route?`}
               enterBehavior="newline"
               contentInsetVertical={8}
               style={{ height: editorHeight }}
@@ -901,7 +909,7 @@ export function OrchestratorComposer(props: {
                     {target ? (
                       <ComposerInlineControl
                         label={modelLabel}
-                        accessibilityLabel={gt("Choose dispatcher model")}
+                        accessibilityLabel={gt`Choose dispatcher model`}
                         maxWidth="100%"
                         onPress={() => openModelPicker(props.savedTarget)}
                       />
@@ -916,7 +924,7 @@ export function OrchestratorComposer(props: {
                     onCancel={voice.cancel}
                   />
                   <ComposerActionButton
-                    accessibilityLabel={gt("Send")}
+                    accessibilityLabel={gt`Send`}
                     icon="arrow.up"
                     variant="primary"
                     disabled={sendDisabled || saving}
@@ -980,19 +988,19 @@ export function OrchestratorComposer(props: {
           draftsLoaded={draftsLoaded}
           waitReason={
             offline
-              ? gt("Waiting for connection.")
+              ? gt`Waiting for connection.`
               : !canOperate
-                ? gt("Waiting for permission to send replies.")
+                ? gt`Waiting for permission to send replies.`
                 : !config
-                  ? gt("Waiting for dispatcher configuration.")
+                  ? gt`Waiting for dispatcher configuration.`
                   : null
           }
           status={clarification.status}
           structuredWaitReason={
             offline
-              ? gt("Waiting for connection.")
+              ? gt`Waiting for connection.`
               : !canOperate
-                ? gt("This connection cannot submit answers.")
+                ? gt`This connection cannot submit answers.`
                 : null
           }
           structuredSubmitting={clarification.structuredSubmitting}

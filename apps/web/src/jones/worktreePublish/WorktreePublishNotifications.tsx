@@ -68,8 +68,8 @@ function EnvironmentWorktreePublishNotifications({
               type: "info",
               title:
                 pending === 1
-                  ? gt("Worktree publish request on {label}", { label })
-                  : gt("{pending} worktree publish requests on {label}", { pending, label }),
+                  ? gt`Worktree publish request on ${{ label }}`
+                  : gt`${{ pending }} worktree publish requests on ${{ label }}`,
               description: (
                 <span className="flex flex-col gap-1 text-xs">
                   <span>

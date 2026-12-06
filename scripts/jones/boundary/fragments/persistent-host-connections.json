@@ -7,12 +7,8 @@
     "packages/ssh/src/jones/persistentRemoteLifecycle.test.ts",
     "packages/ssh/src/jones/persistentRemoteLifecycle.ts"
   ],
-  "hookPaths": [
-    "apps/desktop/src/ssh/DesktopSshEnvironment.test.ts",
-    "apps/desktop/src/ssh/DesktopSshEnvironment.ts",
-    "packages/ssh/src/tunnel.ts"
-  ],
-  "tombstones": [],
+  "hookPaths": ["apps/desktop/src/ssh/DesktopSshEnvironment.ts", "packages/ssh/src/tunnel.ts"],
+  "tombstones": ["apps/desktop/src/ssh/DesktopSshEnvironment.test.ts"],
   "allowedImports": [
     {
       "from": "packages/ssh/src/tunnel.ts",

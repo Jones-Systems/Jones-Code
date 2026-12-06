@@ -33,7 +33,7 @@ export function PersonalWorkstreamVisibleThreads({
           type="text"
           inputMode="numeric"
           tabIndex={-1}
-          aria-label={gt("Visible threads count")}
+          aria-label={gt`Visible threads count`}
           className="h-6 w-9 rounded-md border border-border bg-input/50 px-1 text-center text-xs tabular-nums outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
           value={draft ?? String(limit)}
           onChange={(event) => setDraft(event.currentTarget.value)}
@@ -56,7 +56,7 @@ export function PersonalWorkstreamVisibleThreads({
         <Menu.RadioGroup
           value={String(limit)}
           className="flex items-center gap-0.5"
-          aria-label={gt("Default visible threads")}
+          aria-label={gt`Default visible threads`}
         >
           {PERSONAL_THREAD_LIMITS.map((value, index) => (
             <span key={value} className="contents">

@@ -105,10 +105,12 @@ it.live(
                 cwd,
                 model: selection.model,
                 excludeTurns: true,
+                // A resume loads the thread at the selected effort; a later turn/start effort is ignored.
                 config: {
                   "tools.update_plan.enabled": true,
                   mcp_optional_startup_grace_ms: 10000,
                   "features.concurrent_reasoning_summaries": true,
+                  model_reasoning_effort: "medium",
                 },
               },
             },

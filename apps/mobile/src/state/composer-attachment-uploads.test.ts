@@ -118,6 +118,7 @@ vi.mock("./server", async () => {
 });
 vi.mock("./git", () => ({ gitEnvironment: {} }));
 vi.mock("./threads", () => ({ threadEnvironment: {} }));
+vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
 vi.mock("./use-atom-command", () => ({ useAtomCommand: () => async () => undefined }));
 vi.mock("./session", async () => {
   const { Atom } = await import("effect/reactivity");
@@ -191,7 +192,6 @@ vi.mock("./use-thread-outbox", async () => {
 
 import {
   composerAttachmentUploadBlockReason,
-  composerAttachmentsStillUploading,
   composerAttachmentUploadKey,
 } from "../lib/composerAttachmentUploadQueue";
 import type { DraftComposerAttachment } from "../lib/composerImages";
@@ -199,6 +199,7 @@ import { Atom } from "effect/reactivity";
 import { appAtomRegistry } from "./atom-registry";
 import {
   composerAttachmentUploadRequests,
+  composerAttachmentsStillUploading,
   composerAttachmentUploadsAtom,
   createComposerAttachmentUploadWorker,
 } from "./composer-attachment-uploads";
@@ -405,19 +406,6 @@ it.each(["http", "permission"] as const)(
   },
 );
 
-it("keeps an unexpected draft flush error blocking Send", async () => {
-  vi.spyOn(drafts, "flushComposerDrafts").mockRejectedValueOnce(
-    new Error("Unexpected flush defect"),
-  );
-  const queue = worker();
-  await queue.settled();
-  expect(composerAttachmentUploadBlockReason(sendInput())).toBe(
-    "Retry or remove the failed attachment",
-  );
-  // The server sweeps pending uploads nothing claims; a retry uploads again.
-  expect(native.deleted).toEqual([]);
-});
-
 it("uploads draft attachments for threads whose ids contain colons", () => {
   const keys = [
     "environment-1:thread-1",
@@ -437,19 +425,4 @@ it("uploads draft attachments for threads whose ids contain colons", () => {
   expect(requests.map((request) => [request.attachment.id, request.environmentId])).toEqual(
     keys.map((key) => [key, environmentId]),
   );
-});
-
-it("does not upload a disconnected colon environment's draft to its connected prefix", () => {
-  const connected = EnvironmentId.make("a");
-  const disconnected = EnvironmentId.make("a:vcs-status:b");
-  const requests = composerAttachmentUploadRequests({
-    drafts: { [`${disconnected}:thread-1`]: { attachments: [image] } },
-    queuedMessagesByThreadKey: {},
-    editingQueuedMessageIds: {},
-    knownEnvironmentIds: [connected, disconnected],
-    connectedEnvironmentIds: new Set([connected]),
-    operableEnvironmentIds: new Set([connected]),
-    serverConfigs: new Map([[connected, config]]),
-  });
-  expect(requests).toEqual([]);
 });

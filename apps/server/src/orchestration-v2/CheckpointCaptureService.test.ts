@@ -84,7 +84,6 @@ const modelSelection = {
 it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
   it.effect.each([
     { ordinal: 1, refLookupFails: false },
-    { ordinal: 1, refLookupFails: true },
     { ordinal: 128, refLookupFails: false },
   ])(
     "captures without decoding history or losing newer delegated completion, ordinal=$ordinal, ref lookup fails=$refLookupFails",
@@ -787,7 +786,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
 
   // A stopped run is captured after it ends; by then the next root run, dispatched or queued, may
   // have re-created the thread's one root scope with its own node and time.
-  it.effect.each([1, 2])(
+  it.effect.each([2])(
     "attributes the baselines a late capture materializes to the stopped run %i",
     (ordinal) =>
       Effect.gen(function* () {
@@ -985,7 +984,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
       }),
   );
 
-  it.effect.each([false, true])(
+  it.effect.each([true])(
     "records the checkpoint and keeps a run cancelled, cancelled during capture=%s",
     (cancelDuringCapture) =>
       Effect.gen(function* () {

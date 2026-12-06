@@ -31,7 +31,8 @@ interface PendingUserInputPanelProps {
   respondingRequestIds: RuntimeRequestId[];
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
-  onToggleOption: (questionId: string, optionValue: string) => void;
+  /** False when the option could not be taken; the panel then neither selects nor advances. */
+  onToggleOption: (questionId: string, optionValue: string) => boolean;
   onChangeCustomAnswer?: (questionId: string, value: string) => void;
   onPrevious?: () => void;
   onSelectQuestion?: ((index: number) => void) | undefined;
@@ -104,7 +105,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   isResponding: boolean;
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
-  onToggleOption: (questionId: string, optionValue: string) => void;
+  onToggleOption: (questionId: string, optionValue: string) => boolean;
   onChangeCustomAnswer: (questionId: string, value: string) => void;
   onPrevious: () => void;
   onSelectQuestion?: ((index: number) => void) | undefined;
@@ -183,7 +184,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       .join(" "),
   );
   const questionTextAlign = promptDirection === "rtl" ? "text-right" : "text-left";
-  const dismissLabel = gt("Dismiss question without answering");
+  const dismissLabel = gt`Dismiss question without answering`;
 
   return (
     <ComposerBanner.Scroll>
@@ -199,8 +200,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
             render={<button type="button" />}
             title={
               isCollapsed
-                ? gt("Show the question and its options")
-                : gt("Hide the question and its options")
+                ? gt`Show the question and its options`
+                : gt`Hide the question and its options`
             }
             data-pending-user-input-toggle={isCollapsed ? "collapsed" : "expanded"}
             className="flex min-w-0 flex-1 basis-32 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"

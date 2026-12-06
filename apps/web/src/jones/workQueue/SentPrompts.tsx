@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useGT } from "gt-react";
+import { part, plural, useGT } from "gt-react";
 import { usePromptTime } from "./PromptRow";
 
 export interface ConfirmedSentPrompt {
@@ -85,10 +85,13 @@ export function SentPrompts({
       ) : null}
       {state.remembered ? (
         <p className="text-sm text-muted-foreground">
-          {gt(
-            "{count, plural, =1 {1 prompt was confirmed handed off earlier and is no longer in the queue sample. It is not counted as confirmed here.} other {{count} prompts were confirmed handed off earlier and are no longer in the queue sample. They are not counted as confirmed here.}}",
+          {gt`${plural(
             { count: state.remembered },
-          )}
+            {
+              "=1": part`1 prompt was confirmed handed off earlier and is no longer in the queue sample. It is not counted as confirmed here.`,
+              other: part`${{ count: state.remembered }} prompts were confirmed handed off earlier and are no longer in the queue sample. They are not counted as confirmed here.`,
+            },
+          )}`}
         </p>
       ) : null}
       {children}

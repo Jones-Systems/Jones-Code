@@ -49,6 +49,7 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "../../orchestration-v2/ProviderEventIngestor.ts";
 import * as Manager from "../../orchestration-v2/ProviderSessionManager.ts";
+import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as StartAdmission from "../provider/StartAdmission.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
@@ -429,6 +430,7 @@ const fixture = <A, E>(
           CommandOutputHub.layer.pipe(Layer.provideMerge(sink)),
           registry,
           McpProviderSessions.layer,
+          ThreadCommandExecutor.layer,
           // These unused capabilities die on invocation. No fake ingestion or MCP
           // result substitutes for the actual journal/manager/EventSink/SQL path.
           Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({}),

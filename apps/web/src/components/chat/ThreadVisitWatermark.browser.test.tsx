@@ -1,4 +1,3 @@
-import { claimThreadOpen } from "@t3tools/client-runtime/state/thread-search";
 import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -40,6 +39,7 @@ vi.mock(import("../../connection/catalog"), async (original) => {
 
 import { ThreadVisitWatermark } from "./ThreadVisitWatermark";
 import * as Effect from "effect/Effect";
+import { claimThreadOpen } from "@t3tools/client-runtime/state/thread-search";
 
 // Kept alive so a shell set before its tracker mounts is still there when it does.
 const shellAtom = Atom.family((_key: string) => Atom.make<unknown>(null).pipe(Atom.keepAlive));
@@ -50,8 +50,6 @@ const sessionGeneration = Atom.family((_environmentId: string) =>
 
 const NOW = Date.parse("2026-01-04T00:00:00.000Z");
 const ENVIRONMENT = EnvironmentId.make("environment-visit-watermark");
-const threadA: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("a") };
-const threadB: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("b") };
 
 function setShell(ref: ScopedThreadRef, updatedAt: string) {
   appAtomRegistry.set(shellAtom(shellKey(ref)), {
@@ -68,6 +66,8 @@ function visitedThreadIds() {
     ([, input]) => (input as { input: { threadId: string } }).input.threadId,
   );
 }
+const threadA: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("a") };
+const threadB: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("b") };
 
 it("records each thread after its own visible focused dwell when switching threads", async () => {
   mocks.visitRun.mockReset();
@@ -80,9 +80,6 @@ it("records each thread after its own visible focused dwell when switching threa
   const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
   try {
-    // A palette pick already sent B's open with its query, so B's visit is a plain watermark advance.
-    claimThreadOpen(threadB.environmentId, threadB.threadId, NOW);
-
     await using screen = await render(
       <AppAtomRegistryProvider>
         <ThreadVisitWatermark threadRef={threadA} />
@@ -100,6 +97,9 @@ it("records each thread after its own visible focused dwell when switching threa
       },
     ]);
 
+    // A palette pick already sent B's open with its query, so B's visit is a plain watermark advance.
+    // The open dedupe only covers the thread opened last, so the pick comes right before B shows.
+    claimThreadOpen(threadB.environmentId, threadB.threadId, NOW);
     await screen.rerender(
       <AppAtomRegistryProvider>
         <ThreadVisitWatermark threadRef={threadB} />

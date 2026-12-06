@@ -6,7 +6,7 @@ import { Gesture } from "react-native-gesture-handler";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 
-import type { PendingUserInput } from "../../lib/threadActivity";
+import type { PendingUserInput } from "@t3tools/client-runtime/work-log/thread-feed";
 
 interface TestPan {
   end?: (event: { translationX: number; translationY: number }, success: boolean) => void;

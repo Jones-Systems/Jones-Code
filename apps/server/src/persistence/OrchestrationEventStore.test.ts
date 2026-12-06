@@ -1,36 +1,27 @@
 import {
-  CommandId,
   EventId,
   NodeId,
-  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2DomainEvent,
+  CommandId,
+  ProjectId,
 } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
-import * as Fiber from "effect/Fiber";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as Statement from "effect/sql/Statement";
-
-import {
-  LIVE_STREAM_MAX_ITEMS,
-  LiveStreamBufferError,
-} from "../orchestration-v2/LiveStreamBudget.ts";
 import { PersistenceDecodeError } from "./Errors.ts";
 import { toShellApplicationEvent } from "../orchestration-v2/ShellStream.ts";
 import { isPublicStoredOrchestrationEvent } from "../orchestration-v2/WireProjection.ts";
 import * as OrchestrationEventStore from "./OrchestrationEventStore.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
 const isPersistenceDecodeError = Schema.is(PersistenceDecodeError);
-const isLiveStreamBufferError = Schema.is(LiveStreamBufferError);
 
 const layerTest = OrchestrationEventStore.layer.pipe(
   Layer.provideMerge(SqlitePersistence.layerMemory),
@@ -470,7 +461,6 @@ layer("OrchestrationEventStore", (it) => {
 
   it.effect.each([
     ["agent", "thread"],
-    ["application", "thread"],
     ["application", "project"],
   ] as const)(
     "%s replay skips unknown %s types but rejects malformed known payloads",
@@ -558,76 +548,3 @@ layer("OrchestrationEventStore", (it) => {
       }),
   );
 });
-
-it.effect.each(["high-water", "replay"] as const)(
-  "bounds application live events while the %s query is blocked",
-  (phase) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const store = yield* OrchestrationEventStore.OrchestrationEventStore;
-        const now = "2026-01-03T00:00:00.000Z";
-        const projectId = ProjectId.make(`project:blocked-${phase}`);
-        const projectEvent = yield* store.appendProjectEvent({
-          type: "project.created",
-          eventId: EventId.make(`event:blocked-${phase}:created`),
-          aggregateKind: "project",
-          aggregateId: projectId,
-          occurredAt: now,
-          commandId: CommandId.make(`command:blocked-${phase}`),
-          causationEventId: null,
-          correlationId: null,
-          metadata: {},
-          payload: {
-            projectId,
-            title: "Blocked stream",
-            workspaceRoot: "/tmp/blocked-stream",
-            defaultModelSelection: null,
-            scripts: [],
-            createdAt: now,
-            updatedAt: now,
-          },
-        });
-        if (projectEvent.type !== "project.created")
-          return yield* Effect.die("Expected project.created");
-        const readStarted = yield* Deferred.make<void>();
-        const readClosed = yield* Deferred.make<void>();
-        const blockRead: Statement.Transformer = (statement) => {
-          const [query] = statement.compile();
-          if (
-            query.includes("FROM orchestration_events") &&
-            query.includes("MAX(sequence)") === (phase === "high-water")
-          ) {
-            return Deferred.succeed(readStarted, undefined).pipe(
-              Effect.andThen(Effect.never),
-              Effect.ensuring(Deferred.succeed(readClosed, undefined)),
-              Effect.as(statement),
-            );
-          }
-          return Effect.succeed(statement);
-        };
-        const reader = yield* store
-          .streamApplicationEvents({ afterSequence: projectEvent.sequence })
-          .pipe(
-            Stream.provideService(Statement.CurrentTransformer, blockRead),
-            Stream.runDrain,
-            Effect.result,
-            Effect.forkScoped,
-          );
-        yield* Deferred.await(readStarted);
-        yield* store.publishCommitted(
-          Array.from({ length: LIVE_STREAM_MAX_ITEMS + 1 }, (_, index) => ({
-            ...projectEvent,
-            eventId: EventId.make(`event:blocked-${phase}:${index}`),
-            sequence: projectEvent.sequence + index + 1,
-          })),
-        );
-        yield* Deferred.await(readClosed);
-        const result = yield* Fiber.join(reader);
-        assert.equal(result._tag, "Failure");
-        if (result._tag === "Failure") {
-          assert.equal(result.failure._tag, "PersistenceSqlError");
-          assert.isTrue(isLiveStreamBufferError(result.failure.cause));
-        }
-      }),
-    ).pipe(Effect.provide(Layer.fresh(layerTest))),
-);

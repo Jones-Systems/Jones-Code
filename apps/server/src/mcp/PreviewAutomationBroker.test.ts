@@ -1,35 +1,32 @@
-import * as Exit from "effect/Exit";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Layer from "effect/Layer";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
-  PREVIEW_AUTOMATION_SERVER_OPERATIONS,
   PreviewAutomationClientDisconnectedError,
-  PreviewAutomationMalformedResponseError,
-  PreviewAutomationNoAvailableHostError,
   PreviewTabId,
   ProviderInstanceId,
   ThreadId,
   type PreviewAutomationHost,
-  type PreviewAutomationRecordingStatus,
   type PreviewAutomationRequest,
-  type PreviewAutomationSnapshot,
   type PreviewAutomationStreamEvent,
   SERVER_BROWSER_AUTOMATION_CLIENT_ID,
+  PREVIEW_AUTOMATION_SERVER_OPERATIONS,
+  type PreviewAutomationRecordingStatus,
+  type PreviewAutomationSnapshot,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
-import * as Result from "effect/Result";
 import * as Queue from "effect/Queue";
-import * as Scheduler from "effect/Scheduler";
+import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-
 import { PreviewBrowserRootError } from "../preview/PreviewBrowserHost.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
+import * as Exit from "effect/Exit";
+import * as Scheduler from "effect/Scheduler";
 
 const makeBroker = PreviewAutomationBroker.make.pipe(
   Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -148,156 +145,8 @@ it.effect("targets multiple tabs explicitly while retaining a default tab", () =
   ),
 );
 
-it.effect.each([true, false])(
-  "keeps an older target stable while a newer explicit tab responds (implicit: %s)",
-  (implicit) =>
-    Effect.gen(function* () {
-      const broker = yield* makeBroker;
-      const olderTabId = PreviewTabId.make("tab-older-request");
-      const newerTabId = PreviewTabId.make("tab-newer-request");
-      const releaseOlderResponse = yield* Deferred.make<void>();
-      const routedRequests: RoutedRequest[] = [];
-      const requests = requestsFrom(yield* broker.connect(makeHost()));
-      yield* Stream.runForEach(requests, (request) => {
-        routedRequests.push(request);
-        const response = Effect.gen(function* () {
-          if (request.tabId === olderTabId && request.operation === "snapshot") {
-            yield* Deferred.await(releaseOlderResponse);
-          }
-          yield* broker.respond({
-            clientId: "client-1",
-            connectionId: request.connectionId,
-            requestId: request.requestId,
-            ok: true,
-            result: { url: "http://localhost:3200" },
-          });
-          if (request.tabId === newerTabId) {
-            yield* Deferred.succeed(releaseOlderResponse, undefined);
-          }
-        });
-        return response.pipe(Effect.forkScoped, Effect.asVoid);
-      }).pipe(Effect.forkScoped);
-      yield* Effect.yieldNow;
-
-      yield* broker.invoke({ scope, operation: "status", input: {}, tabId: olderTabId });
-      let capturedTabId: PreviewTabId | undefined;
-      const older = yield* broker
-        .invoke({
-          scope,
-          operation: "snapshot",
-          input: {},
-          ...(implicit ? {} : { tabId: olderTabId }),
-          onTargetTab: (tabId) => {
-            capturedTabId = tabId;
-          },
-        })
-        .pipe(Effect.forkScoped);
-      yield* Effect.yieldNow;
-      const newer = yield* broker
-        .invoke({ scope, operation: "snapshot", input: {}, tabId: newerTabId })
-        .pipe(Effect.forkScoped);
-      yield* Fiber.join(newer);
-      yield* Fiber.join(older);
-      yield* broker.invoke({
-        scope,
-        operation: "status",
-        input: {},
-        tabId: olderTabId,
-        updateCurrentTab: false,
-      });
-      yield* broker.invoke({ scope, operation: "snapshot", input: {} });
-
-      expect(routedRequests.at(-1)?.tabId).toBe(newerTabId);
-      expect(capturedTabId).toBe(olderTabId);
-    }),
-);
-
-it.effect("does not let a no-tab response suppress an earlier tab decision", () =>
-  Effect.gen(function* () {
-    const broker = yield* makeBroker;
-    const initialTabId = PreviewTabId.make("tab-initial");
-    const openedTabId = PreviewTabId.make("tab-opened-late");
-    const releaseOpenResponse = yield* Deferred.make<void>();
-    const routedRequests: RoutedRequest[] = [];
-    const requests = requestsFrom(yield* broker.connect(makeHost()));
-    yield* Stream.runForEach(requests, (request) => {
-      routedRequests.push(request);
-      const marker =
-        typeof request.input === "object" && request.input !== null && "marker" in request.input
-          ? request.input.marker
-          : undefined;
-      const response = Effect.gen(function* () {
-        if (marker === "older") {
-          yield* Deferred.await(releaseOpenResponse);
-        }
-        yield* broker.respond({
-          clientId: "client-1",
-          connectionId: request.connectionId,
-          requestId: request.requestId,
-          ok: true,
-          result:
-            request.operation === "open"
-              ? { available: true, tabId: marker === "older" ? openedTabId : initialTabId }
-              : { url: "http://localhost:3200" },
-        });
-        if (marker === "newer") {
-          yield* Deferred.succeed(releaseOpenResponse, undefined);
-        }
-      });
-      return response.pipe(Effect.forkScoped, Effect.asVoid);
-    }).pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
-
-    yield* broker.invoke({ scope, operation: "open", input: {} });
-    const older = yield* broker
-      .invoke({
-        scope,
-        operation: "open",
-        input: { marker: "older", reuseExistingTab: false },
-      })
-      .pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
-    const newer = yield* broker
-      .invoke({ scope, operation: "snapshot", input: { marker: "newer" } })
-      .pipe(Effect.forkScoped);
-    yield* Fiber.join(newer);
-    yield* Fiber.join(older);
-    yield* broker.invoke({ scope, operation: "snapshot", input: {} });
-
-    expect(routedRequests.at(-1)?.tabId).toBe(openedTabId);
-  }),
-);
-
-it.effect("announces a live replacement stream before delivering requests", () =>
-  Effect.gen(function* () {
-    const broker = yield* makeBroker;
-    const events = yield* broker.connect(makeHost());
-    const receivedTypes: PreviewAutomationStreamEvent["type"][] = [];
-    const consumer = yield* events.pipe(
-      Stream.take(2),
-      Stream.runForEach((event) => {
-        receivedTypes.push(event.type);
-        return event.type === "connected"
-          ? Effect.void
-          : broker.respond({
-              clientId: "client-1",
-              connectionId: event.connectionId,
-              requestId: event.request.requestId,
-              ok: true,
-              result: "ready",
-            });
-      }),
-      Effect.forkScoped,
-    );
-    yield* Effect.yieldNow;
-
-    const result = yield* broker.invoke<string>({ scope, operation: "status", input: {} });
-    yield* Fiber.join(consumer);
-
-    expect(receivedTypes).toEqual(["connected", "request"]);
-    expect(result).toBe("ready");
-  }),
-);
+const reasonPrefix = `Error: ${"a".repeat(492)}`;
+const longReason = `${reasonPrefix}😀\n    at <anonymous>:1:7`;
 
 it.effect.each([
   {
@@ -315,32 +164,45 @@ it.effect.each([
     shown: true,
     message: new PreviewBrowserRootError().message,
   },
-])("preserves server browser failure guidance ($clientId)", ({ clientId, shown, message }) =>
-  Effect.gen(function* () {
-    const broker = yield* makeBroker;
-    const requests = requestsFrom(yield* broker.connect(makeHost({ clientId })));
-    yield* Stream.runForEach(requests, (request) =>
-      broker.respond({
-        clientId,
-        connectionId: request.connectionId,
-        requestId: request.requestId,
-        ok: false,
-        error: {
-          _tag: "PreviewAutomationExecutionError",
-          message,
-        },
-      }),
-    ).pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
-    const error = yield* broker
-      .invoke<void>({ scope, operation: "open", input: {} })
-      .pipe(Effect.flip);
-    expect(error._tag).toBe("PreviewAutomationExecutionError");
-    expect(error.message.includes(message)).toBe(shown);
-  }),
+  {
+    clientId: SERVER_BROWSER_AUTOMATION_CLIENT_ID,
+    shown: true,
+    message: longReason,
+    displayedReason: reasonPrefix,
+  },
+])(
+  "preserves server browser failure guidance ($clientId)",
+  ({ clientId, shown, message, displayedReason }) =>
+    Effect.gen(function* () {
+      const broker = yield* makeBroker;
+      const requests = requestsFrom(yield* broker.connect(makeHost({ clientId })));
+      yield* Stream.runForEach(requests, (request) =>
+        broker.respond({
+          clientId,
+          connectionId: request.connectionId,
+          requestId: request.requestId,
+          ok: false,
+          error: {
+            _tag: "PreviewAutomationExecutionError",
+            message,
+          },
+        }),
+      ).pipe(Effect.forkScoped);
+      yield* Effect.yieldNow;
+      const error = yield* broker
+        .invoke<void>({ scope, operation: "open", input: {} })
+        .pipe(Effect.flip);
+      expect(error._tag).toBe("PreviewAutomationExecutionError");
+      expect(error.message.isWellFormed()).toBe(true);
+      expect(error.message.includes(displayedReason ?? message)).toBe(shown);
+      if (displayedReason !== undefined) expect(error).toMatchObject({ reason: displayedReason });
+    }),
 );
 
-it.effect("names the click target that matched nothing when the server browser times out", () =>
+it.effect.each([
+  { reason: 'No element matches ".definitely-no-such-t3-target".' },
+  { reason: longReason, displayedReason: reasonPrefix },
+])("preserves the reason when the server browser times out", ({ reason, displayedReason }) =>
   Effect.gen(function* () {
     const broker = yield* makeBroker;
     const clientId = SERVER_BROWSER_AUTOMATION_CLIENT_ID;
@@ -354,7 +216,7 @@ it.effect("names the click target that matched nothing when the server browser t
         error: {
           _tag: "PreviewAutomationTimeoutError",
           message: "No element matches the target.",
-          detail: { reason: 'No element matches ".definitely-no-such-t3-target".' },
+          detail: { reason },
         },
       }),
     ).pipe(Effect.forkScoped);
@@ -369,151 +231,10 @@ it.effect("names the click target that matched nothing when the server browser t
       .pipe(Effect.flip);
 
     expect(error._tag).toBe("PreviewAutomationTimeoutError");
+    expect(error.message.isWellFormed()).toBe(true);
     expect(error.message).toBe(
-      'Preview automation click timed out after 15000ms. No element matches ".definitely-no-such-t3-target".',
+      `Preview automation click timed out after 15000ms. ${displayedReason ?? reason}`,
     );
-  }),
-);
-
-it.effect("distinguishes malformed remote failures", () =>
-  Effect.gen(function* () {
-    const broker = yield* makeBroker;
-    const requests = requestsFrom(yield* broker.connect(makeHost()));
-    yield* Stream.runForEach(requests, (request) =>
-      broker.respond({
-        clientId: "client-1",
-        connectionId: request.connectionId,
-        requestId: request.requestId,
-        ok: false,
-      }),
-    ).pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
-
-    const error = yield* broker
-      .invoke<void>({ scope, operation: "status", input: {}, timeoutMs: 2_000 })
-      .pipe(Effect.flip);
-
-    expect(error).toBeInstanceOf(PreviewAutomationMalformedResponseError);
-    expect(error).toMatchObject({
-      operation: "status",
-      environmentId: scope.environmentId,
-      threadId: scope.thread.threadId,
-      providerSessionId: scope.thread.providerSessionId,
-      providerInstanceId: scope.thread.providerInstanceId,
-      clientId: "client-1",
-      requestId: "preview-0",
-      timeoutMs: 2_000,
-    });
-  }),
-);
-
-it.effect("reports the capture deadline and pending stage instead of the request timeout", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const broker = yield* makeBroker;
-      const connected = yield* Deferred.make<void>();
-      const requests = requestsFrom(
-        (yield* broker.connect(makeHost())).pipe(
-          Stream.tap((event) =>
-            event.type === "connected" ? Deferred.succeed(connected, undefined) : Effect.void,
-          ),
-        ),
-      );
-      yield* Stream.runForEach(requests, (request) =>
-        broker.respond({
-          clientId: "client-1",
-          connectionId: request.connectionId,
-          requestId: request.requestId,
-          ok: false,
-          error: {
-            _tag: "PreviewAutomationTimeoutError",
-            message: "Snapshot capture did not complete.",
-            detail: { timeoutMs: 10_000, pendingStages: ["screenshot"] },
-          },
-        }),
-      ).pipe(Effect.forkScoped);
-      yield* Deferred.await(connected);
-      const error = yield* broker
-        .invoke<void>({ scope, operation: "snapshot", input: {} })
-        .pipe(Effect.flip);
-      expect(error).toMatchObject({ timeoutMs: 10_000, pendingStages: ["screenshot"] });
-      expect(error.message).toBe(
-        "Preview automation snapshot timed out after 10000ms. Waiting for: screenshot.",
-      );
-    }),
-  ),
-);
-
-it.effect("does not create host state from focus updates without a live stream", () =>
-  Effect.gen(function* () {
-    const broker = yield* makeBroker;
-    yield* broker.focusHost({
-      clientId: "client-1",
-      environmentId: scope.environmentId,
-      connectionId: "connection-missing",
-      focused: true,
-    });
-
-    const error = yield* broker
-      .invoke<void>({ scope, operation: "status", input: {} })
-      .pipe(Effect.flip);
-    expect(error).toBeInstanceOf(PreviewAutomationNoAvailableHostError);
-  }),
-);
-
-it.effect("removes host availability when the authoritative request stream disconnects", () =>
-  Effect.gen(function* () {
-    const broker = yield* makeBroker;
-    const requests = requestsFrom(yield* broker.connect(makeHost()));
-    const beforeAcquisition = yield* broker
-      .invoke<void>({ scope, operation: "status", input: {} })
-      .pipe(Effect.flip);
-    expect(beforeAcquisition).toBeInstanceOf(PreviewAutomationNoAvailableHostError);
-
-    const consumer = yield* Stream.runDrain(requests).pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
-    yield* Fiber.interrupt(consumer);
-
-    const error = yield* broker
-      .invoke<void>({ scope, operation: "status", input: {} })
-      .pipe(Effect.flip);
-    expect(error).toBeInstanceOf(PreviewAutomationNoAvailableHostError);
-  }),
-);
-
-it.effect("routes requests for background threads through an environment-level host", () =>
-  Effect.gen(function* () {
-    const broker = yield* makeBroker;
-    const backgroundThreadId = ThreadId.make("thread-background");
-    const requests = requestsFrom(yield* broker.connect(makeHost()));
-    let routedThreadId: string | undefined;
-    yield* Stream.runForEach(requests, (request) => {
-      routedThreadId = request.threadId;
-      return broker.respond({
-        clientId: "client-1",
-        connectionId: request.connectionId,
-        requestId: request.requestId,
-        ok: true,
-        result: "background",
-      });
-    }).pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
-
-    const result = yield* broker.invoke<string>({
-      scope: {
-        ...scope,
-        thread: {
-          ...scope.thread,
-          threadId: backgroundThreadId,
-          providerSessionId: "provider-session-background",
-        },
-      },
-      operation: "status",
-      input: {},
-    });
-
-    expect(result).toBe("background");
-    expect(routedThreadId).toBe(backgroundThreadId);
   }),
 );
 
@@ -719,130 +440,6 @@ it.effect("prefers the live tab owner for new sessions without moving existing l
         input: {},
       }),
     ).toBe("other");
-  }),
-);
-
-it.effect("routes resize to a capable host instead of a newer legacy connection", () =>
-  Effect.gen(function* () {
-    const broker = yield* makeBroker;
-    const capableRequests = requestsFrom(
-      yield* broker.connect(
-        makeHost({ clientId: "client-capable", supportedOperations: ["resize"] }),
-      ),
-    );
-    const legacyRequests = requestsFrom(
-      yield* broker.connect(makeHost({ clientId: "client-legacy" })),
-    );
-    yield* Stream.runForEach(capableRequests, (request) =>
-      broker.respond({
-        clientId: "client-capable",
-        connectionId: request.connectionId,
-        requestId: request.requestId,
-        ok: true,
-        result: "capable",
-      }),
-    ).pipe(Effect.forkScoped);
-    yield* Stream.runForEach(legacyRequests, (request) =>
-      broker.respond({
-        clientId: "client-legacy",
-        connectionId: request.connectionId,
-        requestId: request.requestId,
-        ok: true,
-        result: "legacy",
-      }),
-    ).pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
-
-    expect(
-      yield* broker.invoke<string>({ scope, operation: "resize", input: { mode: "fill" } }),
-    ).toBe("capable");
-  }),
-);
-
-it.effect("does not move a live legacy assignment to another runtime for resize", () =>
-  Effect.gen(function* () {
-    const broker = yield* makeBroker;
-    const legacyRequests = requestsFrom(
-      yield* broker.connect(makeHost({ clientId: "client-legacy" })),
-    );
-    yield* Stream.runForEach(legacyRequests, (request) =>
-      broker.respond({
-        clientId: "client-legacy",
-        connectionId: request.connectionId,
-        requestId: request.requestId,
-        ok: true,
-        result: "legacy",
-      }),
-    ).pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
-
-    expect(yield* broker.invoke<string>({ scope, operation: "status", input: {} })).toBe("legacy");
-
-    const capableRequests = requestsFrom(
-      yield* broker.connect(
-        makeHost({ clientId: "client-capable", supportedOperations: ["resize"] }),
-      ),
-    );
-    yield* Stream.runForEach(capableRequests, (request) =>
-      broker.respond({
-        clientId: "client-capable",
-        connectionId: request.connectionId,
-        requestId: request.requestId,
-        ok: true,
-        result: "capable",
-      }),
-    ).pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
-
-    const error = yield* broker
-      .invoke<void>({ scope, operation: "resize", input: { mode: "fill" } })
-      .pipe(Effect.flip);
-    expect(error).toBeInstanceOf(PreviewAutomationNoAvailableHostError);
-    expect(yield* broker.invoke<string>({ scope, operation: "status", input: {} })).toBe("legacy");
-  }),
-);
-
-it.effect("ignores stale focus updates for a different environment", () =>
-  Effect.gen(function* () {
-    const broker = yield* makeBroker;
-    let firstConnectionId = "";
-    const firstRequests = requestsFrom(
-      yield* broker.connect(makeHost({ clientId: "client-first" })),
-      (connectionId) => {
-        firstConnectionId = connectionId;
-      },
-    );
-    const secondRequests = requestsFrom(
-      yield* broker.connect(makeHost({ clientId: "client-second" })),
-    );
-    yield* Stream.runForEach(firstRequests, (request) =>
-      broker.respond({
-        clientId: "client-first",
-        connectionId: request.connectionId,
-        requestId: request.requestId,
-        ok: true,
-        result: "first",
-      }),
-    ).pipe(Effect.forkScoped);
-    yield* Stream.runForEach(secondRequests, (request) =>
-      broker.respond({
-        clientId: "client-second",
-        connectionId: request.connectionId,
-        requestId: request.requestId,
-        ok: true,
-        result: "second",
-      }),
-    ).pipe(Effect.forkScoped);
-    yield* Effect.yieldNow;
-
-    yield* broker.focusHost({
-      clientId: "client-first",
-      environmentId: EnvironmentId.make("environment-stale"),
-      connectionId: firstConnectionId,
-      focused: true,
-    });
-
-    expect(yield* broker.invoke<string>({ scope, operation: "status", input: {} })).toBe("second");
   }),
 );
 

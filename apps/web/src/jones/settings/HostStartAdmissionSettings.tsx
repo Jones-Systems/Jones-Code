@@ -48,11 +48,11 @@ const hostStartAdmissionPermissionsAtom = environmentAtomList(
 );
 
 function formatCooldown(cooldownMs: number, gt: ReturnType<typeof useGT>): string {
-  if (cooldownMs === 0) return gt("no cooldown");
+  if (cooldownMs === 0) return gt`no cooldown`;
   if (cooldownMs % 1000 === 0) {
-    return gt("{seconds}s cooldown", { seconds: cooldownMs / 1000 });
+    return gt`${{ seconds: cooldownMs / 1000 }}s cooldown`;
   }
-  return gt("{ms}ms cooldown", { ms: cooldownMs });
+  return gt`${{ ms: cooldownMs }}ms cooldown`;
 }
 
 function describeSnapshot(
@@ -63,17 +63,17 @@ function describeSnapshot(
   const mode = snapshot.mode ?? "standard";
   const parts = [
     m(MODE_LABELS[mode]),
-    gt("{batchCap}/batch", { batchCap: snapshot.batchCap }),
+    gt`${{ batchCap: snapshot.batchCap }}/batch`,
     formatCooldown(snapshot.cooldownMs, gt),
   ];
   if (snapshot.activeStarts !== undefined && snapshot.activeStarts > 0) {
-    parts.push(gt("{count} starting", { count: snapshot.activeStarts }));
+    parts.push(gt`${{ count: snapshot.activeStarts }} starting`);
   }
   if (snapshot.queueDepth > 0) {
-    parts.push(gt("{count} queued", { count: snapshot.queueDepth }));
+    parts.push(gt`${{ count: snapshot.queueDepth }} queued`);
   }
   if (snapshot.state === "held" && snapshot.holdReason !== null) {
-    parts.push(gt("held ({reason})", { reason: snapshot.holdReason }));
+    parts.push(gt`held (${{ reason: snapshot.holdReason }})`);
   }
   return parts.join(" · ");
 }
@@ -139,7 +139,7 @@ function EnvironmentAdmissionRow({
             ? squashed.message
             : typeof squashed === "string" && squashed.length > 0
               ? squashed
-              : gt("Failed to update thread spawn mode."),
+              : gt`Failed to update thread spawn mode.`,
         );
       } else {
         refreshSnapshot();
@@ -147,7 +147,7 @@ function EnvironmentAdmissionRow({
       }
     } catch (error) {
       setErrorMessage(
-        error instanceof Error ? error.message : gt("Failed to update thread spawn mode."),
+        error instanceof Error ? error.message : gt`Failed to update thread spawn mode.`,
       );
     }
     setSaving(false);
@@ -172,10 +172,7 @@ function EnvironmentAdmissionRow({
       batchCap > HOST_ADMISSION_MAX_BATCH_CAP
     ) {
       setErrorMessage(
-        gt("Batch cap must be an integer between {min} and {max}.", {
-          min: HOST_ADMISSION_MIN_BATCH_CAP,
-          max: HOST_ADMISSION_MAX_BATCH_CAP,
-        }),
+        gt`Batch cap must be an integer between ${{ min: HOST_ADMISSION_MIN_BATCH_CAP }} and ${{ max: HOST_ADMISSION_MAX_BATCH_CAP }}.`,
       );
       return;
     }
@@ -185,10 +182,7 @@ function EnvironmentAdmissionRow({
       cooldownMs > HOST_ADMISSION_MAX_COOLDOWN_MS
     ) {
       setErrorMessage(
-        gt("Cooldown must be an integer between {min} and {max} ms.", {
-          min: HOST_ADMISSION_MIN_COOLDOWN_MS,
-          max: HOST_ADMISSION_MAX_COOLDOWN_MS,
-        }),
+        gt`Cooldown must be an integer between ${{ min: HOST_ADMISSION_MIN_COOLDOWN_MS }} and ${{ max: HOST_ADMISSION_MAX_COOLDOWN_MS }} ms.`,
       );
       return;
     }
@@ -205,10 +199,7 @@ function EnvironmentAdmissionRow({
         swapThreshold > HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC
       ) {
         setErrorMessage(
-          gt("Swap threshold must be between {min} and {max} MiB/s.", {
-            min: HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC,
-            max: HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC,
-          }),
+          gt`Swap threshold must be between ${{ min: HOST_ADMISSION_MIN_SWAP_THRESHOLD_MIB_PER_SEC }} and ${{ max: HOST_ADMISSION_MAX_SWAP_THRESHOLD_MIB_PER_SEC }} MiB/s.`,
         );
         return;
       }
@@ -221,33 +212,22 @@ function EnvironmentAdmissionRow({
   const selectedMode: HostStartAdmissionMode = editingCustom ? "custom" : currentMode;
   const standardSummary =
     snapshot.defaultBatchCap !== undefined && snapshot.defaultCooldownMs !== undefined
-      ? gt("Standard: {batchCap}/batch, {cooldown}", {
-          batchCap: snapshot.defaultBatchCap,
-          cooldown: formatCooldown(snapshot.defaultCooldownMs, gt),
-        })
+      ? gt`Standard: ${{ batchCap: snapshot.defaultBatchCap }}/batch, ${{ cooldown: formatCooldown(snapshot.defaultCooldownMs, gt) }}`
       : null;
   const fastSummary =
     snapshot.fastBatchCap !== undefined && snapshot.fastCooldownMs !== undefined
-      ? gt("Fast: {batchCap}/batch, {cooldown}", {
-          batchCap: snapshot.fastBatchCap,
-          cooldown: formatCooldown(snapshot.fastCooldownMs, gt),
-        })
+      ? gt`Fast: ${{ batchCap: snapshot.fastBatchCap }}/batch, ${{ cooldown: formatCooldown(snapshot.fastCooldownMs, gt) }}`
       : null;
   const presetHint = [standardSummary, fastSummary].filter(Boolean).join(" · ");
 
   return (
     <SettingsRow
       serverScoped
-      title={showLabel ? label : gt("Spawn admission mode")}
+      title={showLabel ? label : gt`Spawn admission mode`}
       description={
         presetHint
-          ? gt(
-              "{presetHint}. Changes take effect immediately; servers always boot in Standard mode.",
-              { presetHint },
-            )
-          : gt(
-              "Changes take effect immediately without restarting; servers always boot in Standard mode.",
-            )
+          ? gt`${{ presetHint }}. Changes take effect immediately; servers always boot in Standard mode.`
+          : gt`Changes take effect immediately without restarting; servers always boot in Standard mode.`
       }
       status={describeSnapshot(snapshot, gt, m)}
       control={
@@ -259,7 +239,7 @@ function EnvironmentAdmissionRow({
             }}
             disabled={!allowed || saving}
           >
-            <SelectTrigger size="sm" aria-label={gt("Thread spawn mode for {label}", { label })}>
+            <SelectTrigger size="sm" aria-label={gt`Thread spawn mode for ${{ label }}`}>
               <SelectValue>{m(MODE_LABELS[selectedMode])}</SelectValue>
             </SelectTrigger>
             <SelectPopup>
@@ -276,10 +256,7 @@ function EnvironmentAdmissionRow({
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-xs">
               <span className="text-muted-foreground">
-                {gt("Batch cap ({min}–{max})", {
-                  min: HOST_ADMISSION_MIN_BATCH_CAP,
-                  max: HOST_ADMISSION_MAX_BATCH_CAP,
-                })}
+                {gt`Batch cap (${{ min: HOST_ADMISSION_MIN_BATCH_CAP }}–${{ max: HOST_ADMISSION_MAX_BATCH_CAP }})`}
               </span>
               <Input
                 size="sm"
@@ -295,10 +272,7 @@ function EnvironmentAdmissionRow({
             </label>
             <label className="flex flex-col gap-1 text-xs">
               <span className="text-muted-foreground">
-                {gt("Cooldown ms ({min}–{max})", {
-                  min: HOST_ADMISSION_MIN_COOLDOWN_MS,
-                  max: HOST_ADMISSION_MAX_COOLDOWN_MS,
-                })}
+                {gt`Cooldown ms (${{ min: HOST_ADMISSION_MIN_COOLDOWN_MS }}–${{ max: HOST_ADMISSION_MAX_COOLDOWN_MS }})`}
               </span>
               <Input
                 size="sm"
@@ -373,7 +347,7 @@ function EnvironmentAdmissionRow({
               disabled={!allowed || saving}
               onClick={handleApplyCustom}
             >
-              {saving ? gt("Applying…") : gt("Apply custom")}
+              {saving ? gt`Applying…` : gt`Apply custom`}
             </Button>
           </div>
         </div>
@@ -412,7 +386,7 @@ export function HostStartAdmissionSettings() {
   if (rows.length === 0) return null;
 
   return (
-    <SettingsSection id="thread-spawn-admission" title={gt("Thread spawn rate")}>
+    <SettingsSection id="thread-spawn-admission" title={gt`Thread spawn rate`}>
       {rows.map((row) => (
         <EnvironmentAdmissionRow
           key={row.environmentId}

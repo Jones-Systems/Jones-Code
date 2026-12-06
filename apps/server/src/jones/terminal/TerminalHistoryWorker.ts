@@ -14,6 +14,11 @@ export const makeTerminalHistoryWorker = Effect.fn("TerminalHistoryWorker.make")
   History,
 >(options: {
   readonly debounceMs: number;
+  /**
+   * A closed history is dropped when it is processed. A closed history never replaces a pending
+   * open one for the same key, since the open one's write would be lost with it.
+   */
+  readonly isClosed?: (history: History) => boolean;
   readonly process: (key: string, history: History, immediate: boolean) => Effect.Effect<void>;
 }) {
   const stateRef = yield* TxRef.make({
@@ -61,9 +66,17 @@ export const makeTerminalHistoryWorker = Effect.fn("TerminalHistoryWorker.make")
   const enqueue = (key: string, request: HistoryRequest<History>): Effect.Effect<void> =>
     TxRef.update(stateRef, (state) => {
       const pending = new Map(state.pending);
+      const current = pending.get(key);
+      if (
+        current !== undefined &&
+        options.isClosed?.(request.history) === true &&
+        options.isClosed(current.history) !== true
+      ) {
+        return state;
+      }
       pending.set(key, {
         history: request.history,
-        immediate: request.immediate || (pending.get(key)?.immediate ?? false),
+        immediate: request.immediate || (current?.immediate ?? false),
       });
       return { ...state, pending };
     }).pipe(Effect.tx);

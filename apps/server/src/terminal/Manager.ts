@@ -95,6 +95,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
 
@@ -278,8 +279,12 @@ export type TerminalRestartInput = TerminalOpenInput & { readonly terminalId: st
 export class TerminalManager extends Context.Service<
   TerminalManager,
   {
+    /** `closeOnInterrupt` closes what a cancelled open started before another open can reuse it. */
     readonly open: {
-      (input: TerminalOpenInput): Effect.Effect<TerminalSessionSnapshot, TerminalError>;
+      (
+        input: TerminalOpenInput,
+        options?: { readonly closeOnInterrupt?: boolean },
+      ): Effect.Effect<TerminalSessionSnapshot, TerminalError>;
       (
         input: TerminalOpenInput,
         legacy: LegacyTerminalPreparationHooks,
@@ -324,6 +329,10 @@ export class TerminalManager extends Context.Service<
       registerCleanup?: (stop: () => void) => void,
     ) => Effect.Effect<() => void, TerminalError>;
 
+    /**
+     * Attached viewers share one reply owner per PTY until it detaches or falls behind. Marked replies
+     * from other or detached viewer IDs are dropped; identity-free writes do not claim ownership.
+     */
     readonly write: {
       (input: TerminalWriteInput, viewerId?: string): Effect.Effect<void, TerminalError>;
       (
@@ -331,6 +340,12 @@ export class TerminalManager extends Context.Service<
         legacy: LegacyTerminalWriteHooks,
       ): Effect.Effect<void, TerminalError | LegacyTerminalControlError>;
     };
+
+    /** Checks permission after any wait. Returns true only when input reaches the PTY. */
+    readonly writeAuthorized: (
+      input: Pick<TerminalWriteInput, "threadId" | "terminalId" | "data" | "expectedPid">,
+      canWrite: Effect.Effect<boolean>,
+    ) => Effect.Effect<boolean, TerminalError>;
 
     readonly restart: (
       input: TerminalRestartInput,
@@ -478,6 +493,8 @@ interface TerminalSessionState {
   hasRunningSubprocess: boolean;
   childCommandLabel: string | null;
   runtimeEnv: Record<string, string> | null;
+  /** Inherited variables the shell must not see, such as an instance secret that did not resolve. */
+  runtimeUnsetEnv: ReadonlyArray<string>;
   nativeSetupControl?: NativeSetup.NativeSetupControl;
   nativeSetupProcess?: PtyAdapter.PtyProcess;
   nativeSetupWriteEntered?: boolean;
@@ -500,6 +517,8 @@ interface TerminalViewer {
   streams: number;
   grid: TerminalGrid | null;
   answersQueries: boolean;
+  /** Output streams that overflowed and have not resumed; such a viewer misses queries. */
+  behindStreams: number;
 }
 
 type PendingProcessEvent =
@@ -1883,17 +1902,32 @@ function shouldExcludeTerminalEnvKey(key: string): boolean {
   return TERMINAL_ENV_BLOCKLIST.has(normalizedKey);
 }
 
+// Unset names are applied as a set (case-insensitively on Windows), so order and duplicates
+// must not count as a change to the shell environment.
+function normalizedRuntimeUnsetEnv(
+  unsetEnv: ReadonlyArray<string> | undefined,
+  platform: NodeJS.Platform,
+): ReadonlyArray<string> {
+  if (!unsetEnv || unsetEnv.length === 0) return [];
+  const names = unsetEnv.map((name) => (platform === "win32" ? name.toUpperCase() : name));
+  return [...new Set(names)].toSorted();
+}
+
 function createTerminalSpawnEnv(
   baseEnv: NodeJS.ProcessEnv,
   runtimeEnv: Record<string, string> | null | undefined,
+  runtimeUnsetEnv: ReadonlyArray<string>,
   platform: NodeJS.Platform,
   home: string,
   threadId: string,
 ): NodeJS.ProcessEnv {
+  const envName = (key: string) => (platform === "win32" ? key.toUpperCase() : key);
+  const unset = new Set(runtimeUnsetEnv.map(envName));
   const spawnEnv: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(baseEnv)) {
     if (value === undefined) continue;
     if (shouldExcludeTerminalEnvKey(key)) continue;
+    if (unset.has(envName(key))) continue;
     if (platform === "win32") {
       const normalizedKey = key.toUpperCase();
       if (normalizedKey === "TERM_PROGRAM" || normalizedKey === "TERM_PROGRAM_VERSION") continue;
@@ -1935,6 +1969,10 @@ function createTerminalSpawnEnv(
   return stripAppImageRuntimeEnv(spawnEnv);
 }
 
+interface LaunchEnvironmentUnset {
+  readonly unsetEnv?: ReadonlyArray<string>;
+}
+
 function normalizedRuntimeEnv(
   env: Record<string, string> | undefined,
 ): Record<string, string> | null {
@@ -1959,6 +1997,7 @@ interface TerminalManagerOptions {
     TerminalSubprocessCheckError
   >;
   foregroundProcessGroup?: (terminalPid: number) => Effect.Effect<number | null>;
+  canonicalInput?: (process: PtyAdapter.PtyProcess) => Effect.Effect<boolean | undefined>;
   subprocessPollIntervalMs?: number;
   processKillGraceMs?: number;
   maxRetainedInactiveSessions?: number;
@@ -1975,9 +2014,18 @@ interface TerminalManagerOptions {
     providerInstanceId: string,
     env: Record<string, string> | undefined,
   ) => Effect.Effect<
-    Record<string, string>,
+    ProviderInstanceTerminalEnvironment,
     TerminalProviderInstanceNotFoundError | TerminalProviderEnvironmentError
   >;
+}
+
+interface ProviderInstanceTerminalEnvironment {
+  readonly env: Record<string, string>;
+  /**
+   * Names the instance sets from a secret reference. Terminals are not given secret values, and
+   * the host's value of the same name must not stand in for the instance's, so they are unset.
+   */
+  readonly unset: ReadonlyArray<string>;
 }
 
 export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
@@ -2017,9 +2065,14 @@ export const resolveProviderInstanceTerminalEnvironment = Effect.fn(
     }
   }
 
-  return Object.fromEntries(
-    Object.entries(resolved).filter((entry): entry is [string, string] => entry[1] !== undefined),
-  );
+  return {
+    env: Object.fromEntries(
+      Object.entries(resolved).filter((entry): entry is [string, string] => entry[1] !== undefined),
+    ),
+    unset: (instance.environment ?? []).flatMap((variable) =>
+      typeof variable.value === "string" ? [] : [variable.name],
+    ),
+  } satisfies ProviderInstanceTerminalEnvironment;
 });
 
 /** @public */
@@ -2184,7 +2237,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     function* <Input extends TerminalOpenInput | TerminalAttachInput>(
       input: Input,
     ): Effect.fn.Return<
-      Input,
+      Input & LaunchEnvironmentUnset,
       | TerminalProviderInstanceNotFoundError
       | TerminalProviderEnvironmentError
       | TerminalCwdStatError
@@ -2203,8 +2256,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           providerInstanceId: ProviderInstanceId.make(input.providerInstanceId),
         });
       }
-      const env = yield* resolver(input.providerInstanceId, input.env);
-      return { ...input, env };
+      const { env, unset } = yield* resolver(input.providerInstanceId, input.env);
+      const resolved: Input = { ...input, env };
+      return Object.assign(resolved, { unsetEnv: unset });
     },
   );
   // Share one process table per poll; per-terminal scans can exhaust PIDs on busy hosts.
@@ -2274,6 +2328,31 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
                   : null;
               }),
               Effect.orElseSucceed(() => null),
+            ));
+  // Whether the kernel still line-buffers the terminal's input, which no PTY library reports.
+  const canonicalInput =
+    options.canonicalInput ??
+    ((process: PtyAdapter.PtyProcess) =>
+      process.device === undefined
+        ? Effect.undefined
+        : processRunner
+            .run({
+              command: "stty",
+              args: [platform === "linux" ? "-F" : "-f", process.device, "-a"],
+              timeout: CLOSE_IDLE_QUERY_TIMEOUT.posix,
+              timeoutBehavior: "timedOutResult",
+            })
+            .pipe(
+              Effect.map((result) => {
+                const flags =
+                  result.code === 0 && !result.timedOut ? result.stdout.split(/[\s;]+/) : [];
+                return flags.includes("-icanon")
+                  ? false
+                  : flags.includes("icanon")
+                    ? true
+                    : undefined;
+              }),
+              Effect.orElseSucceed(() => undefined),
             ));
   const customSubprocessInspector = options.subprocessInspector;
   const acquireSubprocessInspector = (
@@ -2380,6 +2459,72 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     Deferred.doneUnsafe(paste.finished, Effect.void);
   };
 
+  // A terminal nobody reads raw yet keeps this many bytes of an input line and drops the rest
+  // (Linux N_TTY, MAX_CANON elsewhere), so a longer command typed into a starting shell is cut.
+  const canonicalLineBytes = platform === "win32" ? undefined : platform === "linux" ? 4095 : 1023;
+  const exceedsCanonicalLine = (data: string) =>
+    canonicalLineBytes !== undefined &&
+    // A UTF-16 code unit is at most three UTF-8 bytes, so keystrokes skip the scan.
+    data.length * 3 > canonicalLineBytes &&
+    data.split(/[\r\n]/).some((line) => Buffer.byteLength(line) > canonicalLineBytes);
+  // `true` once a shell reads raw; a Deferred while a write watches for that, which resolves
+  // `false` when the shell is still reading whole lines at the deadline.
+  const firstInputs = new WeakMap<PtyAdapter.PtyProcess, Deferred.Deferred<boolean> | true>();
+  // Shells whose first input already started a watch, so later short input skips it.
+  const watchedInputs = new WeakSet<PtyAdapter.PtyProcess>();
+  // A held line resolves `true` once written; input typed after a failed one is dropped with it.
+  const heldLines = new WeakMap<
+    PtyAdapter.PtyProcess,
+    { readonly written: Deferred.Deferred<boolean>; readonly cancel: Deferred.Deferred<void> }
+  >();
+  // Output that keeps arriving would otherwise start a probe as soon as the last one ends.
+  const rawInputProbeSpacing = "250 millis";
+  // Long enough for slow startup files; a shell with no line editor never reads raw.
+  const rawInputWait = "60 seconds";
+
+  const watchRawInput = Effect.fnUntraced(function* (
+    session: TerminalSessionState,
+    process: PtyAdapter.PtyProcess,
+  ) {
+    const raw = Deferred.makeUnsafe<boolean>();
+    firstInputs.set(process, raw);
+    watchedInputs.add(process);
+    let changed = Deferred.makeUnsafe<void>();
+    const wake = () => Deferred.doneUnsafe(changed, Effect.void);
+    // A line editor enters raw mode and then draws its prompt, so output is when to look again;
+    // the interval covers one that draws nothing.
+    const stopData = process.onData(wake);
+    let exited = false;
+    const stopExit = process.onExit(() => {
+      exited = true;
+      wake();
+    });
+    yield* Effect.gen(function* () {
+      while (!exited && session.process === process && session.status === "running") {
+        const next = Deferred.makeUnsafe<void>();
+        changed = next;
+        if ((yield* canonicalInput(process)) !== true) return;
+        yield* Deferred.await(next).pipe(Effect.timeoutOption("1 second"));
+        if (!exited) yield* Effect.sleep(rawInputProbeSpacing);
+      }
+    }).pipe(
+      Effect.timeoutOption(rawInputWait),
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          stopData();
+          stopExit();
+          const ready = Exit.isSuccess(exit) && Option.isSome(exit.value);
+          // A write that gave up leaves the next overlong one to look again.
+          if (ready) firstInputs.set(process, true);
+          else firstInputs.delete(process);
+          Deferred.doneUnsafe(raw, Effect.succeed(ready));
+        }),
+      ),
+      Effect.forkIn(workerScope),
+    );
+    return raw;
+  });
+
   const publishEvent =
     /* Output arrives in chunks. Avoid a span for each one. */
     Effect.fnUntraced(function* (event: TerminalEvent, isCurrent?: () => boolean) {
@@ -2469,7 +2614,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       // After a viewer's first size, resizes own it; attach retries resend the original size.
       viewer.grid ??= grid;
     } else {
-      viewers.set(viewerId, { streams: 1, grid, answersQueries: false });
+      viewers.set(viewerId, { streams: 1, grid, answersQueries: false, behindStreams: 0 });
     }
   };
 
@@ -2485,15 +2630,16 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     return true;
   };
 
-  // The first attached viewer to answer a query keeps answering until it detaches.
+  // The first attached viewer to answer a query keeps answering until it detaches or falls behind.
   const acceptsQueryReply = (sessionKey: string, viewerId: string | undefined) => {
     const viewers = terminalViewers.get(sessionKey);
     const viewer = viewerId === undefined ? undefined : viewers?.get(viewerId);
-    if (viewerId !== undefined && !viewer) return false;
+    if (viewerId !== undefined && (!viewer || viewer.behindStreams > 0)) return false;
     if (viewer?.answersQueries) return true;
     for (const other of viewers?.values() ?? []) {
-      if (other.answersQueries) return false;
+      if (other.answersQueries && other.behindStreams === 0) return false;
     }
+    for (const other of viewers?.values() ?? []) other.answersQueries = false;
     if (viewer) viewer.answersQueries = true;
     return true;
   };
@@ -2709,10 +2855,18 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   });
 
   const persistedHistory = new WeakMap<BoundedTerminalHistory, TerminalHistoryPersistenceCursor>();
+  const closedHistories = new WeakSet<BoundedTerminalHistory>();
+  // Writes stay one at a time, as when the worker ran them all. Distinct terminal ids can also
+  // share a file on case-insensitive filesystems.
+  const historyWrites = yield* Semaphore.make(1);
   const persistWorker = yield* makeTerminalHistoryWorker<BoundedTerminalHistory>({
     debounceMs: DEFAULT_PERSIST_DEBOUNCE_MS,
+    isClosed: (history) => closedHistories.has(history),
     process: Effect.fn("terminal.persistHistoryWorker")(function* (sessionKey, history, immediate) {
       const request = { history, immediate };
+      if (closedHistories.has(request.history)) {
+        return;
+      }
       const [threadId, terminalId] = sessionKey.split("\u0000");
       if (!threadId || !terminalId) {
         return;
@@ -2730,6 +2884,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
           flag: update.append ? "a" : "w",
         })
         .pipe(
+          historyWrites.withPermits(1),
           Effect.tap(() => Effect.sync(() => persistedHistory.set(request.history, update.cursor))),
           Effect.catch((error) =>
             Effect.logWarning("failed to persist terminal history", {
@@ -2742,11 +2897,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }),
   });
 
-  const queuePersist = Effect.fn("terminal.queuePersist")(function* (
+  // Runs for every output chunk; a span each would flood the trace file.
+  const queuePersist = Effect.fnUntraced(function* (
     threadId: string,
     terminalId: string,
     history: BoundedTerminalHistory,
   ) {
+    if (closedHistories.has(history)) {
+      return;
+    }
     yield* persistWorker.enqueue(toSessionKey(threadId, terminalId), {
       history,
       immediate: false,
@@ -3014,7 +3173,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         }),
     );
 
-  const drainProcessEvents = Effect.fn("terminal.drainProcessEvents")(function* (
+  // Runs for every output burst; a span each would flood the trace file.
+  const drainProcessEvents = Effect.fnUntraced(function* (
     session: TerminalSessionState,
     process: PtyAdapter.PtyProcess,
   ) {
@@ -3188,7 +3348,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }
 
     // PATH lookup must use the child's working directory, not the server's.
-    const searchDirectories = (spawnEnv.PATH ?? spawnEnv.Path ?? spawnEnv.path ?? "")
+    // With no PATH, execvp searches the system default, never the working directory. A set but
+    // empty PATH keeps shell semantics and searches the working directory.
+    const searchDirectories = (spawnEnv.PATH ?? spawnEnv.Path ?? spawnEnv.path ?? "/bin:/usr/bin")
       .split(":")
       // An empty entry means the working directory, which resolve("") yields.
       .map((entry) => path.resolve(session.cwd, entry.replace(/^"+|"+$/g, "")));
@@ -3354,6 +3516,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             const terminalEnv = createTerminalSpawnEnv(
               baseEnv,
               session.runtimeEnv,
+              session.runtimeUnsetEnv,
               platform,
               yield* HostProcess.HomeDirectory,
               session.threadId,
@@ -3813,7 +3976,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
     const removed = yield* modifyManagerState((state) => {
       closedSessionKeys.add(key);
-      if (!state.sessions.has(key)) {
+      const current = state.sessions.get(key);
+      if (current !== undefined) {
+        closedHistories.add(current.history);
+      }
+      if (Option.isSome(session)) {
+        closedHistories.add(session.value.history);
+      }
+      if (current === undefined) {
         return [false, state] as const;
       }
       const sessions = new Map(state.sessions);
@@ -3832,6 +4002,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     }
 
     if (deleteHistoryOnClose) {
+      // Drain any late write queued before the history was marked closed.
+      yield* flushPersist(threadId, terminalId);
       yield* deleteHistory(threadId, terminalId);
     }
   });
@@ -4157,7 +4329,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   );
 
   const openWithWorkspaceLeaseEffect = Effect.fn("terminal.openLocked")(function* (
-    requestedInput: TerminalOpenInput,
+    requestedInput: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy?: LegacyTerminalPreparationHooks,
     nativeSetup?: NativeSetup.NativeSetupTerminalHooks,
     supportsSnapshotSequenceState = false,
@@ -4247,6 +4419,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         hasRunningSubprocess: false,
         childCommandLabel: null,
         runtimeEnv: normalizedRuntimeEnv(input.env),
+        runtimeUnsetEnv: normalizedRuntimeUnsetEnv(input.unsetEnv, platform),
         stopOnSettle: input.stopOnSettle ?? false,
         startupError: null,
       };
@@ -4286,10 +4459,13 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     const liveSession = existing.value;
     if (input.stopOnSettle !== undefined) liveSession.stopOnSettle = input.stopOnSettle;
     const nextRuntimeEnv = normalizedRuntimeEnv(input.env);
+    const nextRuntimeUnsetEnv = normalizedRuntimeUnsetEnv(input.unsetEnv, platform);
     const currentRuntimeEnv = liveSession.runtimeEnv;
     const targetCols = input.cols ?? liveSession.cols;
     const targetRows = input.rows ?? liveSession.rows;
-    const runtimeEnvChanged = !Equal.equals(currentRuntimeEnv, nextRuntimeEnv);
+    const runtimeEnvChanged =
+      !Equal.equals(currentRuntimeEnv, nextRuntimeEnv) ||
+      liveSession.runtimeUnsetEnv.join("\0") !== nextRuntimeUnsetEnv.join("\0");
     const workspaceAdmission = yield* TerminalWorkspaceAdmission;
     const nextWorktreePath =
       workspaceAdmission === null
@@ -4310,6 +4486,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       liveSession.cwd = input.cwd;
       liveSession.worktreePath = nextWorktreePath;
       liveSession.runtimeEnv = nextRuntimeEnv;
+      liveSession.runtimeUnsetEnv = nextRuntimeUnsetEnv;
       liveSession.history.clear();
       liveSession.pendingHistoryControlSequence = "";
       liveSession.pendingProcessEvents = [];
@@ -4318,6 +4495,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       yield* persistHistory(liveSession.threadId, liveSession.terminalId, liveSession.history);
     } else if (liveSession.status === "exited" || liveSession.status === "error") {
       liveSession.runtimeEnv = nextRuntimeEnv;
+      liveSession.runtimeUnsetEnv = nextRuntimeUnsetEnv;
       liveSession.worktreePath = nextWorktreePath;
       liveSession.history.clear();
       liveSession.pendingHistoryControlSequence = "";
@@ -4346,12 +4524,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   });
 
   function openWithWorkspaceLease(
-    input: TerminalOpenInput,
+    input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy?: undefined,
     supportsSnapshotSequenceState?: boolean,
   ): Effect.Effect<TerminalSessionSnapshot, TerminalError>;
   function openWithWorkspaceLease(
-    input: TerminalOpenInput,
+    input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy: LegacyTerminalPreparationHooks | undefined,
     supportsSnapshotSequenceState?: boolean,
   ): Effect.Effect<
@@ -4359,7 +4537,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     TerminalError | LegacyTerminalControlError | LegacyTerminalInputValidationError
   >;
   function openWithWorkspaceLease(
-    input: TerminalOpenInput,
+    input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy?: LegacyTerminalPreparationHooks,
     supportsSnapshotSequenceState = false,
   ): Effect.Effect<
@@ -4385,12 +4563,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   }
 
   function openLocked(
-    input: TerminalOpenInput,
+    input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy?: undefined,
     supportsSnapshotSequenceState?: boolean,
   ): Effect.Effect<TerminalSessionSnapshot, TerminalError>;
   function openLocked(
-    input: TerminalOpenInput,
+    input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy: LegacyTerminalPreparationHooks | undefined,
     supportsSnapshotSequenceState?: boolean,
   ): Effect.Effect<
@@ -4398,7 +4576,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     TerminalError | LegacyTerminalControlError | LegacyTerminalInputValidationError
   >;
   function openLocked(
-    input: TerminalOpenInput,
+    input: TerminalOpenInput & LaunchEnvironmentUnset,
     legacy?: LegacyTerminalPreparationHooks,
     supportsSnapshotSequenceState = false,
   ): Effect.Effect<
@@ -4411,7 +4589,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     );
   }
 
-  function open(input: TerminalOpenInput): Effect.Effect<TerminalSessionSnapshot, TerminalError>;
+  function open(
+    input: TerminalOpenInput,
+    options?: { readonly closeOnInterrupt?: boolean },
+  ): Effect.Effect<TerminalSessionSnapshot, TerminalError>;
   function open(
     input: TerminalOpenInput,
     legacy: LegacyTerminalPreparationHooks,
@@ -4421,15 +4602,26 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   >;
   function open(
     input: TerminalOpenInput,
-    legacy?: LegacyTerminalPreparationHooks,
+    legacyOrOptions?: LegacyTerminalPreparationHooks | { readonly closeOnInterrupt?: boolean },
   ): Effect.Effect<
     TerminalSessionSnapshot,
     TerminalError | LegacyTerminalControlError | LegacyTerminalInputValidationError
   > {
+    const legacy =
+      legacyOrOptions !== undefined && "binding" in legacyOrOptions ? legacyOrOptions : undefined;
+    const closeOnInterrupt =
+      legacyOrOptions !== undefined &&
+      !("binding" in legacyOrOptions) &&
+      legacyOrOptions.closeOnInterrupt === true;
     return withThreadLock(
       input.threadId,
       resolveLaunchInputEnvironment(input).pipe(
         Effect.flatMap((resolved) => openLocked(resolved, legacy)),
+        closeOnInterrupt
+          ? Effect.onInterrupt(() =>
+              closeSession(input.threadId, input.terminalId, false).pipe(Effect.ignore),
+            )
+          : (effect) => effect,
       ),
     );
   }
@@ -4527,9 +4719,24 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const streamSession = (
     input: TerminalObserveInput,
     initial: Effect.Effect<TerminalSessionSnapshot | null, TerminalError>,
-    listener: (event: TerminalAttachStreamEvent) => Effect.Effect<void>,
+    rawListener: (event: TerminalAttachStreamEvent) => Effect.Effect<void>,
     registerCleanup?: (stop: () => void) => void,
   ) => {
+    const { maxHistoryBytes, supportsSnapshotSequenceState } = input;
+    const listener =
+      maxHistoryBytes === undefined
+        ? rawListener
+        : (event: TerminalAttachStreamEvent) => {
+            if (!("snapshot" in event)) return rawListener(event);
+            const retained = retainTerminalSnapshotHistory(event.snapshot.history, maxHistoryBytes);
+            return rawListener({
+              ...event,
+              snapshot: {
+                ...event.snapshot,
+                ...(supportsSnapshotSequenceState ? retained : { history: retained.history }),
+              },
+            });
+          };
     let unsubscribe: (() => void) | null = null;
     const stop = () => {
       unsubscribe?.();
@@ -4695,31 +4902,43 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     input,
     viewerId,
   ) => {
-    const { maxHistoryBytes, supportsSnapshotSequenceState } = input;
-    const retained = (listener: (event: TerminalAttachStreamEvent) => Effect.Effect<void>) =>
-      maxHistoryBytes === undefined
-        ? listener
-        : (event: TerminalAttachStreamEvent) => {
-            if (!("snapshot" in event)) return listener(event);
-            const retained = retainTerminalSnapshotHistory(event.snapshot.history, maxHistoryBytes);
-            return listener({
-              ...event,
-              snapshot: {
-                ...event.snapshot,
-                ...(supportsSnapshotSequenceState ? retained : { history: retained.history }),
-              },
-            });
-          };
+    const sessionKey = toSessionKey(input.threadId, input.terminalId);
+    let behind = false;
+    let ended = false;
+    const setBehind = (value: boolean) => {
+      if (ended || behind === value) return;
+      behind = value;
+      const viewer = terminalViewers.get(sessionKey)?.get(viewerId);
+      if (!viewer) return;
+      viewer.behindStreams += value ? 1 : -1;
+    };
+    // The output queue stops a subscription when it overflows or the stream ends; the viewer is
+    // live again once it pulls far enough to start the resync. Ending only marks it behind until
+    // the release below, and ownership moves only when another viewer answers meanwhile.
+    const stopsBehind = (registerCleanup: (stop: () => void) => void) => (stop: () => void) =>
+      registerCleanup(() => {
+        stop();
+        setBehind(true);
+      });
     return Stream.unwrap(
       Effect.acquireRelease(
         Effect.sync(() => retainViewerOnce(input, viewerId, null)),
-        (release) => Effect.sync(release),
+        (release) =>
+          Effect.sync(() => {
+            setBehind(false);
+            ended = true;
+            release();
+          }),
       ).pipe(
         Effect.as(
           terminalOutputStream(
             (listener, registerCleanup) =>
-              attachStream(input, retained(listener), registerCleanup, viewerId),
-            (listener, registerCleanup) => resyncStream(input, retained(listener), registerCleanup),
+              attachStream(input, listener, stopsBehind(registerCleanup), viewerId),
+            (listener, registerCleanup) =>
+              Effect.suspend(() => {
+                setBehind(false);
+                return resyncStream(input, listener, stopsBehind(registerCleanup));
+              }),
           ),
         ),
       ),
@@ -4795,10 +5014,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }),
     );
 
-  const nativeWrite = Effect.fn("terminal.write")(function* (
+  const nativeWriteInput = Effect.fnUntraced(function* (
     input: TerminalWriteInput,
-    viewerId?: string,
-    alreadyAdmitted = false,
+    viewerId: string | undefined,
+    alreadyAdmitted: boolean,
+    hold: { release?: (written: boolean) => void },
+    canWrite: Effect.Effect<boolean> | undefined,
   ) {
     const terminalId = input.terminalId;
     const phase = input.bracketedPaste ?? input.plainWrite;
@@ -4885,6 +5106,55 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       return releasePaste(process);
     }
 
+    // A command can reach a new shell before its line editor reads raw. Only a line the kernel
+    // would cut waits for that, so a startup prompt can still be answered.
+    if (!input.reply && canonicalLineBytes !== undefined) {
+      // Input after a held line that has no Enter yet continues that line, so it keeps its place.
+      let held = heldLines.get(process);
+      // Ctrl+C or Ctrl+D cancels the held line and reaches the shell at once.
+      if (held && /[\x03\x04]/.test(input.data)) {
+        Deferred.doneUnsafe(held.cancel, Effect.void);
+        held = undefined;
+      }
+      while (held) {
+        const written = yield* Deferred.await(held.written);
+        if (!isCurrent()) return yield* inactiveError();
+        if (!written) return;
+        held = heldLines.get(process);
+      }
+      const overlong = exceedsCanonicalLine(input.data);
+      const raw =
+        firstInputs.get(process) ??
+        (overlong || !watchedInputs.has(process) ? yield* watchRawInput(session, process) : true);
+      if (overlong && raw !== true) {
+        // A split write's first chunk stays cancellable even when it happens to end a line.
+        const line =
+          /[\r\n]$/.test(input.data) && phase !== "start"
+            ? undefined
+            : { written: Deferred.makeUnsafe<boolean>(), cancel: Deferred.makeUnsafe<void>() };
+        if (line) {
+          heldLines.set(process, line);
+          hold.release = (written) => {
+            if (heldLines.get(process) === line) heldLines.delete(process);
+            Deferred.doneUnsafe(line.written, Effect.succeed(written));
+          };
+        }
+        const ready = yield* line
+          ? Effect.raceFirst(
+              Deferred.await(raw),
+              Deferred.await(line.cancel).pipe(Effect.as("cancelled" as const)),
+            )
+          : Deferred.await(raw);
+        if (ready === "cancelled") {
+          return yield* writeError("Input cancelled before the shell was ready");
+        }
+        if (!isCurrent()) return yield* inactiveError();
+        if (!ready) {
+          return yield* writeError("The shell reads whole lines and would cut this input");
+        }
+      }
+    }
+
     // A waiting write belongs to the captured PTY even when the session restarts.
     const awaitInputTurn = Effect.gen(function* () {
       let active = activePastes.get(process);
@@ -4955,6 +5225,11 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     });
     while (true) {
       yield* awaitInputTurn;
+      if (canWrite !== undefined) {
+        if (!(yield* canWrite)) return false;
+        if (!isCurrent()) return yield* new TerminalProcessChangedError();
+        if (activePastes.has(process)) continue;
+      }
       const observedCwd = yield* observeCwd;
       // Recheck ownership after cwd observation, which can yield to a paste or a close.
       const current = yield* getSession(input.threadId, terminalId);
@@ -4966,7 +5241,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       if (activePastes.has(process)) continue;
       if (input.reply && !acceptsQueryReply(toSessionKey(input.threadId, terminalId), viewerId))
         return;
-      return yield* Effect.try({
+      yield* Effect.try({
         try: () => {
           noteInput();
           scriptObserver.write(
@@ -4986,7 +5261,23 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         },
         catch: writeError,
       });
+      return true;
     }
+  });
+
+  const nativeWrite = Effect.fn("terminal.write")(function* (
+    input: TerminalWriteInput,
+    viewerId?: string,
+    alreadyAdmitted = false,
+    canWrite?: Effect.Effect<boolean>,
+  ) {
+    const hold: { release?: (written: boolean) => void } = {};
+    // A held line lets later input through only once it is written or has failed.
+    return yield* nativeWriteInput(input, viewerId, alreadyAdmitted, hold, canWrite).pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => hold.release?.(Exit.isSuccess(exit) && exit.value !== false)),
+      ),
+    );
   });
 
   const checkLegacyControl = (
@@ -5113,7 +5404,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     legacy?: LegacyTerminalWriteHooks | string,
   ): Effect.Effect<void, TerminalError | LegacyTerminalControlError> {
     if (legacy === undefined || typeof legacy === "string") {
-      return nativeWrite(input, legacy).pipe(Effect.scoped);
+      return nativeWrite(input, legacy).pipe(Effect.scoped, Effect.asVoid);
     }
     return withThreadLock(
       input.threadId,
@@ -5170,6 +5461,12 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }),
     );
   }
+
+  const writeAuthorized: TerminalManager["Service"]["writeAuthorized"] = (input, canWrite) =>
+    nativeWrite(input, undefined, false, canWrite).pipe(
+      Effect.scoped,
+      Effect.map((result) => result === true),
+    );
 
   const resizeLocked = Effect.fn("terminal.resize")(function* (
     input: TerminalResizeInput,
@@ -5254,7 +5551,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     );
 
   const restartResolved = Effect.fn("Manager.restartResolved")(function* (
-    input: TerminalRestartInput,
+    input: TerminalRestartInput & LaunchEnvironmentUnset,
   ) {
     yield* increment(terminalRestartsTotal, { scope: "thread" });
     const terminalId = input.terminalId;
@@ -5291,6 +5588,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         hasRunningSubprocess: false,
         childCommandLabel: null,
         runtimeEnv: normalizedRuntimeEnv(input.env),
+        runtimeUnsetEnv: normalizedRuntimeUnsetEnv(input.unsetEnv, platform),
         stopOnSettle: input.stopOnSettle ?? false,
         startupError: null,
       };
@@ -5310,6 +5608,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       session.cwd = input.cwd;
       session.worktreePath = input.worktreePath ?? null;
       session.runtimeEnv = normalizedRuntimeEnv(input.env);
+      session.runtimeUnsetEnv = normalizedRuntimeUnsetEnv(input.unsetEnv, platform);
     }
 
     const cols = input.cols ?? session.cols;
@@ -5371,6 +5670,17 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         );
 
         if (input.deleteHistory) {
+          // Wait for pending saves of evicted/closed terminals before erasing the thread's logs.
+          const keyPrefix = `${input.threadId}\u0000`;
+          const pendingKeys: Array<string> = [];
+          for (const key of closedSessionKeys) {
+            if (key.startsWith(keyPrefix)) {
+              pendingKeys.push(key);
+            }
+          }
+          yield* Effect.forEach(pendingKeys, (key) => persistWorker.drainKey(key), {
+            discard: true,
+          });
           yield* deleteAllHistoryForThread(input.threadId);
         }
       }),
@@ -5701,6 +6011,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     observeStream,
     resyncStream,
     write,
+    writeAuthorized,
     resize,
     restart,
     clear,

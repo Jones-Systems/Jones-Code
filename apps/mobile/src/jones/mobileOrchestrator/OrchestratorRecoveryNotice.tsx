@@ -36,9 +36,9 @@ export function OrchestratorRecoveryNotice(props: {
             accessibilityState={!props.onOpen && props.text ? { expanded } : undefined}
             accessibilityHint={
               props.onOpen
-                ? gt("Open the clarification")
+                ? gt`Open the clarification`
                 : props.text
-                  ? gt("Show or hide the full message")
+                  ? gt`Show or hide the full message`
                   : undefined
             }
             className="min-w-0 flex-1 gap-1"
@@ -71,7 +71,7 @@ export function OrchestratorRecoveryNotice(props: {
         {props.onDismiss ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("Dismiss notice")}
+            accessibilityLabel={gt`Dismiss notice`}
             hitSlop={10}
             className="min-h-6 min-w-6 items-center justify-center active:opacity-60"
             disabled={props.dismissDisabled}
