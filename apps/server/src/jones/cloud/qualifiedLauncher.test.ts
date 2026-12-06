@@ -58,11 +58,13 @@ import {
   readLauncherHandoff,
 } from "./launcherPointer.ts";
 import { assertStageNotRevoked } from "../updates/stageRevocation.ts";
+import { readMigrationPlan } from "../updates/migrationPlan.ts";
 
 const baseline = "0.0.0-preview.20261002.100";
 const target = "0.0.0-preview.20261002.101.1";
 const previousId = "abcd1234-1234-4234-8234-123456789abc";
 const laterTarget = "0.0.0-preview.20261002.102.1";
+const trialMigration = [1, "TrialOnly"] as const;
 // oxlint-disable-next-line t3code/no-global-process-runtime -- These controlled launcher executables must bind the actual native fixture host.
 const fixturePlatform = NodeOS.platform() === "darwin" ? "darwin" : "linux";
 const readMarker = (file: string) => {
@@ -172,6 +174,7 @@ async function runScenario(
     readonly beforeLaunch?: (base: string, staged: StagedQualifiedRuntime) => Promise<void>;
     readonly recoveryIO?: NonNullable<ConstructorParameters<typeof Launcher>[2]>["recoveryIO"];
     readonly preparedTimeoutMs?: number;
+    readonly applyTrialMigration?: boolean;
     readonly launcherHandoff?: "accept" | "defer" | "corrupt";
     readonly handoffResume?: "healthy" | "silent";
     /** The scenario stops the launcher itself, so its run resolves instead of failing. */
@@ -209,12 +212,25 @@ import { retainStagedSelection } from "${NodePath.join(import.meta.dirname, "../
 import * as NodeSqlite from "node:sqlite";
 import { decodeServiceLauncherContext } from "${NodePath.join(import.meta.dirname, "../../cloud/serviceProtocol.ts")}";
 import { makeQualifiedTrialReceipt, reserveQualifiedResume, sameQualifiedTrialIdentity } from "${NodePath.join(import.meta.dirname, "qualifiedStartup.ts")}";
+import { readMigrationPlan } from "${NodePath.join(import.meta.dirname, "../updates/migrationPlan.ts")}";
 if (process.argv.includes("__service-preflight")) {
+  const isBaseline = process.argv[1] === ${JSON.stringify(NodePath.join(base, "runtime", "versions", baseline, "t3"))};
+  const version = isBaseline ? ${JSON.stringify(baseline)} : ${JSON.stringify(target)};
   if (${JSON.stringify(mode)} === "blocked-candidate") {
-    console.log(JSON.stringify({status:"blocked",version:${JSON.stringify(target)},reason:"candidate-older-than-database"}));
+    console.log(JSON.stringify({status:"blocked",version,reason:"candidate-older-than-database"}));
     process.exit(1);
   }
-  console.log(JSON.stringify({status:"ready",version:${JSON.stringify(target)},launcherProtocol:4,
+  const databasePath = process.argv[process.argv.indexOf("--database-path") + 1];
+  const plan = isBaseline || ${options.applyTrialMigration !== undefined}
+    ? readMigrationPlan({databasePath,
+        upstream: !isBaseline && ${options.applyTrialMigration === true} ? [${JSON.stringify(trialMigration)}] : [], jones: []})
+    : undefined;
+  if (plan?.status === "blocked") {
+    console.log(JSON.stringify({...plan,version}));
+    process.exit(0);
+  }
+  console.log(JSON.stringify({status:"ready",version,launcherProtocol:4,
+    ...(plan === undefined ? {} : {migrationPlan:plan.migrationPlan}),
     ...(${JSON.stringify(options.historicalReceipt !== undefined && options.historicalReceipt !== "missing-target")} ? {qualifiedRecoveryProtocol:1} : {}),
     ...(${JSON.stringify(mode)} === "missing-gate" ? {} : {startupGateProtocol:${JSON.stringify(mode)} === "wrong-gate" ? 2 : 1})}));
   process.exit(0);
@@ -277,6 +293,10 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
   setInterval(() => {}, 1000);
 } else if (context.update?.status === "pending") {
   const db = new NodeSqlite.DatabaseSync(${JSON.stringify(dbPath)});
+  if (${options.applyTrialMigration === true}) {
+    db.exec("CREATE TABLE effect_sql_migrations(migration_id INTEGER PRIMARY KEY, name TEXT)");
+    db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)").run(...${JSON.stringify(trialMigration)});
+  }
   db.exec("UPDATE marker SET value='after'"); db.close();
   writeFileSync(${JSON.stringify(NodePath.join(userdata, "settings.json"))}, "after-settings");
   writeFileSync(${JSON.stringify(NodePath.join(userdata, "keybindings.json"))}, "created-by-trial");
@@ -2544,6 +2564,7 @@ async function assertRecoveryHoldsForAnotherWriter(
   base: string,
   interrupted: ServiceState,
   output: readonly string[],
+  migrated = false,
 ) {
   const updateId = interrupted.update!.id;
   const generation = recoveryGeneration(base, updateId);
@@ -2583,36 +2604,73 @@ async function assertRecoveryHoldsForAnotherWriter(
   assert.equal(readMarker(NodePath.join(generation, "database")), "before");
   for (const name of ["advanced-state", ".restore-pending", ".database-restore.json"])
     await NodeAssert.rejects(NodeFSP.lstat(NodePath.join(generation, name)), { code: "ENOENT" });
-  // The service manager's next start runs the previous server on the live state.
-  await NodeAssert.rejects(
-    new Launcher(base, held, { startupGateProtocol: 1 }).run(),
-    /Active child exited unexpectedly/,
+  const restarted = new Launcher(base, held, { startupGateProtocol: 1 });
+  const childContext = NodePath.join(base, "runtime", "restart-context.json");
+  if (migrated) {
+    const logStart = output.length;
+    const blocked = () =>
+      output.slice(logStart).join("").includes("Candidate older than this database");
+    const running = restarted.run();
+    void running.catch(() => undefined);
+    try {
+      await until(
+        () => blocked() || NodeFS.existsSync(childContext),
+        "the launcher's restart decision",
+      );
+      assert.isTrue(blocked(), "The previous runtime must reject the migrated database");
+      await NodeAssert.rejects(NodeFSP.lstat(childContext), { code: "ENOENT" });
+    } finally {
+      await restarted.stop("SIGTERM");
+      await running;
+    }
+  } else {
+    await NodeAssert.rejects(restarted.run(), /Active child exited unexpectedly/);
+    assert.equal(JSON.parse(await NodeFSP.readFile(childContext, "utf8")).childVersion, baseline);
+  }
+  assert.deepEqual(await readServiceState(launcherStatePath(base)), held);
+  assert.deepEqual(
+    readMigrationPlan({ databasePath: liveDatabase(base), upstream: [trialMigration], jones: [] }),
+    {
+      status: "ready",
+      migrationPlan: { pendingUpstream: migrated ? [] : [trialMigration[0]], pendingJones: [] },
+    },
   );
-  assert.equal((await readServiceState(launcherStatePath(base))).update?.status, "failed");
   assert.equal(readMarker(liveDatabase(base)), "desktop-work");
   assert.equal(readMarker(NodePath.join(generation, "database")), "before");
 }
 
-it("holds instead of restoring when another server saved work after a stale trial child stopped", async () => {
-  const logs = captureStderr();
-  try {
-    await runScenario("stale-child", async (base) => {
-      const state = await readServiceState(launcherStatePath(base));
-      assert.equal(state.update?.status, "pending");
-      // The launcher recorded what the trial left when it stopped that child.
-      assert.isTrue(
-        (
-          await NodeFSP.lstat(
-            NodePath.join(recoveryGeneration(base, state.update!.id), "trial-ended.json"),
-          )
-        ).isFile(),
+it.each([{ migrated: false }, { migrated: true }])(
+  "holds after an intervening writer and checks compatibility on restart (trial migrated: $migrated)",
+  async ({ migrated }) => {
+    const logs = captureStderr();
+    try {
+      await runScenario(
+        "stale-child",
+        async (base) => {
+          const state = await readServiceState(launcherStatePath(base));
+          assert.equal(state.update?.status, "pending");
+          // The launcher recorded what the trial left when it stopped that child.
+          assert.isTrue(
+            (
+              await NodeFSP.lstat(
+                NodePath.join(recoveryGeneration(base, state.update!.id), "trial-ended.json"),
+              )
+            ).isFile(),
+          );
+          assert.deepEqual(state.update?.migrationPlan, {
+            pendingUpstream: migrated ? [trialMigration[0]] : [],
+            pendingJones: [],
+          });
+          await assertRecoveryHoldsForAnotherWriter(base, state, logs.output, migrated);
+        },
+        undefined,
+        { applyTrialMigration: migrated },
       );
-      await assertRecoveryHoldsForAnotherWriter(base, state, logs.output);
-    });
-  } finally {
-    logs.restore();
-  }
-});
+    } finally {
+      logs.restore();
+    }
+  },
+);
 
 it.each([
   { writer: "another server saved work", holds: true },

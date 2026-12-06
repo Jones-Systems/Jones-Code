@@ -196,41 +196,49 @@ const runtimePaths = (baseDir: string, version: string) => {
 
 class QualifiedCandidatePreflightError extends Error {}
 
+const runRuntimeServicePreflight = (
+  entryPath: string,
+  databasePath: string,
+  environment: Readonly<NodeJS.ProcessEnv> = process.env,
+): Promise<{ readonly code: number; readonly stdout: string }> => {
+  const env = { ...environment };
+  delete env[SERVICE_LAUNCHER_CONTEXT_ENV];
+  return new Promise((resolve, reject) => {
+    NodeChildProcess.execFile(
+      entryPath,
+      [
+        "__service-preflight",
+        "--database-path",
+        databasePath,
+        "--launcher-protocol",
+        String(SERVICE_LAUNCHER_PROTOCOL),
+      ],
+      { env, timeout: 30_000, maxBuffer: 64 * 1024, encoding: "utf8" },
+      (error, stdout) => {
+        if (
+          error !== null &&
+          (typeof error.code !== "number" ||
+            error.killed ||
+            (error.signal !== null && error.signal !== undefined))
+        ) {
+          reject(error);
+          return;
+        }
+        resolve({ code: error === null ? 0 : Number(error.code), stdout });
+      },
+    );
+  });
+};
+
 const preflightQualifiedCandidate = async (
   staged: StagedQualifiedRuntime,
 ): Promise<MigrationPlan | undefined> => {
-  const env = { ...process.env };
-  delete env[SERVICE_LAUNCHER_CONTEXT_ENV];
   const entryPath = NodePath.join(await stagedRuntimeDirectory(staged), "t3");
-  const result = await new Promise<{ readonly code: number | null; readonly stdout: string }>(
-    (resolve, reject) => {
-      NodeChildProcess.execFile(
-        entryPath,
-        [
-          "__service-preflight",
-          "--database-path",
-          staged.binding.dbPath,
-          "--launcher-protocol",
-          String(SERVICE_LAUNCHER_PROTOCOL),
-        ],
-        { env, timeout: 30_000, maxBuffer: 64 * 1024, encoding: "utf8" },
-        (error, stdout) => {
-          if (
-            error !== null &&
-            (typeof error.code !== "number" ||
-              error.killed ||
-              (error.signal !== null && error.signal !== undefined))
-          ) {
-            reject(
-              new Error("startup-gate-unavailable: Could not preflight the qualified candidate.", {
-                cause: error,
-              }),
-            );
-            return;
-          }
-          resolve({ code: error === null ? 0 : Number(error.code), stdout });
-        },
-      );
+  const result = await runRuntimeServicePreflight(entryPath, staged.binding.dbPath).catch(
+    (cause: unknown) => {
+      throw new Error("startup-gate-unavailable: Could not preflight the qualified candidate.", {
+        cause,
+      });
     },
   );
   const reason = qualifiedServicePreflightFailure({
@@ -244,6 +252,9 @@ const preflightQualifiedCandidate = async (
   const preflight = decodeServicePreflightResult(JSON.parse(result.stdout.trim()) as unknown);
   return preflight?.status === "ready" ? preflight.migrationPlan : undefined;
 };
+
+const isInterveningWriterHold = (update: ServiceUpdateRecord | undefined): boolean =>
+  update?.status === "failed" && update.reason === "intervening-writer";
 
 const runtimeSpawnArguments = (paths: ReturnType<typeof runtimePaths>) => ({
   command: paths.entryPath,
@@ -2031,6 +2042,11 @@ export class Launcher {
       );
     }
     const update = this.#state.update;
+    if (isInterveningWriterHold(update)) {
+      // Keep the current launcher in the service unit so later restarts recheck the live state.
+      await this.#startChild(this.#state.activeVersion, "active", update);
+      return;
+    }
     if (update?.status !== "pending") {
       if (update !== undefined && update.qualified === undefined) {
         await discardDatabaseBackup(this.#baseDir, update.id).catch(() => undefined);
@@ -2358,6 +2374,14 @@ export class Launcher {
     const bootLog = this.#bootLog;
     const appendStdout = this.#output === undefined && (bootLog !== undefined || isRegularFile(1));
     const appendStderr = this.#output === undefined && (bootLog !== undefined || isRegularFile(2));
+    if (isInterveningWriterHold(update)) {
+      const blocker = await this.#heldRecoveryBlocker(version, paths.entryPath);
+      if (this.#stopRequested) return;
+      if (blocker !== undefined) {
+        this.#idleWithRecoveryHeld(blocker);
+        return;
+      }
+    }
     const child = NodeChildProcess.spawn(spawnArguments.command, spawnArguments.args, {
       env: {
         ...this.#environment,
@@ -3460,6 +3484,33 @@ export class Launcher {
     return undefined;
   }
 
+  async #heldRecoveryBlocker(version: string, executable: string): Promise<string | undefined> {
+    try {
+      return await withStoppedServerOwnership(this.#baseDir, async () => {
+        const { code, stdout } = await runRuntimeServicePreflight(
+          executable,
+          configuredDatabasePathForBaseDir(this.#baseDir),
+          { ...this.#environment, T3CODE_HOME: this.#baseDir },
+        );
+        const result = decodeServicePreflightResult(JSON.parse(stdout.trim()) as unknown);
+        if (result?.version === version) {
+          if (result.status === "blocked") return result.reason;
+          if (code === 0 && result.migrationPlan !== undefined) return undefined;
+        }
+        return `t3@${version} did not confirm compatibility with the live migration ledgers.`;
+      });
+    } catch {
+      return `Could not verify t3@${version} against the live database. Stop any other server for this home before retrying.`;
+    }
+  }
+
+  #idleWithRecoveryHeld(reason: string): void {
+    this.#releaseServing();
+    // Keep the launcher alive for the service manager and leave the recovery decision durable.
+    this.#timer = setInterval(() => {}, 2_147_483_647);
+    this.#log(`[service-launcher] Qualified recovery remains held. ${reason}\n`);
+  }
+
   /**
    * Another writer changed the state after the trial ended, so the pre-update snapshot is older than
    * the live state. Publish that truthfully and leave both on disk; do not start a server on state
@@ -3477,12 +3528,8 @@ export class Launcher {
     };
     await this.#selectState(next, this.#recoveryIO.writeState);
     await this.#retainDigestTimings(next.update);
-    this.#releaseServing();
-    // Like a refused ownership: only explicit recovery decides which state wins. The interval
-    // also keeps Node alive, which signal listeners alone do not.
-    this.#timer = setInterval(() => {}, 2_147_483_647);
-    this.#log(
-      "[service-launcher] Qualified recovery remains held. Restart the service to start the previous server on the live state.\n",
+    this.#idleWithRecoveryHeld(
+      "Restart the service to check whether the previous runtime can start on the live database.",
     );
   }
 
