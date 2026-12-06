@@ -218,7 +218,7 @@ export async function startLaptop(module: CoordinatorModule): Promise<LaptopHost
     now: () => clock,
     close: async () => {
       coordinator.dispose();
-      await NodeFSP.rm(home, { recursive: true, force: true });
+      await NodeFSP.rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     },
   };
 }

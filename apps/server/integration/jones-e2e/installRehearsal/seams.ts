@@ -163,7 +163,7 @@ export async function activeThreadContinuation(
       (bytes) => ({ detail: `${Math.ceil(bytes / 1024)} KiB` }),
     );
   } finally {
-    await NodeFSP.rm(root, { recursive: true, force: true });
+    await NodeFSP.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 }
 

@@ -138,6 +138,21 @@ export async function startFollower(profile: FollowerProfile): Promise<FollowerH
   const installed = async () =>
     (await readJson<{ sourceSha: string }>(installedPath))?.sourceSha ?? FLEET.old.sourceSha;
   let mutateDigest = false;
+  /**
+   * Work that outlives the request that started it: a download's staging job keeps writing into
+   * `home/runtime` after its HTTP reply, and an accepted request can still be writing when its
+   * socket is torn down. `close` awaits both before it deletes the home.
+   */
+  const background = new Set<Promise<unknown>>();
+  const track = <A>(work: Promise<A>): Promise<A> => {
+    const entry = work.then(
+      () => undefined,
+      () => undefined,
+    );
+    background.add(entry);
+    void entry.then(() => background.delete(entry));
+    return work;
+  };
   let current:
     | {
         readonly fleet: FleetUpdates["Service"];
@@ -216,50 +231,53 @@ export async function startFollower(profile: FollowerProfile): Promise<FollowerH
         platform: fixtureHost.platform,
         architecture: fixtureHost.architecture,
         installedSource: installed,
-        prepare: async (candidate, options) => {
-          const jobId = NodeCrypto.randomUUID();
-          await options.onReserved?.(jobId);
-          joins.set(jobId, "running");
-          let settle!: (join: PreparationJoin) => void;
-          const settled = new Promise<PreparationJoin>((resolve) => (settle = resolve));
-          options.onStarted?.(settled);
-          try {
-            // The worker stages the real artifact; the server then adopts it only through the
-            // production provenance gate, which binds artifact ID and digest together.
-            const staged = await adoptPreparedStage({
-              baseDir: home.base,
-              dbPath: home.dbPath,
-              activeVersion: BASELINE,
-              candidate,
-              host: fixtureHost,
-              staged: await stageFixtureRuntime(home),
-            });
-            const join = { kind: "completed" as const, jobId };
-            joins.set(jobId, join);
-            settle(join);
-            await options.onAdopting?.();
-            return {
-              stagedHandle: staged.stagedHandle,
-              version: staged.receipt.version,
-              payloadSha256: staged.receipt.payloadSha256,
-              // As in the server: the verified selection survives a restart.
-              publishSelection: async (replacement?: unknown) => {
-                if (replacement !== undefined)
-                  throw new Error("The rehearsal follower does not replace a retained stage.");
-                await retainStagedSelection(staged);
-              },
-            };
-          } catch (cause) {
-            const join = {
-              kind: "failed" as const,
-              jobId,
-              reason: cause instanceof Error ? cause.message : String(cause),
-            };
-            joins.set(jobId, join);
-            settle(join);
-            throw cause;
-          }
-        },
+        prepare: (candidate, options) =>
+          track(
+            (async () => {
+              const jobId = NodeCrypto.randomUUID();
+              await options.onReserved?.(jobId);
+              joins.set(jobId, "running");
+              let settle!: (join: PreparationJoin) => void;
+              const settled = new Promise<PreparationJoin>((resolve) => (settle = resolve));
+              options.onStarted?.(settled);
+              try {
+                // The worker stages the real artifact; the server then adopts it only through the
+                // production provenance gate, which binds artifact ID and digest together.
+                const staged = await adoptPreparedStage({
+                  baseDir: home.base,
+                  dbPath: home.dbPath,
+                  activeVersion: BASELINE,
+                  candidate,
+                  host: fixtureHost,
+                  staged: await stageFixtureRuntime(home),
+                });
+                const join = { kind: "completed" as const, jobId };
+                joins.set(jobId, join);
+                settle(join);
+                await options.onAdopting?.();
+                return {
+                  stagedHandle: staged.stagedHandle,
+                  version: staged.receipt.version,
+                  payloadSha256: staged.receipt.payloadSha256,
+                  // As in the server: the verified selection survives a restart.
+                  publishSelection: async (replacement?: unknown) => {
+                    if (replacement !== undefined)
+                      throw new Error("The rehearsal follower does not replace a retained stage.");
+                    await retainStagedSelection(staged);
+                  },
+                };
+              } catch (cause) {
+                const join = {
+                  kind: "failed" as const,
+                  jobId,
+                  reason: cause instanceof Error ? cause.message : String(cause),
+                };
+                joins.set(jobId, join);
+                settle(join);
+                throw cause;
+              }
+            })(),
+          ),
         install: async () => {},
       },
       {
@@ -419,7 +437,7 @@ export async function startFollower(profile: FollowerProfile): Promise<FollowerH
   await Effect.runPromise(
     current.fleet.enroll({ enrollment, expectedEnrollmentId: null }).pipe(Effect.orDie),
   );
-  const server = NodeHttp.createServer(async (request, response) => {
+  const handle = async (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => {
     try {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk as Buffer);
@@ -441,6 +459,9 @@ export async function startFollower(profile: FollowerProfile): Promise<FollowerH
       if (!response.headersSent) response.writeHead(500);
       response.end();
     }
+  };
+  const server = NodeHttp.createServer((request, response) => {
+    void track(handle(request, response));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
@@ -472,7 +493,11 @@ export async function startFollower(profile: FollowerProfile): Promise<FollowerH
         server.closeAllConnections();
         server.close(() => resolve());
       });
+      // Quiesce every writer before the home goes: accepted requests and staging jobs first, then
+      // anything they started in turn.
+      while (background.size > 0) await Promise.allSettled(background);
       await current?.app.dispose();
+      while (background.size > 0) await Promise.allSettled(background);
       await home.remove();
     },
   };
