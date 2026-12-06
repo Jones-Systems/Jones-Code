@@ -1,5 +1,4 @@
 import { useAtomValue } from "@effect/atom-react";
-import { environmentServerConfigsAtom } from "../../state/server";
 import { settlementRestoreMenuItems } from "../../jones/settlementRestore/menu";
 import {
   RoutedThreadPill,
@@ -19,6 +18,7 @@ import { RowPressable } from "../../components/ui/RowPressable";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { threadArrangementOpenAtom } from "../../state/thread-order";
+import type { ThreadRowPermissions } from "../../state/thread-row-permissions";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
@@ -852,7 +852,7 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
     <>
       {props.showPendingDivider ? (
         <ThreadListV2SectionDivider
-          label={gt({ context: "section of tasks not yet sent" })`Unsent`}
+          label={gt({ context: "section of tasks awaiting delivery or confirmation" })`Pending`}
           pane={props.pane}
         />
       ) : null}
@@ -889,9 +889,11 @@ export const ThreadListV2PendingRow = memo(function ThreadListV2PendingRow(props
           >
             <RowPressable
               accessibilityHint={
-                isDraft
-                  ? gt`Opens the draft in the new task composer. Swipe left to discard.`
-                  : gt`Sends when the environment reconnects. Opens the task for editing. Swipe left to delete.`
+                verifying
+                  ? gt`Opens a task whose delivery is being verified.`
+                  : isDraft
+                    ? gt`Opens the draft in the new task composer. Swipe left to discard.`
+                    : gt`Sends when the environment reconnects. Opens the task for editing. Swipe left to delete.`
               }
               accessibilityLabel={pendingTask.title}
               accessibilityRole="button"
@@ -977,6 +979,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly triageOnly: boolean;
   readonly canShareWithGuest: boolean;
   readonly canMoveThreads: boolean;
+  readonly restoreCapabilities: ThreadRowPermissions["restoreCapabilities"];
   readonly reorderSupported?: boolean;
   readonly onMoveThread?: (
     thread: EnvironmentThreadShell,
@@ -1076,14 +1079,21 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ...statusEntry,
     label: statusEntry.label === null ? null : m(statusEntry.label),
   };
-  const recede = shouldRecedeThreadListRow({
+  // Jones: rows on the Working shelf stay bright; the shelf already says they are busy.
+  const recede =
+    !props.inWorkingShelf &&
+    shouldRecedeThreadListRow({
+      status,
+      isUnread,
+      isWoke: showsWoke,
+      isActive: false,
+      isSelected: selected,
+    });
+  const fadeCard = shouldFadeThreadRow({
     status,
-    isUnread,
-    isWoke: showsWoke,
-    isActive: false,
-    isSelected: selected,
+    selected,
+    inWorkingShelf: props.inWorkingShelf,
   });
-  const fadeCard = shouldFadeThreadRow({ status, selected });
   const livePendingSync = useAtomValue(
     threadEnvironment.pendingSyncAtom(thread.environmentId),
     (threads) => threads.has(thread.id),
@@ -1159,14 +1169,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const handleDelete = useCallback(() => onDeleteThread(thread), [onDeleteThread, thread]);
   const handleRename = useCallback(() => onRenameThread(thread), [onRenameThread, thread]);
-  const { canOperateThread, triageOnly, canShareWithGuest } = props;
+  const { canOperateThread, triageOnly, canShareWithGuest, restoreCapabilities } = props;
   const canContinueElsewhere = props.canMoveThreads && threadCanStartHandoff(thread.handoff);
   const canMoveWorkspace =
     useCanMoveThreadWorkspace(thread.environmentId) &&
     thread.lineage.relationshipToParent !== "subagent" &&
     threadCanStartHandoff(thread.handoff) &&
     thread.archivedAt === null;
-  const navigation = useNavigation();
   const handleOpenIssues = useCallback(() => {
     if (issueCount === 1 && firstIssue) {
       navigation.dispatch(
@@ -1428,7 +1437,15 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       return layoutThreadListV2RowMenuActions(
         {
           nested,
-          direct: [...direct, localized(SLIM_MENU_ACTIONS[0]!)],
+          direct: [
+            ...direct,
+            ...settlementRestoreMenuItems({
+              settled: thread.settledOverride === "settled",
+              canOperate: canOperateThread,
+              capabilities: restoreCapabilities,
+            }),
+            localized(SLIM_MENU_ACTIONS[0]!),
+          ],
           reorder: reorderMenuItems.filter(
             (action) => action.id !== "move-up" && action.id !== "move-down",
           ),
@@ -1941,6 +1958,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               />
             ) : null}
           </View>
+          {props.routedUnseen ? (
+            <RoutedThreadPill textClassName={rowItemContent.tone.text} />
+          ) : null}
           {pinnedRow ? (
             <SymbolView
               name="pin"
@@ -2412,8 +2432,14 @@ export function ThreadRowLines(props: {
   const timeShown = VISIBLE_ROW_LINES.some((line) =>
     layout[line].some((token) => token.id === "time"),
   );
+  const showRoutedWithoutEnvironment =
+    content.routedUnseen &&
+    !(["top", "middle", "bottom"] as const).some((line) =>
+      layout[line].some((token) => token.id === "environment"),
+    );
   const trailing = slotTime ? itemNode(slotTime, titleLine === "top") : timeShown ? null : status;
-  const showsTopTrailing = trailing !== null || Boolean(props.topTrailing);
+  const showsTopTrailing =
+    trailing !== null || Boolean(props.topTrailing) || Boolean(showRoutedWithoutEnvironment);
   // Lines under the title start where the title text does.
   const titleTextInset = layout[titleLine]
     .slice(
@@ -2471,7 +2497,12 @@ export function ThreadRowLines(props: {
                     {props.error.text}
                   </Text>
                   {renderItems(
-                    shown.filter((token) => !isTextItem(token) && token.id !== "spacer"),
+                    shown.filter(
+                      (token) =>
+                        (!isTextItem(token) ||
+                          (content.routedUnseen && token.id === "environment")) &&
+                        token.id !== "spacer",
+                    ),
                     isTitleLine,
                   )}
                 </>

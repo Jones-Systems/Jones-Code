@@ -10,6 +10,7 @@ import {
   navigationCustomizationAvailable,
   toggleNavigationTabVisibility,
   resolveHiddenNavigationTabs,
+  isPinnedNavigationTab,
 } from "../layout/workspace/navigation-tab-order";
 import { AppText as Text } from "../../components/ui/AppText";
 import { IconButton } from "../../components/ui/IconButton";
@@ -79,25 +80,27 @@ export function SettingsNavigationRouteScreen() {
                           : gt`In Settings`}
                   </Text>
                 </View>
-                <IconButton
-                  icon={hidden.includes(tab) ? "eye.slash" : "eye"}
-                  accessibilityLabel={
-                    hidden.includes(tab)
-                      ? gt`Show ${{ tab: m(WORKSPACE_TAB_LABELS[tab]) }}`
-                      : gt`Hide ${{ tab: m(WORKSPACE_TAB_LABELS[tab]) }}`
-                  }
-                  disabled={!ready}
-                  onPress={() => {
-                    void save({
-                      transform: (current) => ({
-                        hiddenNavigationTabs: toggleNavigationTabVisibility(
-                          current.hiddenNavigationTabs,
-                          tab,
-                        ),
-                      }),
-                    });
-                  }}
-                />
+                {isPinnedNavigationTab(tab) ? null : (
+                  <IconButton
+                    icon={hidden.includes(tab) ? "eye.slash" : "eye"}
+                    accessibilityLabel={
+                      hidden.includes(tab)
+                        ? gt`Show ${{ tab: m(WORKSPACE_TAB_LABELS[tab]) }}`
+                        : gt`Hide ${{ tab: m(WORKSPACE_TAB_LABELS[tab]) }}`
+                    }
+                    disabled={!ready}
+                    onPress={() => {
+                      void save({
+                        transform: (current) => ({
+                          hiddenNavigationTabs: toggleNavigationTabVisibility(
+                            current.hiddenNavigationTabs,
+                            tab,
+                          ),
+                        }),
+                      });
+                    }}
+                  />
+                )}
                 {customizable ? (
                   <>
                     <IconButton

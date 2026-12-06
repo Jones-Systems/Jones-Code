@@ -523,6 +523,15 @@ export function HomeScreen(props: HomeScreenProps) {
     }
     onSelectThread(thread);
   };
+  const moveWithinWorkstream = (
+    thread: EnvironmentThreadShell,
+    direction: ThreadMoveDestination,
+  ) => {
+    const target = workstreams.enabled
+      ? mobileWorkstreamMoveDestination(threadListV2Items, thread, direction)
+      : direction;
+    if (target !== null) handleMoveThread(thread, target);
+  };
   const homeListItems = insertThreadListShelfSpacer(threadListV2Items);
   const hasAnyThreads =
     props.threads.some((thread) => thread.archivedAt === null) ||
@@ -563,6 +572,20 @@ export function HomeScreen(props: HomeScreenProps) {
   const renderV2Item = ({ item }: { readonly item: HomeListItem }) => {
     if (item.type === "v2-shelf-spacer") {
       return <ThreadListV2ShelfSpacer store={shelfAnchor.store} />;
+    }
+    if (item.type === "v2-workstream") {
+      return (
+        <ThreadListV2WorkstreamHeader
+          {...item}
+          onToggle={() => {
+            if (!workstreams.collapsedKeys.has(item.groupKey)) {
+              void workstreams.acknowledgeWorkstreamRouted(item.groupKey);
+            }
+            workstreams.toggleGroup(item.groupKey);
+          }}
+          onOpen={() => workstreams.openGroup(item.groupKey)}
+        />
+      );
     }
     if (item.type === "v2-pending") {
       const pendingScopeKey = scopedProjectKey(
@@ -695,6 +718,7 @@ export function HomeScreen(props: HomeScreenProps) {
         triageOnly={rowPermissions.triageOnly}
         canShareWithGuest={rowPermissions.canShareWithGuest}
         canMoveThreads={rowPermissions.canMoveThreads}
+        restoreCapabilities={rowPermissions.restoreCapabilities}
         settlementSupported={settlementEnvironmentIds.has(thread.environmentId)}
         onSettleThread={handleSettleThread}
         snoozeSupported={snoozeEnvironmentIds.has(thread.environmentId)}
