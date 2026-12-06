@@ -69,9 +69,15 @@ describe("createThreadRowPermissionsAtom", () => {
     expect(initial.get(ENV_A)).toEqual(DEFAULT_THREAD_ROW_PERMISSIONS);
     expect(initial.get(ENV_B)).toEqual(DEFAULT_THREAD_ROW_PERMISSIONS);
 
+    // The host's capabilities arrive with its config, and only for that host.
+    registry.set(configs, new Map([[ENV_A, serverConfig({})]]));
+    const configured = registry.get(permissionsAtom);
+    expect(configured.get(ENV_A)?.restoreCapabilities).toEqual({ peerLinks: true });
+    expect(configured.get(ENV_B)).toBe(initial.get(ENV_B));
+
     // Re-emitting an equivalent config keeps the exact Map reference.
     registry.set(configs, new Map([[ENV_A, serverConfig({})]]));
-    expect(registry.get(permissionsAtom)).toBe(initial);
+    expect(registry.get(permissionsAtom)).toBe(configured);
 
     // Granting operate + guest share on ENV_A updates ENV_A while preserving ENV_B's entry reference.
     const previousB = initial.get(ENV_B);
@@ -92,6 +98,7 @@ describe("createThreadRowPermissionsAtom", () => {
       triageOnly: false,
       canShareWithGuest: true,
       canMoveThreads: true,
+      restoreCapabilities: { peerLinks: true },
     });
     expect(granted.get(ENV_B)).toBe(previousB);
 
@@ -103,6 +110,7 @@ describe("createThreadRowPermissionsAtom", () => {
       triageOnly: false,
       canShareWithGuest: false,
       canMoveThreads: false,
+      restoreCapabilities: undefined,
     });
     expect(deniedB.get(ENV_A)).toBe(granted.get(ENV_A));
   });

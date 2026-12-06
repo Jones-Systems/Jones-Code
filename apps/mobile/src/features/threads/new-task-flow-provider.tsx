@@ -614,7 +614,9 @@ export function NewTaskFlowProvider(
       });
       return;
     }
-    const explicitSelection = withRememberedModelOptions(selection);
+    // Options the picker just chose win over the ones remembered for this model.
+    const explicitSelection =
+      options === undefined ? withRememberedModelOptions(selection) : selection;
     rememberModelOptions(
       explicitSelection.instanceId,
       explicitSelection.model,

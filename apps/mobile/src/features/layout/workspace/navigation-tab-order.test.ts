@@ -13,16 +13,18 @@ import {
 
 describe("navigation tab order", () => {
   it("keeps the other shared entry available when its remembered holder is hidden", () => {
+    // The pinned Orchestrator keeps its place in the bar, so it counts toward the four visible tabs.
     const hidden = effectiveHiddenNavigationTabs(
       ["usage", "pullRequests"],
       "threads",
       "pullRequests",
     );
-    expect(visibleNavigationTabs(undefined, hidden)).toEqual(["threads", "issues"]);
+    expect(visibleNavigationTabs(undefined, hidden)).toEqual(["threads", "issues", "orchestrator"]);
     const activeHidden = effectiveHiddenNavigationTabs(["issues"], "issues", "issues");
     expect(visibleNavigationTabs(undefined, activeHidden)).toEqual([
       "threads",
       "pullRequests",
+      "orchestrator",
       "usage",
     ]);
     expect(
@@ -30,10 +32,10 @@ describe("navigation tab order", () => {
         undefined,
         effectiveHiddenNavigationTabs(["issues", "pullRequests"], "threads", "issues"),
       ),
-    ).toEqual(["threads", "usage"]);
+    ).toEqual(["threads", "orchestrator", "usage"]);
     expect(
       visibleNavigationTabs(undefined, effectiveHiddenNavigationTabs([], "threads", "issues")),
-    ).toEqual(["threads", "issues", "usage"]);
+    ).toEqual(["threads", "issues", "orchestrator", "usage"]);
   });
 
   it("places the Orchestrator before Usage in older saved orders and keeps a saved position", () => {

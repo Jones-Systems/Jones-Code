@@ -7,6 +7,7 @@ import {
   type ServerConfig,
   sessionGrantsScope,
 } from "@t3tools/contracts";
+import * as Equal from "effect/Equal";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { canShareWithGuest } from "@t3tools/client-runtime/state/guest-share";
@@ -34,7 +35,8 @@ function samePermissions(left: ThreadRowPermissions, right: ThreadRowPermissions
     left.triageOnly === right.triageOnly &&
     left.canShareWithGuest === right.canShareWithGuest &&
     left.canMoveThreads === right.canMoveThreads &&
-    left.restoreCapabilities === right.restoreCapabilities
+    // A re-decoded config carries equal capabilities in a new object, which must not look changed.
+    Equal.equals(left.restoreCapabilities, right.restoreCapabilities)
   );
 }
 
