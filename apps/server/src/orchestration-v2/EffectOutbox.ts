@@ -479,6 +479,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND COALESCE(json_extract(candidate.payload_json, '$.restoreFiles'), 1) = 0
               AND active.effect_type = 'checkpoint.capture'
             )
+            -- Jones: a Stop before provider start queues a capture of the stopped run's files
+            -- ahead of the child fan-out. The fan-out touches no files, so it must not wait.
+            AND NOT (
+              candidate.effect_type = 'delegated-tasks.stop'
+              AND active.effect_type = 'checkpoint.capture'
+            )
             -- A provider can hold a steer for minutes (Cursor while subagents run); Stop must
             -- not wait for it. A steer the interrupt overtakes is requeued as unread.
             AND NOT (
