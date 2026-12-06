@@ -4,6 +4,25 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "codex-model-observability",
+      "tests": [
+        "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
+        "apps/server/src/jones/provider/codex/CodexPendingStartReplay.test.ts",
+        "apps/server/src/jones/threadConfiguration/CodexSelfConfiguration.integration.test.ts",
+        "apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.integration.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts"
+      ],
+      "scope": "Turn model evidence is tied to the native Codex producer, thread and turn. Start and resume settings can seed later turns, a reroute invalidates the thread model until refreshed, and optional thread-settings effort has its own native source. The upstream adapter replay harness covers turn association and generation changes."
+    },
+    {
+      "id": "once-dispatch-telemetry",
+      "tests": [
+        "apps/server/src/scheduledTasks/ScheduledTaskService.schedule.test.ts",
+        "apps/server/src/scheduling/Scheduler.test.ts"
+      ],
+      "scope": "One-time dispatch attempts report deadline detection, serial batch wait and queue acceptance while retaining catch-up behavior. The scheduler and scheduled-task integration harnesses cover admitted scan gaps and persisted catch-up after restart."
+    },
+    {
       "id": "provider-usage-limits-mcp",
       "tests": [
         "apps/server/src/jones/mcp/providerUsageLimits/handlers.test.ts",
@@ -4328,6 +4347,11 @@
       "id": "laptop-manual-install-staging",
       "tests": ["scripts/jones/updates/stage-laptop-manual-install.test.ts"],
       "scope": "Standalone operator script stages a manual Laptop install from a verified Mac desktop artifact: descriptor, checksum, DMG and strict signature checks; helper materialized from the artifact's exact source commit; hash-bound plan built with that helper's own app digest and bundle identity. It prints the helper's inspect and apply commands and never stops, installs or launches anything. The test runs the materialized helper's real manual-install inspect against synthetic apps. No product entry point, helper, updater or installation change."
+    },
+    {
+      "id": "macos-install-rehearsal-lab",
+      "tests": ["scripts/jones/updates/rehearse-macos-lab.test.ts"],
+      "scope": "Opt-in macOS manual-install rehearsal lab: a compiled, ad hoc signed stub app with its own bundle identifier, a tiny real hdiutil DMG, a real WAL SQLite database with clonefile pairs, the materialized native helper with a sandbox relaunch seam, real processes and lsof, the real staging script and the real install doctor and closeout commands, all under one private root in ~/Library/Caches. Scope guards, a live-host tripwire and owned-PID/owned-DMG teardown keep ~/.t3, /Applications and the running app untouched. No product entry point, helper, updater or installation change."
     },
     {
       "id": "server-side-slot-pool",
