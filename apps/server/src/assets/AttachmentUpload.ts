@@ -66,6 +66,7 @@ function decodeClaims(encodedPayload: string): AttachmentUploadClaims | null {
 
 export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(function* (
   input: AttachmentCreateUploadUrlInput,
+  reservedAttachmentId?: string,
 ) {
   const config = yield* ServerConfig.ServerConfig;
   const nowMs = yield* Clock.currentTimeMillis;
@@ -89,9 +90,11 @@ export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(f
     attachmentType === "file" && isSvgAttachment(input) && !/\.svg$/i.test(input.name)
       ? `${input.name}.svg`
       : input.name;
-  const attachmentId = createPendingAttachmentId(
-    attachmentType === "file" ? attachmentFileExtension(name) : undefined,
-  );
+  const attachmentId =
+    reservedAttachmentId ??
+    createPendingAttachmentId(
+      attachmentType === "file" ? attachmentFileExtension(name) : undefined,
+    );
   const expiresAt = nowMs + ATTACHMENT_UPLOAD_URL_TTL_MS;
   const encodedPayload = base64UrlEncode(
     encodeAttachmentUploadClaims({

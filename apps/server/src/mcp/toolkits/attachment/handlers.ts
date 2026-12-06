@@ -1,3 +1,4 @@
+import * as ForwardingBundle from "../../../jones/mcp/threadAttachmentBundle.ts";
 import {
   ATTACHMENT_UPLOAD_URL_TTL_MS,
   type ChatAttachment,
@@ -54,16 +55,20 @@ export const layer = McpToolAccess.toLayer(
       t3_attachment_prepare_upload: McpToolAccess.writes(
         (input) =>
           Effect.gen(function* () {
-            const result = yield* Upload.issueAttachmentUploadUrl(input.upload).pipe(
-              Effect.provideService(AssetSigner.AssetSigner, assetSigner),
-              Effect.mapError(unavailable),
-            );
-            const now = yield* Clock.currentTimeMillis;
-            for (const [id, entry] of uploadOwners) {
-              if (now - entry.issuedAt > UPLOAD_OWNER_TTL_MS) uploadOwners.delete(id);
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            const result = yield* (
+              input.forwardedSend === undefined
+                ? Upload.issueAttachmentUploadUrl(input.upload).pipe(Effect.mapError(unavailable))
+                : ForwardingBundle.issueUpload(scope, input.forwardedSend, input.upload)
+            ).pipe(Effect.provideService(AssetSigner.AssetSigner, assetSigner));
+            if (input.forwardedSend === undefined) {
+              const now = yield* Clock.currentTimeMillis;
+              for (const [id, entry] of uploadOwners) {
+                if (now - entry.issuedAt > UPLOAD_OWNER_TTL_MS) uploadOwners.delete(id);
+              }
+              uploadOwners.set(result.attachmentId, { owner: yield* uploadOwner, issuedAt: now });
             }
-            uploadOwners.set(result.attachmentId, { owner: yield* uploadOwner, issuedAt: now });
-            const { origin } = yield* McpInvocationContext.McpInvocationContext;
+            const { origin } = scope;
             return origin === undefined
               ? result
               : { ...result, uploadUrl: `${origin}${result.relativeUrl}` };
@@ -73,6 +78,15 @@ export const layer = McpToolAccess.toLayer(
       t3_attachment_discard: McpToolAccess.writes(
         (input) =>
           Effect.gen(function* () {
+            if (input.forwardedSend !== undefined) {
+              const scope = yield* McpInvocationContext.McpInvocationContext;
+              yield* ForwardingBundle.discardUpload(
+                scope,
+                input.forwardedSend,
+                input.attachmentId,
+              ).pipe(Effect.provideService(AssetSigner.AssetSigner, assetSigner));
+              return {};
+            }
             if (uploadOwners.get(input.attachmentId)?.owner !== (yield* uploadOwner)) {
               return yield* new OrchestratorMcpFailure({
                 code: "invalid_request",
