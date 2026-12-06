@@ -46,10 +46,6 @@
       "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.regression.test.ts",
-      "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
       "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
     },

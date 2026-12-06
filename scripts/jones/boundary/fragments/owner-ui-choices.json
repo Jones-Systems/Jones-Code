@@ -10,7 +10,10 @@
     "apps/web/src/jones/workstreams/sendAndAdvance.test.ts",
     "apps/desktop/src/jones/sshRunner.test.ts"
   ],
-  "hookPaths": [],
+  "hookPaths": [
+    "apps/web/src/components/settings/SidebarNavigationSettings.tsx",
+    "apps/web/src/hooks/useHiddenNavigationEntries.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
     {
@@ -24,6 +27,14 @@
     {
       "from": "apps/web/src/components/settings/useAvailableSettingsSearchItems.ts",
       "to": "apps/web/src/jones/settings/mcpToolsAvailability.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/SidebarNavigationSettings.tsx",
+      "to": "apps/web/src/jones/navigation/navigationEntries.ts"
+    },
+    {
+      "from": "apps/web/src/hooks/useHiddenNavigationEntries.ts",
+      "to": "apps/web/src/jones/navigation/navigationEntries.ts"
     }
   ]
 }

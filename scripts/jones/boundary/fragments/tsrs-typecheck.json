@@ -34,8 +34,6 @@
     "packages/provider-cursor/vite.config.ts",
     "packages/provider-fx/package.json",
     "packages/provider-fx/vite.config.ts",
-    "packages/provider-grok/package.json",
-    "packages/provider-grok/vite.config.ts",
     "packages/provider-kiro/package.json",
     "packages/provider-kiro/vite.config.ts",
     "packages/provider-muse/package.json",
@@ -82,7 +80,7 @@
     "tsconfig.base.json",
     "apps/web/scripts/warm-dep-cache.ts"
   ],
-  "tombstones": [],
+  "tombstones": ["packages/provider-grok/package.json", "packages/provider-grok/vite.config.ts"],
   "allowedImports": [
     {
       "from": "packages/issue-tracker-linear/vite.config.ts",
@@ -158,10 +156,6 @@
     },
     {
       "from": "packages/provider-fx/vite.config.ts",
-      "to": "scripts/jones/tsrs/task-cache.ts"
-    },
-    {
-      "from": "packages/provider-grok/vite.config.ts",
       "to": "scripts/jones/tsrs/task-cache.ts"
     },
     {

@@ -3,9 +3,9 @@
   "upstream": {
     "repository": "pingdotgg/t3code",
     "ref": "refs/heads/main",
-    "commit": "102d382c006be39f89d5c6d0aa66c8b09c0ac528"
+    "commit": "72d473b6e10d29d7fa96e45a23af687f78b4867d"
   },
-  "baseline": "102d382c006be39f89d5c6d0aa66c8b09c0ac528",
+  "baseline": "72d473b6e10d29d7fa96e45a23af687f78b4867d",
   "paths": {
     "scripts/jones/boundary/fragments/codex-model-observability.json": "jones-owned",
     "scripts/jones/boundary/fragments/once-dispatch-telemetry.json": "jones-owned",
@@ -2298,7 +2298,6 @@
     "docs/user/project-settings.md": "accepted-shared",
     "docs/user/providers-codex.md": "policy",
     "docs/user/question-attachments.md": "accepted-shared",
-    "docs/user/remote-access.md": "accepted-shared",
     "docs/user/thread-sidebar.md": "policy",
     "docs/user/updating.md": "accepted-shared",
     "docs/user/work-mode.md": "jones-owned",
@@ -4119,7 +4118,29 @@
     "packages/shared/src/jones/installPlanStore.ts": "jones-owned",
     "packages/shared/src/jones/privateJournal.ts": "jones-owned",
     "apps/server/src/jones/updates/installCloseoutCli.ts": "jones-owned",
-    "apps/server/src/jones/updates/installCloseoutCli.test.ts": "jones-owned"
+    "apps/server/src/jones/updates/installCloseoutCli.test.ts": "jones-owned",
+    ".github/workflows/mobile-nitro-cd.yml": "upstream-deleted",
+    "apps/desktop/src/i18n/translations/de.json": "generated",
+    "apps/desktop/src/i18n/translations/en.json": "generated",
+    "apps/desktop/src/i18n/translations/es.json": "generated",
+    "apps/desktop/src/i18n/translations/fr.json": "generated",
+    "apps/desktop/src/i18n/translations/ja.json": "generated",
+    "apps/desktop/src/i18n/translations/ko.json": "generated",
+    "apps/desktop/src/i18n/translations/pl.json": "generated",
+    "apps/desktop/src/i18n/translations/pt-BR.json": "generated",
+    "apps/desktop/src/i18n/translations/ru.json": "generated",
+    "apps/desktop/src/i18n/translations/sv.json": "generated",
+    "apps/desktop/src/i18n/translations/zh.json": "generated",
+    "apps/mobile/src/features/settings/SettingsNavigationRouteScreen.tsx": "accepted-shared",
+    "apps/mobile/src/features/settings/SettingsThreadRowsRouteScreen.tsx": "accepted-shared",
+    "apps/mobile/src/state/thread-row-permissions.ts": "accepted-shared",
+    "packages/client-runtime/src/providerSkills.ts": "accepted-shared",
+    "packages/client-runtime/src/state/resumeThread.ts": "accepted-shared",
+    "packages/client-runtime/src/state/threadFamilies.ts": "accepted-shared",
+    "patches/@cursor__sdk@1.5.5.patch": "accepted-shared",
+    "patches/effect@4.2.0.patch": "accepted-shared",
+    "apps/web/src/components/settings/SidebarNavigationSettings.browser.test.tsx": "jones-tests-in-upstream",
+    "packages/client-runtime/src/work-log/threadFeed.test.ts": "jones-tests-in-upstream"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",

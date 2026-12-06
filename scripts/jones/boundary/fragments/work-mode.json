@@ -26,7 +26,6 @@
   "hookPaths": [
     "apps/mobile/src/features/settings/SettingsEnvironmentDetailRouteScreen.tsx",
     "apps/mobile/src/features/threads/pending-thread-feed.ts",
-    "apps/mobile/src/lib/threadActivity.ts",
     "apps/server/src/orchestration-v2/Orchestrator.ts",
     "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
     "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
@@ -36,9 +35,10 @@
     "apps/web/src/hooks/useSettings.test.ts",
     "packages/contracts/src/settings.ts",
     "packages/shared/src/KeyedLock.test.ts",
-    "packages/shared/src/KeyedLock.ts"
+    "packages/shared/src/KeyedLock.ts",
+    "packages/client-runtime/src/work-log/threadFeed.ts"
   ],
-  "tombstones": [],
+  "tombstones": ["apps/mobile/src/lib/threadActivity.ts"],
   "allowedImports": [
     {
       "from": "packages/contracts/src/settings.ts",
@@ -58,10 +58,6 @@
     },
     {
       "from": "apps/web/src/components/chat/MessagesTimeline.logic.ts",
-      "to": "packages/shared/src/jones/workMode.ts"
-    },
-    {
-      "from": "apps/mobile/src/lib/threadActivity.ts",
       "to": "packages/shared/src/jones/workMode.ts"
     },
     {
@@ -103,6 +99,14 @@
     {
       "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
       "to": "packages/shared/src/jones/workMode.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/work-log/threadFeed.ts",
+      "to": "packages/shared/src/jones/workMode.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/work-log/threadFeed.ts",
+      "to": "packages/client-runtime/src/jones/threadActivityLabel.ts"
     }
   ]
 }
