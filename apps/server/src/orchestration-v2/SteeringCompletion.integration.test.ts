@@ -1,7 +1,31 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it, vi } from "@effect/vitest";
 import * as TestClock from "effect/testing/TestClock";
-import { AuthSessionId, ChatAttachmentId, COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS, ComposerContextId, CommandId, EnvironmentId, MessageId, EventId, NodeId, ProjectId, ProviderDriverKind, ProviderInstanceId, ProviderThreadId, ProviderTurnId, RunId, RuntimeRequestId, PROVIDER_SEND_TURN_MAX_INPUT_CHARS, ThreadId, TurnItemId, type ModelSelection, type OrchestrationV2DomainEvent, type OrchestrationV2Run, ScheduledTaskId } from "@t3tools/contracts";
+import {
+  AuthSessionId,
+  ChatAttachmentId,
+  COMPOSER_CONTEXT_TERMINAL_TEXT_MAX_CHARS,
+  ComposerContextId,
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  EventId,
+  NodeId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunId,
+  RuntimeRequestId,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  ThreadId,
+  TurnItemId,
+  type ModelSelection,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2Run,
+  ScheduledTaskId,
+} from "@t3tools/contracts";
 import {
   expandAssistantCitationsForProvider,
   serializeAssistantCitation,
@@ -521,9 +545,9 @@ const nextTurnSelectionHarness = Effect.fn("nextTurnSelectionHarness")(function*
     turn: ProviderAdapter.ProviderAdapterV2SteerInput,
   ) => Effect.Effect<void, ProviderAdapter.ProviderAdapterV2Error> = () => Effect.void,
   extraAdapters: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]> = [],
-  needsOwnTurn?: ProviderAdapter.ProviderAdapterV2["Service"]["needsOwnTurn"],
   nextTurnOnlySelection = false,
   replayOptions: NextTurnReplayOptions = {},
+  needsOwnTurn?: ProviderAdapter.ProviderAdapterV2["Service"]["needsOwnTurn"],
 ) {
   const driver = ProviderDriverKind.make(nativeGoals === undefined ? "codex" : "opencode");
   const cwd = yield* checkpointWorkspace(name);
@@ -4210,6 +4234,8 @@ const goalHarness = Effect.fn("goalHarness")(function* (
     nativeGoals,
     undefined,
     [],
+    false,
+    {},
     needsOwnTurn,
   );
   const send = (id: string, text: string, delivery: "queue" | "auto", freshContext = false) =>

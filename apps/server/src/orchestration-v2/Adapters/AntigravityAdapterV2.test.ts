@@ -2764,6 +2764,7 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       );
       const instances = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
         getInstance: () => Effect.undefined,
+        getCatalogSource: () => undefined,
       });
       return Layer.mergeAll(
         layerSession,

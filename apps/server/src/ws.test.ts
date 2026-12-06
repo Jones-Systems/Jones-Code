@@ -1486,6 +1486,10 @@ it.effect("shell enrichment loads only projects at refreshed workspace roots", (
       faviconPath: null,
       repositoryIdentityResolved: false,
     };
+    const enrichment = {
+      subscribeChanges: PubSub.subscribe(changes),
+      getAvailable: () => Effect.succeed(unresolved),
+    } as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"];
     const stream = yield* subscribeOrchestrationV2Shell({
       afterSequence: 0,
       requestCompletionMarker: true,
@@ -1505,10 +1509,7 @@ it.effect("shell enrichment loads only projects at refreshed workspace roots", (
         ProjectService.ProjectService,
         {} as ProjectService.ProjectService["Service"],
       ),
-      Effect.provideService(ProjectEnrichment.ProjectEnrichmentService, {
-        subscribeChanges: PubSub.subscribe(changes),
-        getAvailable: () => Effect.succeed(unresolved),
-      } as unknown as ProjectEnrichment.ProjectEnrichmentService["Service"]),
+      Effect.provideService(ProjectEnrichment.ProjectEnrichmentService, enrichment),
     );
     const [refresh] = yield* stream.pipe(
       Stream.tap((item) =>
@@ -1523,6 +1524,8 @@ it.effect("shell enrichment loads only projects at refreshed workspace roots", (
       Stream.filter((item) => item.kind === "snapshot"),
       Stream.take(1),
       Stream.runCollect,
+      // The stream reads enrichment as it refreshes, after the effect that opened it has returned.
+      Effect.provideService(ProjectEnrichment.ProjectEnrichmentService, enrichment),
     );
     assert.isDefined(refresh);
     assert.deepEqual(

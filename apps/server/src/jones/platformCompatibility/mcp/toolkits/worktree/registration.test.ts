@@ -62,6 +62,7 @@ import * as HostResources from "../../../../../resourceTelemetry/HostResources.t
 import * as ThreadIssueService from "../../../../../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadSearch from "../../../../../orchestration-v2/ThreadSearch.ts";
 import * as PreviewManager from "../../../../../preview/Manager.ts";
+import * as McpSignIn from "../../../../../mcpApps/McpSignIn.ts";
 import * as SourceControlRepositoryService from "../../../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../../../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../../../../../workspace/TaskFolders.ts";
@@ -145,6 +146,8 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     Layer.mock(ThreadSearch.ThreadSearch)({}),
     Layer.mock(AgentWorkstreams.AgentWorkstreams)({}),
     Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
+    // Listing tools never starts an MCP sign-in.
+    Layer.mock(McpSignIn.McpSignIn)({}),
   );
 
 const ToolsListPayload = Schema.fromJsonString(

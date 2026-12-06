@@ -98,6 +98,7 @@ import * as WsApplicationEventStore from "../persistence/OrchestrationEventStore
 import * as WsProjectService from "../project/ProjectService.ts";
 import * as WsManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as WsThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
+import * as WsBuiltInDrivers from "../sourceControl/builtInDrivers.ts";
 import * as WsAgentMcpServers from "../mcp/AgentMcpServers.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as WsThreadSearch from "../orchestration-v2/ThreadSearch.ts";
@@ -683,6 +684,7 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
     Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
     Layer.mock(ThreadWorktreeRestore)({}),
+    Layer.succeed(WsBuiltInDrivers.SourceControlDrivers, []),
     Layer.mock(WsProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
     Layer.mock(WsSourceControlDiscovery.SourceControlDiscovery)({}),
     Layer.mock(WsOtlpEndpointCheck.OtlpEndpointCheck)({}),
@@ -1518,6 +1520,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                 Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
                 Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
                 Layer.mock(ThreadWorktreeRestore)({}),
+                Layer.succeed(WsBuiltInDrivers.SourceControlDrivers, []),
               );
               const launchSink = Layer.effect(
                 EventSink.EventSinkV2,
@@ -1625,6 +1628,7 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
           Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
           Layer.mock(ThreadWorktreeRestore)({}),
+          Layer.succeed(WsBuiltInDrivers.SourceControlDrivers, []),
           Layer.mock(WsProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
           Layer.mock(WsSourceControlDiscovery.SourceControlDiscovery)({}),
           Layer.mock(WsOtlpEndpointCheck.OtlpEndpointCheck)({}),

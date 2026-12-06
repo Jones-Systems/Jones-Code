@@ -880,9 +880,10 @@ it.effect.each([
         // A Stop before provider start queues a capture of each stopped run's files (upstream
         // #49276). The worker runs those before the recovered start, which runs once.
         const sqlPending = yield* SqlClient.SqlClient;
-        const [{ captures }] = yield* sqlPending<{ captures: number }>`
+        const [pendingCaptures] = yield* sqlPending<{ captures: number }>`
           SELECT COUNT(*) AS captures FROM orchestration_v2_effect_outbox
           WHERE effect_type = 'checkpoint.capture' AND status = 'pending'`;
+        const captures = pendingCaptures?.captures ?? 0;
         if (!("stop" in options)) assert.equal(captures, 0);
         for (let capture = 0; capture < captures; capture++) assert.isTrue(yield* worker.runOnce());
         assert.isTrue(yield* worker.runOnce());
@@ -1202,10 +1203,11 @@ it.effect.each([
         // (upstream #49276). The worker runs it ahead of the stale candidate, which must not run.
         // The parent's own capture waits behind its parked Stop.
         const sqlCaptures = yield* SqlClient.SqlClient;
-        const [{ captures }] = yield* sqlCaptures<{ captures: number }>`
+        const [childCaptures] = yield* sqlCaptures<{ captures: number }>`
           SELECT COUNT(*) AS captures FROM orchestration_v2_effect_outbox
           WHERE effect_type = 'checkpoint.capture' AND status = 'pending'
             AND thread_id <> ${parentId}`;
+        const captures = childCaptures?.captures ?? 0;
         for (let capture = 0; capture < captures; capture++) assert.isTrue(yield* runStale);
         const ran = yield* runStale;
         assert.isFalse(ran);

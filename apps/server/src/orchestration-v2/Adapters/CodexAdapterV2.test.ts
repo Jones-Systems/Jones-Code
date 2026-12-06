@@ -9935,7 +9935,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it.effect.each(["complete"] as const)(
+  it.effect.each(["complete", "stop"] as const)(
     "retains generating images after settlement until %s",
     (outcome) =>
       Effect.gen(function* () {

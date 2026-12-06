@@ -787,6 +787,7 @@ it.effect(
 it.effect("a restarted turn there gives the result of the turn that continued it", () =>
   Effect.gen(function* () {
     const there = peer({
+      t3_thread_launch: [launched],
       t3_thread_wait: [
         { ...waited, runId: "turn-2", status: "completed", timedOut: false, output: { pr: 7 } },
       ],
@@ -801,12 +802,8 @@ it.effect("a restarted turn there gives the result of the turn that continued it
         page([assistant(3, "turn-2", "Done, pushed.")]),
       ],
     });
-    const result = yield* Effect.provide(
-      Effect.flatMap(WorkflowAgentLinks.make, (links) =>
-        links.result({ threadId: "thread-1", turnId: "turn-1" }, "env-b"),
-      ),
-      there.layer,
-    );
+    // The step's own journal proves the pairing, so the turn is read through the launch that made it.
+    const result = yield* launchAndRead().pipe(Effect.provide(there.layer));
     assert.deepStrictEqual(result, {
       ending: "completed",
       detail: "",
@@ -903,25 +900,28 @@ it.effect("a thread that stays quiet gives the turn back without a result", () =
 it.effect("a cancellation stop asks once and distinguishes missing turns from link failures", () =>
   Effect.gen(function* () {
     const cases = [
-      { code: "thread_not_found", ended: true, final: true },
-      { code: "run_not_found", ended: true, final: true },
-      { code: "capability_denied", ended: false, final: true },
-      { code: "invalid_request", ended: false, final: true },
-      { code: "orchestration_error", ended: false, final: false },
+      { code: "thread_not_found", ended: true },
+      { code: "run_not_found", ended: true },
+      { code: "capability_denied", ended: false },
+      { code: "invalid_request", ended: false },
+      { code: "orchestration_error", ended: false },
     ] as const;
-    for (const { code, ended, final } of cases) {
+    for (const { code, ended } of cases) {
       const there = peer({
+        t3_thread_launch: [launched],
         t3_thread_interrupt: [new OrchestratorMcpFailure({ code, message: code })],
       });
-      const stop = Effect.flatMap(WorkflowAgentLinks.make, (links) =>
-        links.interrupt("thread-1", "env-b", "turn-1", { once: true }),
-      ).pipe(Effect.provide(there.layer));
+      const stop = launchInProject.pipe(Effect.andThen(stopTurn), Effect.provide(there.layer));
       if (ended) {
         assert.strictEqual(yield* stop, "ended");
       } else {
-        assert.strictEqual((yield* Effect.flip(stop)).final, final);
+        // The stop is never resent, so a refusal it cannot place is left for the owner to inspect.
+        assert.strictEqual((yield* Effect.flip(stop))._tag, "WorkflowAgentMutationUncertain");
       }
-      assert.lengthOf(there.calls, 1);
+      assert.lengthOf(
+        there.calls.filter((call) => call.tool === "t3_thread_interrupt"),
+        1,
+      );
     }
   }),
 );

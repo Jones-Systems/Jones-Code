@@ -325,6 +325,10 @@ it.effect("does not go ready on a forward whose ssh exited after confirming it",
           statuses.push(status);
         }),
     ).pipe(
+      Effect.provideService(DeviceDirectGrants, {
+        issue: () => Effect.die("A host without a direct target issues no direct grant"),
+        admit: () => Effect.die("A host without a direct target admits no direct connection"),
+      }),
       Effect.provide(Layer.mergeAll(ServerConfig.layerTest(home, home), Net.layer)),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(
@@ -487,7 +491,8 @@ it.effect(
         Effect.gen(function* () {
           if (command._tag !== "StandardCommand") return yield* Effect.die("Unexpected command");
           const forwarding = command.args.includes("-L");
-          let output = "";
+          // The tunnel's remote command prints this once ssh holds every forwarded port.
+          let output = forwarding ? FORWARDS_HELD : "";
           let bootstrapExit = 0;
           if (forwarding) {
             expect(command.options.stdin).toBe("pipe");
@@ -630,7 +635,7 @@ it.effect(
         expect(args.slice(args.indexOf("vps-mini") + 1)).toEqual([
           "sh",
           "-c",
-          "'exec cat >/dev/null'",
+          "'echo t3-device-forwards-held; exec cat >/dev/null'",
         ]);
       }
       yield* host.stop;
@@ -777,7 +782,8 @@ it.effect(
         Effect.gen(function* () {
           if (command._tag !== "StandardCommand") return yield* Effect.die("Unexpected command");
           const forwarding = command.args.includes("-L");
-          let output = "";
+          // The tunnel's remote command prints this once ssh holds every forwarded port.
+          let output = forwarding ? FORWARDS_HELD : "";
           if (forwarding) {
             // A fresh forward reaches a healthy gateway again.
             if (++forwardSpawns > 1) gatewayAnswers = true;

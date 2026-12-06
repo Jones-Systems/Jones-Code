@@ -3455,139 +3455,148 @@ effectIt.effect("leaves a managed worktree folder without .git that holds user f
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-effectIt.effect.each([
+effectIt.effect.each<{
+  async: boolean;
+  exitCode: number | null;
+  replaced: boolean;
+  clearFails?: boolean;
+}>([
   { async: false, exitCode: 0, replaced: false },
   { async: false, exitCode: 1, replaced: false },
   { async: true, exitCode: 0, replaced: false },
   { async: false, exitCode: 0, replaced: true },
-])("restored setup async=$async exit=$exitCode replaced=$replaced", (input) =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const worktreesDir = yield* fileSystem.makeTempDirectoryScoped({
-      prefix: "t3-restore-setup-",
-    });
-    const worktreePath = path.join(worktreesDir, "project", "restore");
-    yield* fileSystem.makeDirectory(path.join(worktreePath, "node_modules"), { recursive: true });
-    const setupStarted = yield* Deferred.make<void>();
-    const setupDone = yield* Deferred.make<ProjectSetupScriptRunner.ProjectSetupScriptCompletion>();
-    const completionObserved = yield* Deferred.make<void>();
-    const harness = makeLocalCommandHarness({
-      text: "Continue",
-      worktreesDir,
-      worktreePath,
-      fileSystem,
-      failReadsAfterRunning: true,
-      runSetup: () =>
-        withWorkspaceLease(worktreePath, Deferred.succeed(setupStarted, undefined)).pipe(
-          Effect.as({
-            status: "started",
-            scriptId: "setup",
-            scriptName: "Setup",
-            scriptCommand: "setup",
-            terminalId: "setup-test",
-            cwd: worktreePath,
-            async: input.async,
-            writeCompletion: Effect.void,
-            completion: Deferred.await(setupDone).pipe(
-              Effect.tap(() => Deferred.succeed(completionObserved, undefined)),
-            ),
-          }),
-        ),
-    });
-    harness.createWorktree.mockImplementation(() =>
-      initializeTestCheckout(fileSystem, worktreePath).pipe(Effect.as({} as never), Effect.orDie),
-    );
-    // A marker left behind would rerun setup on the retried start instead of opening the provider.
-    if (input.clearFails === true)
-      harness.setupDone.mockImplementation(() =>
-        Effect.fail(
-          PlatformError.systemError({
-            _tag: "PermissionDenied",
-            module: "FileSystem",
-            method: "remove",
-          }),
-        ),
-      );
-
-    const startup = yield* harness.start.pipe(Effect.forkChild({ startImmediately: true }));
-    yield* Deferred.await(setupStarted).pipe(
-      Effect.raceFirst(
-        Fiber.join(startup).pipe(
-          Effect.andThen(Deferred.isDone(setupStarted)),
-          Effect.tap((started) => Effect.sync(() => expect(started).toBe(true))),
-          Effect.asVoid,
-        ),
-      ),
-    );
-    const replacementAttempt = RunAttemptId.make("replacement-while-reentering-start");
-    if (input.replaced) {
-      const read = harness.getThreadRecords.getMockImplementation()!;
-      harness.getThreadRecords.mockImplementation((...args) =>
-        Effect.suspend(() => {
-          if (args[1].length === 0) {
-            const current = harness.projection();
-            if (current.runs.at(-1)?.activeAttemptId !== replacementAttempt) {
-              harness.setProjection({
-                ...current,
-                runs: current.runs.map((run) => ({
-                  ...run,
-                  activeAttemptId: replacementAttempt,
-                })),
-                attempts: [
-                  ...current.attempts,
-                  { ...current.attempts[0]!, id: replacementAttempt },
-                ],
-              });
-            }
-          }
-          return read(...args);
-        }),
-      );
-    }
-    if (input.async) yield* Fiber.join(startup);
-    else expect(harness.open).not.toHaveBeenCalled();
-    if (input.exitCode === null) {
-      yield* Fiber.interrupt(startup);
-    } else {
-      yield* Deferred.succeed(setupDone, { exitCode: input.exitCode, durationMs: 0 });
-      yield* Deferred.await(completionObserved);
-      yield* Fiber.join(startup);
-    }
-
-    if (input.replaced) {
-      expect(harness.projection().runs.at(-1)).toMatchObject({
-        status: "starting",
-        activeAttemptId: replacementAttempt,
+  { async: false, exitCode: 0, replaced: false, clearFails: true },
+])(
+  "restored setup async=$async exit=$exitCode replaced=$replaced clearFails=$clearFails",
+  (input) =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const worktreesDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-restore-setup-",
       });
-      expect(harness.open).not.toHaveBeenCalled();
-      expect(harness.startRootRun).not.toHaveBeenCalled();
-      return;
-    }
-    // Setup stays pending unless it succeeds, so a failed or stopped one runs on the next send.
-    expect(harness.markSetupPending).toHaveBeenCalledWith(worktreePath);
-    const scriptFailed = !input.async && input.exitCode !== 0;
-    const failed = scriptFailed || input.clearFails === true;
-    expect(harness.setupDone).toHaveBeenCalledTimes(scriptFailed ? 0 : 1);
-    expect(harness.open).toHaveBeenCalledTimes(failed ? 0 : 1);
-    if (input.exitCode === null) return;
-    expect(harness.projection().runs.at(-1)?.status).toBe(failed ? "failed" : "running");
-    if (scriptFailed) {
-      expect(harness.projection().turnItems).toMatchObject([
-        {
-          type: "error",
-          title: "Couldn't set up restored workspace",
-          failure: {
-            message: `Setup script exited with ${input.exitCode} in '${worktreePath}'.`,
+      const worktreePath = path.join(worktreesDir, "project", "restore");
+      yield* fileSystem.makeDirectory(path.join(worktreePath, "node_modules"), { recursive: true });
+      const setupStarted = yield* Deferred.make<void>();
+      const setupDone =
+        yield* Deferred.make<ProjectSetupScriptRunner.ProjectSetupScriptCompletion>();
+      const completionObserved = yield* Deferred.make<void>();
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        worktreesDir,
+        worktreePath,
+        fileSystem,
+        failReadsAfterRunning: true,
+        runSetup: () =>
+          withWorkspaceLease(worktreePath, Deferred.succeed(setupStarted, undefined)).pipe(
+            Effect.as({
+              status: "started",
+              scriptId: "setup",
+              scriptName: "Setup",
+              scriptCommand: "setup",
+              terminalId: "setup-test",
+              cwd: worktreePath,
+              async: input.async,
+              writeCompletion: Effect.void,
+              completion: Deferred.await(setupDone).pipe(
+                Effect.tap(() => Deferred.succeed(completionObserved, undefined)),
+              ),
+            }),
+          ),
+      });
+      harness.createWorktree.mockImplementation(() =>
+        initializeTestCheckout(fileSystem, worktreePath).pipe(Effect.as({} as never), Effect.orDie),
+      );
+      // A marker left behind would rerun setup on the retried start instead of opening the provider.
+      if (input.clearFails === true)
+        harness.setupDone.mockImplementation(() =>
+          Effect.fail(
+            PlatformError.systemError({
+              _tag: "PermissionDenied",
+              module: "FileSystem",
+              method: "remove",
+            }),
+          ),
+        );
+
+      const startup = yield* harness.start.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(setupStarted).pipe(
+        Effect.raceFirst(
+          Fiber.join(startup).pipe(
+            Effect.andThen(Deferred.isDone(setupStarted)),
+            Effect.tap((started) => Effect.sync(() => expect(started).toBe(true))),
+            Effect.asVoid,
+          ),
+        ),
+      );
+      const replacementAttempt = RunAttemptId.make("replacement-while-reentering-start");
+      if (input.replaced) {
+        const read = harness.getThreadRecords.getMockImplementation()!;
+        harness.getThreadRecords.mockImplementation((...args) =>
+          Effect.suspend(() => {
+            if (args[1].length === 0) {
+              const current = harness.projection();
+              if (current.runs.at(-1)?.activeAttemptId !== replacementAttempt) {
+                harness.setProjection({
+                  ...current,
+                  runs: current.runs.map((run) => ({
+                    ...run,
+                    activeAttemptId: replacementAttempt,
+                  })),
+                  attempts: [
+                    ...current.attempts,
+                    { ...current.attempts[0]!, id: replacementAttempt },
+                  ],
+                });
+              }
+            }
+            return read(...args);
+          }),
+        );
+      }
+      if (input.async) yield* Fiber.join(startup);
+      else expect(harness.open).not.toHaveBeenCalled();
+      if (input.exitCode === null) {
+        yield* Fiber.interrupt(startup);
+      } else {
+        yield* Deferred.succeed(setupDone, { exitCode: input.exitCode, durationMs: 0 });
+        yield* Deferred.await(completionObserved);
+        yield* Fiber.join(startup);
+      }
+
+      if (input.replaced) {
+        expect(harness.projection().runs.at(-1)).toMatchObject({
+          status: "starting",
+          activeAttemptId: replacementAttempt,
+        });
+        expect(harness.open).not.toHaveBeenCalled();
+        expect(harness.startRootRun).not.toHaveBeenCalled();
+        return;
+      }
+      // Setup stays pending unless it succeeds, so a failed or stopped one runs on the next send.
+      expect(harness.markSetupPending).toHaveBeenCalledWith(worktreePath);
+      const scriptFailed = !input.async && input.exitCode !== 0;
+      const failed = scriptFailed || input.clearFails === true;
+      expect(harness.setupDone).toHaveBeenCalledTimes(scriptFailed ? 0 : 1);
+      expect(harness.open).toHaveBeenCalledTimes(failed ? 0 : 1);
+      if (input.exitCode === null) return;
+      expect(harness.projection().runs.at(-1)?.status).toBe(failed ? "failed" : "running");
+      if (scriptFailed) {
+        expect(harness.projection().turnItems).toMatchObject([
+          {
+            type: "error",
+            title: "Couldn't set up restored workspace",
+            failure: {
+              message: `Setup script exited with ${input.exitCode} in '${worktreePath}'.`,
+            },
           },
-        },
-      ]);
-    } else if (failed) {
-      expect(harness.projection().turnItems).toMatchObject([
-        { type: "error", title: "Couldn't set up restored workspace" },
-      ]);
-    }
-  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+        ]);
+      } else if (failed) {
+        expect(harness.projection().turnItems).toMatchObject([
+          { type: "error", title: "Couldn't set up restored workspace" },
+        ]);
+      }
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 effectIt.effect("runs setup for a worktree a send recreated before dispatch", () =>

@@ -734,7 +734,10 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       // receipts: those need settlement intents that only the event store's write records, and
       // the retirement suites cover that path.
       ThreadSettlementService.make.pipe(
-        Effect.updateContext((context) => Context.omit(SqlClient.SqlClient)(context)),
+        Effect.updateContext(
+          (context: Context.Context<Effect.Services<typeof ThreadSettlementService.make>>) =>
+            Context.omit(SqlClient.SqlClient)(context),
+        ),
       ),
     ).pipe(Layer.provideMerge(layerDependencies)),
   };
