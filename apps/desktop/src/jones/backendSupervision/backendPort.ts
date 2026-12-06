@@ -80,7 +80,7 @@ export const refreshBackendPort = Effect.fn("desktop.refreshBackendPort")(functi
 });
 
 // WSL2 NAT can hide Linux listeners from Windows, including listeners bound to the distro IP.
-export const readWslListeningPorts = Effect.fn("desktop.readWslListeningPorts")(function* (
+const readWslListeningPorts = Effect.fn("desktop.readWslListeningPorts")(function* (
   distro: string,
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;

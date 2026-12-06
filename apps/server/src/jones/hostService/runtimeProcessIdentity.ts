@@ -115,7 +115,7 @@ const MAX_START_BEFORE_RECORD_MS = 24 * 60 * 60 * 1_000;
  * process that started after the record reused the PID. `live` needs the latest possible true
  * start to precede the earliest instant the record can mean; anything in between is unknown.
  */
-export const classifyLegacyStart = (input: {
+const classifyLegacyStart = (input: {
   readonly observedAt: number;
   readonly startedAt: string;
   readonly platform: NodeJS.Platform;

@@ -212,7 +212,7 @@ export const queryServeRoot = (
   );
 
 /** The expected site's root proxy target, whether or not other routes share the port. */
-export const serveRootTarget = (state: ServeRootState): string | undefined =>
+const serveRootTarget = (state: ServeRootState): string | undefined =>
   state._tag === "sole" ? state.target : state._tag === "shared" ? state.rootTarget : undefined;
 
 /**
