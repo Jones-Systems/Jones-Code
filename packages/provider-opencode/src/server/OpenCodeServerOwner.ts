@@ -15,7 +15,10 @@ const OPENCODE_SERVER_IDLE_TTL = "30 seconds";
 interface OpenCodeServerOwnerState {
   server: OpenCodeRuntime.OpenCodeServerProcess | null;
   serverScope: Scope.Closeable | null;
-  retiring: OpenCodeRuntime.OpenCodeServerProcess | null;
+  retiring: {
+    readonly server: OpenCodeRuntime.OpenCodeServerProcess;
+    readonly closing: Fiber.Fiber<void>;
+  } | null;
   borrowers: number;
   idleCloseFiber: Fiber.Fiber<void, never> | null;
 }
@@ -60,26 +63,27 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     }
   });
 
-  const closeServer = Effect.fn("OpenCodeServerOwner.closeServer")(function* (
-    expected?: OpenCodeRuntime.OpenCodeServerProcess,
-  ) {
-    if (expected !== undefined && state.server !== expected) {
-      return;
-    }
+  const detachServer = () => {
     const scope = state.serverScope;
     state.server = null;
     state.serverScope = null;
-    if (scope !== null) {
-      yield* Scope.close(scope, Exit.void).pipe(Effect.ignore);
+    return scope === null ? Effect.void : Scope.close(scope, Exit.void).pipe(Effect.ignore);
+  };
+
+  const closeServer = Effect.fn("OpenCodeServerOwner.closeServer")(function* (
+    expected?: OpenCodeRuntime.OpenCodeServerProcess,
+  ) {
+    if (expected === undefined || state.server === expected) {
+      yield* detachServer();
     }
   });
 
   const confirmRetirement = Effect.fn("OpenCodeServerOwner.confirmRetirement")(function* () {
-    const server = state.retiring;
-    if (server === null) return;
-    const exited = yield* server.exitCode.pipe(
+    const retiring = state.retiring;
+    if (retiring === null) return;
+    const exited = yield* Fiber.join(retiring.closing).pipe(
+      Effect.andThen(retiring.server.exitCode),
       Effect.timeoutOption("5 seconds"),
-      Effect.interruptible,
     );
     if (Option.isNone(exited)) {
       return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
@@ -94,11 +98,12 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     mutex.withPermit(
       Effect.gen(function* () {
         if (state.server === server) {
-          state.retiring = server;
           yield* cancelIdleClose();
-          yield* closeServer(server);
+          // Keep the detached process quarantined while its finalizers run outside the owner lock.
+          const closing = yield* Effect.forkDetach(detachServer());
+          state.retiring = { server, closing };
         }
-        if (state.retiring === server) yield* confirmRetirement();
+        if (state.retiring?.server === server) yield* confirmRetirement();
       }).pipe(Effect.uninterruptible),
     );
 

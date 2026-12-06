@@ -9,6 +9,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CursorWorkerTimeout } from "../jones/cursorWorkerDeadlines.ts";
@@ -449,6 +450,72 @@ describe("CursorAgentSdkProcessRunner", () => {
       yield* peer.close;
       yield* stalled.close;
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each(["session", "runner"] as const)(
+    "settles a received terminal run with a blocked delta when the %s closes",
+    (closeTarget) =>
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        const scope = yield* Scope.Scope;
+        const runnerScope = yield* Scope.fork(scope);
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({ command: executable, args: [scriptPath] }),
+          protocolLoggerFor: () => undefined,
+        }).pipe(Effect.provideService(Scope.Scope, runnerScope));
+        const session = yield* runner.open(openInput);
+        const peer = closeTarget === "session" ? yield* runner.open(openInput) : undefined;
+        const deltaStarted = yield* Deferred.make<void>();
+        const releaseDelta = yield* Deferred.make<void>();
+        const deltaInterrupted = yield* Deferred.make<void>();
+        const delivered: string[] = [];
+        const run = yield* session.send({
+          message: "finish",
+          onDelta: (update) =>
+            Effect.gen(function* () {
+              if (update.type !== "text-delta") return;
+              if (update.text === "early-") {
+                yield* Deferred.succeed(deltaStarted, undefined);
+                yield* Deferred.await(releaseDelta).pipe(
+                  Effect.onInterrupt(() => Deferred.succeed(deltaInterrupted, undefined)),
+                );
+              }
+              delivered.push(update.text);
+            }),
+        });
+        yield* Deferred.await(deltaStarted);
+        // The message reply follows both terminal frames on stdout.
+        yield* session.listMessages;
+        const nativeResult = yield* run.nativeWait;
+        const waiting = yield* Effect.forkChild(run.wait);
+        const closing = yield* Effect.forkChild(
+          closeTarget === "session" ? session.close : Scope.close(runnerScope, Exit.void),
+          { startImmediately: true },
+        );
+        if (peer === undefined) {
+          yield* session.ended!;
+        } else {
+          // The peer's reply follows the worker's close-session acknowledgement.
+          yield* peer.listMessages;
+        }
+        yield* TestClock.adjust("1 second");
+        assert.isDefined(waiting.pollUnsafe());
+        const error = yield* Fiber.join(waiting).pipe(Effect.flip);
+        assert.match(CursorAgentSdk.cursorSdkFailureMessage(error), /callbacks did not finish/);
+        yield* Fiber.join(closing);
+        assert.isFalse(session.isAlive?.());
+        assert.deepEqual(yield* run.nativeWait, nativeResult);
+
+        yield* Deferred.await(deltaInterrupted);
+        yield* Deferred.succeed(releaseDelta, undefined);
+        assert.deepEqual(delivered, []);
+        assert.equal(yield* Effect.flip(run.wait), error);
+        if (peer !== undefined) {
+          assert.isTrue(peer.isAlive?.());
+          yield* peer.close;
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect.each([true, false])(

@@ -1,6 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import type { OpenCodeRuntimeError } from "../OpenCodeRuntime.ts";
+
 export class OpenCodeReconnectDeadlineError extends Schema.TaggedError<OpenCodeReconnectDeadlineError>()(
   "OpenCodeReconnectDeadlineError",
   {},
@@ -14,7 +16,7 @@ export const isOpenCodeReconnectDeadlineError = Schema.is(OpenCodeReconnectDeadl
 
 export const withOwnedReconnectDeadline = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
-  retire: Effect.Effect<void, unknown> | undefined,
+  retire: Effect.Effect<void, OpenCodeRuntimeError> | undefined,
 ) =>
   effect.pipe(
     Effect.timeoutOrElse({

@@ -38,6 +38,7 @@ import {
 
 const WORKER_CLOSE_TIMEOUT = Duration.seconds(3);
 const WORKER_EXIT_TIMEOUT = Duration.seconds(2);
+const RUN_CALLBACK_DRAIN_TIMEOUT = Duration.seconds(1);
 const MAX_STDERR_CHARS = 8_192;
 const RECENT_SHELL_SENDS = 64;
 
@@ -88,6 +89,30 @@ interface ActiveWorkerRun {
   backgroundShellRosterClosed: boolean;
   shellStartDeliveryFailed: boolean;
 }
+
+const stopRunDelivery = (run: ActiveWorkerRun, error: CursorAgentSdk.CursorAgentSdkRunnerError) =>
+  Effect.sync(() => {
+    run.doneEnqueued = true;
+    Deferred.doneUnsafe(run.stopDelivery, Exit.void);
+    Deferred.doneUnsafe(run.nativeWaitDeferred, Exit.fail(error));
+    Deferred.doneUnsafe(run.waitDeferred, Exit.fail(error));
+  });
+
+const drainRunCallbacks = (run: ActiveWorkerRun) =>
+  Deferred.await(run.waitDeferred).pipe(
+    Effect.ignore,
+    Effect.timeoutOrElse({
+      duration: RUN_CALLBACK_DRAIN_TIMEOUT,
+      orElse: () =>
+        stopRunDelivery(
+          run,
+          toRunnerError(
+            "run.wait",
+            new Error("Cursor SDK run callbacks did not finish before teardown."),
+          ),
+        ),
+    }),
+  );
 
 function toRunnerError(method: string, cause: unknown): CursorAgentSdk.CursorAgentSdkRunnerError {
   return CursorAgentSdk.isCursorAgentSdkRunnerError(cause)
@@ -166,12 +191,23 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
     const hostEnvironment = yield* HostProcess.Environment;
     const runnerContext = yield* Effect.context<never>();
     const activeCleanups = new Set<Effect.Effect<void>>();
+    // A worker can finish reaping before its terminal callbacks finish draining.
+    const pendingRunDeliveries = new Set<ActiveWorkerRun>();
 
     yield* Effect.addFinalizer(() =>
       Effect.forEach(Array.from(activeCleanups), (cleanup) => cleanup.pipe(Effect.ignore), {
         concurrency: "unbounded",
         discard: true,
-      }),
+      }).pipe(
+        Effect.ensuring(
+          Effect.suspend(() =>
+            Effect.forEach(Array.from(pendingRunDeliveries), drainRunCallbacks, {
+              concurrency: "unbounded",
+              discard: true,
+            }),
+          ),
+        ),
+      ),
     );
 
     const spawnWorker = Effect.fn("CursorAgentSdkProcessRunner.spawnWorker")(
@@ -296,18 +332,6 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
         >();
         const pendingShellStops = new Map<string, Fiber.Fiber<void, never>>();
 
-        const failUnresolvedRun = Effect.fnUntraced(function* (
-          run: ActiveWorkerRun,
-          error: CursorAgentSdk.CursorAgentSdkRunnerError,
-        ) {
-          // A received terminal frame owns the outcome while its local callbacks drain.
-          if (run.doneEnqueued) return;
-          run.doneEnqueued = true;
-          yield* Deferred.fail(run.nativeWaitDeferred, error);
-          yield* Deferred.fail(run.waitDeferred, error);
-          yield* Deferred.succeed(run.stopDelivery, undefined);
-        });
-
         // Untraced: internal shutdown helper already covered by the enclosing operation span.
         const failAllPending = Effect.fnUntraced(function* (exitCode: number | undefined) {
           const wasTerminated = terminated !== undefined;
@@ -324,7 +348,14 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
             );
           }
           const runError = workerExitError("run.wait", exitCode, stderrTail);
-          for (const run of activeRuns.values()) yield* failUnresolvedRun(run, runError);
+          for (const run of activeRuns.values()) {
+            if (!run.doneEnqueued) {
+              yield* stopRunDelivery(run, runError);
+            } else if (!wasTerminated) {
+              // Reaping the worker can proceed while already-received frames drain locally.
+              yield* Effect.forkDetach(drainRunCallbacks(run));
+            }
+          }
           // Background shells live in the worker's process tree, so a dead worker ends them too.
           for (const [key, shell] of activeBackgroundShells) {
             activeBackgroundShells.delete(key);
@@ -712,20 +743,23 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
             shellStartDeliveryFailed: false,
           };
           activeRuns.set(sendId, state);
+          pendingRunDeliveries.add(state);
           return state;
         });
 
         // Untraced: settles only runs belonging to a closed session without disturbing peers.
-        const failSessionRuns = Effect.fnUntraced(function* (sessionId: number) {
-          const error = new CursorAgentSdk.CursorAgentSdkRunnerError({
-            method: "run.wait",
-            cause: new Error("Cursor SDK session was closed."),
+        const settleSessionRuns = (sessionId: number) =>
+          Effect.suspend(() => {
+            const error = new CursorAgentSdk.CursorAgentSdkRunnerError({
+              method: "run.wait",
+              cause: new Error("Cursor SDK session was closed."),
+            });
+            return Effect.forEach(
+              Array.from(activeRuns.values()).filter((run) => run.sessionId === sessionId),
+              (run) => (run.doneEnqueued ? drainRunCallbacks(run) : stopRunDelivery(run, error)),
+              { concurrency: "unbounded", discard: true },
+            );
           });
-          for (const run of activeRuns.values()) {
-            if (run.sessionId !== sessionId) continue;
-            yield* failUnresolvedRun(run, error);
-          }
-        });
 
         return {
           protocolLoggers,
@@ -736,9 +770,11 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
           registerRun,
           unregisterRun: (sendId) =>
             Effect.sync(() => {
+              const run = activeRuns.get(sendId);
+              if (run !== undefined) pendingRunDeliveries.delete(run);
               activeRuns.delete(sendId);
             }),
-          failSessionRuns,
+          settleSessionRuns,
           // Untraced: called inside session.send which already carries a span.
           setBackgroundShellListener: Effect.fnUntraced(function* (
             sessionId: number,
@@ -896,7 +932,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
               ),
               Effect.timeoutOption(WORKER_CLOSE_TIMEOUT),
               Effect.ignore,
-              Effect.ensuring(worker.failSessionRuns(sessionId)),
+              Effect.ensuring(worker.settleSessionRuns(sessionId)),
             );
         }).pipe(Effect.ensuring(Deferred.succeed(sessionClosedDone, undefined)));
         const release = (closeInWorker: boolean) =>
@@ -1038,7 +1074,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                 // preceding onDelta finishes before run.wait resolves, matching the in-process runner.
                 yield* Effect.gen(function* () {
                   let callbackFailure: { readonly cause: unknown } | undefined;
-                  while (true) {
+                  while (!Deferred.isDoneUnsafe(runState.stopDelivery)) {
                     const item = yield* Queue.take(runState.queue);
                     if (item._tag === "delta") {
                       if (callbackFailure !== undefined) continue;

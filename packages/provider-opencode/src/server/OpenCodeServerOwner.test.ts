@@ -108,6 +108,58 @@ it.effect("retries a failed start and closes on owner scope shutdown", () =>
   }),
 );
 
+it.effect("quarantines a retiring process whose scope finalizer is still waiting for exit", () =>
+  Effect.gen(function* () {
+    const testRuntime = yield* makeRuntime;
+    const finalizing = yield* Deferred.make<void>();
+    const exited = yield* Deferred.make<number>();
+    const runtime: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
+      ...testRuntime.runtime,
+      startOpenCodeServerProcess: (input) =>
+        testRuntime.runtime.startOpenCodeServerProcess(input).pipe(
+          Effect.flatMap((server) =>
+            Effect.gen(function* () {
+              if ((yield* Ref.get(testRuntime.starts)) !== 1) return server;
+              yield* Effect.addFinalizer(() =>
+                Deferred.succeed(finalizing, undefined).pipe(
+                  Effect.andThen(Deferred.await(exited)),
+                ),
+              );
+              return { ...server, exitCode: Deferred.await(exited) };
+            }),
+          ),
+        ),
+    };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const owner = yield* OpenCodeServerOwner.make({
+          binaryPath: "opencode",
+          directory: "/project",
+        });
+        const server = yield* owner.withServer(Effect.succeed);
+        const retiring = yield* owner.retire(server).pipe(Effect.flip, Effect.forkChild);
+        yield* Deferred.await(finalizing);
+        const borrowing = yield* owner
+          .withServer((next) => Effect.succeed(next.url))
+          .pipe(Effect.flip, Effect.forkChild);
+
+        yield* TestClock.adjust("5 seconds");
+        expect(retiring.pollUnsafe()).toBeDefined();
+        expect((yield* Fiber.join(retiring)).operation).toBe("retireOpenCodeServerProcess");
+        yield* TestClock.adjust("5 seconds");
+        expect(borrowing.pollUnsafe()).toBeDefined();
+        expect((yield* Fiber.join(borrowing)).operation).toBe("retireOpenCodeServerProcess");
+        expect(yield* Ref.get(testRuntime.starts)).toBe(1);
+
+        yield* Deferred.succeed(exited, 0);
+        expect(yield* owner.withServer((next) => Effect.succeed(next.url))).toBe(
+          "http://127.0.0.1:2",
+        );
+      }).pipe(Effect.ensuring(Deferred.succeed(exited, 0))),
+    ).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime));
+  }).pipe(Effect.provide(TestClock.layer())),
+);
+
 it.effect("replaces a dead cached process before its exit watcher runs", () =>
   Effect.gen(function* () {
     const starts = yield* Ref.make(0);

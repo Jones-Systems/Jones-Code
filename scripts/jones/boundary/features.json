@@ -7,11 +7,12 @@
       "id": "provider-recovery-deadlines",
       "tests": [
         "apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts",
+        "packages/provider-opencode/src/server/OpenCodeServerOwner.test.ts",
         "packages/provider-opencode/src/server/jones/reconnectDeadline.test.ts",
         "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
         "packages/provider-cursor/src/server/adapter.test.ts"
       ],
-      "scope": "OpenCode v2 preserves slow owned-server recovery and retires timed-out processes through the existing process owner. Cursor bounds send acknowledgements and run silence while allowing quiet foreground tools and draining received terminal frames. The Cursor regressions use the shared process runner fake-worker harness to exercise NDJSON delivery and teardown."
+      "scope": "OpenCode v2 preserves slow owned-server recovery and quarantines timed-out processes through the existing process owner while cleanup and exit confirmation are pending. Cursor bounds send acknowledgements, run silence and callback drain during teardown while allowing quiet foreground tools. The owner and process runner harnesses exercise stalled process finalization and blocked NDJSON callback delivery during shutdown."
     },
     {
       "id": "codex-model-observability",

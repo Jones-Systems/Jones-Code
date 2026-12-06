@@ -2695,6 +2695,7 @@
     "packages/provider-muse/vite.config.ts": "hook",
     "packages/provider-opencode/package.json": "accepted-shared",
     "packages/provider-opencode/src/server/OpenCodeRuntime.ts": "hook",
+    "packages/provider-opencode/src/server/OpenCodeServerOwner.test.ts": "jones-tests-in-upstream",
     "packages/provider-opencode/src/server/OpenCodeServerOwner.ts": "hook",
     "packages/provider-opencode/src/server/adapter.test.ts": "hook",
     "packages/provider-opencode/src/server/adapter.ts": "hook",
