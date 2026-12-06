@@ -9,7 +9,9 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as TestClock from "effect/testing/TestClock";
 
+import { CursorWorkerTimeout } from "../jones/cursorWorkerDeadlines.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorAgentSdkProcessRunner from "./CursorAgentSdkProcessRunner.ts";
 import { scrubCursorWorkerEnvironment } from "./CursorAgentSdkWorker.ts";
@@ -66,6 +68,10 @@ rl.on("line", (line) => {
       send({ type: "protocolLog", providerSessionId: "provider-session-worker-test", event: { direction: "incoming", stage: "decoded", payload: { type: "run.started", runId: "pending", agentId: "agent-worker-1" } } });
       return;
     }
+    if (mode === "silent-run") {
+      send({ type: "response", id: req.id, ok: true, result: { runId: "run-worker-1", agentId: "agent-worker-1" } });
+      return;
+    }
     if (mode === "crash-mid-run") {
       send({ type: "response", id: req.id, ok: true, result: { runId: "run-crash", agentId: "agent-worker-1" } });
       process.stderr.write("fatal worker boom\\n");
@@ -113,6 +119,9 @@ rl.on("line", (line) => {
     return;
   }
   if (req.type === "steer") {
+    if (mode === "silent-run") {
+      send({ type: "delta", sendId: req.sendId, update: { type: "text-delta", text: "progress" } });
+    }
     send({ type: "response", id: req.id, ok: true, result: "complete_delivered" });
     return;
   }
@@ -292,6 +301,93 @@ describe("CursorAgentSdkProcessRunner", () => {
     yield* fs.writeFileString(scriptPath, FAKE_WORKER_SCRIPT);
     return scriptPath;
   });
+
+  it.effect("bounds a live worker's missing send reply and starts a replacement worker", () =>
+    Effect.gen(function* () {
+      const scriptPath = yield* writeFakeWorker;
+      const executable = yield* HostProcess.ExecutablePath;
+      const received = yield* Deferred.make<void>();
+      let launches = 0;
+      const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+        resolveLaunch: Effect.sync(() => ({
+          command: executable,
+          args: [scriptPath],
+          env: { FAKE_WORKER_MODE: ++launches === 1 ? "hang-send" : "ok" },
+        })),
+        protocolLoggerFor: () => (event) =>
+          event.payload.type === "run.started"
+            ? Deferred.succeed(received, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+      });
+      const session = yield* runner.open(openInput);
+      const sending = yield* Effect.forkChild(session.send({ message: "hello" }));
+      yield* Deferred.await(received);
+      yield* TestClock.adjust("59 seconds");
+      assert.isUndefined(sending.pollUnsafe());
+      assert.isTrue(session.isAlive?.());
+      yield* TestClock.adjust("1 second");
+
+      const error = yield* Fiber.join(sending).pipe(Effect.flip);
+      assert.equal(error.method, "run.start");
+      assert.instanceOf(error.cause, CursorWorkerTimeout);
+      assert.match(CursorAgentSdk.cursorSdkFailureMessage(error), /did not acknowledge/);
+      assert.isFalse(session.isAlive?.());
+      yield* session.close;
+
+      const replacement = yield* runner.open(openInput);
+      const run = yield* replacement.send({ message: "new request" });
+      assert.equal((yield* run.wait).status, "finished");
+      assert.equal(launches, 2);
+      yield* replacement.close;
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([false, true])(
+    "bounds a silent acknowledged send with run progress %s",
+    (withProgress) =>
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        const progress = yield* Deferred.make<void>();
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({
+            command: executable,
+            args: [scriptPath],
+            env: { FAKE_WORKER_MODE: "silent-run" },
+          }),
+          protocolLoggerFor: () => undefined,
+        });
+        const session = yield* runner.open(openInput);
+        const run = yield* session.send({
+          message: "hello",
+          onDelta: () => Deferred.succeed(progress, undefined).pipe(Effect.asVoid),
+        });
+        const waiting = yield* Effect.forkChild(run.wait);
+        yield* TestClock.adjust("9 minutes");
+        assert.isUndefined(waiting.pollUnsafe());
+        if (withProgress) {
+          yield* run.steer!("keep going");
+          yield* Deferred.await(progress);
+        }
+        yield* TestClock.adjust("1 minute");
+        if (withProgress) {
+          assert.isUndefined(waiting.pollUnsafe());
+          assert.isTrue(session.isAlive?.());
+          yield* TestClock.adjust("9 minutes");
+        }
+
+        const error = yield* Fiber.join(waiting).pipe(Effect.flip);
+        assert.equal(error.method, "run.wait");
+        assert.instanceOf(error.cause, CursorWorkerTimeout);
+        assert.match(
+          CursorAgentSdk.cursorSdkFailureMessage(error),
+          /stopped reporting run progress/,
+        );
+        assert.isFalse(session.isAlive?.());
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(run.nativeWait)));
+        yield* session.close;
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
   it.live(
     "runs a full session out of process with ordered deltas, scope hooks, and clean shutdown",

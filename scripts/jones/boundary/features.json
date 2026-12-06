@@ -4,6 +4,15 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "provider-recovery-deadlines",
+      "tests": [
+        "packages/provider-opencode/src/server/jones/reconnectDeadline.test.ts",
+        "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
+        "packages/provider-cursor/src/server/adapter.test.ts"
+      ],
+      "scope": "Owned OpenCode v2 reconnect recovery bounds activity and backfill reads alongside process exit. Cursor bounds the send acknowledgement and run silence. The Cursor regressions use the existing shared process runner fake-worker harness to exercise real NDJSON delivery and teardown."
+    },
+    {
       "id": "codex-model-observability",
       "tests": [
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",

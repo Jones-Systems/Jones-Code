@@ -65,6 +65,7 @@ import * as CursorSdk from "./CursorSdk.ts";
 import { loadCursorSdk } from "./sdk.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { CursorWorkerTimeout } from "../jones/cursorWorkerDeadlines.ts";
 
 // The SDK reads CURSOR_BACKEND_URL once when it loads, before any test body runs.
 const cursorBackendUrl = await vi.hoisted(async () => {
@@ -776,6 +777,21 @@ describe("CursorAdapterV2", () => {
       },
     },
     {
+      reason: "a local transport failure when the SDK worker goes silent",
+      workerCloses: true,
+      wait: Effect.fail(
+        new CursorAgentSdk.CursorAgentSdkRunnerError({
+          method: "run.wait",
+          cause: new CursorWorkerTimeout({ phase: "run" }),
+        }),
+      ),
+      failure: {
+        class: "transport_error",
+        message:
+          "Cursor Agent SDK run.wait failed: The Cursor SDK worker stopped reporting run progress.",
+      },
+    },
+    {
       reason: "a transport dump sent after earlier commentary",
       updates: [
         { type: "text-delta", text: "Checking the build first." },
@@ -929,8 +945,9 @@ describe("CursorAdapterV2", () => {
       // The checkpoint holds the context fill; billed input counts every step.
       contextFill: { usedTokens: 8_304, maxTokens: 200_000 },
     },
-  ])("ends the turn with $reason", ({ updates = [], wait, failure, answers, usage, contextFill }) =>
+  ])("ends the turn with $reason", (testCase) =>
     Effect.gen(function* () {
+      const { updates = [], wait, failure, answers, usage, contextFill, workerCloses } = testCase;
       const fileSystem = yield* FileSystem.FileSystem;
       const workspace = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "cursor-v2-failure-",
@@ -943,6 +960,7 @@ describe("CursorAdapterV2", () => {
         interactionMode: "default",
         cwd: workspace,
       });
+      let workerStopped = false;
       const adapter = yield* makeCursorAdapterV2({
         instanceId,
         environment: { HOME: workspace },
@@ -953,7 +971,10 @@ describe("CursorAdapterV2", () => {
             Effect.succeed({
               agentId: "native-cursor-failure",
               listMessages: Effect.succeed([]),
-              readContextUsage: Effect.succeed(contextFill),
+              isAlive: () => !workerStopped,
+              readContextUsage: workerCloses
+                ? Effect.die("A retired worker cannot serve its checkpoint.")
+                : Effect.succeed(contextFill),
               close: Effect.void,
               send: (input) =>
                 Effect.gen(function* () {
@@ -964,7 +985,11 @@ describe("CursorAdapterV2", () => {
                     agentId: "native-cursor-failure",
                     runId: "native-cursor-run",
                     nativeWait: fixtureNativeExit("native-cursor-run"),
-                    wait,
+                    wait: workerCloses
+                      ? Effect.sync(() => {
+                          workerStopped = true;
+                        }).pipe(Effect.andThen(wait))
+                      : wait,
                     cancel: Effect.void,
                   };
                 }),
@@ -1033,6 +1058,10 @@ describe("CursorAdapterV2", () => {
       assert.equal(terminal?.status, failure === null ? "completed" : "failed");
       assert.equal(terminal?.failure?.class, failure?.class);
       assert.equal(terminal?.failure?.message, failure?.message);
+      if (workerCloses) {
+        assert.equal(terminal?.evidenceKind, "local_failure");
+        assert.equal(terminal?.threadDisposition, "broken");
+      }
       if (answers !== undefined) {
         assert.deepEqual(
           events.flatMap((event) =>

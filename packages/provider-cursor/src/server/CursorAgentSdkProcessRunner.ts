@@ -18,6 +18,11 @@ import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import {
+  isCursorWorkerTimeout,
+  makeRunSilence,
+  withSendReplyDeadline,
+} from "../jones/cursorWorkerDeadlines.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import {
   type CursorWorkerMessage,
@@ -71,6 +76,7 @@ type RunQueueItem =
 interface ActiveWorkerRun {
   readonly sessionId: number;
   readonly queue: Queue.Queue<RunQueueItem>;
+  readonly silence: Effect.Success<typeof makeRunSilence>;
   readonly nativeWaitDeferred: Deferred.Deferred<
     RunResult,
     CursorAgentSdk.CursorAgentSdkRunnerError
@@ -392,6 +398,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
             case "delta": {
               const run = activeRuns.get(parsed.sendId);
               if (run !== undefined && !run.doneEnqueued) {
+                run.silence.progress();
                 Queue.offerUnsafe(run.queue, { _tag: "delta", update: parsed.update });
               }
               return Effect.void;
@@ -401,6 +408,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
             case "runNativeDone": {
               const run = activeRuns.get(parsed.sendId);
               if (run === undefined || run.doneEnqueued) return Effect.void;
+              run.silence.progress();
               return (
                 parsed.ok
                   ? Deferred.succeed(run.nativeWaitDeferred, deserializeRunResult(parsed.result))
@@ -462,6 +470,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
               if (parsed.event.type === "started") {
                 const listener = sessionState.listeners.get(parsed.sendId);
                 if (listener === undefined || activeBackgroundShells.has(key)) return Effect.void;
+                activeRuns.get(parsed.sendId)?.silence.progress();
                 const { id, pid, command } = parsed.event;
                 activeBackgroundShells.set(key, {
                   sessionId: parsed.sessionId,
@@ -503,6 +512,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
               }
               const shell = activeBackgroundShells.get(key);
               if (shell === undefined) return Effect.void;
+              activeRuns.get(parsed.sendId)?.silence.progress();
               activeBackgroundShells.delete(key);
               Queue.offerUnsafe(sessionState.queue, {
                 listener: shell.listener,
@@ -702,6 +712,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
           const state: ActiveWorkerRun = {
             sessionId,
             queue,
+            silence: yield* makeRunSilence,
             nativeWaitDeferred,
             waitDeferred,
             onStartupPhase,
@@ -873,6 +884,10 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
 
         const lease = yield* acquireWorker;
         const { worker } = lease;
+        // A stalled writer may still hold the agent. Reap the owned worker before returning
+        // a timeout, so it cannot publish late output or accept another send.
+        const closeStalledWorker = (error: CursorAgentSdk.CursorAgentSdkRunnerError) =>
+          isCursorWorkerTimeout(error.cause) ? worker.close(false) : Effect.void;
         const sessionId = worker.nextId();
         if (protocolLogger !== undefined) {
           worker.protocolLoggers.set(input.providerSessionId, protocolLogger);
@@ -992,8 +1007,9 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
               let acknowledged = false;
               let rejectedByWorker = false;
               let runHandedOff = false;
+              const sendMethod = sendInput.resume === true ? "run.resume" : "run.start";
               return yield* Effect.gen(function* () {
-                const started = (yield* worker.requestWithId(
+                const sendRequest = worker.requestWithId(
                   sendId,
                   {
                     id: sendId,
@@ -1009,7 +1025,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                       ? {}
                       : { listenBackgroundShells: true }),
                   },
-                  sendInput.resume === true ? "run.resume" : "run.start",
+                  sendMethod,
                   {
                     onTransmitting: () => {
                       transmitted = true;
@@ -1018,8 +1034,14 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                       rejectedByWorker = true;
                     },
                   },
+                );
+                const started = (yield* sendRequest.pipe(
+                  withSendReplyDeadline,
+                  Effect.mapError((cause) => toRunnerError(sendMethod, cause)),
+                  Effect.tapError(closeStalledWorker),
                 )) as { readonly runId: string; readonly agentId: string };
                 acknowledged = true;
+                runState.silence.progress();
 
                 const { runId } = started;
                 yield* log({
@@ -1101,7 +1123,21 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                   backgroundShellRosterClosed: Effect.sync(
                     () => runState.backgroundShellRosterClosed,
                   ),
-                  wait: Deferred.await(runState.waitDeferred).pipe(matchRunResult),
+                  wait: Deferred.await(runState.waitDeferred).pipe(
+                    Effect.raceFirst(
+                      runState.silence
+                        .untilSilent(() => runState.doneEnqueued)
+                        .pipe(Effect.mapError((cause) => toRunnerError("run.wait", cause))),
+                    ),
+                    Effect.tapError((error) =>
+                      isCursorWorkerTimeout(error.cause)
+                        ? Deferred.fail(runState.waitDeferred, error).pipe(
+                            Effect.andThen(worker.close(false)),
+                          )
+                        : Effect.void,
+                    ),
+                    matchRunResult,
+                  ),
                   steer: Effect.fn("CursorAgentSdkRun.steer")((text: string) =>
                     log({
                       direction: "outgoing",
