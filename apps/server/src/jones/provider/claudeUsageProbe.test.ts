@@ -1,19 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  type ServerProviderUsageLimits,
-} from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import type { ClaudeCapabilitiesProbe } from "../../provider/ClaudeProvider.ts";
+import { claudeUsageResponseToLimits } from "../../provider/claudeUsageLimits.ts";
 import { checkClaudeUsageLimits } from "./claudeUsageProbe.ts";
 
 const measuredAt = "2026-06-10T00:00:00.000Z";
-const measured: ServerProviderUsageLimits = { checkedAt: measuredAt, windows: [] };
 
 const signedIn = (overrides: Partial<ServerProvider> = {}): ServerProvider => ({
   instanceId: ProviderInstanceId.make("claudeAgent"),
@@ -44,6 +39,10 @@ const savedSignIn: ClaudeCapabilitiesProbe = {
     rate_limits: { five_hour: { utilization: 33, resets_at: "2026-06-10T05:00:00.000Z" } },
   },
 };
+const measured = claudeUsageResponseToLimits({
+  checkedAt: measuredAt,
+  response: savedSignIn.usage!,
+}).limits;
 
 interface Scenario {
   readonly organization: string | undefined;
@@ -56,6 +55,8 @@ interface Scenario {
   readonly oauthTokenOverridesSavedSignIn?: boolean;
   readonly enabled?: boolean;
   readonly current?: ServerProvider;
+  /** Usage access is revoked while the organization read with this 1-based number runs. */
+  readonly revokeAccessDuringOrganizationRead?: number;
 }
 
 const resetCredits = { availableCount: 2 };
@@ -63,11 +64,10 @@ const resetCredits = { availableCount: 2 };
 class ProbeFailed extends Schema.TaggedError<ProbeFailed>()("ProbeFailed", {}) {}
 
 type Checked = Effect.Success<ReturnType<typeof checkClaudeUsageLimits>>;
-/** A failed probe reports bare limits; every other outcome wraps them with the account. */
-const limitsOf = (result: Checked) =>
-  result === undefined ? undefined : "usageLimits" in result ? result.usageLimits : result;
-const authOf = (result: Checked) =>
-  result !== undefined && "usageLimits" in result ? result.auth : undefined;
+const limitsOf = (result: Checked) => result?.usageLimits;
+const authOf = (result: Checked) => (result && "auth" in result ? result.auth : undefined);
+const scopeOf = (result: Checked) =>
+  result && "usageScope" in result ? result.usageScope : undefined;
 
 /** Runs the probe with the organization file under the scenario's control. */
 const check = (scenario: Scenario) =>
@@ -77,6 +77,8 @@ const check = (scenario: Scenario) =>
     const recorded = yield* Ref.make(0);
     const creditReads = yield* Ref.make(0);
     const probes = yield* Ref.make(0);
+    const usageAccess = yield* Ref.make(true);
+    const organizationReads = yield* Ref.make(0);
 
     const result = yield* checkClaudeUsageLimits({
       enabled: scenario.enabled ?? true,
@@ -94,9 +96,16 @@ const check = (scenario: Scenario) =>
         ),
       ),
       oauthTokenOverridesSavedSignIn: scenario.oauthTokenOverridesSavedSignIn ?? false,
-      usageAccess: Effect.succeed(true),
-      readOrganizationId: Ref.get(organization),
-      recordUsage: () => Ref.update(recorded, (count) => count + 1).pipe(Effect.as(measured)),
+      usageAccess: Ref.get(usageAccess),
+      readOrganizationId: Ref.updateAndGet(organizationReads, (count) => count + 1).pipe(
+        Effect.flatMap((read) =>
+          read === scenario.revokeAccessDuringOrganizationRead
+            ? Ref.set(usageAccess, false)
+            : Effect.void,
+        ),
+        Effect.andThen(Ref.get(organization)),
+      ),
+      recordLimitNames: () => Ref.update(recorded, (count) => count + 1),
       readResetCredits: () =>
         Ref.update(creditReads, (count) => count + 1).pipe(
           Effect.andThen(
@@ -109,10 +118,13 @@ const check = (scenario: Scenario) =>
       discardAccountCaches: Ref.update(discarded, (count) => count + 1),
     });
 
+    const recordedBeforeCommit = yield* Ref.get(recorded);
+    yield* (result && "onCommit" in result ? result.onCommit : undefined) ?? Effect.void;
     return {
       result,
       discarded: yield* Ref.get(discarded),
       recorded: yield* Ref.get(recorded),
+      recordedBeforeCommit,
       creditReads: yield* Ref.get(creditReads),
       probes: yield* Ref.get(probes),
     };
@@ -122,11 +134,14 @@ describe("checkClaudeUsageLimits", () => {
   it.effect("pairs usage with the organization it was measured under", () =>
     Effect.gen(function* () {
       const outcome = yield* check({ organization: "org-a" });
-      assert.deepStrictEqual(outcome.result, {
-        usageLimits: { ...measured, resetCredits },
-        auth: { email: "a@example.com", workspaceId: "org-a" },
+      assert.deepStrictEqual(limitsOf(outcome.result), { ...measured, resetCredits });
+      assert.deepStrictEqual(authOf(outcome.result), {
+        email: "a@example.com",
+        workspaceId: "org-a",
       });
       assert.strictEqual(outcome.discarded, 0);
+      assert.strictEqual(outcome.recordedBeforeCommit, 0);
+      assert.strictEqual(outcome.recorded, 1);
     }),
   );
 
@@ -139,7 +154,7 @@ describe("checkClaudeUsageLimits", () => {
       // The usage was measured for org-a and the file now says org-b: publishing it for either
       // account would be wrong, so it is dropped and the next refresh measures org-b.
       assert.isUndefined(outcome.result);
-      assert.strictEqual(outcome.discarded, 1);
+      assert.strictEqual(outcome.discarded, 0);
       assert.strictEqual(outcome.recorded, 0);
       assert.strictEqual(outcome.creditReads, 0);
     }),
@@ -152,14 +167,14 @@ describe("checkClaudeUsageLimits", () => {
         duringProbe: { organization: "org-b" },
       });
       assert.isUndefined(appeared.result);
-      assert.strictEqual(appeared.discarded, 1);
+      assert.strictEqual(appeared.discarded, 0);
 
       const disappeared = yield* check({
         organization: "org-a",
         duringProbe: { organization: undefined },
       });
       assert.isUndefined(disappeared.result);
-      assert.strictEqual(disappeared.discarded, 1);
+      assert.strictEqual(disappeared.discarded, 0);
     }),
   );
 
@@ -171,8 +186,18 @@ describe("checkClaudeUsageLimits", () => {
       });
       // The credits belong to whichever sign-in was current when the token was read.
       assert.isUndefined(outcome.result);
-      assert.strictEqual(outcome.discarded, 1);
+      assert.strictEqual(outcome.discarded, 0);
+      assert.strictEqual(outcome.recorded, 0);
       assert.strictEqual(outcome.creditReads, 1);
+    }),
+  );
+
+  it.effect("skips credits when the organization stays missing", () =>
+    Effect.gen(function* () {
+      const outcome = yield* check({ organization: undefined });
+      assert.deepStrictEqual(limitsOf(outcome.result), measured);
+      assert.deepStrictEqual(authOf(outcome.result), { email: "a@example.com" });
+      assert.strictEqual(outcome.creditReads, 0);
     }),
   );
 
@@ -185,11 +210,8 @@ describe("checkClaudeUsageLimits", () => {
       });
       // The file's organization is not the account that was probed, so its change cannot matter
       // and must not be attributed to the usage.
-      assert.deepStrictEqual(outcome.result, {
-        usageLimits: measured,
-        auth: { email: "a@example.com" },
-      });
-      assert.strictEqual(outcome.discarded, 0);
+      assert.deepStrictEqual(limitsOf(outcome.result), measured);
+      assert.deepStrictEqual(authOf(outcome.result), { email: "a@example.com" });
       assert.strictEqual(outcome.creditReads, 0);
     }),
   );
@@ -201,11 +223,8 @@ describe("checkClaudeUsageLimits", () => {
         duringProbe: { organization: "org-b" },
         capabilities: { ...savedSignIn, apiKeySource: "environment" },
       });
-      assert.deepStrictEqual(outcome.result, {
-        usageLimits: measured,
-        auth: { email: "a@example.com" },
-      });
-      assert.strictEqual(outcome.discarded, 0);
+      assert.deepStrictEqual(limitsOf(outcome.result), measured);
+      assert.deepStrictEqual(authOf(outcome.result), { email: "a@example.com" });
     }),
   );
 
@@ -219,6 +238,55 @@ describe("checkClaudeUsageLimits", () => {
       assert.strictEqual(limitsOf(outcome.result)?.unavailable?.reason, "probeFailed");
       assert.isUndefined(authOf(outcome.result));
       assert.strictEqual(outcome.discarded, 0);
+    }),
+  );
+
+  it.effect("reports another organization seen by a failed probe instead of the previous one", () =>
+    Effect.gen(function* () {
+      const previous = signedIn({
+        auth: { status: "authenticated", email: "a@example.com", workspaceId: "org-a" },
+      });
+      const switched = yield* check({ organization: "org-b", probeFails: true, current: previous });
+      assert.strictEqual(limitsOf(switched.result)?.unavailable?.reason, "probeFailed");
+      assert.deepStrictEqual(authOf(switched.result), { workspaceId: "org-b" });
+      assert.isNull(scopeOf(switched.result));
+      assert.strictEqual(switched.discarded, 1);
+
+      // An organization that moves again during the probe was not observed reliably.
+      const moved = yield* check({
+        organization: "org-b",
+        duringProbe: { organization: "org-c" },
+        probeFails: true,
+        current: previous,
+      });
+      assert.isUndefined(moved.result);
+
+      const revoked = yield* check({
+        organization: "org-b",
+        probeFails: true,
+        current: previous,
+        revokeAccessDuringOrganizationRead: 2,
+      });
+      assert.isUndefined(revoked.result);
+
+      const same = yield* check({ organization: "org-a", probeFails: true, current: previous });
+      assert.strictEqual(limitsOf(same.result)?.unavailable?.reason, "probeFailed");
+      assert.isUndefined(authOf(same.result));
+      assert.isUndefined(scopeOf(same.result));
+      assert.strictEqual(same.discarded, 0);
+    }),
+  );
+
+  it.effect("publishes no saved workspace when usage access is revoked during the last read", () =>
+    Effect.gen(function* () {
+      const { usage: _usage, ...withoutUsage } = savedSignIn;
+      const outcome = yield* check({
+        organization: "org-a",
+        capabilities: withoutUsage,
+        revokeAccessDuringOrganizationRead: 2,
+      });
+      assert.isUndefined(outcome.result);
+      assert.strictEqual(outcome.recorded, 0);
     }),
   );
 
