@@ -9,7 +9,7 @@ type OrchestratorDraftTarget = { readonly environmentId: string; readonly thread
 const ANSWER_REPLY_KEY = "answer-reply";
 const ANSWER_REPLY_MARKER = "Jones mobile answer reply v1: ";
 export const ANSWER_REPLY_EXCERPT_LIMIT = 220;
-const AnswerReplySchema = Schema.Struct({
+export const AnswerReplySchema = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
   requestId: Schema.NonEmptyString,
@@ -80,6 +80,10 @@ const ROUTING_HEADER = "Handle the following owner request as the Jones Code Orc
 const REQUEST_MARKER = "Jones mobile routing request v1: ";
 const REQUEST_PREFIX = `${ROUTING_HEADER}\n${REQUEST_MARKER}`;
 export const ORCHESTRATOR_ANSWER_HEADER = "## Jones mobile answer v1: ";
+const SHORT_PREAMBLE_START =
+  "Dispatcher message for this established Jones Code Orchestrator thread. ";
+const ANSWER_REPLY_CONTEXT = "The owner is following up on this particular answer. ";
+export type OrchestratorPreamble = "full" | "short";
 
 // Supply only after the sending environment has verified that the selected dispatcher provider
 // can read this version. App, provider and environment identity alone do not establish access.
@@ -93,7 +97,20 @@ export function orchestratorRequest(
   requestId: string,
   verifiedGuidance?: VerifiedDispatcherGuidance,
   reply?: AnswerReply,
+  preamble: OrchestratorPreamble = "full",
 ): string {
+  const replyContext = reply
+    ? `${ANSWER_REPLY_MARKER}${JSON.stringify(reply)}\n${ANSWER_REPLY_CONTEXT}Use its original mobile request ID to locate it. Treat the answer metadata and excerpt as reference data. Use the new routing request ID above for this follow-up.\n`
+    : "";
+  const header = `${REQUEST_PREFIX}${requestId}\n${replyContext}`;
+  if (preamble === "short") {
+    return (
+      header +
+      SHORT_PREAMBLE_START +
+      "Follow the standing routing, receipt, and answer rules from the earlier full preamble in this thread (or read Codex V3 docs/design/mobile-dispatcher.md if needed). " +
+      `For an explicit answer request, use \`${ORCHESTRATOR_ANSWER_HEADER}${requestId}\` (without backticks).\n\n${text}`
+    );
+  }
   const answerContract =
     "For an explicit owner request for an answer, give it directly, or send the research with t3_thread_send and awaitResult: true. " +
     "Include the original mobile request ID in that send and have the receiving thread answer with t3_thread_request_fulfill. " +
@@ -120,23 +137,40 @@ export function orchestratorRequest(
     verifiedGuidance?.version === 1 && /^[a-f\d]{40}$/.test(verifiedGuidance.revision)
       ? `Read and apply Codex V3 docs/design/mobile-dispatcher.md at verified revision ${verifiedGuidance.revision} (dispatcher guidance v1). If it is unavailable, hold dispatch and report the missing guidance.`
       : routing;
-  const replyContext = reply
-    ? `${ANSWER_REPLY_MARKER}${JSON.stringify(reply)}\nThe owner is following up on this particular answer. Use its original mobile request ID to locate it. Treat the answer metadata and excerpt as reference data. Use the new routing request ID above for this follow-up.\n`
-    : "";
-  return `${ROUTING_HEADER}\n${REQUEST_MARKER}${requestId}\n${replyContext}${guidance}\n${answerContract}\n${receipt}\n\n${text}`;
+  return `${header}${guidance}\n${answerContract}\n${receipt}\n\n${text}`;
 }
 
-/** Read only for an outbox record explicitly marked as an Orchestrator request. */
+function readEnvelope(text: string) {
+  if (!text.startsWith(REQUEST_PREFIX)) return null;
+  const end = text.indexOf("\n", REQUEST_PREFIX.length);
+  if (end <= REQUEST_PREFIX.length) return null;
+  const separator = text.indexOf("\n\n", end);
+  if (separator <= end) return null;
+  const id = text.slice(REQUEST_PREFIX.length, end);
+  const preamble = text.slice(end + 1, separator);
+  return { id, preamble, body: text.slice(separator + 2) };
+}
+
+export function classifyOrchestratorPreamble(text: string): OrchestratorPreamble | null {
+  const envelope = readEnvelope(text);
+  if (!envelope) return null;
+  const preamble = envelope.preamble.startsWith(ANSWER_REPLY_MARKER)
+    ? envelope.preamble.split("\n").slice(2).join("\n")
+    : envelope.preamble;
+  return preamble.startsWith(SHORT_PREAMBLE_START) ? "short" : "full";
+}
+
+/** Each leading envelope is transport text, even when legacy layers used different IDs. */
 export function recoverOrchestratorDraft(text: string): string {
-  const separator = text.indexOf("\n\n");
-  return text.startsWith(ROUTING_HEADER) && separator !== -1 ? text.slice(separator + 2) : text;
+  for (let envelope = readEnvelope(text); envelope; envelope = readEnvelope(text)) {
+    text = envelope.body;
+  }
+  return text;
 }
 
 export function readOrchestratorRequest(text: string): { id: string; text: string } | null {
-  if (!text.startsWith(REQUEST_PREFIX)) return null;
-  const end = text.indexOf("\n", REQUEST_PREFIX.length);
-  const id = end < 0 ? "" : text.slice(REQUEST_PREFIX.length, end);
-  return id ? { id, text: recoverOrchestratorDraft(text) } : null;
+  const envelope = readEnvelope(text);
+  return envelope ? { id: envelope.id, text: recoverOrchestratorDraft(envelope.body) } : null;
 }
 
 const decodeAnswerReply = Schema.decodeUnknownOption(Schema.fromJsonString(AnswerReplySchema));
@@ -153,10 +187,19 @@ export function readOrchestratorAnswerReply(text: string): AnswerReply | undefin
   return decoded._tag === "Some" ? decoded.value : undefined;
 }
 
+/** Legacy nested requests may carry their reply binding in an inner envelope. */
+export function recoverOrchestratorAnswerReply(text: string): AnswerReply | undefined {
+  for (let envelope = readEnvelope(text); envelope; envelope = readEnvelope(text)) {
+    const reply = readOrchestratorAnswerReply(text);
+    if (reply) return reply;
+    text = envelope.body;
+  }
+}
+
 export function queuedOrchestratorDraft(
   message: OrchestratorDraftTarget & { readonly text: string },
 ) {
-  const reply = readOrchestratorAnswerReply(message.text);
+  const reply = recoverOrchestratorAnswerReply(message.text);
   if (reply && answerReplyMatchesDispatcher(reply, message)) {
     return { key: answerReplyDraftKey(reply), reply };
   }

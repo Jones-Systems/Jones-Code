@@ -50,6 +50,10 @@
       "to": "apps/mobile/src/jones/mobileOrchestrator/draft.ts"
     },
     {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherPreamble.ts"
+    },
+    {
       "from": "apps/mobile/src/state/use-composer-drafts.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/draft.ts"
     },
