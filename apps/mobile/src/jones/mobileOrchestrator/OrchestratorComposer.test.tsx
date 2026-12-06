@@ -1344,12 +1344,15 @@ function clarificationFixture(
     createdAt: now,
     resolvedAt: null,
   } satisfies OrchestrationV2RuntimeRequest;
+  const questions: ReadonlyArray<OrchestrationV2UserInputQuestion> = [
+    { id: `${name}-question`, header: "Question", question: prompt, options },
+  ];
   const item = {
     id: TurnItemId.make(`${name}-item`),
     type: "user_input_request",
     requestId,
     responseMode: "message",
-    questions: [{ id: `${name}-question`, header: "Question", question: prompt, options }],
+    questions,
     threadId: target.threadId,
     runId: id,
     nodeId,
