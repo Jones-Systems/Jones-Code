@@ -60,7 +60,10 @@ describe("install rehearsal command", () => {
   it("routes a scenario to the layer that owns it", () => {
     for (const journey of UI_JOURNEYS) expect(layerForScenario(journey.id)).toBe("L3");
     expect(layerForScenario("jones-boundary-strict")).toBe("L0");
-    expect(layerForScenario("held-vps-does-not-block-laptop")).toBe("L1-or-L2");
+    expect(layerForScenario("held-vps-does-not-block-laptop")).toBe("L1");
+    const lab = 'export const SCENARIOS = ["manual-happy-end-to-end"] as const;';
+    expect(layerForScenario("manual-happy-end-to-end", lab)).toBe("L2");
+    expect(layerForScenario("manual-happy-end-to-end")).toBe("L1");
     expect(new Set(UI_JOURNEYS.map((journey) => journey.id)).size).toBe(UI_JOURNEYS.length);
   });
 
@@ -148,7 +151,8 @@ describe("install rehearsal command", () => {
     expect(tail("one\ntwo\nthree\nfour")).toBe("two | three | four");
   });
 
-  it("refuses more than one mode", async () => {
+  it("refuses more than one mode and a scenario its mode does not run", async () => {
     expect(await main(["--fast", "--all"])).toBe(2);
+    expect(await main(["--fast", "--scenario", "ui-held-vps-skipped"])).toBe(2);
   });
 });

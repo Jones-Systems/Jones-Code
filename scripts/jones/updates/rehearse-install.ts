@@ -220,10 +220,10 @@ export function tail(text: string) {
 const layerStatus = (scenarios: ReadonlyArray<ScenarioResult>): Status =>
   scenarios.some((s) => s.status === "fail") ? "fail" : scenarios.length === 0 ? "skipped" : "pass";
 
-async function runL0(stream: boolean): Promise<LayerResult> {
+async function runL0(scenario: string | undefined, stream: boolean): Promise<LayerResult> {
   const started = Date.now();
   const scenarios: ScenarioResult[] = [];
-  for (const check of L0_CHECKS) {
+  for (const check of L0_CHECKS.filter((c) => scenario === undefined || c.id === scenario)) {
     const result = await run(check.command, check.args, { cwd: check.cwd, stream });
     scenarios.push({
       id: check.id,
@@ -437,11 +437,15 @@ async function runL3(scenario: string | undefined, stream: boolean): Promise<Lay
   }
 }
 
-/** A scenario ID names one layer: UI journeys start with `ui-`; L0 checks are fixed. */
-export function layerForScenario(id: string): LayerId | "L1-or-L2" {
+/**
+ * A scenario ID names one layer. L0 checks and UI journeys are listed here; the macOS lab's IDs
+ * are read from its source when it is present; anything else is the fleet's to accept or refuse.
+ */
+export function layerForScenario(id: string, macLabSource?: string): LayerId {
   if (UI_JOURNEYS.some((journey) => journey.id === id)) return "L3";
   if (L0_CHECKS.some((check) => check.id === id)) return "L0";
-  return "L1-or-L2";
+  if (macLabSource?.includes(JSON.stringify(id))) return "L2";
+  return "L1";
 }
 
 /** Behavioral differences only: statuses and first sticking points, never elapsed times. */
@@ -585,17 +589,22 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
       : (JSON.parse(await NodeFSP.readFile(values.compare, "utf8")) as InstallRehearsalTrace);
 
   const scenario = values.scenario;
-  const owner = scenario === undefined ? undefined : layerForScenario(scenario);
+  const macLabSource = await NodeFSP.readFile(NodePath.join(ROOT, MAC_LAB), "utf8").catch(
+    () => undefined,
+  );
+  const owner = scenario === undefined ? undefined : layerForScenario(scenario, macLabSource);
   const wanted = layersFor(mode);
+  if (owner !== undefined && !wanted.includes(owner)) {
+    process.stderr.write(
+      `--scenario ${scenario} belongs to ${owner}, which --${mode} does not run.\n\n${USAGE}`,
+    );
+    return 2;
+  }
   const started = Date.now();
   const layers: LayerResult[] = [];
   const stream = !values.json;
   for (const layer of wanted) {
-    const selected =
-      owner === undefined ||
-      owner === layer ||
-      (owner === "L1-or-L2" && (layer === "L1" || layer === "L2"));
-    if (!selected) {
+    if (owner !== undefined && owner !== layer) {
       layers.push({
         layer,
         name: {
@@ -614,22 +623,16 @@ export async function main(argv: ReadonlyArray<string>): Promise<number> {
     log(`Running ${layer}...`);
     const result =
       layer === "L0"
-        ? await runL0(stream)
+        ? await runL0(scenario, stream)
         : layer === "L1"
           ? await runL1(scenario, stream)
           : layer === "L2"
             ? await runL2(scenario, stream)
             : await runL3(scenario, stream);
-    layers.push(
-      layer === "L0" && scenario !== undefined
-        ? { ...result, scenarios: result.scenarios.filter((s) => s.id === scenario) }
-        : result,
-    );
+    layers.push(result);
   }
-  // An ID both L1 and L2 could own counts as found when either layer ran it.
-  const unknown =
-    owner === "L1-or-L2" &&
-    !layers.some((l) => (l.layer === "L1" || l.layer === "L2") && l.scenarios.length > 0);
+  // The fleet owns every unlisted ID; one it did not run is unknown.
+  const unknown = owner === "L1" && !layers.some((l) => l.layer === "L1" && l.scenarios.length > 0);
   const trace: InstallRehearsalTrace = {
     schema: "jones.install-rehearsal/v1",
     ok: !unknown && layers.every((l) => l.status !== "fail"),
