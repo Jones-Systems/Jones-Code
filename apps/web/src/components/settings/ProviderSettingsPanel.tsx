@@ -1,4 +1,6 @@
 import { SettingsGroup } from "./SettingsGroup";
+import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
+import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { SortableProviderRows } from "~/jones/settings/SortableProviderRows";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
@@ -1340,10 +1342,14 @@ function ProviderInstanceRow({
 }) {
   const gt = useGT();
   const allProjects = useProjects();
+  const sidebarProjectGroups = useSidebarProjectGroups();
   const secretSources = useSecretSources(environmentId);
   const acpProjects =
     mode === "editor" && liveProvider?.driver === "acpRegistry"
-      ? allProjects.filter((project) => project.environmentId === environmentId)
+      ? sortProjectsByGroupOrder(
+          allProjects.filter((project) => project.environmentId === environmentId),
+          sidebarProjectGroups,
+        )
       : undefined;
   const instance = explicitInstance ?? { driver };
   const driverOption = providerClients.get(driver);

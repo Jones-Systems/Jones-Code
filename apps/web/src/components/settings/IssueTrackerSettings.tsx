@@ -10,6 +10,8 @@ import {
   issueTrackerSummary,
 } from "@t3tools/client-runtime/state/issue-trackers";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
+import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ExternalLinkIcon, PlusIcon, XIcon } from "lucide-react";
 import { useState, type ElementType } from "react";
@@ -328,7 +330,11 @@ function ProjectBindings({
   readonly refreshFailed: boolean;
 }) {
   const gt = useGT();
-  const projects = useProjects().filter((project) => project.environmentId === environmentId);
+  const sidebarProjectGroups = useSidebarProjectGroups();
+  const projects = sortProjectsByGroupOrder(
+    useProjects().filter((project) => project.environmentId === environmentId),
+    sidebarProjectGroups,
+  );
   const bind = useAtomCommand(issueTrackerEnvironment.bindProject, {
     label: `bind project to ${tracker.displayName}`,
   });

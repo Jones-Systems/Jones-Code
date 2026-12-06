@@ -134,9 +134,20 @@ export function useProjectPin() {
       pinned ? m(msg("Failed to pin project")) : m(msg("Failed to unpin project")),
     );
   };
+  const setProjectGroupArchived = (
+    group: { readonly memberProjects: ReadonlyArray<ProjectGroupMember> },
+    archived: boolean,
+  ) => {
+    void updateProjectGroup(
+      group.memberProjects,
+      { archived },
+      archived ? m(msg("Failed to hide project")) : m(msg("Failed to unhide project")),
+    );
+  };
   return {
     canPinProjectGroup,
     setProjectGroupPinned,
+    setProjectGroupArchived,
     toggleProjectGroupPin: (group: PinnableGroup) => setProjectGroupPinned(group, !group.pinned),
   };
 }

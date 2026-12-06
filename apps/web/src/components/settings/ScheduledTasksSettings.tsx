@@ -1,4 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
+import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
@@ -1526,9 +1528,14 @@ function ScheduledTaskEditorForm({
     messages,
   );
   const allProjects = useProjects();
+  const sidebarProjectGroups = useSidebarProjectGroups();
   const projectsOn = (id: EnvironmentId) =>
-    allProjects.filter(
-      (project) => project.environmentId === id && matchesScheduledTaskScope(scope, id, project.id),
+    sortProjectsByGroupOrder(
+      allProjects.filter(
+        (project) =>
+          project.environmentId === id && matchesScheduledTaskScope(scope, id, project.id),
+      ),
+      sidebarProjectGroups,
     );
   const scopedProjects = projectsOn(environmentId);
   const settings = useEnvironmentSettings(environmentId);
@@ -1553,15 +1560,13 @@ function ScheduledTaskEditorForm({
           projectId: defaultScheduledTaskProjectId(scopedProjects, scope),
         },
   );
-  // Pinned first. The chosen project stays listed after it is archived.
-  const projects = scopedProjects
-    .filter(
-      (project) =>
-        project.archivedAt == null ||
-        project.id === draft.projectId ||
-        project.id === task?.projectId,
-    )
-    .sort((left, right) => Number(right.pinnedAt != null) - Number(left.pinnedAt != null));
+  // Pinned first in sidebar order. The chosen project stays listed after it is archived.
+  const projects = scopedProjects.filter(
+    (project) =>
+      project.archivedAt == null ||
+      project.id === draft.projectId ||
+      project.id === task?.projectId,
+  );
   const submissionPending = useRef(false);
   const editingTaskMissing =
     draft.editingId !== null &&

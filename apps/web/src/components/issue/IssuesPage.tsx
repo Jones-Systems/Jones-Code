@@ -12,6 +12,8 @@ import {
 } from "@t3tools/client-runtime/issue-list";
 import { issueTrackerDetailText } from "@t3tools/client-runtime/state/issue-trackers";
 import { issueEntryKey } from "@t3tools/client-runtime/state/issues";
+import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
+import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import type {
   EnvironmentId,
   IssueInvolvement,
@@ -209,6 +211,7 @@ export function IssuesPage() {
   const search = useSearch({ from: "/_chat/issues" });
   const { environments } = useEnvironments();
   const projects = useProjects();
+  const sidebarProjectGroups = useSidebarProjectGroups();
   const issuesSupported = useIssuesSupported();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
 
@@ -216,11 +219,14 @@ export function IssuesPage() {
     (environment) => environment.serverConfig?.environment.capabilities.issues === true,
   );
   const environmentLabels = new Map(environments.map((e) => [e.environmentId, e.label] as const));
-  const filterProjects = issueFilterProjects(
-    projects.filter((project) =>
-      capableEnvironments.some((e) => e.environmentId === project.environmentId),
+  const filterProjects = sortProjectsByGroupOrder(
+    issueFilterProjects(
+      projects.filter((project) =>
+        capableEnvironments.some((e) => e.environmentId === project.environmentId),
+      ),
+      environmentLabels,
     ),
-    environmentLabels,
+    sidebarProjectGroups,
   );
   const hiddenProjects = issueProjectKeys(search.hideProjects);
 

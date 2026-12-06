@@ -1,6 +1,6 @@
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { fileDisplayName } from "@t3tools/shared/path";
-import { CheckIcon, ChevronDownIcon, FolderIcon, LayersIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, LayersIcon } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 
@@ -152,6 +152,7 @@ interface ScopeOption {
   secondary?: string;
   icon?: ReactNode;
   offline?: boolean;
+  archived?: boolean;
 }
 
 function ScopeOptionLabel({ option }: { option: ScopeOption }) {
@@ -192,7 +193,12 @@ function ScopeMenu({
   searchLabel: string;
   onChange: (next: string) => void;
 }) {
+  const gt = useGT();
   const [query, setQuery] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
+  const activeOptions = options.filter((option) => !option.archived);
+  const archivedOptions = options.filter((option) => option.archived);
+  const selectedIsArchived = archivedOptions.some((option) => option.value === value);
   const Trigger = options.length > 6 ? ComboboxTrigger : MenuTrigger;
   const trigger = (
     <Trigger
@@ -209,21 +215,27 @@ function ScopeMenu({
       />
     </Trigger>
   );
-  const choices = allOption ? [allOption, ...options] : options;
+  const activeChoices = allOption ? [allOption, ...activeOptions] : activeOptions;
+  const allChoices = allOption ? [allOption, ...options] : options;
   if (options.length > 6) {
     const needle = query.trim().toLowerCase();
-    const filteredItems = choices.filter((option) =>
-      `${option.label} ${option.secondary ?? ""} ${option.value}`.toLowerCase().includes(needle),
-    );
+    const matchesOption = (option: ScopeOption) =>
+      `${option.label} ${option.secondary ?? ""} ${option.value}`.toLowerCase().includes(needle);
+    const filteredActive = activeChoices.filter(matchesOption);
+    const filteredArchived = archivedOptions.filter(matchesOption);
+    const archivedExpanded = showArchived || selectedIsArchived || needle.length > 0;
+    const visibleChoices = archivedExpanded
+      ? [...filteredActive, ...filteredArchived]
+      : filteredActive;
     return (
       <Combobox
-        items={choices}
-        filteredItems={filteredItems}
+        items={allChoices}
+        filteredItems={visibleChoices}
         filter={null}
         autoHighlight
         itemToStringLabel={(option) => option.label}
         isItemEqualToValue={(a, b) => a.value === b.value}
-        value={choices.find((option) => option.value === value) ?? null}
+        value={allChoices.find((option) => option.value === value) ?? null}
         onOpenChange={(open) => {
           if (!open) setQuery("");
         }}
@@ -252,10 +264,40 @@ function ScopeMenu({
               </ComboboxItem>
             )}
           </ComboboxList>
+          {archivedOptions.length > 0 && needle.length === 0 ? (
+            <div className="border-t border-border/60 px-1.5 py-1">
+              <button
+                type="button"
+                className="flex w-full items-center gap-1.5 rounded-sm px-1.5 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setShowArchived((current) => !current);
+                }}
+                aria-expanded={archivedExpanded}
+              >
+                {archivedExpanded ? (
+                  <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden />
+                ) : (
+                  <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden />
+                )}
+                <span>
+                  {archivedExpanded
+                    ? gt("Hide hidden projects ({count})", { count: archivedOptions.length })
+                    : gt("Hidden projects ({count})", { count: archivedOptions.length })}
+                </span>
+              </button>
+            </div>
+          ) : null}
         </ComboboxPopup>
       </Combobox>
     );
   }
+  const archivedExpanded = showArchived || selectedIsArchived;
+  const visibleMenuChoices = archivedExpanded
+    ? [...activeChoices, ...archivedOptions]
+    : activeChoices;
   return (
     <Menu>
       {trigger}
@@ -267,7 +309,7 @@ function ScopeMenu({
               if (typeof next === "string") onChange(next);
             }}
           >
-            {choices.map((option, index) => (
+            {visibleMenuChoices.map((option, index) => (
               <Fragment key={option.value}>
                 <MenuRadioItem value={option.value} closeOnClick>
                   <span className="flex min-w-0 items-center gap-2">
@@ -279,6 +321,32 @@ function ScopeMenu({
               </Fragment>
             ))}
           </MenuRadioGroup>
+          {archivedOptions.length > 0 ? (
+            <div className="border-t border-border/60 px-1.5 py-1">
+              <button
+                type="button"
+                className="flex w-full items-center gap-1.5 rounded-sm px-1.5 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setShowArchived((current) => !current);
+                }}
+                aria-expanded={archivedExpanded}
+              >
+                {archivedExpanded ? (
+                  <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden />
+                ) : (
+                  <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden />
+                )}
+                <span>
+                  {archivedExpanded
+                    ? gt("Hide hidden projects ({count})", { count: archivedOptions.length })
+                    : gt("Hidden projects ({count})", { count: archivedOptions.length })}
+                </span>
+              </button>
+            </div>
+          ) : null}
         </div>
       </MenuPopup>
     </Menu>
@@ -441,6 +509,7 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
             ? [gt("Archived", { $context: "project state" }), location].filter(Boolean).join(" · ")
             : location,
           icon: <ProjectFavicon project={group} className="size-3.5 shrink-0" />,
+          archived: group.archived,
         };
       })}
     />

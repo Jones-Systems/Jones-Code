@@ -21,7 +21,7 @@ export function useSidebarProjectGroups() {
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
   const unsortedGroups = buildSidebarProjectSnapshots({
-    projects,
+    projects: projects.filter((project) => typeof project.workspaceRoot === "string"),
     groupScratchProjects: true,
     settings: groupingSettings,
     primaryEnvironmentId,

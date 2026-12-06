@@ -1,3 +1,4 @@
+import { useGT } from "gt-react";
 import { ImageIcon } from "lucide-react";
 import { useId } from "react";
 import { ProjectFavicon, type ProjectFaviconProject } from "../../components/ProjectFavicon";
@@ -5,6 +6,7 @@ import {
   MenuRadioGroup,
   MenuRadioItem,
   MenuRadioItemIndicator,
+  MenuSeparator,
   MenuSub,
   MenuSubPopup,
   MenuSubTrigger,
@@ -16,6 +18,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../components/ui/select";
+import {
+  dedupeWorkstreamNameIconProjects,
+  partitionWorkstreamNameIconProjects,
+} from "./workstreamNameIconList";
 
 export type WorkstreamNameIconProject = ProjectFaviconProject & {
   readonly projectKey: string;
@@ -42,6 +48,8 @@ export function WorkstreamNameIconMenu({
   onChange: (value: string | null) => void;
   unavailableReason?: string | undefined;
 }) {
+  const gt = useGT();
+  const { primary, overflow } = partitionWorkstreamNameIconProjects(projects, value);
   return (
     <MenuSub>
       <MenuSubTrigger
@@ -73,7 +81,7 @@ export function WorkstreamNameIconMenu({
               None <MenuRadioItemIndicator />
             </span>
           </MenuRadioItem>
-          {projects.map((project) => (
+          {primary.map((project) => (
             <MenuRadioItem key={project.projectKey} value={project.projectKey} closeOnClick>
               <span className="flex items-center justify-between gap-3">
                 <ProjectLabel project={project} />
@@ -81,6 +89,26 @@ export function WorkstreamNameIconMenu({
               </span>
             </MenuRadioItem>
           ))}
+          {overflow.length > 0 ? (
+            <>
+              <MenuSeparator />
+              <MenuSub>
+                <MenuSubTrigger aria-label={gt("More projects")}>
+                  <span>{gt("More projects…")}</span>
+                </MenuSubTrigger>
+                <MenuSubPopup className="max-w-[min(20rem,var(--available-width))]">
+                  {overflow.map((project) => (
+                    <MenuRadioItem key={project.projectKey} value={project.projectKey} closeOnClick>
+                      <span className="flex items-center justify-between gap-3">
+                        <ProjectLabel project={project} />
+                        <MenuRadioItemIndicator />
+                      </span>
+                    </MenuRadioItem>
+                  ))}
+                </MenuSubPopup>
+              </MenuSub>
+            </>
+          ) : null}
         </MenuRadioGroup>
       </MenuSubPopup>
     </MenuSub>
@@ -99,7 +127,8 @@ export function WorkstreamNameIconPicker({
   disabled?: boolean;
 }) {
   const labelId = useId();
-  const selection = projects.find(({ projectKey }) => projectKey === value);
+  const dedupedProjects = dedupeWorkstreamNameIconProjects(projects, value);
+  const selection = dedupedProjects.find(({ projectKey }) => projectKey === value);
   return (
     <div className="@container/name-icon flex min-w-0 items-center justify-between gap-2">
       <span
@@ -136,7 +165,7 @@ export function WorkstreamNameIconPicker({
           <SelectItem value="" label="None">
             None
           </SelectItem>
-          {projects.map((project) => (
+          {dedupedProjects.map((project) => (
             <SelectItem
               key={project.projectKey}
               value={project.projectKey}
