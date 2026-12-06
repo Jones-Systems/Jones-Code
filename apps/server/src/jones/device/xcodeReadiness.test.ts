@@ -100,6 +100,7 @@ const fixture = Effect.fn("xcodeFixture")(function* (android = false, xcodebuild
               stderr: Stream.empty,
               all: output,
               exitCode: Effect.never,
+              exitStatus: Effect.map(Effect.never, (code) => ({ _tag: "Exited" as const, code })),
               isRunning: Effect.sync(() => running),
               kill: () => Effect.void,
               stdin: Sink.drain,

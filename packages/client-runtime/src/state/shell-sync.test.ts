@@ -701,6 +701,7 @@ describe("environment shell synchronization", () => {
         const nextEvents = yield* Queue.unbounded<OrchestrationV2ShellStreamItem>();
         const wakeups = yield* Queue.unbounded<ConnectionWakeups.ConnectionWakeup>();
         let attempts = 0;
+        let subscribed = 0;
         let loads = 0;
         const currentSnapshot = { ...LIVE_SHELL_SNAPSHOT, snapshotSequence: 2 };
         const currentSession: RpcSession.RpcSession = {
@@ -714,11 +715,14 @@ describe("environment shell synchronization", () => {
             } as never;
           }),
           client: {
-            [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input: { afterSequence?: number }) =>
-              Stream.fromEffect(Queue.offer(subscriptions, input.afterSequence)).pipe(
+            [ORCHESTRATION_V2_WS_METHODS.subscribeShell]: (input: { afterSequence?: number }) => {
+              // Counts subscriptions, not config reads: a same-session resubscription reuses the
+              // verified config.
+              const events = ++subscribed === 1 ? firstEvents : nextEvents;
+              return Stream.fromEffect(Queue.offer(subscriptions, input.afterSequence)).pipe(
                 Stream.drain,
                 Stream.concat(
-                  Stream.fromQueue(attempts === 1 ? firstEvents : nextEvents).pipe(
+                  Stream.fromQueue(events).pipe(
                     Stream.tap((item) =>
                       item.kind === "synchronized"
                         ? Deferred.succeed(markerProduced, undefined)
@@ -726,7 +730,8 @@ describe("environment shell synchronization", () => {
                     ),
                   ),
                 ),
-              ),
+              );
+            },
           } as unknown as WsRpcProtocolClient,
         };
         const activeSession = yield* SubscriptionRef.make<Option.Option<RpcSession.RpcSession>>(
@@ -793,13 +798,16 @@ describe("environment shell synchronization", () => {
         yield* Deferred.await(markerProduced);
         if (change === "replacement") {
           yield* SubscriptionRef.set(activeSession, Option.some({ ...currentSession }));
+          yield* Deferred.await(successorStarted);
         } else {
           yield* Queue.offer(wakeups, "application-active");
+          // The same session's verified config is reused, so its successor never reads the config
+          // again; the clock lets it reach the permit the applying snapshot still holds.
+          yield* TestClock.adjust("1 millis");
         }
-        yield* Deferred.await(successorStarted);
         yield* Deferred.succeed(release, undefined);
         expect(yield* Queue.take(subscriptions)).toBe(2);
-        expect(attempts).toBe(2);
+        expect(attempts).toBe(change === "replacement" ? 2 : 1);
         const current = yield* SubscriptionRef.get(shellState);
         expect(Option.getOrThrow(current.snapshot).snapshotSequence).toBe(2);
         expect(Option.getOrThrow(current.snapshot).threads[0]?.title).toBe(v2ThreadShell.title);
@@ -1450,6 +1458,7 @@ describe("environment shell cold start", () => {
     capabilities: { shellThreadFamilies: true, shellOlderSettled: true },
   } as ExecutionEnvironmentDescriptor;
   const FAMILY_CONFIG = {
+    shellResumeCompletionMarker: true,
     shellThreadFamilies: true,
     shellOlderSettled: true,
     environment: { serverVersion: "1.0.0" },
@@ -2028,7 +2037,12 @@ describe("environment shell cold start", () => {
         const wrongConfig = yield* Deferred.make<never>();
         const wrong = yield* makeOpeningHarness(Deferred.await(wrongConfig) as never);
         const wrongSub = yield* Queue.take(wrong.subscriptions);
-        expect(wrongSub.input).toEqual({ ...FAMILY_FLAGS, requestCompletionMarker: true });
+        // The opening socket subscribes before its config arrives, so it also offers thread refresh.
+        expect(wrongSub.input).toEqual({
+          ...FAMILY_FLAGS,
+          acceptThreadRefresh: true,
+          requestCompletionMarker: true,
+        });
         yield* Queue.offerAll(wrongSub.events, [
           { kind: "snapshot", snapshot: { ...v2ShellSnapshot, snapshotSequence: 99 } },
           { kind: "synchronized" },
@@ -2052,6 +2066,9 @@ describe("environment shell cold start", () => {
           relay: true,
           holdEarlyLoad: true,
         });
+        // One tick opens the subscription and one more starts its config verification, so the
+        // answer below reaches a verification that is already waiting.
+        yield* TestClock.adjust("1 millis");
         yield* TestClock.adjust("1 millis");
         yield* Deferred.succeed(mismatchConfig, {
           ...FAMILY_CONFIG,
@@ -2083,7 +2100,11 @@ describe("environment shell cold start", () => {
         const lateMismatchConfig = yield* Deferred.make<never>();
         const lateMismatch = yield* makeOpeningHarness(Deferred.await(lateMismatchConfig) as never);
         const firstSub = yield* Queue.take(lateMismatch.subscriptions);
-        expect(firstSub.input).toEqual({ ...FAMILY_FLAGS, requestCompletionMarker: true });
+        expect(firstSub.input).toEqual({
+          ...FAMILY_FLAGS,
+          acceptThreadRefresh: true,
+          requestCompletionMarker: true,
+        });
         yield* Queue.offerAll(firstSub.events, [
           { kind: "snapshot", snapshot: { ...v2ShellSnapshot, snapshotSequence: 55 } },
           { kind: "synchronized" },

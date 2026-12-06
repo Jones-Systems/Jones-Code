@@ -150,7 +150,8 @@ it("stashes a side chat's prompt when Mod+S is pressed inside its pane", async (
   await using screen = await render(
     <BackgroundThreadContext value>
       <div data-side-chat-pane="stash-side-thread">
-        <textarea aria-label="Side chat composer" />
+        {/* The composer editor is the one editable field the stash shortcut answers from. */}
+        <textarea aria-label="Side chat composer" data-testid="composer-editor" />
         <Harness input={input} />
       </div>
     </BackgroundThreadContext>,

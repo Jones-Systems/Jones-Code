@@ -52,11 +52,22 @@ export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string | Msg>
   pullRequests: msg({ context: "navigation tab, pull requests" })`Pulls`,
   issues: msg({ context: "navigation tab, issues from an issue tracker" })`Issues`,
   workflows: msg({ context: "navigation tab, durable workflow runs" })`Workflows`,
+  orchestrator: msg("Orchestrator"),
   usage: msg({ context: "navigation tab, provider usage limits" })`Usage`,
 };
 
 function isNavigationTab(value: unknown): value is NavigationTab {
   return NAVIGATION_TAB_ORDER.some((tab) => tab === value);
+}
+
+/**
+ * Jones: the Orchestrator tab is pinned. It stays in the bar and keeps its saved position, so a
+ * stored hidden list never removes it. Every other section follows the hideable-tab rules.
+ */
+const PINNED_NAVIGATION_TABS: readonly NavigationTab[] = ["orchestrator"];
+
+export function isPinnedNavigationTab(tab: NavigationTab): boolean {
+  return PINNED_NAVIGATION_TABS.includes(tab);
 }
 
 /** Complete older preferences without losing their order or retaining removed sections. */
@@ -83,7 +94,9 @@ export function moveNavigationTab(
 }
 
 export function resolveHiddenNavigationTabs(saved?: readonly unknown[]): readonly NavigationTab[] {
-  return [...new Set(saved?.filter(isNavigationTab) ?? [])];
+  return [
+    ...new Set(saved?.filter(isNavigationTab).filter((tab) => !isPinnedNavigationTab(tab)) ?? []),
+  ];
 }
 
 export function toggleNavigationTabVisibility(
@@ -91,6 +104,7 @@ export function toggleNavigationTabVisibility(
   tab: NavigationTab,
 ) {
   const hidden = resolveHiddenNavigationTabs(saved);
+  if (isPinnedNavigationTab(tab)) return hidden;
   return hidden.includes(tab) ? hidden.filter((candidate) => candidate !== tab) : [...hidden, tab];
 }
 

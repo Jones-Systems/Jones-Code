@@ -17,6 +17,7 @@ import {
   threadSearchMatchKey,
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery } from "@t3tools/shared/paletteSearch";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/jones/threadAttention";
 import { createInboxReturnTracker } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   createMemoizedSettledThreadSorter,
@@ -32,7 +33,9 @@ import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
+  type ThreadListRowStatusInput,
   type ThreadListStatus,
+  type ThreadListStatusInput,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
   sortActiveThreadsByOrderKey,
@@ -278,7 +281,21 @@ export function resolveThreadListV2WokeAt(
     : null;
 }
 
-export const resolveThreadListV2Status = resolveThreadListStatus;
+/**
+ * Jones: an idle runtime reads as waiting only while background work holds the completion.
+ * Without that hold it resolves as though it had no runtime, so the remote-working, failed and
+ * ready checks decide.
+ */
+function withoutIdleWaiting<T extends ThreadListStatusInput>(thread: T): T {
+  return thread.runtime?.status === "idle" &&
+    !backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])
+    ? { ...thread, runtime: null }
+    : thread;
+}
+
+export function resolveThreadListV2Status(thread: ThreadListStatusInput): ThreadListStatus {
+  return resolveThreadListStatus(withoutIdleWaiting(thread));
+}
 
 export function threadListV2ShowMoreAccessibilityLabel(
   hiddenCount: number,
@@ -327,7 +344,9 @@ export function threadListV2RowAccessibilityLabel(
     .join(", ");
 }
 
-export const resolveThreadListV2RowStatus = resolveThreadListRowStatus;
+export function resolveThreadListV2RowStatus(thread: ThreadListRowStatusInput): ThreadListStatus {
+  return resolveThreadListRowStatus(withoutIdleWaiting(thread));
+}
 
 export function getThreadListV2OrderedSection(input: {
   readonly threads: readonly EnvironmentThreadShell[];

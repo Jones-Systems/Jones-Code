@@ -1089,7 +1089,11 @@ export const make = Effect.gen(function* () {
     expected?: RetirementReceipts.SettlementIntent;
     queuedAt?: DateTime.Utc;
   }) =>
-    runSettleScript({ threadId, expected, queuedAt }).pipe(
+    runSettleScript({
+      threadId,
+      ...(expected === undefined ? {} : { expected }),
+      queuedAt,
+    }).pipe(
       pendingSettleScripts.track(threadId),
       // A failure would fail again on every start; only a shutdown leaves the script queued.
       Effect.catchCauseIf(

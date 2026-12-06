@@ -256,7 +256,7 @@ export function parseUnifiedCgroupPath(contents: string): string | undefined {
   return matches.length === 1 ? matches[0]![1] : undefined;
 }
 
-function isSafeCgroupPath(value: string): boolean {
+export function isSafeCgroupPath(value: string): boolean {
   return (
     value.startsWith("/") &&
     !value.includes("(deleted)") &&
@@ -264,7 +264,7 @@ function isSafeCgroupPath(value: string): boolean {
   );
 }
 
-function parseCgroup2Mounts(
+export function parseCgroup2Mounts(
   contents: string,
 ): ReadonlyArray<{ readonly mountPoint: string; readonly root: string }> {
   const mounts: Array<{ readonly mountPoint: string; readonly root: string }> = [];
@@ -314,7 +314,7 @@ export function wrapCommandForLinuxCgroup(
   };
 }
 
-function resolveLinuxCgroupTargetCommand(
+export function resolveLinuxCgroupTargetCommand(
   command: string,
   cwd: string,
   environment: NodeJS.ProcessEnv,
@@ -370,7 +370,7 @@ function defaultReadCgroupPopulated(siblingPath: string): "0" | "1" | undefined 
   return state === "0" || state === "1" ? state : undefined;
 }
 
-function sweepStaleLinuxCgroupSiblings(
+export function sweepStaleLinuxCgroupSiblings(
   parentPath: string,
   options: SweepStaleLinuxCgroupSiblingsOptions = {},
 ): void {
@@ -499,7 +499,7 @@ const wallClock = Clock.Clock.defaultValue();
 const withWallClock = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
   Effect.provideService(effect, Clock.Clock, wallClock);
 
-function terminateLinuxCgroupLease(
+export function terminateLinuxCgroupLease(
   lease: AcpLinuxCgroupLease,
 ): Effect.Effect<void, AcpProcessGroupTerminationError> {
   const failure = (name: string, cause: unknown) =>
@@ -659,7 +659,7 @@ function makeLinuxProcessTreeController(): AcpPosixProcessTreeController {
   };
 }
 
-function observePosixOwnershipLedger(input: {
+export function observePosixOwnershipLedger(input: {
   readonly childQueues: Map<number, Array<number>>;
   readonly controller: AcpPosixProcessTreeController;
   readonly frontier: Map<number, AcpOwnedPosixProcess>;
@@ -817,7 +817,7 @@ function processDepth(
   return depth;
 }
 
-function capturePosixOwnershipLedger(input: {
+export function capturePosixOwnershipLedger(input: {
   readonly controller: AcpPosixProcessTreeController;
   readonly ledger: Map<string, AcpOwnedPosixProcess>;
   readonly root?: AcpPosixOwnershipRoot;

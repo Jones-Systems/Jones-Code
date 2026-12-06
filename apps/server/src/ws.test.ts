@@ -6,7 +6,49 @@ import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { AuthAccessReadScope, AuthEnvironmentScope, AuthOrchestrationOperateScope, AuthOrchestrationReadScope, AuthSessionId, AuthSourceControlWriteScope, AuthTerminalOperateScope, ORCHESTRATION_PROTOCOL_VERSION, ORCHESTRATION_PROTOCOL_QUERY_PARAM, EnvironmentId, EventId, GitManagerError, VcsProcessSpawnError, MessageId, mcpClientScopes, ProjectId, ThreadId, TurnItemId, ProviderDriverKind, ProviderInstanceId, ProviderThreadId, RunId, WS_METHODS, WsRpcGroup, WsServerRefreshProvidersRpc, WsSubscribeServerConfigRpc, isListedThreadLineage, type AuthAccessStreamEvent, type OrchestrationV2AppThread, type OrchestrationV2DomainEvent, type OrchestrationV2ShellSnapshot, type OrchestrationV2StoredEvent, type OrchestrationV2ThreadShell, type OrchestrationProjectShell, type ServerConfigStreamEvent, type ServerProvider, AuthPreviewOperateScope, type CompanionDown, type PreviewOpenInput, type PreviewSessionSnapshot, type ServerConfig } from "@t3tools/contracts";
+import {
+  AuthAccessReadScope,
+  AuthEnvironmentScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSessionId,
+  AuthSourceControlWriteScope,
+  AuthTerminalOperateScope,
+  ORCHESTRATION_PROTOCOL_VERSION,
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  EnvironmentId,
+  EventId,
+  GitManagerError,
+  VcsProcessSpawnError,
+  MessageId,
+  mcpClientScopes,
+  ProjectId,
+  ThreadId,
+  TurnItemId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderThreadId,
+  RunId,
+  WS_METHODS,
+  WsRpcGroup,
+  WsServerRefreshProvidersRpc,
+  WsSubscribeServerConfigRpc,
+  isListedThreadLineage,
+  type AuthAccessStreamEvent,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2StoredEvent,
+  type OrchestrationV2ThreadShell,
+  type OrchestrationProjectShell,
+  type ServerConfigStreamEvent,
+  type ServerProvider,
+  AuthPreviewOperateScope,
+  type CompanionDown,
+  type PreviewOpenInput,
+  type PreviewSessionSnapshot,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM } from "@t3tools/shared/socketFrameParts";
 import * as Deferred from "effect/Deferred";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -167,7 +209,6 @@ import * as TokenAccountingService from "./tokenAccounting/TokenAccountingServic
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ShellMaterialization from "./jones/orchestration/shellMaterialization.ts";
-import * as ScratchThreadPromotion from "./project/ScratchThreadPromotion.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
 import * as JonesHttp from "./jones/http/registration.ts";
 import * as CompanionHostRegistry from "./jones/previewCompanion/CompanionHostRegistry.ts";
@@ -187,6 +228,13 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (discoveries: {
   readonly targets: ReturnType<RemoteOpenTargets.RemoteOpenTargets["Service"]["resolveTargets"]>;
   readonly endpoints: ReturnType<DirectEndpoints.DirectEndpoints["Service"]["resolve"]>;
   readonly available: ReturnType<DirectEndpoints.DirectEndpoints["Service"]["resolveAvailable"]>;
+  // Settled reads wait for an in-flight refresh instead of probing again; default to the read.
+  readonly settledEditors?: ReturnType<
+    ExternalLauncher.ExternalLauncher["Service"]["resolveSettledAvailableEditors"]
+  >;
+  readonly settledTargets?: ReturnType<
+    RemoteOpenTargets.RemoteOpenTargets["Service"]["resolveSettledTargets"]
+  >;
 }) {
   const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
   const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
@@ -194,9 +242,14 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (discoveries: {
     layerUnusedConfigRpcServices,
     Layer.mock(ExternalLauncher.ExternalLauncher)({
       resolveAvailableEditors: () => discoveries.editors,
+      resolveSettledAvailableEditors: () => discoveries.settledEditors ?? discoveries.editors,
       resolveFileManagerRevealKind: () => Effect.succeed("file-explorer"),
+      resolveSettledFileManagerRevealKind: () => Effect.succeed("file-explorer"),
     }),
-    Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({ resolveTargets: () => discoveries.targets }),
+    Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
+      resolveTargets: () => discoveries.targets,
+      resolveSettledTargets: () => discoveries.settledTargets ?? discoveries.targets,
+    }),
     Layer.mock(DirectEndpoints.DirectEndpoints)({
       resolve: () => discoveries.endpoints,
       resolveAvailable: () => discoveries.available,
@@ -210,6 +263,7 @@ const makeConfigDiscoveryRpc = Effect.fn(function* (discoveries: {
       scratchRoot: Effect.succeedNone,
       namedProjectsRoot: process.cwd(),
     }),
+    Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
     Layer.mock(ServerEnvironment.ServerEnvironment)({
       getDescriptor: Effect.succeed({
         environmentId: EnvironmentId.make("discovery-test"),
@@ -802,6 +856,7 @@ it.effect(
         subscribeOrchestrationV2Shell(input).pipe(
           Effect.flatMap(Stream.runCollect),
           Effect.provideService(OrchestrationEventStore.OrchestrationEventStore, eventStore),
+          Effect.provide(ShellMaterialization.layer),
           Effect.provideService(ThreadManagement.ThreadManagementService, {
             listActiveSubagentThreadIds: () => Effect.succeed([subagentId]),
             listActiveShellIndex: () => Effect.succeed([]),
@@ -931,6 +986,7 @@ it.effect(
               ...store,
               streamProjectedApplicationEvents: () => Stream.empty,
             }),
+            Effect.provide(ShellMaterialization.layer),
             Effect.provideService(ThreadManagement.ThreadManagementService, {
               listActiveSubagentThreadIds: () => Effect.succeed([subagentId]),
             } as unknown as ThreadManagement.ThreadManagementService["Service"]),
@@ -1198,6 +1254,7 @@ it.live.each(["events", "changes", "live"] as const)(
             Stream.runCollect,
           ),
         ),
+        Effect.provide(ShellMaterialization.layer),
         Effect.provideService(ThreadManagement.ThreadManagementService, {
           listActiveSubagentThreadIds: () => Effect.succeed([middle.id, child.id]),
           getThreadShell: (threadId: string) =>
@@ -1433,6 +1490,7 @@ it.effect("shell enrichment loads only projects at refreshed workspace roots", (
       afterSequence: 0,
       requestCompletionMarker: true,
     }).pipe(
+      Effect.provide(ShellMaterialization.layer),
       Effect.provideService(ThreadManagement.ThreadManagementService, {
         listActiveSubagentThreadIds: () => Effect.succeed([]),
       } as unknown as ThreadManagement.ThreadManagementService["Service"]),
@@ -1638,7 +1696,6 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   // Personal behavior uses real SQLite in its Jones-owned tests; fail if these config tests invoke it.
   Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
   Layer.mock(WorkstreamFleetWorker)({}),
-  Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
   Layer.succeed(BuiltInDrivers.SourceControlDrivers, []),
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ShellMaterialization.ShellMaterialization)({}),
@@ -2816,7 +2873,7 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
         scratchRoot: Effect.succeedNone,
         namedProjectsRoot: process.cwd(),
       }),
-      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
     );
@@ -3189,7 +3246,9 @@ it.effect.each([true, false, undefined] as const)(
         layerUnusedConfigRpcServices,
         Layer.mock(ExternalLauncher.ExternalLauncher)({
           resolveAvailableEditors: () => Effect.succeed([]),
+          resolveSettledAvailableEditors: () => Effect.succeed([]),
           resolveFileManagerRevealKind: () => Effect.undefined,
+          resolveSettledFileManagerRevealKind: () => Effect.undefined,
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed(providers),
@@ -3207,6 +3266,7 @@ it.effect.each([true, false, undefined] as const)(
         }),
         Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
           resolveTargets: () => Effect.succeed([]),
+          resolveSettledTargets: () => Effect.succeed([]),
         }),
         Layer.mock(DirectEndpoints.DirectEndpoints)({
           resolve: () => Effect.succeed([]),
@@ -3216,6 +3276,7 @@ it.effect.each([true, false, undefined] as const)(
           scratchRoot: Effect.succeedNone,
           namedProjectsRoot: process.cwd(),
         }),
+        Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
         Layer.mock(ServerEnvironment.ServerEnvironment)({
           getDescriptor: Effect.succeed({
             environmentId: EnvironmentId.make("config-test"),
@@ -4089,7 +4150,7 @@ it.effect("WS preview opens freeze host selection before later defaults can chan
         Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
         Layer.mock(DirectEndpoints.DirectEndpoints)({}),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
-        Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+        Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
         Layer.mock(ServerEnvironment.ServerEnvironment)({}),
         Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
         Layer.mock(ServerBrowser.ServerBrowser)({}),
@@ -4129,6 +4190,7 @@ it.effect(
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
           namedProjectsRoot: process.cwd(),
         }),
+        Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
         Layer.mock(ServerEnvironment.ServerEnvironment)({}),
         Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
       );
@@ -4277,7 +4339,8 @@ it.effect.each(["none", ...discoveryNames, "all"] as const)(
         }),
       );
       const calls = [0, 0, 0, 0];
-      const waitForLocalTimeout = timeout !== "none";
+      // Editors are polled when the snapshot is ready; only the blocking cache read delays it.
+      const waitForLocalTimeout = timeout === "endpoints" || timeout === "all";
       const fallbackRemoteTargets =
         timeout === "targets" || timeout === "all" ? [] : discoveryTargets;
       const discover = <A>(index: number, value: A) =>
@@ -4299,6 +4362,11 @@ it.effect.each(["none", ...discoveryNames, "all"] as const)(
         targets: discover(1, discoveryTargets),
         available: discover(2, discoveryEndpoints),
         endpoints: discover(3, networkEndpoints),
+        // A settled read joins the probe already running, so it never counts as another probe.
+        settledEditors: Deferred.await(gates[0]!.completed).pipe(
+          Effect.as(["file-manager"] as const),
+        ),
+        settledTargets: Deferred.await(gates[1]!.completed).pipe(Effect.as(discoveryTargets)),
       });
       yield* Deferred.await(gates[0]!.started);
       yield* TestClock.adjust("0 millis");
@@ -4311,10 +4379,14 @@ it.effect.each(["none", ...discoveryNames, "all"] as const)(
         yield* Deferred.await(gates[1]!.completed);
         yield* TestClock.adjust("0 millis");
       }
-      for (const index of [2, 0]) {
-        if (timeout !== "all" && timeout !== discoveryNames[index])
-          yield* Deferred.succeed(gates[index]!.release, undefined);
+      if (timeout !== "editors" && timeout !== "all") {
+        // The snapshot polls the editor lookup without waiting, so finish it before the cache read.
+        yield* Deferred.succeed(gates[0]!.release, undefined);
+        yield* Deferred.await(gates[0]!.completed);
+        yield* TestClock.adjust("0 millis");
       }
+      if (timeout !== "endpoints" && timeout !== "all")
+        yield* Deferred.succeed(gates[2]!.release, undefined);
       if (timeout === "none" || timeout === "targets") {
         yield* TestClock.adjust("0 millis");
         assert.equal(yield* Queue.size(rpc.responses), 1);
@@ -4352,7 +4424,7 @@ it.effect.each(["none", ...discoveryNames, "all"] as const)(
         assert.deepEqual(direct.config.directEndpoints, networkEndpoints);
         yield* rpc.acknowledge;
         yield* TestClock.adjust("0 millis");
-        assert.deepEqual(calls, [2, 1, 1, 1]); // Only the documented editor lookup runs again after ACK.
+        assert.deepEqual(calls, [1, 1, 1, 1]); // Late delivery joins the original probes after ACK.
         if (timeout === "targets") {
           yield* TestClock.adjust("1 second");
           assert.isFalse(yield* Deferred.isDone(gates[1]!.completed));
@@ -4372,7 +4444,7 @@ it.effect.each(["none", ...discoveryNames, "all"] as const)(
           assert.deepEqual(remote.config.remoteOpenTargets, discoveryTargets);
           assert.deepEqual(remote.config.directEndpoints, networkEndpoints);
           yield* rpc.acknowledge;
-          assert.deepEqual(calls, [2, 1, 1, 1]);
+          assert.deepEqual(calls, [1, 1, 1, 1]);
         }
         yield* rpc.interrupt;
         return;
@@ -4504,8 +4576,15 @@ it.effect(
               Effect.andThen(Deferred.await(finishDiscovery)),
               Effect.as([]),
             ),
+          resolveSettledAvailableEditors: () =>
+            Deferred.succeed(discoveryStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(finishDiscovery)),
+              Effect.as([]),
+            ),
           // @effect-diagnostics-next-line effectSucceedWithVoid:off - This optional result requires undefined, not the wider void type.
           resolveFileManagerRevealKind: () => Effect.succeed(undefined),
+          // @effect-diagnostics-next-line effectSucceedWithVoid:off - This optional result requires undefined, not the wider void type.
+          resolveSettledFileManagerRevealKind: () => Effect.succeed(undefined),
         }),
         Layer.mock(ProviderRegistry.ProviderRegistry)({
           getProviders: Effect.succeed([]),
@@ -4514,6 +4593,7 @@ it.effect(
         Layer.mock(UsageLimitSources.UsageLimitSources)({ streamChanges: Stream.make([]) }),
         Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
           resolveTargets: () => Effect.succeed([]),
+          resolveSettledTargets: () => Effect.succeed([]),
         }),
         Layer.mock(DirectEndpoints.DirectEndpoints)({
           resolve: () => Effect.succeed([]),
@@ -4523,6 +4603,7 @@ it.effect(
           scratchRoot: Effect.succeedNone,
           namedProjectsRoot: process.cwd(),
         }),
+        Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
         Layer.mock(ServerEnvironment.ServerEnvironment)({
           getDescriptor: Effect.succeed({
             environmentId: EnvironmentId.make("config-test"),

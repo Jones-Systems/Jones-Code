@@ -33,6 +33,7 @@ export function ThreadInspectorHeader(
       title={props.title}
       subtitle={props.subtitle}
       onClose={props.onClose}
+      actions={props.actions}
       accessibilityLabel={gt`Close thread`}
     />
   );

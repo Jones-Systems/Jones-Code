@@ -81,6 +81,8 @@ vi.mock(import("../../state/entities"), async (original) => {
     useProjects: (() => []) as never,
     useHiddenThreadKeys: (() => new Set()) as never,
     useAnyEnvironmentHiding: (() => false) as never,
+    // `useAtomValue` is stubbed to false above, so the real hook would not return a set.
+    useReopenedRemoteTasks: (() => new Set()) as never,
   };
 });
 vi.mock(import("../../state/environments"), async (original) => ({

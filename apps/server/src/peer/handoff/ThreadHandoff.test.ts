@@ -425,7 +425,14 @@ const createThread = (
     worktreePath: laptopRepo,
   });
 
-const seedThread = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, laptopRepo: string) =>
+const seedThread = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  laptopRepo: string,
+  where: { readonly projectId: string; readonly worktreePath: string | null } = {
+    projectId: "project:laptop",
+    worktreePath: laptopRepo,
+  },
+) =>
   Effect.gen(function* () {
     yield* laptopEnv.orchestrator.dispatch({
       type: "thread.create",
@@ -433,13 +440,13 @@ const seedThread = (laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>, la
       creationSource: "web",
       commandId: CommandId.make("command:create:laptop-login"),
       threadId,
-      projectId: ProjectId.make("project:laptop"),
+      projectId: ProjectId.make(where.projectId),
       title: "Flaky login test",
       modelSelection,
       runtimeMode: "full-access",
       interactionMode: "default",
       branch: null,
-      worktreePath: laptopRepo,
+      worktreePath: where.worktreePath,
     });
     yield* laptopEnv.orchestrator.dispatch({
       type: "message.dispatch",
@@ -658,16 +665,15 @@ it.live("a thread outside git does not arrive without its files", () =>
 it.live("a thread moved over a limited link stays fenced until its user there adopts it", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const { root, boxRepo } = yield* makeRepos;
-      const conversationFolder = path.join(root, "conversation-only");
-      yield* fileSystem.makeDirectory(conversationFolder);
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
       const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
       const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
-      const a = yield* makeLaptop(conversationFolder, turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
       yield* linkTo(a.links, b, "auto");
-      yield* seedThread(a, conversationFolder);
+      // A limited link cannot move a checkout, and a folder outside git is refused, so the
+      // thread has no folder here: only a conversation travels over this link.
+      yield* seedThread(a, laptopRepo, { projectId: "project:conversation", worktreePath: null });
 
       const moved = yield* a.handoff.start({
         threadId,

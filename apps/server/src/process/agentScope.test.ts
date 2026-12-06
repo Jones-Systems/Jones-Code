@@ -197,7 +197,7 @@ const launchCodex = (
   makeCodexAppServerSpawnCommand({ command: "agent", args: ["app-server"], threadId, env }).pipe(
     Effect.provideService(AgentScope, scope),
     Effect.provideService(HostProcess.Platform, "linux"),
-    Effect.map(({ command }) => {
+    Effect.map((command) => {
       assert(ChildProcess.isStandardCommand(command));
       return command;
     }),

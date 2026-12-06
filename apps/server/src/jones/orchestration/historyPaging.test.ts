@@ -24,6 +24,7 @@ import {
   encodeThreadHistoryCursor,
   projectedRowEncodedBytes,
   isThreadHistoryUserTurn,
+  OLDER_THREAD_HISTORY_PAGE_POLICY,
   THREAD_HISTORY_PAGE_POLICY,
 } from "../../orchestration-v2/threadHistoryPaging.ts";
 import { projectTurnItemForWire } from "../../orchestration-v2/WireProjection.ts";
@@ -81,6 +82,22 @@ const observeMetadata = () => {
     );
   return { queries, observe };
 };
+
+/** Rows one metadata chunk reads. */
+const METADATA_CHUNK_ROWS = THREAD_HISTORY_PAGE_POLICY.maxItems + 2;
+/** Chunks needed to read `rows` older rows and see the one that ends the page. */
+const metadataChunks = (rows: number) => Math.ceil((rows + 1) / METADATA_CHUNK_ROWS);
+/** The most rows an older page holds, with or without a user turn. */
+const olderPageRows = (
+  items: ReadonlyArray<{ readonly item: Parameters<typeof isThreadHistoryUserTurn>[0] }>,
+) =>
+  items.some((row) => isThreadHistoryUserTurn(row.item))
+    ? OLDER_THREAD_HISTORY_PAGE_POLICY.maxTurnItems
+    : OLDER_THREAD_HISTORY_PAGE_POLICY.maxItems;
+
+/** Long enough that an older page ends at its row limit before it reaches the first turn. */
+const RAW_TURN_THREAD_TURNS = 400;
+const RAW_TURN_THREAD_ROWS = RAW_TURN_THREAD_TURNS * 4;
 
 const selectionMetadata = (queries: ReadonlyArray<ObservedQuery>) =>
   queries.filter(({ query }) => query.includes("AS input_intent"));
@@ -256,15 +273,12 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
             .pipe(observation.observe);
           const fallback = yield* store.getThreadHistoryPage(threadId, cursor, "entry:absent");
           assert.strictEqual(JSON.stringify(page), JSON.stringify(fallback));
-          assert.isAtMost(
-            page.items.length,
-            page.items.some((row) => isThreadHistoryUserTurn(row.item)) ? 500 : 75,
-          );
+          assert.isAtMost(page.items.length, olderPageRows(page.items));
           assert.isAtMost(
             selectionMetadata(observation.queries).filter(({ query }) =>
               query.includes("ORDER BY ordinal DESC"),
             ).length,
-            7,
+            metadataChunks(OLDER_THREAD_HISTORY_PAGE_POLICY.maxTurnItems),
           );
           idPages.push(page.items.map((row) => String(row.sourceItemId)));
           cursor = page.nextCursor;
@@ -284,7 +298,9 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
       Effect.gen(function* () {
         const store = yield* ProjectionStore.ProjectionStoreV2;
         const sql = yield* SqlClient.SqlClient;
-        const { threadId, itemId } = yield* seedHistory("raw-turns", "notification");
+        const { threadId, itemId } = yield* seedHistory("raw-turns", "notification", {
+          turns: RAW_TURN_THREAD_TURNS,
+        });
         const snapshot = yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 76 });
         const initial = buildBoundedThreadProjection(snapshot);
         assert.isNotNull(initial.historyCursor);
@@ -295,13 +311,13 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
         // An absent through-entry keeps selection unchanged and forces the original full-index path.
         const fallback = yield* store.getThreadHistoryPage(threadId, cursor, "entry:absent");
         assert.strictEqual(JSON.stringify(page), JSON.stringify(fallback));
-        assert.lengthOf(page.items, 75);
+        assert.lengthOf(page.items, OLDER_THREAD_HISTORY_PAGE_POLICY.maxTurnItems);
         assert.isAbove(decodeThreadHistoryCursor(page.nextCursor!).p, 0);
         const metadata = selectionMetadata(observation.queries);
         // Count materialized rows before inspecting SQL shape so the unchanged full-index path fails here.
         assert.isAtMost(
           metadata.reduce((sum, query) => sum + (query.rows ?? 0), 0),
-          1 + 7 * 77,
+          1 + metadataChunks(OLDER_THREAD_HISTORY_PAGE_POLICY.maxTurnItems) * METADATA_CHUNK_ROWS,
         );
         const chunks = metadata.filter(({ query }) => query.includes("ORDER BY ordinal DESC"));
         assert.isNotEmpty(chunks);
@@ -327,7 +343,11 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
         yield* Effect.logInfo(
           "history-page SQL work",
           JSON.stringify({
-            domain: { items: 1040, runs: 260, attempts: 260 },
+            domain: {
+              items: RAW_TURN_THREAD_ROWS,
+              runs: RAW_TURN_THREAD_TURNS,
+              attempts: RAW_TURN_THREAD_TURNS,
+            },
             queries: plans,
           }),
         ).pipe(
@@ -361,7 +381,9 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
               detail.includes("(ordinal,turn_item_id)<(?,?)"),
           ),
         );
-        const correction = plans.filter(({ query }) => query.includes("WITH hidden AS"));
+        const correction = plans.filter(
+          ({ query }) => query.includes("WITH hidden AS") && query.includes("hidden_count"),
+        );
         assert.lengthOf(correction, 1);
         assert.isTrue(
           correction[0]!.plan.some(
@@ -395,10 +417,7 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
           const older = yield* store.getThreadHistoryPage(threadId, next);
           const olderFallback = yield* store.getThreadHistoryPage(threadId, next, "entry:absent");
           assert.strictEqual(JSON.stringify(older), JSON.stringify(olderFallback));
-          assert.isAtMost(
-            older.items.length,
-            older.items.some((row) => isThreadHistoryUserTurn(row.item)) ? 500 : 75,
-          );
+          assert.isAtMost(older.items.length, olderPageRows(older.items));
           olderIdPages.push(older.items.map((row) => String(row.sourceItemId)));
           next = older.nextCursor;
         }
@@ -408,15 +427,15 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
             ...page.items.map((row) => String(row.sourceItemId)),
             ...initial.projection.visibleTurnItems.map((row) => String(row.sourceItemId)),
           ],
-          Array.from({ length: 1040 }, (_, index) => itemId(index + 1)),
+          Array.from({ length: RAW_TURN_THREAD_ROWS }, (_, index) => itemId(index + 1)),
         );
         yield* sql`INSERT INTO orchestration_v2_projection_turn_items
         (turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
           parent_item_id, ordinal, type, status, updated_at, payload_json)
-        SELECT ${itemId(1041)}, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
-          parent_item_id, 1041, type, status, updated_at,
-          json_set(payload_json, '$.id', ${itemId(1041)}, '$.ordinal', 1041)
-        FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${itemId(1040)}`;
+        SELECT ${itemId(RAW_TURN_THREAD_ROWS + 1)}, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+          parent_item_id, ${RAW_TURN_THREAD_ROWS + 1}, type, status, updated_at,
+          json_set(payload_json, '$.id', ${itemId(RAW_TURN_THREAD_ROWS + 1)}, '$.ordinal', ${RAW_TURN_THREAD_ROWS + 1})
+        FROM orchestration_v2_projection_turn_items WHERE turn_item_id = ${itemId(RAW_TURN_THREAD_ROWS)}`;
         assert.strictEqual(
           JSON.stringify(yield* store.getThreadHistoryPage(threadId, cursor)),
           JSON.stringify(page),
@@ -566,13 +585,15 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
         const page = yield* store.getThreadHistoryPage(threadId, cursor).pipe(observation.observe);
         assert.isAtMost(
           selectionMetadata(observation.queries).reduce((sum, query) => sum + (query.rows ?? 0), 0),
-          1 + 2 * 77,
+          1 +
+            metadataChunks(OLDER_THREAD_HISTORY_PAGE_POLICY.maxUserTurns * 4) * METADATA_CHUNK_ROWS,
         );
         assert.isAtMost(
           observation.queries.filter(
             ({ query }) =>
               query.includes("type = 'run_interrupt_request'") &&
               query.includes("run_id IN (SELECT value FROM json_each") &&
+              !query.includes("WITH hidden AS") &&
               !query.includes("wanted.value AS run_id"),
           ).length,
           1,
@@ -638,7 +659,7 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
         const fallback = yield* store.getThreadHistoryPage(threadId, cursor, "entry:absent");
         assert.strictEqual(JSON.stringify(page), JSON.stringify(fallback));
         assert.isAbove(page.items.length, 0);
-        assert.isBelow(page.items.length, THREAD_HISTORY_PAGE_POLICY.maxItems);
+        assert.isBelow(page.items.length, OLDER_THREAD_HISTORY_PAGE_POLICY.maxItems);
         const count = page.items.length;
         assert.deepEqual(
           page.items.map((row) => row.sourceItemId),
@@ -650,7 +671,7 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
           position: 999 - count + index,
         }));
         const bytes = canonicalRows.reduce((sum, row) => sum + projectedRowEncodedBytes(row), 0);
-        assert.isAtMost(bytes, THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes);
+        assert.isAtMost(bytes, OLDER_THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes);
         const projection = yield* store.getThreadProjection(threadId);
         const preceding = projection.visibleTurnItems.find(
           (row) => row.sourceItemId === itemId(999 - count),
@@ -662,10 +683,13 @@ it.layer(layer)("direct history-page metadata selection", (it) => {
               ...preceding!,
               item: projectTurnItemForWire(preceding!.item),
             }),
-          THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes,
+          OLDER_THREAD_HISTORY_PAGE_POLICY.maxEncodedBytes,
         );
         assert.isTrue(page.hasMoreHistory);
-        assert.isAbove(decodeThreadHistoryCursor(page.nextCursor!).p, 900);
+        assert.isAbove(
+          decodeThreadHistoryCursor(page.nextCursor!).p,
+          999 - OLDER_THREAD_HISTORY_PAGE_POLICY.maxItems,
+        );
         yield* sql`UPDATE orchestration_v2_projection_runs
         SET status = 'rolled_back', payload_json = json_set(payload_json, '$.status', 'rolled_back')
         WHERE run_id = ${runId(249)}`;

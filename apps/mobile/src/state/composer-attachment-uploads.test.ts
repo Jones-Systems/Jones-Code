@@ -199,6 +199,7 @@ import { Atom } from "effect/reactivity";
 import { appAtomRegistry } from "./atom-registry";
 import {
   composerAttachmentUploadRequests,
+  composerAttachmentsStillUploading,
   composerAttachmentUploadsAtom,
   createComposerAttachmentUploadWorker,
 } from "./composer-attachment-uploads";
@@ -310,6 +311,37 @@ function uploadState() {
     composerAttachmentUploadKey(environmentId, image.id)
   ];
 }
+
+it.effect.each(["decode", "write"] as const)(
+  "keeps an accepted upload ready when the draft %s fails",
+  (fault) =>
+    Effect.gen(function* () {
+      native.fault = fault;
+      if (fault === "decode")
+        native.files.set(draftsUri, Buffer.from('{"schemaVersion":1,"drafts":'));
+      drafts.resetComposerDraftsLoadState();
+      const queue = worker();
+      yield* Effect.promise(() => queue.settled());
+      expect(uploadState()).toEqual({ status: "ready" });
+      expect(native.deleted).toEqual([]);
+      expect(composerAttachmentUploadBlockReason(sendInput())).toBeNull();
+      expect(composerAttachmentsStillUploading(sendInput())).toBe(false);
+
+      const message = queuedMessage();
+      expect(message.attachments[0]?.uploadedAttachmentId).toBe("pending-1");
+      yield* Effect.promise(() => enqueueThreadOutboxMessage(message));
+      const queued = appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom)[
+        draftKey
+      ]?.[0];
+      expect(queued).toEqual(message);
+      if (!queued) throw new Error("Expected the durable queued upload");
+      const prepared = yield* prepareQueuedMessageAttachments(queued);
+      expect(prepared.status).toBe("ready");
+      if (prepared.status !== "ready") throw new Error("Outbox preparation abandoned");
+      expect(prepared.prepared.pendingAttachmentIds).toEqual(["pending-1"]);
+      expect(native.transfer).toHaveBeenCalledTimes(1);
+    }),
+);
 
 it.effect("uploads again at send time when the server swept a finished upload", () =>
   Effect.gen(function* () {

@@ -17,7 +17,7 @@ import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons"
  * Settings → General. Upstream only offers pull requests, issues and usage; the
  * Jones sidebar also links to the destinations below. Settings is never hideable.
  */
-export const JONES_NAVIGATION_ENTRIES = ["workQueue", "requests", "conversations"] as const;
+const JONES_NAVIGATION_ENTRIES = ["workQueue", "requests", "conversations"] as const;
 
 /**
  * Everything the stored hidden-entries list may contain. Upstream ids stay first

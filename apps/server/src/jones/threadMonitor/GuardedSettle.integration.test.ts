@@ -271,9 +271,10 @@ it.layer(TestLayer)("monitor guarded settlement under real dispatch", (it) => {
         assert.isTrue(Option.isSome(receipt));
         if (Option.isSome(receipt)) {
           assert.equal(receipt.value.status, "rejected");
+          // The receipt records the same user-facing reason the dispatch refused with.
           assert.equal(
             receipt.value.error,
-            `Failed to dispatch orchestration command thread.settle (${refuseId}).`,
+            "Review pending guest messages in Jones Code before settling.",
           );
         }
         assert.deepEqual(yield* orchestrator.getThreadProjection(threadId), before);

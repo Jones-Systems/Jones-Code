@@ -10,7 +10,7 @@ import {
 } from "@t3tools/client-runtime/source-control-clients";
 import { DEFAULT_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import * as Schema from "effect/Schema";
-import { mFallback, msg, useMessages, type Msg, decodeMsg } from "gt-react";
+import { mFallback, msg, useMessages, type Msg } from "gt-react";
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import type { MessageResolver } from "../../i18n/messages";
@@ -1907,9 +1907,10 @@ export function searchSettings(
         title,
         displayedTitle,
         ...[...sectionLabels].flatMap((label) => {
+          const sourceLabel = mFallback(label);
           const translated = translate(label);
-          const source = normalizeSearchText(decodeMsg(label));
-          return translated === label ? [source] : [source, normalizeSearchText(translated)];
+          const source = normalizeSearchText(sourceLabel);
+          return translated === sourceLabel ? [source] : [source, normalizeSearchText(translated)];
         }),
         ...(category
           ? [normalizeSearchText(category), normalizeSearchText(translate(category))]

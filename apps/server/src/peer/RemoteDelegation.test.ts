@@ -1537,8 +1537,9 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
         summary: "All 412 tests pass on the box.",
       });
       // Three thin Shell lookups revalidate the caller; one payload lookup validates this delivery.
-      // Reviewed raw-SQL hashes are independent of the builder and every observed query.
-      const shellDigest = "8ed1c45688f27dac8977a6706ccd3de0abc82d9cebb053f44d366050ce9bb98f";
+      // Reviewed raw-SQL hashes are independent of the builder and every observed query. The shell
+      // hash moved with upstream's scheduled-task filter on the user-authored message subquery.
+      const shellDigest = "4c8c0f21e516e1bd539b6033577cd699479d6638fa92c7bc432a8bb24ddd15c0";
       const payloadDigest = "d4a13a6526b48adeb6863f36f7d3cb010b032dd94f39902d9b063bc60a03ded8";
       const shellParameters = [
         "/compact",

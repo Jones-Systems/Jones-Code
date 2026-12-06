@@ -361,6 +361,16 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     settledShelfExpanded,
     selectedThreadKey,
   });
+  const threadListV2Items = projectMobileWorkstreamList(nativeThreadListV2Items, {
+    enabled: workstreams.enabled,
+    groups: workstreams.groups,
+    collapsedKeys: workstreams.collapsedKeys,
+    secondaryLabelsByKey: workstreams.secondaryLabelsByKey,
+    confirmedUnassignedKeys: workstreams.confirmedUnassignedKeys,
+    routedUnseenThreadKeys: workstreams.routedUnseenThreadKeys,
+    selectedThreadKey: selectedThreadKey ?? null,
+    searching: props.searchQuery.trim().length > 0,
+  });
   const baseListItems: readonly Exclude<SidebarListItem, ThreadListV2ShelfSpacerItem>[] =
     settledShelfExpanded && threadListV2Layout.hiddenSettledCount > 0
       ? [
@@ -478,11 +488,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     direction: ThreadMoveDestination,
   ) => {
     const target = workstreams.enabled
-      ? mobileWorkstreamMoveDestination(
-          listItems.filter((item) => item.type !== "v2-show-more"),
-          thread,
-          direction,
-        )
+      ? mobileWorkstreamMoveDestination(threadListV2Items, thread, direction)
       : direction;
     if (target !== null) void moveThread(thread, target);
   };
@@ -607,6 +613,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             triageOnly={rowPermissions.triageOnly}
             canShareWithGuest={rowPermissions.canShareWithGuest}
             canMoveThreads={rowPermissions.canMoveThreads}
+            restoreCapabilities={rowPermissions.restoreCapabilities}
             settlementSupported={settlementEnvironmentIds.has(thread.environmentId)}
             onSettleThread={settleThread}
             snoozeSupported={snoozeEnvironmentIds.has(thread.environmentId)}

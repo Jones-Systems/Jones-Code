@@ -1179,10 +1179,6 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const toolPresentation = resolveWorkEntryToolPresentation(row.workEntry, undefined, messages);
   const previewText =
     readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(row.workEntry, false, messages);
-  const questionDefinitions =
-    row.projectedItem.item.type === "user_input_request"
-      ? row.projectedItem.item.questions
-      : undefined;
   const answerPreview = row.workEntry.questionAnswer
     ? getQuestionAnswerPreview(
         row.workEntry.questionAnswer,
@@ -1680,7 +1676,7 @@ export function ThreadThinkingRow(props: {
       style={{ minHeight: props.rowSizing.estimatedRowHeight }}
     >
       <ShimmeringWorkContent
-        icon={label === gt("Connecting") || label === gt("Starting") ? "browser" : "brain"}
+        icon={label === gt`Connecting` || label === gt`Starting` ? "browser" : "brain"}
         iconNode={
           driver === undefined ? undefined : (
             <View style={{ opacity: 0.7 }}>

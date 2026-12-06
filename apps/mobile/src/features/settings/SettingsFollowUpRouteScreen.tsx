@@ -21,7 +21,7 @@ const FOLLOW_UP_OPTIONS: ReadonlyArray<{
   {
     behavior: "queue",
     label: msg({ context: "verb, follow-up behavior" })`Queue`,
-    description: msg("Your message waits and runs after the current turn finishes."),
+    description: msg("Your message waits for tools to finish, or for the next turn when needed."),
   },
   {
     behavior: "steer",

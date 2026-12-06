@@ -11,7 +11,7 @@ import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
-import { ComposerSurface } from "../../components/chat/ComposerSurface";
+import { ComposerSurface, composerMainSurfaceClassName } from "../../components/chat/ComposerSurface";
 import { ComposerPendingUserInputPanel } from "../../components/chat/ComposerPendingUserInputPanel";
 import { ComposerBanner } from "../../components/chat/ComposerBanner";
 import "@fontsource-variable/inter";
@@ -150,11 +150,11 @@ function Harness({
             <ComposerBanner.Root data-testid="layout-card">{card}</ComposerBanner.Root>
           </ComposerBanner.Attachment>
           <ComposerSurface.Host>
-            <ComposerSurface.Main>
+            <div data-chat-composer-main-surface="true" className={composerMainSurfaceClassName()}>
               <div className="p-4" data-testid="thread-composer">
                 Independent thread composer
               </div>
-            </ComposerSurface.Main>
+            </div>
           </ComposerSurface.Host>
         </ComposerSurface.Shell>
       ) : (

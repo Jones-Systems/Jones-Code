@@ -14,6 +14,9 @@
         ".github/scripts/thread-transfer-report.cjs",
         // Retained upstream helper; its publishing workflow stays disabled in Jones.
         ".github/scripts/mirror-play-apk.cjs",
+        // Retained upstream helpers; their mobile preview workflows are deleted in Jones.
+        ".github/scripts/mobile-ios-preview-record.cjs",
+        ".github/scripts/mobile-preview-comment.cjs",
         ".github/scripts/test-delta.cjs",
       ],
       "vite": { "entry": [".github/**/*.test.cjs"] },
@@ -40,6 +43,8 @@
         "jones/updates/packaged-picker-scenario.d.mts",
         // Retained release CLI; publication workflows stay disabled for this sync.
         "resolve-nightly-release.ts",
+        // Retained release CLI; the release workflow that runs it stays disabled for this sync.
+        "generate-release-notes.ts",
         "linux-after-pack.ts",
         "mobile-behavior/fake-fx.ts",
         "mobile-behavior/run.ts",
@@ -225,6 +230,8 @@
       "ignoreDependencies": ["@astrojs/check", "@t3tools/docs"],
     },
     "apps/mobile-nitro": {
+      // Retained release helper; the Nitro CD workflow that runs it stays disabled in Jones.
+      "entry": ["scripts/ios-release-identity.ts"],
       // A ui primitive the trial's thread and PR screens adopt next; nothing renders it yet.
       "ignore": ["src/ui/EnvironmentConnectionNotice.tsx"],
     },

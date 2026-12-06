@@ -680,8 +680,13 @@ export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }> & {
   readonly allowAlreadySettled?: true;
 };
+/** What a caller may dispatch. Failure D needs the private owner-authenticated port. */
 type DispatchCommand =
   | Exclude<RecordedServerCommand, { readonly type: "run.interrupt" }>
+  | RunInterruptCommand;
+/** What the dispatch pipeline runs once a public command has passed the lifecycle gate. */
+type InternalDispatchCommand =
+  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
   | RunInterruptCommand;
 
 export interface OrchestratorV2DispatchResult {
@@ -9515,20 +9520,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // in full: its busy check below looks for a delegated result's message under any old run.
     const messageProjectionFilter =
       command.idleCompaction === undefined
-        ? {
-            keepRunIds,
-            keepMessageId: command.messageId,
-            ...(command.createdBy === "user" &&
-            command.dispatchMode.type === "start_immediately" &&
-            (command.deliveryIntent === undefined || command.deliveryIntent === "auto") &&
-            command.notification === undefined &&
-            keepRunIds.length === 0
-              ? { omitOlderCompletedRuns: true }
-              : {}),
-          }
+        ? { keepRunIds, keepMessageId: command.messageId }
         : undefined;
-    const refreshMessageProjection = () =>
-      getProjectionWithPendingEvents(command.threadId, events, messageProjectionFilter);
+    // Only a plain user send may leave out the older completed runs.
+    const omitsOlderRuns =
+      command.createdBy === "user" &&
+      command.dispatchMode.type === "start_immediately" &&
+      (command.deliveryIntent === undefined || command.deliveryIntent === "auto") &&
+      command.notification === undefined &&
+      keepRunIds.length === 0;
+    const refreshMessageProjection = (options?: { readonly allRuns?: true }) =>
+      getProjectionWithPendingEvents(
+        command.threadId,
+        events,
+        messageProjectionFilter === undefined
+          ? undefined
+          : {
+              ...messageProjectionFilter,
+              ...(omitsOlderRuns && options?.allRuns === undefined
+                ? { omitOlderCompletedRuns: true as const }
+                : {}),
+            },
+      );
     let projection = yield* refreshMessageProjection();
     const ownerIngress = yield* OwnerSelectionIngress;
     const ownerMessage = isOwnerSelectionMessage(command, ownerIngress);
@@ -9606,13 +9619,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (candidate) => candidate.id === projection.thread.activeProviderThreadId,
     )?.providerInstanceId;
     // Another provider is handed what ran since it last saw the thread, which can be older than
-    // the recent runs, so a provider switch reads the whole history.
+    // the recent runs, so a provider switch reads every run.
     if (
       activeProviderInstanceId !== undefined &&
       activeProviderInstanceId !==
         (command.modelSelection ?? projection.thread.modelSelection).instanceId
     ) {
-      projection = yield* refreshMessageProjection();
+      projection = yield* refreshMessageProjection({ allRuns: true });
     }
     if (command.manualContinuationOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.manualContinuationOfRunId);
@@ -16222,14 +16235,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
-  const loadQueuedActionProjection = <K extends ProjectionRecordField>(
+  const withQueuedActionPlanning = <
+    A extends Pick<OrchestrationV2ThreadProjection, "thread" | "runs"> &
+      Partial<
+        Pick<
+          OrchestrationV2ThreadProjection,
+          "attempts" | "nodes" | "messages" | "providerTurns" | "providerThreads"
+        >
+      >,
+  >(
     command: QueuedAction.Command,
-    fields: ReadonlyArray<K | "runs">,
-    filter: ProjectionRecordFilter,
+    records: Effect.Effect<A, OrchestratorProjectionError>,
     planning: QueuedAction.Planning | undefined,
-  ) => {
-    const records = loadProjectionForCommand(command, fields, filter);
-    return planning === undefined
+  ) =>
+    planning === undefined
       ? records
       : QueuedAction.read(sql, runtimeStopFences, command, records, planning).pipe(
           Effect.mapError((cause) =>
@@ -16238,7 +16257,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : new OrchestratorProjectionError({ threadId: command.threadId, cause }),
           ),
         );
-  };
+
+  const loadQueuedActionProjection = <K extends ProjectionRecordField>(
+    command: QueuedAction.Command,
+    fields: ReadonlyArray<K | "runs">,
+    filter: ProjectionRecordFilter,
+    planning: QueuedAction.Planning | undefined,
+  ) =>
+    withQueuedActionPlanning(command, loadProjectionForCommand(command, fields, filter), planning);
+
+  /** Starting the queue reads only the queued runs' messages, never the thread's other history. */
+  const loadQueueStartProjection = (
+    command: QueuedAction.Command,
+    planning: QueuedAction.Planning | undefined,
+  ) =>
+    withQueuedActionPlanning(
+      command,
+      loadProjectionForCommand(command, ["runs", "turnItems", "providerSessions"], {
+        turnItemTypes: ["error"],
+      }).pipe(
+        Effect.flatMap((records) =>
+          loadProjectionForCommand(command, ["messages"], {
+            messageIds: records.runs
+              .filter((run) => run.status === "queued")
+              .map((run) => run.userMessageId),
+            messageRoles: ["user"],
+          }).pipe(Effect.map(({ messages }) => ({ ...records, messages }))),
+        ),
+      ),
+      planning,
+    );
 
   const preparedRunState = (
     command: Extract<
@@ -18721,9 +18769,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       yield* settleInterruptedTurn(providerTurn, "absent_session");
       if (!ownsInterruptEffect) {
         const { nodes } = yield* loadProjectionForCommand(command, ["nodes"], {
-          nodeIds: turnItems.flatMap((item) =>
-            item.type === "subagent" ? [item.subagentId] : [],
-          ),
+          nodeIds: turnItems.flatMap((item) => (item.type === "subagent" ? [item.subagentId] : [])),
         });
         yield* settleBackgroundWork({
           command,
@@ -21039,7 +21085,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   type PendingRestartStop = Pick<Parameters<typeof markStoppedRun>[0], "thread" | "run">;
 
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
-    command: DispatchCommand,
+    command: InternalDispatchCommand,
     sideChatIds: ReadonlyArray<ThreadId>,
     accountWorkspace: AccountLaunchAdmission["workspace"],
     pendingRestartStop?: PendingRestartStop,
@@ -21765,12 +21811,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "queued-run.start":
       case "queue.resume": {
-        const projection = yield* loadQueuedActionProjection(
-          command,
-          ["runs", "turnItems", "providerSessions", "messages"],
-          { turnItemTypes: ["error"], messageRoles: ["user"] },
-          queuePlanning,
-        );
+        const projection = yield* loadQueueStartProjection(command, queuePlanning);
         if (projection.thread.archivedAt !== null || projection.thread.deletedAt !== null) {
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
@@ -22372,7 +22413,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const dispatchWithReceiptEffect = Effect.fn("orchestrationV2.dispatch.withReceipt")(function* (
-    command: DispatchCommand,
+    command: InternalDispatchCommand,
     sideChatIds: ReadonlyArray<ThreadId> = [],
     cancelledTask?: OrchestrationV2Subagent,
     nativeLineage?: NativeStage.NativeCreationStageDispatch,
@@ -23319,9 +23360,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // Public command sources cannot supply the executing owner's private D proof.
   const requireLifecycleCommand = (
-    command: RecordedServerCommand,
+    command: DispatchCommand,
   ): Effect.Effect<
-    Exclude<RecordedServerCommand, { readonly type: "legacy-bootstrap.failure-delete" }>,
+    Exclude<DispatchCommand, { readonly type: "legacy-bootstrap.failure-delete" }>,
     OrchestratorDispatchError
   > =>
     command.type === "legacy-bootstrap.failure-delete"
@@ -23361,7 +23402,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // dispatchWithReceiptEffect owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (
-    command: DispatchCommand,
+    command: InternalDispatchCommand,
     checkout?: PreparationContext,
   ) {
     if (yield* RemoteSendReceipts.SendPreparation)
@@ -24990,7 +25031,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }),
     dispatch: Effect.fn("OrchestratorV2.dispatch")(
       (
-        command: RecordedServerCommand,
+        command: DispatchCommand,
         checkout?: PreparationContext,
       ): Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error> =>
         requireLifecycleCommand(command).pipe(

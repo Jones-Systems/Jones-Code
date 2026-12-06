@@ -29,6 +29,7 @@ import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Settlement from "../../orchestration-v2/ThreadSettlementService.ts";
 import * as PendingSettleScripts from "../../orchestration-v2/PendingSettleScripts.ts";
+import * as RepositoryIdentityResolver from "../../project/RepositoryIdentityResolver.ts";
 import * as ProjectScripts from "../../project/ProjectSetupScriptRunner.ts";
 import * as PullRequests from "../../pullRequest/PullRequestService.ts";
 import * as Settings from "../../serverSettings.ts";
@@ -145,6 +146,9 @@ it.effect("settlement records exact native output duties with retirement disable
               Settings.layerTest(cleanupSettings),
               PendingSettleScripts.layer,
               Layer.mock(GitManager.GitManager)({}),
+              Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+                resolve: () => Effect.succeed(null),
+              }),
               Layer.mock(PullRequests.PullRequestService)({
                 subscribeMerges: Effect.succeed(Stream.empty),
                 subscribeRefreshes: Stream.empty,
@@ -408,6 +412,9 @@ it.effect.each([
                 Settings.layerTest(),
                 PendingSettleScripts.layer,
                 Layer.mock(GitManager.GitManager)({}),
+                Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+                  resolve: () => Effect.succeed(null),
+                }),
                 Layer.mock(PullRequests.PullRequestService)({
                   subscribeMerges: Effect.succeed(Stream.empty),
                   subscribeRefreshes: Stream.empty,
@@ -550,6 +557,8 @@ it.effect.each(["matching", "missing", "head-changed", "native-policy"] as const
           const fixtureSql = yield* SqlClient.SqlClient;
           yield* fixtureSql`UPDATE jones_workspace_retirement_intents SET script_state='completed',script_completed_at=settled_at,script_exit_code=0 WHERE worktree=${f.linked}`;
           yield* fixtureSql`UPDATE jones_workspace_duty_claims SET released_at=acquired_at WHERE kind='settlement-intent' AND worktree=${f.linked}`;
+          // Settling queued a script that no settlement owner here starts or clears.
+          yield* fixtureSql`DELETE FROM pending_settle_scripts WHERE thread_id=${threadId}`;
           if (mode !== "missing") f.state.assess();
           if (mode === "head-changed")
             yield* f.runGit(["commit", "--allow-empty", "-m", "changed-head"], f.linked);

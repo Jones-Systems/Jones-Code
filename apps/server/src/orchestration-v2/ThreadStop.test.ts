@@ -4025,7 +4025,7 @@ it.effect("Stop reaches the provider while a steer on the same turn is still run
         Effect.gen(function* () {
           const now = yield* DateTime.now;
           const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-          return {
+          return yield* ProviderReplayHarness.withReplayThreadPublication(input, {
             instanceId,
             driver,
             providerSessionId: input.providerSessionId,
@@ -4089,7 +4089,7 @@ it.effect("Stop reaches the provider while a steer on the same turn is still run
             readThreadSnapshot: () => Effect.die("unused"),
             rollbackThread: () => Effect.die("unused"),
             forkThread: () => Effect.die("unused"),
-          };
+          });
         }),
     };
     const layerLive = ThreadManagementService.layer.pipe(

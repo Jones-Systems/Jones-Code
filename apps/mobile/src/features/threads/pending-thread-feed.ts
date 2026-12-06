@@ -7,6 +7,7 @@ import {
   LIVE_ACTIVITY_ROW_ID,
   type ThreadFeedEntry,
 } from "@t3tools/client-runtime/work-log/thread-feed";
+import { isWorkModeSentinelMessage } from "@t3tools/shared/jones/workMode";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
 import { resolveUserMessageGrouping } from "@t3tools/client-runtime/user-message";
@@ -17,7 +18,6 @@ import type {
   AcknowledgedThreadMessage,
   QueuedThreadMessage,
 } from "../../state/thread-outbox-model";
-import { LIVE_ACTIVITY_ROW_ID } from "../../lib/threadActivity";
 
 /**
  * A guest's message waiting for the owner's Send or Dismiss. It is a feed row, not the list

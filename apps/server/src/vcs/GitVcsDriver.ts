@@ -1657,7 +1657,6 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               args: [...indexConfig, "update-index", "-z", "--index-info"],
               stdin: flagged.join("\0") + "\0",
               env: commitEnv,
-              indexConfig,
             });
             yield* fileSystem.utimes(tempIndexPath, indexTime, indexTime);
           }

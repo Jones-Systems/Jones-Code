@@ -256,6 +256,15 @@ afterEach(() => {
 });
 
 describe("thread list operation permissions", () => {
+  it("exposes the same app-lifetime persistent undo action across hook remounts without falling back to Un-settle", async () => {
+    const first = useThreadListActions().undoSettleThread;
+    const remounted = useThreadListActions().undoSettleThread;
+    expect(remounted).toBe(first);
+    expect(await first(makeThread())).toBe(false);
+    expect(state.requests).toEqual([]);
+    expect(state.alerts.at(-1)?.title).toBe("Could not undo settle");
+  });
+
   it.each(mutationCases)("%s requires the target environment's permission", async (handler) => {
     await useThreadListActions()[handler](
       makeThread({ environmentId: otherEnvironmentId }),

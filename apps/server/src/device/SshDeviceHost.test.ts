@@ -558,6 +558,12 @@ it.effect(
             exitCode: forwarding
               ? Effect.never
               : Effect.succeed(ChildProcessSpawner.ExitCode(bootstrapExit)),
+            exitStatus: Effect.map(
+              forwarding
+                ? Effect.never
+                : Effect.succeed(ChildProcessSpawner.ExitCode(bootstrapExit)),
+              (code) => ({ _tag: "Exited" as const, code }),
+            ),
             isRunning: Effect.succeed(forwarding),
             kill: () => Effect.void,
             stdin: Sink.drain,
@@ -818,6 +824,10 @@ it.effect(
             stderr: Stream.empty,
             all: Stream.empty,
             exitCode: forwarding ? Effect.never : Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+            exitStatus: Effect.map(
+              forwarding ? Effect.never : Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+              (code) => ({ _tag: "Exited" as const, code }),
+            ),
             isRunning: Effect.succeed(forwarding),
             kill: () => Effect.void,
             stdin: Sink.drain,

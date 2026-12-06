@@ -7,7 +7,7 @@ import {
   ProjectScript,
   PROVIDER_DISPLAY_NAMES,
   ProjectSettingsOverrides,
-  type ProjectId,
+  ProjectId,
   type ProviderInstanceConfig,
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,

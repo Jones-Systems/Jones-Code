@@ -356,7 +356,7 @@ describe("pinned Workstream viewport pointer drops", () => {
     const cancelled = gesture(options);
     document.dispatchEvent(pointer("pointermove", { clientY: 100 }));
     expect(preview).toEqual({ x: 10, y: 100 });
-    document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape" }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape" }));
     expect(preview).toBeNull();
     document.dispatchEvent(pointer("pointerup", { clientY: 110, buttons: 0 }));
     expect(assigned).toEqual([]);

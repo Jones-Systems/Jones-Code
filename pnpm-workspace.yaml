@@ -227,8 +227,13 @@ overrides:
   # in every package without its own `typescript`, so those packages load a second
   # vite-plus and vitest beside the root runner's and root-run tests cannot find
   # their suite. Accepting any version keeps the root's compiler as the peer.
-  # Remove this together with the root `typescript` alias.
+  # The General Translation CLI (`gt`) and its schema validator (`valibot`, reached
+  # through gt-i18n in client-runtime, shared, mobile-nitro and web) declare
+  # `typescript >=5` peers that the alias also misses, so they get the same widening.
+  # Remove these together with the root `typescript` alias.
   "@voidzero-dev/vite-plus-core>typescript": "*"
+  gt>typescript: "*"
+  valibot>typescript: "*"
   yaml: "catalog:"
   # @vercel/routing-utils pins exactly 6.1.0, which has a ReDoS advisory (GHSA-9wv6-86v2-598j).
   "@vercel/routing-utils>path-to-regexp": 6.3.0

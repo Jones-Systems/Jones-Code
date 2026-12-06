@@ -16,6 +16,8 @@ export interface ThreadRowPermissions {
   readonly triageOnly: boolean;
   readonly canShareWithGuest: boolean;
   readonly canMoveThreads: boolean;
+  /** Jones: the host's capabilities, for the persistent Undo settle row action. */
+  readonly restoreCapabilities: ServerConfig["environment"]["capabilities"] | undefined;
 }
 
 export const DEFAULT_THREAD_ROW_PERMISSIONS: ThreadRowPermissions = {
@@ -23,6 +25,7 @@ export const DEFAULT_THREAD_ROW_PERMISSIONS: ThreadRowPermissions = {
   triageOnly: true,
   canShareWithGuest: false,
   canMoveThreads: false,
+  restoreCapabilities: undefined,
 };
 
 function samePermissions(left: ThreadRowPermissions, right: ThreadRowPermissions): boolean {
@@ -30,7 +33,8 @@ function samePermissions(left: ThreadRowPermissions, right: ThreadRowPermissions
     left.canOperateThread === right.canOperateThread &&
     left.triageOnly === right.triageOnly &&
     left.canShareWithGuest === right.canShareWithGuest &&
-    left.canMoveThreads === right.canMoveThreads
+    left.canMoveThreads === right.canMoveThreads &&
+    left.restoreCapabilities === right.restoreCapabilities
   );
 }
 
@@ -73,6 +77,7 @@ export function createThreadRowPermissionsAtom(input: {
         ),
         canMoveThreads:
           get(input.moveThreadPermissionAtom(environmentId)) && offersLinkedEnvironments(config),
+        restoreCapabilities: config?.environment.capabilities,
       };
       const prior = previous.get(environmentId);
       if (prior !== undefined && samePermissions(prior, computed)) {

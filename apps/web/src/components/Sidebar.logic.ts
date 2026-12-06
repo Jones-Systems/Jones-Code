@@ -17,8 +17,6 @@ import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
   resolveThreadListStatus,
-  shouldRecedeThreadListRow,
-  type ThreadListRowStatusInput,
   type ThreadListStatus,
   type ThreadListStatusInput,
 } from "@t3tools/client-runtime/state/thread-status";
@@ -934,8 +932,6 @@ export function resolveAdjacentThreadId<T>(input: {
 
 export type SidebarThreadStatus = ThreadListStatus;
 
-export const shouldRecedeSidebarThread = shouldRecedeThreadListRow;
-
 // Jones callers hand over partial thread summaries; an absent field reads as "none".
 type SidebarThreadStatusInput = Pick<
   SidebarThreadSummary,
@@ -952,12 +948,6 @@ export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): Si
   return resolveThreadListStatus(thread as ThreadListStatusInput);
 }
 
-/** Sidebar row status: a failure the user has already opened settles to ready, like Done. */
-export function resolveSidebarRowStatus(
-  thread: ThreadStatusInput & SidebarThreadStatusInput,
-): SidebarThreadStatus {
-  return resolveThreadListRowStatus(thread as ThreadListRowStatusInput);
-}
 /** What the window title says the open thread is doing, in the words its announcer uses. */
 export function resolveWindowTitleThreadStatus(
   thread: ThreadListStatusInput,

@@ -854,6 +854,7 @@ describe("registerCodexAppServerProcess", () => {
           const handle = ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(4_242),
             exitCode: Effect.never,
+            exitStatus: Effect.map(Effect.never, (code) => ({ _tag: "Exited" as const, code })),
             isRunning: Effect.succeed(true),
             kill: () => Effect.void,
             unref: Effect.succeed(Effect.void),
@@ -1800,6 +1801,7 @@ describe("CodexAdapterV2 process exit", () => {
               ChildProcessSpawner.makeHandle({
                 pid: ChildProcessSpawner.ProcessId(999_999_999),
                 exitCode: Effect.never,
+                exitStatus: Effect.map(Effect.never, (code) => ({ _tag: "Exited" as const, code })),
                 isRunning: Effect.succeed(true),
                 kill: () => Effect.void,
                 unref: Effect.succeed(Effect.void),
@@ -21653,6 +21655,10 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           const handle = ChildProcessSpawner.makeHandle({
             pid: ChildProcessSpawner.ProcessId(4_242 + opens),
             exitCode: Deferred.await(exited).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+            exitStatus: Effect.map(
+              Deferred.await(exited).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+              (code) => ({ _tag: "Exited" as const, code }),
+            ),
             isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
             kill: () => Effect.void,
             unref: Effect.succeed(Effect.void),

@@ -672,6 +672,10 @@ it.effect.each([
               exitCode: Effect.succeed(
                 ChildProcessSpawner.ExitCode(config || windows ? 0 : exitCode),
               ),
+              exitStatus: Effect.map(
+                Effect.succeed(ChildProcessSpawner.ExitCode(config || windows ? 0 : exitCode)),
+                (code) => ({ _tag: "Exited" as const, code }),
+              ),
               isRunning: Effect.succeed(false),
               kill: () => Effect.void,
               stdin: Sink.drain,

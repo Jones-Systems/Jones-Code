@@ -1,6 +1,5 @@
 import type {
   EnvironmentId,
-  OrchestrationV2UserInputQuestion,
   UserInputAttachmentAnswerPayload,
   UserInputAttachments,
 } from "@t3tools/contracts";
@@ -49,9 +48,6 @@ export function QuestionAnswerHistory(props: {
   answer: UserInputAttachmentAnswerPayload;
   questions: ReturnType<typeof userInputRequestQuestions>;
 }) {
-  const optionsByQuestionId = props.questions
-    ? new Map(props.questions.map((question) => [question.id, question.options]))
-    : undefined;
   return (
     <View className="gap-2">
       {[

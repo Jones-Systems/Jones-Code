@@ -42,6 +42,7 @@ import {
   resolveThreadListV2WokeAt,
   threadListV2ListItemsAreEqual,
   threadHasUnseenCompletion,
+  type ThreadListV2ListItem,
 } from "./threadListV2";
 
 const environmentId = EnvironmentId.make("environment-1");
@@ -207,6 +208,7 @@ describe("resolveThreadListV2Status", () => {
 
   it.each([
     { roster: "dev server", task: { kind: "command" }, status: "ready" },
+    { roster: "legacy Jones monitor", task: { kind: "monitor" }, status: "waiting" },
     { roster: "awaited command", task: { kind: "command", awaited: true }, status: "waiting" },
   ] as const)(
     "presents an unseen completion with a $roster roster as $status",

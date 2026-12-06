@@ -152,7 +152,7 @@ function readRoutePanelsOpen(router: AnyRouter) {
   };
 }
 
-function registerNavigationHistoryCommands(router: AnyRouter): () => void {
+export function registerNavigationHistoryCommands(router: AnyRouter): () => void {
   return registerCommands(
     {
       "navigation.back": (event) => {

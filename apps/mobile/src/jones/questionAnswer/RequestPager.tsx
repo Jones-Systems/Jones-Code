@@ -39,7 +39,7 @@ export function RequestPager(props: InputRequestPager) {
     <GestureDetector gesture={gesture}>
       <View className="shrink-0 flex-row items-center gap-2 self-end" collapsable={false}>
         <ControlPill
-          accessibilityLabel={gt("Previous")}
+          accessibilityLabel={gt`Previous`}
           icon="chevron.left"
           disabled={!selectPrevious}
           onPress={selectPrevious}
@@ -48,10 +48,10 @@ export function RequestPager(props: InputRequestPager) {
           accessibilityLiveRegion="polite"
           className="font-t3-bold text-xs text-foreground-secondary"
         >
-          {gt("{position} of {count}", { position: props.index + 1, count: props.count })}
+          {gt`${{ position: props.index + 1 }} of ${{ count: props.count }}`}
         </Text>
         <ControlPill
-          accessibilityLabel={gt("Next")}
+          accessibilityLabel={gt`Next`}
           icon="chevron.right"
           disabled={!selectNext}
           onPress={selectNext}

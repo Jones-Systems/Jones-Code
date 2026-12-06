@@ -161,6 +161,9 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
   const gt = useGT();
   const m = useMessages();
   const workflow = useThreadQueueWorkflow(target);
+  const serverConfig = useServerConfigs().get(target.environmentId);
+  const canSendNow =
+    workflow?.canSendNow === true && serverConfig?.environment.capabilities.queuedRunStart === true;
   const workspaceMissing = useMissingWorkspace(useQuietThreadShell(target)) !== null;
   const threadKey = scopedThreadKey(target.environmentId, target.threadId);
   const editing = useQueuedRunEdit(threadKey);
@@ -281,6 +284,15 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
       return;
     }
     if (action !== "steer" && action !== "remove") return;
+    const canPromoteEntry = canPromote(entry);
+    if (action === "steer" && workflow?.canSendNow) {
+      if (!canSendNow) return;
+      if (importedThread) {
+        await reviewImportedQueued(runId);
+        return;
+      }
+    }
+    if (action === "steer" && !canSendNow && !canPromoteEntry) return;
     if (action === "steer" && workspaceMissing) return;
     busyRef.current = true;
     setBusyRunId(runId);
@@ -329,7 +341,7 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
           </Text>
           <Button
             label={gt`Resume queue`}
-            disabled={workspaceMissing || resuming || busyRunId !== null}
+            disabled={workspaceMissing || resuming || queueBusy}
             onPress={async () => {
               if (workspaceMissing || busyRef.current) return;
               busyRef.current = true;
@@ -364,13 +376,8 @@ export function ThreadQueueSheet({ route }: StaticScreenProps<QueueTarget>) {
         const { run, text, attachments, context, message } = entry;
         const controls = resolveThreadQueueRowControls({
           busy: busyRunId !== null,
-          // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
-          canPromoteToSteer:
-            !workspaceMissing &&
-            (workflow?.canPromoteToSteer ?? false) &&
-            !queuedRuns[index]!.stopBlocksPromotion &&
-            (run.freshContext !== true || workflow?.promoteSkipsCompaction === true),
-          canSendNow: !workspaceMissing && workflow?.canSendNow === true,
+          canPromoteToSteer: !workspaceMissing && canPromote(entry),
+          canSendNow: !workspaceMissing && (workflow?.canSendNow ?? false),
           editBlocked: editBlockedReason !== null,
           isEditing: editing?.runId === run.id,
           isGuestMessage: context?.guest !== undefined,

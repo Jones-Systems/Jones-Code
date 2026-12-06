@@ -6,7 +6,7 @@ import { subscribeAppActive } from "../../lib/appState";
 import { useNowMinuteMs } from "../../lib/clock";
 import { m, type MessageResolver } from "../../i18n/messages";
 import * as Dialog from "../../components/ui/Dialog";
-import React, { useEffect, useEffectEvent, useRef, useState } from "react";
+import React, { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
 import type {
   EnvironmentId,
@@ -596,12 +596,35 @@ export function NewTaskFlowProvider(
     if (!option) {
       return;
     }
-    const selection = options
-      ? { ...option.selection, options }
-      : withRememberedModelOptions(option.selection);
-    rememberModelOptions(selection.instanceId, selection.model, selection.options ?? []);
-    updateComposerDraftSettings(selectedProjectDraftKey, { modelSelection: selection });
-    setStickyComposerModelSelection(selection);
+    const selection = options === undefined ? option.selection : { ...option.selection, options };
+    if (isAccountAutoOption(option)) {
+      if (
+        expectedAutomaticModel &&
+        (expectedAutomaticModel.instanceId !== option.selection.instanceId ||
+          expectedAutomaticModel.model !== option.selection.model)
+      ) {
+        return;
+      }
+      updateComposerDraftSettings(selectedProjectDraftKey, {
+        modelSelection: undefined,
+        automaticAccountModel: withImplicitFastModeSelection(
+          options === undefined ? withRememberedModelOptions(selection) : selection,
+          selectedEnvironmentServerConfig?.providers ?? [],
+        ),
+      });
+      return;
+    }
+    const explicitSelection = withRememberedModelOptions(selection);
+    rememberModelOptions(
+      explicitSelection.instanceId,
+      explicitSelection.model,
+      explicitSelection.options ?? [],
+    );
+    updateComposerDraftSettings(selectedProjectDraftKey, {
+      modelSelection: explicitSelection,
+      automaticAccountModel: undefined,
+    });
+    setStickyComposerModelSelection(explicitSelection);
   };
   const setSelectedModelOptions = (options: ReadonlyArray<ProviderOptionSelection> | undefined) => {
     if (!selectedModel || !selectedProjectDraftKey) {

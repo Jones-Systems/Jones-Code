@@ -18,7 +18,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  type ProviderSessionId,
+  ProviderSessionId,
   ThreadId,
   ServerSettingsError,
   type ThreadToolOverrides,
@@ -94,9 +94,7 @@ import type * as RuntimeObservation from "../jones/provider/observations/Provide
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import { PROVIDER_SCOPE_CLOSE_TIMEOUT_MS } from "@t3tools/shared/jones/shutdownBudget";
 import { workModeFixture } from "../jones/workMode/Fixtures.testkit.ts";
-import {
-  ProviderControlOutcomeUnknown,
-} from "@t3tools/provider-core/server/jones/providerControlOutcome";
+import { ProviderControlOutcomeUnknown } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import {
   ProviderAdapterEventStreamError,
   type ProviderAdapterV2Event,
@@ -933,6 +931,7 @@ function layerTest(input: {
   readonly hasPendingBackgroundWork?: Effect.Effect<boolean>;
   readonly hasPendingBackgroundWorkForThread?: Effect.Effect<boolean>;
   readonly backgroundTasksEndWithProcess?: boolean;
+  readonly canResumeAfterRestart?: boolean;
   readonly hangSessionScopeClose?: boolean;
   readonly startTurn?: Effect.Effect<void, ProviderAdapter.ProviderAdapterProtocolError>;
   readonly interruptTurn?: Effect.Effect<void>;
@@ -943,6 +942,7 @@ function layerTest(input: {
   readonly scopeCloseReached?: Deferred.Deferred<void>;
   readonly scopeCloseGate?: Deferred.Deferred<void>;
   readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
+  readonly retired?: Deferred.Deferred<void>;
   readonly releaseRecorded?: Deferred.Deferred<void>;
   readonly pauseReleaseStatusWrite?: {
     readonly paused: Deferred.Deferred<void>;
@@ -1023,6 +1023,9 @@ function layerTest(input: {
       ...(input.backgroundTasksEndWithProcess === undefined
         ? {}
         : { backgroundTasksEndWithProcess: input.backgroundTasksEndWithProcess }),
+      ...(input.canResumeAfterRestart === undefined
+        ? {}
+        : { canResumeAfterRestart: input.canResumeAfterRestart }),
       ...(input.hangSessionScopeClose === undefined
         ? {}
         : { hangSessionScopeClose: input.hangSessionScopeClose }),
@@ -1040,7 +1043,11 @@ function layerTest(input: {
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
     }).pipe(
-      Effect.map((adapter) => {
+      Effect.map((openedAdapter) => {
+        const adapter =
+          input.retired === undefined
+            ? openedAdapter
+            : { ...openedAdapter, retired: Deferred.await(input.retired) };
         const single = ProviderAdapterRegistry.layerSingle(adapter);
         const getMetadata = input.getMetadata;
         if (getMetadata === undefined) return single;
@@ -1123,6 +1130,7 @@ function layerTest(input: {
     layerConfiguredMcpRegistry,
     McpProviderSessions.layer,
     providerEventIngestorTestLayer,
+    ThreadCommandExecutor.layer,
     ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
     ProviderSessionManager.layerWithOptions({
       ...(input.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.idleTimeoutMs }),
@@ -1142,6 +1150,7 @@ function layerTest(input: {
           layerConfiguredMcpRegistry,
           layerTestStores,
           input.installationGateLayer ?? ProviderInstallationGate.layer,
+          ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
         ),
@@ -1666,7 +1675,13 @@ it.effect("ProviderSessionManagerV2 releases sessions when their provider instan
       yield* eventSink.write({
         events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
       });
-      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      yield* manager.open({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy,
+        ...makeTestAdmission().input,
+      });
       assert.isTrue(yield* manager.isLive(providerSessionId));
 
       yield* Deferred.succeed(retired, undefined);
@@ -4336,7 +4351,13 @@ it.effect(
         yield* eventSink.write({
           events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
         });
-        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+          ...makeTestAdmission().input,
+        });
         const original = (yield* Ref.get(mcpConfigs)).at(-1);
         const originalToken = original?.authorizationHeader.replace(/^Bearer\s+/, "");
         assert.isDefined(originalToken);
@@ -4346,7 +4367,13 @@ it.effect(
         // The re-attach reuses the credential and restores its route, then fails to publish.
         yield* Ref.set(armed, true);
         const reattach = yield* manager
-          .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+          .open({
+            threadId,
+            providerSessionId,
+            modelSelection,
+            runtimePolicy,
+            ...makeTestAdmission().input,
+          })
           .pipe(Effect.forkChild);
         yield* Deferred.await(paused);
         yield* Fiber.interrupt(reattach);
@@ -7429,6 +7456,7 @@ it.effect.each([{ childAttached: false }] as const)(
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
         const idAllocator = yield* IdAllocator.IdAllocatorV2;
         const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
         const { parent, runtime, resumeChild } = yield* makeNativeChildFixture();
@@ -7442,7 +7470,19 @@ it.effect.each([{ childAttached: false }] as const)(
           providerSessionId,
           now,
         });
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: providerThread,
+            },
+          ],
+        });
         yield* runtime.startTurn({
+          ...makeTestAdmission().input,
           appThread: (yield* projectionStore.getThreadProjection(threadId)).thread,
           threadId,
           runId,
@@ -12557,7 +12597,13 @@ it.effect(
         yield* eventSink.write({
           events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
         });
-        yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+          ...makeTestAdmission().input,
+        });
         // Each idle check probes once; a release ends the event stream instead.
         const nextIdleCheck = TestClock.adjust("1 minute").pipe(
           Effect.andThen(

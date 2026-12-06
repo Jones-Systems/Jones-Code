@@ -30,13 +30,9 @@ import {
   useEnvironmentServerConfig,
   useThreadReportedModelSelection,
 } from "../../state/entities";
+import { useAppActive } from "../../lib/appState";
 import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet";
 import type { useMissingWorkspace } from "./useThreadWorkspace";
-import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
-import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
-import { ThreadHandoffCard } from "./ThreadHandoffCard";
-import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
-import { useAppActive } from "../../lib/appState";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
@@ -870,9 +866,11 @@ function ThreadDetailBody(
     const restoreAvailable = !lifecycleSnoozed && settled && restoreMenuItems.length > 0;
     const actionLabel = lifecycleSnoozed
       ? gt`Wake now`
-      : settled
-        ? gt({ context: "verb, thread action" })`Un-settle`
-        : gt`Dismiss`;
+      : restoreAvailable
+        ? gt`Actions`
+        : settled
+          ? gt({ context: "verb, thread action" })`Un-settle`
+          : gt`Dismiss`;
     const wake =
       lifecycleSnoozed &&
       snoozedUntil !== null &&
@@ -905,13 +903,13 @@ function ThreadDetailBody(
         onPress: () => {
           if (restoreAvailable) {
             Dialog.alert(
-              gt("Settled thread"),
-              gt("Undo settle restores the position saved by the server."),
+              gt`Settled thread`,
+              gt`Undo settle restores the position saved by the server.`,
               [
-                { text: gt("Cancel"), style: "cancel" },
-                { text: gt("Undo settle"), onPress: () => void runUndoSettle() },
+                { text: gt`Cancel`, style: "cancel" },
+                { text: gt`Undo settle`, onPress: () => void runUndoSettle() },
                 {
-                  text: gt("Un-settle", { $context: "verb, thread action" }),
+                  text: gt({ context: "verb, thread action" })`Un-settle`,
                   onPress: () => void runStatusAction("unsettle"),
                 },
               ],
@@ -978,7 +976,7 @@ function ThreadDetailBody(
     if (childInput && contentPresentationKind === "ready") {
       return {
         kind: "child-input",
-        label: childThreadInputsTitle(childThreadInputs, messages),
+        label: childThreadInputsTitle(floatingChildThreadInputs, messages),
         accessibilityLabel: childInput.hasPendingApprovals
           ? gt`Open approval from ${{ title: childInput.title }}`
           : gt`Open question from ${{ title: childInput.title }}`,
@@ -1450,22 +1448,10 @@ function ThreadDetailBody(
           if (redirectApproval.supportsFeedback) {
             if (hasAttachmentsOrContext) {
               Dialog.alert(
-                gt("Approval feedback"),
-                gt("Send approval feedback without attachments or added context."),
+                gt`Approval feedback`,
+                gt`Send approval feedback without attachments or added context.`,
               );
               return false;
-            const feedbackTarget = approvalsToDecline[0];
-            if (feedbackTarget?.supportsFeedback) {
-              if (hasAttachmentsOrContext) {
-                Dialog.alert(
-                  gt`Approval feedback`,
-                  gt`Send approval feedback without attachments or added context.`,
-                );
-                return false;
-              }
-              return (await sendApprovalFeedback(feedbackTarget, text, props.onRespondToApproval))
-                ? ("responded" as const)
-                : false;
             }
             return (await sendApprovalFeedback(redirectApproval, text, props.onRespondToApproval))
               ? ("responded" as const)
@@ -2119,8 +2105,8 @@ function ThreadDetailBody(
                         reportedModelSelection={reportedModelSelection}
                         editorRef={composerEditorRef}
                         placeholder={
-                          props.activePendingApproval
-                            ? props.activePendingApproval.supportsFeedback
+                          redirectApproval
+                            ? redirectApproval.supportsFeedback
                               ? gt`Send feedback to decline this request`
                               : gt`Send a message to decline and redirect the agent`
                             : gt`Ask anything`

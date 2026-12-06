@@ -8754,7 +8754,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         threadId,
       });
       assert.isTrue((yield* runFor("after-stop")).queueHeld);
-      yield* end("issue", "completed");
+      // A completed run keeps the thread's lane until its turn-end capture commits; this one has.
+      yield* end("issue", "completed", "", {
+        checkpointId: CheckpointId.make(`${threadId}:issue-checkpoint`),
+      });
       yield* send("probe", "agent", true);
       assert.equal((yield* runFor("probe")).status, "starting");
       const witness = yield* queueTestThread(ThreadId.make(`${threadId}:witness`));

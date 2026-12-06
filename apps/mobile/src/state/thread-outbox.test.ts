@@ -96,7 +96,12 @@ import {
   type QueuedThreadMessage,
 } from "./thread-outbox-model";
 import { createThreadOutboxManager, ThreadOutboxManagerError } from "./thread-outbox-manager";
-import { expoThreadOutboxStorage, type ThreadOutboxStorage } from "./thread-outbox-storage";
+import {
+  expoThreadOutboxStorage,
+  ThreadOutboxStorageError,
+  type ThreadOutboxLoadResult,
+  type ThreadOutboxStorage,
+} from "./thread-outbox-storage";
 
 function queuedMessage(input: {
   readonly environmentId?: string;
@@ -332,6 +337,369 @@ describe("thread outbox", () => {
       });
     },
   );
+
+  it("preserves queued messages when environment cleanup cannot read the outbox", async () => {
+    const registry = AtomRegistry.make();
+    onTestFinished(() => registry.dispose());
+    const message = queuedMessage({
+      messageId: "message-1",
+      createdAt: "2026-06-08T10:00:01.000Z",
+    });
+    const stored = new Map<MessageId, QueuedThreadMessage>();
+    const manager = createThreadOutboxManager({
+      registry,
+      warn: () => {},
+      storage: {
+        load: async () => {
+          throw new Error("storage unavailable");
+        },
+        write: async (entry) => {
+          stored.set(entry.messageId, entry);
+        },
+        remove: async (entry) => {
+          stored.delete(entry.messageId);
+        },
+      },
+    });
+    await manager.enqueue(message);
+
+    await expect(manager.clearEnvironment(message.environmentId)).rejects.toMatchObject({
+      operation: "clear-environment-load",
+    });
+    expect([...stored.values()]).toEqual([message]);
+    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
+      "environment-1:thread-1": [message],
+    });
+  });
+
+  it("keeps in-session edits and removals when an incomplete load is retried", async () => {
+    const registry = AtomRegistry.make();
+    onTestFinished(() => registry.dispose());
+    const message = queuedMessage({
+      messageId: "message-retried",
+      createdAt: "2026-06-08T10:00:01.000Z",
+    });
+    const started = Promise.withResolvers<void>();
+    const response = Promise.withResolvers<ThreadOutboxLoadResult>();
+    const load = vi.fn<ThreadOutboxStorage["load"]>(async () => ({
+      messages: [message],
+      errors: [],
+    }));
+    load.mockImplementationOnce(() => {
+      started.resolve();
+      return response.promise;
+    });
+    const manager = createThreadOutboxManager({
+      registry,
+      storage: { load, write: async () => {}, remove: async () => {} },
+      warn: () => {},
+    });
+    const loading = manager.load();
+    await started.promise;
+    const edited = { ...message, text: "Accepted while storage was being read" };
+    const writing = manager.enqueue(edited);
+    response.resolve({
+      messages: [message],
+      errors: [
+        new ThreadOutboxStorageError({
+          operation: "read-message",
+          environmentId: null,
+          threadId: null,
+          messageId: null,
+          fileName: "unreadable.json",
+          cause: new Error("unreadable record"),
+        }),
+      ],
+    });
+    await expect(loading).resolves.toBe(false);
+    await writing;
+    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({
+      "environment-1:thread-1": [edited],
+    });
+    await expect(manager.confirmQueued(edited)).resolves.toBe(true);
+
+    await manager.remove(edited);
+    await expect(manager.load()).resolves.toBe(true);
+    expect(registry.get(manager.queuedMessagesByThreadKeyAtom)).toEqual({});
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads v4 file-backed images and saves them in the rollback-readable v3 format", () => {
+    const message = {
+      ...queuedMessage({
+        messageId: "message-image",
+        createdAt: "2026-06-08T10:00:01.000Z",
+      }),
+      attachments: [
+        {
+          id: "image-1",
+          type: "image" as const,
+          name: "photo.png",
+          mimeType: "image/png",
+          sizeBytes: 3,
+          fileUri: "file:///documents/t3-composer-attachments/photo.png",
+          previewUri: "file:///documents/t3-composer-attachments/photo.png",
+          uploadedAttachmentId: "pending-photo-png",
+          uploadEnvironmentId: EnvironmentId.make("environment-1"),
+        },
+      ],
+    } satisfies QueuedThreadMessage;
+
+    const recovered = decodeQueuedThreadMessage({ ...message, schemaVersion: 4 });
+    expect(recovered).toEqual(message);
+    const encoded = encodeQueuedThreadMessage(recovered);
+    expect(encoded).toMatchObject({ schemaVersion: 3, attachments: message.attachments });
+    expect(decodeQueuedThreadMessage(encoded)).toEqual(message);
+  });
+
+  it("writes ordinary v3 worktree rows both readers can replay without changing the request", () => {
+    const message = issuedWorktreeMessage();
+    const encoded = encodeQueuedThreadMessage(message);
+    expect(decodeQueuedThreadMessage(encoded)).toEqual(message);
+    expect(decodeEmbeddedWorktreeRow(encoded)).toEqual({ ...message, schemaVersion: 3 });
+  });
+
+  it.each([
+    { label: "an explicit empty list", scope: { repositories: [] } },
+    { label: "a repository subset", scope: { repositories: ["/workspace/api"] } },
+    { label: "repository default branches", scope: { startsFromRepositoryDefaults: true } },
+  ])("refuses to write a v3 creation with $label", ({ scope }) => {
+    const base = queuedWorktreeMessage();
+    const creation = { ...base.creation, branch: null };
+    const row = encodeOutboxFixture({
+      ...base,
+      schemaVersion: 3,
+      creation: { ...creation, ...scope },
+    });
+    const recovered = decodeQueuedThreadMessage(row);
+    expect(recovered.creation).toEqual({ ...creation, ...scope });
+    expect(decodeEmbeddedWorktreeRow(row)).toEqual({ ...base, schemaVersion: 3, creation });
+    expect(isQueuedThreadCreationSendable(recovered)).toBe(false);
+    expect(() => encodeQueuedThreadMessage(recovered)).toThrow("Worktree repository settings");
+  });
+
+  it("rejects a scoped issued launch before writing and preserves an existing issued row", async () => {
+    onTestFinished(() => outboxFiles.clear());
+    const message = issuedWorktreeMessage([]);
+    const row = encodeOutboxFixture({ ...message, schemaVersion: 3 });
+    const oldProjection = decodeEmbeddedWorktreeRow(row);
+    expect(oldProjection).toMatchObject({
+      commandId: message.commandId,
+      issuance: {
+        state: "issued",
+        prepared: {
+          payload: {
+            commandId: message.commandId,
+            workspaceStrategy: { type: "worktree", baseRef: "main" },
+          },
+        },
+      },
+    });
+    expect(oldProjection).not.toHaveProperty(
+      "issuance.prepared.payload.workspaceStrategy.repositories",
+    );
+    expect(decodeQueuedThreadMessage(row)).toEqual(message);
+    await expect(expoThreadOutboxStorage.write(message)).rejects.toMatchObject({
+      operation: "write",
+    });
+    expect(outboxFiles.size).toBe(0);
+
+    const fileName = `${message.messageId}.json`;
+    const contents = JSON.stringify(row);
+    outboxFiles.set(fileName, contents);
+    await expect(expoThreadOutboxStorage.load()).resolves.toEqual({
+      messages: [message],
+      errors: [],
+    });
+    await expect(
+      expoThreadOutboxStorage.write({ ...message, text: "Edited draft" }),
+    ).rejects.toMatchObject({ operation: "write" });
+    expect([...outboxFiles]).toEqual([[fileName, contents]]);
+  });
+
+  it("reads a scoped upstream v4 row without manufacturing issuance", () => {
+    const { issuance: _, ...base } = queuedWorktreeMessage();
+    const message = { ...base, creation: { ...base.creation, repositories: [] } };
+    const recovered = decodeQueuedThreadMessage({ ...message, schemaVersion: 4 });
+    expect(recovered).toEqual(message);
+    expect(recovered.issuance).toBeUndefined();
+    expect(isQueuedThreadCreationSendable(recovered)).toBe(false);
+  });
+
+  it("persists the exact selector snapshot while remaining compatible with v1 messages", () => {
+    const legacyMessage = queuedMessage({
+      messageId: "message-1",
+      createdAt: "2026-06-08T10:00:01.000Z",
+    });
+    const selectedMessage = {
+      ...legacyMessage,
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "xhigh" }],
+      },
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+      dispatchMode: "queue",
+      compactBeforeSend: true,
+    } satisfies QueuedThreadMessage;
+
+    expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(selectedMessage))).toEqual(
+      selectedMessage,
+    );
+    expect(
+      resolveQueuedThreadSettings(legacyMessage, {
+        modelSelection: selectedMessage.modelSelection,
+        runtimeMode: selectedMessage.runtimeMode,
+        interactionMode: selectedMessage.interactionMode,
+      }),
+    ).toEqual({
+      modelSelection: selectedMessage.modelSelection,
+      runtimeMode: selectedMessage.runtimeMode,
+      interactionMode: selectedMessage.interactionMode,
+    });
+  });
+
+  it("retains Orchestrator draft ownership and live dispatcher settings after reload", () => {
+    const message: QueuedThreadMessage = {
+      ...queuedMessage({ messageId: "dispatcher", createdAt: "2026-11-29T10:00:00.000Z" }),
+      fromOrchestrator: true,
+      modelSelectionExplicit: false,
+      dispatchMode: "queue",
+    };
+    const live = {
+      modelSelection: { instanceId: ProviderInstanceId.make("desktop-pick"), model: "live-model" },
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    } as const;
+    const reloaded = decodeQueuedThreadMessage(encodeQueuedThreadMessage(message));
+    expect(reloaded).toEqual(message);
+    expect(
+      resolveQueuedThreadSettings(reloaded, live, [
+        {
+          instanceId: live.modelSelection.instanceId,
+          showInteractionModeToggle: false,
+          models: [],
+        },
+      ]),
+    ).toEqual(live);
+  });
+
+  it.each(["inherited", "explicit", "legacy"] as const)(
+    "preserves %s selection intent across offline persistence and changed thread settings",
+    (origin) => {
+      const saved = {
+        instanceId: ProviderInstanceId.make("account-before"),
+        model: "original-model",
+        options: [{ id: "reasoningEffort", value: "high" }],
+      };
+      const current = {
+        instanceId: ProviderInstanceId.make("account-after"),
+        model: "replacement-model",
+        options: [{ id: "reasoningEffort", value: "low" }],
+      };
+      const selection =
+        origin === "legacy"
+          ? { modelSelection: saved }
+          : captureFollowUpModelSelection(origin === "explicit" ? saved : undefined, saved);
+      const message: QueuedThreadMessage = {
+        ...queuedMessage({ messageId: origin, createdAt: "2026-10-26T12:00:00.000Z" }),
+        ...selection,
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
+        dispatchMode: "queue",
+      };
+      const stored = JSON.parse(JSON.stringify(encodeQueuedThreadMessage(message)));
+      expect(stored.schemaVersion).toBe(3);
+      const reloaded = decodeQueuedThreadMessage(stored);
+      expect(reloaded).toEqual(message);
+      expect(reloaded.modelSelectionExplicit).toBe(
+        origin === "legacy" ? undefined : origin === "explicit",
+      );
+      // Each account lists the model it was selected with. Neither offers Fast, so no implicit
+      // Fast option joins the selection.
+      const reasoningEffort: ModelCapabilities = {
+        optionDescriptors: [
+          {
+            id: "reasoningEffort",
+            label: "Reasoning",
+            type: "select",
+            options: [
+              { id: "low", label: "Low" },
+              { id: "high", label: "High" },
+            ],
+          },
+        ],
+      };
+      const settings = resolveQueuedThreadSettings(
+        reloaded,
+        {
+          modelSelection: current,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        },
+        [
+          {
+            instanceId: saved.instanceId,
+            showInteractionModeToggle: true,
+            models: [{ slug: saved.model, capabilities: reasoningEffort }],
+          },
+          {
+            instanceId: current.instanceId,
+            showInteractionModeToggle: false,
+            models: [{ slug: current.model, capabilities: reasoningEffort }],
+          },
+        ],
+      );
+      expect(settings).toEqual({
+        modelSelection: origin === "inherited" ? current : saved,
+        runtimeMode: "approval-required",
+        interactionMode: origin === "inherited" ? "default" : "plan",
+      });
+    },
+  );
+
+  it("normalizes queued plan mode against the queued provider, not the current thread", () => {
+    const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.6-sol" };
+    const antigravity = {
+      instanceId: ProviderInstanceId.make("google-personal"),
+      model: "gemini-test-thinking",
+      options: [{ id: "native-option", value: "keep-this-choice" }],
+    };
+    const providers = [
+      { instanceId: codex.instanceId, showInteractionModeToggle: true, models: [] },
+      { instanceId: antigravity.instanceId, showInteractionModeToggle: false, models: [] },
+    ];
+    const message = {
+      ...queuedMessage({ messageId: "queued-plan", createdAt: "2026-09-02T10:00:00.000Z" }),
+      text: "/plan inspect the project",
+      modelSelection: antigravity,
+      interactionMode: "plan",
+    } satisfies QueuedThreadMessage;
+
+    expect(
+      resolveQueuedThreadSettings(
+        message,
+        { modelSelection: codex, runtimeMode: "approval-required", interactionMode: "plan" },
+        providers,
+      ),
+    ).toEqual({
+      modelSelection: antigravity,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+    });
+    expect(
+      resolveQueuedThreadSettings(
+        { ...message, modelSelection: codex },
+        {
+          modelSelection: antigravity,
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+        },
+        providers,
+      ).interactionMode,
+    ).toBe("plan");
+  });
 
   // regression: #29729 Cursor runs its own Fast default when the turn carries no fastMode
   it("sends the Fast off the picker shows for a model without a Fast selection", () => {

@@ -135,6 +135,7 @@ describe("OrchestratorMcpService", () => {
         ServerSettings.layerTest(),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
           getThreadRecords: () => Effect.succeed(parent),
+          findAppOwnedTaskThreadId: () => Effect.succeed(null),
           readRemoteTaskObservation: () => Effect.undefined,
         }),
         Layer.mock(RemoteDelegation.RemoteDelegation)({
@@ -2774,6 +2775,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         Layer.provide(
           Layer.mock(ThreadLaunchService.ThreadLaunchService)({
             isNonGitProject: () => Effect.succeed(true),
+            childWorktreeRepositories: () => Effect.succeed(undefined),
           }),
         ),
         Layer.provide(
@@ -2827,6 +2829,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           NodeServices.layer,
           NodeCrypto.layer,
           Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getCommandReceipt: () => Effect.succeedNone,
             hasReceipt: () => Effect.succeed(false),
             getThreadRecords: (threadId) =>
               Effect.succeed(

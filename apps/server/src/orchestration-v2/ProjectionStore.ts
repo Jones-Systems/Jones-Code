@@ -1,6 +1,7 @@
 import * as LegacyIntegrity from "../jones/legacyBootstrap/Integrity.ts";
 import * as LegacyStorage from "../jones/legacyBootstrap/Storage.ts";
 import {
+  directSecondStagePrefix,
   readLocalHistoryPage,
   readMissingInterruptRequests,
 } from "../jones/orchestration/historyPaging.ts";
@@ -8702,9 +8703,7 @@ export const layer = Layer.effect(
                     return {
                       page: selection.page,
                       policy:
-                        workMode === "work"
-                          ? OLDER_THREAD_HISTORY_PAGE_POLICY
-                          : selection.policy,
+                        workMode === "work" ? OLDER_THREAD_HISTORY_PAGE_POLICY : selection.policy,
                       hasUserTurns:
                         conversationOnly === true &&
                         (indexed.some(
@@ -8844,17 +8843,23 @@ export const layer = Layer.effect(
               }
             }
             const pass2Prefix: ThreadHistoryPrefix | undefined =
-              workMode === "work" || direct !== null
+              workMode === "work"
                 ? undefined
-                : {
-                    hasUserTurn:
-                      windowPrefix?.hasUserTurn === true ||
-                      beforePage.some((row) => isThreadHistoryUserTurn(row.item)),
-                    hasHumanUserMessage:
-                      windowPrefix?.hasHumanUserMessage === true ||
-                      beforePage.some((row) => isThreadHistoryHumanUserMessage(row.item)),
-                    startedRuns: pass2StartedRuns,
-                  };
+                : direct !== null
+                  ? directSecondStagePrefix(
+                      direct.prefix,
+                      page.items,
+                      items[0] === undefined ? undefined : String(items[0].sourceItemId),
+                    )
+                  : {
+                      hasUserTurn:
+                        windowPrefix?.hasUserTurn === true ||
+                        beforePage.some((row) => isThreadHistoryUserTurn(row.item)),
+                      hasHumanUserMessage:
+                        windowPrefix?.hasHumanUserMessage === true ||
+                        beforePage.some((row) => isThreadHistoryHumanUserMessage(row.item)),
+                      startedRuns: pass2StartedRuns,
+                    };
             const bounded = selectRecentTimelineWindow({
               items,
               snapshotSequence,
@@ -10710,29 +10715,29 @@ export const layer = Layer.effect(
       function* (threadId?: ThreadId) {
         const { threadRows, providerThreadRows, pendingTurnItemRows, dependencyRows } =
           yield* sql.withTransaction(
-          Effect.gen(function* () {
-            const threadRows = yield* selectShellThreadRows(
-              threadId,
-              threadId === undefined ? { location: "active", listedOnly: true } : {},
-            );
-            const ids = threadRows.map((row) => ThreadId.make(row.thread_id));
-            const providerThreadRows =
-              ids.length === 0 ? [] : yield* selectShellProviderThreadRows(ids);
-            const pendingTurnItemRows =
-              ids.length === 0
-                ? []
-                : yield* selectShellPendingTurnItemRows(
-                    ids,
-                    threadRows.flatMap((row) =>
-                      row.active_run_id !== null && row.active_run_status === "running"
-                        ? [row.active_run_id]
-                        : [],
-                    ),
-                  );
-            const dependencyRows = yield* resultDependencies.dependencies(threadId);
-            return { threadRows, providerThreadRows, pendingTurnItemRows, dependencyRows };
-          }),
-        );
+            Effect.gen(function* () {
+              const threadRows = yield* selectShellThreadRows(
+                threadId,
+                threadId === undefined ? { location: "active", listedOnly: true } : {},
+              );
+              const ids = threadRows.map((row) => ThreadId.make(row.thread_id));
+              const providerThreadRows =
+                ids.length === 0 ? [] : yield* selectShellProviderThreadRows(ids);
+              const pendingTurnItemRows =
+                ids.length === 0
+                  ? []
+                  : yield* selectShellPendingTurnItemRows(
+                      ids,
+                      threadRows.flatMap((row) =>
+                        row.active_run_id !== null && row.active_run_status === "running"
+                          ? [row.active_run_id]
+                          : [],
+                      ),
+                    );
+              const dependencyRows = yield* resultDependencies.dependencies(threadId);
+              return { threadRows, providerThreadRows, pendingTurnItemRows, dependencyRows };
+            }),
+          );
         const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =
           yield* pendingBackgroundDataByThreadId({ providerThreadRows, pendingTurnItemRows });
         const dependenciesByThreadId = dependencyRosterByThread(dependencyRows);

@@ -4,7 +4,6 @@ import * as PeerThreadRelay from "../peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "../peer/handoff/ThreadHandoff.ts";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as QueueCompatibility from "./QueueCompatibility.ts";
-import * as ScratchThreadPromotion from "../project/ScratchThreadPromotion.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as SourceControlSignIn from "../sourceControl/SourceControlSignIn.ts";
 import * as TriageService from "../triage/TriageService.ts";
@@ -98,6 +97,9 @@ import * as WsAntigravityInstallation from "../provider/AntigravityInstallation.
 import * as WsApplicationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as WsProjectService from "../project/ProjectService.ts";
 import * as WsManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as WsThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
+import * as WsAgentMcpServers from "../mcp/AgentMcpServers.ts";
+import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as WsThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as WsProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as WsAnalyticsService from "../telemetry/AnalyticsService.ts";
@@ -678,6 +680,9 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(WsManagedProjectFolders.ManagedProjectFolders)({
       namedProjectsRoot: "/synthetic-unused-projects",
     }),
+    Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
+    Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
+    Layer.mock(ThreadWorktreeRestore)({}),
     Layer.mock(WsProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
     Layer.mock(WsSourceControlDiscovery.SourceControlDiscovery)({}),
     Layer.mock(WsOtlpEndpointCheck.OtlpEndpointCheck)({}),
@@ -766,7 +771,6 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(WsTraceDiagnostics.TraceDiagnostics)({}),
     Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
     Layer.mock(QueueCompatibility.QueueCompatibility)({}),
-    Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
     Layer.mock(SecretResolver.SecretResolver)({}),
     Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
     Layer.mock(TriageService.TriageService)({}),
@@ -1331,6 +1335,12 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                           exitCode: Effect.succeed(
                             ChildProcessSpawner.ExitCode(args.includes("--get-regexp") ? 1 : 0),
                           ),
+                          exitStatus: Effect.map(
+                            Effect.succeed(
+                              ChildProcessSpawner.ExitCode(args.includes("--get-regexp") ? 1 : 0),
+                            ),
+                            (code) => ({ _tag: "Exited" as const, code }),
+                          ),
                           isRunning: Effect.succeed(false),
                           kill: () => Effect.die("No process to kill in synthetic checkout"),
                           unref: Effect.succeed(Effect.void),
@@ -1505,6 +1515,9 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                   isScratchProject: () => Effect.succeed(false),
                   folderForThread: () => Effect.succeedNone,
                 }),
+                Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
+                Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
+                Layer.mock(ThreadWorktreeRestore)({}),
               );
               const launchSink = Layer.effect(
                 EventSink.EventSinkV2,
@@ -1609,6 +1622,9 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(WsManagedProjectFolders.ManagedProjectFolders)({
             namedProjectsRoot: "/synthetic-unused-projects",
           }),
+          Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
+          Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
+          Layer.mock(ThreadWorktreeRestore)({}),
           Layer.mock(WsProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
           Layer.mock(WsSourceControlDiscovery.SourceControlDiscovery)({}),
           Layer.mock(WsOtlpEndpointCheck.OtlpEndpointCheck)({}),
@@ -1755,7 +1771,6 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(WsTraceDiagnostics.TraceDiagnostics)({}),
           Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
           Layer.mock(QueueCompatibility.QueueCompatibility)({}),
-          Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
           Layer.mock(SecretResolver.SecretResolver)({}),
           Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
           Layer.mock(TriageService.TriageService)({}),

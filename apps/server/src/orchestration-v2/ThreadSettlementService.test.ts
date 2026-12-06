@@ -24,6 +24,7 @@ import {
 } from "@t3tools/contracts";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -729,7 +730,12 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
     }),
     layer: Layer.effect(
       ThreadSettlementService.ThreadSettlementServiceV2,
-      ThreadSettlementService.make,
+      // The queue keeps the shared database, but the service runs without workspace-retirement
+      // receipts: those need settlement intents that only the event store's write records, and
+      // the retirement suites cover that path.
+      ThreadSettlementService.make.pipe(
+        Effect.updateContext((context) => Context.omit(SqlClient.SqlClient)(context)),
+      ),
     ).pipe(Layer.provideMerge(layerDependencies)),
   };
 });
@@ -1843,6 +1849,7 @@ describe("ThreadSettlementServiceV2 terminals", () => {
             terminalId: `teardown:${input.threadId}`,
             cwd: input.worktreePath,
             async: true,
+            writeCompletion: Effect.void,
             completion: (input.threadId === first.id
               ? Deferred.await(finishFirst)
               : Ref.set(resourceRunning, false)

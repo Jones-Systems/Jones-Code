@@ -11,7 +11,7 @@ export function OrchestratorHiddenShelf(props: {
 }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
-  const label = gt("Hidden ({count})", { count: props.count });
+  const label = gt`Hidden (${{ count: props.count }})`;
   return (
     <View className="mt-2">
       <Pressable

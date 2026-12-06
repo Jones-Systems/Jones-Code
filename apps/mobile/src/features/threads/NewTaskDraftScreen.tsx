@@ -287,9 +287,7 @@ export function NewTaskDraftScreen(props: {
       states: uploadStates,
     });
   const queuesInsteadOfStarting = !environmentConnected || attachmentsUploading;
-  const worktreeQueueBlockMessage = gt(
-    "This version can’t queue worktrees with these repository settings. Your task is still a draft.",
-  );
+  const worktreeQueueBlockMessage = gt`This version can’t queue worktrees with these repository settings. Your task is still a draft.`;
   const worktreeQueueBlockReason = flow.worktreeQueueBlocked ? worktreeQueueBlockMessage : null;
   const startLatchRef = useRef(createProjectThreadStartLatch());
   const promptInputRef = useRef<ComposerEditorHandle>(null);
@@ -577,8 +575,7 @@ export function NewTaskDraftScreen(props: {
     flow.environments.find(
       (environment) => environment.environmentId === flow.selectedEnvironmentId,
     )?.environmentLabel ?? gt`Environment`;
-  const availableCurrentBranchName =
-    flow.availableBranches.find((branch) => branch.current)?.name ??
+  const availableDefaultBranchName =
     flow.availableBranches.find((branch) => branch.isDefault)?.name ??
     flow.availableBranches.find((branch) => branch.current && !branch.isRemote)?.name ??
     null;
@@ -684,7 +681,7 @@ export function NewTaskDraftScreen(props: {
         scratch: flow.isScratchDraft,
       });
       if (workspaceError !== undefined) {
-        Dialog.alert(gt("Choose an account"), workspaceError);
+        Dialog.alert(gt`Choose an account`, workspaceError);
         return null;
       }
     }
@@ -745,7 +742,7 @@ export function NewTaskDraftScreen(props: {
       return null;
     }
     if (queuedCreationNeedsNewerOutboxReader(message.creation)) {
-      Dialog.alert(gt("Could not queue task"), worktreeQueueBlockMessage);
+      Dialog.alert(gt`Could not queue task`, worktreeQueueBlockMessage);
       return null;
     }
     // Persist locally before clearing or leaving the draft; server setup runs on the thread.
@@ -794,10 +791,8 @@ export function NewTaskDraftScreen(props: {
         ? gt`Wait for the project clone to finish.`
         : flow.submitting
           ? gt`Starting the thread…`
-          : flow.workspaceMode === "worktree" &&
-              (!flow.isGitRepoKnown || (flow.isGitRepo && !flow.selectedBranchName))
-            ? gt`Choose a base branch before creating a worktree.`
-            : null
+          : (worktreeQueueBlockReason ??
+            (needsWorktreeBranch ? gt`Choose a base branch before creating a worktree.` : null))
       : gt`Wait for shared content to finish importing.`;
   const chooseProject = () => {
     if (isComposerInteractionLocked) {
