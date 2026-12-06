@@ -21,9 +21,19 @@ vi.mock("../../state/environments", async (original) => ({
     environments: routedReceiver ? [{ environmentId: routedReceiver, displayLabel: "Laptop" }] : [],
   }),
 }));
+// A truthy shell makes every request's target thread "live"; tests reset it afterwards.
+let mockThreadShell: Record<string, unknown> | null = null;
 vi.mock("../../state/entities", async (original) => ({
   ...(await original<typeof import("../../state/entities")>()),
-  useThreadShell: () => null,
+  useThreadShell: () => mockThreadShell,
+}));
+vi.mock("../../components/Sidebar.logic", async (original) => ({
+  ...(await original<typeof import("../../components/Sidebar.logic")>()),
+  resolveThreadStatusPill: () =>
+    mockThreadShell
+      ? { label: "Waiting", colorClass: "text-amber-600", dotClass: "bg-amber-500", pulse: false }
+      : null,
+  resolveWorkingStartedAt: () => null,
 }));
 function setup(receiver: string) {
   const record = admissionFixture();
@@ -827,4 +837,275 @@ it("clears and denies requests older than a chosen age via the Clear older popov
       decision: "deny",
     },
   });
+});
+
+const sendRecord = (id: string, digit: string, threadId = "target-thread") => {
+  const base = admissionFixture();
+  return admissionFixture({
+    id,
+    bindingDigest: digit.repeat(64),
+    status: "dispatched",
+    envelope: {
+      ...base.envelope,
+      operation: "t3_thread_send",
+      target: { ...base.envelope.target, threadId },
+      payload: { params: { title: `Message ${id}`, message: `Body of ${id}` } },
+    },
+  });
+};
+const archivedFailure = {
+  outcome: "failure",
+  reasonCode: "send_rejected",
+  errorCode: "send_rejected",
+  message: "The target thread is archived.",
+} as const;
+const unknownDispatch = {
+  outcome: "unknown",
+  reasonCode: "receipt_unavailable",
+  errorCode: null,
+  message: null,
+} as const;
+const unresolvedSend = (
+  f: ReturnType<typeof setup>,
+  id = "unresolved-send",
+  digit = "1",
+): Item => ({
+  ...f.item,
+  record: sendRecord(id, digit),
+  outcome: "unknown",
+  threadId: "target-thread",
+  reason: null,
+  dispatchResult: unknownDispatch,
+  canRecheck: true,
+});
+const settledFailure = (item: Item): Item => ({
+  ...item,
+  outcome: "failed",
+  reason: archivedFailure.message,
+  dispatchResult: archivedFailure,
+  canRecheck: false,
+});
+const cardFor = (container: HTMLElement, title: string) =>
+  [...container.querySelectorAll("button")].find((button) => button.textContent?.includes(title))!;
+
+it("shows a failed message as not delivered with its error, and labels the live thread separately", async () => {
+  const f = setup("review-browser-send-failed");
+  Object.assign(f.item, settledFailure({ ...f.item, record: sendRecord("failed-send", "2") }));
+  f.page.counts = { ...f.page.counts, currentHeldAdmissions: 0, heldAdmissions: 0 };
+  mockThreadShell = { hasPendingUserInput: true };
+  try {
+    await using screen = await render(
+      <TooltipProvider>
+        <ReviewPage environmentId={f.environmentId} label="Laptop" />
+      </TooltipProvider>,
+    );
+    const card = cardFor(screen.container, "Message failed-send");
+    expect(card.textContent).toContain("Message not delivered");
+    expect(card.textContent).not.toContain("Dispatched");
+    await act(() => card.click());
+    const outcome = screen.container.querySelector('[aria-label="Request outcome"]')!;
+    expect(outcome.textContent).toContain("Message not delivered");
+    expect(outcome.textContent).toContain("The target thread is archived.");
+    const dispatch = screen.container.querySelector('[aria-label="Recorded dispatch result"]')!;
+    expect(dispatch.textContent).toContain("send_rejected");
+    // The live badge is its own labelled block, never part of the historical outcome.
+    const live = screen.container.querySelector('[data-thread-status="live"]')!;
+    expect(live.textContent).toContain("Target thread now");
+    expect(live.textContent).not.toContain("Message not delivered");
+    expect(outcome.contains(live)).toBe(false);
+    expect(
+      [...screen.container.querySelectorAll("button")].some(
+        (button) => button.textContent === "Copy recovery details",
+      ),
+    ).toBe(true);
+    expect(
+      [...screen.container.querySelectorAll("button")].some(
+        (button) => button.textContent === "Recheck",
+      ),
+    ).toBe(false);
+    expect(f.client.mutate).not.toHaveBeenCalled();
+  } finally {
+    mockThreadShell = null;
+  }
+});
+
+it("offers Recheck for an unknown message and keeps it usable after an inconclusive answer", async () => {
+  const f = setup("review-browser-recheck-inconclusive");
+  const diagnosis = {
+    reasonCode: "receipt_unavailable",
+    contradictions: [],
+    observedAt: "2026-12-05T10:00:00Z",
+  };
+  Object.assign(f.item, unresolvedSend(f));
+  f.page.counts = { ...f.page.counts, currentHeldAdmissions: 0, heldAdmissions: 0 };
+  f.client.capabilities = async () => ({
+    canDecide: true,
+    features: new Set(["reviewV2", "recoveredResult"]),
+  });
+  f.client.mutate = vi.fn(async () => ({ item: f.item, inconclusiveRecheck: { diagnosis } }));
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+  );
+  await act(() => cardFor(screen.container, "Message unresolved-send").click());
+  expect(screen.container.textContent).toContain("Delivery unknown · do not resend");
+  const recheck = () =>
+    [...screen.container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Recheck",
+    )!;
+  expect(recheck().disabled).toBe(false);
+  await act(() => recheck().click());
+  expect(f.client.mutate).toHaveBeenCalledExactlyOnceWith({
+    action: "recheck",
+    id: f.item.record.id,
+    bindingDigest: f.item.record.bindingDigest,
+    commandId: expect.any(String),
+  });
+  const why = screen.container.querySelector('[aria-label="Why unresolved"]')!;
+  expect(why.textContent).toContain("still not conclusive");
+  expect(why.textContent).toContain("(receipt_unavailable)");
+  // Inconclusive evidence is not an unknown outcome: nothing locks, and the owner may recheck.
+  expect(reviewControllerFor(f.environmentId)!.getSnapshot().uncertain.size).toBe(0);
+  expect(recheck().disabled).toBe(false);
+  await act(() => recheck().click());
+  expect(f.client.mutate).toHaveBeenCalledTimes(2);
+});
+
+it("explains why an unresolved launch stays unresolved, with each contradiction and its code", async () => {
+  const f = setup("review-browser-why-unresolved");
+  f.item.record = { ...f.item.record, status: "dispatched" };
+  f.page.counts = { ...f.page.counts, currentHeldAdmissions: 0, heldAdmissions: 0 };
+  f.item.outcome = "unknown";
+  f.item.canRecheck = true;
+  f.item.launchResult = {
+    outcome: "unknown",
+    stages: {
+      creation: "unknown",
+      availability: "unknown",
+      initialMessage: "unconfirmed",
+      preparation: "unknown",
+      providerProgress: "unknown",
+    },
+    threadId: null,
+    recordedAt: "2026-11-17T13:00:00Z",
+    reasonCode: "contradictory_evidence",
+  };
+  f.item.launchDiagnosis = {
+    reasonCode: "contradictory_evidence",
+    contradictions: ["both_identities", "project_mismatch"],
+    observedAt: "2026-12-05T10:00:00Z",
+  };
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+  );
+  await act(() => cardFor(screen.container, "Inspect synthetic project").click());
+  const why = screen.container.querySelector('[aria-label="Why unresolved"]')!;
+  expect(why.textContent).toContain("(contradictory_evidence)");
+  expect(why.textContent).toContain("(both_identities)");
+  expect(why.textContent).toContain("(project_mismatch)");
+  // Nothing has been rechecked yet, so there is no recheck notice.
+  expect(why.textContent).not.toContain("still not conclusive");
+  const stages = screen.container.querySelector('[aria-label="Recorded launch stages"]')!;
+  expect([...stages.querySelectorAll("dd")].map((node) => node.textContent)).toEqual([
+    "unknown",
+    "unknown",
+    "Not observed",
+    "unconfirmed",
+    "Not observed",
+    "2026-11-17T13:00:00Z",
+  ]);
+  expect(screen.container.textContent).toContain("not observed again");
+});
+
+it("updates a focused row's outcome live while keeping its pinned position", async () => {
+  const f = setup("review-browser-frozen-live");
+  const first = unresolvedSend(f, "first-send", "3");
+  const second = unresolvedSend(f, "second-send", "4");
+  let rows: Item[] = [first, second];
+  f.page.counts = { ...f.page.counts, currentHeldAdmissions: 0, heldAdmissions: 0 };
+  f.client.page = vi.fn(async (view) => ({
+    ...f.page,
+    records: view === "current" ? rows : [],
+    access: [],
+  }));
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+  );
+  const order = () =>
+    [...screen.container.querySelectorAll("article")].map((article) => article.textContent ?? "");
+  expect(order()).toHaveLength(2);
+  await act(() => cardFor(screen.container, "Message first-send").focus());
+  const arrival: Item = { ...unresolvedSend(f, "new-arrival", "5") };
+  rows = [
+    arrival,
+    settledFailure(second),
+    {
+      ...first,
+      outcome: "succeeded",
+      dispatchResult: {
+        outcome: "success",
+        reasonCode: "dispatched",
+        errorCode: null,
+        message: null,
+      },
+      canRecheck: false,
+    },
+  ];
+  await act(() => reviewControllerFor(f.environmentId)!.load());
+  const pinned = order();
+  expect(pinned).toHaveLength(2);
+  expect(pinned[0]).toContain("Message first-send");
+  expect(pinned[0]).toContain("Message delivered");
+  expect(pinned[1]).toContain("Message second-send");
+  expect(pinned[1]).toContain("Message not delivered");
+  expect(screen.container.textContent).not.toContain("new-arrival");
+  await act(() =>
+    [...screen.container.querySelectorAll("button")]
+      .find((button) => button.textContent === "Refresh")!
+      .focus(),
+  );
+  expect(order()[0]).toContain("Message new-arrival");
+});
+
+it("reads a selected request again after it leaves the tab and names where it moved", async () => {
+  const f = setup("review-browser-moved-tab");
+  const unresolved = unresolvedSend(f, "moving-send", "6");
+  let current: Item = unresolved;
+  const listed = (view: string) =>
+    (view === "unresolved" && current === unresolved) || (view === "done" && current !== unresolved)
+      ? [current]
+      : [];
+  f.client.page = vi.fn(async (view) => ({ ...f.page, records: listed(view), access: [] }));
+  f.client.lookup = vi.fn(async () => current);
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage environmentId={f.environmentId} label="Laptop" />
+    </TooltipProvider>,
+  );
+  await screen.getByRole("button", { name: /^Unresolved/ }).click();
+  await act(() => cardFor(screen.container, "Message moving-send").click());
+  const details = screen.getByRole("region", { name: "Request details" });
+  await expect.element(details.getByText("Delivery unknown · do not resend")).toBeVisible();
+  expect(screen.container.textContent).not.toContain("Moved to");
+  // The receiver settles the send while the owner is still looking at it.
+  current = settledFailure(unresolved);
+  await act(() => reviewControllerFor(f.environmentId)!.load());
+  await expect.element(details.getByText("Moved to Done")).toBeVisible();
+  await expect.element(details.getByText("Message not delivered")).toBeVisible();
+  expect(f.client.lookup).toHaveBeenLastCalledWith(
+    unresolved.record.id,
+    unresolved.record.bindingDigest,
+  );
+  await details.getByRole("button", { name: "Show Done" }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "Done" }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(details.getByText("Message not delivered")).toBeVisible();
+  expect(screen.container.textContent).not.toContain("Moved to");
+  expect(f.client.mutate).not.toHaveBeenCalled();
 });

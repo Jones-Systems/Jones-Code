@@ -1,9 +1,45 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Independently fingerprint synthetic wire arguments.
+import * as NodeCrypto from "node:crypto";
+import { RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as Admission from "../remoteAdmission/RemoteAdmission.ts";
+import { makeRemoteSendReceiptStore } from "../orchestration/RemoteSendReceiptStore.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { canonicalJson } from "../remoteDelegation/shared.ts";
+import { threadSendIdentity } from "../threadResultDependencies/RemoteRequestProtocol.ts";
 import { ReceiverRecoveryEvidence, RecoveryUnavailable } from "./RecoveryStore.ts";
+
+export const writeAcceptedSendReceipt = (
+  sql: SqlClient.SqlClient,
+  originNamespace: string,
+  wireArgs: { clientRequestId: string; threadId: string; message: string },
+) => {
+  const identity = threadSendIdentity(originNamespace, wireArgs.clientRequestId);
+  const threadId = ThreadId.make(wireArgs.threadId);
+  return sql.withTransaction(
+    makeRemoteSendReceiptStore(sql, makeJonesTablePresence(sql)).record(
+      {
+        ...identity,
+        originNamespace,
+        clientRequestId: wireArgs.clientRequestId,
+        threadId,
+        requestDigest: NodeCrypto.createHash("sha256")
+          .update(canonicalJson(wireArgs))
+          .digest("hex"),
+      },
+      {
+        threadId,
+        messageId: identity.messageId,
+        runId: RunId.make("synthetic-run"),
+        status: "queued",
+        delivery: "queued",
+      },
+    ),
+  );
+};
 
 // Unit intake tests retain synthetic targets. Production authority is covered separately
 // through RuntimeAdapters; this fixture supplies no live state or credential material.

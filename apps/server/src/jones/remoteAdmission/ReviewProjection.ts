@@ -109,32 +109,41 @@ export const makeReviewProjection = (sql: SqlClient.SqlClient) => {
     const ownerRequest = (yield* hasTable(requestManagementTable))
       ? sql`${ownerRequestPredicate(sql)} AND ${inboxRequestPredicate(sql)}`
       : ownerRequestPredicate(sql);
+    // Every owner request belongs to exactly one of these views. Current and Blocked are held
+    // requests; In flight is pre-completion; Unresolved is a dispatched request without a
+    // known outcome; Done is everything with a final answer, a failure included.
+    const conclusive = sql`EXISTS (SELECT 1 FROM jones_remote_admission_recovered_results r
+      WHERE r.admission_id=a.id AND json_extract(r.result_json,'$.outcome') IN ('created','refused','not_created'))`;
+    const unresolved = sql`(a.status='dispatched' AND (e.outcome='unknown' OR e.outcome IS NULL) AND NOT ${conclusive})`;
+    const done = sql`(a.status IN ('denied','cancelled') OR (a.status='dispatched' AND (e.outcome IN ('success','failure') OR ${conclusive})))`;
     const rows = yield* sql<ProjectionRow>`SELECT a.id,a.created_at FROM jones_remote_admissions a
       LEFT JOIN jones_remote_admission_blocked_marks b ON b.admission_id=a.id
       LEFT JOIN jones_remote_admission_extensions e ON e.admission_id=a.id
       WHERE ${ownerRequest}
-      AND ((${view}='current' AND ((a.status='held' AND b.admission_id IS NULL) OR e.outcome='failure'))
+      AND ((${view}='current' AND a.status='held' AND b.admission_id IS NULL)
       OR (${view}='blocked' AND a.status='held' AND b.admission_id IS NOT NULL)
       OR (${view}='inflight' AND a.status IN ('passed','approved','dispatching'))
-      OR (${view}='unresolved' AND e.outcome='unknown' AND NOT EXISTS
-        (SELECT 1 FROM jones_remote_admission_recovered_results r WHERE r.admission_id=a.id AND json_extract(r.result_json,'$.outcome') IN ('created','refused','not_created')))
-      OR (${view}='done' AND (a.status IN ('denied','cancelled') OR (a.status='dispatched' AND
-        (e.outcome IN ('success','failure') OR EXISTS (SELECT 1 FROM jones_remote_admission_recovered_results r WHERE r.admission_id=a.id AND json_extract(r.result_json,'$.outcome') IN ('created','refused','not_created')))))))
+      OR (${view}='unresolved' AND ${unresolved})
+      OR (${view}='done' AND ${done}))
       AND (${cursor?.id ?? null} IS NULL OR a.created_at < ${cursor?.createdAt ?? ""}
         OR (a.created_at=${cursor?.createdAt ?? ""} AND a.id < ${cursor?.id ?? ""}))
       ORDER BY a.created_at DESC,a.id DESC LIMIT ${limit + 1}`;
+    // `failedAdmissions` is retained for compatibility: it counts failed dispatches, which now
+    // live in Done and no longer in Current.
     const totals = (yield* sql<{
       currentHeldAdmissions: number;
       blockedHeldAdmissions: number;
       inFlightAdmissions: number;
       failedAdmissions: number;
       unresolvedAdmissions: number;
+      doneAdmissions: number;
     }>`SELECT
       COALESCE(SUM(a.status='held' AND b.admission_id IS NULL),0) AS currentHeldAdmissions,
       COALESCE(SUM(a.status='held' AND b.admission_id IS NOT NULL),0) AS blockedHeldAdmissions,
       COALESCE(SUM(a.status IN ('passed','approved','dispatching')),0) AS inFlightAdmissions,
-      COALESCE(SUM(e.outcome='failure'),0) AS failedAdmissions,
-      COALESCE(SUM(e.outcome='unknown' AND NOT EXISTS (SELECT 1 FROM jones_remote_admission_recovered_results r WHERE r.admission_id=a.id AND json_extract(r.result_json,'$.outcome') IN ('created','refused','not_created'))),0) AS unresolvedAdmissions
+      COALESCE(SUM(a.status='dispatched' AND e.outcome='failure'),0) AS failedAdmissions,
+      COALESCE(SUM(${unresolved}),0) AS unresolvedAdmissions,
+      COALESCE(SUM(${done}),0) AS doneAdmissions
       FROM jones_remote_admissions a LEFT JOIN jones_remote_admission_blocked_marks b ON b.admission_id=a.id
       LEFT JOIN jones_remote_admission_extensions e ON e.admission_id=a.id
       WHERE ${ownerRequest}`)[0]!;
@@ -147,8 +156,9 @@ export const makeReviewProjection = (sql: SqlClient.SqlClient) => {
         access.flatMap((g) => (g.destination_thread_id ? [g.destination_thread_id] : [])),
       ),
     );
+    const { doneAdmissions, ...reportedTotals } = totals;
     const counts: ReviewCounts = {
-      ...totals,
+      ...reportedTotals,
       heldAdmissions: totals.currentHeldAdmissions + totals.blockedHeldAdmissions,
       activeAccessScopes: new Set(access.map((g) => g.managed_scope_id)).size,
       activeThreads: new Set(
@@ -169,17 +179,11 @@ export const makeReviewProjection = (sql: SqlClient.SqlClient) => {
             id: last.id,
           })
         : null;
-    const doneCount = (yield* sql<{ n: number }>`SELECT COUNT(*) n FROM jones_remote_admissions a
-      LEFT JOIN jones_remote_admission_extensions e ON e.admission_id=a.id
-      WHERE ${ownerRequest} AND (a.status IN ('denied','cancelled') OR (a.status='dispatched' AND (e.outcome IN ('success','failure')
-      OR EXISTS (SELECT 1 FROM jones_remote_admission_recovered_results r WHERE r.admission_id=a.id
-        AND json_extract(r.result_json,'$.outcome') IN ('created','refused','not_created')))))`)[0]!
-      .n;
     const retainedRecordCount =
       view === "done"
-        ? doneCount
+        ? doneAdmissions
         : view === "current"
-          ? counts.currentHeldAdmissions + counts.failedAdmissions
+          ? counts.currentHeldAdmissions
           : view === "blocked"
             ? counts.blockedHeldAdmissions
             : view === "inflight"

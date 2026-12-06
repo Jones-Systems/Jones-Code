@@ -1,6 +1,9 @@
 import { useEffect, useState, useSyncExternalStore, type FocusEvent } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
-import type { ReviewState } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
+import {
+  refreshPinnedRows,
+  type ReviewState,
+} from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import { retainedReviewControllerFor, useReviewController } from "./reviewRuntime";
 
 const noSubscription = () => () => {};
@@ -31,7 +34,9 @@ export function useFrozenRows<T>(rows: readonly T[], key: (item: T) => string) {
   const [focus, setFocus] = useState(false);
   const [pinned, setPinned] = useState<readonly T[]>([]);
   const frozen = pointer || focus;
-  const shown = frozen ? pinned : rows;
+  // Membership and order stay pinned, but each row that is still live shows its latest value, so a
+  // hovered or focused row never keeps a stale outcome. A row that left `rows` keeps its snapshot.
+  const shown = frozen ? refreshPinnedRows(pinned, rows, key) : rows;
   return {
     rows: shown,
     frozen,
