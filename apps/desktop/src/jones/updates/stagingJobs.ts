@@ -900,6 +900,7 @@ async function handleReferenced(updatesRoot: string, handle: string): Promise<bo
   // Manual installs are a sibling store, not warm update transactions. Unknown
   // or unfinished receipts pin staging rather than making their payload disposable.
   const manualRoot = NodePath.join(NodePath.dirname(updatesRoot), "jones-manual-installs");
+  const activeGeneration = await readActiveGeneration(NodePath.dirname(updatesRoot), device);
   for (const entry of await boundedEntries(manualRoot, device)) {
     const directory = NodePath.join(manualRoot, entry);
     await ownedDirectory(directory, device);
@@ -920,14 +921,24 @@ async function handleReferenced(updatesRoot: string, handle: string): Promise<bo
       if (Buffer.byteLength(raw) > MAX_RECORD_BYTES)
         throw new Error("Manual receipt exceeds its bound.");
       const receipt = nativeReferenceObject(JSON.parse(raw));
-      if (JSON.stringify(receipt).includes(handle)) return true;
+      const mentioned = JSON.stringify(receipt).includes(handle);
       if (
         !HANDLE.test(entry) ||
         receipt.protocol !== 1 ||
         receipt.operation !== "manual-install" ||
         receipt.transactionId !== entry
-      )
+      ) {
+        if (mentioned) return true;
         throw new Error("Unknown manual install binding; staging cleanup held.");
+      }
+      // A settled launch that a later install superseded no longer consumes its
+      // candidate stage; the receipt itself stays as install lineage.
+      const superseded =
+        receipt.phase === "launched" &&
+        receipt.recoveryReserveCleanup !== "held" &&
+        activeGeneration !== undefined &&
+        activeGeneration !== entry;
+      if (mentioned && !superseded) return true;
       if (receipt.phase !== "launched")
         throw new Error("Unfinished manual installation; staging cleanup held.");
     } finally {
@@ -935,6 +946,30 @@ async function handleReferenced(updatesRoot: string, handle: string): Promise<bo
     }
   }
   return false;
+}
+
+/** The active generation, or undefined when it cannot be read: then every receipt pins. */
+async function readActiveGeneration(runtime: string, device: number): Promise<string | undefined> {
+  try {
+    const file = await NodeFSP.open(
+      NodePath.join(runtime, "jones-active-install.json"),
+      NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW,
+    );
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.uid !== process.getuid?.() || info.dev !== device)
+        return undefined;
+      if (info.size > MAX_RECORD_BYTES) return undefined;
+      const value = nativeReferenceObject(JSON.parse(await file.readFile("utf8")));
+      return typeof value.generation === "string" && value.generation !== ""
+        ? value.generation
+        : undefined;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return undefined;
+  }
 }
 
 type Identity = { readonly dev: number; readonly ino: number; readonly uid: number };

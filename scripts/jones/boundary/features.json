@@ -851,6 +851,7 @@
       "tests": [
         "apps/desktop/src/jones/updates/backgroundPreparationPolicy.test.ts",
         "apps/desktop/src/jones/updates/backgroundPreparation.test.ts",
+        "apps/desktop/src/jones/updates/stageSweep.test.ts",
         "apps/desktop/src/jones/updates/stagingJobs.test.ts",
         "apps/desktop/src/jones/updates/stagingWorkerClient.test.ts",
         "apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts",
@@ -3704,12 +3705,14 @@
       "id": "install-retention",
       "tests": [
         "apps/desktop/src/jones/updates/installRetention.test.ts",
+        "apps/desktop/src/jones/updates/installRetentionGc.test.ts",
         "scripts/jones/updates/install-retention.node-test.mjs",
         "apps/desktop/src/jones/updates/stagingJobs.test.ts",
+        "apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts",
         "packages/contracts/src/settings.test.ts",
         "apps/web/src/components/settings/StorageSettings.browser.test.tsx"
       ],
-      "scope": "C10 manual-install transitive recovery closure, exact-plan retention under the existing activation/admission/startup lock, per-candidate identity and generation comparison, durable intent and held partial effects. Retained external app bundles and launcher generations remain held for unknown consumers. Shared settings/schema/UI edits add propose-default and explicit retire plus optional capability negotiation. The small launcher hooks only publish bounded proposals under launcher ownership and the staging lock. No next-install admission relaxation, native receipt rewrite, runtime adoption, operational disposal authority or external bundle removal. Protocol fixtures use real source functions and CLI contention with synthetic native boundaries; Node/Python source evidence is distinct from packaged macOS acceptance."
+      "scope": "C10 manual-install transitive recovery closure, exact-plan retention under the existing activation/admission/startup lock, per-candidate identity and generation comparison, durable intent and held partial effects. Retained external app bundles and launcher generations remain held for unknown consumers. Shared settings/schema/UI edits add propose-default and explicit retire plus optional capability negotiation. The small launcher hooks only publish bounded proposals under launcher ownership and the staging lock. No next-install admission relaxation or runtime adoption. R1 adds bounded external bundle retirement only for launched manual receipts strictly older than the intact newest rollback pair and outside every material pin, with a durable per-receipt audit sidecar instead of a receipt rewrite; their database copies retire through the existing exact-plan database route. Automatic post-start GC approves only the helper-published plan by SHA-256 and only under explicit retire; holds and failures are recorded diagnostics. Native disk preflight reports free space, live database, candidate app and clone/copy budgets with a plain-English capacity warning. Protocol fixtures use real source functions and CLI contention with synthetic native boundaries; Node/Python source evidence is distinct from packaged macOS acceptance."
     },
     {
       "id": "conversation-workspace",
