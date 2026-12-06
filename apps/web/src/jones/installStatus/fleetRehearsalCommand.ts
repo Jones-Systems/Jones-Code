@@ -177,10 +177,9 @@ export type RehearsalEffect =
   /** Installs a newer build on the Laptop outside any plan, then runs the manual-install closeout. */
   | { readonly kind: "manual-install-closeout" }
   /**
-   * L1's ahead follower: the host receives a stale Laptop report for the plan target, then
-   * its launcher runs a newer build and the restarted server's follow loop wakes once.
+   * Arms L1's ahead-follower transition just before the next operation start reaches that host.
    */
-  | { readonly kind: "follower-runs-newer"; readonly label: RehearsalLabel };
+  | { readonly kind: "arm-follower-runs-newer"; readonly label: RehearsalLabel };
 
 /** The L1 fault proxy's rules, as `faultProxy.ts` defines them. */
 export type RehearsalFaultRule = {
@@ -233,7 +232,12 @@ export interface RehearsalFollowerEvidence {
 }
 
 let active:
-  | { readonly fleet: Fleet; readonly modules: FleetModules; laptopStaged: boolean }
+  | {
+      readonly fleet: Fleet;
+      readonly modules: FleetModules;
+      laptopStaged: boolean;
+      followerRunsNewerOnStart?: RehearsalLabel;
+    }
   | undefined;
 
 const requireFleet = () => {
@@ -414,21 +418,9 @@ async function applyEffect(current: NonNullable<typeof active>, effect: Rehearsa
       await fleet.laptop.restart();
       return;
     }
-    case "follower-runs-newer": {
-      const endpoint = fleet.endpoint(effect.label);
-      const { host } = endpoint;
-      await followerOf(endpoint).fleet("leader", {
-        enrollmentId: host.enrollment.enrollmentId,
-        environmentId: host.environmentId,
-        repository: FLEET.repository,
-        committedSource: FLEET.target.sourceSha,
-        committedTree: FLEET.target.sourceTree,
-      });
-      await host.setInstalled(FLEET.newer.sourceSha);
-      await host.restart();
-      await host.follow();
+    case "arm-follower-runs-newer":
+      current.followerRunsNewerOnStart = effect.label;
       return;
-    }
   }
 }
 
@@ -538,10 +530,30 @@ export async function installRehearsalCommand(
     case "observe":
       return followerView(endpointFor(requireFleet().fleet, operation.environmentId));
     case "operation": {
-      const follower = followerOf(endpointFor(requireFleet().fleet, operation.environmentId));
+      const current = requireFleet();
+      const endpoint = endpointFor(current.fleet, operation.environmentId);
+      const follower = followerOf(endpoint);
       switch (operation.action) {
-        case "operationStart":
+        case "operationStart": {
+          const { host } = endpoint;
+          if (current.followerRunsNewerOnStart === host.profile.label) {
+            delete current.followerRunsNewerOnStart;
+            const { FLEET } = current.modules.fleet;
+            // The browser has passed beforeSend. Expire the stale hold before the host
+            // receives the queued download, while the host still has no work in flight.
+            await follower.fleet("leader", {
+              enrollmentId: host.enrollment.enrollmentId,
+              environmentId: host.environmentId,
+              repository: FLEET.repository,
+              committedSource: FLEET.target.sourceSha,
+              committedTree: FLEET.target.sourceTree,
+            });
+            await host.setInstalled(FLEET.newer.sourceSha);
+            await host.restart();
+            await host.follow();
+          }
           return follower.start(operation.input);
+        }
         case "operationFence":
           return follower.fence(operation.input);
         case "operationRead":
