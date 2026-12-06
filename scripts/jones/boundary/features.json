@@ -4412,6 +4412,14 @@
         "apps/mobile/src/jones/threadVisits/RoutedThreadMetadata.test.tsx",
         "apps/mobile/src/jones/threadVisits/useFocusedRoutedArrivalDwell.test.tsx"
       ]
+    },
+    {
+      "id": "worktree-publish",
+      "scope": "Cross-environment worktree publish requests: deterministic owner Git preflight, fast-forward clean branch push, non-destructive two-tree WIP snapshot push to a transfer ref with secret/ignore/untracked safeguards, snapshot vs takeover split-brain custody fence and reclaim, per-link publish policies, requester MCP tools, and Requests approval UI.",
+      "tests": [
+        "apps/server/src/jones/worktreePublish/WorktreePublish.test.ts",
+        "apps/web/src/jones/worktreePublish/WorktreePublishSection.browser.test.tsx"
+      ]
     }
   ]
 }

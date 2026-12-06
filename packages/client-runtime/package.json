@@ -7,6 +7,10 @@
       "types": "./src/jones/workspaceInspection/state.ts",
       "import": "./src/jones/workspaceInspection/state.ts"
     },
+    "./jones/worktreePublish": {
+      "types": "./src/jones/worktreePublish/http.ts",
+      "import": "./src/jones/worktreePublish/http.ts"
+    },
     "./pull-request-diff-fold": {
       "types": "./src/pullRequestDiffFold.ts",
       "default": "./src/pullRequestDiffFold.ts"
