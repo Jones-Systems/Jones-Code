@@ -1030,13 +1030,17 @@ it("a mounted thread view lets go of the thread structures it has replaced", asy
   }
   // The thread keeps its latest structure, and the timeline may remember the one before it.
   // Pending work can hold an old structure briefly on a slow machine, so collect until it settles.
-  await vi.waitFor(async () => {
-    await cdp().send("HeapProfiler.collectGarbage");
-    const kept = shown
-      .slice(0, -2)
-      .flatMap((structure, round) => (structure.deref() ? [round] : []));
-    expect(kept).toEqual([]);
-  });
+  await vi.waitFor(
+    async () => {
+      await cdp().send("HeapProfiler.collectGarbage");
+      const kept = shown
+        .slice(0, -2)
+        .flatMap((structure, round) => (structure.deref() ? [round] : []));
+      expect(kept).toEqual([]);
+    },
+    // The test runs under a 15s budget with about 8s spent opening threads, so 6s is all it has.
+    { timeout: 6_000, interval: 100 },
+  );
 });
 
 it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel", async () => {

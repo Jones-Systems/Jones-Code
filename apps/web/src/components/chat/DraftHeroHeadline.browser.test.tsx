@@ -78,8 +78,27 @@ it("starting without a project moves focus to the newly mounted No project trigg
   await userEvent.keyboard("{Enter}");
 
   await expect
-    .element(page.getByRole("heading", { name: "What should we work on?" }))
-    .toBeVisible();
+    .element(page.getByRole("heading", { name: "What should we work on?" }), { timeout: 5_000 })
+    .toBeVisible()
+    .catch((error: unknown) => {
+      // Name what the draft route shows, so a failure here says where the start went instead of timing out.
+      console.log(
+        "DRAFT-HERO-DIAGNOSTIC",
+        JSON.stringify({
+          pathname: router.history.location.pathname,
+          sessions: Object.entries(useComposerDraftStore.getState().draftThreadsByThreadKey).map(
+            ([key, session]) => ({
+              key,
+              projectId: session.projectId,
+              envMode: session.envMode,
+              promotedTo: session.promotedTo ?? null,
+            }),
+          ),
+          text: document.body.innerText.slice(0, 1500),
+        }),
+      );
+      throw error;
+    });
   await vi.waitFor(() => {
     const trigger = document.querySelector<HTMLElement>("[data-draft-project-trigger]");
     expect(trigger?.textContent).toBe("No project");

@@ -2798,7 +2798,19 @@ describe("orchestration v2 provider switching", () => {
                 (checkpoint.appRunOrdinal ?? 0) === keptOrdinal && checkpoint.status === "ready",
             );
             if (keptCheckpoint === undefined) {
-              return yield* Effect.die("Expected a checkpoint after the first turn.");
+              return yield* Effect.die(
+                `Expected a checkpoint after the first turn. ${JSON.stringify({
+                  keptOrdinal,
+                  runs: beforeRollback.runs,
+                  checkpoints: beforeRollback.checkpoints.map((checkpoint) => ({
+                    ordinalWithinScope: checkpoint.ordinalWithinScope,
+                    appRunOrdinal: checkpoint.appRunOrdinal,
+                    status: checkpoint.status,
+                    scopeId: checkpoint.scopeId,
+                    runId: checkpoint.runId,
+                  })),
+                })}`,
+              );
             }
             yield* orchestrator.dispatch({
               type: "checkpoint.rollback",

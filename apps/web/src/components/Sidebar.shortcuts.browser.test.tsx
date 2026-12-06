@@ -135,7 +135,19 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(second.id)));
   await userEvent.click(composer);
   await userEvent.keyboard("{Control>}e{/Control}");
-  await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(third.id)));
+  await vi
+    .waitFor(() => expect(router.history.location.pathname).toBe(path(third.id)))
+    .catch((error: unknown) => {
+      // Name the rows the sidebar listed, so a miss says which thread the traversal skipped.
+      console.log(
+        "SHORTCUT-DIAGNOSTIC",
+        JSON.stringify({
+          pathname: router.history.location.pathname,
+          rows: document.querySelector('nav[aria-label="Threads"]')?.textContent ?? null,
+        }),
+      );
+      throw error;
+    });
   await userEvent.click(composer);
   await userEvent.keyboard("{Control>}q{/Control}");
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(second.id)));
