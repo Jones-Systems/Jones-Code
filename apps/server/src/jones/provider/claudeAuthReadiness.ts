@@ -1,12 +1,19 @@
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 
+/** Set only for an explicit credential reload, such as Settings Refresh after signing in again. */
+export const RetryProviderAuthOnRefresh = Context.Reference<boolean>(
+  "jones/provider/RetryProviderAuthOnRefresh",
+  { defaultValue: () => false },
+);
+
 /**
  * A Claude instance's readiness comes from its initialization probe, which sees that credentials
  * exist but cannot tell that the API has stopped accepting them. A turn that ends on a definitive
- * authentication failure is the only evidence of that, so it is kept here and overrides the probe's
- * `ready` until something shows the credentials work again.
+ * authentication failure is evidence of that, so it overrides the probe's `ready` until a turn
+ * verifies the credentials or a probe observes a sign-in change or explicit retry.
  */
 export interface ClaudeAuthFailureEvidence {
   /** The sign-in guidance the failed turn already showed. */
@@ -84,6 +91,11 @@ export interface ClaudeAuthReadiness {
   readonly activeFailure: (
     probe: ClaudeAuthProbeObservation,
   ) => Effect.Effect<ClaudeAuthFailureEvidence | undefined>;
+  /** Capture the failure before I/O so an explicit retry can clear it with a fresh observation. */
+  readonly prepareProbe: Effect.Effect<{
+    readonly needsFreshCapabilities: boolean;
+    readonly activeFailure: ClaudeAuthReadiness["activeFailure"];
+  }>;
 }
 
 /**
@@ -116,17 +128,21 @@ export const makeClaudeAuthReadiness = Effect.fn("ClaudeAuthReadiness.make")(fun
       const first = yield* Ref.modify(evidence, (current) =>
         current === undefined
           ? ([true, { message: outcome.message, observedAt, accountKey: undefined }] as const)
-          : ([false, current] as const),
+          : // A repeat failure supersedes the evidence an in-flight sign-in retry may clear.
+            ([false, { ...current }] as const),
       );
       // The next failed turn of an instance already known to be failing adds nothing to recheck.
       if (first) yield* recheckInBackground;
     },
   );
 
-  const activeFailure: ClaudeAuthReadiness["activeFailure"] = (probe) =>
+  const resolveActiveFailure = (
+    probe: ClaudeAuthProbeObservation,
+    retriedEvidence?: ClaudeAuthFailureEvidence,
+  ) =>
     Ref.modify(evidence, (current) => {
       if (current === undefined) return [undefined, current] as const;
-      if (probe.signedOut) return [undefined, undefined] as const;
+      if (probe.signedOut || current === retriedEvidence) return [undefined, undefined] as const;
       const key = accountKey(probe);
       if (current.accountKey === undefined) {
         const recorded = { ...current, accountKey: key };
@@ -137,5 +153,20 @@ export const makeClaudeAuthReadiness = Effect.fn("ClaudeAuthReadiness.make")(fun
         : ([undefined, undefined] as const);
     });
 
-  return { report, activeFailure } satisfies ClaudeAuthReadiness;
+  const prepareProbe = Effect.gen(function* () {
+    const retryAuth = yield* RetryProviderAuthOnRefresh;
+    const retriedEvidence = retryAuth ? yield* Ref.get(evidence) : undefined;
+    return {
+      needsFreshCapabilities: retriedEvidence !== undefined,
+      // Only a completed probe may clear the failure, and only the failure this retry started with.
+      activeFailure: (probe: ClaudeAuthProbeObservation) =>
+        resolveActiveFailure(probe, retriedEvidence),
+    };
+  });
+
+  return {
+    report,
+    activeFailure: (probe) => resolveActiveFailure(probe),
+    prepareProbe,
+  } satisfies ClaudeAuthReadiness;
 });

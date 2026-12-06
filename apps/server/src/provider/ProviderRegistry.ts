@@ -38,6 +38,7 @@ import * as ServerConfig from "../config.ts";
 import { refreshPathFromLoginShell, refreshWindowsPath } from "../os-jank.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
+import { RetryProviderAuthOnRefresh } from "../jones/provider/claudeAuthReadiness.ts";
 import { makeCatalogCachePublication } from "../jones/provider/catalog/cachePublication.ts";
 import { hasAuthoritativeEmptyModelOptions } from "../jones/provider/catalog/modelOptions.ts";
 import {
@@ -856,14 +857,21 @@ export const layer = Layer.effect(
     const refreshAllInFlightRef = yield* Ref.make<Option.Option<RefreshAllCompletion>>(
       Option.none(),
     );
+    const authRefreshAllInFlightRef = yield* Ref.make<Option.Option<RefreshAllCompletion>>(
+      Option.none(),
+    );
 
     // What the last full pass could see; a later manifest fetch does not reach providers by itself.
     const probedManifestUpdatedAt = yield* Ref.make(initialManifest.updatedAt);
 
     const refreshAll = Effect.fn("refreshAll")(function* () {
       yield* refreshHostPath;
+      // A background pass cannot stand in for a user asking to retry credentials.
+      const inFlightRef = (yield* RetryProviderAuthOnRefresh)
+        ? authRefreshAllInFlightRef
+        : refreshAllInFlightRef;
       const claimed = yield* Ref.modify(
-        refreshAllInFlightRef,
+        inFlightRef,
         (
           inFlight,
         ): readonly [
@@ -896,7 +904,7 @@ export const layer = Layer.effect(
           ),
           Effect.asVoid,
           Effect.onExit((exit) =>
-            Ref.set(refreshAllInFlightRef, Option.none()).pipe(
+            Ref.set(inFlightRef, Option.none()).pipe(
               Effect.andThen(Deferred.done(claimed.completion, exit)),
             ),
           ),
@@ -929,7 +937,9 @@ export const layer = Layer.effect(
       instanceId?: ProviderInstanceId,
     ) {
       yield* instanceRegistryMutator.reloadSecrets(instanceId);
-      return yield* instanceId === undefined ? refresh() : refreshInstance(instanceId);
+      return yield* (instanceId === undefined ? refreshAll() : refreshInstance(instanceId)).pipe(
+        Effect.provideService(RetryProviderAuthOnRefresh, true),
+      );
     });
 
     // Only instances whose CLI was not found are rebuilt; installed ones may have live sessions.

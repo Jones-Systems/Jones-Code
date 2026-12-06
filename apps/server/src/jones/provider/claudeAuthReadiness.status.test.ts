@@ -11,7 +11,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 
 import { checkClaudeProviderStatus } from "../../provider/ClaudeProvider.ts";
-import { makeClaudeAuthReadiness } from "./claudeAuthReadiness.ts";
+import { makeClaudeAuthReadiness, RetryProviderAuthOnRefresh } from "./claudeAuthReadiness.ts";
 
 const SIGN_IN = "Claude could not authenticate. Run `claude auth login`.";
 const settings = Schema.decodeSync(ClaudeSettings)({});
@@ -78,18 +78,21 @@ const signedOut = capabilities({ tokenSource: "none" });
 
 const check = (
   readiness: Effect.Success<ReturnType<typeof makeClaudeAuthReadiness>>,
-  probe: ReturnType<typeof signedIn> = signedIn(),
+  probe: Effect.Effect<Effect.Success<ReturnType<typeof signedIn>> | undefined> = signedIn(),
 ) =>
-  checkClaudeProviderStatus(
-    settings,
-    () => probe,
-    { ANTHROPIC_BASE_URL: "" },
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    readiness.activeFailure,
-  );
+  Effect.gen(function* () {
+    const authProbe = yield* readiness.prepareProbe;
+    return yield* checkClaudeProviderStatus(
+      settings,
+      () => probe,
+      { ANTHROPIC_BASE_URL: "" },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      authProbe.activeFailure,
+    );
+  });
 
 describe("Claude readiness after an authentication failure", () => {
   it.effect("moves a ready instance to unauthenticated when its turn fails on authentication", () =>
@@ -125,6 +128,60 @@ describe("Claude readiness after an authentication failure", () => {
       assert.equal((yield* check(readiness)).status, "error");
       yield* readiness.report({ _tag: "verified" });
       assert.equal((yield* check(readiness)).status, "ready");
+    }).pipe(Effect.scoped, Effect.provide(providers)),
+  );
+
+  it.effect("recovers after a same-account sign-in and explicit Settings refresh", () =>
+    Effect.gen(function* () {
+      const readiness = yield* makeClaudeAuthReadiness({ recheck: Effect.void });
+      const initial = yield* check(readiness);
+      assert.equal(initial.status, "ready");
+
+      yield* readiness.report({ _tag: "failed", message: SIGN_IN });
+      const failed = yield* check(readiness);
+      assert.equal(failed.status, "error");
+      assert.equal(failed.auth.status, "unauthenticated");
+      assert.equal((yield* check(readiness)).auth.status, "unauthenticated");
+
+      const refreshed = yield* check(readiness).pipe(
+        Effect.provideService(RetryProviderAuthOnRefresh, true),
+      );
+      assert.equal(refreshed.status, "ready");
+      assert.equal(refreshed.auth.status, "authenticated");
+      assert.equal(refreshed.auth.email, initial.auth.email);
+      assert.equal((yield* check(readiness)).status, "ready");
+
+      yield* readiness.report({ _tag: "failed", message: SIGN_IN });
+      assert.equal((yield* check(readiness)).auth.status, "unauthenticated");
+    }).pipe(Effect.scoped, Effect.provide(providers)),
+  );
+
+  it.effect("preserves failure evidence when a refresh has no account observation", () =>
+    Effect.gen(function* () {
+      const readiness = yield* makeClaudeAuthReadiness({ recheck: Effect.void });
+      yield* readiness.report({ _tag: "failed", message: SIGN_IN });
+      assert.equal((yield* check(readiness)).status, "error");
+
+      const refreshed = yield* check(readiness, Effect.undefined).pipe(
+        Effect.provideService(RetryProviderAuthOnRefresh, true),
+      );
+      assert.equal(refreshed.auth.status, "unknown");
+      assert.equal((yield* check(readiness)).auth.status, "unauthenticated");
+    }).pipe(Effect.scoped, Effect.provide(providers)),
+  );
+
+  it.effect("preserves an authentication failure reported during a refresh", () =>
+    Effect.gen(function* () {
+      const readiness = yield* makeClaudeAuthReadiness({ recheck: Effect.void });
+      const report = readiness.report({ _tag: "failed", message: SIGN_IN });
+      yield* report;
+      assert.equal((yield* check(readiness)).status, "error");
+
+      const refreshed = yield* check(readiness, report.pipe(Effect.andThen(signedIn()))).pipe(
+        Effect.provideService(RetryProviderAuthOnRefresh, true),
+      );
+      assert.equal(refreshed.status, "error");
+      assert.equal(refreshed.auth.status, "unauthenticated");
     }).pipe(Effect.scoped, Effect.provide(providers)),
   );
 

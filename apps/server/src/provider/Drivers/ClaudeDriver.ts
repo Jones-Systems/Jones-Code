@@ -309,13 +309,19 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Effect.map((result) => result.capabilities),
     );
 
+    // A sign-in retry must reach the CLI. It cannot recover readiness from cached account data.
+    const refreshCapabilities = Cache.invalidateAll(capabilitiesProbeCache).pipe(
+      Effect.andThen(Ref.set(lastGoodCapabilities, undefined)),
+      Effect.andThen(resolveCapabilities),
+    );
+
     const checkProvider = catalogService.refreshInBackground.pipe(
       Effect.andThen(
-        modelCatalog.pipe(
-          Effect.flatMap((catalog) =>
+        Effect.all([modelCatalog, authReadiness.prepareProbe]).pipe(
+          Effect.flatMap(([catalog, authProbe]) =>
             checkClaudeProviderStatus(
               effectiveConfig,
-              () => resolveCapabilities,
+              () => (authProbe.needsFreshCapabilities ? refreshCapabilities : resolveCapabilities),
               processEnv,
               stateDir,
               catalog,
@@ -332,7 +338,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                   Effect.provideService(FileSystem.FileSystem, fileSystem),
                   Effect.provideService(Path.Path, path),
                 ),
-              authReadiness.activeFailure,
+              authProbe.activeFailure,
             ),
           ),
           Effect.tap((provider) =>

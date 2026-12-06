@@ -34,6 +34,14 @@
     {
       "from": "apps/server/src/provider/Drivers/ClaudeDriver.ts",
       "to": "apps/server/src/jones/provider/claudeAuthReadiness.ts"
+    },
+    {
+      "from": "apps/server/src/provider/ProviderRegistry.ts",
+      "to": "apps/server/src/jones/provider/claudeAuthReadiness.ts"
+    },
+    {
+      "from": "apps/server/src/provider/ProviderRegistry.test.ts",
+      "to": "apps/server/src/jones/provider/claudeAuthReadiness.ts"
     }
   ]
 }
