@@ -4215,7 +4215,16 @@
         "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.replay.test.ts",
         "packages/effect-codex-app-server/src/client.test.ts"
       ],
-      "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does."
+      "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does. A reshaped item/completed is recovered the same way: the item id, type, text or command result and completion fields this build can read are kept, an unreadable status becomes failed, an unreadable completion time becomes the receive time, and an unknown item type or a missing required field is still dropped. The recovered notification must pass the strict schema before the adapter sees it."
+    },
+    {
+      "id": "codex-turn-silence",
+      "tests": [
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts",
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts"
+      ],
+      "scope": "A Codex turn that app-server acknowledged and then went completely quiet no longer keeps its thread busy forever. When the native thread sends no frame for 10 minutes, including frames this build cannot decode, the turn fails with codex_turn_silent and the actionable message to send the message again or restart Codex, and a best-effort turn/interrupt asks Codex to stop it. Every frame on the thread restarts the window. The window is held, never spent, while a server request waits on an approval or user answer, while a tool, command or unknown item is open, while a provider retry owns the turn's deadline, and while Stop is in progress; it restarts when the hold ends. A turn queued behind another on the thread is watched from its acknowledgement, and a subagent turn is not watched. The guard lives in a Jones module; the upstream adapter only feeds it frames, wraps server-request handlers and arms it when a root turn registers. The upstream adapter test that asserted an hour of silence left a turn open now expects the failed turn."
     },
     {
       "id": "claude-limit-notice",
@@ -4225,6 +4234,17 @@
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
       ],
       "scope": "A Claude 429 whose result is Claude Code's own limit sentence, such as \"You've hit your Fable limit · resets 9am (America/New_York)\", keeps that sentence as the failure message instead of the generic rate-limit text, adds that other Claude models may still be available when the limit names a model, and resolves the stated wall-clock reset in its IANA zone to the next such instant. That reset is used only when no structured rate-limit window reported one, so usage-limit recovery can arm; an unreadable reset, or one that passed within the last 15 minutes, stays unknown. Known window names never get the model hedge. The client still hides the provider's own sentence for window-named limits, now including dated resets, but keeps a model-named sentence visible because the recovery notice does not name the model. The adapter case stays in the upstream adapter test because it needs the adapter harness."
+    },
+    {
+      "id": "claude-silence-and-auth-readiness",
+      "tests": [
+        "apps/server/src/jones/provider/claudeSilenceWatch.test.ts",
+        "apps/server/src/jones/provider/claudeAuthReadiness.test.ts",
+        "apps/server/src/jones/provider/claudeAuthReadiness.status.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/provider/ProviderRegistry.test.ts"
+      ],
+      "scope": "A Claude turn that goes quiet before it makes progress is failed instead of left running. The prompt offer is inside the same ten-minute budget as the silence that follows it, so an offer that never returns fails the turn cleanly. A prompt echoed back as a root user frame, an ordinary status frame, and hook, init or queued frames no longer end the watch: only real progress (assistant or stream output, a tool result, a result, a compaction, an API retry, a started forked task) does. A request going out starts a fresh ten-minute budget, but one stretch with no progress ends at thirty minutes however many requests or routine frames restart the budget, and a new stretch begins only after real progress. Separately, a turn that ends on a definitive Claude authentication failure (the CLI's authentication_failed label with no API status or a 401, not 403, 429, 529, a network failure or an ordinary turn error) moves the instance from Ready to an unauthenticated error carrying the same sign-in guidance, and republishes the snapshot once in the background. The failure ends when a turn completes with a real model answer, when a probe finds the account signed out or signed in as a different account, or when the instance is rebuilt. Settings Refresh requests a fresh credential check and restores readiness after a same-account re-login. Background probes retain the failure, as does a refresh that cannot observe the account. A new authentication failure can invalidate readiness again. The integration cases stay in the upstream adapter and registry tests because they need those harnesses."
     },
     {
       "id": "claude-start-refusal",

@@ -58,6 +58,7 @@ import {
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
 import { checkClaudeProviderStatus, probeClaudeWorkspaceSnapshot } from "./ClaudeProvider.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import { RetryProviderAuthOnRefresh } from "../jones/provider/claudeAuthReadiness.ts";
 import * as ProcessAttribution from "../jones/resourceTelemetry/ProcessAttribution.ts";
 import * as AntigravityInstallation from "./AntigravityInstallation.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -185,6 +186,7 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
     readonly cwd: string;
     readonly result: Deferred.Deferred<ProviderWorkspaceSnapshot>;
   }>();
+  const onRefresh = yield* Ref.make(Effect.void);
   const makeInstance = Effect.gen(function* () {
     const rescans = yield* Queue.unbounded<string>();
     const reports = yield* Queue.unbounded<string>();
@@ -203,7 +205,7 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
             }),
           ),
         getSnapshot: Effect.succeed(provider),
-        refresh: Effect.succeed(provider),
+        refresh: Ref.get(onRefresh).pipe(Effect.flatten, Effect.as(provider)),
         streamChanges: Stream.empty,
         applyUsageLimits: () => Effect.void,
       },
@@ -229,7 +231,11 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
   yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
   const services = yield* Layer.build(
     ProviderRegistry.layer.pipe(
-      Layer.provide(layerUnusedMutator),
+      Layer.provide(
+        Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({
+          reloadSecrets: () => Effect.void,
+        }),
+      ),
       Layer.provideMerge(
         Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
           getInstance: (id) =>
@@ -289,6 +295,7 @@ const makeWorkspaceRescanHarness = Effect.gen(function* () {
     instances,
     changes,
     registry,
+    onRefresh,
     scans,
     nextScan,
     refresh,
@@ -3032,6 +3039,35 @@ it.layer(
           { mode: "auto", reason: "project-settings" },
         ]);
       }),
+    );
+
+    it.effect(
+      "gives a Claude Settings refresh its own credential check during a passive pass",
+      () =>
+        Effect.gen(function* () {
+          const h = yield* makeWorkspaceRescanHarness;
+          const passiveStarted = yield* Deferred.make<void>();
+          const releasePassive = yield* Deferred.make<void>();
+          const authChecks = yield* Ref.make(0);
+          yield* Ref.set(
+            h.onRefresh,
+            Effect.gen(function* () {
+              if (yield* RetryProviderAuthOnRefresh) {
+                yield* Ref.update(authChecks, (count) => count + 1);
+              } else {
+                yield* Deferred.succeed(passiveStarted, undefined);
+                yield* Deferred.await(releasePassive);
+              }
+            }),
+          );
+          yield* Effect.addFinalizer(() => Deferred.succeed(releasePassive, undefined));
+          const passive = yield* h.registry.refresh().pipe(Effect.forkChild);
+          yield* Deferred.await(passiveStarted);
+          yield* h.registry.reloadSecretsAndRefresh();
+          assert.equal(yield* Ref.get(authChecks), 1);
+          yield* Deferred.succeed(releasePassive, undefined);
+          yield* Fiber.join(passive);
+        }),
     );
 
     it.effect("rescans a requested cwd whose snapshot is still current", () =>
