@@ -6551,6 +6551,21 @@
       ]
     },
     {
+      "id": "jones-codex-turn-silence",
+      "tests": [
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts",
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts -t \"settles producer termination safely\" --maxWorkers=1 --no-file-parallelism",
+        "vp lint apps/server/src/jones/provider/codex/CodexTurnSilence.ts apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-claude-limit-notice",
       "tests": [
         "apps/server/src/jones/provider/claudeLimitNotice.test.ts",

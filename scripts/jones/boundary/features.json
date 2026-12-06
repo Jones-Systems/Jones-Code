@@ -4204,7 +4204,16 @@
         "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.replay.test.ts",
         "packages/effect-codex-app-server/src/client.test.ts"
       ],
-      "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does."
+      "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does. A reshaped item/completed is recovered the same way: the item id, type, text or command result and completion fields this build can read are kept, an unreadable status becomes failed, an unreadable completion time becomes the receive time, and an unknown item type or a missing required field is still dropped. The recovered notification must pass the strict schema before the adapter sees it."
+    },
+    {
+      "id": "codex-turn-silence",
+      "tests": [
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts",
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts"
+      ],
+      "scope": "A Codex turn that app-server acknowledged and then went completely quiet no longer keeps its thread busy forever. When the native thread sends no frame for 10 minutes, including frames this build cannot decode, the turn fails with codex_turn_silent and the actionable message to send the message again or restart Codex, and a best-effort turn/interrupt asks Codex to stop it. Every frame on the thread restarts the window. The window is held, never spent, while a server request waits on an approval or user answer, while a tool, command or unknown item is open, while a provider retry owns the turn's deadline, and while Stop is in progress; it restarts when the hold ends. A turn queued behind another on the thread is watched from its acknowledgement, and a subagent turn is not watched. The guard lives in a Jones module; the upstream adapter only feeds it frames, wraps server-request handlers and arms it when a root turn registers. The upstream adapter test that asserted an hour of silence left a turn open now expects the failed turn."
     },
     {
       "id": "claude-limit-notice",
