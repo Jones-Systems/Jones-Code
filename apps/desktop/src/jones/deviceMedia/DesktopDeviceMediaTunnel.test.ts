@@ -80,6 +80,7 @@ function fixture(options?: {
       stderr: Stream.empty,
       all: Stream.empty,
       exitCode: Deferred.await(exited),
+      exitStatus: Effect.map(Deferred.await(exited), (code) => ({ _tag: "Exited" as const, code })),
       isRunning: Effect.sync(running),
       kill,
       stdin: Sink.drain,

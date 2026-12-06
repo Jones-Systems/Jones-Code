@@ -626,6 +626,7 @@ describe("PreviewManager", () => {
                 attach: () => {},
                 detach: () => {},
                 setShown: () => {},
+                isShown: () => false,
                 setCaptureDrawn: () => {},
                 loadFailed: () => {},
                 humanStartedDownload: () => true,
