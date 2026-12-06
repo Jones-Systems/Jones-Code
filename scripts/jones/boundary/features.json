@@ -1888,7 +1888,7 @@
     {
       "id": "pairing-exchange",
       "tests": ["apps/server/src/jones/pairingExchange.test.ts"],
-      "scope": "One-time grant consumption commits with browser session or access token issuance and applicable Connect trust writes. The accepted shared auth integration retains existing grant checks, session methods, and Connect revocation serialization. The grant store publishes changes after commit, and Jones integration tests exercise retry, expiry, revocation, and concurrent exchange."
+      "scope": "One-time grant consumption commits with browser session or access token issuance and applicable Connect trust writes. The accepted shared auth integration retains existing grant checks, session methods, and Connect revocation serialization. Grant and session changes publish after commit. Session replacement uses the shared session store so WebSocket revocation readers observe committed rows. Jones integration tests cover reader visibility, rollback, retry, expiry, revocation, and concurrent exchange."
     },
     {
       "id": "launcher-commit-diagnostics",

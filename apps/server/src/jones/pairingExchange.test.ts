@@ -6,6 +6,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -17,14 +18,24 @@ import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { readerPoolOptions } from "./serverParallelism/persistenceOptions.ts";
 
 const configLayer = ServerConfig.layerTest(process.cwd(), { prefix: "jones-pairing-exchange-" });
-const layer = EnvironmentAuth.layer.pipe(
-  Layer.provideMerge(SqlitePersistence.layerMemory),
-  Layer.provideMerge(Layer.merge(ManagedPolicy.layerTest(), ServerSecretStore.layer)),
-  Layer.provide(ServerEnvironment.layerIdentity),
-  Layer.provideMerge(configLayer),
-  Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+const layerWithPersistence = <E, R>(persistence: Layer.Layer<SqlClient.SqlClient, E, R>) =>
+  EnvironmentAuth.layer.pipe(
+    Layer.provideMerge(persistence),
+    Layer.provideMerge(Layer.merge(ManagedPolicy.layerTest(), ServerSecretStore.layer)),
+    Layer.provide(ServerEnvironment.layerIdentity),
+    Layer.provideMerge(configLayer),
+    Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer)),
+  );
+const layer = layerWithPersistence(SqlitePersistence.layerMemory);
+const layerWithReader = layerWithPersistence(
+  Layer.unwrap(
+    Effect.map(ServerConfig.ServerConfig, ({ dbPath }) =>
+      SqlitePersistence.layerFromPath(dbPath, readerPoolOptions(2)),
+    ),
+  ),
 );
 
 const client = { deviceType: "desktop" } as const;
@@ -47,6 +58,87 @@ const exchangeWith = (
           method === "dpop" ? { proofKeyThumbprint } : undefined,
         )
         .pipe(Effect.map((result) => result.access_token));
+
+it.effect("publishes a replaced browser session only when the SQLite reader sees the commit", () =>
+  Effect.gen(function* () {
+    const auth = yield* EnvironmentAuth.EnvironmentAuth;
+    const sessions = yield* SessionStore.SessionStore;
+    const sql = yield* SqlClient.SqlClient;
+    const previous = yield* sessions.issue({ client });
+    const grant = yield* auth.createPairingLink();
+    const exchangeFinished = yield* Deferred.make<void>();
+    const allowCommit = yield* Deferred.make<void>();
+    const pullChange = yield* Stream.toPull(sessions.streamChanges.pipe(Stream.rechunk(1)));
+    const firstChange = yield* pullChange.pipe(Effect.forkChild({ startImmediately: true }));
+    const exchange = yield* sql
+      .withTransaction(
+        auth.createBrowserSession(grant.credential, client, previous.token).pipe(
+          Effect.tap(() => Deferred.succeed(exchangeFinished, undefined)),
+          Effect.tap(() => Deferred.await(allowCommit)),
+        ),
+      )
+      .pipe(Effect.forkChild({ startImmediately: true }));
+
+    yield* Deferred.await(exchangeFinished).pipe(
+      Effect.raceFirst(Fiber.join(exchange).pipe(Effect.asVoid)),
+    );
+    // This read runs outside the writer transaction, through the same reader as socket auth.
+    expect((yield* sessions.verify(previous.token)).sessionId).toBe(previous.sessionId);
+    expect(firstChange.pollUnsafe()).toBeUndefined();
+    yield* Deferred.succeed(allowCommit, undefined);
+
+    expect(yield* Fiber.join(firstChange)).toEqual([
+      { type: "clientRemoved", sessionId: previous.sessionId },
+    ]);
+    expect(yield* Effect.flip(sessions.verify(previous.token))).toMatchObject({
+      _tag: "SessionTokenRevokedError",
+    });
+    const replacement = yield* sessions.verify((yield* Fiber.join(exchange)).sessionToken);
+    expect(yield* pullChange).toEqual([
+      expect.objectContaining({
+        type: "clientUpserted",
+        clientSession: expect.objectContaining({ sessionId: replacement.sessionId }),
+      }),
+    ]);
+  }).pipe(Effect.provide(layerWithReader)),
+);
+
+it.effect(
+  "discards browser re-pair session changes when the enclosing transaction rolls back",
+  () =>
+    Effect.gen(function* () {
+      const auth = yield* EnvironmentAuth.EnvironmentAuth;
+      const sessions = yield* SessionStore.SessionStore;
+      const sql = yield* SqlClient.SqlClient;
+      const previous = yield* sessions.issue({ client });
+      yield* sessions.markConnected(previous.sessionId);
+      const grant = yield* auth.createPairingLink();
+      const pullChanges = yield* Stream.toPull(sessions.streamChanges);
+      const firstChanges = yield* pullChanges.pipe(Effect.forkChild({ startImmediately: true }));
+
+      const rollback = "synthetic rollback after session replacement";
+      expect(
+        yield* sql
+          .withTransaction(
+            auth
+              .createBrowserSession(grant.credential, client, previous.token)
+              .pipe(Effect.andThen(Effect.fail(rollback))),
+          )
+          .pipe(Effect.flip),
+      ).toBe(rollback);
+      expect((yield* sessions.verify(previous.token)).sessionId).toBe(previous.sessionId);
+      const standalone = yield* sessions.issue({ client });
+      expect(yield* Fiber.join(firstChanges)).toEqual([
+        expect.objectContaining({
+          type: "clientUpserted",
+          clientSession: expect.objectContaining({ sessionId: standalone.sessionId }),
+        }),
+      ]);
+      expect(yield* sessions.listActive()).toContainEqual(
+        expect.objectContaining({ sessionId: previous.sessionId, connected: true }),
+      );
+    }).pipe(Effect.provide(layerWithReader)),
+);
 
 it.effect.each(["browser", "bearer", "dpop"] as const)(
   "retries %s pairing after a failed session write, then consumes the grant",
