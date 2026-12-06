@@ -53,7 +53,6 @@ import * as Latch from "effect/Latch";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, select } from "gt-react-native";
-import { m } from "../i18n/messages";
 
 import * as Dialog from "../components/ui/Dialog";
 import { m } from "../i18n/messages";
@@ -465,7 +464,6 @@ export const completeQueuedMessageDelivery = Effect.fn("ThreadOutbox.completeDel
   return "edited" as const;
 });
 
-/** Archived threads leave the shell as deleted ones do; only the server can tell them apart. */
 export const queuedMessageThreadExists = Effect.fn("ThreadOutbox.threadExists")(function* (
   queuedMessage: QueuedThreadMessage,
 ) {
@@ -480,27 +478,7 @@ export const queuedMessageThreadExists = Effect.fn("ThreadOutbox.threadExists")(
   return threads[queuedMessage.threadId] !== undefined;
 });
 
-export const removeAcknowledgedExistingThreadMessage = Effect.fn(
-  "ThreadOutbox.removeAcknowledgedMessage",
-)(function* (queuedMessage: QueuedThreadMessage, acknowledgedMessageIds: Set<MessageId>) {
-  yield* forgetCloudQueuedMessage(queuedMessage);
-  const removed = yield* storage("remove-acknowledged", queuedMessage.messageId, () =>
-    removeThreadOutboxMessage(queuedMessage),
-  ).pipe(
-    Effect.catch((error) =>
-      Effect.logWarning("[thread-outbox] failed to remove acknowledged queued message", {
-        environmentId: queuedMessage.environmentId,
-        threadId: queuedMessage.threadId,
-        messageId: queuedMessage.messageId,
-        error: error.cause,
-      }).pipe(Effect.as(false)),
-    ),
-  );
-  if (!removed) return yield* retryDelivery;
-  acknowledgedMessageIds.delete(queuedMessage.messageId);
-});
-
-/** Hands a new task edited after its launch back to the composer, then drops it from the queue. */
+/** Hands edits made after issuance back to the composer before dropping their queued copy. */
 export const recoverEditedCreationAfterDelivery = Effect.fn("ThreadOutbox.recoverEditedCreation")(
   function* (queuedMessage: QueuedThreadMessage) {
     const kept = currentQueuedMessage(queuedMessage);
@@ -1944,7 +1922,7 @@ export function createThreadOutboxDelivery(): {
       }
       if (deliveryAction === "remove") {
         if (creation !== undefined) {
-          // Edited since launch, or launched before a restart that lost the revision: hand it back.
+          // A reserved creation that now has a thread can hand its unsent text to that composer.
           return yield* recoverEditedCreationAfterDelivery(nextQueuedMessage);
         }
         if (yield* queuedMessageThreadExists(nextQueuedMessage)) {

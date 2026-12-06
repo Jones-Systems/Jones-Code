@@ -32,6 +32,15 @@ import {
 } from "@t3tools/client-runtime/state/thread-outbox";
 import * as Schema from "effect/Schema";
 
+import {
+  AUTO_ROUTING_OUTBOX_VERSION,
+  preparedUsesAutomaticAccounts,
+} from "../jones/accountRouting/outbox";
+import { resolveQueuedModelSelection } from "../jones/threadConfiguration/modelSelection";
+import {
+  QueuedThreadIssuance,
+  queuedThreadTurnMatches,
+} from "../jones/threadConfiguration/outboxDeliveryContract";
 export {
   resolveThreadOutboxDeliveryAction,
   shouldRetryThreadOutboxDelivery,
@@ -45,8 +54,8 @@ import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/compose
 import type { DraftComposerAttachment } from "../lib/composerImages";
 import { scopedThreadKey } from "../lib/scopedEntities";
 
-// v4 file-backed writes require native baselines with embedded readers and storage guards.
-const THREAD_OUTBOX_SCHEMA_VERSION = 4;
+// Keep writing the embedded baseline's format while accepting newer upstream rows.
+const THREAD_OUTBOX_SCHEMA_VERSION = 3;
 
 const QueuedThreadCreationSchema = Schema.Struct({
   projectId: ProjectId,

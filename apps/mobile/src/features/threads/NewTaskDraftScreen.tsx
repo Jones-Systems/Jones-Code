@@ -577,8 +577,7 @@ export function NewTaskDraftScreen(props: {
     flow.environments.find(
       (environment) => environment.environmentId === flow.selectedEnvironmentId,
     )?.environmentLabel ?? gt`Environment`;
-  const availableCurrentBranchName =
-    flow.availableBranches.find((branch) => branch.current)?.name ??
+  const availableDefaultBranchName =
     flow.availableBranches.find((branch) => branch.isDefault)?.name ??
     flow.availableBranches.find((branch) => branch.current && !branch.isRemote)?.name ??
     null;
@@ -794,10 +793,8 @@ export function NewTaskDraftScreen(props: {
         ? gt`Wait for the project clone to finish.`
         : flow.submitting
           ? gt`Starting the thread…`
-          : flow.workspaceMode === "worktree" &&
-              (!flow.isGitRepoKnown || (flow.isGitRepo && !flow.selectedBranchName))
-            ? gt`Choose a base branch before creating a worktree.`
-            : null
+          : (worktreeQueueBlockReason ??
+            (needsWorktreeBranch ? gt`Choose a base branch before creating a worktree.` : null))
       : gt`Wait for shared content to finish importing.`;
   const chooseProject = () => {
     if (isComposerInteractionLocked) {

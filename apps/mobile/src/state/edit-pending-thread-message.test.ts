@@ -60,9 +60,6 @@ vi.mock("./use-composer-drafts", () => ({
     state.draft = { ...state.draft, ...settings };
     return state.draft;
   },
-  updateComposerDraftSettings: (_key: string, patch: { readonly freshContext?: boolean }) => {
-    state.draft = { ...state.draft, ...patch };
-  },
   flushComposerDrafts: state.flush,
   undoComposerDraftMerge: async (_key: string, snapshot: typeof state.draft) => {
     state.draft = snapshot;
@@ -95,6 +92,8 @@ beforeEach(() => {
   state.dispatching = {};
   state.revision = 1;
   state.held = {};
+  state.loaded.mockResolvedValue(undefined);
+  state.mergePersist.mockResolvedValue(undefined);
   state.draft = { text: "Existing draft", attachments: [], freshContext: undefined };
   state.confirm.mockResolvedValue(true);
   state.remove.mockResolvedValue(true);

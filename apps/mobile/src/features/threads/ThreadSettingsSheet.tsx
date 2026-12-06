@@ -619,6 +619,9 @@ function ThreadSettingsSessionProvider(
       return;
     }
     if (pendingModel) {
+      if (!isAccountAutoOption(pendingModel)) {
+        rememberModelOptions(pendingModel.selection.instanceId, pendingModel.selection.model, next);
+      }
       setPendingModel({
         ...pendingModel,
         selection: { ...pendingModel.selection, options: next },

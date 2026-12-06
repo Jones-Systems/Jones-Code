@@ -1179,10 +1179,6 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
   const toolPresentation = resolveWorkEntryToolPresentation(row.workEntry, undefined, messages);
   const previewText =
     readTitle ?? row.groupStandIn?.label ?? workEntryRowLabel(row.workEntry, false, messages);
-  const questionDefinitions =
-    row.projectedItem.item.type === "user_input_request"
-      ? row.projectedItem.item.questions
-      : undefined;
   const answerPreview = row.workEntry.questionAnswer
     ? getQuestionAnswerPreview(
         row.workEntry.questionAnswer,

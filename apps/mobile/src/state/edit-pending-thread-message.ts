@@ -63,16 +63,12 @@ export async function editPendingThreadMessage(message: QueuedThreadMessage): Pr
     if (attachmentIds.size > PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
       throw new Error(m(msg("Remove attachments from the composer before editing this message.")));
     }
-    try {
-      await mergeComposerDraftContent(draftKey, message);
-    } finally {
-      rollback = { snapshot, merged: getComposerDraftSnapshot(draftKey) };
-    }
-    updateComposerDraftSettings(draftKey, {
-      ...(message.modelSelection ? { modelSelection: message.modelSelection } : {}),
-      ...(message.runtimeMode ? { runtimeMode: message.runtimeMode } : {}),
-      ...(message.interactionMode ? { interactionMode: message.interactionMode } : {}),
-      ...(message.freshContext ? { freshContext: true } : {}),
+    let mergedDraft = snapshot;
+    await mergeComposerDraftContent(draftKey, message, {
+      onMerged: (draft) => {
+        mergedDraft = retainComposerModelSelectionSnapshot(draft, snapshot);
+        rollback = { snapshot, merged: mergedDraft };
+      },
     });
     if (!canTransfer()) return false;
     const currentDraft = getComposerDraftSnapshot(draftKey);
@@ -87,6 +83,9 @@ export async function editPendingThreadMessage(message: QueuedThreadMessage): Pr
         : {}),
       ...(message.interactionMode && currentDraft.interactionMode === mergedDraft.interactionMode
         ? { interactionMode: message.interactionMode }
+        : {}),
+      ...(message.freshContext && currentDraft.freshContext === mergedDraft.freshContext
+        ? { freshContext: true as const }
         : {}),
     };
     const updated = updateComposerDraftSettings(draftKey, settings);

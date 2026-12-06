@@ -1,4 +1,17 @@
-import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
+import {
+  BearerConnectionProfile,
+  BearerConnectionTarget,
+  connectionRoutes,
+  entryWithRoutes,
+  EnvironmentRegistry,
+  PrimaryConnectionTarget,
+  RELAY_ROUTE_ID,
+  RelayConnectionTarget,
+  routesAfterRemoving,
+  type ConnectionCatalogEntry,
+} from "@t3tools/client-runtime/connection";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import { createEnvironmentThreadShellAtoms } from "@t3tools/client-runtime/state/threads";
 import {
   applyShellStreamEvent,
@@ -30,6 +43,10 @@ import {
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
   ProviderInstanceId,
+  ProviderInteractionMode,
+  ProviderOptionSelection,
+  RuntimeMode,
+  RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ShellSnapshot,
@@ -230,10 +247,38 @@ vi.mock("../features/sharing/incoming-share-storage", () => ({
 }));
 
 import type { DraftComposerAttachment } from "../lib/composerImages";
-import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import { retainComposerAttachmentFileForPreview } from "../lib/composerAttachmentPreviewRetention";
+import { preserveCloudDraftsAndRemoveEnvironments } from "../features/cloud/cloud-drafts";
+import { scopedThreadKey } from "../lib/scopedEntities";
+import {
+  collectComposerContextReferences,
+  formatComposerContextReference,
+} from "@t3tools/shared/composerContextReferences";
 import { appAtomRegistry } from "./atom-registry";
-import { moveQuestionAttachmentsToThread } from "./question-attachment-preparation";
-import { threadOutboxManager } from "./thread-outbox";
+import { startComposerDraftOperation } from "./composerDraftOperations";
+import { questionAttachmentDraftKey } from "./question-attachments";
+import {
+  moveQuestionAttachmentsToThread,
+  pickQuestionAttachments,
+  resolveQuestionImagePreparations,
+} from "./question-attachment-preparation";
+import { enqueueThreadOutboxMessage, threadOutboxManager } from "./thread-outbox";
+import { createThreadOutboxManager } from "./thread-outbox-manager";
+import { expoThreadOutboxStorage } from "./thread-outbox-storage";
+import { archiveAndClearCloudOutbox, clearThreadOutboxEnvironment } from "./thread-outbox-removal";
+import { withLaunchingThreads } from "./pending-thread-creation";
+import {
+  decodeQueuedThreadMessage,
+  QueuedThreadMessageSchema,
+  type QueuedThreadMessage,
+} from "./thread-outbox-model";
+import { decodePreparedThreadTurn } from "@t3tools/client-runtime/jones/preparedThreadTurn";
+import {
+  acceptedQueuedThreadDelivery,
+  observeQueuedThreadDelivery,
+  withIssuedQueuedThreadTurn,
+} from "../jones/threadConfiguration/outboxDelivery";
+import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import {
   appendComposerDraftAttachments,
   captureComposerDraftInsertion,
@@ -280,6 +325,225 @@ const DRAFT: ComposerDraft = {
   text: "hello",
   attachments: [],
 };
+
+// Embedded v1 composer document and v1–v4 outbox reader from 4ed713e00.
+const embeddedComposerDraft = Schema.Struct({
+  importedHistoryCorrelation: Schema.optional(Schema.String),
+  text: Schema.String,
+  context: Schema.optional(
+    Schema.Struct({
+      version: Schema.Literal(1),
+      records: ForwardCompatibleArray(ComposerContextRecord),
+    }),
+  ),
+  attachments: Schema.Array(DraftComposerAttachmentSchema),
+  importedShareIds: Schema.optional(Schema.Array(Schema.String)),
+  modelSelection: Schema.optional(ModelSelection),
+  runtimeMode: Schema.optional(RuntimeMode),
+  interactionMode: Schema.optional(ProviderInteractionMode),
+  freshContext: Schema.optional(Schema.Boolean),
+  workspaceSelection: Schema.optional(
+    Schema.Struct({
+      mode: Schema.Literals(["local", "worktree"]),
+      branch: Schema.NullOr(Schema.String),
+      worktreePath: Schema.NullOr(Schema.String),
+      startFromOrigin: Schema.optional(Schema.Boolean),
+      pullRequestReference: Schema.optional(Schema.String),
+      followsCurrentCheckout: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  project: Schema.optional(
+    Schema.Struct({ environmentId: EnvironmentId, projectId: ProjectId, createdAt: Schema.String }),
+  ),
+});
+const embeddedQueuedCreation =
+  QueuedThreadMessageSchema.fields.creation.schema.members[0].mapFields(
+    ({ repositories: _repositories, startsFromRepositoryDefaults: _defaults, ...fields }) => fields,
+  );
+const [embeddedAuto, embeddedRoot, embeddedExisting, currentWorktree] =
+  OrchestrationV2ThreadLaunchWorkspaceStrategy.members;
+const embeddedLaunchInput = OrchestrationV2ThreadLaunchInput.mapFields(
+  ({ accountRouting: _routing, ...fields }) => ({
+    ...fields,
+    workspaceStrategy: Schema.Union([
+      embeddedAuto,
+      embeddedRoot,
+      embeddedExisting,
+      currentWorktree.mapFields(({ repositories: _repositories, ...worktree }) => worktree),
+    ]),
+  }),
+);
+const embeddedPreparedTurn = Schema.Union([
+  Schema.Struct({
+    method: Schema.Literal(ORCHESTRATION_V2_WS_METHODS.launchThread),
+    payload: embeddedLaunchInput,
+  }),
+  Schema.Struct({
+    method: Schema.Literal(ORCHESTRATION_V2_WS_METHODS.dispatchCommand),
+    payload: OrchestrationV2Command,
+  }),
+]).check(
+  Schema.makeFilter((value) =>
+    value.method === ORCHESTRATION_V2_WS_METHODS.launchThread
+      ? value.payload.threadId !== undefined &&
+        value.payload.creationSource !== undefined &&
+        value.payload.generateTitle !== undefined &&
+        value.payload.initialMessage?.messageId !== undefined
+      : value.payload.type === "message.dispatch" &&
+        value.payload.createdBy === "user" &&
+        value.payload.dispatchMode.type !== "defer_start",
+  ),
+);
+const [embeddedUnissued, currentIssued] =
+  QueuedThreadMessageSchema.fields.issuance.schema.members[0].members;
+const embeddedQueuedMessage = QueuedThreadMessageSchema.mapFields(
+  ({ accountRouting: _routing, restoreToDraft: _restore, ...fields }) => ({
+    ...fields,
+    schemaVersion: Schema.Literals([1, 2, 3, 4]),
+    creation: Schema.optional(embeddedQueuedCreation),
+    issuance: Schema.optional(
+      Schema.Union([
+        embeddedUnissued,
+        currentIssued.mapFields((fields) => ({
+          ...fields,
+          prepared: Schema.toCodecJson(embeddedPreparedTurn),
+        })),
+      ]),
+    ),
+  }),
+);
+const decodeEmbeddedComposerDocument = Schema.decodeUnknownSync(
+  Schema.Struct({
+    schemaVersion: Schema.Literal(1),
+    drafts: Schema.Record(Schema.String, embeddedComposerDraft),
+    stickyModelSelection: Schema.optional(ModelSelection),
+    modelOptionMemory: Schema.optional(
+      Schema.Record(
+        Schema.String,
+        Schema.Record(Schema.String, Schema.Array(ProviderOptionSelection)),
+      ),
+    ),
+    cloudAccountId: Schema.optional(Schema.String),
+    signedOutDrafts: Schema.optional(
+      Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          drafts: Schema.Record(Schema.String, embeddedComposerDraft),
+          queuedMessages: Schema.Array(embeddedQueuedMessage),
+        }),
+      ),
+    ),
+  }),
+);
+
+function archivedAutoLaunch() {
+  const queued = {
+    environmentId: EnvironmentId.make("cloud-environment"),
+    threadId: ThreadId.make("auto-thread"),
+    messageId: MessageId.make("auto-message"),
+    commandId: CommandId.make("auto-command"),
+    text: "Start this task with Auto",
+    attachments: [],
+    modelSelection: {
+      instanceId: ProviderInstanceId.make("codex_personal"),
+      model: "gpt-5.4",
+    },
+    accountRouting: { mode: "auto" },
+    creation: {
+      projectId: ProjectId.make("project"),
+      workspaceMode: "local",
+      branch: null,
+      worktreePath: null,
+    },
+    issuance: { state: "unissued" },
+    createdAt: "2026-08-31T12:00:00.000Z",
+  } satisfies QueuedThreadMessage;
+  return withIssuedQueuedThreadTurn(
+    queued,
+    decodePreparedThreadTurn({
+      method: ORCHESTRATION_V2_WS_METHODS.launchThread,
+      payload: {
+        commandId: queued.commandId,
+        threadId: queued.threadId,
+        projectId: queued.creation.projectId,
+        title: "Auto launch",
+        creationSource: "mobile",
+        generateTitle: true,
+        accountRouting: queued.accountRouting,
+        modelSelection: queued.modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        workspaceStrategy: { type: "root" },
+        initialMessage: { messageId: queued.messageId, text: queued.text, attachments: [] },
+      },
+    }),
+  );
+}
+
+it.each(["picker open", "reading image"] as const)(
+  "recovers only accepted screenshots when a question is cancelled while %s",
+  async (stage) => {
+    const questionKey = questionAttachmentDraftKey(
+      EnvironmentId.make("environment"),
+      ThreadId.make("thread"),
+      RuntimeRequestId.make("input"),
+      "language",
+    );
+    const threadKey = "environment:thread";
+    const screenshot = {
+      canceled: false,
+      assets: [
+        {
+          uri: "file:///picker/screenshot.png",
+          fileName: "screenshot.png",
+          type: "image",
+          mimeType: "image/png",
+        },
+      ],
+    } as const;
+    const opened = Promise.withResolvers<void>();
+    const selection = Promise.withResolvers<typeof screenshot>();
+    const reading = Promise.withResolvers<void>();
+    const bytes = Promise.withResolvers<string>();
+    composerDraftFileMocks.readImage.mockImplementationOnce(() => {
+      reading.resolve();
+      return bytes.promise;
+    });
+    pickMedia.mockImplementationOnce(() => {
+      opened.resolve();
+      return selection.promise;
+    });
+    const picking = pickQuestionAttachments({
+      key: questionKey,
+      kind: "media",
+      isActive: () => true,
+      append: (attachments) => appendComposerDraftAttachments(questionKey, attachments),
+    });
+    if (stage === "reading image") {
+      selection.resolve(screenshot);
+      await Promise.race([reading.promise, picking]);
+    } else {
+      await Promise.race([opened.promise, picking]);
+    }
+    resolveQuestionImagePreparations(questionKey, threadKey);
+    selection.resolve(screenshot);
+    bytes.resolve("YWJj");
+    await picking;
+
+    expect(getComposerDraftSnapshot(questionKey).attachments).toEqual([]);
+    expect(getComposerDraftSnapshot(threadKey).attachments).toEqual(
+      stage === "picker open"
+        ? []
+        : [
+            expect.objectContaining({
+              type: "image",
+              name: "screenshot.png",
+              fileUri: "file:///documents/attachment.png",
+            }),
+          ],
+    );
+  },
+);
 
 afterEach(() => {
   vi.useRealTimers();
@@ -488,7 +752,72 @@ describe("mobile composer drafts", () => {
     },
   );
 
-  it("releases an inactive thread pick only after its queued model becomes durable", () => {
+  it("consumes the submitted pick after enqueue while preserving new draft content and settings", async () => {
+    const key = "environment-1:thread-1";
+    const pick = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
+    const submitted = updateComposerDraftSettings(key, { modelSelection: pick }).modelSelection;
+    expect(submitted).toEqual(pick);
+    clearComposerDraftContent(key, { deferAttachmentCleanup: true });
+    setComposerDraftText(key, "next unsent message");
+    updateComposerDraftSettings(key, { runtimeMode: "approval-required", interactionMode: "plan" });
+    consumeSubmittedComposerModelPick(key, submitted);
+    expect(getComposerDraftSnapshot(key)).toMatchObject({
+      text: "next unsent message",
+      runtimeMode: "approval-required",
+      interactionMode: "plan",
+    });
+    expect(getComposerDraftSnapshot(key).modelSelection).toBeUndefined();
+    await flushComposerDrafts();
+    const persisted = decodePersistedComposerState(
+      JSON.parse(composerDraftFileMocks.getDocument()),
+    );
+    expect(persisted.drafts[key]?.modelSelection).toBeUndefined();
+  });
+
+  it.each(["same", "different"])(
+    "preserves a later %s picker edit when the submitted pick is consumed",
+    (choice) => {
+      const key = "environment-1:thread-1";
+      const pick = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.5" };
+      const submitted = updateComposerDraftSettings(key, { modelSelection: pick }).modelSelection;
+      clearComposerDraftContent(key, { deferAttachmentCleanup: true });
+      const later = updateComposerDraftSettings(key, {
+        modelSelection: choice === "same" ? pick : { ...pick, model: "other-model" },
+      }).modelSelection;
+      expect(later).not.toBe(submitted);
+      consumeSubmittedComposerModelPick(key, submitted);
+      expect(getComposerDraftSnapshot(key).modelSelection).toBe(later);
+      consumeSubmittedComposerModelPick(key, undefined);
+      expect(getComposerDraftSnapshot(key).modelSelection).toBe(later);
+    },
+  );
+
+  it("retains a pick matching cached and live state until its enqueue is acknowledged", () => {
+    const environmentId = EnvironmentId.make("environment-1");
+    const threadId = ThreadId.make("thread-1");
+    const key = `${environmentId}:${threadId}`;
+    const h = modelReconciliationHarness(environmentId, threadId, "cached");
+    const pick = h.model();
+    updateComposerDraftSettings(key, { modelSelection: pick });
+    h.flush();
+    const before = getComposerDraftSnapshot(key);
+    expect(before.modelSelection).toEqual(pick);
+
+    for (const status of ["empty", "synchronizing", "cached"] as const) {
+      h.setStatus(status);
+      expect(getComposerDraftSnapshot(key)).toEqual(before);
+    }
+    h.update({ modelSelection: { ...pick, model: "remote-model" } }, "live");
+    expect(getComposerDraftSnapshot(key)).toEqual(before);
+    h.update({ modelSelection: pick }, "synchronizing");
+    expect(getComposerDraftSnapshot(key)).toEqual(before);
+    h.setStatus("live");
+    expect(getComposerDraftSnapshot(key)).toEqual(before);
+    consumeSubmittedComposerModelPick(key, before.modelSelection);
+    expect(appAtomRegistry.get(composerDraftsAtom)[key]).toBeUndefined();
+  });
+
+  it("releases an inactive thread pick only after its matching enqueue is acknowledged", () => {
     const environmentId = EnvironmentId.make("environment-1");
     const threadId = ThreadId.make("thread-1");
     const key = `${environmentId}:${threadId}`;
@@ -1186,6 +1515,539 @@ describe("mobile composer drafts", () => {
       expect(persisted.cloudDrafts.accountId).toBe("account-a");
     },
   );
+
+  it.each([false, true])(
+    "keeps Auto isolated across downgrade and restores the original issued command once (live row retained: %s)",
+    async (alreadyQueued) => {
+      const load = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+      const enqueue = vi.spyOn(threadOutboxManager, "enqueue");
+      onTestFinished(() => {
+        load.mockRestore();
+        enqueue.mockRestore();
+      });
+      const auto = archivedAutoLaunch();
+      const ordinary: QueuedThreadMessage = {
+        environmentId: auto.environmentId,
+        threadId: ThreadId.make("ordinary-thread"),
+        messageId: MessageId.make("ordinary-message"),
+        commandId: CommandId.make("ordinary-command"),
+        text: "Send later",
+        attachments: [],
+        createdAt: auto.createdAt,
+      };
+      const directKey = "direct-environment:direct-thread";
+      const cloudKey = `${auto.environmentId}:draft-thread`;
+      appAtomRegistry.set(composerDraftsAtom, { [directKey]: DRAFT, [cloudKey]: DRAFT });
+      appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {
+        queued: [auto, ordinary],
+      });
+      await archiveCloudComposerDrafts("owner", new Set([auto.environmentId]), [
+        auto.environmentId,
+      ]);
+
+      const siblingBeforeDowngrade = composerDraftFileMocks.getAutoArchive()!;
+      const archive = JSON.parse(siblingBeforeDowngrade);
+      expect(archive).toMatchObject({
+        schemaVersion: 1,
+        accounts: { owner: [{ schemaVersion: 5, accountRouting: { mode: "auto" } }] },
+      });
+      const main = decodeEmbeddedComposerDocument(JSON.parse(composerDraftFileMocks.getDocument()));
+      expect(main.drafts).toEqual({ [directKey]: DRAFT });
+      expect(main.signedOutDrafts?.owner?.drafts).toEqual({ [cloudKey]: DRAFT });
+      expect(main.signedOutDrafts?.owner?.queuedMessages).toEqual([
+        { ...ordinary, schemaVersion: 3 },
+      ]);
+      for (const schemaVersion of [1, 2, 3, 4]) {
+        const legacy = {
+          ...main,
+          signedOutDrafts: {
+            owner: { drafts: {}, queuedMessages: [{ ...ordinary, schemaVersion }] },
+          },
+        };
+        expect(
+          decodePersistedComposerState(legacy).cloudDrafts.signedOut.owner?.queuedMessages,
+        ).toEqual([ordinary]);
+      }
+      expect(() =>
+        decodeEmbeddedComposerDocument({
+          ...main,
+          signedOutDrafts: { owner: { drafts: {}, queuedMessages: archive.accounts.owner } },
+        }),
+      ).toThrow();
+
+      // The old app reads and rewrites the main file while the Auto archive is still on disk.
+      const edited = { text: "Edited on the older build", attachments: [] };
+      composerDraftFileMocks.setDocument({ ...main, drafts: { [directKey]: edited } });
+      const retained = observeQueuedThreadDelivery(auto, acceptedQueuedThreadDelivery(auto));
+      appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, {});
+      if (alreadyQueued) {
+        await threadOutboxManager.enqueue(retained);
+        enqueue.mockClear();
+      }
+      appAtomRegistry.set(composerDraftsAtom, {});
+      appAtomRegistry.set(composerCloudDraftsAtom, { accountId: null, signedOut: {} });
+      resetComposerDraftsLoadState();
+      await restoreCloudComposerDrafts("other-account");
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(composerDraftFileMocks.getAutoArchive()).toBe(siblingBeforeDowngrade);
+      expect(getComposerDraftSnapshot(directKey)).toEqual(edited);
+      expect(getComposerDraftSnapshot(cloudKey).text).toBe("");
+
+      await restoreCloudComposerDrafts("owner");
+      expect(
+        enqueue.mock.calls.filter(([message]) => message.messageId === auto.messageId),
+      ).toEqual(alreadyQueued ? [] : [[auto]]);
+      const restoredAuto = Object.values(
+        appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+      )
+        .flat()
+        .filter((message) => message.messageId === auto.messageId);
+      expect(restoredAuto).toEqual([alreadyQueued ? retained : auto]);
+      const queuedFile = composerDraftFileMocks.getQueuedMessage(auto.messageId)!;
+      expect(decodeQueuedThreadMessage(JSON.parse(queuedFile))).toEqual(
+        alreadyQueued ? retained : auto,
+      );
+      expect(getComposerDraftSnapshot(cloudKey)).toEqual(DRAFT);
+      expect(JSON.parse(composerDraftFileMocks.getAutoArchive()!)).toEqual({
+        schemaVersion: 1,
+        accounts: {},
+        restoredOwner: { accountId: "owner", environmentIds: [auto.environmentId] },
+      });
+
+      resetComposerDraftsLoadState();
+      await restoreCloudComposerDrafts("owner");
+      expect(enqueue).toHaveBeenCalledTimes(alreadyQueued ? 1 : 2);
+    },
+  );
+
+  it("clears the copied outbox revision and retains a newer issued Auto request", async () => {
+    const issued = archivedAutoLaunch();
+    const unissued = { ...issued, issuance: { state: "unissued" } } satisfies QueuedThreadMessage;
+    const other = {
+      ...unissued,
+      messageId: MessageId.make("unchanged-during-archive"),
+      commandId: CommandId.make("unchanged-during-archive"),
+    };
+    await threadOutboxManager.enqueue(unissued);
+    await threadOutboxManager.enqueue(other);
+    const revision = threadOutboxManager.revisionOf(unissued.messageId);
+    const environments = new Set([issued.environmentId]);
+    const release = beginCloudOutboxArchive(environments);
+    const issuance = Promise.withResolvers<boolean>();
+    composerDraftFileMocks.setOnWrite(() => {
+      composerDraftFileMocks.setOnWrite(null);
+      void threadOutboxManager.update(issued, revision).then(issuance.resolve, issuance.reject);
+    });
+    try {
+      await archiveCloudComposerDrafts("owner", environments, environments);
+      await expect(issuance.promise).resolves.toBe(true);
+      expect(JSON.parse(composerDraftFileMocks.getAutoArchive()!)).toMatchObject({
+        accounts: {
+          owner: [{ issuance: { state: "unissued" } }, { issuance: { state: "unissued" } }],
+        },
+      });
+
+      await clearThreadOutboxEnvironment(issued.environmentId);
+      expect(composerDraftFileMocks.getQueuedMessage(other.messageId)).toBeUndefined();
+      const queuedFile = composerDraftFileMocks.getQueuedMessage(issued.messageId)!;
+      expect(decodeQueuedThreadMessage(JSON.parse(queuedFile))).toEqual(issued);
+    } finally {
+      release();
+    }
+
+    await restoreCloudComposerDrafts("owner");
+    const restored = Object.values(
+      appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom),
+    ).flat();
+    expect(restored).toHaveLength(2);
+    expect(restored).toEqual(expect.arrayContaining([issued, other]));
+  });
+
+  it("archives a newer row before signing out and keeps it private to the original account", async () => {
+    const issued = archivedAutoLaunch();
+    const unissued = { ...issued, issuance: { state: "unissued" } } satisfies QueuedThreadMessage;
+    await threadOutboxManager.enqueue(unissued);
+    const environments = new Set([issued.environmentId]);
+    const release = beginCloudOutboxArchive(environments);
+    const revision = threadOutboxManager.revisionOf(issued.messageId);
+    const updated = Promise.withResolvers<boolean>();
+    composerDraftFileMocks.setOnWrite(() => {
+      composerDraftFileMocks.setOnWrite(null);
+      void threadOutboxManager.update(issued, revision).then(updated.resolve, updated.reject);
+    });
+    try {
+      await expect(enqueueThreadOutboxMessage(unissued)).rejects.toThrow();
+      await archiveAndClearCloudOutbox("owner", environments, [...environments]);
+      await expect(updated.promise).resolves.toBe(true);
+      expect(appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom)).toEqual({});
+      expect(composerDraftFileMocks.getQueuedMessage(issued.messageId)).toBeUndefined();
+      expect(JSON.parse(composerDraftFileMocks.getAutoArchive()!)).toMatchObject({
+        accounts: { owner: [{ issuance: { state: "issued" } }] },
+      });
+    } finally {
+      release();
+    }
+
+    await restoreCloudComposerDrafts("other");
+    expect(appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom)).toEqual({});
+    await restoreCloudComposerDrafts("owner");
+    expect(
+      Object.values(appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom)).flat(),
+    ).toEqual([issued]);
+  });
+
+  it.effect.each(["disconnected", "relay", "direct", "embedded rewrite"] as const)(
+    "preserves ownership after a disconnected restore and a second sign-out (%s)",
+    (route) =>
+      Effect.gen(function* () {
+        const auto = archivedAutoLaunch();
+        const model = auto.modelSelection!;
+        const explicit: QueuedThreadMessage = {
+          environmentId: auto.environmentId,
+          threadId: ThreadId.make("restored-explicit-thread"),
+          messageId: MessageId.make("restored-explicit-message"),
+          commandId: CommandId.make("restored-explicit-command"),
+          text: "Explicitly selected model",
+          modelSelection: model,
+          modelSelectionExplicit: true,
+          attachments: [],
+          createdAt: auto.createdAt,
+        };
+        const draftOnlyEnvironment = EnvironmentId.make("archived-draft-only-environment");
+        const draftKey = scopedThreadKey(draftOnlyEnvironment, ThreadId.make("private-draft"));
+        const pendingKey = `pending-task:${auto.messageId}`;
+        const draft = {
+          ...DRAFT,
+          text: "Private account A draft",
+          ...(route !== "embedded rewrite" && { automaticAccountModel: model }),
+        };
+        const relay = (environmentId: EnvironmentId): ConnectionCatalogEntry => ({
+          target: new RelayConnectionTarget({ environmentId, label: "Synthetic environment" }),
+          profile: Option.none(),
+          enabled: true,
+        });
+        const entries = yield* SubscriptionRef.make<
+          ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>
+        >(
+          new Map([
+            [auto.environmentId, relay(auto.environmentId)],
+            [draftOnlyEnvironment, relay(draftOnlyEnvironment)],
+          ]),
+        );
+        const registryFixture = {
+          entries,
+          removeRelayEnvironments: () =>
+            SubscriptionRef.update(
+              entries,
+              (current) =>
+                new Map(
+                  [...current].flatMap(([id, entry]) => {
+                    const remaining = routesAfterRemoving(connectionRoutes(entry), RELAY_ROUTE_ID);
+                    return remaining.length === 0
+                      ? []
+                      : [[id, entryWithRoutes(entry, remaining)] as const];
+                  }),
+                ),
+            ),
+        } satisfies Pick<
+          EnvironmentRegistry.EnvironmentRegistry["Service"],
+          "entries" | "removeRelayEnvironments"
+        >;
+        const registry = EnvironmentRegistry.EnvironmentRegistry.of(
+          registryFixture as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"],
+        );
+        const signOut = (accountId: string) =>
+          preserveCloudDraftsAndRemoveEnvironments(accountId).pipe(
+            Effect.provideService(EnvironmentRegistry.EnvironmentRegistry, registry),
+          );
+        const queuedAtom = threadOutboxManager.queuedMessagesByThreadKeyAtom;
+        const liveMessages = () => Object.values(appAtomRegistry.get(queuedAtom)).flat();
+        const launchingThreads = () =>
+          withLaunchingThreads({
+            threads: [],
+            launches: liveMessages(),
+            hiddenThreadKeys: new Set(),
+          });
+
+        yield* Effect.promise(() => restoreCloudComposerDrafts("account-a"));
+        appAtomRegistry.set(composerDraftsAtom, { [draftKey]: draft, [pendingKey]: draft });
+        yield* Effect.promise(() => threadOutboxManager.enqueue(auto));
+        yield* Effect.promise(() => threadOutboxManager.enqueue(explicit));
+        yield* signOut("account-a");
+        expect(yield* SubscriptionRef.get(entries)).toEqual(new Map());
+        expect(liveMessages()).toEqual([]);
+
+        yield* Effect.promise(() => restoreCloudComposerDrafts("account-a"));
+        expect(liveMessages()).toEqual(expect.arrayContaining([auto, explicit]));
+        expect(launchingThreads()).toEqual([
+          expect.objectContaining({ title: auto.text, modelSelection: model }),
+        ]);
+        expect(getComposerDraftSnapshot(draftKey)).toEqual(draft);
+        expect(appAtomRegistry.get(composerCloudDraftsAtom).signedOut).toEqual({});
+
+        if (route === "embedded rewrite") {
+          const embedded = decodeEmbeddedComposerDocument(
+            JSON.parse(composerDraftFileMocks.getDocument()),
+          );
+          expect(embedded.cloudAccountId).toBe("account-a");
+          expect(embedded).not.toHaveProperty("restoredCloudEnvironmentIds");
+          composerDraftFileMocks.setDocument(embedded);
+        }
+        const rehydratedOutbox = createThreadOutboxManager({
+          registry: appAtomRegistry,
+          storage: expoThreadOutboxStorage,
+        });
+        appAtomRegistry.set(queuedAtom, {});
+        appAtomRegistry.set(composerDraftsAtom, {});
+        appAtomRegistry.set(composerCloudDraftsAtom, { accountId: null, signedOut: {} });
+        resetComposerDraftsLoadState();
+        expect(yield* Effect.promise(() => rehydratedOutbox.load())).toBe(true);
+        appAtomRegistry.set(
+          queuedAtom,
+          appAtomRegistry.get(rehydratedOutbox.queuedMessagesByThreadKeyAtom),
+        );
+        yield* Effect.promise(() => waitForComposerDraftsLoaded());
+        expect(liveMessages()).toEqual(expect.arrayContaining([auto, explicit]));
+        expect(getComposerDraftSnapshot(pendingKey)).toEqual(draft);
+
+        const updatedExplicit = { ...explicit, text: "Edited after restore" };
+        expect(yield* Effect.promise(() => threadOutboxManager.update(updatedExplicit))).toBe(true);
+        if (route === "disconnected") {
+          composerDraftFileMocks.setArchiveWriteError(new Error("Synthetic archive write failure"));
+          expect(yield* Effect.flip(signOut("account-a"))).toMatchObject({
+            _tag: "CloudDraftArchiveError",
+          });
+          yield* Effect.promise(() =>
+            expect(restoreCloudComposerDrafts("account-b")).rejects.toThrow(),
+          );
+          expect(liveMessages()).toEqual(expect.arrayContaining([auto, updatedExplicit]));
+          composerDraftFileMocks.setArchiveWriteError(null);
+        } else if (route === "relay" || route === "direct") {
+          const relayEntry = relay(auto.environmentId);
+          const direct = {
+            connectionId: "explicit-direct",
+            environmentId: auto.environmentId,
+            label: "Paired direct route",
+          };
+          const entry =
+            route === "relay"
+              ? relayEntry
+              : {
+                  ...relayEntry,
+                  alternateRoutes: [
+                    {
+                      target: new BearerConnectionTarget(direct),
+                      profile: Option.some(
+                        new BearerConnectionProfile({
+                          ...direct,
+                          httpBaseUrl: "http://192.0.2.1/",
+                          wsBaseUrl: "ws://192.0.2.1/",
+                        }),
+                      ),
+                    },
+                  ],
+                };
+          yield* SubscriptionRef.set(entries, new Map([[auto.environmentId, entry]]));
+        }
+        yield* signOut("account-a");
+        yield* Effect.promise(() => restoreCloudComposerDrafts("account-b"));
+        expect(getComposerDraftSnapshot(draftKey).automaticAccountModel).toBeUndefined();
+        if (route === "direct") {
+          expect(liveMessages()).toEqual(expect.arrayContaining([auto, updatedExplicit]));
+          expect(getComposerDraftSnapshot(pendingKey)).toEqual(draft);
+        } else {
+          yield* SubscriptionRef.set(
+            entries,
+            new Map([[auto.environmentId, relay(auto.environmentId)]]),
+          );
+          expect(liveMessages()).toEqual([]);
+          expect(launchingThreads()).toEqual([]);
+          expect(getComposerDraftSnapshot(pendingKey).text).toBe("");
+          for (const message of [auto, updatedExplicit]) {
+            const mutate = vi.fn(() => message);
+            expect(
+              yield* Effect.promise(() => threadOutboxManager.modify(message.messageId, mutate)),
+            ).toBe(false);
+            expect(mutate).not.toHaveBeenCalled();
+            expect(composerDraftFileMocks.getQueuedMessage(message.messageId)).toBeUndefined();
+          }
+        }
+        expect(getComposerDraftSnapshot(draftKey).text).toBe("");
+
+        yield* signOut("account-b");
+        yield* Effect.promise(() => restoreCloudComposerDrafts("account-a"));
+        expect(liveMessages()).toHaveLength(2);
+        expect(liveMessages()).toEqual(expect.arrayContaining([auto, updatedExplicit]));
+        expect(getComposerDraftSnapshot(draftKey)).toEqual(draft);
+        expect(getComposerDraftSnapshot(pendingKey)).toEqual(draft);
+      }),
+  );
+
+  it.each(["manual", "auto", "untouched"] as const)(
+    "restores a coherent model selection with a %s live draft",
+    async (liveMode) => {
+      const environmentId = EnvironmentId.make("cloud-environment");
+      const key = `${environmentId}:selection-merge`;
+      const auto = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+      const manual = { instanceId: ProviderInstanceId.make("codex-other"), model: "gpt-5.5" };
+      const archivedSelection =
+        liveMode === "auto" ? { modelSelection: manual } : { automaticAccountModel: auto };
+      const liveSelection =
+        liveMode === "manual"
+          ? { modelSelection: manual }
+          : liveMode === "auto"
+            ? { automaticAccountModel: auto }
+            : {};
+      appAtomRegistry.set(composerDraftsAtom, { [key]: { ...DRAFT, ...archivedSelection } });
+      await archiveCloudComposerDrafts("owner", new Set([environmentId]), [environmentId]);
+      appAtomRegistry.set(composerDraftsAtom, {
+        [key]: { text: "new text", attachments: [], ...liveSelection },
+      });
+
+      await restoreCloudComposerDrafts("owner");
+      const restored = getComposerDraftSnapshot(key);
+      expect(restored.text).toBe("new text\n\nhello");
+      expect(restored.modelSelection).toEqual(liveMode === "manual" ? manual : undefined);
+      expect(restored.automaticAccountModel).toEqual(liveMode === "manual" ? undefined : auto);
+    },
+  );
+
+  it("keeps the live Auto row when the sibling archive write fails", async () => {
+    const load = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    onTestFinished(() => load.mockRestore());
+    const auto = archivedAutoLaunch();
+    appAtomRegistry.set(threadOutboxManager.queuedMessagesByThreadKeyAtom, { queued: [auto] });
+    const originalDraftsFile = composerDraftFileMocks.getDocument();
+    composerDraftFileMocks.setArchiveWriteError(new Error("Auto archive unavailable"));
+
+    const archive = () =>
+      archiveCloudComposerDrafts("owner", new Set([auto.environmentId]), [auto.environmentId]);
+    await expect(archive()).rejects.toMatchObject({
+      operation: "write",
+      fileName: "signed-out-auto-account-outbox.json",
+    });
+    expect(composerDraftFileMocks.getAutoArchive()).toBeUndefined();
+    expect(composerDraftFileMocks.getDocument()).toBe(originalDraftsFile);
+    expect(appAtomRegistry.get(threadOutboxManager.queuedMessagesByThreadKeyAtom)).toEqual({
+      queued: [auto],
+    });
+
+    composerDraftFileMocks.setArchiveWriteError(null);
+    await archive();
+    expect(JSON.parse(composerDraftFileMocks.getAutoArchive()!)).toMatchObject({
+      accounts: { owner: [{ commandId: auto.commandId, schemaVersion: 5 }] },
+    });
+  });
+
+  it("fails sign-out preservation before cleanup if a durable backup cannot be written", async () => {
+    const load = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    onTestFinished(() => load.mockRestore());
+    await waitForComposerDraftsLoaded();
+    appAtomRegistry.set(composerDraftsAtom, { "environment-1:thread-1": DRAFT });
+    composerDraftFileMocks.setWriteError(new Error("Storage is full"));
+    await expect(
+      archiveCloudComposerDrafts("account-a", new Set([EnvironmentId.make("environment-1")]), [
+        EnvironmentId.make("environment-1"),
+      ]),
+    ).rejects.toThrow();
+    expect(
+      appAtomRegistry.get(composerCloudDraftsAtom).signedOut["account-a"]?.drafts[
+        "environment-1:thread-1"
+      ],
+    ).toEqual(DRAFT);
+    expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+    composerDraftFileMocks.setWriteError(null);
+    await archiveCloudComposerDrafts(null, new Set([EnvironmentId.make("environment-1")]), [
+      EnvironmentId.make("environment-1"),
+    ]);
+    expect(
+      decodePersistedComposerState(JSON.parse(composerDraftFileMocks.getDocument())).cloudDrafts
+        .signedOut["account-a"]?.drafts["environment-1:thread-1"],
+    ).toEqual(DRAFT);
+  });
+
+  it.each(["file", "image"] as const)(
+    "keeps a removed %s until both preview and a share copy finish",
+    async (type) => {
+      const outboxLoad = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+      onTestFinished(() => outboxLoad.mockRestore());
+      const name = type === "image" ? "photo.png" : "recording.mp4";
+      const fileName = `33333333-3333-4333-8333-333333333333-${name}`;
+      const metadata = {
+        id: "file-preview",
+        name,
+        mimeType: type === "image" ? "image/png" : "video/mp4",
+        sizeBytes: 42,
+        fileUri: `file:///private/var/mobile/Containers/Data/Application/11111111-1111-4111-8111-111111111111/Documents/t3-composer-attachments/${fileName}`,
+      };
+      const file =
+        type === "image"
+          ? { ...metadata, type, previewUri: metadata.fileUri }
+          : { ...metadata, type };
+      const currentFile = {
+        ...file,
+        fileUri: `file:///var/mobile/Containers/Data/Application/22222222-2222-4222-8222-222222222222/Documents/t3-composer-attachments/${fileName}`,
+      };
+      const releasePlayback = retainComposerAttachmentFileForPreview(file);
+      const releaseShareCopy = retainComposerAttachmentFileForPreview(currentFile);
+      onTestFinished(releasePlayback);
+      onTestFinished(releaseShareCopy);
+
+      await releaseUnusedComposerAttachmentFiles([currentFile]);
+      expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+
+      releasePlayback();
+      releasePlayback();
+      await releaseUnusedComposerAttachmentFiles([file]);
+      expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+
+      const deleted = Promise.withResolvers<void>();
+      composerAttachmentCleanupMocks.remove.mockImplementationOnce(async () => {
+        deleted.resolve();
+        return undefined;
+      });
+      releaseShareCopy();
+      await deleted.promise;
+
+      expect(composerAttachmentCleanupMocks.remove.mock.calls).toEqual([[currentFile.fileUri]]);
+    },
+  );
+
+  it("preserves a preview opened while cleanup is checking the incoming inbox", async () => {
+    const outboxLoad = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);
+    onTestFinished(() => outboxLoad.mockRestore());
+    const file = {
+      id: "file-opening-preview",
+      type: "file" as const,
+      name: "recording.mp4",
+      mimeType: "video/mp4",
+      sizeBytes: 42,
+      fileUri: "file:///documents/t3-composer-attachments/recording.mp4",
+    };
+    const ownershipReadStarted = Promise.withResolvers<void>();
+    const ownershipRead = Promise.withResolvers<[]>();
+    incomingShareStorageMocks.load.mockImplementationOnce(() => {
+      ownershipReadStarted.resolve();
+      return ownershipRead.promise;
+    });
+
+    const cleanup = releaseUnusedComposerAttachmentFiles([file]);
+    await ownershipReadStarted.promise;
+    const release = retainComposerAttachmentFileForPreview(file);
+    onTestFinished(release);
+    ownershipRead.resolve([]);
+    await cleanup;
+    expect(composerAttachmentCleanupMocks.remove).not.toHaveBeenCalled();
+
+    const deleted = Promise.withResolvers<void>();
+    composerAttachmentCleanupMocks.remove.mockImplementationOnce(async () => {
+      deleted.resolve();
+      return undefined;
+    });
+    release();
+    await deleted.promise;
+    expect(composerAttachmentCleanupMocks.remove.mock.calls).toEqual([[file.fileUri]]);
+  });
 
   it("removes an unreferenced local file and its pending upload", async () => {
     const outboxLoad = vi.spyOn(threadOutboxManager, "load").mockResolvedValue(true);

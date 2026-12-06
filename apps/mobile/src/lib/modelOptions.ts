@@ -381,6 +381,7 @@ export function buildModelOptions(
       providerInstanceId,
       projectId,
       includeHidden,
+      defaultModelSelection,
     );
   }
   let byArguments = modelOptionsCache.get(config);
@@ -393,6 +394,7 @@ export function buildModelOptions(
     providerInstanceId ?? null,
     projectId,
     includeHidden,
+    defaultModelSelection ?? null,
   ]);
   let options = byArguments.get(key);
   if (!options) {
@@ -402,6 +404,7 @@ export function buildModelOptions(
       providerInstanceId,
       projectId,
       includeHidden,
+      defaultModelSelection,
     );
     byArguments.set(key, options);
   }
@@ -414,6 +417,7 @@ function computeModelOptions(
   providerInstanceId: ModelSelection["instanceId"] | undefined,
   projectId: ProjectId | null,
   includeHidden: boolean,
+  defaultModelSelection?: ModelSelection | null | undefined,
 ): ReadonlyArray<ModelOption> {
   const options = new Map<string, ModelOption>();
   const lockedProvider = config?.providers.find(

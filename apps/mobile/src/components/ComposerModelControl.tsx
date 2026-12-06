@@ -42,8 +42,13 @@ export function ComposerModelControl(props: {
         m,
       ).label
     : "";
-  const badge = props.modelOption?.providerBadge;
-  const label = props.modelOption?.label ?? props.selection?.model ?? gt`Choose model`;
+  const badge =
+    props.automaticAccountLabel === undefined ? props.modelOption?.providerBadge : undefined;
+  const label =
+    props.automaticAccountLabel ??
+    props.modelOption?.label ??
+    props.selection?.model ??
+    gt`Choose model`;
   const providerNameLabel = badge
     ? providerInstanceNameLabel({
         provider: props.modelOption?.providerDriver,

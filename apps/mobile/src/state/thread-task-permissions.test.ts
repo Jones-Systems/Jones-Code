@@ -334,6 +334,50 @@ describe("mobile task permissions", () => {
     expect(state.clearDraft).toHaveBeenCalledOnce();
   });
 
+  it("preserves a draft changed during an approval reply and never sends it to the parent", async () => {
+    state.grantedEnvironments.add("secondary");
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    const beforeDispatch = async () => {
+      state.draft = { ...state.draft, text: "New feedback" };
+      return "responded" as const;
+    };
+    expect(await composer.onSendMessage(undefined, beforeDispatch)).toBeNull();
+    expect(state.enqueue).not.toHaveBeenCalled();
+    expect(state.clearDraft).not.toHaveBeenCalled();
+    expect(state.draft.text).toBe("New feedback");
+  });
+  it.each([false, true])(
+    "rechecks permission after the approval wait before sending (imported=%s)",
+    async (imported) => {
+      state.grantedEnvironments.add("secondary");
+      if (imported) {
+        state.projection = {
+          ...v2Projection,
+          thread: { ...v2Projection.thread, historyOrigin: "v1_import" },
+        };
+      }
+      const composer = useThreadComposerState(NO_SIDE_CHATS);
+      let release!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const beforeDispatch = vi.fn(async () => {
+        await waiting;
+        return true;
+      });
+      const result = composer.onSendMessage(undefined, beforeDispatch);
+      expect(beforeDispatch).toHaveBeenCalledTimes(1);
+      state.grantedEnvironments.delete("secondary");
+      release();
+      expect(await result).toBeNull();
+      expect(state.draft.text).toBe("Keep my draft");
+      expect(state.clearDraft).not.toHaveBeenCalled();
+      expect(state.enqueue).not.toHaveBeenCalled();
+      expect(state.prepareImportedHistory).not.toHaveBeenCalled();
+      expect(state.getImportedHistoryChoice).not.toHaveBeenCalled();
+    },
+  );
+
   it("keeps a connected read-only task's draft instead of queueing it with another environment's grant", async () => {
     const composer = useThreadComposerState(NO_SIDE_CHATS);
     expect(await composer.onSendMessage()).toBeNull();
@@ -343,6 +387,63 @@ describe("mobile task permissions", () => {
     expect(state.getImportedHistoryChoice).not.toHaveBeenCalled();
     composer.onChangeDraftMessage("Edited locally");
     expect(state.draft.text).toBe("Edited locally");
+  });
+
+  it("prepares an imported history review with the uploaded attachment", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.pendingRequests = { approvals: [], userInputs: [] };
+    state.projection = {
+      ...v2Projection,
+      thread: { ...v2Projection.thread, historyOrigin: "v1_import" },
+    };
+    state.draft = {
+      ...state.draft,
+      attachments: [
+        { id: "shot", type: "image", name: "shot.png" } as DraftComposerImageAttachment,
+      ],
+    };
+    const review = vi.fn(async () => undefined);
+    state.getImportedHistoryChoice.mockReturnValueOnce({
+      hydrate: async () => undefined,
+      snapshot: () => ({ pending: false }),
+      review,
+    });
+    const prepared = { threadId: "thread", commandId: "command", message: {} };
+    state.prepareImportedHistory.mockResolvedValueOnce(AsyncResult.success(prepared));
+
+    expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBeNull();
+
+    expect(state.prepareImportedHistory).toHaveBeenCalledExactlyOnceWith({
+      environmentId: "secondary",
+      input: expect.objectContaining({
+        threadId: "thread",
+        message: expect.objectContaining({
+          text: "Keep my draft",
+          attachments: [expect.objectContaining({ id: "uploaded-shot" })],
+        }),
+      }),
+    });
+    expect(review).toHaveBeenCalledExactlyOnceWith(
+      { type: "message", command: { ...prepared, modelSelectionExplicit: false } },
+      "secondary:thread:message",
+      expect.any(Function),
+    );
+    expect(state.enqueue).not.toHaveBeenCalled();
+    expect(state.clearDraft).not.toHaveBeenCalled();
+  });
+
+  it("keeps an armed fresh session for the message after an approval redirect", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.freshPending = true;
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    expect(await composer.onSendMessage(undefined, async () => true)).toBe("message");
+    expect(state.enqueue).toHaveBeenLastCalledWith(
+      expect.not.objectContaining({ freshContext: true }),
+    );
+    expect(state.setFreshPending).not.toHaveBeenCalled();
+    expect(await composer.onSendMessage()).toBe("message");
+    expect(state.enqueue).toHaveBeenLastCalledWith(expect.objectContaining({ freshContext: true }));
+    expect(state.setFreshPending).toHaveBeenCalledWith("secondary:thread", false);
   });
 
   it("compacts a stale thread before sending unless kept or a fresh session is armed", async () => {
@@ -650,7 +751,7 @@ describe("mobile task permissions", () => {
         [image],
         expect.anything(),
       );
-      await useSelectedThreadRequests().onSubmitUserInput();
+      await useSelectedThreadRequests().onSubmitUserInput(requestId);
       expect(state.answer).toHaveBeenCalledWith({
         environmentId: "secondary",
         input: { threadId: "thread", requestId: "input", answers: { language: "TypeScript" } },

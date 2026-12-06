@@ -336,47 +336,6 @@ export function useSelectedThreadRequests() {
       })
     : null;
 
-  const onSelectUserInputOption = (
-    requestId: RuntimeRequestId,
-    question: ThreadUserInputQuestion,
-    value: string,
-  ) => {
-    if (!selectedThreadShell) {
-      return;
-    }
-
-    const requestKey = userInputDraftKey(
-      selectedThreadShell.environmentId,
-      selectedThreadShell.id,
-      requestId,
-    );
-    // The option replaces the custom answer, which can be attachments alone. Left on the
-    // question they would be sent with the option, so they move to the thread's own draft,
-    // and the option is not taken while they cannot: still being prepared, or no room.
-    if (question.allowCustomAnswer !== false) {
-      const key = questionAttachmentDraftKey(
-        selectedThreadShell.environmentId,
-        selectedThreadShell.id,
-        requestId,
-        question.id,
-      );
-      if ((appAtomRegistry.get(questionAttachmentPreparationAtom)[key] ?? 0) > 0) {
-        Dialog.alert(m(msg("Attachments are not ready")));
-        return;
-      }
-      if (
-        !moveQuestionAttachmentsToThread(
-          key,
-          scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id),
-        )
-      ) {
-        Dialog.alert(m(msg("Too many attachments")));
-        return;
-      }
-    }
-    setUserInputDraftOption(requestKey, question, value);
-  };
-
   const onChangeUserInputCustomAnswer = (
     requestId: RuntimeRequestId,
     questionId: string,
@@ -541,6 +500,30 @@ export function useSelectedThreadRequests() {
       requestId,
     );
     if (appAtomRegistry.get(requestActionStateAtom)[requestKey]?.attempt) return;
+    // The option replaces the custom answer, which can be attachments alone. Left on the
+    // question they would be sent with the option, so they move to the thread's own draft,
+    // and the option is not taken while they cannot: still being prepared, or no room.
+    if (currentQuestion.allowCustomAnswer !== false) {
+      const key = questionAttachmentDraftKey(
+        selectedThreadShell.environmentId,
+        selectedThreadShell.id,
+        requestId,
+        currentQuestion.id,
+      );
+      if ((appAtomRegistry.get(questionAttachmentPreparationAtom)[key] ?? 0) > 0) {
+        Dialog.alert(m(msg("Attachments are not ready")));
+        return;
+      }
+      if (
+        !moveQuestionAttachmentsToThread(
+          key,
+          scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id),
+        )
+      ) {
+        Dialog.alert(m(msg("Too many attachments")));
+        return;
+      }
+    }
     const notes = supportsUserResponseAnswerNotes(activePendingUserInput.responseCapability);
     const draft = setUserInputDraftOption(requestKey, currentQuestion, value, notes);
     if (currentQuestion.multiSelect) return;

@@ -7,6 +7,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
+import type { DraftComposerFileAttachment } from "../lib/composerImages";
 
 import {
   buildPendingNewTasks,
@@ -118,6 +119,82 @@ describe("buildPendingNewTasks", () => {
     expect(tasks).toHaveLength(5);
     expect(new Set(tasks.map((task) => task.environmentId))).toEqual(
       new Set(["syncing", "read-only", "retrying", "offline", "sending"]),
+    );
+  });
+
+  it("exposes a held Auto launch and its outbox row until the destination supports it", () => {
+    const automatic = {
+      ...queuedCreation("sending"),
+      accountRouting: { mode: "auto" },
+      issuance: { state: "unissued" },
+    } satisfies QueuedThreadMessage;
+    const { environmentId } = automatic;
+    const baseGate = {
+      connectedEnvironmentIds: new Set([environmentId]),
+      operableEnvironmentIds: new Set([environmentId]),
+      shellStatuses: new Map([[environmentId, "live"]] as const),
+      retryingMessageIds: {},
+    };
+    const input = { queuedMessages: [automatic, queuedCreation("sending")], drafts: {} };
+
+    expect(
+      buildPendingNewTasks({
+        ...input,
+        sendGate: { ...baseGate, automaticAccountEnvironmentIds: new Set() },
+      }),
+    ).toEqual([
+      expect.objectContaining({
+        kind: "pending",
+        key: `pending-task:${automatic.messageId}`,
+        environmentId,
+        message: automatic,
+      }),
+    ]);
+    expect(
+      buildPendingNewTasks({
+        ...input,
+        sendGate: { ...baseGate, automaticAccountEnvironmentIds: new Set([environmentId]) },
+      }),
+    ).toEqual([]);
+  });
+
+  it("titles an offline attachment-only creation by its attachment count", () => {
+    const file = (id: string): DraftComposerFileAttachment => ({
+      id,
+      type: "file",
+      name: `${id}.txt`,
+      mimeType: "text/plain",
+      sizeBytes: 1,
+      fileUri: `file:///${id}.txt`,
+    });
+    const offline = (id: string, text: string, attachments: DraftComposerFileAttachment[]) => ({
+      ...queuedCreation("offline"),
+      messageId: MessageId.make(id),
+      text,
+      attachments,
+    });
+    const tasks = buildPendingNewTasks({
+      queuedMessages: [
+        offline("one", "", [file("a")]),
+        offline("two", "", [file("a"), file("b")]),
+        offline("text", "Fix the build", [file("a"), file("b")]),
+      ],
+      drafts: {},
+      sendGate: {
+        connectedEnvironmentIds: new Set(),
+        operableEnvironmentIds: new Set(),
+        automaticAccountEnvironmentIds: new Set(),
+        shellStatuses: new Map(),
+        retryingMessageIds: {},
+      },
+    });
+
+    expect(new Map(tasks.map((task) => [task.key, task.title]))).toEqual(
+      new Map([
+        ["pending-task:one", "1 attachment"],
+        ["pending-task:two", "2 attachments"],
+        ["pending-task:text", "Fix the build"],
+      ]),
     );
   });
 });
