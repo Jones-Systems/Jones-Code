@@ -15,6 +15,7 @@ import { SERVICE_LAUNCHER_CONTEXT_ENV } from "./cloud/serviceProtocol.ts";
 import * as ProcessRunner from "./processRunner.ts";
 import * as ServerOwnership from "./serverOwnership.ts";
 import * as ServerRuntimeState from "./serverRuntimeState.ts";
+import * as Option from "effect/Option";
 
 const startBesideBootService = Effect.fn("test.startBesideBootService")(function* (input: {
   readonly platform: "darwin" | "linux";
@@ -312,6 +313,44 @@ describe("server ownership", () => {
           assert.include(result.failure.message, "t3 jones host setup");
           assert.include(result.failure.message, "No server was stopped");
         }
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.effect(
+      "refuses an active npm-installed service with no standalone executable or runtime record",
+      () =>
+        Effect.gen(function* () {
+          const { result } = yield* startBesideBootService({
+            platform: "linux",
+            activeVersion: "0.0.40",
+            npmRuntime: true,
+            outputs: {
+              "systemctl is-active": { code: 0, stdout: "active\n" },
+            },
+          });
+          assert.equal(result._tag, "Failure");
+          if (result._tag !== "Failure") return;
+          assert.equal(result.failure._tag, "OlderBootServiceError");
+          assert.equal(Runtime.getErrorExitCode(result.failure), 78);
+        }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+    );
+
+    it.effect("refuses while the loaded service has not restarted into its lock-aware update", () =>
+      Effect.gen(function* () {
+        const { result } = yield* startBesideBootService({
+          platform: "darwin",
+          restartPending: true,
+          activeVersion: "0.1.0",
+          outputs: {
+            "launchctl print": { code: 0 },
+          },
+        });
+        assert.equal(result._tag === "Failure" && result.failure._tag, "OlderBootServiceError");
+        // Jones: a pending restart may be a live Jones host; the remedy is to check, then wait.
+        assert.include(
+          result._tag === "Failure" ? result.failure.message : "",
+          "an update restart is pending, wait for the restart instead of stopping it",
+        );
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     );
 

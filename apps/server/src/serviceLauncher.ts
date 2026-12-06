@@ -836,8 +836,62 @@ async function backupDatabaseOnce(
   try {
     // SQLite keeps -wal and -shm beside the resolved file, not beside a symlink to it.
     const dbPath = await NodeFSP.realpath(pending.dbPath);
-    for (const suffix of DB_FILE_SUFFIXES) {
-      signal.throwIfAborted();
+    const startedAt = new Date().toISOString();
+    const started = performance.now();
+    let method: "clone" | "copy" = "clone";
+    let bytes = 0;
+    let copyMs = 0;
+    let syncMs = 0;
+    if (pending.qualified !== undefined) {
+      for (const suffix of DB_FILE_SUFFIXES) {
+        signal?.throwIfAborted();
+        const source = `${dbPath}${suffix}`;
+        if (suffix !== "" && !(await pathExists(source))) continue;
+        const destination = databaseBackupFile(stagingDir, suffix);
+        const copyStarted = performance.now();
+        const copied = await copyQualifiedBackupFile(source, destination, adapter, {
+          cloneRequired: pending.stateRecovery === "clone-required",
+        });
+        copyMs += performance.now() - copyStarted;
+        bytes += copied.bytes;
+        if (copied.method === "copy") method = "copy";
+        const syncStarted = performance.now();
+        await syncFile(destination);
+        syncMs += performance.now() - syncStarted;
+      }
+      const settingsTiming = await backupPairedSettings(
+        baseDir,
+        stagingDir,
+        adapter,
+        pending.stateRecovery === "clone-required",
+      );
+      bytes += settingsTiming.bytes;
+      if (settingsTiming.method === "copy") method = "copy";
+      copyMs += settingsTiming.copyMs;
+      syncMs += settingsTiming.syncMs;
+      const bindingPath = NodePath.join(stagingDir, "paired-binding.json");
+      await NodeFSP.writeFile(
+        bindingPath,
+        JSON.stringify({ transactionId: pending.id, qualified: pending.qualified }),
+        { flag: "wx", mode: 0o600 },
+      );
+      const bindingSyncStarted = performance.now();
+      await syncFile(bindingPath);
+      syncMs += performance.now() - bindingSyncStarted;
+      await writeQualifiedBackupReceipt(stagingDir, {
+        protocol: 1,
+        updateId: pending.id,
+        method,
+        bytes,
+        startedAt,
+        completedAt: new Date().toISOString(),
+        durationMs: performance.now() - started,
+        copyMs,
+        syncMs,
+      });
+    }
+    for (const suffix of pending.qualified === undefined ? DB_FILE_SUFFIXES : []) {
+      signal?.throwIfAborted();
       const source = `${dbPath}${suffix}`;
       if (suffix !== "" && !(await pathExists(source))) continue;
       const destination = databaseBackupFile(stagingDir, suffix);

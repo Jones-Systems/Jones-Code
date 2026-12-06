@@ -365,17 +365,16 @@ export const layerBrowserApiCors = Layer.unwrap(
     const cors = corsFor(browserApiCorsAllowedMethods);
     const admissionPolicyCors = corsFor([...browserApiCorsAllowedMethods, "PUT"]);
     return HttpRouter.middleware(
-      (httpEffect) => {
-        const withWildcardCors = wildcardCors(httpEffect);
-        const withDevCors = devCors ? devCors(httpEffect) : undefined;
-        return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
+      (httpEffect) =>
+        Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
           const path = request.url.split("?", 1)[0];
           if (path === MCP_HTTP_PATH || path?.startsWith(`${MCP_HTTP_PATH}/up/`)) return httpEffect;
-          if (!withDevCors) return withWildcardCors;
-          if (request.headers.origin !== undefined) return withDevCors;
-          if (request.method === "OPTIONS") {
-            return Effect.map(withWildcardCors, withVaryOrigin);
-          }
+          const { wildcard, dev } =
+            path === REMOTE_ADMISSION_POLICY_PATH ? admissionPolicyCors : cors;
+          const withWildcardCors = wildcard(httpEffect);
+          if (dev === undefined) return withWildcardCors;
+          if (request.headers.origin !== undefined) return dev(httpEffect);
+          if (request.method === "OPTIONS") return Effect.map(withWildcardCors, withVaryOrigin);
           return HttpEffect.appendPreResponseHandler((_request, response) =>
             Effect.succeed(withVaryOrigin(response)),
           ).pipe(Effect.andThen(withWildcardCors));

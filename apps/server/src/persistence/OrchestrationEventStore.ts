@@ -825,11 +825,13 @@ const makeEventStore = Effect.gen(function* () {
     shellChangesAfter: (afterSequence) =>
       Effect.sync(() => shellChanges.changesAfter(afterSequence)),
     // Record first, so no cursor a live subscriber reaches is past the log's head.
-    publishCommitted: (events) =>
-      Effect.sync(() => shellChanges.record(events)).pipe(
-        Effect.andThen(PubSub.publishAll(committedEvents, events)),
+    publishCommitted: (events) => {
+      const publicEvents = events.filter(isPublicApplicationEvent);
+      return Effect.sync(() => shellChanges.record(publicEvents)).pipe(
+        Effect.andThen(PubSub.publishAll(committedEvents, publicEvents)),
         Effect.asVoid,
-      ),
+      );
+    },
     streamApplicationEvents,
     streamProjectedApplicationEvents,
   } satisfies OrchestrationEventStore["Service"];

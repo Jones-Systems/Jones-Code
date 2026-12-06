@@ -81,6 +81,31 @@ const layerServerSettingsWithSecrets = () =>
     ),
   );
 
+const layerExplicitSelectionSettings = (
+  mode: "production" | "test",
+): Layer.Layer<
+  ServerSettingsModule.ServerSettingsService | ServerConfig.ServerConfig,
+  | Layer.Error<ReturnType<typeof layerServerSettings>>
+  | Layer.Error<ReturnType<typeof ServerSettingsModule.layerTest>>,
+  Layer.Services<ReturnType<typeof layerServerSettings>>
+> =>
+  mode === "production"
+    ? layerServerSettings()
+    : Layer.mergeAll(
+        ServerSettingsModule.layerTest(),
+        Layer.fresh(ServerConfig.layerTest(process.cwd(), { prefix: "t3code-selection-test-" })),
+      );
+
+const decodeUnknownEffectFromJsonStringServerSettings = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(ServerSettings),
+);
+const encodeEffectFromJsonStringModelSelection = Schema.encodeEffect(
+  Schema.fromJsonString(ModelSelection),
+);
+const encodeEffectFromJsonStringArrayProjectScript = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Array(ProjectScript)),
+);
+
 /** Paths of fields typed `SettingsSecretValue` that clients decode with the settings schema itself. */
 function strictSecretReferencePaths(
   ast: SchemaAST.AST,
@@ -379,6 +404,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
+  it.effect("preserves saved usage settings during cleanup edits and removes custom prices", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const prices = {
+          inputCostPerMillionTokens: 2,
+          outputCostPerMillionTokens: 8,
+          cacheReadCostPerMillionTokens: 0,
+        };
+        const readPersisted = fileSystem
+          .readFileString(serverConfig.settingsPath)
+          .pipe(Effect.flatMap(decodeUnknownEffectFromJsonStringServerSettings));
+
+        yield* serverSettings.updateSettings({ usagePriceOverrides: { "example-model": prices } });
+        const usageModelAliases = { "example-preview": "example-model" };
+        const sourceId = UsageLimitSourceId.make("hub");
+        const usageLimitSources = {
+          [sourceId]: {
+            kind: "cliproxy" as const,
+            url: "https://hub.example.test",
+            managementKey: "",
+            enabled: true,
+          },
+        };
+        const saved = yield* serverSettings.updateSettings({
+          usageModelAliases,
+          usageLimitSources,
+        });
+        const updated = yield* serverSettings.updateSettings({
+          storageCleanup: { worktreeSettledAfterDays: 0, worktreeKeepWhen: "any-local-files" },
+        });
+        assert.deepStrictEqual(updated.usageLimitSources, saved.usageLimitSources);
+        const persisted = yield* readPersisted;
+        assert.deepStrictEqual(persisted.usagePriceOverrides, { "example-model": prices });
+        assert.deepStrictEqual(persisted.usageModelAliases, usageModelAliases);
+        assert.deepStrictEqual(persisted.usageLimitSources, usageLimitSources);
+        assert.equal(persisted.storageCleanup.worktreeSettledAfterDays, 0);
+        assert.equal(persisted.storageCleanup.worktreeKeepWhen, "any-local-files");
+
+        yield* serverSettings.updateSettings({ usagePriceOverrides: { "example-model": null } });
+        const restored = yield* readPersisted;
+        assert.deepStrictEqual(restored.usagePriceOverrides, {});
+      }),
+    ).pipe(Effect.provide(layerServerSettings())),
+  );
+
   it.effect.each(["codex"])(
     "falls back to enabled instance %s after disabling the selection",
     (fallbackId) =>
@@ -500,6 +573,25 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         driver: "codex",
         config: { binaryPath: "/opt/guard/bin/codex" },
       });
+    }).pipe(Effect.provide(layerServerSettings())),
+  );
+
+  it.effect("loads modern provider instances when legacy session history is unavailable", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const sql = yield* SqlClient.SqlClient;
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({ providerInstances: { cursor_work: { driver: "cursor", config: {} } } }),
+      );
+      yield* sql`DROP TABLE projection_thread_sessions`;
+
+      const instance = (yield* settings.getSettings).providerInstances[
+        ProviderInstanceId.make("cursor_work")
+      ];
+      assert.deepEqual(instance, { driver: ProviderDriverKind.make("cursor"), config: {} });
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
@@ -1528,6 +1620,76 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   );
 
   it.effect(
+    "reads MCP servers pasted into settings.json as written, without touching the file",
+    () =>
+      Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        // The shape servers' docs and other agents' configs use.
+        const file = JSON.stringify({
+          defaultRuntimeMode: "full-access",
+          mcpServers: {
+            linear: {
+              url: "https://mcp.linear.app/mcp",
+              headers: { Authorization: "Bearer hand-edited" },
+            },
+            docs: {
+              command: "npx",
+              args: ["-y", "docs-mcp"],
+              env: { DOCS_TOKEN: "${DOCS_TOKEN}" },
+            },
+          },
+          projectSettingsOverrides: {
+            "project-a": { mcpServers: { tracker: { command: "tracker-mcp" } } },
+          },
+        });
+        yield* fileSystem.writeFileString(serverConfig.settingsPath, file);
+
+        const settings = yield* serverSettings.getSettings;
+
+        // The rest of the file still counts.
+        assert.equal(settings.defaultRuntimeMode, "full-access");
+        assert.deepEqual(settings.mcpServers, {
+          linear: {
+            enabled: true,
+            transport: {
+              type: "http",
+              url: "https://mcp.linear.app/mcp",
+              headers: [{ name: "Authorization", value: "Bearer hand-edited", sensitive: true }],
+            },
+          },
+          docs: {
+            enabled: true,
+            transport: {
+              type: "stdio",
+              command: "npx",
+              args: ["-y", "docs-mcp"],
+              env: [{ name: "DOCS_TOKEN", value: "${DOCS_TOKEN}", sensitive: true }],
+            },
+          },
+        });
+        // A project's server is added, not read as a switch for one it lacks.
+        assert.deepEqual(
+          settings.projectSettingsOverrides[ProjectId.make("project-a")]?.mcpServers?.tracker,
+          {
+            enabled: true,
+            transport: { type: "stdio", command: "tracker-mcp", args: [], env: [] },
+          },
+        );
+        // Even a key typed into the file is left where it is.
+        assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), file);
+        for (const secretReferences of [true, false]) {
+          const client = ServerSettingsModule.redactServerSettingsForClient(settings, {
+            secretReferences,
+          });
+          assert.notInclude(JSON.stringify(client.mcpServers), "Bearer hand-edited");
+          assert.notInclude(JSON.stringify(client.mcpServers), "${DOCS_TOKEN}");
+        }
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect(
     "reads MCP servers pasted into settings.json as written, showing their secrets redacted",
     () =>
       Effect.gen(function* () {
@@ -1589,7 +1751,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               type: "stdio",
               command: "npx",
               args: ["-y", "docs-mcp"],
-              env: [{ name: "DOCS_TOKEN", value: "${DOCS_TOKEN}", sensitive: true }],
+              env: [{ name: "DOCS_TOKEN", value: "${DOCS_TOKEN}", sensitive: false }],
             },
           },
         });
@@ -1858,6 +2020,106 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), broken);
     }).pipe(Effect.provide(layerServerSettings())),
   );
+
+  it.effect.each(
+    (["production", "test"] as const).flatMap((mode) =>
+      (["missing", "disabled", "unsupported"] as const).map((target) => ({ mode, target })),
+    ),
+  )(
+    "refuses explicit text-generation substitution for $target in $mode settings",
+    ({ mode, target }) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          const writerId = ProviderInstanceId.make("writer_a");
+          const requestedId = ProviderInstanceId.make("foreign_b");
+          const selection = { instanceId: writerId, model: "writer-model" };
+          yield* service.updateSettings({
+            autoResumeLimitedThreads: false,
+            providerInstances: {
+              [writerId]: { driver: ProviderDriverKind.make("codex"), enabled: true, config: {} },
+              ...(target === "missing"
+                ? {}
+                : {
+                    [requestedId]: {
+                      driver: ProviderDriverKind.make(
+                        target === "unsupported" ? "acpRegistry" : "codex",
+                      ),
+                      enabled: target !== "disabled",
+                      config:
+                        target === "unsupported"
+                          ? { agentId: "foreign", distribution: "auto" }
+                          : {},
+                    },
+                  }),
+            },
+            textGenerationModelSelection: selection,
+          });
+          const fs = mode === "production" ? yield* FileSystem.FileSystem : undefined;
+          const config = mode === "production" ? yield* ServerConfig.ServerConfig : undefined;
+          const before = fs && config ? yield* fs.readFileString(config.settingsPath) : undefined;
+          const result = yield* service
+            .updateSettings({
+              autoResumeLimitedThreads: true,
+              textGenerationModelSelection: { instanceId: requestedId, model: "requested-model" },
+            })
+            .pipe(Effect.result);
+          assert.equal(result._tag, "Failure");
+          if (result._tag === "Failure") {
+            assert.equal(result.failure.operation, "normalize");
+            assert.equal(result.failure.providerInstanceId, requestedId);
+          }
+          const after = yield* service.getSettings;
+          assert.deepEqual(after.textGenerationModelSelection, selection);
+          assert.isFalse(after.autoResumeLimitedThreads);
+          if (fs && config) assert.equal(yield* fs.readFileString(config.settingsPath), before);
+        }),
+      ).pipe(Effect.provide(layerExplicitSelectionSettings(mode))),
+  );
+
+  it.effect.each(["production", "test"] as const)(
+    "validates atomic provider mutations before publication in %s settings",
+    (mode) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          const writerId = ProviderInstanceId.make("writer_a");
+          const requestedId = ProviderInstanceId.make("foreign_b");
+          const selection = { instanceId: writerId, model: "writer-model" };
+          yield* service.updateSettings({
+            providerInstances: {
+              [writerId]: { driver: ProviderDriverKind.make("codex"), enabled: true, config: {} },
+            },
+            textGenerationModelSelection: selection,
+          });
+          const mutation = {
+            operation: "create" as const,
+            instanceId: requestedId,
+            instance: { driver: ProviderDriverKind.make("codex"), enabled: false, config: {} },
+          };
+          const refused = yield* service
+            .updateProviderInstance(mutation, {
+              textGenerationModelSelection: { instanceId: requestedId, model: "new-model" },
+            })
+            .pipe(Effect.result);
+          assert.equal(refused._tag, "Failure");
+          assert.isUndefined((yield* service.getSettings).providerInstances[requestedId]);
+          assert.deepEqual((yield* service.getSettings).textGenerationModelSelection, selection);
+          const accepted = yield* service.updateProviderInstance(
+            { ...mutation, instance: { ...mutation.instance, enabled: true } },
+            { textGenerationModelSelection: { instanceId: requestedId, model: "new-model" } },
+          );
+          assert.deepEqual(accepted.textGenerationModelSelection, {
+            instanceId: requestedId,
+            model: "new-model",
+          });
+          const optionsOnly = yield* service.updateSettings({
+            textGenerationModelSelection: { options: [{ id: "reasoningEffort", value: "high" }] },
+          });
+          assert.equal(optionsOnly.textGenerationModelSelection.instanceId, requestedId);
+        }),
+      ).pipe(Effect.provide(layerExplicitSelectionSettings(mode))),
+  );
 });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
@@ -2015,7 +2277,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         ),
       ),
     );
-  },
+},
 );
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
@@ -2240,7 +2502,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         });
       }).pipe(Effect.provide(layerServerSettings(policy))),
     );
-  },
+},
 );
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
@@ -2444,7 +2706,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         });
       }).pipe(Effect.provide(layerServerSettings(policy))),
     );
-  },
+},
 );
 
 it.effect("publishes edits made before the restored settings watch is registered", () =>

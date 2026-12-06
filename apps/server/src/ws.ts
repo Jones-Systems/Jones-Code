@@ -26,6 +26,12 @@ import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import {
+  AutoLaunchIntent,
+  autoLaunchRequest,
+  withAccountLaunchBinding,
+} from "./jones/accountRouting/accountBinding.ts";
 import * as Context from "effect/Context";
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -393,7 +399,7 @@ const resolveEditorConfig = Effect.fn("ws.resolveEditorConfig")(function* <E, R>
   };
 });
 
-const withLateConfigDiscovery = <E, R>(
+export const withLateConfigDiscovery = <E, R>(
   config: ClientServerConfig,
   liveUpdates: Stream.Stream<ServerConfigStreamEvent, E, R>,
   launcher: EditorDiscovery,
@@ -1604,7 +1610,8 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         startImmediately: true,
       });
       subagentThreadIds = new Set(yield* threadManagement.listActiveSubagentThreadIds());
-      let tail = completionThenLive(highWater);
+      // Dependency refreshes follow the replay and precede the completion marker.
+      let tail = Stream.concat(reconnectDependencies, completionThenLive(highWater));
       if (input.afterSequence < highWater) {
         let replayed: ReadonlyArray<ShellApplicationEvent>;
         if (resume.kind === "changes") {
@@ -1628,7 +1635,10 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           replayed = events.map(toShellApplicationEvent);
         }
         // Only certify highWater after every replayed item has been emitted without pruning.
-        const replayDone = completionThenLive(highWater, highWater);
+        const replayDone = Stream.concat(
+          reconnectDependencies,
+          completionThenLive(highWater, highWater),
+        );
         tail =
           replayed.length === 0
             ? replayDone
@@ -1645,7 +1655,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           }),
         }),
         tail,
-        enrichment: enrichmentRefreshes,
+        enrichment: shellRefreshes,
       });
     }).pipe(
       Effect.mapError(
@@ -1673,7 +1683,8 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           )
         : stream;
     return guarded.pipe(
-      skipUnchangedThreadShells,
+      Stream.filter<OrchestrationV2ShellStreamItem>(shellDelivery.accepts),
+      (merged) => skipUnchangedThreadShells(merged, { canSuppress: shellDelivery.canSuppress }),
       dedupeShellEnrichment,
       Stream.mapError(
         (cause) =>
@@ -2175,7 +2186,7 @@ export const layerWsRpc = (
               ? Effect.succeed({ keybindings: [], issues: [] })
               : keybindings.loadConfigState,
             currentProviders: providerRegistry.getProviders,
-            currentSettings: serverSettings.getSettings,
+            currentSettings: settingsForClients,
             environment: serverEnvironment.getDescriptor,
             auth: serverAuth.getDescriptor(),
             scratchWorkspaceRoot: managedFolders.scratchRoot,
@@ -2197,6 +2208,9 @@ export const layerWsRpc = (
           currentSettings,
           settingsClient,
         );
+        const capabilities = { ...environment.capabilities };
+        delete capabilities.savedTokenAccounting;
+        if (yield* tokenAccounting.isAvailable) capabilities.savedTokenAccounting = true;
         const discovery = yield* resolveOpenDiscoveryForConfig({
           editors: options.deferOpenDiscovery
             ? Effect.succeed([])
