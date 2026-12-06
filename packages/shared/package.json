@@ -719,6 +719,10 @@
       "types": "./src/jones/installPlanStore.ts",
       "import": "./src/jones/installPlanStore.ts"
     },
+    "./jones/installDoctorStages": {
+      "types": "./src/jones/installDoctorStages.ts",
+      "import": "./src/jones/installDoctorStages.ts"
+    },
     "./jones/installPlanCloseout": {
       "types": "./src/jones/installPlanCloseout.ts",
       "import": "./src/jones/installPlanCloseout.ts"

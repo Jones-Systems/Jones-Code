@@ -1,0 +1,214 @@
+import { installDoctorHoldHint } from "@t3tools/shared/jones/installDoctorStages";
+import * as Schema from "effect/Schema";
+
+/**
+ * Severity of each install doctor finding:
+ * - `blocks-install`: a transaction the next install refuses until it is settled;
+ * - `holds-cleanup-only`: retention keeps older recovery material, but installing is not blocked;
+ * - `could-not-inspect`: the doctor could not read part of the install state.
+ */
+export type DoctorSeverity = "blocks-install" | "holds-cleanup-only" | "could-not-inspect";
+
+export interface DoctorFinding {
+  readonly severity: DoctorSeverity;
+  readonly source: "doctor" | "transaction" | "retention";
+  readonly store?: string;
+  readonly transactionId?: string | null;
+  readonly class?: string;
+  readonly reason: string;
+  /** `t3 jones install doctor --fix` can settle it. */
+  readonly fixable: boolean;
+  readonly hint: string;
+}
+
+/** The helper's `--inspect-install-retention` output: a proposal, or a hold with its reason. */
+export const InstallRetentionReport = Schema.Struct({
+  protocol: Schema.Literal(1),
+  operation: Schema.Literal("install-retention"),
+  status: Schema.optionalKey(Schema.String),
+  reason: Schema.optionalKey(Schema.String),
+  mode: Schema.optionalKey(Schema.String),
+  keep: Schema.optionalKey(Schema.Array(Schema.String)),
+  candidates: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+});
+export type InstallRetentionReport = typeof InstallRetentionReport.Type;
+
+export type RetentionInspection =
+  | {
+      readonly status: "proposed";
+      readonly mode: string;
+      readonly kept: number;
+      readonly candidates: number;
+    }
+  | { readonly status: "held"; readonly reason: string }
+  | { readonly status: "could-not-inspect"; readonly reason: string };
+
+const LOCK_BUSY =
+  "Another install, recovery or desktop update holds the activation lock; run the doctor again when it finishes.";
+
+export function retentionInspection(report: InstallRetentionReport): RetentionInspection {
+  if (report.status === "held")
+    return report.reason === "busy"
+      ? { status: "could-not-inspect", reason: "busy" }
+      : { status: "held", reason: report.reason ?? "unspecified" };
+  if (report.status !== undefined || report.mode === undefined)
+    return {
+      status: "could-not-inspect",
+      reason: `unrecognized retention result${report.status === undefined ? "" : ` (${report.status})`}`,
+    };
+  return {
+    status: "proposed",
+    mode: report.mode,
+    kept: report.keep?.length ?? 0,
+    candidates: report.candidates?.length ?? 0,
+  };
+}
+
+interface DoctorEntry {
+  readonly store: string;
+  readonly transactionId: string | null;
+  readonly class: string;
+  readonly reason?: string;
+}
+
+interface DoctorResult {
+  readonly status: string;
+  readonly reason?: string;
+  readonly transactions: ReadonlyArray<DoctorEntry>;
+}
+
+const FIX_HINTS: Readonly<Record<string, string>> = {
+  "abort-clean":
+    "The attempt stopped before the swap and nothing changed; `t3 jones install doctor --fix` settles it.",
+  "roll-forward":
+    "The new build is live and verified; `t3 jones install doctor --fix` releases its recovery reserves and keeps the rollback pair.",
+};
+
+const RETENTION_HELD_HINT =
+  "Install retention is held, so older recovery material is kept rather than cleaned up. Installing is not blocked; reconcile the reason before approving retention cleanup.";
+
+function retentionFinding(retention: RetentionInspection): DoctorFinding | undefined {
+  switch (retention.status) {
+    case "proposed":
+      return undefined;
+    case "held":
+      return {
+        severity: "holds-cleanup-only",
+        source: "retention",
+        reason: retention.reason,
+        fixable: false,
+        hint: RETENTION_HELD_HINT,
+      };
+    case "could-not-inspect":
+      return {
+        severity: "could-not-inspect",
+        source: "retention",
+        reason: retention.reason,
+        fixable: false,
+        hint:
+          retention.reason === "busy"
+            ? LOCK_BUSY
+            : "Install retention could not be inspected, so cleanup holds are unknown.",
+      };
+  }
+}
+
+/** Every doctor and retention result that needs attention, with its severity and next step. */
+export function doctorFindings(
+  report: DoctorResult,
+  retention: RetentionInspection,
+): ReadonlyArray<DoctorFinding> {
+  const findings: DoctorFinding[] = [];
+  if (report.status === "refused")
+    findings.push({
+      severity: "could-not-inspect",
+      source: "doctor",
+      reason: report.reason ?? "refused",
+      fixable: false,
+      hint:
+        report.reason === "busy"
+          ? LOCK_BUSY
+          : "The doctor could not read the active install record or a transaction store; nothing was classified.",
+    });
+  for (const entry of report.transactions) {
+    const fixHint = FIX_HINTS[entry.class];
+    if (entry.class !== "hold" && fixHint === undefined) continue;
+    findings.push({
+      severity: "blocks-install",
+      source: "transaction",
+      store: entry.store,
+      transactionId: entry.transactionId,
+      class: entry.class,
+      reason: entry.reason ?? entry.class,
+      fixable: fixHint !== undefined,
+      hint: fixHint ?? installDoctorHoldHint(entry.reason),
+    });
+  }
+  const held = retentionFinding(retention);
+  if (held !== undefined) findings.push(held);
+  return findings;
+}
+
+export const DOCTOR_NOT_INSPECTED = 3;
+
+/**
+ * 0 nothing blocks an install (cleanup may still be held), 1 only fixable
+ * blockers remain, 2 a hold blocks the install, 3 the doctor could not inspect.
+ */
+export function doctorExitCode(findings: ReadonlyArray<DoctorFinding>): number {
+  if (findings.some((finding) => finding.source === "doctor")) return DOCTOR_NOT_INSPECTED;
+  const blocking = findings.filter((finding) => finding.severity === "blocks-install");
+  if (blocking.some((finding) => !finding.fixable)) return 2;
+  if (findings.some((finding) => finding.severity === "could-not-inspect"))
+    return DOCTOR_NOT_INSPECTED;
+  return blocking.length > 0 ? 1 : 0;
+}
+
+const SECTIONS: ReadonlyArray<readonly [DoctorSeverity, string]> = [
+  ["blocks-install", "Blocks install"],
+  ["holds-cleanup-only", "Holds cleanup only"],
+  ["could-not-inspect", "Could not inspect"],
+];
+
+const RESULTS: Readonly<Record<number, string>> = {
+  1: "an install is blocked until `t3 jones install doctor --fix` settles the fixable entries.",
+  2: "an install is blocked. Hold entries need operator reconciliation; the doctor never changes them. Each reason names the invariant that failed.",
+  3: "the doctor could not inspect everything; do not treat this as clean.",
+};
+
+function findingSubject(finding: DoctorFinding): string {
+  if (finding.source === "retention") return "install retention";
+  if (finding.source === "doctor") return "install doctor";
+  const id = finding.transactionId ? ` ${finding.transactionId.slice(0, 12)}` : "";
+  return `${finding.store}${id}`;
+}
+
+/** Findings grouped by severity, the retention summary and a one-line result. */
+export function formatDoctorFindings(
+  findings: ReadonlyArray<DoctorFinding>,
+  retention: RetentionInspection,
+): ReadonlyArray<string> {
+  const lines: string[] = [];
+  for (const [severity, title] of SECTIONS) {
+    const group = findings.filter((finding) => finding.severity === severity);
+    if (group.length === 0) continue;
+    lines.push(`${title} (${severity}):`);
+    for (const finding of group) {
+      const label = finding.class === undefined ? "" : `${finding.class} `;
+      lines.push(
+        `  ${findingSubject(finding)}: ${label}(${finding.reason})${finding.fixable ? ", fixable" : ""}`,
+        `    next: ${finding.hint}`,
+      );
+    }
+  }
+  if (retention.status === "proposed")
+    lines.push(
+      `Install retention: ${retention.mode} mode; ${retention.kept} kept, ${retention.candidates} cleanup candidate${retention.candidates === 1 ? "" : "s"}.`,
+    );
+  const code = doctorExitCode(findings);
+  const cleanupHeld = findings.some((finding) => finding.severity === "holds-cleanup-only");
+  lines.push(
+    `Result: ${RESULTS[code] ?? (cleanupHeld ? "nothing blocks an install; cleanup is held." : "nothing blocks an install.")}`,
+  );
+  return lines;
+}
