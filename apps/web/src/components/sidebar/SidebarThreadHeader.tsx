@@ -102,7 +102,14 @@ export function SidebarThreadHeader({
           <Menu>
             <MenuTrigger
               render={
-                <Button size="icon-micro" variant="ghost-muted" aria-label={gt`Recent searches`} />
+                <Button
+                  size="icon-micro"
+                  variant="ghost-muted"
+                  // The Jones header buttons leave the field about 56px: Recent searches next to Clear
+                  // would squeeze it to nothing, so Clear takes this slot while a query is typed.
+                  className={cn(isSearching && "hidden")}
+                  aria-label={gt`Recent searches`}
+                />
               }
             >
               <HistoryIcon className="size-3" />

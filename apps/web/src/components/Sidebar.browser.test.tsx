@@ -432,7 +432,10 @@ describe("sidebar render isolation", () => {
       new Map([
         [
           activeProject.environmentId,
-          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+          // Jones offers Settle only when the server declares it, so an older server never sees the action.
+          {
+            environment: { capabilities: { threadSettlement: true } },
+          } as unknown as EnvironmentServerConfig,
         ],
       ]),
     );
