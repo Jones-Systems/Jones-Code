@@ -4225,6 +4225,17 @@
       "scope": "A Claude 429 whose result is Claude Code's own limit sentence, such as \"You've hit your Fable limit · resets 9am (America/New_York)\", keeps that sentence as the failure message instead of the generic rate-limit text, adds that other Claude models may still be available when the limit names a model, and resolves the stated wall-clock reset in its IANA zone to the next such instant. That reset is used only when no structured rate-limit window reported one, so usage-limit recovery can arm; an unreadable reset, or one that passed within the last 15 minutes, stays unknown. Known window names never get the model hedge. The client still hides the provider's own sentence for window-named limits, now including dated resets, but keeps a model-named sentence visible because the recovery notice does not name the model. The adapter case stays in the upstream adapter test because it needs the adapter harness."
     },
     {
+      "id": "claude-silence-and-auth-readiness",
+      "tests": [
+        "apps/server/src/jones/provider/claudeSilenceWatch.test.ts",
+        "apps/server/src/jones/provider/claudeAuthReadiness.test.ts",
+        "apps/server/src/jones/provider/claudeAuthReadiness.status.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/provider/ProviderRegistry.test.ts"
+      ],
+      "scope": "A Claude turn that goes quiet before it makes progress is failed instead of left running. The prompt offer is inside the same ten-minute budget as the silence that follows it, so an offer that never returns fails the turn cleanly. A prompt echoed back as a root user frame, an ordinary status frame, and hook, init or queued frames no longer end the watch: only real progress (assistant or stream output, a tool result, a result, a compaction, an API retry, a started forked task) does. A request going out starts a fresh ten-minute budget, but one stretch with no progress ends at thirty minutes however many requests or routine frames restart the budget, and a new stretch begins only after real progress. Separately, a turn that ends on a definitive Claude authentication failure (the CLI's authentication_failed label with no API status or a 401, not 403, 429, 529, a network failure or an ordinary turn error) moves the instance from Ready to an unauthenticated error carrying the same sign-in guidance, and republishes the snapshot once in the background. The failure ends when a turn completes with a real model answer, when a probe finds the account signed out or signed in as a different account, or when the instance is rebuilt. Settings Refresh requests a fresh credential check and restores readiness after a same-account re-login. Background probes retain the failure, as does a refresh that cannot observe the account. A new authentication failure can invalidate readiness again. The integration cases stay in the upstream adapter and registry tests because they need those harnesses."
+    },
+    {
       "id": "claude-start-refusal",
       "tests": [
         "packages/provider-core/src/server/jones/startRefusal.test.ts",
