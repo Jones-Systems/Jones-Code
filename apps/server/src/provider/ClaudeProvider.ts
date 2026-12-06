@@ -13,7 +13,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -672,7 +671,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
   cwd?: string,
   modelCatalog: ClaudeModelCatalog = BUNDLED_CLAUDE_MODEL_CATALOG,
   /** Shared with the adapter so turn events reuse the scoped-bucket names this probe saw. */
-  scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>,
+  captureLimitNames?: (names: ClaudeScopedLimitNames) => void,
   resolveResetCredits?: (
     version: string,
   ) => Effect.Effect<ServerProviderResetCredits | undefined, E>,
@@ -901,7 +900,7 @@ export const checkClaudeProviderStatus = Effect.fn("checkClaudeProviderStatus")(
     resolveResetCredits && !usageLimits.unavailable && parsedVersion
       ? yield* resolveResetCredits(parsedVersion)
       : undefined;
-  if (scopedLimitNames && usage) yield* Ref.set(scopedLimitNames, usage.names);
+  if (usage) captureLimitNames?.(usage.names);
   const provider = buildServerProvider({
     presentation: CLAUDE_PRESENTATION,
     enabled: claudeSettings.enabled,

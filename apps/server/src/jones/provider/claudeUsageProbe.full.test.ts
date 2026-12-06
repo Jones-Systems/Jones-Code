@@ -1,6 +1,14 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ClaudeSettings } from "@t3tools/contracts";
+import {
+  ClaudeSettings,
+  DEFAULT_SERVER_SETTINGS,
+  ProviderDriverKind,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
+import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -17,6 +25,15 @@ import {
   checkClaudeProviderStatus,
   type ClaudeCapabilitiesProbe,
 } from "../../provider/ClaudeProvider.ts";
+import { makeClaudeCodeModelRoutes } from "../../provider/ClaudeCodeModelRoutes.ts";
+import {
+  BUNDLED_CLAUDE_MODEL_CATALOG,
+  resolveClaudeCatalogApiModelId,
+} from "../../provider/ClaudeModelCatalog.ts";
+import {
+  claudeUsageResponseToLimits,
+  makeClaudeScopedLimitNames,
+} from "../../provider/claudeUsageLimits.ts";
 import { makeClaudeFullCapabilitiesProbe } from "./claudeUsageProbe.full.ts";
 
 const layerTest = Layer.mergeAll(
@@ -57,10 +74,20 @@ const fixture = (account: "a" | "b"): ClaudeCapabilitiesProbe => ({
   apiKeySource: undefined,
   apiProvider: "firstParty",
   slashCommands: [{ name: `command-${account}`, description: "Probe-only command" }],
-  models: [{ value: `model-${account}`, displayName: "Probe-only model", description: "" }],
+  models: [
+    {
+      value: `model-${account}`,
+      displayName: "Probe-only model",
+      description: "",
+      resolvedModel: "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+    },
+  ],
   usage: {
     rate_limits_available: true,
-    rate_limits: { five_hour: { utilization: 33, resets_at: "2026-06-10T05:00:00.000Z" } },
+    rate_limits: {
+      five_hour: { utilization: 33, resets_at: "2026-06-10T05:00:00.000Z" },
+      model_scoped: [{ display_name: `limit-${account}`, utilization: 12, resets_at: null }],
+    },
   },
   usageCheckedAt: measuredAt,
 });
@@ -77,11 +104,29 @@ const makeScenario = Effect.fnUntraced(function* (
 ) {
   const home = yield* HostProcess.HomeDirectory;
   const settings = yield* decodeClaudeSettings({ homePath: home });
-  const organization = yield* Ref.make("org-a");
+  const organization = yield* Ref.make<string | undefined>("org-a");
+  const accountOverride = yield* Ref.make<"a" | "b" | undefined>(undefined);
   const organizationReads = yield* Ref.make(0);
   const creditReads = yield* Ref.make(0);
   const probes = yield* Ref.make(0);
-  const models = yield* Ref.make<ReadonlyArray<string>>([]);
+  const routes = yield* makeClaudeCodeModelRoutes(() => Effect.succeed("fixture"), home);
+  const scopedLimitNames = yield* makeClaudeScopedLimitNames;
+  const driverKind = ProviderDriverKind.make("claudeAgent");
+  const instanceId = ProviderInstanceId.make("claudeAgent");
+  const stamp = withInstanceIdentity({
+    instanceId,
+    driverKind,
+    displayName: undefined,
+    accentColor: undefined,
+    continuationGroupKey: "fixture",
+  });
+  const routedModel = routes
+    .route(BUNDLED_CLAUDE_MODEL_CATALOG, home)
+    .pipe(
+      Effect.map((catalog) =>
+        resolveClaudeCatalogApiModelId(catalog, { instanceId, model: "claude-haiku-4-5" }),
+      ),
+    );
   const began = yield* Deferred.make<void>();
   const resume = yield* Deferred.make<void>();
   const pause = Deferred.succeed(began, undefined).pipe(Effect.andThen(Deferred.await(resume)));
@@ -101,7 +146,9 @@ const makeScenario = Effect.fnUntraced(function* (
       ),
     probeCapabilities: Effect.gen(function* () {
       const count = yield* Ref.getAndUpdate(probes, (count) => count + 1);
-      const account = (yield* Ref.get(organization)) === "org-a" ? "a" : "b";
+      const account =
+        (yield* Ref.get(accountOverride)) ??
+        ((yield* Ref.get(organization)) === "org-b" ? "b" : "a");
       if (count === 0 && input.pauseAt === "capabilities") yield* pause;
       return {
         ...fixture(account),
@@ -109,24 +156,40 @@ const makeScenario = Effect.fnUntraced(function* (
         ...(input.tokenSource === undefined ? {} : { tokenSource: input.tokenSource }),
       };
     }),
-    recordModels: (reported) =>
-      Ref.set(
-        models,
-        reported.map(({ value }) => value),
-      ),
+    prepareModelRoutes: routes.prepareRecord,
+    recordLimitNames: (names) => Ref.set(scopedLimitNames, names),
   });
-  const refresh = full.check(false, (probe) =>
-    checkClaudeProviderStatus(
-      settings,
-      () => probe.capabilities,
-      { HOME: home, SHELL: "/usr/bin/true" },
-      home,
-      undefined,
-      undefined,
-      probe.resetCredits,
-    ),
+  const probe = (forceFresh = false) =>
+    full.check(forceFresh, (staged) =>
+      checkClaudeProviderStatus(
+        settings,
+        () => staged.capabilities,
+        { HOME: home, SHELL: "/usr/bin/true" },
+        home,
+        undefined,
+        staged.captureLimitNames,
+        staged.resetCredits,
+      ).pipe(Effect.map(stamp)),
+    );
+  const refresh = probe().pipe(
+    Effect.tap((result) => result?.onCommit ?? Effect.void),
+    Effect.ensuring(routes.settle),
+    Effect.map((result) => result?.snapshot),
   );
-  return { organization, organizationReads, creditReads, probes, models, began, resume, refresh };
+  return {
+    organization,
+    accountOverride,
+    organizationReads,
+    creditReads,
+    probes,
+    routedModel,
+    scopedLimitNames,
+    began,
+    resume,
+    probe,
+    refresh,
+    settleRoutes: routes.settle,
+  };
 });
 
 describe("Claude full provider refresh", () => {
@@ -141,18 +204,19 @@ describe("Claude full provider refresh", () => {
         const test = yield* makeScenario(input);
         const refresh = yield* test.refresh.pipe(Effect.forkChild);
         yield* Deferred.await(test.began);
-        assert.deepStrictEqual(yield* Ref.get(test.models), []);
+        assert.isUndefined((yield* Ref.get(test.scopedLimitNames)).overageIncluded);
         yield* Ref.set(test.organization, "org-b");
         yield* Deferred.succeed(test.resume, undefined);
         assert.isUndefined(yield* Fiber.join(refresh));
-        assert.deepStrictEqual(yield* Ref.get(test.models), []);
+        assert.isUndefined((yield* Ref.get(test.scopedLimitNames)).overageIncluded);
+        assert.notStrictEqual(yield* test.routedModel, "model-a");
         assert.strictEqual(yield* Ref.get(test.creditReads), input.pauseAt === "credits" ? 1 : 0);
 
         const recovered = yield* test.refresh;
         assert.strictEqual(recovered?.auth.workspaceId, "org-b");
         assert.strictEqual(recovered?.auth.email, "b@example.com");
         assert.strictEqual(yield* Ref.get(test.probes), 2);
-        assert.deepStrictEqual(yield* Ref.get(test.models), ["model-b"]);
+        assert.strictEqual(yield* test.routedModel, "model-b");
       }).pipe(Effect.provide(layerTest)),
   );
 
@@ -166,14 +230,14 @@ describe("Claude full provider refresh", () => {
       assert.deepStrictEqual(second?.usageLimits?.resetCredits, resetCredits);
       assert.strictEqual(yield* Ref.get(test.probes), 1);
       assert.strictEqual(yield* Ref.get(test.creditReads), 2);
-      assert.deepStrictEqual(yield* Ref.get(test.models), ["model-a"]);
+      assert.strictEqual(yield* test.routedModel, "model-a");
 
       yield* Ref.set(test.organization, "org-b");
       const next = yield* test.refresh;
       assert.strictEqual(next?.auth.workspaceId, "org-b");
       assert.strictEqual(next?.auth.email, "b@example.com");
       assert.strictEqual(yield* Ref.get(test.probes), 2);
-      assert.deepStrictEqual(yield* Ref.get(test.models), ["model-b"]);
+      assert.strictEqual(yield* test.routedModel, "model-b");
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -197,7 +261,108 @@ describe("Claude full provider refresh", () => {
       assert.strictEqual(yield* Ref.get(test.creditReads), 0);
       if (input.usageAccess === false)
         assert.strictEqual(yield* Ref.get(test.organizationReads), 0);
-      assert.deepStrictEqual(yield* Ref.get(test.models), ["model-a"]);
+      assert.strictEqual(yield* test.routedModel, "model-a");
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("does not attach reset credits when both organization reads are missing", () =>
+    Effect.gen(function* () {
+      const test = yield* makeScenario();
+      yield* Ref.set(test.organization, undefined);
+      const snapshot = yield* test.refresh;
+      assert.isUndefined(snapshot?.auth.workspaceId);
+      assert.isUndefined(snapshot?.usageLimits?.resetCredits);
+      assert.strictEqual(snapshot?.usageLimits?.windows[0]?.usedPercent, 33);
+      assert.strictEqual(yield* Ref.get(test.creditReads), 0);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "discards staged full probe writes when usage verifies a different account in the same org",
+    () =>
+      Effect.gen(function* () {
+        const test = yield* makeScenario();
+        const probeServices =
+          yield* Effect.context<Effect.Services<ReturnType<typeof test.probe>>>();
+        const first = yield* test.probe();
+        assert.isDefined(first);
+        const staged = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const b = fixture("b");
+        assert.isDefined(b.usage);
+        const { limits, names } = claudeUsageResponseToLimits({
+          response: b.usage,
+          checkedAt: measuredAt,
+        });
+        const provider = yield* makeManagedServerProvider({
+          resolveMaintenance: () =>
+            Effect.succeed({
+              provider: first.snapshot.driver,
+              packageName: "@anthropic-ai/claude-code",
+              update: null,
+            }),
+          getSettings: Effect.void,
+          streamSettings: Stream.empty,
+          haveSettingsChanged: () => false,
+          initialSnapshot: () => Effect.succeed(first.snapshot),
+          checkProvider: Effect.gen(function* () {
+            yield* Effect.addFinalizer(() => test.settleRoutes);
+            const result = yield* test
+              .probe((yield* Ref.get(test.accountOverride)) === undefined)
+              .pipe(Effect.provideContext(probeServices));
+            yield* Deferred.succeed(staged, undefined);
+            yield* Deferred.await(resume);
+            return result;
+          }),
+          checkUsageLimits: Effect.succeed({
+            auth: { email: b.email, workspaceId: first.snapshot.auth.workspaceId },
+            usageLimits: limits,
+            onCommit: Ref.set(test.scopedLimitNames, names),
+          }),
+          refreshOnInterval: false,
+        }).pipe(
+          Effect.provideService(
+            ProviderHost.ProviderHost,
+            ProviderHost.ProviderHost.of({
+              compatibility: () => Effect.undefined,
+              paths: {
+                cwd: ".",
+                baseDir: ".",
+                stateDir: ".",
+                providerStatusCacheDir: ".",
+                attachmentsDir: ".",
+              },
+              settings: {
+                get: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+                withSnapshot: (use) => use(DEFAULT_SERVER_SETTINGS),
+                changes: Stream.empty,
+                subscribe: Effect.succeed(Stream.empty),
+              },
+              shouldRunBackgroundWork: () => Effect.succeed(false),
+              awaitServerReady: Effect.never,
+              resolveAttachmentPath: () => null,
+              credentials: () => Effect.die("unused"),
+            }),
+          ),
+        );
+        const stale = yield* provider.refresh.pipe(Effect.forkChild);
+        yield* Deferred.await(staged);
+        yield* provider.refreshUsage!;
+        const published = yield* provider.getSnapshot;
+        assert.strictEqual(published.auth.email, b.email);
+        assert.strictEqual(published.auth.workspaceId, first.snapshot.auth.workspaceId);
+        assert.strictEqual((yield* Ref.get(test.scopedLimitNames)).overageIncluded, "limit-b");
+        yield* Deferred.succeed(resume, undefined);
+        assert.strictEqual(yield* Fiber.join(stale), published);
+        assert.notStrictEqual(yield* test.routedModel, "model-a");
+        assert.strictEqual((yield* Ref.get(test.scopedLimitNames)).overageIncluded, "limit-b");
+
+        yield* Ref.set(test.accountOverride, "b");
+        const recovered = yield* provider.refresh;
+        assert.strictEqual(recovered.auth.email, b.email);
+        assert.strictEqual(yield* Ref.get(test.probes), 3);
+        assert.strictEqual(yield* test.routedModel, "model-b");
+        assert.strictEqual((yield* Ref.get(test.scopedLimitNames)).overageIncluded, "limit-b");
+      }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });

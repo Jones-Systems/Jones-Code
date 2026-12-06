@@ -92,6 +92,7 @@ const layerHost = Layer.succeed(
 interface Probe {
   readonly usageLimits: ServerProvider["usageLimits"];
   readonly auth?: { readonly email?: string; readonly workspaceId?: string };
+  readonly onCommit?: Effect.Effect<void>;
 }
 
 /**
@@ -265,5 +266,103 @@ describe("usage identity fence", () => {
       assert.deepStrictEqual(yield* provider.refresh, b);
       assert.deepStrictEqual(yield* provider.getSnapshot, b);
     }).pipe(Effect.scoped, Effect.provide(layerHost)),
+  );
+
+  it.effect.each([
+    { name: "an API key", type: "apiKey", nextScope: null },
+    { name: "an environment token with the same plan", type: "pro", nextScope: null },
+    { name: "revoked usage access", type: "pro", nextScope: null, needsUsageAccess: true },
+  ])("clears saved OAuth usage after switching to $name", ({ type, nextScope, needsUsageAccess }) =>
+    Effect.gen(function* () {
+      const oauth = {
+        snapshot: {
+          ...ready({
+            status: "authenticated",
+            type: "pro",
+            email: "a@example.com",
+            workspaceId: "ws-a",
+          }),
+          usageLimits: { ...freshLimits, resetCredits: { availableCount: 2 } },
+        },
+        usageScope: "saved-a",
+      };
+      const failed = {
+        checkedAt: "2026-04-10T00:02:00.000Z",
+        windows: [],
+        unavailable: { reason: "probeFailed" },
+        ...(needsUsageAccess ? { needsUsageAccess: true as const } : {}),
+      } as const;
+      const changed = {
+        snapshot: {
+          ...ready({ status: "authenticated", type, email: "a@example.com" }),
+          usageLimits: failed,
+        },
+        usageScope: nextScope,
+      };
+      const check = yield* Ref.make<typeof oauth | typeof changed>(oauth);
+      const provider = yield* makeManagedServerProvider({
+        resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+        getSettings: Effect.void,
+        streamSettings: Stream.empty,
+        haveSettingsChanged: () => false,
+        initialSnapshot: () => Effect.succeed(pending),
+        checkProvider: Ref.get(check),
+        refreshOnInterval: false,
+      });
+      assert.strictEqual((yield* provider.refresh).usageLimits?.resetCredits?.availableCount, 2);
+      yield* Ref.set(check, changed);
+      const refreshed = yield* provider.refresh;
+      assert.isUndefined(refreshed.auth.workspaceId);
+      assert.deepStrictEqual(refreshed.usageLimits, failed);
+    }).pipe(Effect.scoped, Effect.provide(layerHost)),
+  );
+
+  it.effect("does not retain usage when sign-out crosses a same-account usage update", () =>
+    Effect.gen(function* () {
+      const signedIn = {
+        ...verifiedAs("a@example.com", "ws-a"),
+        usageLimits: { ...staleLimits, resetCredits: { availableCount: 2 } },
+      };
+      const signedOut = ready({ status: "unauthenticated" });
+      const checking = yield* Deferred.make<void>();
+      const finish = yield* Deferred.make<void>();
+      const provider = yield* makeManagedServerProvider({
+        resolveMaintenance: () => Effect.succeed(maintenanceCapabilities),
+        getSettings: Effect.void,
+        streamSettings: Stream.empty,
+        haveSettingsChanged: () => false,
+        initialSnapshot: () => Effect.succeed(signedIn),
+        checkProvider: Deferred.succeed(checking, undefined).pipe(
+          Effect.andThen(Deferred.await(finish)),
+          Effect.as(signedOut),
+        ),
+        checkUsageLimits: Effect.succeed({ auth: signedIn.auth, usageLimits: freshLimits }),
+        refreshOnInterval: false,
+      });
+      const check = yield* provider.refresh.pipe(Effect.forkChild);
+      yield* Deferred.await(checking);
+      yield* provider.refreshUsage!;
+      assert.deepStrictEqual((yield* provider.getSnapshot).usageLimits, freshLimits);
+      yield* Deferred.succeed(finish, undefined);
+      assert.deepStrictEqual(yield* Fiber.join(check), signedOut);
+      yield* provider.applyUsageLimits({ ...freshLimits, complete: true });
+      assert.deepStrictEqual(yield* provider.getSnapshot, signedOut);
+    }).pipe(Effect.scoped, Effect.provide(layerHost)),
+  );
+
+  it.effect("drops a usage probe's deferred writes if its account was superseded", () =>
+    Effect.gen(function* () {
+      const wrote = yield* Ref.make(false);
+      const final = yield* probeOverlappingCheck({
+        newer: verifiedAs("b@example.com", "shared-ws"),
+        result: {
+          usageLimits: staleLimits,
+          auth: { email: "a@example.com", workspaceId: "shared-ws" },
+          onCommit: Ref.set(wrote, true),
+        },
+      });
+      assert.strictEqual(final.auth.email, "b@example.com");
+      assert.isFalse(yield* Ref.get(wrote));
+    }),
   );
 });

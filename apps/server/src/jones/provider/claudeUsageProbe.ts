@@ -4,6 +4,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 import type { ClaudeCapabilitiesProbe } from "../../provider/ClaudeProvider.ts";
+import {
+  claudeUsageResponseToLimits,
+  type ClaudeScopedLimitNames,
+} from "../../provider/claudeUsageLimits.ts";
 
 type ResetCredits = NonNullable<ServerProviderUsageLimits["resetCredits"]>;
 
@@ -52,6 +56,11 @@ export const stillSignedInTo = (account: ClaudeProbeAccount, identity: ClaudePro
     ? identity.readOrganizationId.pipe(Effect.map((current) => current === account.workspaceId))
     : Effect.succeed(true);
 
+export const claudeUsageScope = (account: ClaudeProbeAccount, email: string | undefined) =>
+  account.usesSavedOAuth && (email || account.workspaceId)
+    ? JSON.stringify([email?.toLowerCase(), account.workspaceId])
+    : null;
+
 export const accountChanged = Symbol("Claude sign-in changed");
 
 export const readVerifiedResetCredits = Effect.fnUntraced(function* (
@@ -60,7 +69,13 @@ export const readVerifiedResetCredits = Effect.fnUntraced(function* (
   version: string | null | undefined,
   hasUsage: boolean,
 ): Effect.fn.Return<ResetCredits | typeof accountChanged | undefined> {
-  if (!account.usesSavedOAuth || !hasUsage || !version || !(yield* identity.usageAccess)) {
+  if (
+    !account.usesSavedOAuth ||
+    !account.workspaceId?.trim() ||
+    !hasUsage ||
+    !version ||
+    !(yield* identity.usageAccess)
+  ) {
     return undefined;
   }
   if (!(yield* stillSignedInTo(account, identity))) return accountChanged;
@@ -78,10 +93,7 @@ export const checkClaudeUsageLimits = Effect.fnUntraced(function* <E>(
     readonly enabled: boolean;
     readonly readCurrentSnapshot: Effect.Effect<ServerProvider | undefined>;
     readonly probeCapabilities: Effect.Effect<ClaudeCapabilitiesProbe, E>;
-    readonly recordUsage: (response: {
-      readonly response: NonNullable<ClaudeCapabilitiesProbe["usage"]>;
-      readonly checkedAt: string;
-    }) => Effect.Effect<ServerProviderUsageLimits>;
+    readonly recordLimitNames: (names: ClaudeScopedLimitNames) => Effect.Effect<void>;
     /** Cached probe results describe the previous account once it changes. */
     readonly discardAccountCaches: Effect.Effect<void>;
   },
@@ -90,16 +102,23 @@ export const checkClaudeUsageLimits = Effect.fnUntraced(function* <E>(
   const current = yield* input.readCurrentSnapshot;
   const version = current?.version ?? undefined;
   const checkedAt = DateTime.formatIso(yield* DateTime.now);
-  const allowSavedOAuth = !input.oauthTokenOverridesSavedSignIn && (yield* input.usageAccess);
+  const allowed = yield* input.usageAccess;
+  const allowSavedOAuth = !input.oauthTokenOverridesSavedSignIn && allowed;
+  const invalidateSavedWorkspace = current?.auth.workspaceId
+    ? input.discardAccountCaches
+    : Effect.void;
   const organizationBefore = allowSavedOAuth ? yield* input.readOrganizationId : undefined;
   const probed = yield* input.probeCapabilities.pipe(Effect.result);
+  if ((yield* input.usageAccess) !== allowed) return undefined;
   if (probed._tag === "Failure") {
-    return makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
+    return {
+      usageLimits: makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" }),
+      ...(allowSavedOAuth ? {} : { usageScope: null, onCommit: invalidateSavedWorkspace }),
+    };
   }
   const capabilities = probed.success;
   const account = probeAccount(capabilities, organizationBefore, allowSavedOAuth);
   if (!(yield* stillSignedInTo(account, input))) {
-    yield* input.discardAccountCaches;
     return undefined;
   }
   const { workspaceId } = account;
@@ -117,14 +136,21 @@ export const checkClaudeUsageLimits = Effect.fnUntraced(function* <E>(
     (workspaceId !== undefined &&
       current?.auth.workspaceId !== undefined &&
       workspaceId !== current.auth.workspaceId);
-  if (switchedAccount) yield* input.discardAccountCaches;
+  const usageScope = claudeUsageScope(account, capabilities.email);
+  const invalidate = switchedAccount
+    ? input.discardAccountCaches
+    : workspaceId === undefined
+      ? invalidateSavedWorkspace
+      : Effect.void;
   if (!capabilities.usage) {
     return {
       usageLimits: makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" }),
       ...(auth ? { auth } : {}),
+      usageScope,
+      onCommit: invalidate,
     };
   }
-  const usageLimits = yield* input.recordUsage({
+  const { limits, names } = claudeUsageResponseToLimits({
     response: capabilities.usage,
     checkedAt: capabilities.usageCheckedAt ?? checkedAt,
   });
@@ -132,14 +158,13 @@ export const checkClaudeUsageLimits = Effect.fnUntraced(function* <E>(
     account,
     input,
     version,
-    !usageLimits.unavailable,
+    !limits.unavailable,
   );
-  if (resetCredits === accountChanged) {
-    yield* input.discardAccountCaches;
-    return undefined;
-  }
+  if (resetCredits === accountChanged || (yield* input.usageAccess) !== allowed) return undefined;
   return {
-    usageLimits: resetCredits ? { ...usageLimits, resetCredits } : usageLimits,
+    usageLimits: resetCredits ? { ...limits, resetCredits } : limits,
     ...(auth ? { auth } : {}),
+    usageScope,
+    onCommit: invalidate.pipe(Effect.andThen(input.recordLimitNames(names))),
   };
 });

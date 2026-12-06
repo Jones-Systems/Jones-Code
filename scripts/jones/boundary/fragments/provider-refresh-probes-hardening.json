@@ -13,7 +13,9 @@
   ],
   "hookPaths": [
     "apps/server/src/provider/Drivers/ClaudeDriver.ts",
+    "apps/server/src/provider/ClaudeCodeModelRoutes.ts",
     "apps/server/src/provider/ClaudeProvider.ts",
+    "apps/server/src/provider/claudeUsageLimits.ts",
     "packages/provider-core/src/server/managedProvider.ts"
   ],
   "tombstones": [],

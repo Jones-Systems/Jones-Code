@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { HttpClient } from "effect/http";
@@ -29,7 +30,7 @@ import { claudeUsageReader } from "./claudeUsage.ts";
 import { makeClaudeAuthReadiness } from "../../jones/provider/claudeAuthReadiness.ts";
 import { checkClaudeUsageLimits } from "../../jones/provider/claudeUsageProbe.ts";
 import { makeClaudeFullCapabilitiesProbe } from "../../jones/provider/claudeUsageProbe.full.ts";
-import { makeClaudeScopedLimitNames, recordClaudeUsageResponse } from "../claudeUsageLimits.ts";
+import { makeClaudeScopedLimitNames } from "../claudeUsageLimits.ts";
 import * as ClaudeResetCredits from "../claudeResetCredits.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
@@ -258,9 +259,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       probeCapabilities: Effect.suspend(() =>
         withProbeServices(probeClaudeCapabilities(effectiveConfig, processEnv, stateDir)),
       ),
-      recordModels: modelRoutes.record,
+      prepareModelRoutes: modelRoutes.prepareRecord,
+      recordLimitNames: (names) => Ref.set(scopedLimitNames, names),
     });
-    const checkProvider = catalogService.refreshInBackground.pipe(
+    const checkProvider = Effect.addFinalizer(() => modelRoutes.settle).pipe(
+      Effect.andThen(catalogService.refreshInBackground),
       Effect.andThen(
         Effect.all([modelCatalog, authReadiness.prepareProbe]).pipe(
           Effect.flatMap(([catalog, authProbe]) =>
@@ -271,20 +274,15 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                 processEnv,
                 stateDir,
                 catalog,
-                scopedLimitNames,
+                probe.captureLimitNames,
                 probe.resetCredits,
                 authProbe.activeFailure,
               ),
             ),
           ),
-          Effect.tap((provider) =>
-            provider?.auth.status === "unauthenticated" ? fullProbe.invalidate : Effect.void,
-          ),
-          Effect.map((provider) => provider && stampIdentity(provider)),
+          Effect.map((result) => result && { ...result, snapshot: stampIdentity(result.snapshot) }),
         ),
       ),
-      // Disabled, failed version checks and interruption never reach the probe.
-      Effect.ensuring(modelRoutes.settle),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
@@ -301,7 +299,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           probeClaudeCapabilities(effectiveConfig, processEnv, stateDir, "usageOnly"),
         ),
       ),
-      recordUsage: (usage) => recordClaudeUsageResponse(scopedLimitNames, usage),
+      recordLimitNames: (names) => Ref.set(scopedLimitNames, names),
       discardAccountCaches: fullProbe.discardAccountCaches,
     });
 

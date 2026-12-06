@@ -1,19 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  type ServerProviderUsageLimits,
-} from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import type { ClaudeCapabilitiesProbe } from "../../provider/ClaudeProvider.ts";
+import { claudeUsageResponseToLimits } from "../../provider/claudeUsageLimits.ts";
 import { checkClaudeUsageLimits } from "./claudeUsageProbe.ts";
 
 const measuredAt = "2026-06-10T00:00:00.000Z";
-const measured: ServerProviderUsageLimits = { checkedAt: measuredAt, windows: [] };
 
 const signedIn = (overrides: Partial<ServerProvider> = {}): ServerProvider => ({
   instanceId: ProviderInstanceId.make("claudeAgent"),
@@ -44,6 +39,10 @@ const savedSignIn: ClaudeCapabilitiesProbe = {
     rate_limits: { five_hour: { utilization: 33, resets_at: "2026-06-10T05:00:00.000Z" } },
   },
 };
+const measured = claudeUsageResponseToLimits({
+  checkedAt: measuredAt,
+  response: savedSignIn.usage!,
+}).limits;
 
 interface Scenario {
   readonly organization: string | undefined;
@@ -63,11 +62,8 @@ const resetCredits = { availableCount: 2 };
 class ProbeFailed extends Schema.TaggedError<ProbeFailed>()("ProbeFailed", {}) {}
 
 type Checked = Effect.Success<ReturnType<typeof checkClaudeUsageLimits>>;
-/** A failed probe reports bare limits; every other outcome wraps them with the account. */
-const limitsOf = (result: Checked) =>
-  result === undefined ? undefined : "usageLimits" in result ? result.usageLimits : result;
-const authOf = (result: Checked) =>
-  result !== undefined && "usageLimits" in result ? result.auth : undefined;
+const limitsOf = (result: Checked) => result?.usageLimits;
+const authOf = (result: Checked) => (result && "auth" in result ? result.auth : undefined);
 
 /** Runs the probe with the organization file under the scenario's control. */
 const check = (scenario: Scenario) =>
@@ -96,7 +92,7 @@ const check = (scenario: Scenario) =>
       oauthTokenOverridesSavedSignIn: scenario.oauthTokenOverridesSavedSignIn ?? false,
       usageAccess: Effect.succeed(true),
       readOrganizationId: Ref.get(organization),
-      recordUsage: () => Ref.update(recorded, (count) => count + 1).pipe(Effect.as(measured)),
+      recordLimitNames: () => Ref.update(recorded, (count) => count + 1),
       readResetCredits: () =>
         Ref.update(creditReads, (count) => count + 1).pipe(
           Effect.andThen(
@@ -109,10 +105,13 @@ const check = (scenario: Scenario) =>
       discardAccountCaches: Ref.update(discarded, (count) => count + 1),
     });
 
+    const recordedBeforeCommit = yield* Ref.get(recorded);
+    yield* result?.onCommit ?? Effect.void;
     return {
       result,
       discarded: yield* Ref.get(discarded),
       recorded: yield* Ref.get(recorded),
+      recordedBeforeCommit,
       creditReads: yield* Ref.get(creditReads),
       probes: yield* Ref.get(probes),
     };
@@ -122,11 +121,14 @@ describe("checkClaudeUsageLimits", () => {
   it.effect("pairs usage with the organization it was measured under", () =>
     Effect.gen(function* () {
       const outcome = yield* check({ organization: "org-a" });
-      assert.deepStrictEqual(outcome.result, {
-        usageLimits: { ...measured, resetCredits },
-        auth: { email: "a@example.com", workspaceId: "org-a" },
+      assert.deepStrictEqual(limitsOf(outcome.result), { ...measured, resetCredits });
+      assert.deepStrictEqual(authOf(outcome.result), {
+        email: "a@example.com",
+        workspaceId: "org-a",
       });
       assert.strictEqual(outcome.discarded, 0);
+      assert.strictEqual(outcome.recordedBeforeCommit, 0);
+      assert.strictEqual(outcome.recorded, 1);
     }),
   );
 
@@ -139,7 +141,7 @@ describe("checkClaudeUsageLimits", () => {
       // The usage was measured for org-a and the file now says org-b: publishing it for either
       // account would be wrong, so it is dropped and the next refresh measures org-b.
       assert.isUndefined(outcome.result);
-      assert.strictEqual(outcome.discarded, 1);
+      assert.strictEqual(outcome.discarded, 0);
       assert.strictEqual(outcome.recorded, 0);
       assert.strictEqual(outcome.creditReads, 0);
     }),
@@ -152,14 +154,14 @@ describe("checkClaudeUsageLimits", () => {
         duringProbe: { organization: "org-b" },
       });
       assert.isUndefined(appeared.result);
-      assert.strictEqual(appeared.discarded, 1);
+      assert.strictEqual(appeared.discarded, 0);
 
       const disappeared = yield* check({
         organization: "org-a",
         duringProbe: { organization: undefined },
       });
       assert.isUndefined(disappeared.result);
-      assert.strictEqual(disappeared.discarded, 1);
+      assert.strictEqual(disappeared.discarded, 0);
     }),
   );
 
@@ -171,8 +173,18 @@ describe("checkClaudeUsageLimits", () => {
       });
       // The credits belong to whichever sign-in was current when the token was read.
       assert.isUndefined(outcome.result);
-      assert.strictEqual(outcome.discarded, 1);
+      assert.strictEqual(outcome.discarded, 0);
+      assert.strictEqual(outcome.recorded, 0);
       assert.strictEqual(outcome.creditReads, 1);
+    }),
+  );
+
+  it.effect("skips credits when the organization stays missing", () =>
+    Effect.gen(function* () {
+      const outcome = yield* check({ organization: undefined });
+      assert.deepStrictEqual(limitsOf(outcome.result), measured);
+      assert.deepStrictEqual(authOf(outcome.result), { email: "a@example.com" });
+      assert.strictEqual(outcome.creditReads, 0);
     }),
   );
 
@@ -185,11 +197,8 @@ describe("checkClaudeUsageLimits", () => {
       });
       // The file's organization is not the account that was probed, so its change cannot matter
       // and must not be attributed to the usage.
-      assert.deepStrictEqual(outcome.result, {
-        usageLimits: measured,
-        auth: { email: "a@example.com" },
-      });
-      assert.strictEqual(outcome.discarded, 0);
+      assert.deepStrictEqual(limitsOf(outcome.result), measured);
+      assert.deepStrictEqual(authOf(outcome.result), { email: "a@example.com" });
       assert.strictEqual(outcome.creditReads, 0);
     }),
   );
@@ -201,11 +210,8 @@ describe("checkClaudeUsageLimits", () => {
         duringProbe: { organization: "org-b" },
         capabilities: { ...savedSignIn, apiKeySource: "environment" },
       });
-      assert.deepStrictEqual(outcome.result, {
-        usageLimits: measured,
-        auth: { email: "a@example.com" },
-      });
-      assert.strictEqual(outcome.discarded, 0);
+      assert.deepStrictEqual(limitsOf(outcome.result), measured);
+      assert.deepStrictEqual(authOf(outcome.result), { email: "a@example.com" });
     }),
   );
 

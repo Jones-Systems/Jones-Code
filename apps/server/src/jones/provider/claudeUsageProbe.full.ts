@@ -1,4 +1,4 @@
-import type { ServerProviderResetCredits } from "@t3tools/contracts";
+import type { ServerProvider, ServerProviderResetCredits } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -6,8 +6,10 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 
 import type { ClaudeCapabilitiesProbe } from "../../provider/ClaudeProvider.ts";
+import type { ClaudeScopedLimitNames } from "../../provider/claudeUsageLimits.ts";
 import {
   accountChanged,
+  claudeUsageScope,
   probeAccount,
   readVerifiedResetCredits,
   stillSignedInTo,
@@ -35,9 +37,10 @@ export const makeClaudeFullCapabilitiesProbe = Effect.fn("makeClaudeFullCapabili
     input: ClaudeProbeIdentity & {
       readonly cacheKey: string;
       readonly probeCapabilities: Effect.Effect<ClaudeCapabilitiesProbe, E>;
-      readonly recordModels: (
+      readonly prepareModelRoutes: (
         models: NonNullable<ClaudeCapabilitiesProbe["models"]>,
-      ) => Effect.Effect<void>;
+      ) => Effect.Effect<Effect.Effect<void>>;
+      readonly recordLimitNames: (names: ClaudeScopedLimitNames) => Effect.Effect<void>;
     },
   ) {
     const cache = yield* Ref.make<CapabilitiesCache>({ generation: 0 });
@@ -49,30 +52,38 @@ export const makeClaudeFullCapabilitiesProbe = Effect.fn("makeClaudeFullCapabili
       generation: generation + 1,
     }));
 
-    const check = Effect.fn("ClaudeFullCapabilitiesProbe.check")(function* <A, R>(
+    const check = Effect.fn("ClaudeFullCapabilitiesProbe.check")(function* <
+      A extends Pick<ServerProvider, "auth">,
+      R,
+    >(
       forceFresh: boolean,
       checkStatus: (probe: {
         readonly capabilities: Effect.Effect<ClaudeCapabilitiesProbe | undefined, E>;
         readonly resetCredits: (
           version: string,
         ) => Effect.Effect<ServerProviderResetCredits | undefined, typeof accountChanged>;
+        readonly captureLimitNames: (names: ClaudeScopedLimitNames) => void;
       }) => Effect.Effect<A, typeof accountChanged, R>,
     ) {
-      if (forceFresh) yield* discardAccountCaches;
       const { generation, lastGood, fresh } = yield* Ref.get(cache);
+      const allowed = yield* input.usageAccess;
       let selected: VerifiedCapabilities | undefined;
       let freshProbe = false;
       let discard = false;
+      let missed = false;
+      let names: ClaudeScopedLimitNames | undefined;
       const status = yield* checkStatus({
         capabilities: Effect.gen(function* () {
-          const allowed = yield* input.usageAccess;
           const key = `${input.cacheKey}\0${allowed}`;
           const allowSavedOAuth = allowed && !input.oauthTokenOverridesSavedSignIn;
           const organizationBefore = allowSavedOAuth ? yield* input.readOrganizationId : undefined;
           if (
+            !forceFresh &&
             fresh?.key === key &&
             fresh.expiresAt > (yield* Clock.currentTimeMillis) &&
-            (!fresh.account.usesSavedOAuth || fresh.account.workspaceId === organizationBefore)
+            (!fresh.account.usesSavedOAuth ||
+              (organizationBefore !== undefined &&
+                fresh.account.workspaceId === organizationBefore))
           ) {
             selected = fresh;
             return selected.capabilities;
@@ -80,10 +91,13 @@ export const makeClaudeFullCapabilitiesProbe = Effect.fn("makeClaudeFullCapabili
           const result = yield* input.probeCapabilities.pipe(Effect.result);
           if (Result.isFailure(result)) {
             // A transient miss may reuse the last account once, without re-dating its usage.
-            yield* Ref.update(cache, (state) =>
-              state.generation === generation ? { generation } : state,
-            );
-            if (lastGood?.key !== key || !(yield* stillSignedInTo(lastGood.account, input))) {
+            missed = true;
+            if (
+              forceFresh ||
+              lastGood?.key !== key ||
+              (lastGood.account.usesSavedOAuth && lastGood.account.workspaceId === undefined) ||
+              !(yield* stillSignedInTo(lastGood.account, input))
+            ) {
               return yield* Effect.fail(result.failure);
             }
             const { usage: _usage, ...capabilities } = lastGood.capabilities;
@@ -109,39 +123,60 @@ export const makeClaudeFullCapabilitiesProbe = Effect.fn("makeClaudeFullCapabili
           if (credits === accountChanged) return yield* Effect.fail(accountChanged);
           return credits;
         }),
+        captureLimitNames: (value) => {
+          names = value;
+        },
       }).pipe(Effect.result);
 
+      if (Result.isFailure(status) || discard) return undefined;
+      const snapshot = status.success;
+      const verified =
+        freshProbe && snapshot.auth.status === "authenticated" ? selected : undefined;
+      const recordModels = verified
+        ? yield* input.prepareModelRoutes(verified.capabilities.models ?? [])
+        : Effect.void;
+      const expiresAt = (yield* Clock.currentTimeMillis) + CACHE_TTL_MS;
       if (
-        Result.isFailure(status) ||
-        discard ||
-        (selected && !(yield* stillSignedInTo(selected.account, input)))
-      ) {
-        yield* discardAccountCaches;
+        (yield* input.usageAccess) !== allowed ||
+        (selected && !(yield* stillSignedInTo(selected.account, input))) ||
+        (yield* Ref.get(cache)).generation !== generation
+      )
         return undefined;
-      }
-      if (!selected) return status.success;
-      if ((yield* Ref.get(cache)).generation !== generation) return undefined;
-      if (freshProbe) {
-        const value = selected;
-        const expiresAt = (yield* Clock.currentTimeMillis) + CACHE_TTL_MS;
-        const admitted = yield* Ref.modify(cache, (state) =>
-          state.generation !== generation
-            ? [false, state]
-            : [
-                true,
-                {
-                  generation,
-                  lastGood: value,
-                  ...(value.capabilities.usage === undefined
-                    ? {}
-                    : { fresh: { ...value, expiresAt } }),
-                },
-              ],
-        );
-        if (!admitted) return undefined;
-        yield* input.recordModels(value.capabilities.models ?? []);
-      }
-      return status.success;
+
+      const recordNames = names === undefined ? Effect.void : input.recordLimitNames(names);
+      const onCommit = Ref.modify(cache, (state) => {
+        if (state.generation !== generation) return [false, state] as const;
+        if (verified) {
+          return [
+            true,
+            {
+              generation,
+              lastGood: verified,
+              ...(verified.capabilities.usage === undefined
+                ? {}
+                : { fresh: { ...verified, expiresAt } }),
+            },
+          ] as const;
+        }
+        return [
+          true,
+          forceFresh || missed || snapshot.auth.status === "unauthenticated"
+            ? { generation }
+            : state,
+        ] as const;
+      }).pipe(
+        Effect.flatMap((accepted) =>
+          accepted ? recordModels.pipe(Effect.andThen(recordNames)) : Effect.void,
+        ),
+      );
+      return {
+        snapshot,
+        onCommit,
+        usageScope:
+          selected && snapshot.auth.status === "authenticated"
+            ? claudeUsageScope(selected.account, snapshot.auth.email)
+            : null,
+      };
     });
     return { check, discardAccountCaches, invalidate };
   },
