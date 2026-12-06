@@ -80,12 +80,18 @@ export function makePiPromptAcknowledgments() {
       ({ prompt }) =>
         prompt.providerTurnId === providerTurnId && (kind === undefined || prompt.kind === kind),
     );
+  const forgetOwedReads = (providerTurnId: TurnId) => {
+    owedReads = owedReads.filter((owed) => owed.providerTurnId !== providerTurnId);
+  };
 
-  const releaseIfDrained = Effect.fnUntraced(function* () {
+  const releaseIfDrained = Effect.fnUntraced(function* (
+    failure?: ProviderAdapter.ProviderAdapterProtocolError,
+  ) {
     if (pending.length !== 0 || drained === null) return;
     const barrier = drained;
     drained = null;
-    yield* Deferred.succeed(barrier, undefined);
+    if (failure === undefined) yield* Deferred.succeed(barrier, undefined);
+    else yield* Deferred.fail(barrier, failure);
   });
 
   // Pi reads queued user messages in order. Acknowledged offers it still owes are matched
@@ -126,7 +132,11 @@ export function makePiPromptAcknowledgments() {
         reconcilingSince: yield* Clock.currentTimeMillis,
       });
     }),
-    take: Effect.fnUntraced(function* (id: string | undefined, response: PiRpcRecord) {
+    take: Effect.fnUntraced(function* (
+      id: string | undefined,
+      response: PiRpcRecord,
+      activeTurnId: TurnId | undefined,
+    ) {
       const index =
         id === undefined
           ? requireResponseId
@@ -135,9 +145,10 @@ export function makePiPromptAcknowledgments() {
           : pending.findIndex(({ prompt }) => prompt.id === id);
       if (index < 0) return undefined;
       const [taken] = pending.splice(index, 1);
-      // Only a handled command or a rejection leaves no user message for Pi to read.
+      // A late ACK drains the ended turn's barrier without leaving a read for the next turn.
       if (
         taken !== undefined &&
+        taken.prompt.providerTurnId === activeTurnId &&
         !taken.read &&
         response["success"] === true &&
         piRecordString(response["data"], "disposition") !== "handled"
@@ -218,18 +229,18 @@ export function makePiPromptAcknowledgments() {
         }),
       };
     }),
-    /**
-     * Offers never outlive their turn, and retired offers are never resent. A late reply must
-     * then carry its ID to be ignored safely. Returns how many offers Pi had not read: such an
-     * offer can still start from its input hook, so the caller must stop that Pi process.
-     */
-    retireTurn: Effect.fnUntraced(function* (providerTurnId: TurnId) {
-      owedReads = owedReads.filter((owed) => owed.providerTurnId !== providerTurnId);
+    forgetOwedReads,
+    /** Retired offers are never resent. Unread offers can still start from their input hooks. */
+    retireTurn: Effect.fnUntraced(function* (
+      providerTurnId: TurnId,
+      failure?: ProviderAdapter.ProviderAdapterProtocolError,
+    ) {
+      forgetOwedReads(providerTurnId);
       const offers = offersFor(providerTurnId);
       if (offers.length === 0) return 0;
       requireResponseId = true;
       pending = pending.filter(({ prompt }) => prompt.providerTurnId !== providerTurnId);
-      yield* releaseIfDrained();
+      yield* releaseIfDrained(failure);
       const unread = offers.filter((tracked) => !tracked.read).length;
       yield* Effect.logWarning("Pi turn ended with missing prompt acknowledgments.", {
         count: offers.length,

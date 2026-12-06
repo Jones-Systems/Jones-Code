@@ -32,6 +32,7 @@ import {
 } from "@t3tools/contracts";
 import { PiSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Option from "effect/Option";
@@ -403,6 +404,7 @@ interface ActivePiTurn {
   manualCompactInFlight: boolean;
   /** Stop's clear_queue and abort requests in flight; settling first lets abort hit the next turn. */
   stopRpcsInFlight: number;
+  plainAbortStartedAt: number | null;
   deferredSettlement: {
     readonly readUsage: boolean;
     readonly evidenceKind: "provider_result" | "attributed_abort" | "local_failure";
@@ -752,6 +754,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         ProviderAdapter.ProviderAdapterProtocolError
       > | null = null;
       const promptAcknowledgments = makePiPromptAcknowledgments();
+      let interruptedAckWait: { readonly turnId: OrchestrationV2ProviderTurn["id"] } | null = null;
       let closed = false;
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
@@ -2187,6 +2190,40 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         };
       });
 
+      // Let a plain abort drain its late ACKs on warm Pi. A dialog can restart this wait.
+      const scheduleInterruptedAckExpiry = Effect.fnUntraced(function* (
+        turnId: OrchestrationV2ProviderTurn["id"],
+        delay = PI_PROMPT_ACK_DEADLINE,
+      ) {
+        if (!promptAcknowledgments.hasPending(turnId)) return;
+        const wait = { turnId };
+        interruptedAckWait = wait;
+        yield* Effect.sleep(delay).pipe(
+          Effect.andThen(
+            sessionEventPermit.withPermits(1)(
+              Effect.gen(function* () {
+                if (
+                  interruptedAckWait !== wait ||
+                  closed ||
+                  stopRequested ||
+                  pendingPrompts.size !== 0 ||
+                  !promptAcknowledgments.hasPending(turnId)
+                )
+                  return;
+                interruptedAckWait = null;
+                stopRequested = true;
+                yield* promptAcknowledgments.retireTurn(
+                  turnId,
+                  protocolError("Pi did not acknowledge the interrupted turn before its deadline"),
+                );
+                yield* connection.terminate;
+              }),
+            ),
+          ),
+          Effect.forkIn(scope),
+        );
+      });
+
       const finalizeTurn = Effect.fnUntraced(function* (
         state: PiThreadState,
         readUsage = true,
@@ -2200,9 +2237,13 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           return;
         }
         state.activeTurn = null;
-        // An offer Pi never read can still start from its input hook, so its process is retired.
+        const abortStartedAt =
+          turn.interrupted && !closed && !stopRequested ? turn.plainAbortStartedAt : null;
+        const turnId = turn.providerTurn.id;
         const recyclePi =
-          (yield* promptAcknowledgments.retireTurn(turn.providerTurn.id)) > 0 && !closed;
+          abortStartedAt === null &&
+          (yield* promptAcknowledgments.retireTurn(turnId)) > 0 &&
+          !closed;
         if (recyclePi) stopRequested = true;
         const interrupted = turn.interrupted || turn.nativeAborted;
         const completedAt = yield* DateTime.now;
@@ -2221,7 +2262,18 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             turn.activeProviderRetry = null;
           }
         }
+        const dialogWasOpen = pendingPrompts.size !== 0;
         yield* cancelPendingPrompts(completedAt);
+        if (abortStartedAt !== null) {
+          promptAcknowledgments.forgetOwedReads(turnId);
+          const now = yield* Clock.currentTimeMillis;
+          const delay = dialogWasOpen
+            ? PI_PROMPT_ACK_DEADLINE
+            : Duration.millis(
+                Math.max(0, abortStartedAt + Duration.toMillis(PI_PROMPT_ACK_DEADLINE) - now),
+              );
+          yield* scheduleInterruptedAckExpiry(turnId, delay);
+        }
         // Stop clears Pi's queue, so an unread steer was dropped; otherwise Pi read it before settling.
         for (const { messageId } of turn.unreadSteers.splice(0)) {
           yield* emitSteerStatus(turn, messageId, interrupted ? "cancelled" : "completed");
@@ -2403,7 +2455,12 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
 
       // Called after a dialog is released. Probes only when settlement is pending.
       const resumeIdleSettlement = Effect.fnUntraced(function* (turn: ActivePiTurn | null) {
-        if (turn === null || pendingPrompts.size !== 0) return;
+        if (pendingPrompts.size !== 0) return;
+        if (turn === null) {
+          if (interruptedAckWait !== null)
+            yield* scheduleInterruptedAckExpiry(interruptedAckWait.turnId);
+          return;
+        }
         // A resolved dialog shows an input hook is still progressing.
         yield* promptAcknowledgments.restartReconciliation(turn.providerTurn.id);
         if (!turn.settleWhenIdle || nativeCompacting) return;
@@ -2849,7 +2906,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const responseId = recordString(event, "id");
             const pendingPrompt =
               command === "prompt"
-                ? yield* promptAcknowledgments.take(responseId, event)
+                ? yield* promptAcknowledgments.take(responseId, event, turn?.providerTurn.id)
                 : undefined;
             const responseTurn =
               pendingPrompt?.providerTurnId === turn?.providerTurn.id ? turn : null;
@@ -2993,7 +3050,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             ) {
               return;
             }
-            // A stopped turn settles once Pi is idle; finalization retires its offers.
+            // A stopped turn settles once Pi is idle; its late ACKs drain separately.
             const pendingPromptAck =
               !turn.interrupted && promptAcknowledgments.hasPending(turn.providerTurn.id);
             if (
@@ -3950,6 +4007,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               compactionCancelled: false,
               manualCompactInFlight: compactCommand !== null,
               stopRpcsInFlight: 0,
+              plainAbortStartedAt: null,
               deferredSettlement: null,
               activeCompaction: null,
               activeProviderRetry: null,
@@ -4189,9 +4247,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             turn.stopRpcsInFlight += 1;
             yield* Effect.gen(function* () {
+              turn.plainAbortStartedAt ??= yield* Clock.currentTimeMillis;
               yield* clearNativeQueue(turn);
               yield* request({ type: "abort" }).pipe(
-                Effect.tapError(() => Effect.sync(() => (turn.interrupted = false))),
+                Effect.tapError(() =>
+                  Effect.sync(() => {
+                    turn.interrupted = false;
+                    turn.plainAbortStartedAt = null;
+                  }),
+                ),
               );
             }).pipe(Effect.ensuring(sessionEventPermit.withPermits(1)(releaseStopRpcs(turn))));
           },

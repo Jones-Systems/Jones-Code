@@ -36,14 +36,35 @@ export function testPiPromptAcknowledgmentSettlement({
   runtimePolicy,
   layerTest,
 }: PiPromptAcknowledgmentTestHarness) {
-  const openTurn = Effect.fnUntraced(function* (fake: FakePi, text?: string) {
-    const opened = yield* openRuntime(fake);
+  const openTurn = Effect.fnUntraced(function* (
+    fake: FakePi,
+    text?: string,
+    persisted?: OrchestrationV2ProviderThread,
+  ) {
+    const opened = yield* openRuntime(
+      fake,
+      "default",
+      threadId,
+      undefined,
+      undefined,
+      undefined,
+      persisted?.nativeThreadRef?.nativeId ?? undefined,
+    );
     const providerThread = yield* opened.runtime.ensureThread({
       threadId,
       modelSelection: modelSelection("default"),
       runtimePolicy,
+      ...(persisted === undefined ? {} : { existingProviderThread: persisted }),
     });
-    yield* startTurn(opened.runtime, providerThread, "default", [], text);
+    yield* startTurn(
+      opened.runtime,
+      providerThread,
+      "default",
+      [],
+      text,
+      undefined,
+      persisted ? 2 : 1,
+    );
     const prompt = yield* fake.takeRequest("prompt");
     const running = yield* opened.takeEvent((event) => event.type === "provider_turn.updated");
     assert(running.type === "provider_turn.updated");
@@ -142,9 +163,20 @@ export function testPiPromptAcknowledgmentSettlement({
   });
 
   // The server reopens the thread on a fresh Pi process, whose turns settle normally.
-  const completeTurnOnFreshPi = Effect.fnUntraced(function* () {
+  const completeTurnOnFreshPi = Effect.fnUntraced(function* (
+    persisted?: OrchestrationV2ProviderThread,
+  ) {
     const fresh = yield* makeFakePi;
-    const { takeEvent, terminals, prompt, providerTurnId } = yield* openTurn(fresh, "Next turn");
+    const { takeEvent, terminals, prompt, providerTurnId, providerThread } = yield* openTurn(
+      fresh,
+      "Next turn",
+      persisted,
+    );
+    if (persisted !== undefined) {
+      assert.equal(providerThread.id, persisted.id);
+      assert.equal(providerThread.nativeThreadRef?.nativeId, persisted.nativeThreadRef?.nativeId);
+      assert.include(fresh.lastSpawn().args, "--session");
+    }
     yield* fresh.emit({ type: "agent_start" });
     yield* fresh.emit(userMessage(prompt["message"]));
     yield* fresh.emit({ type: "agent_settled" });
@@ -519,9 +551,9 @@ export function testPiPromptAcknowledgmentSettlement({
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
-  it.effect.each(["unread", "read"] as const)(
-    "releases a plainly stopped turn's unacknowledged %s steer",
-    (steerState) =>
+  it.effect.each(["late ACK", "missing ACK", "missing ACK after a dialog"] as const)(
+    "reconciles a plainly stopped turn's steer with %s",
+    (outcome) =>
       Effect.gen(function* () {
         const fake = yield* makeFakePi;
         const opened = yield* openTurn(fake);
@@ -530,7 +562,6 @@ export function testPiPromptAcknowledgmentSettlement({
         fake.deferNextLifecycle("prompt");
         yield* steer(runtime, providerThread, providerTurnId, []);
         const steerOffer = yield* fake.takeRequest("prompt");
-        if (steerState === "read") yield* fake.emit(userMessage(steerOffer["message"]));
         // Plain Stop aborts the active run.
         yield* runtime.interruptTurn({ providerThread, providerTurnId });
         yield* fake.emit({ type: "agent_settled", aborted: true });
@@ -538,15 +569,47 @@ export function testPiPromptAcknowledgmentSettlement({
         assert(terminal.type === "turn.terminal");
         assert.equal(terminal.status, "interrupted");
         assert.equal(terminal.providerTurnId, providerTurnId);
-        if (steerState === "unread") {
+        const next = yield* startTurn(
+          runtime,
+          providerThread,
+          "default",
+          [],
+          "Next turn",
+          undefined,
+          2,
+        ).pipe(Effect.result, Effect.forkScoped({ startImmediately: true }));
+
+        if (outcome === "missing ACK after a dialog") {
+          yield* fake.emit({
+            type: "extension_ui_request",
+            id: "interrupted-input",
+            method: "confirm",
+            title: "Old input",
+          });
+          const dialog = yield* takeEvent(
+            (event) =>
+              event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+          );
+          assert(dialog.type === "runtime_request.updated");
+          yield* TestClock.adjust("31 seconds");
+          assert.isUndefined(next.pollUnsafe());
+          yield* runtime.respondToRuntimeRequest({
+            requestId: dialog.runtimeRequest.id,
+            decision: "decline",
+          });
+        }
+
+        yield* TestClock.adjust("29900 millis");
+        assert.isUndefined(next.pollUnsafe());
+        assert.equal(countRequests(fake, "prompt"), 2);
+        if (outcome !== "late ACK") {
+          yield* TestClock.adjust("100 millis");
+          assert.equal((yield* Fiber.join(next))._tag, "Failure");
           yield* assertPiRecycled(fake, opened, steerOffer);
-          yield* completeTurnOnFreshPi();
+          yield* completeTurnOnFreshPi(providerThread);
           return;
         }
 
-        // Pi already read the steer, so the same process takes the next turn at once.
-        yield* startTurn(runtime, providerThread, "default", [], "Next turn", undefined, 2);
-        const nextPrompt = yield* fake.takeRequest("prompt");
         yield* fake.emit({
           type: "response",
           id: steerOffer["id"],
@@ -554,6 +617,8 @@ export function testPiPromptAcknowledgmentSettlement({
           success: true,
           data: { disposition: "queued" },
         });
+        assert.equal((yield* Fiber.join(next))._tag, "Success");
+        const nextPrompt = yield* fake.takeRequest("prompt");
         yield* fake.emit({ type: "agent_start" });
         yield* fake.emit(userMessage(nextPrompt["message"]));
         yield* fake.emit({ type: "agent_settled" });
@@ -564,11 +629,23 @@ export function testPiPromptAcknowledgmentSettlement({
         assert.equal(nextTerminal.status, "completed");
         yield* TestClock.adjust("40 seconds");
         assert.lengthOf(terminals, 2);
+        assert.equal(
+          (yield* startTurn(
+            runtime,
+            providerThread,
+            "default",
+            [],
+            "Still warm",
+            undefined,
+            3,
+          ).pipe(Effect.result))._tag,
+          "Success",
+        );
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
   it.effect.each(["outer", "install"] as const)(
-    "refuses a start at %s admission once Stop retires an unread prompt",
+    "releases a start at %s admission when an aborted prompt ACK expires",
     (boundary) =>
       Effect.gen(function* () {
         const fake = yield* makeFakePi;
@@ -592,7 +669,7 @@ export function testPiPromptAcknowledgmentSettlement({
                 2,
               ).pipe(Effect.result, Effect.forkScoped({ startImmediately: true }))
             : null;
-        if (suspended !== null) yield* fake.takeRequest("set_model");
+        const modelRequest = suspended === null ? null : yield* fake.takeRequest("set_model");
         fake.deferNextLifecycle("prompt");
         yield* startTurn(runtime, providerThread);
         yield* fake.takeRequest("prompt");
@@ -603,11 +680,7 @@ export function testPiPromptAcknowledgmentSettlement({
         const terminal = yield* takeEvent((event) => event.type === "turn.terminal");
         assert(terminal.type === "turn.terminal");
         assert.equal(terminal.status, "interrupted");
-        yield* takeEvent(
-          (event) =>
-            event.type === "provider_session.updated" && event.providerSession.status === "stopped",
-        );
-        const refused =
+        const next =
           suspended === null
             ? yield* startTurn(
                 runtime,
@@ -617,9 +690,26 @@ export function testPiPromptAcknowledgmentSettlement({
                 "Second turn",
                 undefined,
                 2,
-              ).pipe(Effect.result)
-            : yield* Fiber.join(suspended);
-        assert.equal(refused._tag, "Failure");
+              ).pipe(Effect.result, Effect.forkScoped({ startImmediately: true }))
+            : suspended;
+        if (modelRequest !== null) {
+          yield* fake.emit({
+            type: "response",
+            id: modelRequest["id"],
+            command: "set_model",
+            success: true,
+            data: { provider: "xai", id: "grok-4.6" },
+          });
+        }
+        yield* TestClock.adjust("29900 millis");
+        assert.isUndefined(next.pollUnsafe());
+        assert.equal(countRequests(fake, "prompt"), 1);
+        yield* TestClock.adjust("100 millis");
+        assert.equal((yield* Fiber.join(next))._tag, "Failure");
+        yield* takeEvent(
+          (event) =>
+            event.type === "provider_session.updated" && event.providerSession.status === "stopped",
+        );
         assert.equal(countRequests(fake, "prompt"), 1);
         assert.lengthOf(terminals, 1);
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
