@@ -47,9 +47,8 @@ export function WorktreePublishSection({
       setError(
         cause instanceof Error ? cause.message : gt("Could not load worktree publish requests."),
       );
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Long-poll subscription keeps incoming worktree publish requests live while the Requests page is mounted.
@@ -194,9 +193,8 @@ function ActiveTakeoverRow({
       setMessage(
         cause instanceof Error ? cause.message : gt("Could not reclaim branch ownership."),
       );
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   return (
@@ -298,9 +296,8 @@ function WorktreePublishRequestCard({
       setOverrideItem(detailed);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : gt("Could not inspect worktree."));
-    } finally {
-      setInspecting(false);
     }
+    setInspecting(false);
   };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Trigger one lazy owner-authorized Git preflight when a pending card is viewed.
@@ -356,9 +353,8 @@ function WorktreePublishRequestCard({
       }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : gt("Could not complete publish decision."));
-    } finally {
-      setDeciding(false);
     }
+    setDeciding(false);
   };
 
   const preflight = item.preflight;

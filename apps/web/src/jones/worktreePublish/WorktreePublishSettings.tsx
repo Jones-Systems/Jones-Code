@@ -119,9 +119,8 @@ export function WorktreePublishSettings({
         cause instanceof Error ? cause.message : gt("Could not update auto-publish setting."),
       );
       await refresh();
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   const updateLink = async (
@@ -146,9 +145,8 @@ export function WorktreePublishSettings({
         cause instanceof Error ? cause.message : gt("Could not update link publish policy."),
       );
       await refresh();
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   const reclaimFence = async (fenceId: string, generation: number) => {
@@ -163,9 +161,8 @@ export function WorktreePublishSettings({
       await refresh();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : gt("Could not reclaim branch ownership."));
-    } finally {
-      setBusy(false);
     }
+    setBusy(false);
   };
 
   return (
