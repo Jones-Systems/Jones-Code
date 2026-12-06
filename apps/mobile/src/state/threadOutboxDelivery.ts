@@ -1,5 +1,6 @@
 import { retainAcceptedDispatcherRequest } from "../jones/mobileOrchestrator/dispatcherRecoveryStore";
 import { dispatcherWaitReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
+import { revalidateDispatcherPreamble } from "../jones/mobileOrchestrator/dispatcherPreamble";
 import {
   queuedOrchestratorDraft,
   orchestratorRecoveryDraftKey,
@@ -38,6 +39,7 @@ import {
   DEFAULT_RUNTIME_MODE,
   MessageId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type EnvironmentId,
   type OrchestrationV2AppThread,
 } from "@t3tools/contracts";
@@ -280,6 +282,7 @@ class ThreadOutboxStorageError extends Schema.TaggedError<ThreadOutboxStorageErr
     operation: Schema.Literals([
       "forget-sign-out-snapshot",
       "persist-issued-request",
+      "refresh-dispatcher-preamble",
       "persist-delivery-evidence",
       "remove-delivered",
       "remove-unsendable",
@@ -1089,6 +1092,13 @@ export function createThreadOutboxDelivery(): {
 
       let message = queuedMessage;
       if (message.issuance?.state === "unissued" && prepared !== undefined) {
+        if (
+          message.fromOrchestrator &&
+          (yield* Effect.promise(() => revalidateDispatcherPreamble(message))) !== message.text
+        ) {
+          // Reprepare from the current queue after this prerequisite changed.
+          return;
+        }
         if (message.accountRouting !== undefined && !autoRoutingSupported(message)) {
           holdAutomaticLaunch(message, false);
           return;
@@ -1410,6 +1420,23 @@ export function createThreadOutboxDelivery(): {
         thread.projectId,
       );
       return yield* restoreQueuedMessage(persistedMessage, `${title}. ${detail}`);
+    }
+    if (persistedMessage.fromOrchestrator) {
+      const text = yield* Effect.promise(() => revalidateDispatcherPreamble(persistedMessage));
+      if (text !== persistedMessage.text) {
+        if (!hasAccess() || isEditingQueuedMessage(persistedMessage.messageId)) return;
+        if (text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
+          return yield* restoreQueuedMessage(
+            persistedMessage,
+            m(msg("This request is too long to send. Shorten it and try again.")),
+          );
+        }
+        yield* storage("refresh-dispatcher-preamble", persistedMessage.messageId, () =>
+          updateThreadOutboxMessage({ ...persistedMessage, text }, deliveryRevision),
+        ).pipe(Effect.catch(() => retryDelivery));
+        // The durable update wakes the worker with the new payload and revision.
+        return;
+      }
     }
     if (queuedMessage.compactBeforeSend === true) {
       if (!hasAccess()) return;

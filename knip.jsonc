@@ -61,6 +61,9 @@
         // Xvfb invokes this native Chromium qualifier through a wrapper command.
         "jones/updates/native-startup-chromium.mjs",
         "jones/updates/digest-benchmark.ts",
+        // The macOS rehearsal lab spawns its Node child entry by path.
+        "jones/updates/rehearse-macos-lab-install-cli.mjs",
+        "jones/updates/rehearse-fleet.ts",
         "jones/performance/*.node-test.mjs",
         "jones/performance/*.d.mts",
         "jones/performance/prepare-sources.mjs",

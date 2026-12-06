@@ -56,6 +56,7 @@ import {
   writeJonesNativeFile,
 } from "./jonesMacStagingChecks.ts";
 import { jonesNativeHelperSource } from "./jonesNativeHelperSource.ts";
+import { recordInstallRetentionReport, runBoundedInstallRetention } from "./installRetentionGc.ts";
 import { jonesPreparationText } from "./jonesNativePreparation.ts";
 import type {
   JonesDesktopPreparationState,
@@ -2109,18 +2110,28 @@ export class JonesDesktopUpdateController {
           .filter(Boolean)
           .join(" ");
       }
-      // The native command acquires the same exclusion as install admission and
-      // startup reconciliation. Automatic startup only proposes manual retention.
+      // Each native command acquires the same exclusion as install admission and
+      // startup reconciliation. Bounded retention retires only under the owner's
+      // Retire setting; a hold or failure is recorded and never blocks startup.
       try {
         await NodeFSP.lstat(
           NodePath.join(NodePath.dirname(this.manifestPath), "jones-manual-installs"),
         );
-        await runNativeCommand("/usr/bin/python3", [
-          await this.#helperPath(),
-          "--manifest",
+        const retentionHelper = await this.#helperPath();
+        const report = await runBoundedInstallRetention({
+          manifestPath: this.manifestPath,
+          helper: (args, options) =>
+            runNativeCommand(
+              "/usr/bin/python3",
+              [retentionHelper, "--manifest", this.manifestPath, ...args],
+              options?.timeoutMs,
+            ),
+        });
+        await recordInstallRetentionReport(
           this.manifestPath,
-          "--inspect-install-retention",
-        ]);
+          report,
+          await this.#options.timestamp(),
+        ).catch(() => undefined);
       } catch {
         // Missing or unknown manual material grants no cleanup effect.
       }

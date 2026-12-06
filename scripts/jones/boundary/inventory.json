@@ -7,6 +7,12 @@
   },
   "baseline": "102d382c006be39f89d5c6d0aa66c8b09c0ac528",
   "paths": {
+    "scripts/jones/boundary/fragments/codex-model-observability.json": "jones-owned",
+    "scripts/jones/boundary/fragments/once-dispatch-telemetry.json": "jones-owned",
+    "apps/server/src/jones/threadConfiguration/CodexObservability.ts": "jones-owned",
+    "apps/server/src/jones/scheduledTasks/dispatchTelemetry.ts": "jones-owned",
+    "apps/server/src/scheduling/Scheduler.ts": "hook",
+    "apps/server/src/scheduling/Scheduler.test.ts": "jones-tests-in-upstream",
     "docs/user/remote-access.md": "accepted-shared",
     "scripts/jones/boundary/fragments/workspace-inspection.json": "jones-owned",
     "scripts/jones/boundary/fragments/provider-usage-limits-mcp.json": "jones-owned",
@@ -1605,6 +1611,7 @@
     "apps/server/src/workspace/WorkspaceSearchIndex.ts": "hook",
     "apps/server/src/workspace/restoreMissingWorktree.ts": "accepted-shared",
     "apps/server/src/workspace/workspaceLease.ts": "hook",
+    "apps/server/src/worktreesDirectory.ts": "hook",
     "apps/server/src/workstreams/ControlPlaneWorkstreamTransport.test.ts": "jones-owned",
     "apps/server/src/workstreams/ControlPlaneWorkstreamTransport.ts": "jones-owned",
     "apps/server/src/workstreams/SyntheticWorkstreamTransport.ts": "jones-owned",
@@ -4200,6 +4207,22 @@
     "scripts/jones/boundary/fragments/experimental-typecheck.json"
   ],
   "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
+      "to": "apps/server/src/jones/threadConfiguration/CodexObservability.ts"
+    },
+    {
+      "from": "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
+      "to": "apps/server/src/jones/scheduledTasks/dispatchTelemetry.ts"
+    },
+    {
+      "from": "apps/server/src/scheduling/Scheduler.ts",
+      "to": "apps/server/src/jones/scheduledTasks/dispatchTelemetry.ts"
+    },
+    {
+      "from": "apps/server/src/scheduling/Scheduler.test.ts",
+      "to": "apps/server/src/jones/scheduledTasks/dispatchTelemetry.ts"
+    },
     {
       "from": "packages/issue-tracker-jira/vite.config.ts",
       "to": "scripts/jones/tsrs/task-cache.ts"

@@ -39,17 +39,23 @@ import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
 import {
   dismissDispatcherRecovery,
   dispatcherDeferredWork,
+  dispatcherEnvelopeMetadata,
   dispatcherRecoveryKey,
   dispatcherRoutingCalls,
   dispatcherRoutingOutcome,
   observeDispatcherRequest,
   type DispatcherRecovery,
 } from "./dispatcherFailure";
+import { nextDispatcherPreamble } from "./dispatcherPreamble";
 import { updateDispatcherRecoveries } from "./dispatcherRecoveryStore";
-import { orchestratorRequest } from "./draft";
-import { dispatcherStatus } from "./DispatcherReceipt";
+import { orchestratorRequest, recoverOrchestratorDraft } from "./draft";
+import {
+  DispatcherReceiptReader,
+  dispatcherRoutingSummary,
+  dispatcherStatus,
+} from "./DispatcherReceipt";
 import { OrchestratorRecoveryNotice } from "./OrchestratorRecoveryNotice";
-import { observedRoutingEvidence } from "./receipts";
+import { observedRoutingEvidence, resolveDispatcherReply } from "./receipts";
 
 interface RetryDispatcher extends ScopedThreadRef {
   readonly modelSelection: ModelSelection;
@@ -59,6 +65,7 @@ interface RetryDispatcher extends ScopedThreadRef {
 }
 
 interface RecoveryActions {
+  readonly composerVisible?: boolean;
   readonly retryDispatcher: () => RetryDispatcher | null;
   readonly onChangeModel: (ref: ScopedThreadRef) => void;
   readonly onChangeDispatcher: () => void;
@@ -297,43 +304,62 @@ function DispatcherFailureCard({
   async function sendRetry(target: RetryDispatcher) {
     let claimed = false;
     const metadata = makeQueuedMessageMetadata();
-    const next = {
+    const identity = {
       environmentId: target.environmentId,
       threadId: target.threadId,
       messageId: MessageId.make(metadata.messageId),
       routingRequestId: record.routingRequestId,
     };
-    const text = orchestratorRequest(record.text, next.routingRequestId);
+    const legacy = dispatcherEnvelopeMetadata(observation?.message?.text ?? record.text);
+    const answerReply = record.answerReply ?? legacy.answerReply;
+    const rawText = recoverOrchestratorDraft(record.text);
+    const readPreamble = () => nextDispatcherPreamble(target, { includeOutbox: false });
+    let preamble = (record.preamble ?? legacy.preamble) === "full" ? "full" : await readPreamble();
+    const prepareRetry = (text: string) =>
+      prepare({
+        environmentId: target.environmentId,
+        input: {
+          threadId: target.threadId,
+          creationSource: "mobile",
+          commandId: CommandId.make(metadata.commandId),
+          createdAt: metadata.createdAt,
+          message: {
+            messageId: identity.messageId,
+            role: "user",
+            text,
+            attachments: usableAttachments ?? [],
+          },
+          modelSelection: target.modelSelection,
+          modelSelectionExplicit: target.modelSelectionExplicit,
+          runtimeMode: target.runtimeMode,
+          interactionMode: target.interactionMode,
+          dispatchMode: "queue",
+          allowQueuedToolBoundaryDelivery: false,
+          resendAfterSocketLoss: false,
+        },
+      });
+    const makeText = () =>
+      orchestratorRequest(rawText, identity.routingRequestId, undefined, answerReply, preamble);
+    let text = makeText();
     if (text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
       setRetryError(gt("The recovered request is too long to send."));
       return;
     }
-    const prepared = await prepare({
-      environmentId: target.environmentId,
-      input: {
-        threadId: target.threadId,
-        creationSource: "mobile",
-        commandId: CommandId.make(metadata.commandId),
-        createdAt: metadata.createdAt,
-        message: {
-          messageId: next.messageId,
-          role: "user",
-          text,
-          attachments: usableAttachments ?? [],
-        },
-        modelSelection: target.modelSelection,
-        modelSelectionExplicit: target.modelSelectionExplicit,
-        runtimeMode: target.runtimeMode,
-        interactionMode: target.interactionMode,
-        dispatchMode: "queue",
-        allowQueuedToolBoundaryDelivery: false,
-        resendAfterSocketLoss: false,
-      },
-    });
+    let prepared = await prepareRetry(text);
+    if (prepared._tag === "Success" && preamble === "short" && (await readPreamble()) === "full") {
+      preamble = "full";
+      text = makeText();
+      if (text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
+        setRetryError(gt("The recovered request is too long to send."));
+        return;
+      }
+      prepared = await prepareRetry(text);
+    }
     if (prepared._tag !== "Success") {
       setRetryError(gt("Could not prepare the dispatcher retry."));
       return;
     }
+    const next = { ...identity, preamble, ...(answerReply ? { answerReply } : {}) };
     const stillSafe = () => {
       const live: EnvironmentThreadState = appAtomRegistry.get(
         environmentThreadDetails.stateAtom(record),
@@ -386,7 +412,7 @@ function DispatcherFailureCard({
               dismissDispatcherRecovery(current),
               {
                 ...next,
-                text: current.text,
+                text: rawText,
                 attachmentIds: current.attachmentIds,
                 attachmentNames: current.attachmentNames,
               },
@@ -399,21 +425,40 @@ function DispatcherFailureCard({
   const retainedFailure =
     runId === undefined || runId === record.runId ? record.failure : undefined;
   const displayedFailure = failure ?? retainedFailure;
-  const failureDetail = failure?.message ?? retainedFailure?.message;
+  const failureDetail = displayedFailure
+    ? failure?.message || retainedFailure?.message || gt("Failure details unavailable.")
+    : undefined;
+  const title = displayedFailure
+    ? gt("Dispatcher failed")
+    : dispatcherStatus(observation?.run?.status ?? null, observation?.run?.startedAt === null, gt);
   return (
     <OrchestratorRecoveryNotice
-      title={
-        displayedFailure
-          ? gt("Dispatcher failed")
-          : dispatcherStatus(
-              observation?.run?.status ?? null,
-              observation?.run?.startedAt === null,
-              gt,
+      title={title}
+      heading={
+        <DispatcherReceiptReader
+          environmentId={record.environmentId}
+          title={title}
+          subtitle={thread?.title}
+          composerVisible={actions.composerVisible}
+          getReply={() =>
+            resolveDispatcherReply(
+              projection,
+              { ...record, requestId: record.routingRequestId },
+              observation?.run,
             )
+          }
+          failure={failureDetail}
+          routingSummary={dispatcherRoutingSummary(
+            destinationCount > 0,
+            calls.map((item) =>
+              observedRoutingEvidence(record.environmentId, record.routingRequestId, item),
+            ),
+            !outcome.canRetry && !record.routingObserved,
+            gt,
+          )}
+        />
       }
-      danger={displayedFailure !== undefined}
-      text={record.text}
-      detail={displayedFailure ? (failureDetail ?? gt("Failure details unavailable.")) : undefined}
+      text={recoverOrchestratorDraft(record.text)}
       actions={[
         ...(outcome.canRetry && !record.retry
           ? [

@@ -45,7 +45,7 @@ export async function storeOrchestratorRequest(
   if (
     !message.fromOrchestrator ||
     request?.id !== message.commandId ||
-    request.text !== text ||
+    request.text !== recoverOrchestratorDraft(text) ||
     request.id === reply?.requestId ||
     owner?.environmentId !== message.environmentId ||
     owner.threadId !== message.threadId ||

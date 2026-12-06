@@ -69,6 +69,7 @@ import {
   threadComposerErrorsAtom,
 } from "../../state/thread-composer-error";
 import { environmentThreadShells } from "../../state/threads";
+import { threadOutboxManager } from "../../state/thread-outbox";
 import {
   clearComposerDraft,
   composerDraftsLoadedAtom,
@@ -106,6 +107,7 @@ import {
   type OrchestratorDirectThreadParams,
 } from "./directThreadNavigation";
 import { dispatcherBlockReason, dispatcherWaitReason } from "./dispatcherAvailability";
+import { nextDispatcherPreamble } from "./dispatcherPreamble";
 import {
   orchestratorDraftKey,
   orchestratorOptionsKey,
@@ -363,22 +365,25 @@ export function OrchestratorComposer(props: {
   const queueMessage = async (key: string) => {
     if (!dispatcherRef) return;
     const snapshot = getComposerDraftSnapshot(key);
-    const draft = snapshot.text;
+    const draft = recoverOrchestratorDraft(snapshot.text);
     if (!draft.trim() && snapshot.attachments.length === 0) return;
 
+    await threadOutboxManager.load();
+    const preamble = await nextDispatcherPreamble(dispatcherRef);
     const metadata = makeQueuedMessageMetadata();
     const request = orchestratorRequest(
       draft,
       metadata.commandId,
       undefined,
       snapshot.orchestratorAnswerReply?.binding,
+      preamble,
     );
     if (request.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
       setFeedback(gt("This request is too long to send. Shorten it and try again."));
       return;
     }
     const messageId = MessageId.make(metadata.messageId);
-    await storeOrchestratorRequest(key, draft, {
+    await storeOrchestratorRequest(key, snapshot.text, {
       ...dispatcherRef,
       messageId,
       commandId: CommandId.make(metadata.commandId),
@@ -452,12 +457,11 @@ export function OrchestratorComposer(props: {
         {!props.hidden || props.keepStatusMounted ? (
           <OrchestratorStatusScroll
             openThread={openDirectThread}
+            afterEditorFlush={afterEditorFlush}
             onDismissKeyboard={showHideKeyboard ? dismissKeyboard : undefined}
           >
             <View className="w-full max-w-[720px] gap-3 self-center px-4 py-3">
-              <OrchestratorDraftSwitchContext value={afterEditorFlush}>
-                {props.leading}
-              </OrchestratorDraftSwitchContext>
+              {props.leading}
               <View className="flex-row items-center gap-2">
                 <View className="min-w-0 flex-1 gap-2">
                   <View className="flex-row flex-wrap items-center gap-2">
@@ -544,10 +548,9 @@ export function OrchestratorComposer(props: {
                   onPress={() => openDispatcher(dispatcherRef)}
                 />
               ) : null}
-              <OrchestratorDraftSwitchContext value={afterEditorFlush}>
-                {props.children}
-              </OrchestratorDraftSwitchContext>
+              {props.children}
               <DispatcherFailureRecovery
+                composerVisible={!props.hidden}
                 onChangeModel={openModelPicker}
                 onChangeDispatcher={chooseThread}
                 onOpenDispatcher={openDispatcher}
@@ -734,6 +737,7 @@ export function OrchestratorComposer(props: {
                 <DispatcherReceipt
                   thread={target}
                   latestSubmitted={lastSubmitted}
+                  composerVisible={!props.hidden}
                   onOpenDispatcher={() => openDispatcher(dispatcherRef)}
                 />
               ) : null}
@@ -1041,10 +1045,12 @@ function OrchestratorStatusScroll({
   children,
   onDismissKeyboard,
   openThread,
+  afterEditorFlush,
 }: {
   readonly children: ReactNode;
   readonly onDismissKeyboard: (() => void) | undefined;
   readonly openThread: ((params: OrchestratorDirectThreadParams) => void) | null;
+  readonly afterEditorFlush: (action: () => void) => void;
 }) {
   return (
     <ScreenScrollView
@@ -1057,7 +1063,11 @@ function OrchestratorStatusScroll({
       onScrollBeginDrag={onDismissKeyboard}
     >
       <Pressable accessible={false} style={{ flexGrow: 1 }} onPress={onDismissKeyboard}>
-        <OrchestratorThreadLinkContext value={openThread}>{children}</OrchestratorThreadLinkContext>
+        <OrchestratorThreadLinkContext value={openThread}>
+          <OrchestratorDraftSwitchContext value={afterEditorFlush}>
+            {children}
+          </OrchestratorDraftSwitchContext>
+        </OrchestratorThreadLinkContext>
       </Pressable>
     </ScreenScrollView>
   );
