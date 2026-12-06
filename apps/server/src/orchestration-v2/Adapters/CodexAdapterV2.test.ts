@@ -27965,7 +27965,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
           yield* harness.awaitTerminal(index + 1);
         }
         assert.deepEqual(
-          harness.terminalEvents().map((event) => event.providerTurn.model),
+          harness.terminalEvents().map((event) => event.providerTurn?.model),
           ["native-open", "native-open", "native-reroute", undefined, "native-refreshed"],
         );
         const last = harness.events.findLast((event) => event.type === "runtime_identity.observed");
@@ -28199,7 +28199,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             () => harness.terminalEvents().length === 2,
             "replacement native turn completion",
           );
-          assert.equal(harness.terminalEvents()[1]?.providerTurn.model, "replacement-native");
+          assert.equal(harness.terminalEvents()[1]?.providerTurn?.model, "replacement-native");
           assert.deepEqual(lifecycle.slice(0, 3), ["open:0", "close:0", "open:1"]);
           yield* opens[0]!.onTermination!(
             new CodexError.CodexAppServerProcessExitedError({ code: 7 }),

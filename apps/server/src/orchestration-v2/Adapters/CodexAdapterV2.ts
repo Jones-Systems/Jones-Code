@@ -4927,7 +4927,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             providerThread: input.turnInput.providerThread,
             providerTurnId,
             reportedModel:
-              openingNativeThreadId !== undefined &&
+              openingNativeThreadId != null &&
               ownsNativeBinding(producer, openingNativeThreadId, input.turnInput.providerThread.id)
                 ? producer.observability.captureTurn(openingNativeThreadId, input.nativeTurnId)
                 : undefined,

@@ -34,7 +34,7 @@ it.effect("dispatches persisted overdue once tasks once after restart and record
   Effect.gen(function* () {
     const base = Date.parse("2026-07-01T09:00:00.000Z");
     const restart = base + (24 * 60 + 34) * 60_000;
-    const at = (ms: number) => new Date(ms).toISOString();
+    const at = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
     const launches: string[] = [];
     const dispatches: unknown[] = [];
     const deps = Layer.mergeAll(

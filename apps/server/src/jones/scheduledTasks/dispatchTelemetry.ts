@@ -2,6 +2,7 @@ import type { ScheduledTask } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 
 export interface ScheduleScan {
@@ -15,6 +16,7 @@ export class CurrentScheduleScan extends Context.Reference<ScheduleScan | undefi
 ) {}
 
 const elapsed = (earlier: number, later: number) => Math.max(0, later - earlier);
+const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
 /** Measure actual scans of this source, including gaps while its prior batch is busy. */
 export function makeScheduleScanClock() {
@@ -56,10 +58,10 @@ export function observeOnceDispatch<A extends { readonly dispatchFailed: boolean
       Effect.onExit((exit) =>
         Effect.logInfo("scheduled-task.once-dispatch", {
           taskId: task.id,
-          dueAt: new Date(dueAtMs).toISOString(),
-          detectedAt: new Date(detectedAtMs).toISOString(),
-          dispatchStartedAt: new Date(startedAtMs).toISOString(),
-          dispatchAcceptedAt: acceptedAtMs === null ? null : new Date(acceptedAtMs).toISOString(),
+          dueAt: iso(dueAtMs),
+          detectedAt: iso(detectedAtMs),
+          dispatchStartedAt: iso(startedAtMs),
+          dispatchAcceptedAt: acceptedAtMs === null ? null : iso(acceptedAtMs),
           detectionDelayMs: elapsed(dueAtMs, detectedAtMs),
           batchWaitMs: elapsed(detectedAtMs, startedAtMs),
           dispatchLatencyMs: acceptedAtMs === null ? null : elapsed(startedAtMs, acceptedAtMs),
