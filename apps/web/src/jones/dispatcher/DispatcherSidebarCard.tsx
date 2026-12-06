@@ -118,12 +118,7 @@ export function DispatcherSidebarCard({
       ? gt("Fast")
       : null;
 
-  async function submitRotation(request: Rotation) {
-    if (running.current) return;
-    running.current = true;
-    setBusy(true);
-    setError(null);
-    let opened: ScopedThreadRef | undefined;
+  async function attemptRotation(request: Rotation): Promise<ScopedThreadRef | undefined> {
     function markUnconfirmed() {
       setRetry(request);
       setError(
@@ -141,7 +136,7 @@ export function DispatcherSidebarCard({
       } else if (outcome.result._tag === "Success" && outcome.result.value.binding) {
         setRetry(null);
         setReceipt({ environmentId: request.environmentId, slot: outcome.result.value });
-        opened = {
+        return {
           environmentId: request.environmentId,
           threadId: outcome.result.value.binding.threadId,
         };
@@ -157,10 +152,18 @@ export function DispatcherSidebarCard({
       }
     } catch {
       markUnconfirmed();
-    } finally {
+    }
+  }
+
+  async function submitRotation(request: Rotation) {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setError(null);
+    const opened = await attemptRotation(request).finally(() => {
       running.current = false;
       setBusy(false);
-    }
+    });
     if (opened) await onOpenThread(opened);
   }
 
