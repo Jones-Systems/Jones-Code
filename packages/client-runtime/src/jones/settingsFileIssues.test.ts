@@ -3,7 +3,7 @@ import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
 import { applyServerConfigProjection } from "../state/serverConfigProjection.ts";
-import { replaceIssues } from "./settingsFileIssues.ts";
+import { replaceIssues, settingsFileIssuesOf } from "./settingsFileIssues.ts";
 
 const keybindingIssue: ServerConfigIssue = {
   kind: "keybindings.malformed-config",
@@ -61,5 +61,18 @@ describe("settings file issues in the config projection", () => {
   it("returns the same list when the issues did not change", () => {
     const current = [keybindingIssue, settingsIssue];
     expect(replaceIssues(current, [{ ...settingsIssue }], "settings")).toBe(current);
+  });
+});
+
+describe("settingsFileIssuesOf", () => {
+  it("keeps only the settings file issues", () => {
+    expect(settingsFileIssuesOf([keybindingIssue, settingsIssue])).toEqual([settingsIssue]);
+  });
+
+  it("returns the same empty list when there are none, including for an older server", () => {
+    const none = settingsFileIssuesOf([keybindingIssue]);
+    expect(none).toEqual([]);
+    expect(settingsFileIssuesOf(undefined)).toBe(none);
+    expect(settingsFileIssuesOf([])).toBe(none);
   });
 });

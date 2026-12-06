@@ -20,6 +20,7 @@ import { act, render } from "../../../test/render";
 
 const state = vi.hoisted(() => ({
   providers: null as unknown as Atom.Writable<ReadonlyArray<ServerProvider>>,
+  config: null as unknown as Atom.Writable<unknown>,
   providerAuthQuery: null as unknown,
   providerAuth: null as ProviderAuthState | null,
   settings: null as unknown as UnifiedSettings,
@@ -45,7 +46,8 @@ vi.mock(import("../../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
   const providers = Atom.make<ReadonlyArray<ServerProvider>>([]).pipe(Atom.keepAlive);
   state.providers = providers;
-  const config = Atom.make(null);
+  const config = Atom.make<unknown>(null);
+  state.config = config;
   const providerAuth = Atom.make(null);
   state.providerAuthQuery = providerAuth;
   const commandLabels = {
@@ -247,9 +249,40 @@ async function setup() {
   state.uninstall.mockReset().mockResolvedValue(AsyncResult.success({}));
   state.acceptUrlAuth.mockReset().mockResolvedValue(AsyncResult.success({ accepted: true }));
   await setProviders([]);
+  await act(async () => appAtomRegistry.set(state.config, null));
 }
 
 describe("EnvironmentProviderSettings routing", () => {
+  it("warns that the environment's settings file cannot be used, and stops when it can", async () => {
+    await setup();
+    const config = (issues: ReadonlyArray<{ kind: string; message: string }>) => ({
+      environment: { capabilities: {} },
+      issues,
+    });
+    await using _screen = await render(panel());
+    await expect
+      .element(page.getByText("The settings file on Remote device cannot be used"))
+      .not.toBeInTheDocument();
+
+    await act(async () =>
+      appAtomRegistry.set(
+        state.config,
+        config([
+          { kind: "settings.unreadable", message: "Settings file /x cannot be read (EACCES)." },
+        ]),
+      ),
+    );
+    await expect
+      .element(page.getByText("The settings file on Remote device cannot be used"))
+      .toBeVisible();
+    await expect.element(page.getByText("Settings file /x cannot be read (EACCES).")).toBeVisible();
+
+    await act(async () => appAtomRegistry.set(state.config, config([])));
+    await expect
+      .element(page.getByText("The settings file on Remote device cannot be used"))
+      .not.toBeInTheDocument();
+  });
+
   it("does not substitute another account when the requested instance was removed", async () => {
     await setup();
     await setProviders([provider()]);

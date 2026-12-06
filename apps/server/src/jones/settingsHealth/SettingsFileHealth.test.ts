@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -13,12 +14,14 @@ import * as ServerConfig from "../../config.ts";
 import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as ServerSettingsModule from "../../serverSettings.ts";
-import { ServerSettingsError } from "@t3tools/contracts";
+import { ServerSettingsError, type ServerSettings } from "@t3tools/contracts";
+import { withControlledSettings } from "./ControlledWatch.testkit.ts";
 import {
   makeSettingsFileHealth,
   malformedReason,
   readFailureCode,
   settingsFileIssue,
+  subscribeSettingsChanges,
 } from "./SettingsFileHealth.ts";
 
 const layerServerSettings = () =>
@@ -95,77 +98,107 @@ describe("settings file problems", () => {
   });
 });
 
-it.live("reports a malformed settings file, refuses saves over it, and clears once fixed", () =>
-  Effect.gen(function* () {
-    const config = yield* ServerConfig.ServerConfig;
-    const fs = yield* FileSystem.FileSystem;
-    const service = yield* ServerSettingsModule.ServerSettingsService;
-    yield* service.start;
-    const changes = yield* service.subscribeChanges;
-    const nextIssues = (matches: (kinds: ReadonlyArray<string>) => boolean) =>
-      changes.pipe(
-        Stream.mapEffect(() => issuesOf(service)),
-        Stream.filter((issues) => matches(issues.map((issue) => issue.kind))),
-        Stream.runHead,
-        Effect.map(Option.getOrThrow),
+it.effect("reports a malformed settings file, refuses saves over it, and clears once fixed", () =>
+  withControlledSettings(({ config, fs, service, settingsChanged }) =>
+    Effect.gen(function* () {
+      yield* service.start;
+      const changes = yield* subscribeSettingsChanges(service);
+      const nextIssues = (matches: (kinds: ReadonlyArray<string>) => boolean) =>
+        changes.pipe(
+          Stream.map((change) => change.issues),
+          Stream.filter((issues) => matches(issues.map((issue) => issue.kind))),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+      assert.deepEqual(yield* issuesOf(service), []);
+
+      // A hand edit that leaves a trailing brace.
+      const broken = `{ "responseStreamingMode": "turn" }}`;
+      yield* fs.writeFileString(config.settingsPath, broken);
+      yield* settingsChanged;
+      const [issue] = yield* nextIssues((kinds) => kinds.includes("settings.malformed"));
+      assert.equal(issue?.kind, "settings.malformed");
+      assert.include(issue?.message, config.settingsPath);
+      assert.notInclude(issue?.message, "responseStreamingMode");
+
+      const refused = yield* Effect.flip(
+        service.updateSettings({ responseStreamingMode: "paragraph" }),
       );
-    assert.deepEqual(yield* issuesOf(service), []);
+      assert.equal(refused.operation, "read-file");
+      assert.equal(refused.settingsFileProblem, "invalid-json");
+      assert.equal(
+        refused.message,
+        `Settings were not saved: ${config.settingsPath} is not valid JSON. Fix or remove the file, then try again.`,
+      );
+      assert.equal(yield* fs.readFileString(config.settingsPath), broken);
 
-    // A hand edit that leaves a trailing brace.
-    const broken = `{ "responseStreamingMode": "turn" }}`;
-    yield* fs.writeFileString(config.settingsPath, broken);
-    const [issue] = yield* nextIssues((kinds) => kinds.includes("settings.malformed"));
-    assert.equal(issue?.kind, "settings.malformed");
-    assert.include(issue?.message, config.settingsPath);
-    assert.notInclude(issue?.message, "responseStreamingMode");
+      yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
+      yield* settingsChanged;
+      assert.deepEqual(yield* nextIssues((kinds) => kinds.length === 0), []);
 
-    const refused = yield* Effect.flip(
-      service.updateSettings({ responseStreamingMode: "paragraph" }),
-    );
-    assert.equal(refused.operation, "read-file");
-    assert.equal(refused.settingsFileProblem, "invalid-json");
-    assert.equal(
-      refused.message,
-      `Settings were not saved: ${config.settingsPath} is not valid JSON. Fix or remove the file, then try again.`,
-    );
-    assert.equal(yield* fs.readFileString(config.settingsPath), broken);
-
-    yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
-    assert.deepEqual(yield* nextIssues((kinds) => kinds.length === 0), []);
-
-    const saved = yield* service.updateSettings({ defaultAutoPull: true });
-    assert.equal(saved.responseStreamingMode, "turn");
-    assert.isTrue(saved.defaultAutoPull);
-    assert.include(yield* fs.readFileString(config.settingsPath), `"defaultAutoPull": true`);
-  }).pipe(Effect.scoped, Effect.provide(settingsLayer())),
+      const saved = yield* service.updateSettings({ defaultAutoPull: true });
+      assert.equal(saved.responseStreamingMode, "turn");
+      assert.isTrue(saved.defaultAutoPull);
+      assert.include(yield* fs.readFileString(config.settingsPath), `"defaultAutoPull": true`);
+    }),
+  ),
 );
 
-it.live(
+it.effect(
   "re-sends the last settings with an unreadable issue when the file stops being readable",
   () =>
+    withControlledSettings(({ config, fs, service, settingsChanged }) =>
+      Effect.gen(function* () {
+        yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
+        yield* service.start;
+        yield* service.getSettings;
+        const changes = yield* subscribeSettingsChanges(service);
+
+        yield* fs.remove(config.settingsPath);
+        yield* fs.makeDirectory(config.settingsPath);
+        yield* settingsChanged;
+
+        const resent = yield* changes.pipe(
+          Stream.filter(({ issues }) =>
+            issues.some((issue) => issue.kind === "settings.unreadable"),
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        assert.equal(resent.settings.responseStreamingMode, "turn");
+        assert.include(resent.issues[0]?.message, "(EISDIR)");
+      }),
+    ),
+);
+
+it.effect("pairs each published revision with its own issues, however late it is read", () =>
+  withControlledSettings(({ config, fs, service, settingsChanged }) =>
     Effect.gen(function* () {
-      const config = yield* ServerConfig.ServerConfig;
-      const fs = yield* FileSystem.FileSystem;
-      const service = yield* ServerSettingsModule.ServerSettingsService;
-      yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
       yield* service.start;
-      yield* service.getSettings;
-      const changes = yield* service.subscribeChanges;
+      // One subscriber reads late; the other marks when each revision has been published.
+      const late = yield* subscribeSettingsChanges(service);
+      const published = yield* subscribeSettingsChanges(service);
 
-      yield* fs.remove(config.settingsPath);
-      yield* fs.makeDirectory(config.settingsPath);
+      yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }}`);
+      yield* settingsChanged;
+      yield* published.pipe(Stream.runHead);
+      yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
+      yield* settingsChanged;
+      yield* published.pipe(Stream.runHead);
+      // The file is healthy now, so health read at this point describes only the second revision.
+      assert.deepEqual(yield* issuesOf(service), []);
 
-      const resent = yield* changes.pipe(
-        Stream.mapEffect((settings) =>
-          issuesOf(service).pipe(Effect.map((issues) => ({ settings, issues }))),
-        ),
-        Stream.filter(({ issues }) => issues.some((issue) => issue.kind === "settings.unreadable")),
-        Stream.runHead,
-        Effect.map(Option.getOrThrow),
+      const [broken, repaired] = Array.from(yield* late.pipe(Stream.take(2), Stream.runCollect));
+      assert.deepEqual(
+        broken?.issues.map((issue) => issue.kind),
+        ["settings.malformed"],
       );
-      assert.equal(resent.settings.responseStreamingMode, "turn");
-      assert.include(resent.issues[0]?.message, "(EISDIR)");
-    }).pipe(Effect.scoped, Effect.provide(settingsLayer())),
+      // The fallback a malformed file decodes to, not the repaired file's value.
+      assert.isFalse(broken?.settings.continueThreadsAfterServerUpdate);
+      assert.deepEqual(repaired?.issues, []);
+      assert.equal(repaired?.settings.responseStreamingMode, "turn");
+    }),
+  ),
 );
 
 describe("an unreadable settings file", () => {
@@ -263,27 +296,28 @@ describe("a refused save over a malformed file", () => {
 });
 
 describe("settings for a client's config snapshot", () => {
-  it.live("serve the last loaded settings while the file is unreadable", () =>
-    Effect.gen(function* () {
-      const config = yield* ServerConfig.ServerConfig;
-      const fs = yield* FileSystem.FileSystem;
-      const service = yield* ServerSettingsModule.ServerSettingsService;
-      yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
-      yield* service.start;
-      yield* service.getSettings;
-      const changes = yield* service.subscribeChanges;
+  it.effect("serve the last loaded settings while the file is unreadable", () =>
+    withControlledSettings(({ config, fs, service, settingsChanged }) =>
+      Effect.gen(function* () {
+        yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
+        yield* service.start;
+        yield* service.getSettings;
+        const changes = yield* subscribeSettingsChanges(service);
 
-      yield* fs.remove(config.settingsPath);
-      yield* fs.makeDirectory(config.settingsPath);
-      yield* changes.pipe(
-        Stream.mapEffect(() => issuesOf(service)),
-        Stream.filter((issues) => issues.some((issue) => issue.kind === "settings.unreadable")),
-        Stream.runHead,
-      );
+        yield* fs.remove(config.settingsPath);
+        yield* fs.makeDirectory(config.settingsPath);
+        yield* settingsChanged;
+        yield* changes.pipe(
+          Stream.filter(({ issues }) =>
+            issues.some((issue) => issue.kind === "settings.unreadable"),
+          ),
+          Stream.runHead,
+        );
 
-      assert.equal((yield* Effect.flip(service.getSettings)).operation, "read-file");
-      assert.equal((yield* settingsForClients(service)).responseStreamingMode, "turn");
-    }).pipe(Effect.scoped, Effect.provide(settingsLayer())),
+        assert.equal((yield* Effect.flip(service.getSettings)).operation, "read-file");
+        assert.equal((yield* settingsForClients(service)).responseStreamingMode, "turn");
+      }),
+    ),
   );
 
   it.effect("fail, without falling back to defaults, when nothing was ever loaded", () =>
@@ -299,22 +333,61 @@ describe("settings for a client's config snapshot", () => {
   );
 });
 
-it.effect("tells subscribers when an unreadable file becomes readable without a watcher", () =>
-  Effect.gen(function* () {
-    const config = yield* ServerConfig.ServerConfig;
-    const fs = yield* FileSystem.FileSystem;
-    // No `start`, so no file watcher: only the recovering read can publish the change.
-    const service = yield* ServerSettingsModule.ServerSettingsService;
-    const changes = yield* service.subscribeChanges;
-    yield* fs.makeDirectory(config.settingsPath);
-    yield* Effect.flip(service.getSettings);
+describe("the end of an unreadable settings file", () => {
+  // What the next change out of the service is, once the recovery has been published.
+  const publishedInto = (service: ServerSettingsModule.ServerSettingsService["Service"]) =>
+    Effect.gen(function* () {
+      const published = yield* Queue.unbounded<ServerSettings>();
+      const changes = yield* service.subscribeChanges;
+      yield* Stream.runForEach(changes, (settings) => Queue.offer(published, settings)).pipe(
+        Effect.forkScoped,
+      );
+      return published;
+    });
 
-    yield* fs.remove(config.settingsPath, { recursive: true });
-    yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
-    yield* service.getSettings;
+  it.effect("is published once when the watcher's reload is what finds it", () =>
+    withControlledSettings(({ config, fs, service, settingsChanged }) =>
+      Effect.gen(function* () {
+        yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
+        yield* service.start;
+        yield* service.getSettings;
+        const published = yield* publishedInto(service);
 
-    const published = yield* changes.pipe(Stream.runHead, Effect.map(Option.getOrThrow));
-    assert.equal(published.responseStreamingMode, "turn");
-    assert.deepEqual(yield* issuesOf(service), []);
-  }).pipe(Effect.scoped, Effect.provide(settingsLayer())),
-);
+        yield* fs.remove(config.settingsPath);
+        yield* fs.makeDirectory(config.settingsPath);
+        yield* settingsChanged;
+        assert.equal((yield* Queue.take(published)).responseStreamingMode, "turn");
+
+        yield* fs.remove(config.settingsPath, { recursive: true });
+        yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "paragraph" }`);
+        yield* settingsChanged;
+        assert.equal((yield* Queue.take(published)).responseStreamingMode, "paragraph");
+
+        // A second recovery publication would come out before this save's change.
+        yield* service.updateSettings({ defaultAutoPull: true });
+        assert.isTrue((yield* Queue.take(published)).defaultAutoPull);
+      }),
+    ),
+  );
+
+  it.effect("is published once when a read finds it with no watcher running", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      // No `start`, so no file watcher: only the recovering read can publish the change.
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const published = yield* publishedInto(service);
+      yield* fs.makeDirectory(config.settingsPath);
+      yield* Effect.flip(service.getSettings);
+
+      yield* fs.remove(config.settingsPath, { recursive: true });
+      yield* fs.writeFileString(config.settingsPath, `{ "responseStreamingMode": "turn" }`);
+      yield* service.getSettings;
+
+      assert.equal((yield* Queue.take(published)).responseStreamingMode, "turn");
+      assert.deepEqual(yield* issuesOf(service), []);
+      yield* service.updateSettings({ defaultAutoPull: true });
+      assert.isTrue((yield* Queue.take(published)).defaultAutoPull);
+    }).pipe(Effect.provide(settingsLayer())),
+  );
+});

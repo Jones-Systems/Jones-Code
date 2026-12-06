@@ -34,10 +34,10 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SchemaAST from "effect/SchemaAST";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as TestClock from "effect/testing/TestClock";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import { sourceControlHostSecretName } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as ServerConfig from "./config.ts";
+import { makeControlledWatch } from "./jones/settingsHealth/ControlledWatch.testkit.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as ServerSettingsModule from "./serverSettings.ts";
@@ -3975,12 +3975,17 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
   },
 );
 
-it.live("reloads a symlinked settings file after its target directory is replaced", () =>
+// The settings service watches the settings directory and, behind a symlink, the target's
+// directories. These tests run it on controlled watches: real files, but every event is sent by
+// the test, so no OS event arrives on its own and no wait runs on the wall clock.
+const layerServerSettingsOn = (fileSystem: FileSystem.FileSystem) =>
+  layerServerSettings().pipe(Layer.provide(Layer.succeed(FileSystem.FileSystem, fileSystem)));
+
+it.effect("reloads a symlinked settings file after its target directory is replaced", () =>
   Effect.gen(function* () {
-    const config = yield* ServerConfig.ServerConfig;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const service = yield* ServerSettingsModule.ServerSettingsService;
+    const watch = yield* makeControlledWatch;
     const dotfiles = yield* fs.makeTempDirectoryScoped({ prefix: "t3-settings-dotfiles-" });
     const active = path.join(dotfiles, "active");
     const restored = path.join(dotfiles, "restored");
@@ -3994,40 +3999,44 @@ it.live("reloads a symlinked settings file after its target directory is replace
       path.join(restored, "settings.json"),
       `{ "responseStreamingMode": "turn" }`,
     );
-    yield* fs.remove(config.settingsPath, { force: true });
-    yield* fs.symlink(path.join(active, "settings.json"), config.settingsPath);
-    yield* service.start;
-    const changes = yield* service.subscribeChanges;
 
-    yield* fs.writeFileString(
-      path.join(restored, "settings.json"),
-      `{ "responseStreamingMode": "turn", "defaultAutoPull": true }`,
-    );
-    yield* fs.rename(active, path.join(dotfiles, "previous"));
-    yield* fs.rename(restored, active);
+    yield* Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.remove(config.settingsPath, { force: true });
+      yield* fs.symlink(path.join(active, "settings.json"), config.settingsPath);
+      yield* service.start;
+      const changes = yield* service.subscribeChanges;
 
-    const restoredSettings = yield* changes.pipe(
-      Stream.filter((settings) => settings.defaultAutoPull),
-      Stream.runHead,
-    );
-    assert.isTrue(Option.isSome(restoredSettings));
+      yield* fs.writeFileString(
+        path.join(restored, "settings.json"),
+        `{ "responseStreamingMode": "turn", "defaultAutoPull": true }`,
+      );
+      yield* fs.rename(active, path.join(dotfiles, "previous"));
+      yield* fs.rename(restored, active);
+      // The link now resolves through a different directory: its parent's watch reports that.
+      yield* watch.deliver(dotfiles, { _tag: "Create", path: "active" });
 
-    yield* fs.writeFileString(
-      path.join(active, "settings.json"),
-      `{ "responseStreamingMode": "paragraph" }`,
-    );
+      const restoredSettings = yield* changes.pipe(
+        Stream.filter((settings) => settings.defaultAutoPull),
+        Stream.runHead,
+      );
+      assert.isTrue(Option.isSome(restoredSettings));
 
-    const reloaded = yield* changes.pipe(
-      Stream.filter((settings) => settings.responseStreamingMode === "paragraph"),
-      Stream.runHead,
-    );
-    assert.isTrue(Option.isSome(reloaded));
-  }).pipe(
-    Effect.scoped,
-    // @effect-diagnostics-next-line multipleEffectProvide:off -- the settings layer reads the Node services provided below.
-    Effect.provide(layerServerSettings()),
-    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  ),
+      // The watch that replaced the old one sees the new directory's edits.
+      yield* fs.writeFileString(
+        path.join(active, "settings.json"),
+        `{ "responseStreamingMode": "paragraph" }`,
+      );
+      yield* watch.deliver(active, { _tag: "Update", path: "settings.json" });
+
+      const reloaded = yield* changes.pipe(
+        Stream.filter((settings) => settings.responseStreamingMode === "paragraph"),
+        Stream.runHead,
+      );
+      assert.isTrue(Option.isSome(reloaded));
+    }).pipe(Effect.provide(layerServerSettingsOn(watch.fileSystem)));
+  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect("starts with symlinked settings when the settings directory watch fails", () =>
@@ -4072,6 +4081,7 @@ it.effect("publishes edits made before the restored settings watch is registered
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const watch = yield* makeControlledWatch;
     const dotfiles = yield* fs.makeTempDirectoryScoped({ prefix: "t3-settings-dotfiles-" });
     const active = path.join(dotfiles, "active");
     const restored = path.join(dotfiles, "restored");
@@ -4084,65 +4094,25 @@ it.effect("publishes edits made before the restored settings watch is registered
       `{ "responseStreamingMode": "turn" }`,
     );
 
-    const replaced = yield* Deferred.make<void>();
-    const registering = yield* Deferred.make<void>();
-    const allowRegistration = yield* Deferred.make<void>();
-    const settingsLayer = layerServerSettings().pipe(
-      Layer.provide(
-        Layer.succeed(
-          FileSystem.FileSystem,
-          FileSystem.FileSystem.of({
-            ...fs,
-            watch: (directory, options) =>
-              Stream.unwrap(
-                Effect.gen(function* () {
-                  if (directory === dotfiles) {
-                    options?.onReady?.();
-                    return Stream.fromEffect(Deferred.await(replaced)).pipe(
-                      Stream.as({ _tag: "Create", path: "active" } as const),
-                      Stream.concat(Stream.never),
-                    );
-                  }
-                  if (directory !== active) return fs.watch(directory, options);
-                  if (yield* Deferred.isDone(replaced)) {
-                    yield* Deferred.succeed(registering, undefined);
-                    yield* Deferred.await(allowRegistration);
-                  }
-                  options?.onReady?.();
-                  return Stream.never;
-                }),
-              ),
-          }),
-        ),
-      ),
-    );
-
     yield* Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
       const service = yield* ServerSettingsModule.ServerSettingsService;
       yield* fs.symlink(target, config.settingsPath);
       yield* service.start;
       const changes = yield* service.subscribeChanges;
+      // The first watch of `active` was made at start; the next one follows the replacement.
+      const replacementWatch = watch.hold(active, 1);
 
       yield* fs.rename(active, path.join(dotfiles, "previous"));
       yield* fs.rename(restored, active);
-      // Deliver the event on the test clock so it drains the watcher and any eager debounce.
-      yield* Deferred.succeed(replaced, undefined).pipe(
-        Effect.delay(1),
-        Effect.forkScoped({ startImmediately: true }),
-      );
-      yield* TestClock.adjust("1 second");
-      yield* Deferred.await(registering);
-      yield* service.withSettingsSnapshot(() => Effect.void);
+      yield* watch.deliver(dotfiles, { _tag: "Create", path: "active" });
+      yield* replacementWatch.reached;
+      // This edit lands while the replacement watch is not yet registered, so no event reports it.
       yield* fs.writeFileString(target, `{ "responseStreamingMode": "paragraph" }`);
-      yield* Deferred.succeed(allowRegistration, undefined).pipe(
-        Effect.delay(1),
-        Effect.forkScoped({ startImmediately: true }),
-      );
-      yield* TestClock.adjust("1 second");
+      yield* replacementWatch.release;
 
       const published = yield* changes.pipe(Stream.runHead);
       assert.equal(Option.getOrThrow(published).responseStreamingMode, "paragraph");
-    }).pipe(Effect.provide(settingsLayer));
+    }).pipe(Effect.provide(layerServerSettingsOn(watch.fileSystem)));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

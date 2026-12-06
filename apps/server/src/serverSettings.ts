@@ -61,7 +61,11 @@ import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
-import { makeSettingsFileHealth } from "./jones/settingsHealth/SettingsFileHealth.ts";
+import { makeProviderContinuity } from "./jones/settingsHealth/ProviderContinuity.ts";
+import {
+  makeSettingsFileHealth,
+  type SettingsChange,
+} from "./jones/settingsHealth/SettingsFileHealth.ts";
 import {
   readSecretFieldValues,
   sourceControlHostSecretName,
@@ -350,6 +354,16 @@ export class ServerSettingsService extends Context.Service<
 
     /** Problems with the settings file as of the last load, for clients' config issues. */
     readonly issues?: Effect.Effect<ReadonlyArray<ServerConfigIssue>>;
+
+    /**
+     * `subscribeChanges`, with the settings file's issues as they stood when each change was
+     * published, so a slow consumer never pairs one revision's settings with another's health.
+     */
+    readonly subscribeChangesWithIssues?: Effect.Effect<
+      Stream.Stream<SettingsChange>,
+      never,
+      Scope.Scope
+    >;
 
     /**
      * Settings for a client's config snapshot: while the file is unreadable, the last settings
@@ -822,15 +836,20 @@ const make = Effect.gen(function* () {
     resolveTextGenerationProvider(applyPolicy(settings), managedProviders.isDriverAllowed);
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
-  const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
+  const changesPubSub = yield* PubSub.unbounded<SettingsChange>();
   const startedRef = yield* Ref.make(false);
   const startedDeferred = yield* Deferred.make<void, ServerSettingsError>();
   const watcherScope = yield* Scope.make("sequential");
   yield* Effect.addFinalizer(() => Scope.close(watcherScope, Exit.void));
 
-  const emitChange = (settings: ServerSettings) =>
-    PubSub.publish(changesPubSub, settings).pipe(Effect.asVoid);
   const settingsHealth = makeSettingsFileHealth(settingsPath);
+  const providerContinuity = makeProviderContinuity();
+  // Every change carries the file's issues as they stand when it is published.
+  const emitChange = (settings: ServerSettings) =>
+    settingsHealth.publishedIssues.pipe(
+      Effect.flatMap((issues) => PubSub.publish(changesPubSub, { settings, issues })),
+      Effect.asVoid,
+    );
   // Set once the watcher's revalidation exists; a read that recovers an unreadable file runs it.
   let publishRecovery: Effect.Effect<void> = Effect.void;
 
@@ -946,10 +965,10 @@ const make = Effect.gen(function* () {
       exists ? readRawConfig : Effect.undefined,
     ).pipe(Effect.tapError((error) => settingsHealth.recordReadFailure(error.cause)));
     const decoded = decodeSettingsFile(raw, managed);
-    const recoveredFromUnreadable = settingsHealth.unreadable;
-    yield* settingsHealth.recordRead(raw, decoded.cause);
+    const endedUnreadable = yield* settingsHealth.recordRead(raw, decoded.cause);
     // A permission fix can arrive without a watcher event; tell subscribers the issue cleared.
-    if (recoveredFromUnreadable) yield* Effect.forkIn(publishRecovery, watcherScope);
+    // A revalidation or save that is already publishing carries it, and the fork then does nothing.
+    if (endedUnreadable) yield* Effect.forkIn(publishRecovery, watcherScope);
     const legacyProviders = decoded.legacy.providers;
     const legacySourceControl = decoded.legacy;
     const settingsFileTrusted = decoded.settingsFileTrusted;
@@ -1063,7 +1082,11 @@ const make = Effect.gen(function* () {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
       }
     }
-    return { settings: migrated, parseFailure };
+    // A file that cannot be trusted keeps the provider accounts the server was running on.
+    return {
+      settings: yield* providerContinuity.settle(migrated, settingsFileTrusted),
+      parseFailure,
+    };
   });
 
   const settingsCache = yield* Cache.makeWith((_key: typeof cacheKey) => loadSettingsFromDisk, {
@@ -1458,6 +1481,7 @@ const make = Effect.gen(function* () {
               settings: next,
               parseFailure: Option.none(),
             });
+            yield* providerContinuity.remember(next);
             materialized = { source: next, value: toEffective(materializedExit.value) };
             return materialized.value;
           }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
@@ -1477,6 +1501,19 @@ const make = Effect.gen(function* () {
   const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
     writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
 
+  const emitLoaded = (settings: ServerSettings) =>
+    getMaterializedSettings.pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("failed to materialize settings secrets", {
+          operation: error.operation,
+          providerInstanceId: error.providerInstanceId,
+          environmentVariable: error.environmentVariable,
+          cause: error.cause,
+        }).pipe(Effect.as(toEffective(settings))),
+      ),
+      Effect.flatMap(emitChange),
+    );
+
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
     Effect.gen(function* () {
@@ -1488,21 +1525,23 @@ const make = Effect.gen(function* () {
             : Effect.void,
         ),
       );
-      const value = yield* getMaterializedSettings.pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("failed to materialize settings secrets", {
-            operation: error.operation,
-            providerInstanceId: error.providerInstanceId,
-            environmentVariable: error.environmentVariable,
-            cause: error.cause,
-          }).pipe(Effect.as(toEffective(settings))),
-        ),
-      );
-      yield* emitChange(value);
+      yield* emitLoaded(settings);
     }),
   );
 
-  publishRecovery = revalidateAndEmit.pipe(Effect.ignoreCause({ log: true }));
+  // A read that ended an unreadable state publishes it, once: a revalidation or save that ran
+  // meanwhile already carried the new health, and only a state still unannounced is sent.
+  publishRecovery = writeSemaphore
+    .withPermits(1)(
+      Effect.suspend(() =>
+        settingsHealth.recoveryUnpublished
+          ? Cache.get(settingsCache, cacheKey).pipe(
+              Effect.flatMap((loaded) => emitLoaded(loaded.settings)),
+            )
+          : Effect.void,
+      ),
+    )
+    .pipe(Effect.ignoreCause({ log: true }));
 
   const getSettingsForClients = getMaterializedSettings.pipe(
     Effect.catchIf(
@@ -1687,9 +1726,16 @@ const make = Effect.gen(function* () {
     issues: settingsHealth.issues,
     getSettingsForClients,
     get streamChanges() {
-      return Stream.fromPubSub(changesPubSub);
+      return Stream.fromPubSub(changesPubSub).pipe(Stream.map((change) => change.settings));
     },
     get subscribeChanges() {
+      return PubSub.subscribe(changesPubSub).pipe(
+        Effect.map((subscription) =>
+          Stream.fromSubscription(subscription).pipe(Stream.map((change) => change.settings)),
+        ),
+      );
+    },
+    get subscribeChangesWithIssues() {
       return PubSub.subscribe(changesPubSub).pipe(
         Effect.map((subscription) => Stream.fromSubscription(subscription)),
       );

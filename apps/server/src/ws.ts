@@ -247,6 +247,7 @@ import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { makeDestinationShellLaunch } from "./jones/cleanup/RuntimeUseTerminal.ts";
+import { subscribeSettingsChanges } from "./jones/settingsHealth/SettingsFileHealth.ts";
 import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
 import { withSocketHeartbeat } from "./socketHeartbeat.ts";
@@ -3958,7 +3959,8 @@ export const layerWsRpc = (
               const catalogDigests = input.providerCatalogDigests === true;
               // Buffer changes through discovery and the initial snapshot's send.
               const keybindingsChanges = yield* keybindings.subscribeChanges;
-              const settingsChanges = yield* serverSettings.subscribeChanges;
+              // Jones: each change arrives with the settings.json issues it was published with.
+              const settingsChanges = yield* subscribeSettingsChanges(serverSettings);
               const remoteTargets = yield* Effect.forkScoped(remoteOpenTargets.resolveTargets(), {
                 startImmediately: true,
               });
@@ -4058,18 +4060,17 @@ export const layerWsRpc = (
                     )
                   : Stream.empty;
               const settingsUpdates = settingsChanges.pipe(
-                Stream.map((settings) =>
-                  ServerSettings.redactServerSettingsForClient(settings, settingsClient),
-                ),
-                Stream.mapEffect((settings) =>
-                  settingsFileIssues.pipe(
-                    Effect.map((settingsIssues) => ({
-                      version: 1 as const,
-                      type: "settingsUpdated" as const,
-                      payload: { settings, settingsIssues },
-                    })),
-                  ),
-                ),
+                Stream.map(({ settings, issues }) => ({
+                  version: 1 as const,
+                  type: "settingsUpdated" as const,
+                  payload: {
+                    settings: ServerSettings.redactServerSettingsForClient(
+                      settings,
+                      settingsClient,
+                    ),
+                    settingsIssues: issues,
+                  },
+                })),
               );
 
               const liveUpdates = Stream.merge(
