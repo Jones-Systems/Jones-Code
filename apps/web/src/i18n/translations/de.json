@@ -7929,6 +7929,16 @@
   "5e26a7ec14a66804": ["Thread „", ["title"], "“ löschen?"],
   "58be89b53188dea6": "Dadurch wird der Gesprächsverlauf dieses Threads dauerhaft gelöscht.",
   "2713f967f437f01d": "Thread konnte nicht gelöscht werden",
+  "9d9449dceadb1b2c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " weiteren anzeigen"],
+        "other": [["count"], " weitere anzeigen"]
+      }
+    ]
+  ],
   "57f6a7a84e965183": [
     [
       "count",

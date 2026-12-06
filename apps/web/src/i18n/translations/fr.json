@@ -7914,6 +7914,16 @@
   "5e26a7ec14a66804": ["Supprimer le fil « ", ["title"], " » ?"],
   "58be89b53188dea6": "Cela efface définitivement l’historique de conversation de ce fil.",
   "2713f967f437f01d": "Échec de la suppression du fil",
+  "9d9449dceadb1b2c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Afficher ", ["count"], " de plus"],
+        "other": ["Afficher ", ["count"], " de plus"]
+      }
+    ]
+  ],
   "57f6a7a84e965183": [
     [
       "count",

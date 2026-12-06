@@ -7867,6 +7867,16 @@
   "5e26a7ec14a66804": ["Excluir a thread \"", ["title"], "\"?"],
   "58be89b53188dea6": "Isso apaga permanentemente o histórico de conversa desta thread.",
   "2713f967f437f01d": "Falha ao excluir a thread",
+  "9d9449dceadb1b2c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Mostrar mais ", ["count"]],
+        "other": ["Mostrar mais ", ["count"]]
+      }
+    ]
+  ],
   "57f6a7a84e965183": [
     [
       "count",

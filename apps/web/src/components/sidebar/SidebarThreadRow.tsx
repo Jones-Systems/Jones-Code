@@ -1548,6 +1548,32 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <T>Routed</T>
     </span>
   ) : null;
+  // Shown in the arranged layout's Running subagents item and in the default meta line.
+  const runningSubagents = thread.runningSubagentCount ?? 0;
+  const subagentsLabel = gt`${plural(
+    { count: runningSubagents },
+    {
+      one: part`${n} subagent running`,
+      other: part`${n} subagents running`,
+    },
+  )}`;
+  const subagentsBadge =
+    runningSubagents > 0 ? (
+      <SharedTooltipTrigger
+        render={
+          <span
+            role="img"
+            aria-label={subagentsLabel}
+            className="inline-flex shrink-0 items-center gap-1 text-secondary-label text-xs"
+          />
+        }
+        side="top"
+        label={subagentsLabel}
+      >
+        <BotIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
+        {runningSubagents}
+      </SharedTooltipTrigger>
+    ) : null;
   const renderCustomLayout = (layout: SidebarRowLayout) => {
     const environmentIcon = (
       <EnvironmentMachineIcon
@@ -1607,31 +1633,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       />
     );
     const activityTime = <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />;
-    const runningSubagents = thread.runningSubagentCount ?? 0;
-    const subagentsLabel = gt`${plural(
-      { count: runningSubagents },
-      {
-        one: part`${n} subagent running`,
-        other: part`${n} subagents running`,
-      },
-    )}`;
-    const subagentsBadge =
-      runningSubagents > 0 ? (
-        <SharedTooltipTrigger
-          render={
-            <span
-              role="img"
-              aria-label={subagentsLabel}
-              className="inline-flex shrink-0 items-center gap-1 text-secondary-label text-xs"
-            />
-          }
-          side="top"
-          label={subagentsLabel}
-        >
-          <BotIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
-          {runningSubagents}
-        </SharedTooltipTrigger>
-      ) : null;
     const itemNode = (token: SidebarRowToken): ReactNode => {
       switch (token.id) {
         case "projectIcon":
@@ -1867,6 +1868,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     prBadge === null &&
     issueBadge === null &&
     diff === null &&
+    subagentsBadge === null &&
     runningTerminalIds.length === 0;
   const metaLine = metaLineEmpty ? null : (
     <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-secondary-label text-xs">
@@ -1893,6 +1895,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {routedPill}
       </span>
       {terminalStatusIcon}
+      {subagentsBadge}
       <ThreadWorktreeIndicator thread={checkoutThread} />
       {prBadge}
       {issueBadge}

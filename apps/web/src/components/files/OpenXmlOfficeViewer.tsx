@@ -107,7 +107,7 @@ export default function OfficeViewer(
       worker.terminate();
       clearTimeout(timer);
     };
-  }, [props.src, props.kind, exceedsSizeLimit, props.allowLargeFile, fail]);
+  }, [props.src, props.kind, props.sizeBytes, exceedsSizeLimit, props.allowLargeFile, fail]);
   if (error && downloadTooLarge)
     return (
       <FileSurfaceFailure

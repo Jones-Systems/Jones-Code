@@ -4889,7 +4889,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             onClick={() => {
                               if (olderSettledShelf.loading) return;
                               olderSettledShelf.retry();
-                              showMoreSettled();
+                              // A failed page was already counted when it was first asked for.
+                              if (!olderSettledShelf.failed) showMoreSettled();
                             }}
                             className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground aria-disabled:cursor-default"
                           >
@@ -4899,7 +4900,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               ? "Loading"
                               : olderSettledShelf.failed
                                 ? "Could not load older threads. Retry"
-                                : `Show ${Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT)} more`}
+                                : gt`${plural(
+                                    {
+                                      count: Math.min(
+                                        hiddenSettledCount,
+                                        THREAD_LIST_SETTLED_PAGE_COUNT,
+                                      ),
+                                    },
+                                    {
+                                      one: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
+                                      other: part`Show ${{ count: Math.min(hiddenSettledCount, THREAD_LIST_SETTLED_PAGE_COUNT) }} more`,
+                                    },
+                                  )}`}
                           </button>
                         </li>
                       ) : null}
