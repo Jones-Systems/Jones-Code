@@ -3268,7 +3268,7 @@
       "commands": [
         "vp test run packages/client-runtime/src/jones/settlementNotifications/ --maxWorkers=1",
         "vp test run apps/web/src/jones/settlementNotifications/localStorageStore.test.ts --maxWorkers=1",
-        "vp run --filter @t3tools/web test src/jones/settlementNotifications/SettlementNotificationCoordinator.browser.test.tsx src/jones/settlementNotifications/explicitDismiss.browser.test.tsx --maxWorkers=1",
+        "vp run --filter @t3tools/web test src/jones/settlementNotifications/SettlementNotificationCoordinator.browser.test.tsx src/jones/settlementNotifications/explicitDismiss.browser.test.tsx src/components/ui/toast.browser.test.tsx src/components/ChatMarkdown.browser.test.tsx --maxWorkers=1",
         "vp test run apps/mobile/src/jones/settlementNotifications/kvStore.test.ts apps/mobile/src/jones/settlementNotifications/navigation.test.ts --maxWorkers=1",
         "vp run --filter @t3tools/client-runtime typecheck",
         "vp run --filter @t3tools/web typecheck",
