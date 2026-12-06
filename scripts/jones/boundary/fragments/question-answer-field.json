@@ -9,6 +9,7 @@
     "apps/mobile/src/jones/questionAnswer/composerDispatch.ts",
     "apps/mobile/src/jones/questionAnswer/composerLayout.test.ts",
     "apps/mobile/src/jones/questionAnswer/RequestPager.tsx",
+    "apps/mobile/src/jones/questionAnswer/requestActionErrors.ts",
     "apps/mobile/src/jones/questionAnswer/requestSelection.test.ts",
     "apps/mobile/src/jones/questionAnswer/requestSelection.ts",
     "apps/mobile/src/jones/questionAnswer/requestSwipe.ts",
@@ -32,6 +33,7 @@
     "apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx",
     "apps/web/src/components/chat/TimelineWorkEntryRow.tsx",
     "apps/web/src/pendingUserInput.ts",
+    "apps/mobile/src/features/threads/PendingApprovalCard.tsx",
     "apps/mobile/src/features/threads/PendingUserInputCard.tsx",
     "apps/mobile/src/features/threads/QuestionAnswerHistory.tsx",
     "apps/mobile/src/features/threads/QuestionAttachments.tsx",
@@ -65,6 +67,10 @@
     {
       "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
       "to": "apps/mobile/src/jones/questionAnswer/requestSelection.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-selected-thread-requests.ts",
+      "to": "apps/mobile/src/jones/questionAnswer/requestActionErrors.ts"
     },
     {
       "from": "apps/mobile/src/state/use-selected-thread-requests.ts",

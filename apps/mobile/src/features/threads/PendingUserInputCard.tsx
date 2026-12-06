@@ -1,3 +1,4 @@
+import { Notice } from "../../components/ui/Notice";
 import { supportsUserResponseAnswerNotes } from "@t3tools/contracts/jones/userResponseRequest";
 import { RequestPager } from "../../jones/questionAnswer/RequestPager";
 import type { InputRequestPager } from "../../jones/questionAnswer/requestSelection";
@@ -67,6 +68,7 @@ export interface PendingUserInputCardProps {
   readonly drafts: Record<string, PendingUserInputDraftAnswer>;
   readonly answers: Record<string, string | ReadonlyArray<string>> | null;
   readonly respondingUserInputId: RuntimeRequestId | null;
+  readonly responseError?: string | undefined;
   readonly onSelectOption: (
     requestId: RuntimeRequestId,
     question: ThreadUserInputQuestion,
@@ -385,6 +387,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
             </T>
           </Text>
         ) : null}
+        {props.responseError ? <Notice message={props.responseError} tone="danger" /> : null}
         {(activeQuestion ? [activeQuestion] : []).map((question) => {
           const draft = props.drafts[question.id];
           return (

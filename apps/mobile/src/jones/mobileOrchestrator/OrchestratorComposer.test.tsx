@@ -22,9 +22,10 @@ import {
   ThreadId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { AsyncResult, type Atom } from "effect/reactivity";
+import { AsyncResult, AtomRegistry, type Atom } from "effect/reactivity";
 import {
   act,
   createContext,
@@ -72,7 +73,9 @@ import {
   orchestratorDirectThreadOptions,
 } from "./OrchestratorDirectThreadScreen";
 import type { ClarificationReply } from "./clarificationReply";
+import { RegistryContext } from "@effect/atom-react";
 import { clarificationDraftKey } from "./requestRecovery";
+import { structuredSubmissionsAtom } from "./structuredClarification";
 
 type SwipeEnd = (event: { translationX: number; translationY: number }, success: boolean) => void;
 
@@ -90,6 +93,7 @@ const mocks = vi.hoisted(() => ({
   create: vi.fn(),
   prepare: vi.fn(),
   dispatchPrepared: vi.fn(),
+  respond: vi.fn(),
   saveReply: vi.fn<(reply: ClarificationReply) => Promise<void>>(),
   replies: [] as readonly ClarificationReply[],
   missingShell: false,
@@ -173,7 +177,7 @@ function Pressable({
   children?: ReactNode;
   accessibilityLabel?: string;
   accessibilityHint?: string;
-  accessibilityState?: { expanded?: boolean };
+  accessibilityState?: { expanded?: boolean; selected?: boolean };
   accessibilityRole?: string;
   disabled?: boolean;
   onPress?: () => void;
@@ -190,6 +194,7 @@ function Pressable({
     <button
       aria-label={label}
       aria-expanded={accessibilityState?.expanded}
+      aria-pressed={accessibilityState?.selected}
       disabled={disabled}
       onClick={(event) => {
         event.stopPropagation();
@@ -281,8 +286,10 @@ vi.mock("@react-navigation/native", async () => {
 });
 vi.mock("expo-glass-effect", () => ({ isGlassEffectAPIAvailable: () => false }));
 vi.mock("@effect/atom-react", async (importOriginal) => {
-  const { useAtomValue: readAtom } = await importOriginal<typeof import("@effect/atom-react")>();
+  const { useAtomValue: readAtom, RegistryContext } =
+    await importOriginal<typeof import("@effect/atom-react")>();
   return {
+    RegistryContext,
     useAtom: () => useState("compose"),
     useAtomValue: (
       source: (() => unknown) | Atom.Atom<unknown>,
@@ -328,7 +335,11 @@ vi.mock("../../components/ui/useAndroidControlSizing", () => ({
 vi.mock("../../components/ui/FilePreviewModal", () => ({ FilePreviewModal: () => null }));
 vi.mock("../../components/ui/EmptyState", () => ({ EmptyState: () => null }));
 vi.mock("../../components/ui/Notice", () => ({
-  Notice: ({ message }: { message: string }) => <div role="status">{message}</div>,
+  Notice: ({ message, tone }: { message: string; tone?: string }) => (
+    <div role="status" data-tone={tone}>
+      {message}
+    </div>
+  ),
 }));
 vi.mock("../../components/ui/useControlTheme", () => ({ useControlTheme: () => ({ colors: {} }) }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({
@@ -493,12 +504,27 @@ function threadDetail() {
         })
       : Option.none(),
     status: mocks.origin ? "live" : "empty",
+    error: Option.none(),
     history: { hasMoreHistory: false, loading: false, error: null },
   };
 }
 
+const testRegistry = AtomRegistry.make();
 vi.mock("../../state/atom-registry", () => ({
-  appAtomRegistry: { get: (atom: unknown) => (atom === "origin-detail" ? threadDetail() : thread) },
+  appAtomRegistry: {
+    get: (atom: Atom.Atom<unknown> | string) => {
+      if (atom === "origin-detail") return threadDetail();
+      if (atom === "workspace-environments")
+        return [
+          {
+            environmentId: target.environmentId,
+            connectionState: mocks.connected ? "connected" : "disconnected",
+          },
+        ];
+      return atom === structuredSubmissionsAtom ? testRegistry.get(atom) : thread;
+    },
+    set: <A,>(atom: Atom.Writable<A>, value: A) => testRegistry.set(atom, value),
+  },
 }));
 vi.mock("../../state/composer-attachment-uploads", () => ({
   composerAttachmentUploadsAtom: () => ({}),
@@ -553,6 +579,7 @@ vi.mock("../../state/threads", () => ({
   threadFamilies: {},
   threadEnvironment: {
     create: mocks.create,
+    respondToUserInput: mocks.respond,
     prepareTurn: mocks.prepare,
     dispatchPreparedTurn: mocks.dispatchPrepared,
   },
@@ -608,6 +635,7 @@ vi.mock("../../state/use-thread-outbox", () => ({
   useThreadOutboxMessages: () => mocks.outbox,
 }));
 vi.mock("../../state/workspace", () => ({
+  workspaceConnections: { environmentsAtom: "workspace-environments" },
   useWorkspaceState: () => ({ environments: [], state: { hasConnections: true } }),
 }));
 vi.mock("../../lib/composerAttachmentUploadQueue", () => ({
@@ -708,6 +736,8 @@ beforeEach(() => {
   mocks.connected = true;
   mocks.missingShell = false;
   mocks.replies = [];
+  testRegistry.reset();
+  mocks.respond.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   mocks.saveReply.mockReset().mockImplementation(async (reply) => {
     mocks.replies = [...mocks.replies, reply];
   });
@@ -739,23 +769,25 @@ function mountScreen() {
   const render = (active = true, state?: NavigationState) => {
     const top = state?.routes[state.index];
     root.render(
-      <navigationState.Provider value={state}>
-        <NativeWorkspaceTabActivityContext value={{ active, isActive: () => active }}>
-          <screenState.Provider
-            value={{
-              keyboardShowing: mocks.keyboardShowing,
-              screenFocused: top ? top.name === "Home" : mocks.screenFocused,
-            }}
-          >
-            <MobileOrchestratorScreen />
-          </screenState.Provider>
-        </NativeWorkspaceTabActivityContext>
-        {top?.name === ORCHESTRATOR_DIRECT_THREAD_ROUTE ? (
-          <OrchestratorDirectThreadScreen
-            route={top as ComponentProps<typeof OrchestratorDirectThreadScreen>["route"]}
-          />
-        ) : null}
-      </navigationState.Provider>,
+      <RegistryContext value={testRegistry}>
+        <navigationState.Provider value={state}>
+          <NativeWorkspaceTabActivityContext value={{ active, isActive: () => active }}>
+            <screenState.Provider
+              value={{
+                keyboardShowing: mocks.keyboardShowing,
+                screenFocused: top ? top.name === "Home" : mocks.screenFocused,
+              }}
+            >
+              <MobileOrchestratorScreen />
+            </screenState.Provider>
+          </NativeWorkspaceTabActivityContext>
+          {top?.name === ORCHESTRATOR_DIRECT_THREAD_ROUTE ? (
+            <OrchestratorDirectThreadScreen
+              route={top as ComponentProps<typeof OrchestratorDirectThreadScreen>["route"]}
+            />
+          ) : null}
+        </navigationState.Provider>
+      </RegistryContext>,
     );
   };
   act(() => render());
@@ -763,6 +795,7 @@ function mountScreen() {
     render: (active = true) => act(() => render(active)),
     renderNavigation: render,
     container,
+    click: (label: string) => act(() => button(container, label)!.click()),
     editor: () => container.querySelector("textarea")!,
     hide: () => container.querySelector<HTMLButtonElement>('[aria-label="Hide keyboard"]'),
     sends: () => Array.from(container.querySelectorAll<HTMLButtonElement>('[aria-label="Send"]')),
@@ -1300,7 +1333,7 @@ function clarificationFixture(
   const messageId = MessageId.make(`${name}-message`);
   const nodeId = NodeId.make(`${name}-node`);
   const requestId = RuntimeRequestId.make(`${name}-request`);
-  const runtimeRequest = {
+  const runtimeRequest: OrchestrationV2RuntimeRequest = {
     id: requestId,
     kind: "user_input",
     status: "pending",
@@ -1470,9 +1503,7 @@ describe("Orchestrator clarification replies", () => {
     act(() => button(screen.container, "Delivered · Needs clarificationRoute this.")!.click());
     expect(sheet(screen.container)?.textContent).toContain("Where?");
     expect(sheet(screen.container)?.textContent).toContain("Use the current workspace");
-    expect(sheet(screen.container)?.textContent).toContain(
-      "handled in the dispatcher conversation",
-    );
+    expect(button(sheet(screen.container)!, "Workspace")?.disabled).toBe(false);
     expect(sheet(screen.container)?.querySelector("textarea")).toBeNull();
     act(() => button(sheet(screen.container)!, "Close")!.click());
     act(() => button(screen.container, "View clarification")!.click());
@@ -1488,6 +1519,271 @@ describe("Orchestrator clarification replies", () => {
     act(() => button(screen.container, "Dismiss notice")!.click());
     expect(button(screen.container, "View clarification")).toBeUndefined();
     expect(mocks.saveReply).not.toHaveBeenCalled();
+  });
+
+  it.each(["mixed", "not resumable"] as const)("leaves %s questions in the dispatcher", (kind) => {
+    const fixture = clarificationFixture("fallback", "Route the app work.", "Where?", [
+      { label: "Workspace", description: "Use the current workspace" },
+    ]);
+    showRequests(
+      kind === "mixed"
+        ? {
+            ...fixture,
+            item: {
+              ...fixture.item,
+              questions: [...fixture.item.questions, second.item.questions[0]!],
+            },
+          }
+        : {
+            ...fixture,
+            runtimeRequest: {
+              ...fixture.runtimeRequest,
+              responseCapability: { type: "not_resumable", reason: "Provider is gone." },
+            },
+          },
+    );
+    using screen = mountNavigationScreen();
+    screen.click("View clarification");
+    const modal = sheet(screen.container)!;
+    expect(modal.textContent).toContain("handled in the dispatcher conversation");
+    expect(button(modal, "Workspace")).toBeUndefined();
+    expect(button(modal, "Send")).toBeUndefined();
+    act(() => button(modal, "Open dispatcher")!.click());
+    expect(mocks.dispatch).toHaveBeenCalledExactlyOnceWith(
+      StackActions.push(ORCHESTRATOR_DIRECT_THREAD_ROUTE, target),
+    );
+    expect(mocks.respond).not.toHaveBeenCalled();
+  });
+
+  const checkoutOptions = [
+    { label: "Continue conversation only", value: "conversation", description: "Keep chatting." },
+    { label: "Recreate the branch", value: "branch", description: "Restore the recorded branch." },
+    { label: "Use the default branch", value: "default", description: "Start from the default." },
+  ] as const;
+  function showCheckout(options: OrchestrationV2UserInputQuestion["options"] = checkoutOptions) {
+    const checkout = clarificationFixture(
+      "checkout",
+      "Resume the work.",
+      "Choose how to continue.",
+    );
+    const steer = clarificationFixture("steered", "Later message.", "Later question.");
+    showRequests(
+      {
+        ...checkout,
+        runtimeRequest: {
+          ...checkout.runtimeRequest,
+          responseCapability: {
+            type: "message",
+            checkoutRecovery: {
+              worktreePath: "/recorded/worktree",
+              branch: "old-branch",
+              messageId: checkout.message.id,
+            },
+          },
+        },
+        item: {
+          ...checkout.item,
+          questions: [
+            {
+              id: "checkout-recovery",
+              header: "Checkout unavailable",
+              question: "Choose how to continue.",
+              allowCustomAnswer: false,
+              options,
+            },
+          ],
+        },
+      },
+      second,
+    );
+    mocks.origin = {
+      ...mocks.origin!,
+      messages: [...mocks.origin!.messages!, { ...steer.message, runId: checkout.run.id }],
+    };
+    return checkout;
+  }
+
+  it.each(checkoutOptions)(
+    "answers $value on the saved dispatcher and suppresses only that notice while the projection catches up",
+    async (option) => {
+      const checkout = showCheckout([option]);
+      const result = Promise.withResolvers<unknown>();
+      mocks.respond.mockReturnValueOnce(result.promise);
+      using screen = mountScreen();
+      screen.click("Delivered · Needs clarificationResume the work.");
+      const choice = button(sheet(screen.container)!, option.label)!;
+      act(() => {
+        choice.click();
+        choice.click();
+      });
+      expect(mocks.respond).toHaveBeenCalledExactlyOnceWith({
+        environmentId: target.environmentId,
+        input: {
+          threadId: target.threadId,
+          commandId: "fixture-id",
+          requestId: checkout.runtimeRequest.id,
+          answers: { "checkout-recovery": option.value },
+        },
+      });
+      expect(button(sheet(screen.container)!, option.label)?.disabled).toBe(true);
+      expect(button(sheet(screen.container)!, "Open dispatcher")?.disabled).toBe(true);
+
+      await act(async () => result.resolve(AsyncResult.success(undefined)));
+      expect(sheet(screen.container)).toBeNull();
+      expect(
+        button(screen.container, "Delivered · Needs clarificationResume the work."),
+      ).toBeUndefined();
+      expect(
+        button(screen.container, "Delivered · Needs clarificationRoute the lint request."),
+      ).toBeDefined();
+      expect(mocks.saveReply).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the sheet and the selected answer retryable on a command rejection", async () => {
+    const checkout = showCheckout();
+    mocks.respond.mockResolvedValueOnce(
+      AsyncResult.failure(
+        Cause.fail(
+          Object.assign(new Error("Worktree ownership changed."), {
+            deliveryEvidence: {
+              kind: "dispatch",
+              status: "rejected",
+              commandId: "fixture-id",
+              threadId: target.threadId,
+              commandType: "runtime-request.respond",
+            },
+          }),
+        ),
+      ),
+    );
+    using screen = mountScreen();
+    screen.click("Delivered · Needs clarificationResume the work.");
+    await act(async () => button(sheet(screen.container)!, "Recreate the branch")!.click());
+    expect(sheet(screen.container)?.querySelector('[data-tone="danger"]')?.textContent).toBe(
+      "Worktree ownership changed.",
+    );
+    expect(
+      button(sheet(screen.container)!, "Recreate the branch")?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(button(sheet(screen.container)!, "Recreate the branch")?.disabled).toBe(false);
+
+    await act(async () => button(sheet(screen.container)!, "Continue conversation only")!.click());
+    expect(mocks.respond.mock.calls[1]?.[0].input).toMatchObject({
+      requestId: checkout.runtimeRequest.id,
+      answers: { "checkout-recovery": "conversation" },
+    });
+    expect(sheet(screen.container)).toBeNull();
+  });
+
+  it("replays an unconfirmed command with its original ID and answers and closes on resolution", async () => {
+    const checkout = showCheckout();
+    mocks.respond.mockRejectedValueOnce(new Error("Connection closed before confirmation."));
+    using screen = mountScreen();
+    screen.click("Delivered · Needs clarificationResume the work.");
+    await act(async () => button(sheet(screen.container)!, "Use the default branch")!.click());
+    expect(sheet(screen.container)?.querySelector('[data-tone="danger"]')?.textContent).toBe(
+      "Connection closed before confirmation.",
+    );
+    expect(button(sheet(screen.container)!, "Recreate the branch")?.disabled).toBe(true);
+
+    const result = Promise.withResolvers<unknown>();
+    mocks.respond.mockReturnValueOnce(result.promise);
+    act(() => button(sheet(screen.container)!, "Retry")!.click());
+    expect(mocks.respond).toHaveBeenCalledTimes(2);
+    expect(mocks.respond.mock.calls[1]).toEqual(mocks.respond.mock.calls[0]);
+
+    mocks.origin = {
+      ...mocks.origin!,
+      runtimeRequests: mocks.origin!.runtimeRequests!.filter(
+        ({ id }) => id !== checkout.runtimeRequest.id,
+      ),
+    };
+    screen.render();
+    expect(sheet(screen.container)).toBeNull();
+    expect(
+      button(screen.container, "Delivered · Needs clarificationResume the work."),
+    ).toBeUndefined();
+    await act(async () => result.reject(new Error("No acknowledgment.")));
+    expect(sheet(screen.container)).toBeNull();
+  });
+
+  it.each(["connection", "permission", "offer"] as const)(
+    "rechecks the dispatcher %s at submit even when the sheet still displays an enabled option",
+    (changed) => {
+      showCheckout();
+      using screen = mountScreen();
+      screen.click("Delivered · Needs clarificationResume the work.");
+      const rendered = mocks.origin!;
+      if (changed === "connection") mocks.connected = false;
+      if (changed === "permission") mocks.canOperate = false;
+      if (changed === "offer") {
+        mocks.origin = {
+          ...rendered,
+          turnItems: rendered.turnItems.map((item) =>
+            item.type === "user_input_request"
+              ? {
+                  ...item,
+                  questions: item.questions.map((question) =>
+                    question.id === "checkout-recovery"
+                      ? { ...question, options: [checkoutOptions[0]] }
+                      : question,
+                  ),
+                }
+              : item,
+          ),
+        };
+      }
+      act(() => button(sheet(screen.container)!, "Recreate the branch")!.click());
+      expect(mocks.respond).not.toHaveBeenCalled();
+      expect(sheet(screen.container)?.querySelector('[data-tone="danger"]')).not.toBeNull();
+    },
+  );
+
+  it("sends one complete batch of scalar and array choices after Send", async () => {
+    const batch = clarificationFixture("batch", "Route both checks.", "Choose a check.", [
+      { label: "Build", value: " build/key ", description: "Build the app." },
+    ]);
+    showRequests({
+      ...batch,
+      item: {
+        ...batch.item,
+        questions: [
+          { ...batch.item.questions[0]!, required: true },
+          {
+            id: "platforms",
+            header: "Platforms",
+            question: "Which platforms?",
+            multiSelect: true,
+            required: true,
+            allowCustomAnswer: false,
+            options: [
+              { label: "iOS", value: "apple", description: "Run the iOS check." },
+              { label: "Android", description: "Run the Android check." },
+            ],
+          },
+        ],
+      },
+    });
+    using screen = mountScreen();
+    screen.click("View clarification");
+    expect(button(sheet(screen.container)!, "Send")?.disabled).toBe(true);
+    act(() => button(sheet(screen.container)!, "Build")!.click());
+    expect(button(sheet(screen.container)!, "Send")?.disabled).toBe(true);
+    act(() => button(sheet(screen.container)!, "iOS")!.click());
+    act(() => button(sheet(screen.container)!, "Android")!.click());
+    expect(mocks.respond).not.toHaveBeenCalled();
+    await act(async () => button(sheet(screen.container)!, "Send")!.click());
+    expect(mocks.respond).toHaveBeenCalledExactlyOnceWith({
+      environmentId: target.environmentId,
+      input: {
+        threadId: target.threadId,
+        commandId: "fixture-id",
+        requestId: batch.runtimeRequest.id,
+        answers: { "batch-question": " build/key ", platforms: ["apple", "Android"] },
+      },
+    });
+    expect(sheet(screen.container)).toBeNull();
   });
 
   it.each([false, true])(
