@@ -16,10 +16,8 @@ import {
   type ComposerFileAttachment,
   type ComposerImageAttachment,
   type DraftId,
-  composerFileMatchesReattachMarker,
-  composerFileNeedsReattach,
-  terminalContextDedupKey,
   useComposerDraftStore,
+  terminalContextDedupKey,
 } from "../../composerDraftStore";
 import { type PendingUserInput } from "../../session-logic";
 import {
@@ -99,10 +97,7 @@ export function useComposerContextImport(input: {
   readonly pendingUserInputs: ReadonlyArray<PendingUserInput>;
   readonly composerContextRecords: ComposerDraftContextRecords;
   readonly composerImages: ReadonlyArray<ComposerImageAttachment>;
-  readonly pendingThreadImportsRef: RefObject<Map<string, number>>;
-  readonly addComposerFilesToDraft: (files: ComposerFileAttachment[]) => {
-    readonly committedIds: ReadonlyArray<string>;
-  };
+  readonly addComposerFilesToDraft: (files: ComposerFileAttachment[]) => string[];
   readonly removedQueuedAttachments?: ReadonlyArray<QueuedAttachmentContextBinding> | undefined;
   readonly onRestoreQueuedAttachment?: ((attachment: ChatAttachment) => void) | undefined;
 }) {
@@ -251,21 +246,6 @@ export function useComposerContextImport(input: {
     // Question cleanup can move an accepted image. Prepare its saved record before publishing it.
     const serialized = stagedImage ? await serializeComposerImages([stagedImage], []) : [];
     if (stagedImage && !ownsAttachment()) return;
-    const replacesFileMarker =
-      record.kind === "file" &&
-      getComposerDraft(attachmentDraftTarget)?.files.some(
-        (candidate) =>
-          composerFileNeedsReattach(candidate) &&
-          composerFileMatchesReattachMarker(candidate, {
-            name: record.name,
-            mimeType: file.type,
-            sizeBytes: file.size,
-          }),
-      );
-    if (!replacesFileMarker && countReservedAttachments() >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
-      fail(m(msg("The attachment limit has been reached.")));
-      return;
-    }
     releaseQuestionPreparation();
     if (stagedImage) {
       const image = { ...stagedImage, previewUrl: URL.createObjectURL(file) };

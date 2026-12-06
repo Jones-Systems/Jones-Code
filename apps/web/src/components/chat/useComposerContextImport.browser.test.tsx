@@ -1,4 +1,7 @@
-import { toKindScopedComposerContextId } from "@t3tools/shared/composerContextReferences";
+import {
+  toKindScopedComposerContextId,
+  threadContextRecord,
+} from "@t3tools/shared/composerContextReferences";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   makeThreadRequestsResolvedAnnouncer,
@@ -349,4 +352,180 @@ it.each([
       ? ["notes.txt"]
       : [],
   );
+});
+it.each(["same", "other-environment"] as const)(
+  "preserves thread identity across repeated pastes: %s",
+  async (variant) => {
+    const otherEnvironment = variant === "other-environment";
+    const target = DraftId.make(`thread-collision-${variant}`);
+    const store = useComposerDraftStore.getState();
+    using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+    const environmentId = EnvironmentId.make("thread-source");
+    const otherEnvironmentId = EnvironmentId.make("other-thread-source");
+    const first = threadContextRecord(
+      { environmentId, threadId: ThreadId.make("same-id") },
+      "First",
+    );
+    const pasted = otherEnvironment
+      ? threadContextRecord(
+          { environmentId: otherEnvironmentId, threadId: first.threadId },
+          "Second",
+        )
+      : first;
+    store.addThreadContexts(target, [first], { appendReference: false });
+    let importer!: Importer;
+    await using _screen = await render(
+      <Harness
+        input={{
+          environmentId,
+          linkedEnvironments: new Map([[otherEnvironmentId, "Other machine"]]),
+          activeThread: undefined,
+          activeThreadId: null,
+          composerDraftTarget: target,
+          attachmentDraftTarget: target,
+          attachmentTargetKey: target,
+          questionAttachmentTarget: null,
+          pendingUserInputs: [],
+          composerContextRecords: new Map([[first.contextId, { kind: "thread", record: first }]]),
+          composerImages: [],
+
+          addComposerFilesToDraft: () => [],
+        }}
+        ready={(value) => {
+          importer = value;
+        }}
+      />,
+      { router: false },
+    );
+    let importedId: string | undefined;
+    await act(() => {
+      importedId = importer
+        .importContextRecords([pasted], pasted.environmentId, target)
+        .get(pasted.contextId);
+    });
+    const records = store.getComposerDraft(target)!.threadContexts;
+    expect(records.find((record) => record.contextId === importedId)).toMatchObject({
+      environmentId: pasted.environmentId,
+      threadId: pasted.threadId,
+    });
+    expect(records).toHaveLength(otherEnvironment ? 2 : 1);
+    expect(records[0]).toEqual(first);
+    await act(() => {
+      const repeated = importer.importContextRecords([pasted], pasted.environmentId, target);
+      expect(repeated.get(pasted.contextId)).toBe(importedId);
+    });
+    expect(store.getComposerDraft(target)!.threadContexts).toEqual(records);
+  },
+);
+
+function referenceInput(target: DraftId): ImportInput {
+  return {
+    environmentId: EnvironmentId.make("destination"),
+    linkedEnvironments: new Map(),
+    activeThread: undefined,
+    activeThreadId: null,
+    composerDraftTarget: target,
+    attachmentDraftTarget: target,
+    attachmentTargetKey: target,
+    questionAttachmentTarget: null,
+    pendingUserInputs: [],
+    composerContextRecords: new Map(),
+    composerImages: [],
+    addComposerFilesToDraft: () => {
+      throw new Error("A thread reference must not become a file");
+    },
+  };
+}
+
+it("captures unlinked ordinary thread references from their source without transcript files", async () => {
+  const target = DraftId.make("ordinary-foreign-reference");
+  const store = useComposerDraftStore.getState();
+  using _draft = { [Symbol.dispose]: () => store.clearComposerContent(target) };
+  store.setPrompt(target, "ordinary draft");
+  let importer!: Importer;
+  await using _screen = await render(
+    <Harness
+      input={referenceInput(target)}
+      ready={(value) => {
+        importer = value;
+      }}
+    />,
+    { router: false },
+  );
+  const record = threadContextRecord(
+    {
+      environmentId: EnvironmentId.make("unlinked-source"),
+      threadId: ThreadId.make("source-thread"),
+    },
+    "Remote work",
+  );
+  const callsBefore = capture.mock.calls.length;
+  const fetch = vi.fn(() => {
+    throw new Error("No transcript download");
+  });
+  using _fetch = stubGlobal("fetch", fetch);
+  await act(async () => {
+    importer.importContextRecords([record], record.environmentId);
+  });
+  expect(capture.mock.calls.slice(callsBefore)).toEqual(
+    [{ environmentId: record.environmentId, input: { threadId: record.threadId } }].map((call) => [
+      call,
+    ]),
+  );
+  expect(store.getComposerDraft(target)?.threadContexts[0]).toMatchObject({
+    environmentId: record.environmentId,
+    threadId: record.threadId,
+    excerpt: { status: "captured", text: "Bounded source context" },
+  });
+  expect(store.getComposerDraft(target)?.prompt).toBe("ordinary draft");
+  expect(store.getComposerDraft(target)?.files).toEqual([]);
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it("does not apply an ordinary reference capture after changing composer routes", async () => {
+  const target = DraftId.make("ordinary-capture-old-route");
+  const replacement = DraftId.make("ordinary-capture-new-route");
+  const store = useComposerDraftStore.getState();
+  using _drafts = {
+    [Symbol.dispose]: () => {
+      store.clearComposerContent(target);
+      store.clearComposerContent(replacement);
+    },
+  };
+  const result = deferred<Awaited<ReturnType<typeof capture>>>();
+  capture.mockImplementationOnce(() => result.promise);
+  let importer!: Importer;
+  const ready = (value: Importer) => {
+    importer = value;
+  };
+  await using screen = await render(<Harness input={referenceInput(target)} ready={ready} />, {
+    router: false,
+  });
+  const record = threadContextRecord(
+    { environmentId: EnvironmentId.make("source"), threadId: ThreadId.make("route-bound-thread") },
+    "Remote work",
+  );
+  await act(() => {
+    importer.importContextRecords([record], record.environmentId);
+  });
+  expect(pendingDraftWork.has(target)).toBe(true);
+  await screen.rerender(<Harness input={referenceInput(replacement)} ready={ready} />);
+  await act(async () =>
+    result.resolve({
+      _tag: "Success",
+      value: {
+        threadId: record.threadId,
+        excerpt: {
+          status: "captured",
+          capturedAt: "2026-10-21T00:00:00.000Z",
+          sourceSnapshotSequence: 12,
+          earlierHistory: "omitted",
+          text: "Late context",
+        },
+      },
+    }),
+  );
+  expect(store.getComposerDraft(target)?.threadContexts[0]?.excerpt).toBeUndefined();
+  expect(store.getComposerDraft(replacement)?.threadContexts ?? []).toEqual([]);
+  expect(pendingDraftWork.has(target)).toBe(false);
 });

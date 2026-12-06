@@ -172,7 +172,9 @@ export function recallComposerMessage(
       recallableComposerPrompt(
         message.text,
         new Set([
-          ...[...threadRecords, ...environmentRecords].map((record) => record.contextId),
+          ...[...threadRecords, ...workstreamRecords, ...environmentRecords].map(
+            (record) => record.contextId,
+          ),
           ...attachmentChips.keys(),
         ]),
       ),

@@ -251,22 +251,25 @@ export function MarkdownCodeBlock({
               <WrapTextIcon className="size-3" />
             </SharedTooltipTrigger>
           ) : null}
-          {canRun ? (
-            <SharedTooltipTrigger
-              label={gt`Run in terminal`}
-              render={
-                <Button
-                  type="button"
-                  variant="ghost-muted"
-                  size="icon-xs"
-                  onClick={() => onRunShellCommand(command)}
-                  aria-label={gt`Run in terminal`}
-                />
-              }
-            >
-              <PlayIcon className="size-3" />
-            </SharedTooltipTrigger>
-          ) : null}
+          {runControl ??
+            (canRun ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost-muted"
+                      size="icon-xs"
+                      onClick={() => onRunShellCommand(command)}
+                      aria-label="Run in terminal"
+                    />
+                  }
+                >
+                  <PlayIcon className="size-3" />
+                </TooltipTrigger>
+                <TooltipPopup side="top">{runTooltip ?? "Run in terminal"}</TooltipPopup>
+              </Tooltip>
+            ) : null)}
           {viewToggle}
           {copyButton}
         </span>

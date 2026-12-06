@@ -1,3 +1,4 @@
+import "~/index.css";
 import { type RuntimeMode } from "@t3tools/contracts";
 import { useRef, useState } from "react";
 import { expect, it } from "vite-plus/test";

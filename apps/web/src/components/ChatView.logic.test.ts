@@ -792,7 +792,62 @@ describe("deriveThreadPendingBackgroundTasks", () => {
   const projection = (overrides: object) =>
     ({ ...base, ...overrides }) as unknown as ReturnType<typeof makeThreadProjectionFixture>;
 
-  it("uses the server's full background roster when older subagent rows are outside loaded history", () => {
+  it("includes shell-only result waits without duplicating provider work", () => {
+    const task = {
+      taskId: "result-wait",
+      kind: "background_task" as const,
+      awaited: true as const,
+    };
+    const detail = projection({ runs: [], providerThreads: [], turnItems: [] });
+    const shell = { id: base.thread.id, status: "idle" as const, pendingBackgroundTasks: [task] };
+    expect(deriveThreadPendingBackgroundTasks(detail, shell)).toEqual([task]);
+    expect(
+      deriveThreadPendingBackgroundTasks(detail, { ...shell, id: ThreadId.make("other") }),
+    ).toEqual([]);
+    expect(
+      deriveThreadPendingBackgroundTasks(
+        projection({
+          thread: { ...base.thread, activeProviderThreadId: null },
+          runs: [run(1, "completed")],
+          turnItems: [],
+          providerThreads: [{ id: "provider-thread-1", pendingBackgroundTasks: [task] }],
+        }),
+        shell,
+      ),
+    ).toEqual([task]);
+  });
+
+  it("dates terminal detail before clearing a shell result wait", () => {
+    const task = {
+      taskId: "result-wait",
+      kind: "background_task" as const,
+      awaited: true as const,
+    };
+    const detail = projection({
+      runs: [],
+      providerThreads: [],
+      turnItems: [{ ...item(1, "dynamic_tool", task.taskId, ""), status: "completed" }],
+    });
+    const shell = { id: base.thread.id, status: "idle" as const, pendingBackgroundTasks: [task] };
+    expect(
+      deriveThreadPendingBackgroundTasks(detail, shell, {
+        detailAppliedSequence: 4,
+        shellSnapshotSequence: 5,
+      }),
+    ).toEqual([task]);
+    expect(
+      deriveThreadPendingBackgroundTasks(detail, shell, {
+        detailAppliedSequence: 5,
+        shellSnapshotSequence: 5,
+      }),
+    ).toEqual([]);
+  });
+
+  it("lists the server's background roster beyond the loaded history, alongside loaded work", () => {
+    // Jones merges the shell roster as dependencies of the loaded run's own work (see
+    // jones/threadResultDependencies/bannerTasks). The shell must name this thread, and its
+    // entries clear only through the freshness watermarks, so the roster is not authoritative
+    // over loaded history the way upstream's early return makes it.
     const pendingBackgroundTasks = [
       { taskId: "older-child-1", kind: "subagent" },
       { taskId: "older-child-2", kind: "subagent" },
@@ -803,13 +858,27 @@ describe("deriveThreadPendingBackgroundTasks", () => {
       runs: [run(3, "completed")],
       turnItems: [item(3, "subagent", "recent-child", "")],
     });
+    const shell = { id: base.thread.id, status: "idle" as const, pendingBackgroundTasks };
+    const taskIds = (tasks: ReadonlyArray<{ readonly taskId: string }>) =>
+      tasks.map((task) => task.taskId);
 
+    expect(taskIds(deriveThreadPendingBackgroundTasks(detail, shell)).toSorted()).toEqual([
+      "older-child-1",
+      "older-child-2",
+      "recent-child",
+      "shell-1",
+    ]);
+    const withoutRoster = taskIds(
+      deriveThreadPendingBackgroundTasks(detail, { ...shell, pendingBackgroundTasks: [] }),
+    );
+    expect(withoutRoster).not.toContain("older-child-1");
+    expect(withoutRoster).not.toContain("older-child-2");
+    expect(withoutRoster).not.toContain("shell-1");
     expect(
-      deriveThreadPendingBackgroundTasks(detail, { pendingBackgroundTasks, runtime: null }),
-    ).toEqual(pendingBackgroundTasks);
-    expect(
-      deriveThreadPendingBackgroundTasks(detail, { pendingBackgroundTasks: [], runtime: null }),
-    ).toEqual([]);
+      deriveThreadPendingBackgroundTasks(detail, { ...shell, id: ThreadId.make("other") }).map(
+        (task) => task.taskId,
+      ),
+    ).not.toContain("shell-1");
   });
 
   it.each(["queued", "preparing", "running"] as const)(

@@ -59,7 +59,6 @@ import { m, type MessageResolver } from "./i18n/messages";
 import * as DateTime from "effect/DateTime";
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
-import { msg } from "gt-react";
 
 export { workEntryDisplayIndicatesToolFailure } from "@t3tools/client-runtime/work-log/presentation";
 

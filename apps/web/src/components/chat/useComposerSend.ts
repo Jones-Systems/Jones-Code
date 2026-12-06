@@ -45,7 +45,6 @@ import { isSkillReloadCommand } from "@t3tools/client-runtime/providerSkills";
 import {
   CommandId,
   AuthOrchestrationOperateScope,
-  type ComposerContextRecord,
   DEFAULT_MODEL,
   type EnvironmentId,
   type ModelSelection,
@@ -85,13 +84,7 @@ import { type ComposerSubmissionIntent } from "../../composer-logic";
 import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
 import { recordPromptSent } from "../GitHubStarPrompt";
 import { stackedThreadToast, toastManager } from "../ui/toast";
-import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
-import { rememberCopiedComposerAttachments } from "~/lib/copiedComposerAttachments";
-import {
-  COMPOSER_CONTEXT_CLIPBOARD_MIME,
-  encodeComposerContextFragment,
-} from "@t3tools/shared/composerContextClipboard";
-import { newMessageId, newThreadId } from "~/lib/utils";
+import { randomUUID, newMessageId, newThreadId } from "~/lib/utils";
 import { planAdvanceToNextThread } from "../../advanceToNextThread";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { buildThreadRouteParams, isThreadRoutePathname } from "../../threadRoutes";
@@ -120,9 +113,7 @@ import {
   formatInlineContextReference,
 } from "../../lib/composerContextReferences";
 import {
-  asKnownContextRecord,
   buildMessageContext,
-  copyableAttachmentContextRecord,
   previewAnnotationContextReference,
   responseContextReference,
 } from "../../lib/composerContextRecords";
@@ -247,6 +238,8 @@ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
 type TimelineFollow = ReturnType<typeof useTimelineFollow>;
 
 interface ComposerSendInput {
+  readonly isImportedHistory: boolean;
+  readonly steeringBlockedByQuestion: boolean;
   readonly workspaceMissing?: boolean;
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
@@ -2332,8 +2325,22 @@ export function useComposerSend(input: ComposerSendInput) {
       }
     }
 
-    if (failure !== null) {
-      if (isLocalDraftThread && draftId && draftThread) {
+    if (failure !== null && !turnStartSucceeded) {
+      pendingSends.failBeforeDispatch(environmentId, threadIdForSend, messageIdForSend);
+      const pending = pendingSends.get(environmentId, threadIdForSend, messageIdForSend);
+      const definitelyUnsent = pending?.delivery === "failed";
+      const evidence = pending?.deliveryEvidence;
+      const creationAccepted =
+        evidence?.kind === "launch" && evidence.creation.status === "accepted";
+      if (
+        definitelyUnsent &&
+        !creationAccepted &&
+        isLocalDraftThread &&
+        draftId &&
+        draftThread &&
+        (!accountRouting || savedAutoLaunch) &&
+        isCurrentComposerSend()
+      ) {
         const failureError = squashAtomCommandFailure(failure);
         restoreFailedDraftThread(
           draftId,
@@ -2344,136 +2351,22 @@ export function useComposerSend(input: ComposerSendInput) {
         );
         clearBackgroundDraftSubmissionByRef(scopeThreadRef(environmentId, threadIdForSend));
       }
-      // Only an acknowledged send replaces its optimistic row, so a failed one leaves here.
-      setOptimisticUserMessages((existing) => {
-        const next = existing.filter((message) => message.id !== messageIdForSend);
-        return next.length === existing.length ? existing : next;
-      });
-      // A restored draft clones its images, so the sent copies are no longer used.
-      optimisticBlobPreviews.release(optimisticMessage);
-      if (
-        composerDraftHasUserContent(
-          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
-        )
-      ) {
-        // A draft typed meanwhile keeps the composer, so the failed text stays reachable here.
-        const hasText = sendSnapshot.draftText.trim().length > 0;
-        // Its attachments copy as context records, so pasting the message brings them back.
-        const inlineContextIds = new Set(collectInlineContextIds(sendSnapshot.draftText));
-        const failedRecords: ComposerContextRecord[] = [];
-        const screenshotContextIds = new Set<string>();
-        for (const candidate of outgoingMessageContext?.records ?? []) {
-          const record = asKnownContextRecord(candidate);
-          if (record?.kind === "image" || record?.kind === "file") continue;
-          if (!inlineContextIds.has(candidate.contextId)) continue;
-          failedRecords.push(candidate);
-          if (record?.kind === "preview-annotation" && record.screenshotContextId) {
-            screenshotContextIds.add(record.screenshotContextId);
-          }
-        }
-        const failedFiles = new Map<string, File>();
-        const standaloneReferences: string[] = [];
-        for (const attachment of composerAttachmentsSnapshot) {
-          const record = copyableAttachmentContextRecord(
-            attachment,
-            readAttachmentUpload(attachment.id),
+      if (definitelyUnsent && !savedAutoLaunch) composerRecovery.rejected();
+      if (pending?.delivery === "uncertain") {
+        if (
+          isCurrentComposerSend() &&
+          isCurrentRouteThread() &&
+          composerDraftHasUserContent(
+            useComposerDraftStore.getState().getComposerDraft(recoveryTarget()),
+          )
+        ) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "warning",
+              title: "Message may not have been sent",
+              description: "Your new draft was kept.",
+            }),
           );
-          if (!record) continue;
-          failedRecords.push(record);
-          if (attachment.file) failedFiles.set(record.attachmentId, attachment.file);
-          if (
-            !inlineContextIds.has(record.contextId) &&
-            !screenshotContextIds.has(record.contextId)
-          ) {
-            standaloneReferences.push(
-              formatInlineContextReference({
-                kind: record.kind,
-                contextId: record.contextId,
-                label: record.label,
-              }),
-            );
-          }
-        }
-        // Attachments sent beside the text get a chip, so the copy carries every one of them.
-        const failedText =
-          standaloneReferences.length === 0
-            ? sendSnapshot.draftText
-            : `${sendSnapshot.draftText}\n${standaloneReferences.join(" ")}`;
-        const failedFragment =
-          failedRecords.length === 0
-            ? null
-            : encodeComposerContextFragment({
-                version: 1,
-                source: { environmentId, threadId: threadIdForSend },
-                records: failedRecords,
-              });
-        // An image-only message has nothing to copy, but its failure still needs a notice.
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: isAtomCommandInterrupted(failure)
-              ? m(msg("Message may not have been sent"))
-              : m(msg("Message not sent")),
-            description: hasText
-              ? m(msg("Your new draft was kept. Copy the failed message to send it again."))
-              : m(msg("Your new draft was kept.")),
-            // The toast holds the only trace of the failed message, so it stays until dismissed.
-            timeout: 0,
-            data: { hideCopyButton: true },
-            ...(hasText
-              ? {
-                  actionProps: {
-                    children: m(msg("Copy message")),
-                    onClick: () => {
-                      if (failedFragment) {
-                        rememberCopiedComposerAttachments(environmentId, failedFiles);
-                      }
-                      // Text alone would paste chips with no attachment behind them.
-                      void writeTextToClipboard(
-                        failedText,
-                        {
-                          target: "failed message",
-                          unavailableMessage: msg(
-                            "Clipboard API is unavailable while copying failed message.",
-                          ),
-                          failureMessage: msg("Failed to copy failed message to the clipboard."),
-                        },
-                        failedFragment
-                          ? { [COMPOSER_CONTEXT_CLIPBOARD_MIME]: failedFragment }
-                          : undefined,
-                        { requireHtml: failedFragment !== null },
-                      ).catch((error: unknown) => {
-                        toastManager.add(
-                          stackedThreadToast({
-                            type: "error",
-                            title:
-                              error instanceof Error
-                                ? error.message
-                                : m(msg("Failed to copy failed message to the clipboard.")),
-                          }),
-                        );
-                      });
-                    },
-                  },
-                }
-              : {}),
-          }),
-        );
-      } else {
-        const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
-        if (currentRouteThreadKeyRef.current === routeThreadKey) {
-          promptRef.current = sendSnapshot.draftText;
-          composerImagesRef.current = retryComposerImages;
-          composerFilesRef.current = composerFilesSnapshot;
-          composerTerminalContextsRef.current = composerTerminalContextsSnapshot;
-          composerRef.current?.resetCursorState({
-            cursor: collapseExpandedComposerCursor(
-              sendSnapshot.draftText,
-              sendSnapshot.draftText.length,
-            ),
-            prompt: sendSnapshot.draftText,
-            detectTrigger: true,
-          });
         }
       } else if (!isAtomCommandInterrupted(failure)) {
         const error = squashAtomCommandFailure(failure);

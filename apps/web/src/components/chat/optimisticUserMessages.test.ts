@@ -1,5 +1,5 @@
 import { MessageId, ThreadId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { ChatMessage } from "../../types";
 import {
@@ -7,6 +7,7 @@ import {
   dropOptimisticHandoff,
   emptyOptimisticUserMessages,
   reconcileOptimisticUserMessages,
+  createOptimisticBlobPreviews,
 } from "./optimisticUserMessages";
 
 const threadA = ThreadId.make("thread-a");

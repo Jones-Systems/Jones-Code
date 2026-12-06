@@ -12,6 +12,7 @@ import { page } from "vite-plus/test/browser";
 const state = vi.hoisted(() => ({
   childThreadInputs: [] as EnvironmentThreadShell[],
   switchRef: (async () => undefined) as (input: unknown) => Promise<unknown>,
+  setApprovalChildren: (_children: readonly EnvironmentThreadShell[]) => {},
   threadActions: {} as Record<string, unknown>,
 }));
 

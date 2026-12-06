@@ -7,7 +7,19 @@ import {
   type ProviderOptionSelection,
   type ServerProviderModel,
 } from "@t3tools/contracts";
-import { getComposerProviderState, getComposerReasoningStep } from "./composerProviderState";
+import {
+  applyConfiguredReasoningEffortDefault,
+  getProviderOptionDescriptors,
+  withImplicitFastModeDefault,
+} from "@t3tools/shared/model";
+import { buildTraitsOptionSelections, readPromptUltrathink } from "./TraitsPicker";
+import { getProviderModelCapabilities } from "../../providerModels";
+import {
+  getComposerProviderState,
+  getComposerReasoningStep,
+  getComposerEffectiveTraitsOptions,
+  resolveComposerTraitsInput,
+} from "./composerProviderState";
 
 const PROVIDER: ProviderDriverKind = ProviderDriverKind.make("codex");
 const MODEL = "test-model";
@@ -221,6 +233,150 @@ describe("getComposerProviderState", () => {
     });
 
     expect(state.modelOptionsForDispatch).toEqual(selections(["fastMode", false]));
+  });
+});
+
+describe("trait controls fastMode display", () => {
+  it("uses effective display defaults without dropping unknown stored keys or inheriting stale model metadata", () => {
+    const models = modelWith([
+      selectDescriptor("reasoningEffort", [
+        { id: "low", label: "Low", isDefault: true },
+        { id: "high", label: "High" },
+      ]),
+      booleanDescriptor("fastMode", true),
+    ]);
+    const options = selections(["futureTrait", "saved"]);
+    const input = {
+      provider: PROVIDER,
+      instanceId: ProviderInstanceId.make("codex_personal"),
+      model: MODEL,
+      models,
+      modelOptions: options,
+      defaultModelSelection: {
+        instanceId: ProviderInstanceId.make("codex_work"),
+        model: MODEL,
+        options: selections(["reasoningEffort", "high"]),
+      },
+      defaultDriverKind: PROVIDER,
+    };
+    const effective = getComposerEffectiveTraitsOptions(input);
+    expect(effective.modelOptions).toEqual(
+      selections(["futureTrait", "saved"], ["fastMode", false]),
+    );
+    const descriptors = getProviderOptionDescriptors({
+      caps: effective.displayCapabilities,
+      selections: effective.modelOptions,
+    });
+    expect(
+      descriptors.find((descriptor) => descriptor.id === "reasoningEffort")?.currentValue,
+    ).toBe("high");
+    expect(
+      buildTraitsOptionSelections(descriptors, effective.modelOptions, {
+        id: "reasoningEffort",
+        value: "low",
+      }),
+    ).toEqual(
+      selections(["reasoningEffort", "low"], ["fastMode", false], ["futureTrait", "saved"]),
+    );
+    expect(options).toEqual(selections(["futureTrait", "saved"]));
+    expect(
+      getComposerEffectiveTraitsOptions({ ...input, model: "missing-model" }).displayCapabilities
+        .optionDescriptors,
+    ).toEqual([]);
+  });
+
+  it("resolves traits fastMode to Normal when the provider defaults to true without a user selection", () => {
+    const models = modelWith([booleanDescriptor("fastMode", true)]);
+    const provider = ProviderDriverKind.make("cursor");
+    const caps = getProviderModelCapabilities(models, MODEL, provider);
+    const resolved = withImplicitFastModeDefault(caps, undefined);
+    const descriptors = getProviderOptionDescriptors({ caps, selections: resolved });
+    const fastMode = descriptors.find((descriptor) => descriptor.id === "fastMode");
+
+    expect(fastMode?.type).toBe("boolean");
+    if (fastMode?.type === "boolean") {
+      expect(fastMode.currentValue).toBe(false);
+    }
+  });
+});
+
+describe("traits option persistence", () => {
+  it("preserves unknown saved options when an effort selection changes", () => {
+    const descriptors = getProviderOptionDescriptors({
+      caps: {
+        optionDescriptors: [
+          selectDescriptor("reasoningEffort", [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High", isDefault: true },
+          ]),
+          booleanDescriptor("fastMode", false),
+        ],
+      },
+      selections: selections(["fastMode", true], ["futureTrait", "preserved"]),
+    });
+    expect(
+      buildTraitsOptionSelections(
+        descriptors,
+        selections(["fastMode", true], ["futureTrait", "preserved"]),
+        { id: "reasoningEffort", value: "low" },
+      ),
+    ).toEqual(
+      selections(["reasoningEffort", "low"], ["fastMode", true], ["futureTrait", "preserved"]),
+    );
+  });
+
+  it("keeps configured effort inherited after changing an unrelated trait", () => {
+    const caps = modelWith([
+      selectDescriptor("reasoningEffort", [
+        { id: "low", label: "Low", isDefault: true },
+        { id: "high", label: "High" },
+      ]),
+      booleanDescriptor("thinking", false),
+    ])[0]!.capabilities;
+    const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: MODEL };
+    const displayCaps = applyConfiguredReasoningEffortDefault({
+      modelSelection,
+      driverKind: PROVIDER,
+      capabilities: caps ?? undefined,
+      defaultModelSelection: {
+        ...modelSelection,
+        options: selections(["reasoningEffort", "high"]),
+      },
+      defaultDriverKind: PROVIDER,
+    })!;
+    const descriptors = getProviderOptionDescriptors({ caps: displayCaps, selections: undefined });
+    expect(
+      buildTraitsOptionSelections(descriptors, undefined, { id: "thinking", value: true }),
+    ).toEqual(selections(["thinking", true]));
+    expect(
+      buildTraitsOptionSelections(descriptors, undefined, { id: "reasoningEffort", value: "low" }),
+    ).toEqual(selections(["reasoningEffort", "low"]));
+    expect(
+      buildTraitsOptionSelections(descriptors, selections(["reasoningEffort", "high"]), {
+        id: "thinking",
+        value: true,
+      }),
+    ).toEqual(selections(["reasoningEffort", "high"], ["thinking", true]));
+  });
+});
+
+describe("provider traits render guards", () => {
+  it("returns null when no thread target is provided", () => {
+    const models = modelWith([
+      selectDescriptor("effort", [{ id: "high", label: "High", isDefault: true }]),
+    ]);
+    const args = {
+      provider: PROVIDER,
+      model: MODEL,
+      models,
+      modelOptions: undefined,
+      promptUltrathink: readPromptUltrathink(""),
+      onPromptEdit: () => {},
+    };
+
+    expect(
+      resolveComposerTraitsInput({ ...args, instanceId: ProviderInstanceId.make("codex") }),
+    ).toBeNull();
   });
 });
 

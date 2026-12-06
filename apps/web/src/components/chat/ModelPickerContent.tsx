@@ -1,4 +1,9 @@
 import { T, useGT, useLocale, useMessages, plural, part } from "gt-react";
+import { AccountRoutingChoices } from "../../jones/accountRouting/AccountRoutingChoices";
+import type {
+  AccountRoutingFamily,
+  ComposerAccountRoutingPicker,
+} from "../../jones/accountRouting/composerAccountRouting";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
@@ -1247,7 +1252,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               setupEntries={providerSetupEntries}
               updateRequiredNotices={updateRequiredNotices}
               emptyLabel={
-                selectedInstanceId === "favorites" && !isSearching
+                !automaticChoice && selectedInstanceId === "favorites" && !isSearching
                   ? gt`No favorites yet`
                   : workspaceModelsScanning
                     ? gt`Searching project models...`

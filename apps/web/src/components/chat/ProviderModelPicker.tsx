@@ -185,7 +185,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       : props.model || gt`Choose model`;
   const withUnavailable = (model: string, isUnavailable: boolean | undefined) =>
     isUnavailable ? gt`${{ model }} (Unavailable)` : model;
-  const triggerLabel = selectedModel
+  const modelLabel = selectedModel
     ? withUnavailable(getDisplayModelName(selectedModel), selectedModel.isUnavailable)
     : modelTitle;
   const autoLabel = props.accountRouting?.active

@@ -72,6 +72,9 @@ const VOID = new Set("area base br col embed hr img input link meta source track
 
 const TAG =
   /<(\/?)([a-zA-Z][\w:-]*)((?:[\t\n\f\r ]+[^\t\n\f\r "'>/=]+(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"[^"]*"|'[^']*'|[^\t\n\f\r "'=<>`]+))?)*)[\t\n\f\r ]*(\/?)>|<!--(?:-?>|[\s\S]*?-->)|<![^>]*>|<\?[\s\S]*?\?>/g;
+// Words' tag filter escapes only the opening delimiter on raw script and style tags.
+// Ordinary rendered text, including code and escaped Markdown, escapes both delimiters.
+const FILTERED_RAW_TEXT_TAG = /&lt;(script|style)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>/i;
 const ATTRIBUTE =
   /([^\t\n\f\r "'>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r "'=<>`]+)))?/g;
 

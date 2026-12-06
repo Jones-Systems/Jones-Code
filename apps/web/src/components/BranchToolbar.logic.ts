@@ -241,7 +241,7 @@ export function resolveBranchToolbarValue(input: {
   currentGitBranch: string | null | undefined;
 }): string | null {
   const { envMode, activeWorktreePath, activeThreadBranch, currentGitBranch } = input;
-  if (envMode === "worktree" && !activeWorktreePath) {
+  if ((envMode === "worktree" || envMode === "auto") && !activeWorktreePath) {
     return activeThreadBranch ?? currentGitBranch ?? null;
   }
   return currentGitBranch === undefined ? activeThreadBranch : currentGitBranch;

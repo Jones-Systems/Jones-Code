@@ -325,6 +325,32 @@ function setup(originalStatus: "starting" | "running" | "exited" = "exited") {
   return { original, other };
 }
 
+it("copies output from the active terminal in both toolbar layouts", async () => {
+  const { other: threadRef } = setup();
+  const clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writeText = vi.fn(async (_text: string) => {});
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const drawer = { threadRef, onCloseTerminal: () => {} };
+  try {
+    await using screen = await render(<Drawer {...drawer} />);
+    await act(async () => fixture.pendingSurfaces.shift()?.());
+    fixture.surfaceText[0] = "First terminal output";
+    await screen.getByRole("button", { name: "Copy terminal contents" }).click();
+    await expect.poll(() => writeText.mock.lastCall?.[0]).toBe("First terminal output");
+
+    await screen.rerender(
+      <Drawer {...drawer} terminalIds={["term-1", "term-2"]} activeTerminalId="term-2" />,
+    );
+    await act(async () => fixture.pendingSurfaces.shift()?.());
+    fixture.surfaceText[1] = "Second terminal output";
+    await screen.getByRole("button", { name: "Copy terminal contents" }).click();
+    await expect.poll(() => writeText.mock.lastCall?.[0]).toBe("Second terminal output");
+  } finally {
+    if (clipboard) Object.defineProperty(navigator, "clipboard", clipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+});
+
 it("closes an exited terminal on its own thread after navigating to one reusing its ID", async () => {
   const { original, other } = setup();
   const onCloseTerminal = vi.fn();

@@ -9,9 +9,7 @@ import {
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
-
-import "~/index.css";
+import { page, userEvent } from "vite-plus/test/browser";
 
 const state = vi.hoisted(() => ({
   projection: null as unknown,
@@ -62,27 +60,35 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
   useAtomValue: (() => false) as never,
 }));
 
-vi.mock(import("../../state/entities"), () => ({
-  useReopenedRemoteTasks: () => new Set(),
-  useQuietThreadShell: ((ref: { environmentId: EnvironmentId; threadId: ThreadId } | null) =>
-    ref ? (state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) ?? null) : null) as never,
-  useQuietThreadProjection: ((ref: unknown) =>
-    ref === null ? null : { projection: state.projection }) as never,
-  useThreadRelationshipShells: (() =>
-    state.projection === null
-      ? []
-      : [(state.projection as { thread: unknown }).thread, ...state.relatedShells]) as never,
-  useProjects: (() => []) as never,
-  useHiddenThreadKeys: (() => new Set()) as never,
-  useAnyEnvironmentHiding: (() => false) as never,
-}));
-vi.mock(import("../../state/environments"), () => ({
-  // The click rule reads the client setting, whose module asks for these.
-  useEnvironments: (() => []) as never,
-  usePrimaryEnvironment: (() => null) as never,
-  useEnvironment: ((id: EnvironmentId | null) =>
-    id !== null && id === state.connectedEnvironment
-      ? { label: "Linked machine", connection: { phase: "connected" } }
+vi.mock(import("../../state/entities"), async (original) => {
+  const { useSyncExternalStore } = await import("react");
+  return {
+    ...(await original()),
+    useThreadProjection: ((ref: unknown) =>
+      ref === null ? null : { projection: state.projection }) as never,
+    useQuietThreadShell: (ref) =>
+      useSyncExternalStore(subscribeRemote, () =>
+        ref === null
+          ? null
+          : (state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) ?? null),
+      ) as never,
+    useQuietThreadProjection: ((ref: unknown) =>
+      ref === null ? null : { projection: state.projection }) as never,
+    useThreadRelationshipShells: (() =>
+      state.projection === null
+        ? []
+        : [(state.projection as { thread: unknown }).thread, ...state.relatedShells]) as never,
+    useProjects: (() => []) as never,
+    useHiddenThreadKeys: (() => new Set()) as never,
+    useAnyEnvironmentHiding: (() => false) as never,
+  };
+});
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironments: (() => ({ environments: [] })) as never,
+  useEnvironment: ((id: string | null) =>
+    id !== null && (id === state.connectedEnvironment || state.connectedEnvironments.has(id))
+      ? { label: id, connection: { phase: "connected" } }
       : null) as never,
   useEnvironmentProviders: (() => new Map()) as never,
 }));
@@ -128,18 +134,27 @@ vi.mock(import("../../jones/linkedThreads/useLinkedThreads"), () => ({
     accept: async () => false,
   }),
 }));
-import { act, render as renderBase } from "../../../test/render";
 
-import { render } from "../../../test/render";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+
+import { render as renderBase, act } from "../../../test/render";
+
+// The Jones composition starts collapsed; these scenarios exercise the upstream lineage actions.
+async function render(...args: Parameters<typeof renderBase>) {
+  const screen = await renderBase(...args);
+  const toggle = screen.container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Linked threads"]',
+  );
+  if (toggle?.getAttribute("aria-expanded") === "false") await act(() => toggle.click());
+  return screen;
+}
 import { isMacPlatform } from "../../lib/utils";
-import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
+import { fakeTimers } from "../../../test/render";
+import { useRightPanelStore, selectThreadRightPanelState } from "../../rightPanelStore";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ToastProvider } from "../ui/toast";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
-import { useRightPanelStore, selectThreadRightPanelState } from "../../rightPanelStore";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { isMacPlatform } from "../../lib/utils";
-import { fakeTimers } from "../../../test/render";
+import * as DateTime from "effect/DateTime";
 
 const environmentId = EnvironmentId.make("environment");
 const threadId = ThreadId.make("fork");
@@ -172,51 +187,52 @@ function setup() {
   };
 }
 
-it.each([["merge", "Could not merge back"]])(
-  "clears the previous %s error after a successful retry",
-  async (action, title) => {
-    setup();
-    await using screen = await render(
-      <ToastProvider timeout={0}>
-        <ThreadRelationshipsPanel
-          environmentId={environmentId}
-          threadId={threadId}
-          showLineage
-          showSideChats
-        />
-      </ToastProvider>,
-      { router: "/environment/fork" },
-    );
+it.each([
+  ["merge", "Could not merge back"],
+  ["disconnect", "Could not disconnect agent session"],
+])("clears the previous %s error after a successful retry", async (action, title) => {
+  setup();
+  await using screen = await render(
+    <ToastProvider timeout={0}>
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={threadId}
+        showLineage
+        showSideChats
+      />
+    </ToastProvider>,
+    { router: "/environment/fork" },
+  );
 
-    const runAction = async () => {
-      if (action === "merge") {
-        await screen.getByRole("button", { name: "Merge back to source conversation" }).click();
-      } else {
-        await screen.getByRole("button", { name: "More thread actions" }).click();
-        await page.getByRole("menuitem", { name: "Disconnect agent session" }).click();
-      }
-    };
-
-    await runAction();
-    await expect.element(page.getByText(title, { exact: true })).toBeVisible();
-    expect(screen.router?.state.location.pathname).toBe("/environment/fork");
-
-    state.commandSucceeds = true;
-    await runAction();
-
-    await expect.element(page.getByText(title, { exact: true })).not.toBeInTheDocument();
-    await vi.waitFor(() => {
-      expect(screen.router?.state.location.pathname).toBe(
-        action === "merge" ? "/environment/source" : "/environment/fork",
-      );
-    });
-    if (action === "disconnect") {
-      await expect
-        .element(screen.getByRole("button", { name: "More thread actions" }))
-        .toBeEnabled();
+  const runAction = async () => {
+    if (action === "merge") {
+      // Jones lists Merge in the Parents row, beneath where the persistent error toast appears.
+      const merge = screen.getByRole("button", { name: "Merge back to source conversation" });
+      await act(() => merge.element().focus());
+      await userEvent.keyboard("{Enter}");
+    } else {
+      await screen.getByRole("button", { name: "More thread actions" }).click();
+      await page.getByRole("menuitem", { name: "Disconnect agent session" }).click();
     }
-  },
-);
+  };
+
+  await runAction();
+  await expect.element(page.getByText(title, { exact: true })).toBeVisible();
+  expect(screen.router?.state.location.pathname).toBe("/environment/fork");
+
+  state.commandSucceeds = true;
+  await runAction();
+
+  await expect.element(page.getByText(title, { exact: true })).not.toBeInTheDocument();
+  await vi.waitFor(() => {
+    expect(screen.router?.state.location.pathname).toBe(
+      action === "merge" ? "/environment/source" : "/environment/fork",
+    );
+  });
+  if (action === "disconnect") {
+    await expect.element(screen.getByRole("button", { name: "More thread actions" })).toBeEnabled();
+  }
+});
 
 it("opens an idle child beside the thread, and in its place with the modifier", async () => {
   setup();
@@ -276,4 +292,339 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
     expect(screen.router?.state.location.pathname).toBe("/local/omitted-child"),
   );
   expect(panel().surfaces).toHaveLength(1);
+});
+
+it("keeps focus on the list when Show more pages reveal the last rows", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const environmentId = EnvironmentId.make("local");
+  const { updatedAt } = projection.thread;
+  state.projection = {
+    ...projection,
+    subagents: Array.from({ length: 7 }, (_, index) => ({
+      id: NodeId.make(`agent-${index}`),
+      threadId: projection.thread.id,
+      runId: null,
+      parentNodeId: NodeId.make("parent"),
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: "codex",
+      providerInstanceId: projection.thread.providerInstanceId,
+      providerThreadId: null,
+      childThreadId: ThreadId.make(`omitted-child-${index}`),
+      nativeTaskRef: null,
+      prompt: `Inspect the change part ${index}`,
+      title: `Agent ${index}`,
+      model: null,
+      status: "completed",
+      result: null,
+      startedAt: null,
+      completedAt: updatedAt,
+      updatedAt,
+    })),
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats
+    />,
+  );
+  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  const showMore = screen.getByRole("button", { name: "Show 1 more" });
+  await act(() => showMore.element().focus());
+  await userEvent.keyboard("{Enter}");
+  await expect.element(screen.getByRole("list", { name: "Related threads" })).toHaveFocus();
+  await expect.element(screen.getByRole("button", { name: /Agent 6/ })).toBeInTheDocument();
+});
+
+it.each([false, true])(
+  "shows one side chat with its full title on hover (Linked: %s)",
+  async (showLineage) => {
+    setup();
+    const longTitle = "Side chat question with a title that the side chat row truncates";
+    state.relatedShells = [
+      {
+        id: "side",
+        title: longTitle,
+        lineage: {
+          parentThreadId: threadId,
+          relationshipToParent: "fork",
+          rootThreadId: threadId,
+          sideChat: true,
+        },
+      },
+    ];
+    await using screen = await render(
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={threadId}
+        showLineage={showLineage}
+        showSideChats
+      />,
+    );
+
+    await expect
+      .element(screen.getByRole("button", { name: /^Children\b/ }))
+      .not.toBeInTheDocument();
+    await userEvent.hover(page.getByText(longTitle, { exact: true }));
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(
+        longTitle,
+      ),
+    );
+  },
+);
+
+it("shows the full title and reads a remote subagent through its linked source", async () => {
+  setup();
+  const longTitle = "Investigate a remote subagent issue across linked environments";
+  const remoteEnvId = EnvironmentId.make("remote-env");
+  const remoteThreadId = ThreadId.make("remote-thread");
+  const label = "Remote VM with a long machine name in the office";
+  state.connectedEnvironments.add(environmentId);
+  state.peerNamesByEnvironment.set(environmentId, new Map([[remoteEnvId, label]]));
+  const now = DateTime.makeUnsafe("2026-10-31T20:00:00.000Z");
+  state.projection = {
+    ...(state.projection as Record<string, unknown>),
+    subagents: [
+      {
+        id: NodeId.make("remote-agent"),
+        threadId,
+        runId: null,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: "provider",
+        providerThreadId: null,
+        childThreadId: null,
+        nativeTaskRef: null,
+        prompt: "Run remote task",
+        title: longTitle,
+        model: null,
+        status: "completed",
+        result: null,
+        startedAt: null,
+        completedAt: null,
+        updatedAt: now,
+        remoteChild: {
+          environmentId: remoteEnvId,
+          threadId: remoteThreadId,
+          label,
+        },
+      },
+    ],
+  };
+  const panel = () => (
+    <div style={{ width: 320 }}>
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={threadId}
+        showLineage
+        showSideChats={false}
+      />
+    </div>
+  );
+  await using screen = await render(panel(), { router: "/environment/fork" });
+
+  // A finished remote task sits with the other finished agents, not in its own list.
+  await expect
+    .element(screen.getByRole("button", { name: new RegExp(longTitle) }))
+    .not.toBeInTheDocument();
+  const previous = [...screen.container.querySelectorAll<HTMLButtonElement>("button")].find(
+    (button) => button.textContent?.includes("Previous agents"),
+  );
+  if (previous?.getAttribute("aria-expanded") === "false") await act(() => previous.click());
+  const row = screen.getByRole("button", { name: new RegExp(longTitle) });
+  // A long environment label must not squeeze the title out of the row.
+  expect(
+    page.getByText(longTitle, { exact: true }).element().getBoundingClientRect().width,
+  ).toBeGreaterThan(0);
+  await expect.element(row).toBeEnabled();
+  await userEvent.hover(row);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(longTitle),
+  );
+  // This client is not connected there, so the row reads the thread through this environment.
+  expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(
+    `Read the thread on ${label}`,
+  );
+
+  await row.click();
+  const openedPanel = selectThreadRightPanelState(
+    useRightPanelStore.getState().byThreadKey,
+    scopeThreadRef(environmentId, threadId),
+  );
+  expect(openedPanel).toMatchObject({
+    isOpen: true,
+    activeSurfaceId: "linked-thread:environment:remote-env:remote-thread",
+    surfaces: [
+      {
+        kind: "linked-thread",
+        viaEnvironmentId: environmentId,
+        environmentId: remoteEnvId,
+        threadId: remoteThreadId,
+      },
+    ],
+  });
+  expect(screen.router?.state.location.pathname).toBe("/environment/fork");
+
+  const renamed = "Renamed remote child";
+  await act(() => {
+    state.connectedEnvironment = remoteEnvId;
+    state.remoteShells.set(`${remoteEnvId}/${remoteThreadId}`, { title: renamed });
+    state.remoteListeners.forEach((listener) => listener());
+  });
+  const renamedRow = screen.getByRole("button", { name: new RegExp(renamed) });
+  await expect.element(renamedRow).toBeVisible();
+  await userEvent.hover(screen.getByRole("button", { name: /Previous agents/ }));
+  await userEvent.hover(renamedRow);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(renamed),
+  );
+
+  await act(() => {
+    state.remoteShells.clear();
+    state.threadTitles[remoteThreadId] = "Renamed idle remote child";
+    state.remoteListeners.forEach((listener) => listener());
+  });
+  await expect
+    .element(screen.getByRole("button", { name: /Renamed idle remote child/ }))
+    .toBeVisible();
+});
+
+it("explains why Merge back is unavailable before the fork completes a run", async () => {
+  setup();
+  state.projection = { ...(state.projection as Record<string, unknown>), runs: [] };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={threadId}
+      showLineage
+      showSideChats={false}
+    />,
+    { router: "/environment/fork" },
+  );
+
+  const mergeBack = screen.getByRole("button", { name: "Merge back to source conversation" });
+  await expect.element(mergeBack).toBeDisabled();
+  await userEvent.hover(mergeBack.element().closest('[data-slot="tooltip-trigger"]')!);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe(
+      "Complete a run in this fork before merging it back",
+    ),
+  );
+
+  state.commandSucceeds = true;
+  await mergeBack.click({ force: true });
+  expect(screen.router?.state.location.pathname).toBe("/environment/fork");
+});
+
+it("shows a delegated-from thread's full title in its tooltip even when its environment is unavailable", async () => {
+  setup();
+  const longTitle = "Parent task delegated from another machine that has a long description";
+  state.projection = {
+    ...(state.projection as Record<string, unknown>),
+    thread: {
+      ...(state.projection as { thread: Record<string, unknown> }).thread,
+      delegatedFrom: {
+        environmentId: EnvironmentId.make("parent-env"),
+        threadId: ThreadId.make("parent-thread"),
+        title: longTitle,
+      },
+    },
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={threadId}
+      showLineage
+      showSideChats={false}
+    />,
+    { router: "/environment/fork" },
+  );
+
+  const row = screen.getByRole("button", { name: new RegExp(longTitle) });
+  // Jones disables the parent button and wraps it in the tooltip trigger, which takes the hover.
+  await userEvent.hover(row.element().closest('[data-slot="tooltip-trigger"]')!);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(longTitle),
+  );
+  expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(
+    "Delegated from a linked environment. Connect to it to open the parent thread.",
+  );
+
+  await row.click({ force: true });
+  expect(screen.router?.state.location.pathname).toBe("/environment/fork");
+});
+
+it("hides a deleted fork and keeps unloaded and archived forks with their current titles", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  state.threadTitles = { "unloaded-fork": "Unloaded fork", "archived-fork": "Archived fork" };
+  state.archivedThreads = [
+    {
+      ...projection.thread,
+      id: ThreadId.make("archived-fork"),
+      title: "Old archived title",
+      archivedAt: projection.thread.updatedAt,
+      lineage: { parentThreadId: projection.thread.id, relationshipToParent: "fork" },
+    },
+  ];
+  state.projection = {
+    ...projection,
+    contextTransfers: ["deleted-fork", "unloaded-fork", "archived-fork"].map((id) => ({
+      sourceThreadId: projection.thread.id,
+      targetThreadId: ThreadId.make(id),
+      status: "pending",
+    })),
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats
+    />,
+  );
+  // Jones folds these forks into Linked groups that start collapsed.
+  for (const toggle of screen.container.querySelectorAll<HTMLButtonElement>(
+    '[data-linked-group] > button[aria-expanded="false"]',
+  ))
+    await act(() => toggle.click());
+  await expect.element(screen.getByText("Unloaded fork", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Archived fork", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("deleted-fork", { exact: true })).not.toBeInTheDocument();
+});
+
+it("shares the hover delay between adjacent lineage rows", async () => {
+  setup();
+  state.relatedShells = [
+    { id: "source", title: "First agent", lineage: { parentThreadId: null } },
+    {
+      id: "child",
+      title: "Second agent",
+      lineage: { parentThreadId: threadId, relationshipToParent: "fork", sideChat: false },
+    },
+  ];
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={threadId}
+      showLineage
+      showSideChats={false}
+    />,
+  );
+  await screen.getByRole("button", { name: /^Children/ }).click();
+  using _timers = fakeTimers();
+  const first = screen.getByRole("button", { name: /^First agent/ });
+  const second = screen.getByRole("button", { name: /^Second agent/ });
+  await userEvent.hover(first);
+  await act(() => vi.advanceTimersByTime(200));
+  expect(first.element()).toHaveAttribute("data-popup-open");
+  await userEvent.hover(second);
+  await act(() => vi.advanceTimersByTime(1));
+  expect(second.element()).toHaveAttribute("data-popup-open");
 });

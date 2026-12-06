@@ -235,7 +235,7 @@ export function MermaidDiagram({
   const type = core.status === "loaded" ? detectDiagramType(core.pele, trimmedSource) : null;
   const load = core.status === "loaded" && type ? use(loadDiagramType(core.pele, type)) : core;
   const math = trimmedSource.includes("$$") ? use(loadMath()) : null;
-  const fallbackRenderError = gt("The diagram could not be rendered.");
+  const fallbackRenderError = gt`The diagram could not be rendered.`;
 
   // Re-created, and so remounted, whenever the renderer, math support or source changes.
   const mountDiagram = (container: HTMLSpanElement) => {
@@ -249,9 +249,7 @@ export function MermaidDiagram({
       ...(math ? { math, sanitize: sanitizeMathDiagramSvg } : { sanitize: sanitizeDiagramSvg }),
       onRender: () => setRenderError(null),
       onError: (error) =>
-        setRenderError(
-          error instanceof Error ? error.message : gt`The diagram could not be rendered.`,
-        ),
+        setRenderError(error instanceof Error ? error.message : fallbackRenderError),
     });
     return () => mounted.destroy();
   };

@@ -812,7 +812,7 @@ export function useThreadActions() {
   };
 
   const sendPin = async (target: ScopedThreadRef, opts: { orderKey?: string | null } = {}) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
+    if (!readEnvironmentSupportsPinning(target.environmentId)) {
       return AsyncResult.failure(
         Cause.fail(
           new ThreadPinningUnsupportedError({
@@ -822,8 +822,11 @@ export function useThreadActions() {
         ),
       );
     }
-    const orderKey =
-      opts.orderKey === undefined ? topOfPinnedRunOrderKey() : (opts.orderKey ?? undefined);
+    const orderKey = readEnvironmentSupportsPinReorder(target.environmentId)
+      ? opts.orderKey === undefined
+        ? topOfPinnedRunOrderKey()
+        : (opts.orderKey ?? undefined)
+      : undefined;
     ThreadUndo.invalidate("pin", scopedThreadKey(target));
     // Pinning clears snooze, so older Settled or Snoozed undos would fight this pin.
     ThreadUndo.invalidate("settle", scopedThreadKey(target));

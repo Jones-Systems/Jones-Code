@@ -33,6 +33,10 @@ interface PendingUserInputPanelProps {
   questionIndex: number;
   /** False when the option could not be taken; the panel then neither selects nor advances. */
   onToggleOption: (questionId: string, optionValue: string) => boolean;
+  onChangeCustomAnswer?: (questionId: string, value: string) => void;
+  onPrevious?: () => void;
+  onSelectQuestion?: ((index: number) => void) | undefined;
+  attachmentCapabilities?: QuestionAnswerAttachmentCapabilities;
   onAdvance: () => void;
   onDismiss: (requestId: RuntimeRequestId) => void;
 }
@@ -102,6 +106,10 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
   onToggleOption: (questionId: string, optionValue: string) => boolean;
+  onChangeCustomAnswer: (questionId: string, value: string) => void;
+  onPrevious: () => void;
+  onSelectQuestion?: ((index: number) => void) | undefined;
+  attachmentCapabilities?: QuestionAnswerAttachmentCapabilities;
   onAdvance: () => void;
   onDismiss: (requestId: RuntimeRequestId) => void;
 }) {
@@ -126,20 +134,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   const isCollapsed = collapsedQuestionId !== null && collapsedQuestionId === activeQuestion?.id;
 
   const handleOptionSelection = (questionId: string, optionValue: string) => {
-    if (disabled || isResponding) return;
-    if (activeQuestion?.multiSelect) {
-      onToggleOption(questionId, optionValue);
-      return;
-    }
-    if (!onToggleOption(questionId, optionValue)) return;
-    setOptimisticSingleSelect({ questionId, optionValue });
-    if (autoAdvanceTimerRef.current !== null) {
-      window.clearTimeout(autoAdvanceTimerRef.current);
-    }
-    autoAdvanceTimerRef.current = window.setTimeout(() => {
-      autoAdvanceTimerRef.current = null;
-      advance();
-    }, 200);
+    if (!responseDisabled) onToggleOption(questionId, optionValue);
   };
 
   const selectOptionFromShortcut = useEffectEvent(handleOptionSelection);
@@ -189,33 +184,24 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       .join(" "),
   );
   const questionTextAlign = promptDirection === "rtl" ? "text-right" : "text-left";
-  const dismissLabel = gt("Dismiss question without answering");
+  const dismissLabel = gt`Dismiss question without answering`;
 
   return (
-    <Collapsible
-      dir={promptDirection}
-      open={!isCollapsed}
-      onOpenChange={(open) => {
-        setCollapsedQuestionId(open ? null : activeQuestion.id);
-      }}
-    >
-      <CollapsibleTrigger
-        render={<ComposerBanner.Row render={<button type="button" />} />}
-        title={
-          isCollapsed
-            ? gt`Show the question and its options`
-            : gt`Hide the question and its options`
-        }
-        data-pending-user-input-toggle={isCollapsed ? "collapsed" : "expanded"}
-        className="px-4 py-1.5"
+    <ComposerBanner.Scroll>
+      <Collapsible
+        dir={promptDirection}
+        open={!isCollapsed}
+        onOpenChange={(open) => {
+          setCollapsedQuestionId(open ? null : activeQuestion.id);
+        }}
       >
         <ComposerBanner.Row className="flex flex-wrap items-center gap-2 px-4 pt-1.5 @max-[18rem]:px-2">
           <CollapsibleTrigger
             render={<button type="button" />}
             title={
               isCollapsed
-                ? gt("Show the question and its options")
-                : gt("Hide the question and its options")
+                ? gt`Show the question and its options`
+                : gt`Hide the question and its options`
             }
             data-pending-user-input-toggle={isCollapsed ? "collapsed" : "expanded"}
             className="flex min-w-0 flex-1 basis-32 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -260,10 +246,9 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
           />
           {prompt.dismissible ? (
             <ComposerBanner.Dismiss
-              render={<span role="button" tabIndex={0} />}
-              aria-label={gt`Dismiss question without answering`}
-              title={gt`Dismiss question without answering`}
-              disabled={isResponding}
+              aria-label={dismissLabel}
+              title={dismissLabel}
+              disabled={disabled || isResponding}
               data-pending-user-input-dismiss
               onClick={() => {
                 if (!disabled && !isResponding) onDismiss(prompt.requestId);

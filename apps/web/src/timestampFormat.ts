@@ -149,17 +149,9 @@ export function formatDayAwareTimestamp(
   timeZone?: string,
   resolve: MessageResolver = m,
 ): string {
-  const date = parseTimestampDate(isoDate);
-  if (!date) return "";
-  const time = formatTime(date, timestampFormat, timeZone);
-
-  const today = calendarDay(new Date(nowMs), timeZone);
-  const messageDay = calendarDay(date, timeZone);
-  const dayDiff = today.index - messageDay.index;
-
-  if (dayDiff <= 0) return time;
-  if (dayDiff === 1) return resolve(msg`yesterday at ${{ time }}`);
-  return `${formatNumericDate(date, messageDay.year === today.year, timeZone)} ${time}`;
+  return dayAware(isoDate, timestampFormat, nowMs, timeZone, (time) =>
+    resolve(msg`yesterday at ${{ time }}`),
+  );
 }
 
 /** `timeZone` overrides the system's current zone. */

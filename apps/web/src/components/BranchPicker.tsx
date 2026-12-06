@@ -182,27 +182,26 @@ export function BranchPicker({
                         {originControl.fetchDefaultNow ? "Fetch latest now" : "Start from remote"}
                       </span>
                     </span>
-                  </span>
-                  <Switch
-                    id={startFromOriginSwitchId}
-                    checked={originControl.checked}
-                    size="sm"
-                    aria-label={gt`Start worktree from remote`}
-                    onCheckedChange={(checked) => originControl.onCheckedChange(Boolean(checked))}
-                  />
-                </label>
-              }
-              label={
-                <>
-                  <T>
-                    Uses the latest commit of the base branch’s tracked remote branch, even if its
-                    name differs. Otherwise uses the same-named branch on origin. Uses your local
-                    branch if that remote branch is missing.
-                  </T>
-                </>
-              }
-              className="max-w-72 whitespace-normal"
-            />
+                    <Switch
+                      id={startFromOriginSwitchId}
+                      checked={originControl.checked}
+                      size="sm"
+                      aria-label={
+                        originControl.fetchDefaultNow
+                          ? "Fetch latest now"
+                          : "Start worktree from remote"
+                      }
+                      onCheckedChange={(checked) => originControl.onCheckedChange(Boolean(checked))}
+                    />
+                  </label>
+                }
+              />
+              <TooltipPopup side="top" className="max-w-72 whitespace-normal">
+                {originControl.fetchDefaultNow
+                  ? "Checks the remote default before creating the worktree. Leave off to use the last verified commit."
+                  : "Uses the latest commit of the base branch’s tracked remote branch, even if its name differs. Otherwise uses the same-named branch on origin. Uses your local branch if that remote branch is missing."}
+              </TooltipPopup>
+            </Tooltip>
           ) : null}
           {notice ? <ComboboxStatus>{notice}</ComboboxStatus> : null}
           {statusText ? <ComboboxStatus>{statusText}</ComboboxStatus> : null}

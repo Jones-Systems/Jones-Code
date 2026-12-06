@@ -1,6 +1,30 @@
-import { m } from "../i18n/messages";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { useGT, useMessages, plural, part as gtPart } from "gt-react";
+import { resolveComposerProviderSelection } from "../jones/composer/providerSelection";
+import {
+  provenPendingThread,
+  canSendAfterInitialMessageRejection,
+} from "../jones/pendingSends/newThread";
+import { PanelFindScope, openFocusedPanelFind } from "../jones/panelFind/PanelFind";
+import type { EnvironmentContextRecord } from "@t3tools/contracts";
+import { ComposerPendingUserInputPanel } from "./chat/ComposerPendingUserInputPanel";
+import { usePendingUserInputDraft } from "./chat/usePendingThreadRequests";
+import {
+  INERT_QUESTION_COMPOSER_PROPS,
+  pendingQuestionBlocksSteering,
+} from "../jones/questionAnswer/questionAnswerCard";
+import { listenForWorkspaceFileDragEnd } from "../jones/questionAnswer/workspaceFileDragLifecycle";
+import { pendingSends } from "../jones/pendingSends/store";
+import { usePendingSends } from "../jones/pendingSends/hooks";
+import { usePendingTurn } from "../jones/pendingSends/usePendingTurn";
+import { ContinuationChoiceBanner } from "../jones/importedHistory/ContinuationChoiceBanner";
+import { importedHistoryContinuationEligible } from "@t3tools/client-runtime/jones/imported-history/continuation";
+import {
+  ComposerLayout,
+  ComposerLayoutLane,
+  ComposerLayoutHeadline,
+  ComposerLayoutFooter,
+} from "../jones/composer/ComposerLayout";
+import { NewThreadWorkstreamPicker } from "../jones/composer/NewThreadWorkstreamPicker";
+import { assignNewThreadWorkstream } from "../jones/composer/newThreadWorkstream";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
   draftRuntimeModeLimitsInstance,
@@ -295,7 +319,11 @@ import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
 import { useEnvironmentScope } from "~/state/session";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "../state/server";
 import { hostEnvironmentIdAtom } from "../state/primaryEnvironment";
-import { environmentThreadDetails, threadEnvironment } from "../state/threads";
+import {
+  environmentThreadDetails,
+  threadEnvironment,
+  useThreadBackgroundWorkFreshness,
+} from "../state/threads";
 import {
   resolveProviderSkillsForCwd,
   resolveProvidersForCwd,
@@ -324,6 +352,10 @@ import {
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
+import {
+  workstreamReferenceDropHandlers,
+  type WorkstreamReference,
+} from "../jones/workstreams/workstreamReferenceDrop";
 import {
   buildComposerPromptHistoryEntries,
   type ComposerPromptHistory,
@@ -460,7 +492,7 @@ const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set([
 const EMPTY_PROVIDER_MODELS: ServerProvider["models"] = [];
 const EMPTY_USAGE_LIMIT_SOURCES: UsageLimitSourceSnapshots = [];
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
-import { useGT, useMessages } from "gt-react";
+import { useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "../i18n/messages";
 
@@ -1775,9 +1807,15 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadLiveTokenUsage,
     activeProviderThread,
   );
+  // Freshness compares against the snapshot's own shell object, so pass the quiet shell's source.
+  const backgroundWorkFreshness = useThreadBackgroundWorkFreshness(
+    serverThreadShell?.source.pendingBackgroundTasks?.length ? routeThreadDetailRef : null,
+    serverThreadShell?.source ?? null,
+  );
   const pendingBackgroundTasks = deriveThreadPendingBackgroundTasks(
     serverProjection,
-    serverThreadShell,
+    serverThreadShell?.source,
+    backgroundWorkFreshness,
   );
   const activeWorkStartedAt =
     deriveActiveWorkStartedAt(activeActivityRun, activeRuntime, localDispatchStartedAt) ??
@@ -4275,9 +4313,9 @@ export default function ChatView(props: ChatViewProps) {
                                         : isRevertingCheckpoint
                                           ? gt`Rewinding conversation`
                                           : feedbackUploading
-                                            ? gt`Sending feedback`
-                                            : threadDetailLoading
-                                              ? gt`Messages loading`
+                                            ? "Sending feedback"
+                                            : sendBlockedByThreadDetail
+                                              ? "Messages loading"
                                               : worktreeSetupBlocksSend
                                                 ? gt`Preparing worktree`
                                                 : projectCloneSendBlockReason))
@@ -4671,7 +4709,7 @@ export default function ChatView(props: ChatViewProps) {
         {activeThreadRef && !embedded ? (
           <RightPanelTerminalReconciler threadRef={activeThreadRef} />
         ) : null}
-      </div>
+      </PanelFindScope>
 
       {rightPanelPresent && activeThreadRef && !embedded ? (
         <ChatRightPanel

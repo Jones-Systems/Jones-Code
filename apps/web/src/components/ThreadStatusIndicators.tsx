@@ -1,3 +1,4 @@
+import { resolveNavigationAttentionPill as resolveThreadStatusPill } from "../jones/threadStatusFilter/attention";
 import { changeRequestTermKind, type ChangeRequestTermKind } from "./pullRequest/changeRequestTerm";
 import {
   scopeProjectRef,
@@ -1018,8 +1019,8 @@ export function ThreadWorktreeIndicator({
 
   const displayPath = worktreePath;
   const tooltip = thread.branch
-    ? gt`Worktree: ${{ path: displayPath }} (${{ branch: thread.branch }})`
-    : gt`Worktree: ${{ path: displayPath }}`;
+    ? `Worktree: ${displayPath} (${thread.branch})`
+    : `Worktree: ${displayPath}`;
 
   return (
     <Tooltip>

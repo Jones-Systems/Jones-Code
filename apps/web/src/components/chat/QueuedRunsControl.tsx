@@ -48,9 +48,15 @@ import {
   XIcon,
 } from "lucide-react";
 import * as DateTime from "effect/DateTime";
-import { msg, T, useGT, useMessages, plural, part } from "gt-react";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { useId, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
+import {
+  useLayoutEffect,
+  useId,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 
 import { useAssetUrls } from "../../assets/assetUrls";
 import { threadEnvironment } from "../../state/threads";
@@ -69,7 +75,7 @@ import { GuestMessageName } from "./guestMessageStyle";
 import { TimelineRowTimestamp } from "./TimelineRowParts";
 import { FoldedMessageHeader, useScheduledTaskTitle } from "./TimelineUserMessageRow";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
-import { useGT, useMessages, T } from "gt-react";
+import { useGT, useMessages, T, plural, part } from "gt-react";
 
 export interface EditQueuedRunRequest {
   readonly runId: RunId;
@@ -251,13 +257,6 @@ export function QueuedRunsControl({
 
   const canReorder = workflow?.canReorder === true;
   const activeRun = workflow?.activeRun ?? null;
-  // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
-  const canSendRun = (freshContext: boolean, stopBlocksPromotion = false) =>
-    !props.workspaceMissing &&
-    (workflow?.canSendNow === true ||
-      (workflow?.canPromoteToSteer === true &&
-        !stopBlocksPromotion &&
-        (!freshContext || workflow.promoteSkipsCompaction === true)));
   const queuedImageUrlById = new Map(
     queuedImageAttachmentUrls.flatMap((url, index) => {
       const resource = queuedImageAttachmentResources[index];
@@ -292,6 +291,7 @@ export function QueuedRunsControl({
     workflow?.canPromoteToSteer === true &&
     (!freshContext || workflow.promoteSkipsCompaction === true);
   const canDispatchRun = (freshContext: boolean, stopBlocksPromotion = false) =>
+    !props.workspaceMissing &&
     canDispatchQueuedRun({
       busy: liveQuestion || queueBusy,
       importedHistory: importedEligible,
@@ -399,15 +399,15 @@ export function QueuedRunsControl({
   useImperativeHandle(ref, () => ({
     steerNext(repeat) {
       const next = queued[0];
-      if (!next || !canSendRun(next.run.freshContext === true)) return false;
+      if (!next || !canDispatchRun(next.run.freshContext === true)) return false;
       // Keep the chord while Stop settles or the message is being edited, or the composer takes it as a line break.
       if (
         next.run.id === props.editingRunId ||
-        !canSendRun(next.run.freshContext === true, next.stopBlocksPromotion)
+        !canDispatchRun(next.run.freshContext === true, next.stopBlocksPromotion)
       ) {
         return true;
       }
-      if (!repeat && busyRunId === null) void sendQueuedMessage(next.run.id);
+      if (!repeat && !queueBusy) void sendQueuedMessage(next.run.id);
       return true;
     },
     // Leave the key to caret navigation while editing.
@@ -502,12 +502,12 @@ export function QueuedRunsControl({
           const sentText = { text: item.message?.text ?? item.text, attachments: item.attachments };
           const movesCommandFirst = isSlashCommand(sentText) && parseGoalCommand(sentText) === null;
           const steerHint = workflow?.canSendNow
-            ? gt("Start a turn with this message")
+            ? gt`Start a turn with this message`
             : workflow?.promoteSkipsCompaction
-              ? gt("Skip compaction and send this message")
+              ? gt`Skip compaction and send this message`
               : movesCommandFirst
-                ? gt("Move this command to the front of the queue")
-                : gt("Send into the current turn");
+                ? gt`Move this command to the front of the queue`
+                : gt`Send into the current turn`;
           return (
             <li
               draggable={rowDraggable}
@@ -560,26 +560,21 @@ export function QueuedRunsControl({
                 onOpenThread={props.onOpenThread}
                 onImageExpand={props.onImageExpand}
               >
-                {canSendRun(item.freshContext, item.stopBlocksPromotion) && !isEditing ? (
-                  <>
-                    <SharedTooltipTrigger
-                      render={<span className="flex shrink-0" />}
-                      label={
-                        item.serverIndex === 0 && props.steerShortcutLabel
-                          ? workflow?.canSendNow
-                            ? gt`Start a turn with this message (${{ shortcut: props.steerShortcutLabel }})`
-                            : workflow?.promoteSkipsCompaction
-                              ? gt`Skip compaction and send this message (${{ shortcut: props.steerShortcutLabel }})`
-                              : movesCommandFirst
-                                ? gt`Move this command to the front of the queue (${{ shortcut: props.steerShortcutLabel }})`
-                                : gt`Send into the current turn (${{ shortcut: props.steerShortcutLabel }})`
-                          : workflow?.canSendNow
-                            ? gt`Start a turn with this message`
-                            : workflow?.promoteSkipsCompaction
-                              ? gt`Skip compaction and send this message`
-                              : movesCommandFirst
-                                ? gt`Move this command to the front of the queue`
-                                : gt`Send into the current turn`
+                {canReorder && rowRunId !== null && rowServerIndex !== null ? (
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label="Reorder queued message (drag, or press the arrow keys)"
+                    className="cursor-grab active:cursor-grabbing disabled:cursor-default"
+                    disabled={queueBusy}
+                    onPointerDown={() => {
+                      dragArmedRunIdRef.current = rowRunId;
+                    }}
+                    onKeyDown={(event) => {
+                      if (queueBusy || steerInFlightRef.current || removals.isBusy()) return;
+                      if (event.key === "ArrowUp" && rowServerIndex > 0) {
+                        event.preventDefault();
+                        void move(rowRunId, queued[rowServerIndex - 1]?.run.id ?? null);
                       }
                       if (event.key === "ArrowDown" && rowServerIndex < queued.length - 1) {
                         event.preventDefault();
@@ -703,7 +698,9 @@ export function QueuedRunsControl({
                           size="icon-xs"
                           variant="ghost-muted"
                           aria-label={gt`Remove queued message`}
-                          disabled={item.runId === null || busyRunId !== null}
+                          disabled={
+                            item.runId === null || removalBlocked || removals.isRemoving(item.runId)
+                          }
                           onClick={() => {
                             if (item.runId !== null) void removals.remove([item.runId]);
                           }}

@@ -220,6 +220,33 @@ it.each([{ mark: "italic", key: "i", marker: "*" }])(
   },
 );
 
+it("runs consecutive history shortcuts while the macOS composer has focus", async () => {
+  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  using back = vi.spyOn(window.history, "back").mockImplementation(() => undefined);
+  using forward = vi.spyOn(window.history, "forward").mockImplementation(() => undefined);
+  await using screen = await mountEditor("draft");
+  using _commands = { [Symbol.dispose]: registerNavigationHistoryCommands(screen.router!) };
+  const { editor } = screen;
+  await focusAt(editor, 3);
+
+  await userEvent.keyboard("{Meta>}{ArrowLeft}{ArrowLeft}{ArrowRight}{ArrowRight}{/Meta}");
+
+  expect(back).toHaveBeenCalledTimes(2);
+  expect(forward).toHaveBeenCalledTimes(2);
+  expect(editor.state.selection.from).toBe(3);
+  expect(editor.state.selection.empty).toBe(true);
+
+  await userEvent.keyboard("{Meta>}{Shift>}{ArrowLeft}{/Shift}{/Meta}");
+
+  expect(back).toHaveBeenCalledTimes(2);
+  expect(editor.state.selection.from).toBe(1);
+  expect(editor.state.selection.to).toBe(3);
+
+  await userEvent.keyboard("{Meta>}{Alt>}{ArrowLeft}{/Alt}{/Meta}");
+
+  expect(back).toHaveBeenCalledTimes(2);
+});
+
 it.each([
   ["a software keyboard", "Unidentified", ""],
   ["a hardware keyboard", "Enter", "Enter"],
@@ -322,6 +349,18 @@ it.each([{ richText: true, composing: false, text: "*", expected: "*word*" }])(
     await vi.waitFor(() => expect(serializeEditorDoc(editor.state.doc).value).toBe(expected));
   },
 );
+
+it("keeps replacement behavior at a prose mention boundary", async () => {
+  await using screen = await mountEditor("echo @prod next");
+  const { editor } = screen;
+  await act(async () => {
+    const from = "echo @prod".length + 1;
+    const to = "echo @prod next".length + 1;
+    editor.commands.setTextSelection({ from, to });
+    typeText(editor, from, to, "(");
+  });
+  expect(serializeEditorDoc(editor.state.doc).value).toBe("echo @prod(");
+});
 
 it.each(["Check why __init__ is called twice"])(
   "restores the typed underscores of the draft %j",

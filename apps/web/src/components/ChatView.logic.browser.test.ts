@@ -30,3 +30,12 @@ it("keeps keyboard focus on a sidebar row on window return, but not a clicked ro
     false,
   );
 });
+it("keeps focus on the trigger while its popup opens on window return", () => {
+  const trigger = document.createElement("button");
+  trigger.setAttribute("aria-haspopup", "dialog");
+  trigger.setAttribute("aria-expanded", "true");
+  expect(shouldRefocusComposerOnWindowFocus(trigger, null)).toBe(false);
+
+  trigger.setAttribute("aria-expanded", "false");
+  expect(shouldRefocusComposerOnWindowFocus(trigger, null)).toBe(true);
+});

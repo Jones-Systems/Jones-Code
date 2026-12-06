@@ -200,7 +200,7 @@ export function useComposerStash(input: {
 
   // Stable, so the check after the verify await sees a question that opened during it.
   const refuseRestoreDuringQuestion = useStableCallback((menuEntry: PromptStashEntry) => {
-    if (pendingUserInputs.length === 0 && activePendingProgress === null) return false;
+    if (!hasPendingQuestion && activePendingProgress === null) return false;
     const restoreAfterQuestion = m(
       msg("Restore this prompt after the agent's question is answered."),
     );
@@ -403,7 +403,7 @@ export function useComposerStash(input: {
         (draftNow?.images.length ?? 0) +
           composerFilesNow.length +
           countPreparingComposerImages(attachmentTargetKey),
-        pendingThreadImportsRef.current.get(composerTargetKey(composerDraftTarget)) ?? 0,
+        0,
       );
       const filesToAppend = appendedFiles.slice(0, capacity);
       const skippedFiles = appendedFiles.slice(capacity);
@@ -471,7 +471,7 @@ export function useComposerStash(input: {
         attachmentDraft.images.length +
           attachmentDraft.files.length +
           countPreparingComposerImages(attachmentTargetKey),
-        pendingThreadImportsRef.current.get(composerTargetKey(composerDraftTarget)) ?? 0,
+        0,
       );
       const pending = hydrateImagesFromPersisted(entry.attachments).filter((image) => {
         const key = composerImageDedupKey(image);
@@ -759,6 +759,7 @@ export function useComposerStash(input: {
         clearComposerDraftPromptAndImages(stashTarget);
         clearComposerDraftTerminalContexts(stashTarget);
         setComposerDraftThreadContexts(stashTarget, []);
+        setComposerDraftWorkstreamContexts(stashTarget, []);
         setComposerDraftEnvironmentContexts(stashTarget, []);
         setComposerDraftReplyTo(stashTarget, null);
         for (const comment of composerReviewComments) {
