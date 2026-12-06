@@ -123,7 +123,7 @@ import {
   makeRestoreMissingWorktree,
   ThreadWorktreeRestore,
 } from "../workspace/restoreMissingWorktree.ts";
-import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
+import { makeClassifyManagedWorktreePath } from "../worktreesDirectory.ts";
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
@@ -598,7 +598,7 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const checkoutRecovery = yield* CheckoutRecovery.make;
-    const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
+    const classifyManagedWorktreePath = yield* makeClassifyManagedWorktreePath;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const selectionTransitions = yield* Effect.serviceOption(
       ProviderSwitchService.ProviderSwitchServiceV2,
@@ -1865,7 +1865,11 @@ export const layer: Layer.Layer<
           projects.getById(projection.thread.projectId).pipe(Effect.map(Option.getOrUndefined)),
         );
         if (project !== undefined) {
-          const managed = yield* beforeSession("preflight", isManagedWorktreePath(worktreePath));
+          const worktreeLayout = yield* beforeSession(
+            "preflight",
+            classifyManagedWorktreePath(worktreePath),
+          );
+          const managed = worktreeLayout !== null;
           const recovery = appliedRecovery ? undefined : checkoutAnswer;
           const paths = {
             cwd: project.workspaceRoot,
@@ -2028,6 +2032,7 @@ export const layer: Layer.Layer<
                 ...(offer.previousHead === undefined ? {} : { previousHead: offer.previousHead }),
                 choice: selected,
                 hold: CheckoutRecreation.holdRecoveryTarget,
+                ...(worktreeLayout === "conversation" ? { classifyManagedWorktreePath } : {}),
               });
             });
             const result = yield* Effect.result(guardClaim(prepare));

@@ -2,9 +2,13 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "conversation-workspace",
   "jonesOwnedPaths": ["apps/server/src/jones/conversationWorkspace/"],
-  "hookPaths": [],
+  "hookPaths": ["apps/server/src/worktreesDirectory.ts"],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/worktreesDirectory.ts",
+      "to": "apps/server/src/jones/conversationWorkspace/ManagedWorktreePath.ts"
+    },
     {
       "from": "apps/server/src/mcp/McpToolAccess.ts",
       "to": "apps/server/src/jones/conversationWorkspace/ConversationPolicy.ts"

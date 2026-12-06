@@ -1326,7 +1326,7 @@
         "apps/server/src/jones/cleanup/RuntimeUseCreation.test.ts",
         "apps/server/src/jones/cleanup/checkedOwnerIntegration/serverOwnership.test.ts"
       ],
-      "scope": "Deleted-thread worktreeOnDelete policy uses same EventSink SQL admission and original-start qualification; native workspace101 paths require explicit original-owner handoff."
+      "scope": "Deleted-thread worktreeOnDelete policy uses same EventSink SQL admission and original-start qualification; native workspace101 paths require explicit original-owner handoff. The runtime open guard reports an absent or non-directory workspace at initial capture and preserves physical revalidation, alias rejection, and deletion admission for existing workspaces."
     },
     {
       "id": "native-provider-whole-operation",
@@ -3724,6 +3724,7 @@
     {
       "id": "conversation-workspace",
       "tests": [
+        "apps/server/src/jones/conversationWorkspace/ManagedWorktreePath.test.ts",
         "apps/web/src/components/ChatView.logic.test.ts",
         "packages/client-runtime/src/operations/commands.test.ts",
         "apps/server/src/jones/conversationWorkspace/SourceBroker.test.ts",
@@ -3751,7 +3752,7 @@
         "apps/web/src/components/settings/scheduledTasksSettings.logic.test.ts",
         "apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx"
       ],
-      "scope": "C9 broker-only conversation allocation with per-turn Git object snapshots, exact empty-directory identity and lifecycle, durable compare-and-swap handoff, shared delegation, terminal/setup admission and additive project allocation settings. Synthetic Codex and Claude transport fixtures exercise shipped adapter seams; configured passing evidence is required before counting adapter coverage. Shared provider/session/checkpoint/MCP/UI hooks retain their existing owners; no OS barrier, runtime adoption or provider automatic instructions claim."
+      "scope": "C9 broker-only conversation allocation with per-turn Git object snapshots, exact empty-directory identity and lifecycle, durable compare-and-swap handoff, shared delegation, terminal/setup admission and additive project allocation settings. Synthetic Codex and Claude transport fixtures exercise shipped adapter seams; configured passing evidence is required before counting adapter coverage. Shared provider/session/checkpoint/MCP/UI hooks retain their existing owners; no OS barrier, runtime adoption or provider automatic instructions claim. The managed-location hook recognizes direct conversation handoff checkouts by UUIDv4. Prompt and real Git recreation cases stay in the existing ProviderTurnStartService harness to exercise its private recovery and projection fixtures."
     },
     {
       "id": "workstreams-member-binding-foundation",
@@ -4005,7 +4006,7 @@
         "apps/server/src/jones/provider/startFailureDiagnostics.test.ts",
         "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts"
       ],
-      "scope": "Provider start failures keep the app-authored start error text when the immediate cause is an Error with a blank message, such as an Effect tagged error declared without a message field. The small ProviderTurnStartService hook replaces its inline cause-message selection with this helper; nonblank nested error and string reasons still win, and curated known messages still take precedence. The additional narrow hook fills only a null failure.code with one of 42 reviewed RuntimeUseError reasons or a fixed fallback; it retains no raw reason or cause. The existing upstream service test is an accepted integration-harness exception: moving it would require exporting or duplicating the large private harness. It proves literal session text, safe classification, failed run/attempt and zero native dispatch. No additional provider or cause text is exposed, and no wire, persistence, provider execution or transport behavior changes."
+      "scope": "Provider start failures preserve nonblank nested error and string messages. Blank RuntimeUseError messages use the reviewed diagnostic code to supply safe refusal text. Other blank causes use the app-authored start error text. The ProviderTurnStartService hooks select the message and fill only a null failure.code with one of 42 reviewed reasons or a fixed fallback, without exposing raw reasons or causes. The upstream service test stays in the private integration harness to prove safe text and classification, failed run and attempt, and zero native dispatch. No wire, persistence, provider execution or transport behavior changes."
     },
     {
       "id": "storage-cleanup-results",
