@@ -177,6 +177,14 @@
       "scope": "The shared web and desktop chat header starts a single-thread pointer drag. It uses the existing composer drop event and sidebar placement operations, with a card preview and insertion indicator in the sidebar. The shared header, sidebar, context preview and CSS changes connect the existing renderer entry points without duplicating menu, composer or order logic."
     },
     {
+      "id": "thread-sidebar-focus",
+      "tests": [
+        "apps/web/src/jones/threadSidebarFocus/threadSidebarFocus.browser.test.tsx",
+        "apps/web/src/components/chat/ChatHeader.browser.test.tsx"
+      ],
+      "scope": "Left-clicking the thread title in the shared web and desktop chat header opens the sidebar, clears sidebar search, expands any hidden/collapsed/windowed workstream group or snoozed shelf containing the thread, smoothly scrolls the thread row to the center of the sidebar, and applies a brief focus highlight matching workstream sidebar focus. Right-clicking the header and left-clicking the adjacent chevron button preserve the thread actions menu, and double-clicking and dragging the title preserve inline rename and drag-and-drop. The shared ChatHeader.browser.test.tsx double-click rename assertions target the title button while preserving the menu button assertion."
+    },
+    {
       "id": "device-presentation",
       "tests": [
         "apps/web/src/jones/devicePresentation/identityProtection.test.ts",

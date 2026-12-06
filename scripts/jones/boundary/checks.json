@@ -226,6 +226,18 @@
       ]
     },
     {
+      "id": "jones-thread-sidebar-focus",
+      "tests": [
+        "apps/web/src/jones/threadSidebarFocus/threadSidebarFocus.browser.test.tsx",
+        "apps/web/src/components/chat/ChatHeader.browser.test.tsx"
+      ],
+      "commands": [
+        "cd apps/web && vp test run --project browser src/jones/threadSidebarFocus/threadSidebarFocus.browser.test.tsx src/components/chat/ChatHeader.browser.test.tsx src/jones/remoteAgentLineage/MachineIdentity.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-workspace-pre-session-failure",
       "tests": [
         "apps/server/src/jones/workspaceRecreation/PreSessionFailure.test.ts",
