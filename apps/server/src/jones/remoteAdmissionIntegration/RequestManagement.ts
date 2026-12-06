@@ -56,14 +56,31 @@ const recoveryOutcome = (row: Row): DTO.RequestSummary["recoveryOutcome"] => {
   return outcome === "unknown" || row.command_id !== null ? "unknown" : null;
 };
 
-const summary = (row: Row): DTO.RequestSummary => ({
-  id: row.id,
-  operation: row.operation,
-  status: row.status,
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-  recoveryOutcome: recoveryOutcome(row),
-});
+/** Classified outcome of a dispatched non-launch request; launches report `recoveryOutcome`. */
+const dispatchOutcome = (row: Row): NonNullable<DTO.RequestSummary["dispatchOutcome"]> | null =>
+  row.operation === "t3_thread_launch" || row.status !== "dispatched"
+    ? null
+    : row.dispatch_outcome === "success" ||
+        row.dispatch_outcome === "failure" ||
+        row.dispatch_outcome === "unknown"
+      ? row.dispatch_outcome
+      : null;
+
+const summary = (row: Row): DTO.RequestSummary => {
+  const base = {
+    id: row.id,
+    operation: row.operation,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    recoveryOutcome: recoveryOutcome(row),
+  };
+  const dispatched = dispatchOutcome(row);
+  return dispatched === null ? base : { ...base, dispatchOutcome: dispatched };
+};
+
+const hasLiveGrantOf = (row: Row) =>
+  (JSON.parse(row.grant_evidence) as { hasLiveGrant: number }).hasLiveGrant;
 
 const canDismiss = (row: Row, hasLiveGrant: number) => {
   if (hasLiveGrant !== 0) return false;
@@ -75,8 +92,20 @@ const canDismiss = (row: Row, hasLiveGrant: number) => {
     : row.dispatch_outcome === "success" || row.dispatch_outcome === "failure";
 };
 
+/**
+ * A request that finished dispatching but whose outcome stayed unknown may be dismissed only
+ * by an explicit acknowledgement. `dispatched` means its claim is closed, so no live claim can
+ * still be deciding it; a live grant still blocks, exactly as for a known outcome.
+ */
+const canDismissUnknown = (row: Row) =>
+  hasLiveGrantOf(row) === 0 &&
+  row.status === "dispatched" &&
+  (row.operation === "t3_thread_launch"
+    ? recoveryOutcome(row) === "unknown"
+    : row.dispatch_outcome === "unknown");
+
 const managed = (environmentId: EnvironmentId, row: Row): DTO.ManagedRequest => {
-  const { hasLiveGrant } = JSON.parse(row.grant_evidence) as { hasLiveGrant: number };
+  const hasLiveGrant = hasLiveGrantOf(row);
   return {
     ...summary(row),
     label: row.label,
@@ -274,11 +303,15 @@ const make = Effect.gen(function* () {
             if (row === null) return yield* Effect.fail(missing);
             const current = managed(receiverEnvironmentId, row);
             if (current.revision !== input.expectedRevision) return yield* Effect.fail(stale);
-            if (input.action === "dismiss" && !current.canDismiss)
+            if (
+              input.action === "dismiss" &&
+              !current.canDismiss &&
+              !(input.acknowledgeUnknown === true && canDismissUnknown(row))
+            )
               return yield* Effect.fail({
                 code: "request_not_dismissible",
                 message:
-                  "Dismissal is available only for completed requests with known outcomes and no live grant.",
+                  "Dismissal is available only for completed requests with known outcomes and no live grant, or for an unknown outcome the owner acknowledges.",
               } satisfies DTO.RequestManagementError);
             const now = yield* nowIso;
             const label = input.action === "label" ? input.label : row.label;

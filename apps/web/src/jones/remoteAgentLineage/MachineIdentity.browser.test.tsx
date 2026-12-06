@@ -198,7 +198,7 @@ it("shows the saved Mini → VPS route alongside the clickable parent breadcrumb
   expect(openParent).toHaveBeenCalledOnce();
 
   const title = breadcrumb.getByRole("button", {
-    name: "Thread actions for Review the deployment",
+    name: "Focus thread in sidebar: Review the deployment",
   });
   await expect.element(title).toBeVisible();
   await userEvent.tab();

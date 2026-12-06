@@ -22,6 +22,7 @@ import * as TokenAccountingService from "../../tokenAccounting/TokenAccountingSe
 import { makeRuntimeReader } from "../../tokenAccounting/RuntimeReader.ts";
 import * as WorkspaceSnapshot from "../workspaceInspection/snapshotHttp.ts";
 import * as WorkspaceInspection from "../workspaceInspection/WorkspaceInspection.ts";
+import * as WorktreePublishRegistration from "../worktreePublish/registration.ts";
 
 const workspaceSnapshotRouteLayer = WorkspaceSnapshot.routeLayer.pipe(
   Layer.provide(WorkspaceInspection.layer),
@@ -30,6 +31,8 @@ const workspaceSnapshotRouteLayer = WorkspaceSnapshot.routeLayer.pipe(
 // Also registers the personal Workstreams bearer routes, keeping the server.ts pipe within its limit.
 export const provideConversationAndVoiceReview = <A, E, R>(api: Layer.Layer<A, E, R>) =>
   api.pipe(
+    Layer.provide(WorktreePublishRegistration.routeLayer),
+    Layer.provide(WorktreePublishRegistration.reconcileLayer),
     Layer.provide(workspaceSnapshotRouteLayer),
     Layer.provide(PersonalWorkstreamsBearerHttp.layer.pipe(Layer.provide(AgentWorkstreams.layer))),
     Layer.provide(voiceReviewResponseHeadersLayer),
