@@ -25,6 +25,7 @@ import { HttpRouter } from "effect/http";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
 import * as McpSignInNotices from "./McpSignInNotices.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -229,6 +230,7 @@ const registry = Layer.succeed(
   McpSessionRegistry.McpSessionRegistry.of({
     issue: () => Effect.die("unused"),
     resolve: (token) => Effect.succeed(sessions.get(token)),
+    lookupByCredentialId: () => Effect.undefined,
     touch: () => Effect.void,
     revokeProviderSession: () => Effect.void,
     revokeThread: () => Effect.void,
@@ -260,6 +262,7 @@ const projections = Layer.mock(ProjectionStore.ProjectionStoreV2)({
 /** Events the relay writes to threads, such as its Sign in notices. */
 const written: Array<OrchestrationV2DomainEvent> = [];
 const eventSink = Layer.mock(EventSink.EventSinkV2)({
+  supersededTerminalTrace: SupersededTerminalTrace.make(),
   write: (input) =>
     Effect.sync(() => {
       written.push(...input.events);

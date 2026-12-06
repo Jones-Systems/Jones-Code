@@ -740,7 +740,9 @@ const withListedDelegate = <A, E>(
       const pending = listed.threads.find(
         (thread) => thread.threadId === parentThreadId,
       )!.pendingBackgroundTasks;
-      const row = (pending ?? []).find((entry) => entry.childThreadId === task.childThreadId);
+      const row = (pending ?? []).find(
+        (entry) => entry.kind === "subagent" && entry.childThreadId === task.childThreadId,
+      );
       assert.isDefined(row);
 
       yield* check({

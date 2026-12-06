@@ -2422,6 +2422,7 @@ it.effect("keeps the first message from starting during blocking worktree setup"
           terminalId: "prepare-terminal",
           cwd: worktreePath,
           async: false,
+          writeCompletion: Effect.void,
           completion: Deferred.succeed(setupStarted, undefined).pipe(
             Effect.andThen(Deferred.await(finishSetup)),
             Effect.as({ exitCode: 0, durationMs: 0 }),
