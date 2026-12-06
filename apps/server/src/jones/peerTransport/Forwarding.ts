@@ -1,3 +1,4 @@
+import * as LinkedAttachmentSend from "../mcp/LinkedAttachmentSend.ts";
 import * as RemoteFollowUp from "../remoteDelegation/FollowUp.ts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { canonicalJson } from "../remoteDelegation/shared.ts";
@@ -91,6 +92,9 @@ export const make = Effect.gen(function* () {
     : undefined;
   const originDelivery = yield* Effect.serviceOption(OriginDelivery.OriginDelivery);
   const launchLanes = yield* KeyedLock.make<string>();
+  const attachmentSend = Option.getOrUndefined(
+    yield* Effect.serviceOption(LinkedAttachmentSend.LinkedAttachmentSend),
+  );
 
   /**
    * Forward the caller's own limits because the peer sees only the link credential; refuse local authority first.
@@ -339,6 +343,16 @@ export const make = Effect.gen(function* () {
       yield* delivery.assertUnfenced(caller, callerKey);
     let origin: LinkedMessageOrigin | undefined;
     let tracked: Dependency | undefined;
+    const transfersAttachments =
+      toolName === "t3_thread_send" && args.forwardedAttachments !== undefined;
+    if (transfersAttachments) {
+      if (attachmentSend === undefined)
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "Attachment forwarding is unavailable on this environment.",
+        });
+      yield* attachmentSend.checkCapability(environmentId, limits, expectedGeneration);
+    }
     if (toolName === "t3_thread_send") {
       const observed = yield* peers.call({
         environmentId,
@@ -592,35 +606,66 @@ export const make = Effect.gen(function* () {
       }
     }
     const generation = launchGeneration ?? expectedGeneration;
+    const sendToPeer = (
+      sendArgs: Record<string, unknown>,
+      sendLimits: typeof limits,
+      sendOrigin: LinkedMessageOrigin | undefined,
+      sendGeneration: string | undefined,
+      sendContext: typeof context,
+    ) => {
+      const call = (boundGeneration?: string) =>
+        peers.call({
+          environmentId,
+          tool: toolName,
+          ...(boundGeneration === undefined ? {} : { expectedGeneration: boundGeneration }),
+          ...(recordLinkMetadata === false ? { recordLinkMetadata } : {}),
+          arguments: sendArgs,
+          limits: sendLimits,
+          ...(sendOrigin === undefined ? {} : { origin: sendOrigin }),
+          ...(sendContext === undefined ? {} : { context: sendContext }),
+          success: success as Schema.Decoder<A>,
+        });
+      if (!transfersAttachments || sendOrigin === undefined) return call(sendGeneration);
+      return attachmentSend!
+        .send(
+          scope,
+          {
+            environmentId,
+            limits: sendLimits,
+            origin: sendOrigin,
+            ...(sendGeneration === undefined ? {} : { expectedGeneration: sendGeneration }),
+          },
+          sendArgs,
+          (boundGeneration) =>
+            call(boundGeneration).pipe(
+              Effect.flatMap(Schema.decodeUnknownEffect(OrchestratorMcpThreadSendResult)),
+              Effect.mapError((error) => (isMcpFailure(error) ? error : unavailable())),
+            ),
+        )
+        .pipe(
+          Effect.flatMap(Schema.decodeEffect(success as Schema.Decoder<A>)),
+          Effect.mapError((error) => (isMcpFailure(error) ? error : unavailable())),
+        );
+    };
     const invoke =
       replayedSend !== undefined
         ? Schema.decodeEffect(success as Schema.Decoder<A>)(replayedSend).pipe(
             Effect.mapError(unavailable),
           )
         : followUpIntent === undefined
-          ? peers.call({
-              environmentId,
-              tool: toolName,
-              ...(generation === undefined ? {} : { expectedGeneration: generation }),
-              ...(recordLinkMetadata === false ? { recordLinkMetadata } : {}),
-              arguments: args,
-              limits,
-              ...(origin === undefined ? {} : { origin }),
-              ...(context === undefined ? {} : { context }),
-              success: success as Schema.Decoder<A>,
-            })
+          ? sendToPeer(args, limits, origin, generation, context)
           : followUps!
               .send(followUpIntent, (capture, generation) =>
-                peers.call({
-                  environmentId,
-                  expectedGeneration: generation,
-                  tool: "t3_thread_send",
-                  arguments: { ...capture.arguments },
-                  limits: capture.limits,
-                  origin: capture.origin,
-                  ...(capture.context === undefined ? {} : { context: capture.context }),
-                  success: OrchestratorMcpThreadSendResult,
-                }),
+                sendToPeer(
+                  { ...capture.arguments },
+                  capture.limits,
+                  capture.origin,
+                  generation,
+                  capture.context,
+                ).pipe(
+                  Effect.flatMap(Schema.decodeUnknownEffect(OrchestratorMcpThreadSendResult)),
+                  Effect.mapError((error) => (isMcpFailure(error) ? error : unavailable())),
+                ),
               )
               .pipe(
                 Effect.flatMap((sent) =>

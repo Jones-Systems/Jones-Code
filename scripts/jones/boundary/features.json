@@ -4526,6 +4526,19 @@
         "apps/server/src/jones/worktreePublish/WorktreePublish.test.ts",
         "apps/web/src/jones/worktreePublish/WorktreePublishSection.browser.test.tsx"
       ]
+    },
+    {
+      "id": "thread-attachment-forwarding",
+      "tests": [
+        "apps/server/src/jones/mcp/admissionReplay.integration.test.ts",
+        "apps/server/src/jones/mcp/LinkedAttachmentSend.test.ts",
+        "packages/contracts/src/jones/threadAttachmentForwarding.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/server/src/assets/AttachmentUpload.test.ts",
+        "apps/server/src/orchestration-v2/AttachmentClaims.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts"
+      ],
+      "scope": "MCP SEND copies the files named by authorized thread and message references, using ordinary attachment intake and send receipts. Linked peers negotiate v1 and stage a signed upload under the authenticated send key."
     }
   ]
 }

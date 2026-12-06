@@ -56,6 +56,7 @@ export * from "./orchestratorMcp.ts";
 export * from "./jones/hostStartAdmission.ts";
 export * from "./jones/threadContentEvidence.ts";
 export * from "./jones/threadTimelineMetadata.ts";
+export * from "./jones/threadAttachmentForwarding.ts";
 export * from "./peerLink.ts";
 export * from "./threadMetadataMcp.ts";
 export * from "./threadPullRequest.ts";

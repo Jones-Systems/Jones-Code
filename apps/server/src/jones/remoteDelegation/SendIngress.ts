@@ -20,6 +20,7 @@ import {
   type SendPreparationPorts,
 } from "./SendPreparation.ts";
 import { canonicalSendArguments } from "./shared.ts";
+import { callerKeyNamespace } from "../mcp/callerKeyNamespace.ts";
 import type { ReceiptLookup, ReceiptOutcome } from "../orchestration/RemoteSendReceiptStore.ts";
 const encodeSendInput = Schema.encodeUnknownEffect(OrchestratorMcpThreadSendInput);
 const decodeLookupInput = Schema.decodeEffect(OrchestratorMcpThreadSendReceiptLookupInput);
@@ -54,13 +55,13 @@ export interface SendIngressPorts {
 const unavailable = () =>
   new OrchestratorMcpFailure({
     code: "capability_denied",
-    message: "Authenticated durable remote send receipts are unavailable; nothing was sent.",
+    message: "Durable send receipts are unavailable; nothing was sent.",
   });
 const failed = () =>
   new OrchestratorMcpFailure({
     code: "orchestration_error",
     message:
-      "Remote send receipt reconciliation failed. Retain the original command key; do not resend a replacement.",
+      "Send receipt reconciliation failed. Retain the original command key; do not resend a replacement.",
   });
 const namespace = (scope: McpInvocationScope) => {
   const client = scope.client;
@@ -97,8 +98,9 @@ export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIn
       },
       operation: Effect.Effect<OrchestratorMcpThreadSendResult, E, R>,
     ) {
-      if (scope.client?.linked !== true) return yield* operation;
-      const originNamespace = namespace(scope);
+      const linked = scope.client?.linked === true;
+      if (!linked && input.forwardedAttachments === undefined) return yield* operation;
+      const originNamespace = linked ? namespace(scope) : callerKeyNamespace(scope);
       if (originNamespace === undefined || owner.remoteSendReceipts === undefined)
         return yield* unavailable();
       const expectedCommandId = CommandId.make(
@@ -111,7 +113,15 @@ export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIn
         return yield* unavailable();
       // Match the forwarding sender's final wire arguments, with routing removed.
       // No caller-supplied namespace is accepted or included as authority.
-      const encoded = yield* encodeSendInput(input).pipe(Effect.mapError(failed));
+      const encoded = yield* encodeSendInput(input).pipe(
+        Effect.mapError(
+          () =>
+            new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "The send input does not match the attachment and message contract.",
+            }),
+        ),
+      );
       const requestDigest = Hex.encode(
         yield* digest
           .digest(Digest.sha256, new TextEncoder().encode(canonicalSendArguments(encoded)))
