@@ -210,6 +210,8 @@ export class PreparationStopRequested extends Error {
 }
 
 const FOLLOWER_WAITING = "Waiting for the laptop to report its installed build.";
+const STALE_LEADER_REPORT =
+  "This host runs a newer build than the last one the laptop reported. It waits for a newer report.";
 const OLDER_TARGET_REFUSAL =
   "The requested build is older than the build running on this host. Jones Code does not downgrade.";
 /** A follower's laptop moved on; the unaccepted preparation of its earlier build is dropped. */
@@ -566,7 +568,7 @@ export class JonesUpdater {
     if (targetSource === undefined && policy !== undefined) {
       // A follower never asks for the newest main build; it checks for its laptop's build.
       if (policy.leaderSource === null) return { ...this.snapshot(), message: FOLLOWER_WAITING };
-      return (await this.checkRun(policy.leaderSource)).state;
+      return (await this.checkRun(policy.leaderSource, undefined, true)).state;
     }
     return (await this.checkRun(targetSource)).state;
   }
@@ -574,8 +576,10 @@ export class JonesUpdater {
   private async checkRun(
     targetSource?: string,
     operation?: JonesPreparationOperation,
+    /** The follower's own check of its laptop's last report, not a requested build. */
+    followerReport = false,
   ): Promise<JonesCheckRun> {
-    const key = targetSource ?? "latest";
+    const key = `${followerReport ? "follower:" : ""}${targetSource ?? "latest"}`;
     for (;;) {
       if (operation?.signal.aborted) return { state: this.snapshot(), candidate: undefined };
       const running = this.inflight;
@@ -597,7 +601,7 @@ export class JonesUpdater {
     let settle!: { resolve: (run: JonesCheckRun) => void; reject: (cause: unknown) => void };
     const promise = new Promise<JonesCheckRun>((resolve, reject) => (settle = { resolve, reject }));
     this.inflight = { key, promise };
-    void this.runCheck(targetSource).then(
+    void this.runCheck(targetSource, followerReport).then(
       (run) => {
         this.busy = false;
         this.inflight = undefined;
@@ -613,7 +617,10 @@ export class JonesUpdater {
   }
 
   /** Runs one check under the busy latch; its result keeps candidate display metadata paired. */
-  private async runCheck(targetSource: string | undefined): Promise<JonesCheckRun> {
+  private async runCheck(
+    targetSource: string | undefined,
+    followerReport = false,
+  ): Promise<JonesCheckRun> {
     const staged = this.state.stagedHandle !== undefined;
     if (targetSource === undefined) this.clearAlternative();
     // A host that already holds a settled result keeps showing it until this check replaces it.
@@ -632,10 +639,13 @@ export class JonesUpdater {
         "classification" in result && isCheckClassification(result.classification)
           ? result.classification
           : undefined;
-      const refusedDowngrade =
+      const olderTarget =
         result.state === "blocked" && result.reason === "target-older-than-installed";
+      // A laptop report older than this host is stale, not a downgrade request: the host waits.
+      const staleReport = olderTarget && followerReport;
+      const refusedDowngrade = olderTarget && !followerReport;
       const failure =
-        result.state === "blocked"
+        result.state === "blocked" && !staleReport
           ? sanitizeCheckFailure(new Error(result.reason))
           : classified?.kind === "failure"
             ? "The update check failed."
@@ -711,6 +721,11 @@ export class JonesUpdater {
       if (staged)
         return {
           state: this.publish({ checkedAt }),
+          ...unavailable,
+        };
+      if (staleReport)
+        return {
+          state: this.publish({ phase: "no-new", checkedAt, message: STALE_LEADER_REPORT }),
           ...unavailable,
         };
       return {

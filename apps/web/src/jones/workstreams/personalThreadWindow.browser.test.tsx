@@ -91,8 +91,9 @@ function fixture(betaCount = 5, withPins = false) {
   const unexpectedMutation = vi.fn(async () => {
     throw new Error("Thread window preferences must not mutate the Workstreams controller");
   });
+  const workstreamState = Atom.make(initial);
   const controller: PersonalWorkstreamsController = {
-    state: Atom.make(initial),
+    state: workstreamState,
     canAssign: () => true,
     create: unexpectedMutation,
     rename: unexpectedMutation,
@@ -111,6 +112,22 @@ function fixture(betaCount = 5, withPins = false) {
     unassigned,
     threads,
     unexpectedMutation,
+    setRouted(...members: readonly EnvironmentThreadShell[]) {
+      registry.set(workstreamState, {
+        ...initial,
+        routedUnseenByThreadKey: new Map(
+          members.map((thread) => [
+            personalThreadKey(thread),
+            {
+              threadId: thread.id,
+              workstreamId: alpha.includes(thread) ? alphaId : betaId,
+              revision: 1,
+              routedAt: at,
+            },
+          ]),
+        ),
+      });
+    },
     [Symbol.dispose]() {
       registry.dispose();
       for (const [key, value] of previous) {
@@ -123,7 +140,7 @@ function fixture(betaCount = 5, withPins = false) {
 
 type Fixture = ReturnType<typeof fixture>;
 
-function NavigationProbe({
+function SidebarContents({
   setup,
   currentThread,
 }: {
@@ -131,12 +148,23 @@ function NavigationProbe({
   currentThread: EnvironmentThreadShell | null;
 }) {
   const state = useAtomValue(setup.controller.state);
-  const { visible, traversal } = usePersonalSidebarActiveThreads(
+  const { visible, traversal, retainedPeek, clearRetainedPeek } = usePersonalSidebarActiveThreads(
+    state,
     groupPersonalThreads(state, setup.threads),
     currentThread,
   );
   return (
     <>
+      <WorkstreamNativeSidebar
+        controller={setup.controller}
+        threads={setup.threads}
+        retainedPeek={retainedPeek}
+        clearRetainedPeek={clearRetainedPeek}
+        renderThread={(thread) => <li data-window-thread={thread.id}>{thread.title}</li>}
+        canOperate={() => true}
+        canReorder={() => false}
+        reorder={setup.unexpectedMutation}
+      />
       <output hidden data-window-visible>
         {JSON.stringify(visible.map((thread) => thread.id))}
       </output>
@@ -156,15 +184,7 @@ function Sidebar({
 }) {
   return (
     <RegistryContext.Provider value={setup.registry}>
-      <WorkstreamNativeSidebar
-        controller={setup.controller}
-        threads={setup.threads}
-        renderThread={(thread) => <li data-window-thread={thread.id}>{thread.title}</li>}
-        canOperate={() => true}
-        canReorder={() => false}
-        reorder={setup.unexpectedMutation}
-      />
-      <NavigationProbe setup={setup} currentThread={currentThread} />
+      <SidebarContents setup={setup} currentThread={currentThread} />
     </RegistryContext.Provider>
   );
 }
@@ -200,6 +220,40 @@ async function chooseLimit(name: string, limit: number) {
 }
 
 describe("personal Workstream thread windows", () => {
+  it("shows only the collapsed peek, with no footer, and retains it through acknowledgment while selected", async () => {
+    using setup = fixture();
+    const routed = setup.alpha[5]!;
+    setup.setRouted(routed);
+    localStorage.setItem(personalGroupCollapsedKey(alphaId), "true");
+    await using screen = await render(<Sidebar setup={setup} />);
+    const alpha = section(screen.container, alphaId);
+    expect(rowIds(alpha)).toEqual([routed.id]);
+    expect(alpha.querySelector("[data-workstream-window-footer]")).toBeNull();
+    await screen.rerender(<Sidebar setup={setup} currentThread={routed} />);
+    await act(() => setup.setRouted());
+    expect(rowIds(alpha)).toEqual([routed.id]);
+    await screen.rerender(<Sidebar setup={setup} currentThread={setup.beta[0]!} />);
+    expect(rowIds(alpha)).toEqual([]);
+  });
+
+  it("places routed thread six before Show more and keeps it while the route stays selected", async () => {
+    using setup = fixture();
+    const routed = setup.alpha[5]!;
+    setup.setRouted(routed);
+    await using screen = await render(<Sidebar setup={setup} currentThread={routed} />);
+    const alpha = section(screen.container, alphaId);
+    expect(rowIds(alpha)).toEqual(ids(setup.alpha.slice(0, 6)));
+    expect(
+      alpha
+        .querySelector(`[data-window-thread="${routed.id}"]`)!
+        .compareDocumentPosition(showMore("Alpha", 7).element()) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await act(() => setup.setRouted());
+    expect(rowIds(alpha)).toEqual(ids(setup.alpha.slice(0, 6)));
+    await screen.rerender(<Sidebar setup={setup} currentThread={setup.alpha[0]!} />);
+    expect(rowIds(alpha)).toEqual(ids(setup.alpha.slice(0, 5)));
+    await expect.element(showMore("Alpha", 8)).toBeVisible();
+  });
   it("preserves the expanded thread window when double-click rename is cancelled", async () => {
     using setup = fixture();
     await using screen = await render(<Sidebar setup={setup} />);

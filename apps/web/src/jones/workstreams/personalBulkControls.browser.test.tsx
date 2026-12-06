@@ -2,6 +2,7 @@ import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
 import {
   personalThreadKey,
+  type PersonalRoutedArrivalRef,
   type PersonalWorkstreamsController,
   type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
@@ -69,7 +70,7 @@ function makeThread(id: string, status: Status) {
   };
 }
 
-function fixture({ named = true }: { named?: boolean } = {}) {
+function fixture({ named = true, routed = false }: { named?: boolean; routed?: boolean } = {}) {
   const keys = [
     personalGroupCollapsedKey(null),
     personalNamedGroupsHiddenKey,
@@ -134,12 +135,37 @@ function fixture({ named = true }: { named?: boolean } = {}) {
     ),
     pendingThreadKeys: new Set(),
     canCreate: true,
+    routedUnseenByThreadKey: new Map(
+      routed
+        ? [alpha[0]!, beta[0]!].map((thread) => [
+            personalThreadKey(thread),
+            {
+              threadId: thread.id,
+              workstreamId: alpha.includes(thread) ? alphaId : betaId,
+              revision: 1,
+              routedAt: at,
+            },
+          ])
+        : [],
+    ),
   };
   const unexpectedMutation = vi.fn(async () => {
     throw new Error("Bulk controls must not mutate the Workstreams controller");
   });
+  const workstreamState = Atom.make(initial);
+  const acknowledgeRouted = vi.fn(async (arrivals: readonly PersonalRoutedArrivalRef[]) => {
+    const current = registry.get(workstreamState);
+    const remaining = new Map(current.routedUnseenByThreadKey);
+    for (const arrival of arrivals) {
+      remaining.delete(
+        personalThreadKey({ environmentId: arrival.environmentId, id: arrival.threadId }),
+      );
+    }
+    registry.set(workstreamState, { ...current, routedUnseenByThreadKey: remaining });
+    return { accepted: true };
+  });
   const controller: PersonalWorkstreamsController = {
-    state: Atom.make(initial),
+    state: workstreamState,
     canAssign: () => true,
     create: unexpectedMutation,
     rename: unexpectedMutation,
@@ -149,12 +175,14 @@ function fixture({ named = true }: { named?: boolean } = {}) {
     remove: unexpectedMutation,
     assign: unexpectedMutation,
     createAndAssign: unexpectedMutation,
+    acknowledgeRouted,
   };
   return {
     registry,
     controller,
     threads,
     unexpectedMutation,
+    acknowledgeRouted,
     [Symbol.dispose]() {
       registry.dispose();
       for (const [key, value] of previous) {
@@ -233,6 +261,26 @@ async function clickAt(target: Element, timeStamp: number) {
 }
 
 describe("Workstreams bulk controls", () => {
+  it("clears routed rows from both expanded and already collapsed Workstreams with Collapse All", async () => {
+    using setup = fixture({ routed: true });
+    localStorage.setItem(personalGroupCollapsedKey(betaId), "true");
+    await using screen = await render(<Sidebar setup={setup} />);
+    const alpha = sectionFor(screen.container, alphaId);
+    const beta = sectionFor(screen.container, betaId);
+    expect(rowsIn(alpha)).toContain("alpha-working-1");
+    expect(rowsIn(beta)).toEqual(["beta-working"]);
+    await userEvent.click(page.getByRole("button", { name: "Collapse all Workstreams" }));
+    expect(setup.acknowledgeRouted).toHaveBeenCalledExactlyOnceWith([
+      expect.objectContaining({
+        environmentId,
+        threadId: "alpha-working-1",
+        workstreamId: alphaId,
+      }),
+      expect.objectContaining({ environmentId, threadId: "beta-working", workstreamId: betaId }),
+    ]);
+    expect(rowsIn(alpha)).toEqual([]);
+    expect(rowsIn(beta)).toEqual([]);
+  });
   it("lays out label, plus, minus, status pill and rightmost chevron in a transparent row above the groups", async () => {
     using setup = fixture();
     await using screen = await render(<Sidebar setup={setup} />);

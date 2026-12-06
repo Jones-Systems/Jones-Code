@@ -56,12 +56,16 @@ import {
 import { usePersonalStatusSelection } from "../jones/workstreams/personalStatusFilter";
 import { placePersonalThread } from "../jones/workstreams/personalThreadPlacement";
 import { usePersonalWorkstreams } from "../state/workstreamsPersonal";
-import { personalThreadAssignmentMenu } from "../jones/workstreams/personalThreadAssignmentMenu";
+import {
+  personalThreadAssignmentMenu,
+  resolvePersonalWorkstreamMenuIcons,
+} from "../jones/workstreams/personalThreadAssignmentMenu";
 import { readThreadDragKeys } from "../jones/workstreams/personalThreadDrag";
 import { WorkstreamPicker } from "../jones/workstreams/WorkstreamPicker";
 import {
   groupPersonalThreads,
   personalThreadKey,
+  isPersonalThreadRoutedUnseen,
   visiblePersonalWorkstreamId,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import {
@@ -1678,10 +1682,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const workstreamGrouping = groupPersonalThreads(visibleWorkstreamState, activeThreads);
   const workstreamRouteThread = routeRowThreadKey ? parseScopedThreadKey(routeRowThreadKey) : null;
   const workstreamActiveThreads = usePersonalSidebarActiveThreads(
+    visibleWorkstreamState,
     workstreamGrouping,
     workstreamRouteThread === null
       ? null
       : { environmentId: workstreamRouteThread.environmentId, id: workstreamRouteThread.threadId },
+    workstreamsEnabled && routeThreadRef
+      ? { environmentId: routeThreadRef.environmentId, id: routeThreadRef.threadId }
+      : null,
   );
   const orderedShelfThreads = [
     ...pinnedThreads,
@@ -2983,6 +2991,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return thread ? [thread] : [];
       });
       const [firstThread, ...additionalThreads] = selectedThreads;
+      const workstreamIconImages =
+        workstreamsEnabled && firstThread
+          ? await resolvePersonalWorkstreamMenuIcons(visibleWorkstreamState, nameIconProjects)
+          : undefined;
       const assignmentMenu =
         workstreamsEnabled && firstThread
           ? personalThreadAssignmentMenu({
@@ -2992,6 +3004,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               additionalThreads,
               canOperate: () => canOperateThreads(selectedThreads),
               openPicker: () => setAssignmentPicker({ thread: firstThread, additionalThreads }),
+              ...(workstreamIconImages ? { iconImages: workstreamIconImages } : {}),
             })
           : undefined;
       const settlingThreads = selectedThreads.filter(
@@ -3347,6 +3360,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           threadRef.environmentId,
           AuthOrchestrationOperateScope,
         );
+        const workstreamIconImages = workstreamsEnabled
+          ? await resolvePersonalWorkstreamMenuIcons(visibleWorkstreamState, nameIconProjects)
+          : undefined;
         const assignmentMenu = workstreamsEnabled
           ? personalThreadAssignmentMenu({
               controller: workstreamController.controller,
@@ -3355,6 +3371,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               canOperate: () =>
                 readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
               openPicker: () => setAssignmentPicker({ thread }),
+              ...(workstreamIconImages ? { iconImages: workstreamIconImages } : {}),
             })
           : undefined;
         const threadWorkspacePath =
@@ -4335,6 +4352,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               }
                               wokeAt={threadWokeAt(thread, { now: snoozeNow })}
                               isActive={routeRowThreadKey === threadKey}
+                              isRoutedUnseen={
+                                workstreamsEnabled &&
+                                isPersonalThreadRoutedUnseen(workstreamController.state, thread)
+                              }
                               revealRef={
                                 routeRowThreadKey === threadKey ? revealActiveRow : undefined
                               }
@@ -4406,6 +4427,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             <li key="native-workstream-groups" className="list-none">
                               <WorkstreamNativeSidebar
                                 controller={workstreamController.controller}
+                                retainedPeek={workstreamActiveThreads.retainedPeek}
+                                clearRetainedPeek={workstreamActiveThreads.clearRetainedPeek}
                                 nameIconProjects={nameIconProjects}
                                 newThreadAction={newWorkstreamThreadAction}
                                 drafts={drafts}
@@ -4652,6 +4675,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         {assignmentPicker !== null ? (
           <WorkstreamPicker
             controller={workstreamController.controller}
+            nameIconProjects={nameIconProjects}
             {...assignmentPicker}
             canOperate={() =>
               canOperateThreads([

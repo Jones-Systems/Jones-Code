@@ -166,9 +166,16 @@ plan starts with Laptop only.
 
 ### Clear an old plan after a manual install
 
-After a manual install, **Install status** may show **Laptop changed**.
-The device rows still describe the old plan. A row can say **Not updated**
-even when that machine is already running a newer build.
+When a verified manual install is newer than the open plan's target, Jones
+Code closes that plan by itself the next time it starts or refreshes
+**Install status**. **Last update** then shows **Closed after manual install**,
+and any unresolved attempt stays available for recovery. On a Mac without a
+responsive desktop app, `t3 jones install closeout` makes the same change and
+prints a checklist of anything still unresolved.
+
+Otherwise, after a manual install, **Install status** may show **Laptop
+changed**. The device rows still describe the old plan. A row can say **Not
+updated** even when that machine is already running a newer build.
 
 1. Choose **I installed manually** below the device tabs. Jones Code checks
    the running Laptop build and the machines selected in the old plan.
@@ -405,25 +412,13 @@ The offered action depends on how the server runs:
 | **Copy update command**    | Run the command on the named host to update the detected global npm install or installed `t3` command, then restart the server with your usual options.                                         |
 | **Copy relaunch command**  | Stop the command-line server on its host and relaunch with the copied command, keeping your usual subcommand and options. This does not update an installed `t3` command.                       |
 
-On the host, run:
-
-```sh
-t3 update <client-version>
-```
-
-Replace `<client-version>` with the version shown in the notice. The command
-asks before restarting the background service; if you decline, run
-`t3 service restart` when you are ready. For a server you started by hand,
-stop it and start it again afterwards with your usual options such as `--host`
-or `--tailscale-serve`.
-
-If you decline the restart for a background service installed by an older
-release, the service can stay down after a crash or reboot until you run
-`t3 service restart`.
-
-If you run the server with `npx` rather than an installed `t3`, there is
-nothing to update on the host: stop the server and relaunch it as
-`npx t3@<client-version>` with the same subcommand and options.
+The copy actions are for upstream T3 Code servers. Do not run an upstream
+update or `npx` relaunch command on a Jones Code host: it installs upstream T3
+Code, and a Jones runtime refuses the update. Update a Jones Code host from
+**Install status** instead: select the host in a plan, or use **Settings →
+Connections → Match laptop** ([when versions don't match](#when-versions-dont-match)).
+If Install status cannot carry the update, follow the
+[fleet update runbook](../operations/fleet-update.md).
 
 ## If an update fails
 

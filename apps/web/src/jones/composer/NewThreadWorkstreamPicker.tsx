@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { openPersonalWorkstreams } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { ComposerContextLabel } from "../../components/ComposerContextLabel";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { ComposerControl } from "../../components/chat/ComposerControl";
 import {
   Menu,
@@ -13,6 +14,10 @@ import {
 } from "../../components/ui/menu";
 import { Separator } from "../../components/ui/separator";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
+import {
+  findWorkstreamNameIconProject,
+  useWorkstreamNameIconProjects,
+} from "../workstreams/workstreamNameIconMenuImages";
 import { availableComposerWorkstreams } from "./newThreadWorkstream";
 
 const NO_WORKSTREAM = "";
@@ -31,6 +36,7 @@ export function NewThreadWorkstreamPicker({
   showContextDivider?: boolean;
 }) {
   const { state } = usePersonalWorkstreams();
+  const nameIconProjects = useWorkstreamNameIconProjects();
   const [menuOpenedAt, setMenuOpenedAt] = useState(Date.now);
   const environment = state.environments.find((entry) => entry.environmentId === environmentId);
   const canAssign = environment?.confirmed === true && environment.status === "ready";
@@ -40,6 +46,7 @@ export function NewThreadWorkstreamPicker({
   if (!canAssign && value === null) return null;
 
   const selected = state.workstreams.find(({ id }) => id === value);
+  const selectedIconProject = findWorkstreamNameIconProject(nameIconProjects, selected);
   const label = selected?.name ?? (value === null ? "Workstream" : "Unavailable Workstream");
   return (
     <div className="flex min-w-0 max-w-[38%] flex-initial items-center gap-1">
@@ -58,7 +65,11 @@ export function NewThreadWorkstreamPicker({
           disabled={disabled}
           data-composer-context-control
         >
-          <LayersIcon aria-hidden />
+          {selectedIconProject ? (
+            <ProjectFavicon project={selectedIconProject} className="size-3.5 shrink-0" />
+          ) : (
+            <LayersIcon aria-hidden />
+          )}
           <ComposerContextLabel>{label}</ComposerContextLabel>
         </MenuTrigger>
         <MenuPopup align="start">
@@ -69,11 +80,17 @@ export function NewThreadWorkstreamPicker({
             <MenuRadioItem value={NO_WORKSTREAM} closeOnClick>
               No Workstream
             </MenuRadioItem>
-            {options.map(({ id, name }) => (
-              <MenuRadioItem key={id} value={id} closeOnClick>
-                {name}
-              </MenuRadioItem>
-            ))}
+            {options.map((workstream) => {
+              const iconProject = findWorkstreamNameIconProject(nameIconProjects, workstream);
+              return (
+                <MenuRadioItem key={workstream.id} value={workstream.id} closeOnClick>
+                  {iconProject ? (
+                    <ProjectFavicon project={iconProject} className="size-3.5 shrink-0" />
+                  ) : null}
+                  {workstream.name}
+                </MenuRadioItem>
+              );
+            })}
           </MenuRadioGroup>
         </MenuPopup>
       </Menu>

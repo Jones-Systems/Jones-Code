@@ -2232,7 +2232,11 @@ export const layerWsRpc = (
         "workstreamsPersonal.put": ({ workstream, expected }) =>
           personalWorkstreams.put(workstream, expected),
         "workstreamsPersonal.assign": (input) =>
-          personalWorkstreams.assign(input, { supersedeInitialAutoAssignment: true }),
+          personalWorkstreams.assign(input, {
+            supersedeInitialAutoAssignment: true,
+            markRoutedUnseen: false,
+          }),
+        "workstreamsPersonal.acknowledgeRouted": personalWorkstreams.acknowledgeRouted,
         "workstreamsPersonal.request": personalWorkstreams.requestOperation,
         "workstreamsPersonal.cancel": personalWorkstreams.cancelOperation,
         "workstreamsPersonal.fleet": workstreamFleet.manage,

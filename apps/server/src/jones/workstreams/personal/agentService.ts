@@ -146,11 +146,14 @@ const make = Effect.gen(function* () {
           : current.revision === input.expected.revision;
       if (!holds || writesLeft === 0) return yield* observe("precondition_failed", thread);
       return yield* service
-        .assign({
-          threadId: input.threadId,
-          workstream: target,
-          expectedRevision: current.revision,
-        })
+        .assign(
+          {
+            threadId: input.threadId,
+            workstream: target,
+            expectedRevision: current.revision,
+          },
+          { markRoutedUnseen: input.workstreamId !== null },
+        )
         .pipe(
           Effect.flatMap((written) =>
             observe(
@@ -279,11 +282,14 @@ const make = Effect.gen(function* () {
           : (input.workstream ?? (yield* find(input.workstreamId)));
       if (w !== null && w.id !== input.workstreamId)
         return yield* new P.WorkstreamsPersonalError({ code: "invalid_request" });
-      return yield* service.assign({
-        threadId: input.threadId,
-        workstream: w,
-        expectedRevision: input.expectedRevision,
-      });
+      return yield* service.assign(
+        {
+          threadId: input.threadId,
+          workstream: w,
+          expectedRevision: input.expectedRevision,
+        },
+        { markRoutedUnseen: input.workstreamId !== null },
+      );
     }),
   });
 });

@@ -238,7 +238,9 @@ export async function stageQualifiedArtifact(input: {
   readonly scratchParent: string;
   readonly privateStageHandle?: string;
   readonly signal?: AbortSignal;
-  readonly onNativeEffects?: (phase: "native-effects" | "clean") => Promise<void>;
+  readonly onNativeEffects?: (phase: "native-effects" | "clean", device?: string) => Promise<void>;
+  /** The supervisor admitted this job only after every earlier preparation proved its release. */
+  readonly reclaimOrphanedAttachment?: boolean;
 }): Promise<QualifiedArtifactStage> {
   const { host, signal } = input;
   const options = {
@@ -276,6 +278,8 @@ export async function stageQualifiedArtifact(input: {
         payloadVerification: "staging",
         baseDir: binding.baseDir,
         beforeAttach: async () => input.onNativeEffects?.("native-effects"),
+        onAttached: async (device) => input.onNativeEffects?.("native-effects", device),
+        ...(input.reclaimOrphanedAttachment === true ? { reclaimOrphanedAttachment: true } : {}),
         onCleanupProved: async () => input.onNativeEffects?.("clean"),
         ...(signal === undefined ? {} : { signal }),
         run: async (command) => {

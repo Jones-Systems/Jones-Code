@@ -1890,6 +1890,19 @@ describe("mobile Workstream projection", () => {
     expect(searching.filter((item) => item.type === "v2-thread")).toHaveLength(1);
   });
 
+  it("keeps a routed arrival accessible from a collapsed Workstream without matching another environment", () => {
+    const result = projectMobileWorkstreamList(rows([first, second, otherEnvironment]), {
+      ...projection,
+      groups: [{ ...group, threadKeys: new Set([key(first), key(second), key(otherEnvironment)]) }],
+      collapsedKeys: new Set([group.key]),
+      routedUnseenThreadKeys: new Set([key(first)]),
+    });
+    expect(result).toHaveLength(2);
+    expect(result[0]).toMatchObject({ type: "v2-workstream", count: 3, expanded: false });
+    expect(result[1]).toMatchObject({ type: "v2-thread", item: { thread: first } });
+    expect(threadJumpTarget(result, "thread.jump.1")).toBe(result[1]);
+  });
+
   it("keeps conflicting membership unassigned and preserves native shelves", () => {
     const pinned = makeThread({ id: ThreadId.make("pinned"), title: "Pinned", pinnedAt: NOW });
     const settled = makeThread({

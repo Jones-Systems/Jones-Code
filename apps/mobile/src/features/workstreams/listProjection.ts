@@ -22,6 +22,7 @@ export interface MobileWorkstreamProjection {
    */
   readonly confirmedUnassignedKeys?: ReadonlySet<string>;
   readonly selectedThreadKey?: string | null;
+  readonly routedUnseenThreadKeys?: ReadonlySet<string>;
   readonly searching?: boolean;
 }
 
@@ -90,7 +91,8 @@ export function projectMobileWorkstreamList(
       : rows.filter(
           (item) =>
             `${item.item.thread.environmentId}:${item.item.thread.id}` ===
-            projection.selectedThreadKey,
+              projection.selectedThreadKey ||
+            projection.routedUnseenThreadKeys?.has(personalThreadKey(item.item.thread)),
         );
     result.push(
       ...visible.map((item, index) => ({

@@ -335,22 +335,15 @@ it("keeps the tiny failed/roster footer aligned and invariant through real secti
             controller={controller}
             summaries={new Map([[id, { ...counts, failed }]])}
             rosterTotals={new Map([[id, total]])}
-            memberCounts={new Map([[id, memberCount]])}
-            renderMembers={(group, window) =>
+            membersByGroup={new Map([[id, awakeMembers.slice(0, memberCount)]])}
+            renderMembers={(group, visibleMembers) =>
               group === id ? (
                 <div data-members>
-                  {Array.from(
-                    {
-                      length: window?.expanded
-                        ? memberCount
-                        : Math.min(memberCount, window?.limit ?? memberCount),
-                    },
-                    (_, i) => (
-                      <div key={i} data-member>
-                        Member {i}
-                      </div>
-                    ),
-                  )}
+                  {visibleMembers.map((member, i) => (
+                    <div key={member.id} data-member>
+                      Member {i}
+                    </div>
+                  ))}
                 </div>
               ) : null
             }

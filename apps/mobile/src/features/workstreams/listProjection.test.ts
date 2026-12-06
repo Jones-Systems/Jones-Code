@@ -68,6 +68,48 @@ describe("mobile Workstream Unassigned labeling", () => {
     ]);
   });
 
+  it("shows only the selected and routed members while a Workstream is collapsed", () => {
+    const selected = thread("selected");
+    const routed = thread("routed");
+    const input = rows([grouped, selected, routed]).map((item) =>
+      item.type === "v2-thread" ? { ...item, canMoveUp: true, canMoveDown: true } : item,
+    );
+    const collapsed = {
+      ...projection,
+      groups: [
+        { ...projection.groups[0]!, threadKeys: new Set([grouped, selected, routed].map(key)) },
+      ],
+      collapsedKeys: new Set(["delivery"]),
+      selectedThreadKey: `${selected.environmentId}:${selected.id}`,
+      routedUnseenThreadKeys: new Set([key(routed)]),
+    };
+    const result = projectMobileWorkstreamList(input, collapsed);
+    expect(result[0]).toMatchObject({ type: "v2-workstream", count: 3, expanded: false });
+    expect(result.slice(1)).toHaveLength(2);
+    expect(result.slice(1)).toEqual(
+      expect.arrayContaining(
+        [selected, routed].map((thread) =>
+          expect.objectContaining({
+            type: "v2-thread",
+            item: expect.objectContaining({ thread }),
+            canMoveUp: false,
+            canMoveDown: false,
+          }),
+        ),
+      ),
+    );
+    const search = projectMobileWorkstreamList(input, { ...collapsed, searching: true });
+    expect(search[0]).toMatchObject({ expanded: true });
+    expect(search.slice(1)).toHaveLength(3);
+    expect(search[1]).toMatchObject({ canMoveDown: true });
+
+    expect(
+      projectMobileWorkstreamList(input, { ...collapsed, routedUnseenThreadKeys: new Set() })
+        .slice(1)
+        .map((item) => (item.type === "v2-thread" ? item.item.thread.id : item.key)),
+    ).toEqual([selected.id]);
+  });
+
   it("puts Working first, then pinned and workstream rows, and keeps the settled page last", () => {
     const working = thread("working");
     const pinned = { ...thread("pinned"), pinnedAt: NOW };
@@ -97,6 +139,10 @@ describe("mobile Workstream Unassigned labeling", () => {
     });
     const sorted = projectMobileWorkstreamList(native, {
       ...projection,
+      groups: [
+        { ...projection.groups[0]!, threadKeys: new Set([grouped, pinned, working].map(key)) },
+      ],
+      routedUnseenThreadKeys: new Set([key(pinned), key(working)]),
       confirmedUnassignedKeys: new Set([key(confirmed)]),
     });
     expect(

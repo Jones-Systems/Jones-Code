@@ -1836,6 +1836,55 @@ it("refuses an expired reviewed recovery binding before native dispatch and reco
     expect(f.install).toHaveBeenCalledOnce();
   }, true));
 
+it("falls back to the native recovery default on a host without policy support, but refuses a strict clone", async () =>
+  fixture(async (f) => {
+    await f.operations.start(input);
+    await vi.waitFor(() => expect(f.prepareCalls()).toBe(1));
+    f.finish("completed");
+    await vi.waitFor(async () => expect((await f.receipt())?.phase).toBe("completed"));
+    expect(f.updater.snapshot().capability.recoveryPolicy).toBeUndefined();
+    const binding = {
+      stagedHandle: "stage",
+      currentVersion: f.updater.snapshot().currentVersion!,
+    };
+    const install = (policy: "clone-or-copy" | "clone-required"): JonesOperationStartInput => ({
+      ...input,
+      operationId: NodeCrypto.randomUUID(),
+      action: {
+        kind: "install",
+        targetSource: candidate.source,
+        ...binding,
+        recovery: { policy, preflightId: NodeCrypto.randomUUID() },
+      },
+    });
+    expect(await f.operations.start(install("clone-required"))).toMatchObject({
+      phase: "refused",
+      code: "recovery-unsupported",
+    });
+    expect(f.install).not.toHaveBeenCalled();
+    const fallback = install("clone-or-copy");
+    f.setNative({
+      state: "committed",
+      operationId: fallback.operationId,
+      binding: {
+        environmentId: input.environmentId,
+        expectedInstalledSource: input.expectedInstalledSource,
+        ...binding,
+        targetSource: candidate.source,
+      },
+    });
+    expect((await f.operations.start(fallback)).phase).toBe("accepted");
+    await vi.waitFor(async () =>
+      expect((await f.ledger.read(fallback.operationId))?.phase).toBe("completed"),
+    );
+    expect(f.install).toHaveBeenCalledOnce();
+    expect(f.install.mock.calls[0]?.[0]).not.toHaveProperty("recovery");
+    expect(await f.ledger.read(fallback.operationId)).toMatchObject({
+      message: expect.stringContaining("native clone-or-copy default applies"),
+      recovery: { requested: "clone-or-copy" },
+    });
+  }));
+
 it.each(["prepare", "handoff"] as const)(
   "keeps a host %s failure terminal only with positive before-dispatch proof",
   async (phase) =>

@@ -9,7 +9,7 @@ import {
   type PersonalWorkstreamsState,
   type PersonalWorkstreamsTransport,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { act, fakeTimers, render } from "../../../test/render";
 import { WorkstreamSidebarSection } from "../../components/workstreams/WorkstreamSidebarSection";
 import { ToastProvider, toastManager } from "../../components/ui/toast";
@@ -170,7 +170,17 @@ function fixture(
           <WorkstreamSidebarSection
             controller={controller}
             newThreadAction={newThreadAction}
-            memberCounts={new Map([["menu-Alpha", memberCount]])}
+            membersByGroup={
+              new Map([
+                [
+                  "menu-Alpha",
+                  Array.from({ length: memberCount }, (_, index) => ({
+                    id: ThreadId.make(`menu-member-${index + 1}`),
+                    environmentId: EnvironmentId.make("menu-environment"),
+                  })),
+                ],
+              ])
+            }
             summaries={
               new Map([
                 [
@@ -185,23 +195,14 @@ function fixture(
                 ],
               ])
             }
-            renderMembers={(id, window) => (
+            renderMembers={(id, members) => (
               <div className="min-h-24">
                 Members of {id ?? "Unassigned"}
-                {id === "menu-Alpha"
-                  ? Array.from(
-                      {
-                        length: window?.expanded
-                          ? memberCount
-                          : Math.min(memberCount, window?.limit ?? memberCount),
-                      },
-                      (_, index) => (
-                        <div key={index} data-menu-member>
-                          Conversation {index + 1}
-                        </div>
-                      ),
-                    )
-                  : null}
+                {members.map((member, index) => (
+                  <div key={member.id} data-menu-member>
+                    Conversation {index + 1}
+                  </div>
+                ))}
               </div>
             )}
           />
@@ -524,7 +525,8 @@ describe("Workstream options and header ordering", () => {
     const memberCount = () =>
       section(screen.container, "Alpha").querySelectorAll("[data-menu-member]").length;
     await userEvent.click(input);
-    await userEvent.keyboard("{End}{Backspace}");
+    await act(() => (input.element() as HTMLInputElement).select());
+    await userEvent.keyboard("{Backspace}");
     await expect.element(input).toHaveValue("");
     await userEvent.keyboard("7{Enter}");
     await expect.element(input).toHaveValue("7");

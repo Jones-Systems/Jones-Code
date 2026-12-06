@@ -3239,6 +3239,7 @@
         "apps/server/src/jones/updates/JonesUpdater.test.ts",
         "apps/server/src/jones/updates/followerPolicy.test.ts",
         "apps/server/src/jones/updates/http.test.ts",
+        "apps/server/src/jones/updates/installDoctorCli.test.ts",
         "apps/server/src/jones/updates/installRecoveryCli.test.ts",
         "apps/server/src/jones/updates/operations/cleanupReview.test.ts",
         "apps/server/src/jones/updates/operations/ledger.test.ts",
@@ -3286,9 +3287,10 @@
         "apps/web/src/jones/installStatus/finishPlan.test.ts",
         "apps/web/src/jones/installStatus/presentation.test.ts",
         "packages/client-runtime/src/jones/installPlan/progress.test.ts",
-        "packages/client-runtime/src/jones/installPlan/statusPoll.test.ts"
+        "packages/client-runtime/src/jones/installPlan/statusPoll.test.ts",
+        "apps/server/src/jones/updates/installCloseoutCli.test.ts"
       ],
-      "scope": "Native Laptop-first install plans use durable CAS membership, grants and target dispositions without changing enrollment. Native committed health evidence gates selected-host preparation; durable target receipts and true worker joins distinguish completion, Stop, held and unknown. Exact-source entrypoints share fresh reviewed installs and capability-aware status across desktop/web/mobile, with separately negotiated target-owned recovery policy and no clone-required copy fallback. Cold staged Laptop reviews use bound preflight without creating a plan. Existing updater, follower and provider/npm owners retain their modules; shared hooks register the panel, typed IPC, bulk handoff results and mobile React test discovery. The local CLI calls the existing operation APIs and native plan coordinator with exact recovery identifiers. Host admission and queued dispatch preserve the original route and operation binding. Positive exact ledger evidence corrects legacy unsupported responses and enables closed-plan recovery. The generated web and mobile catalogs carry translated recovery copy. Synthetic source tests do not establish native clone sharing, packaged/signing acceptance, installed-runtime adoption or UI interaction proof."
+      "scope": "Native Laptop-first install plans use durable CAS membership, grants and target dispositions without changing enrollment. Native committed health evidence gates selected-host preparation; durable target receipts and true worker joins distinguish completion, Stop, held and unknown. Exact-source entrypoints share fresh reviewed installs and capability-aware status across desktop/web/mobile, with separately negotiated target-owned recovery policy and no clone-required copy fallback. Cold staged Laptop reviews use bound preflight without creating a plan. Existing updater, follower and provider/npm owners retain their modules; shared hooks register the panel, typed IPC, bulk handoff results and mobile React test discovery. The local CLI calls the existing operation APIs and native plan coordinator with exact recovery identifiers. Host admission and queued dispatch preserve the original route and operation binding. Positive exact ledger evidence corrects legacy unsupported responses and enables closed-plan recovery. The generated web and mobile catalogs carry translated recovery copy. Synthetic source tests do not establish native clone sharing, packaged/signing acceptance, installed-runtime adoption or UI interaction proof. A verified newer manual Laptop install supersedes the stale open plan, and the headless closeout shares the desktop journal lock, imports only exact fenced or superseded host proof, and reports its checklist; recorded manual builds do not withhold follower publication. Followers expire a proven-older manual-review hold and treat an older laptop report as waiting, while explicit downgrades stay refused. A strict clone request on a host without recovery policy stays refused; clone-or-copy runs with the native default and a receipt diagnostic."
     },
     {
       "id": "thread-result-dependencies",
@@ -3874,6 +3876,7 @@
         "apps/server/src/jones/workstreams/personal/service.test.ts",
         "apps/server/src/jones/workstreamsLegacyHttp.test.ts",
         "apps/web/src/jones/workstreams/personalNative.browser.test.tsx",
+        "apps/web/src/jones/workstreams/workstreamNameIconMenuImages.browser.test.tsx",
         "apps/web/src/jones/workstreams/personalNotifications.test.ts",
         "apps/web/src/jones/workstreams/personalSettings.browser.test.tsx",
         "packages/client-runtime/src/jones/workstreams/personal/controller.test.ts",
@@ -4324,6 +4327,26 @@
       "id": "timeline-minimap-filter",
       "scope": "Filter agent-to-agent (T3M), server, scheduled-automation, guest, and idle-compaction messages out of the left-side timeline minimap rail so it only navigates the owner's own messages.",
       "tests": ["apps/web/src/jones/timelineMinimap/filter.test.ts"]
+    },
+    {
+      "id": "workstream-routed-thread-visibility",
+      "scope": "Dispatcher and automatic Workstream assignments record a separate unseen arrival bound to the assignment revision. Web, desktop, and mobile keep unseen arrivals visible in Workstream navigation and acknowledge them after a foreground dwell. Ordinary thread visits and manual assignments retain their existing behavior.",
+      "tests": [
+        "packages/contracts/src/jones/workstreamsPersonalRpc.test.ts",
+        "packages/client-runtime/src/jones/routedArrivalDwell.test.ts",
+        "packages/client-runtime/src/jones/workstreams/personal/controller.test.ts",
+        "apps/server/src/jones/workstreams/autoRoute/WorkstreamAutoRoute.test.ts",
+        "apps/server/src/jones/workstreams/personal/service.test.ts",
+        "apps/web/src/jones/workstreams/personalThreadWindow.test.ts",
+        "apps/web/src/jones/workstreams/personalThreadWindow.browser.test.tsx",
+        "apps/web/src/jones/workstreams/personalSidebarOrder.browser.test.tsx",
+        "apps/web/src/components/sidebar/SidebarThreadRow.browser.test.tsx",
+        "apps/web/src/jones/threadReadDwell/ThreadVisitWatermark.browser.test.tsx",
+        "apps/mobile/src/features/threads/threadListV2.test.ts",
+        "apps/mobile/src/features/workstreams/listProjection.test.ts",
+        "apps/mobile/src/jones/threadVisits/RoutedThreadMetadata.test.tsx",
+        "apps/mobile/src/jones/threadVisits/useFocusedRoutedArrivalDwell.test.tsx"
+      ]
     }
   ]
 }
