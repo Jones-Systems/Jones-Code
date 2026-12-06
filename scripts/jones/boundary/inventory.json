@@ -2686,6 +2686,7 @@
     "packages/provider-grok/vite.config.ts": "hook",
     "packages/provider-kiro/src/server/driver.ts": "accepted-shared",
     "packages/provider-kiro/vite.config.ts": "hook",
+    "packages/provider-muse/src/server/MuseUsageHome.ts": "accepted-shared",
     "packages/provider-muse/src/server/adapter.ts": "accepted-shared",
     "packages/provider-muse/src/server/textGeneration.test.ts": "jones-tests-in-upstream",
     "packages/provider-muse/src/server/textGeneration.ts": "accepted-shared",
