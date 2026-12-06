@@ -1474,6 +1474,7 @@
         "apps/server/src/jones/cloud/launcherPointer.test.ts",
         "apps/server/src/jones/cloud/serviceLog.test.ts",
         "apps/server/src/jones/hostService/HostService.test.ts",
+        "apps/server/src/jones/hostService/runtimeProcessIdentity.test.ts",
         "apps/server/src/jones/hostService/cli.test.ts",
         "apps/server/src/jones/hostService/artifactVerification.test.ts",
         "apps/server/src/jones/hostService/HostServiceConfig.test.ts",
@@ -1487,7 +1488,7 @@
         "apps/server/src/jones/hostService/systemBootService.test.ts",
         "apps/server/src/jones/hostService/releasePolicy.test.ts"
       ],
-      "scope": "Host-owned Jones service identity and stable loopback configuration, verified local runtime staging, guarded persistent Tailscale pairing/removal, read-only host status, and bounded system-service native adoption through the fixed root-owned controller. Clients retain the existing direct transport and reconnect owner; live host rollout requires separate verification. The existing launcher lease also owns bounded Linux and macOS boot-log writes while the native manager retains its append descriptors."
+      "scope": "Host-owned Jones service identity and stable loopback configuration, verified local runtime staging, guarded persistent Tailscale pairing/removal, read-only host status, and bounded system-service native adoption through the fixed root-owned controller. Clients retain the existing direct transport and reconnect owner; live host rollout requires separate verification. The existing launcher lease also owns bounded Linux and macOS boot-log writes while the native manager retains its append descriptors. On Linux and macOS the server records its exact OS start identity in its runtime record, and host status and setup compare it verbatim. Older records are compared with a bounded process start-time probe and count as live only when the process provably started before the record. Reused PIDs are stale; unavailable or ambiguous evidence is reported as unknown."
     },
     {
       "id": "preview-companion-host",
@@ -4279,13 +4280,22 @@
       "scope": "A Claude turn start that the adapter proves offered no prompt (the failure came before the turn attached) and whose cause clears within seconds, such as a continued session still busy with a background task, a query that ended before the turn, or a rejected live model, settings or permission-mode change, is started once more in the same attempt after a 2 s delay, with no new dispatch or command. A guarded task continuation never retries a refusal that would need a new Claude process. A stop request, a stopped attempt or a failed admission check during the delay prevents the retry. For a session busy with background work the main improvement is the truthful message; the single retry only helps when that work finishes within the delay. Named start refusals, and a Claude session that cannot start a new process until the previous one is confirmed stopped, show truthful messages instead of the generic retry text."
     },
     {
+      "id": "cloudlink-connector-readiness",
+      "tests": ["apps/server/src/cloud/ManagedEndpointRuntime.test.ts"],
+      "scope": "CloudLink readiness supervision bounds metrics discovery and each probe, counts persistent failures toward restart, and clears the count on healthy readiness. The existing connector supervisor replaces the unhealthy child. The shared runtime test reuses its child-process and HTTP fixture to prove the replacement."
+    },
+    {
       "id": "desktop-backend-supervision",
       "tests": [
+        "apps/desktop/src/jones/backendSupervision/backendPort.test.ts",
+        "apps/desktop/src/backend/DesktopBackendConfiguration.test.ts",
+        "apps/server/src/jones/desktopServe/desktopServe.test.ts",
+        "apps/desktop/src/app/DesktopApp.test.ts",
         "apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts",
         "apps/desktop/src/backend/DesktopBackendManager.test.ts",
         "apps/desktop/src/app/DesktopStartupRecovery.test.ts"
       ],
-      "scope": "The desktop no longer leaves a stuck local backend unattended. A readiness timeout is reported; a backend that wrote no output and had no migration activity for the whole expired window is treated as hung, and only its own child is stopped and restarted through the existing backoff. A backend that keeps logging, or just finished migrating, is never stopped for readiness. Once the restart count reaches the existing three-attempt threshold, the timeout is reported again and the run is kept. A migration with no start, step or finish for 15 minutes is reported but never stopped. The restart count resets only after a run stays ready for 60 seconds, or on an explicit start after a stop, so a backend that crashes soon after each readiness backs off and reaches the startup-failure report instead of reloading the main window every half second. The recovery window shows and copies the latest failure, reloading only when the reason changes. The policy lives in a Jones module; the upstream manager applies its decisions, the recovery window keeps the latest report, and the pool comment is corrected."
+      "scope": "The desktop no longer leaves a stuck local backend unattended. A readiness timeout is reported; a backend that wrote no output and had no migration activity for the whole expired window is treated as hung, and only its own child is stopped and restarted through the existing backoff. A backend that keeps logging, or just finished migrating, is never stopped for readiness. Once the restart count reaches the existing three-attempt threshold, the timeout is reported again and the run is kept. A migration with no start, step or finish for 15 minutes is reported but never stopped. The restart count resets only after a run stays ready for 60 seconds, or on an explicit start after a stop, so a backend that crashes soon after each readiness backs off and reaches the startup-failure report instead of reloading the main window every half second. The recovery window shows and copies the latest failure, reloading only when the reason changes. The policy lives in Jones modules. The desktop probes its existing automatic port before each primary launch and republishes exposure after a collision. The main renderer reloads when a replacement is ready on a different automatic port. The shared manager test uses its existing child-process harness to cover a bind race and the fixed-port failure. WSL 2 also reads the distro's listening ports; WSL 1 shares the Windows sockets that the scan already probes. Desktop Tailscale Serve signs a pending ownership receipt before each CLI write and narrows it once the route moves. A confirmed conflict clears the receipt. Release removes only its own root handler, keeps the receipt until that handler is gone, and a later start with Serve off finishes a failed removal."
     },
     {
       "id": "desktop-local-session",

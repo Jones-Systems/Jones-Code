@@ -11,6 +11,7 @@ import {
 export interface ServeMappingInput {
   readonly servePort: number;
   readonly expectedTarget: string;
+  readonly expectedHost?: string;
 }
 
 export type ServeMappingState =
@@ -20,6 +21,7 @@ export type ServeMappingState =
       readonly _tag: "conflicting";
       readonly reason:
         | "other-target"
+        | "other-site"
         | "extra-handlers"
         | "tcp-forward"
         | "funnel"
@@ -91,6 +93,12 @@ export function classifyServeConfig(json: string, input: ServeMappingInput): Ser
     return { _tag: "conflicting", reason: "non-web-tcp" };
   }
   if (webEntries.length === 0) return { _tag: "conflicting", reason: "non-web-tcp" };
+  if (input.expectedHost !== undefined) {
+    const site = `${input.expectedHost.toLowerCase()}:${input.servePort}`;
+    if (webEntries.length !== 1 || webEntries[0]?.[0].toLowerCase() !== site) {
+      return { _tag: "conflicting", reason: "other-site" };
+    }
+  }
   let otherTarget: string | undefined;
   for (const [, entry] of webEntries) {
     if (!isRecord(entry) || Object.keys(entry).some((key) => key !== "Handlers"))
@@ -159,6 +167,81 @@ export const acquireServeMapping = Effect.fn("TailscaleServeOwnership.acquireSer
       : ({ skipped: { _tag: "unknown", reason: "status-failed" } } as const);
   },
 );
+
+export interface ServeRootInput {
+  readonly servePort: number;
+  readonly expectedHost: string;
+}
+
+/**
+ * The port as one root handler sees it. `sole` is exactly what `ensureTailscaleServe` writes: a
+ * single root proxy on the expected site and nothing else on the port. `shared` is any other
+ * familiar configuration; `rootTarget` is the expected site's root proxy, when there is one.
+ */
+export type ServeRootState =
+  | { readonly _tag: "absent" }
+  | { readonly _tag: "sole"; readonly target: string }
+  | { readonly _tag: "shared"; readonly rootTarget?: string }
+  | Extract<ServeMappingState, { readonly _tag: "unknown" }>;
+
+export function classifyServeRoot(json: string, input: ServeRootInput): ServeRootState {
+  // No proxy target is empty, so the whole-port check reports any sole root as `other-target`.
+  const whole = classifyServeConfig(json, { ...input, expectedTarget: "" });
+  if (whole._tag === "unknown" || whole._tag === "absent") return whole;
+  if (whole._tag === "exact") return { _tag: "sole", target: whole.target };
+  if (whole.reason === "other-target" && whole.observedTarget !== undefined) {
+    return { _tag: "sole", target: whole.observedTarget };
+  }
+  // The whole-port check already decoded this JSON and refused unfamiliar shapes.
+  const config = decodeServeJson(json);
+  const web = isRecord(config) && isRecord(config.Web) ? config.Web : {};
+  const site = `${input.expectedHost.toLowerCase()}:${String(input.servePort)}`;
+  const entry = Object.entries(web).find(([key]) => key.toLowerCase() === site)?.[1];
+  const root = isRecord(entry) && isRecord(entry.Handlers) ? entry.Handlers["/"] : undefined;
+  return isRecord(root) && Object.keys(root).length === 1 && typeof root.Proxy === "string"
+    ? { _tag: "shared", rootTarget: root.Proxy }
+    : { _tag: "shared" };
+}
+
+export const queryServeRoot = (
+  input: ServeRootInput,
+): Effect.Effect<ServeRootState, never, ChildProcessSpawner.ChildProcessSpawner> =>
+  readTailscaleServeConfigJson.pipe(
+    Effect.map((json) => classifyServeRoot(json, input)),
+    Effect.orElseSucceed((): ServeRootState => ({ _tag: "unknown", reason: "status-failed" })),
+  );
+
+/** The expected site's root proxy target, whether or not other routes share the port. */
+const serveRootTarget = (state: ServeRootState): string | undefined =>
+  state._tag === "sole" ? state.target : state._tag === "shared" ? state.rootTarget : undefined;
+
+/**
+ * Removes the expected site's root handler while it proxies to one of `targets`, and nothing else:
+ * `--set-path=/` leaves sibling handlers on the port in place. `removed` and `absent` both confirm
+ * that no handler of ours remains; `unknown` means one may.
+ */
+export const releaseServeRoot = Effect.fn("TailscaleServeOwnership.releaseServeRoot")(function* (
+  input: ServeRootInput & { readonly targets: ReadonlyArray<string> },
+): Effect.fn.Return<
+  "removed" | "absent" | "unknown",
+  never,
+  ChildProcessSpawner.ChildProcessSpawner
+> {
+  const ours = (state: ServeRootState) => {
+    const target = serveRootTarget(state);
+    return target !== undefined && input.targets.includes(target);
+  };
+  const state = yield* queryServeRoot(input);
+  if (state._tag === "unknown") return "unknown";
+  if (!ours(state)) return "absent";
+  const disabled = yield* disableTailscaleServe({ servePort: input.servePort, mount: "/" }).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+  const readback = yield* queryServeRoot(input);
+  if (readback._tag === "unknown" || ours(readback)) return "unknown";
+  return disabled ? "removed" : "absent";
+});
 
 /** The CLI has no CAS: rechecking narrows the race but cannot make removal atomic. */
 export const releaseServeMapping = Effect.fn("TailscaleServeOwnership.releaseServeMapping")(

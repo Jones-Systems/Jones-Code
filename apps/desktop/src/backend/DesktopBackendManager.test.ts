@@ -12,6 +12,7 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "@t3tools/shared/jones/shutdownBudget";
 import { assert, describe, it } from "@effect/vitest";
+import * as Net from "@t3tools/shared/Net";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -44,6 +45,8 @@ import { build } from "vite-plus/pack";
 import * as IdentityFixture from "../../../../scripts/jones/updates/native-fixture-support.mjs";
 
 import * as DesktopBackendManager from "./DesktopBackendManager.ts";
+import * as DesktopServerExposure from "./DesktopServerExposure.ts";
+import { refreshBackendPort } from "../jones/backendSupervision/backendPort.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopBrowserHost from "../preview/DesktopBrowserHost.ts";
@@ -1280,6 +1283,99 @@ describe("backend supervision", () => {
   const neverReadyControlChannel: ChildProcessSpawner.ChildProcessHandle["getOutputFd"] = () =>
     Stream.empty;
   const drain = <A>(queue: Queue.Queue<A>) => Queue.clear(queue);
+
+  it.effect.each([false, true])(
+    "handles a launch-time bind collision (explicit port: %s)",
+    (explicit) =>
+      Effect.gen(function* () {
+        const configuredPort = explicit ? Option.some(3773) : Option.none<number>();
+        let exposedPort = 3773;
+        let portOccupied = false;
+        let resolvedPort = 3773;
+        const launches: number[] = [];
+        const reports: DesktopBackendManager.BackendStartupFailure[] = [];
+        const exposure = DesktopServerExposure.DesktopServerExposure.of({
+          backendConfig: Effect.sync(() => ({
+            port: exposedPort,
+            httpBaseUrl: new URL(`http://127.0.0.1:${exposedPort}`),
+            bindHost: "127.0.0.1",
+            tailscaleServeEnabled: false,
+            tailscaleServePort: 443,
+          })),
+          configureFromSettings: ({ port }) =>
+            Effect.sync(() => {
+              exposedPort = port;
+              return {
+                mode: "local-only",
+                endpointUrl: null,
+                advertisedHost: null,
+                tailscaleServeEnabled: false,
+                tailscaleServePort: 443,
+              };
+            }),
+          getState: Effect.die("unused"),
+          getAdvertisedEndpoints: Effect.die("unused"),
+          setMode: () => Effect.die("unused"),
+          setTailscaleServeEnabled: () => Effect.die("unused"),
+        });
+        const configResolve = refreshBackendPort(configuredPort, exposure).pipe(
+          Effect.provide(
+            Layer.mock(Net.NetService, {
+              canListenOnHost: (port) => Effect.sync(() => port !== 3773 || !portOccupied),
+            }),
+          ),
+          Effect.map(({ port, httpBaseUrl }) => {
+            resolvedPort = port;
+            return { ...baseConfig, bootstrap: { ...baseConfig.bootstrap, port }, httpBaseUrl };
+          }),
+        );
+        const instance = yield* makeTestInstance({
+          configResolve,
+          onStartupFailure: (failure) =>
+            Effect.sync(() => {
+              reports.push(failure);
+            }),
+          spawnerLayer: Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make(() =>
+              Effect.sync(() => {
+                launches.push(resolvedPort);
+                // Another listener binds in the gap between desktop probing and the child's bind.
+                const collision = resolvedPort === 3773;
+                portOccupied = true;
+                return collision
+                  ? makeProcess({
+                      stderr: Stream.encodeText(Stream.make("listen EADDRINUSE 127.0.0.1:3773")),
+                      getOutputFd: neverReadyControlChannel,
+                      exitCode: Effect.sleep(Duration.seconds(1)).pipe(
+                        Effect.as(ChildProcessSpawner.ExitCode(1)),
+                      ),
+                    })
+                  : makeProcess({ exitCode: Effect.never });
+              }),
+            ),
+          ),
+        });
+
+        yield* instance.start;
+        yield* TestClock.adjust(Duration.seconds(10));
+
+        if (explicit) {
+          assert.isAtLeast(launches.length, 3);
+          assert.deepEqual([...new Set(launches)], [3773]);
+          assert.isFalse((yield* instance.snapshot).ready);
+          assert.isTrue(reports.some((failure) => failure.output.includes("EADDRINUSE")));
+          assert.equal(exposedPort, 3773);
+        } else {
+          assert.deepEqual(launches, [3773, 3774]);
+          assert.isTrue((yield* instance.snapshot).ready);
+          assert.equal(exposedPort, 3774);
+          const active = Option.getOrThrow(yield* instance.currentConfig);
+          assert.equal(active.bootstrap.port, 3774);
+          assert.equal(active.httpBaseUrl.origin, "http://127.0.0.1:3774");
+        }
+      }),
+  );
 
   it.effect("restarts a backend that never becomes ready, then reports and stops restarting", () =>
     Effect.gen(function* () {

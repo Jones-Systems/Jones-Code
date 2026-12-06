@@ -4000,6 +4000,8 @@
     "scripts/jones/boundary/fragments/claude-silence-and-auth-readiness.json": "jones-owned",
     "scripts/jones/boundary/fragments/provider-refresh-probes-hardening.json": "jones-owned",
     "scripts/jones/boundary/fragments/claude-start-refusal.json": "jones-owned",
+    "scripts/jones/boundary/fragments/cloudlink-connector-readiness.json": "jones-owned",
+    "apps/server/src/cloud/ManagedEndpointRuntime.test.ts": "jones-tests-in-upstream",
     "scripts/jones/boundary/fragments/desktop-backend-supervision.json": "jones-owned",
     "scripts/jones/boundary/fragments/desktop-local-session.json": "jones-owned",
     "scripts/jones/boundary/fragments/settings-file-health.json": "jones-owned",

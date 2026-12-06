@@ -22,7 +22,7 @@ import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import type { RelayManagedEndpointRuntimeConfig } from "@t3tools/contracts/relay";
 import * as RelayClient from "@t3tools/shared/relayClient";
 
@@ -486,6 +486,75 @@ describe("CloudManagedEndpointRuntime", () => {
       options.transport === undefined ? {} : { TUNNEL_TRANSPORT_PROTOCOL: options.transport };
     return { spawner, env, spawned, killed, exits, started, emit, observe };
   });
+
+  // These cases use the connector harness to prove the exit supervisor spawns a replacement.
+  it.effect.each(["timeout", "transport error"] as const)(
+    "restarts a registered connector after repeated metrics %s and clears the count on recovery",
+    (failure) =>
+      Effect.gen(function* () {
+        const fixture = yield* makeTransportSpawner();
+        let healthy = false;
+        const http = HttpClient.make((request) => {
+          if (healthy) {
+            return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null)));
+          }
+          return failure === "timeout"
+            ? Effect.never
+            : Effect.fail(
+                new HttpClientError.HttpClientError({
+                  reason: new HttpClientError.TransportError({ request }),
+                }),
+              );
+        });
+        const runtime = yield* buildCloudManagedEndpointRuntime(
+          fixture.spawner,
+          layerRelayClientAvailable,
+          http,
+        );
+        yield* runtime.applyConfig(tunnelConfig);
+        yield* fixture.observe(
+          runtime,
+          0,
+          "2026-10-06T00:00:01Z INF Starting metrics server on 127.0.0.1:20241/metrics\n",
+        );
+        const unhealthyCycle = Duration.seconds(failure === "timeout" ? 35 : 30);
+        for (let sample = 0; sample < 5; sample += 1) {
+          yield* TestClock.adjust(unhealthyCycle);
+        }
+        expect(fixture.spawned).toHaveLength(1);
+
+        healthy = true;
+        yield* TestClock.adjust(Duration.seconds(30));
+        healthy = false;
+        for (let sample = 0; sample < 5; sample += 1) {
+          yield* TestClock.adjust(unhealthyCycle);
+        }
+        expect(fixture.killed).toEqual([]);
+        yield* TestClock.adjust(unhealthyCycle);
+
+        expect(fixture.killed).toContain(800);
+        expect(fixture.spawned).toHaveLength(2);
+        expect(Option.getOrNull(yield* Stream.runHead(runtime.recoveryRequests))).toEqual(
+          tunnelConfig,
+        );
+      }),
+  );
+
+  it.effect("restarts a registered connector that never announces its metrics listener", () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeTransportSpawner();
+      const runtime = yield* buildCloudManagedEndpointRuntime(fixture.spawner);
+      yield* runtime.applyConfig(tunnelConfig);
+      yield* fixture.observe(runtime, 0);
+      for (let sample = 0; sample < 5; sample += 1) {
+        yield* TestClock.adjust(Duration.seconds(35));
+      }
+      expect(fixture.killed).toEqual([]);
+      yield* TestClock.adjust(Duration.seconds(35));
+      expect(fixture.killed).toContain(800);
+      expect(fixture.spawned).toHaveLength(2);
+    }),
+  );
 
   it.effect("restarts only the inspected connector and supervises its replacement", () =>
     Effect.gen(function* () {
