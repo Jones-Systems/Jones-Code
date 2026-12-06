@@ -2401,18 +2401,18 @@ export const make = Effect.gen(function* () {
     },
     readConfig: typeof readConfigValueNullable = readConfigValueNullable,
   ) {
-    const headContext = yield* resolveBranchHeadContext(cwd, details);
+    const headContext = yield* resolveBranchHeadContext(cwd, details, readConfig);
     if (details.upstreamRef === null || headContext.remoteName === null) {
       const remoteName = yield* findPublishedBranchRemote(cwd, details.branch).pipe(
         Effect.orElseSucceed(() => null),
       );
       if (remoteName !== null && remoteName !== headContext.remoteName) {
         return {
-          headContext: yield* resolveBranchHeadContext(cwd, {
-            branch: details.branch,
-            upstreamRef: null,
-            remoteName,
-          }),
+          headContext: yield* resolveBranchHeadContext(
+            cwd,
+            { branch: details.branch, upstreamRef: null, remoteName },
+            readConfig,
+          ),
           lookup: true,
         };
       }

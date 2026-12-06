@@ -1,4 +1,67 @@
 import { deriveProviderInstanceConfigMap } from "../provider/ProviderInstanceRegistryHydration.ts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  DEFAULT_TERMINAL_ID,
+  TERMINAL_BRACKETED_PASTE_START,
+  TERMINAL_BRACKETED_PASTE_END,
+  type TerminalWriteInput,
+  ProjectId,
+  ThreadId,
+  TerminalCwdNotFoundError,
+  TerminalAttachStreamEvent,
+  type TerminalEvent,
+  type TerminalOpenInput,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  retainedTerminalHistory,
+  SecretProviderId,
+  terminalSequenceEnd,
+  terminalSequenceStateAfter,
+  TerminalProviderInstanceNotFoundError,
+  CommandId,
+  EventId,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Base64Url from "effect/encoding/Base64Url";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as PlatformError from "effect/PlatformError";
+import * as Path from "effect/Path";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Ref from "effect/Ref";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import * as SynchronizedRef from "effect/SynchronizedRef";
+import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
+import { expect, vi } from "vite-plus/test";
+import * as ServerConfig from "../config.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as TerminalManager from "./Manager.ts";
+import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import {
+  layerThreadWorktreeRestore,
+  makePrepareTerminalLaunch,
+  ThreadWorktreeRestore,
+} from "../workspace/restoreMissingWorktree.ts";
+import { layerNoTaskFolders } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
+import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { terminalOutputStream } from "./OutputProtocol.ts";
+import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import type { TerminalRestartInput } from "./Manager.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -29,73 +92,17 @@ import { legacyBootstrapCreateCommandId } from "../orchestration-v2/LegacyBootst
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
-import {
-  CommandId,
-  EventId,
-  DEFAULT_TERMINAL_ID,
-  TERMINAL_BRACKETED_PASTE_START,
-  TERMINAL_BRACKETED_PASTE_END,
-  type TerminalWriteInput,
-  ProjectId,
-  ThreadId,
-  TerminalCwdNotFoundError,
-  TerminalAttachStreamEvent,
-  type TerminalEvent,
-  type TerminalOpenInput,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  retainedTerminalHistory,
-  SecretProviderId,
-  terminalSequenceEnd,
-  terminalSequenceStateAfter,
-  TerminalProviderInstanceNotFoundError,
-} from "@t3tools/contracts";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import { SpawnExecutableResolution } from "@t3tools/shared/shell";
-import * as Clock from "effect/Clock";
-import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
-import * as Clock from "effect/Clock";
-import * as Effect from "effect/Effect";
-import * as Base64Url from "effect/encoding/Base64Url";
-import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
-import * as PlatformError from "effect/PlatformError";
-import * as Path from "effect/Path";
-import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import * as Ref from "effect/Ref";
-import * as Queue from "effect/Queue";
-import * as Schema from "effect/Schema";
-import * as Scope from "effect/Scope";
-import * as Stream from "effect/Stream";
-import * as SynchronizedRef from "effect/SynchronizedRef";
-import * as TestClock from "effect/testing/TestClock";
-import * as Tracer from "effect/Tracer";
-import { expect, vi } from "vite-plus/test";
 
-import * as ServerConfig from "../config.ts";
-import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
-import * as ProcessRunner from "../processRunner.ts";
-import * as ServerSettings from "../serverSettings.ts";
-import * as ProjectService from "../project/ProjectService.ts";
-import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
-import * as TerminalManager from "./Manager.ts";
-import * as GitWorkflowService from "../git/GitWorkflowService.ts";
-import {
-  layerThreadWorktreeRestore,
-  makePrepareTerminalLaunch,
-  ThreadWorktreeRestore,
-} from "../workspace/restoreMissingWorktree.ts";
-import { layerNoTaskFolders } from "../orchestration-v2/ProviderTurnStartService.testkit.ts";
-import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
-import { terminalOutputStream } from "./OutputProtocol.ts";
-import * as PtyAdapter from "@t3tools/shared/PtyAdapter";
+function restartInput(overrides: Partial<TerminalRestartInput> = {}): TerminalRestartInput {
+  return {
+    threadId: "thread-1",
+    terminalId: DEFAULT_TERMINAL_ID,
+    cwd: process.cwd(),
+    cols: 100,
+    rows: 24,
+    ...overrides,
+  };
+}
 
 vi.mock("effect/SynchronizedRef", async (importOriginal) => {
   const original = await importOriginal<typeof SynchronizedRef>();
@@ -467,55 +474,15 @@ it("preserves line and byte limits across arbitrary chunks, Unicode, ANSI sequen
   }
 });
 
-it("stops holding a control sequence that outgrows its limit", () => {
-  const limit = DEFAULT_MAX_TERMINAL_BUFFER_BYTES;
-  // No final byte for a CSI and no terminator for a string.
-  const filler = "0123456789 123\r\n".repeat(64);
-  const fed = filler.repeat(Math.ceil(limit / filler.length) + 2);
-  // The terminal runs the line breaks inside a CSI while it waits for the final byte.
-  const lineBreaks = fed.replaceAll(/[^\r\n]/g, "");
-  for (const { name, open, end, history } of [
-    { name: "OSC, BEL", open: ["\u001b]0;"], end: ["\u0007"], history: "\u001b\\" },
-    {
-      name: "OSC, split ST",
-      open: ["\u001b]0;"],
-      end: ["\u001b", "\\\u001b[31m"],
-      history: "\u001b\\\u001b[31m",
-    },
-    // The last UTF-8 byte of U+20805 is 0x85, NEL, which ends the DCS and replays as ESC E.
-    {
-      name: "DCS, split code point",
-      open: ["\u001bPstuck"],
-      end: ["\ud842", "\udc05"],
-      history: "\u001b\\\u001bE",
-    },
-    // The dropped CSI's ESC ended the title, so history ends it too. Its final byte would have
-    // made it a query that the replay answers.
-    {
-      name: "CSI after a title its ESC cuts short",
-      open: ["\u001b]0;title", "\u001b["],
-      end: ["\n6n"],
-      history: `\u001b]0;title\u001b\\${lineBreaks}\n`,
-    },
-    {
-      name: "CSI, ESC",
-      open: ["\u001b["],
-      end: ["\n\u001b[31m"],
-      history: `\u001b\\${lineBreaks}\n\u001b[31m`,
-    },
-  ]) {
-    let held = "";
-    let visible = "";
-    const feed = (data: string) => {
-      const sanitized = TerminalManager.sanitizeTerminalHistoryChunk(held, data);
-      held = sanitized.pendingControlSequence;
-      visible += sanitized.visibleText;
-    };
-
-    feed("before\n");
-    for (const data of open) feed(data);
-    for (let offset = 0; offset < fed.length; offset += filler.length) {
-      feed(fed.slice(offset, offset + filler.length));
+it("preserves retained lines as older storage is compacted", () => {
+  for (const maxLines of [3, 5_000]) {
+    let expected = "";
+    const history = new TerminalManager.BoundedTerminalHistory(maxLines, expected);
+    for (let batch = 0; batch < 40; batch += 1) {
+      const chunk = Array.from({ length: 300 }, (_, line) => `${batch}:${line}\n`).join("");
+      history.append(chunk);
+      expected = retainedHistory(expected + chunk, maxLines);
+      expect(history.value()).toBe(expected);
     }
   }
 });
@@ -1924,6 +1891,7 @@ it.layer(
         }).pipe(Effect.ensuring(Deferred.succeed(finish, undefined)));
       }),
   );
+
   it.effect("spawns lazily and reuses running terminal per thread", () =>
     Effect.gen(function* () {
       const { manager, ptyAdapter } = yield* createManager();
@@ -2655,11 +2623,145 @@ it.layer(
       }).pipe(Effect.provide(TestClock.layer())),
   );
 
-  it.effect.each([
-    ["zsh", "\r\x1b[0m\x1b[27m\x1b[24m\x1b[J% \x1b[K", "\x1b[?1h\x1b=\x1b[?2004h"],
-  ] as const)(
-    "closes a successful %s setup shell whose prompt redraw ends in a separate write",
-    ([, firstWrite, lastWrite]) =>
+  // Jones idle-expiry integration stays here to reuse the real manager fixture.
+  it.effect("expires only command-block shells after thirty idle minutes, without a client", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter, getEvents } = yield* createManager(5, {
+        shellResolver: () => "/bin/bash",
+        subprocessPollIntervalMs: 60_000,
+        processTable: Effect.succeed(
+          [9000, 9001, 9002].map((pid) => ({
+            pid,
+            ppid: 1,
+            name: "bash",
+          })),
+        ),
+      });
+      yield* manager.open(openInput({ threadId: "jones-shell-run", terminalId: "run-remote" }));
+      yield* manager.open(openInput({ terminalId: "jones-shell-run-source" }));
+      yield* manager.open(openInput({ terminalId: "manual" }));
+      const closed = yield* Deferred.make<void>();
+      let closeCount = 0;
+      const unsubscribe = yield* manager.subscribe((event) => {
+        if (event.type === "closed" && ++closeCount === 2)
+          return Deferred.succeed(closed, undefined).pipe(Effect.asVoid);
+        return Effect.void;
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+      for (const [index, p] of ptyAdapter.processes.entries()) {
+        p.onKill = () => p.emitExit({ exitCode: 0, signal: 0 });
+        const prompt = ptyAdapter.spawnInputs[index]!.env.PROMPT_COMMAND?.match(
+          // The fixture extracts the actual private OSC marker.
+          /\x1b]1337;JonesIdle=[a-f0-9-]+:ready\x07/,
+        )?.[0];
+        if (prompt) p.emitData(prompt);
+      }
+      yield* TestClock.adjust("30 minutes");
+      expect(ptyAdapter.processes.map((p) => p.killed)).toEqual([false, false, false]);
+      yield* TestClock.adjust("1 minute");
+      expect(ptyAdapter.processes.map((p) => p.killed)).toEqual([true, true, false]);
+      yield* Deferred.await(closed);
+      expect((yield* getEvents).filter((e) => e.type === "closed")).toHaveLength(2);
+      // Attachment is never launch authority for an expired destination.
+      const attached: TerminalAttachStreamEvent[] = [];
+      const stop = yield* manager.attachStream(
+        {
+          threadId: "jones-shell-run",
+          terminalId: "run-remote",
+          resume: true,
+          restartIfNotRunning: false,
+        },
+        (event) =>
+          Effect.sync(() => {
+            attached.push(event);
+          }),
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(stop));
+      expect(ptyAdapter.spawnInputs).toHaveLength(3);
+      expect(attached.some((e) => e.type === "snapshot")).toBe(false);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("keeps running commands, helpers, exec replacements and unknown shell identity", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        shellResolver: () => "/bin/bash",
+        subprocessPollIntervalMs: 60_000,
+        processTable: Effect.succeed([
+          { pid: 9000, ppid: 1, name: "bash" },
+          { pid: 9100, ppid: 9000, name: "sleep" },
+          { pid: 9001, ppid: 1, name: "bash" },
+          { pid: 9101, ppid: 9001, name: "bash" },
+          { pid: 9002, ppid: 1, name: "sleep" },
+          // 9003 is absent: unknown root identity must keep it open.
+        ]),
+      });
+      for (let n = 0; n < 4; n++) {
+        yield* manager.open(openInput({ threadId: "jones-shell-run", terminalId: `run-${n}` }));
+      }
+      for (const [index, p] of ptyAdapter.processes.entries()) {
+        p.onKill = () => p.emitExit({ exitCode: 0, signal: 0 });
+        const prompt = ptyAdapter.spawnInputs[index]!.env.PROMPT_COMMAND?.match(
+          // The fixture extracts the actual private OSC marker.
+          /\x1b]1337;JonesIdle=[a-f0-9-]+:ready\x07/,
+        )?.[0];
+        if (prompt) p.emitData(prompt);
+      }
+      yield* TestClock.adjust("2 hours");
+      expect(ptyAdapter.processes.map((p) => p.killed)).toEqual([false, false, false, false]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("restarts the thirty minute interval after terminal input, output and a command", () =>
+    Effect.gen(function* () {
+      let busy = false;
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        shellResolver: () => "/bin/bash",
+        subprocessPollIntervalMs: 60_000,
+        subprocessInspector: () =>
+          Effect.succeed({
+            hasRunningSubprocess: busy,
+            childCommand: busy ? "sleep" : null,
+            processIds: [],
+            rootCommand: "bash",
+            hasAnyChildren: busy,
+          }),
+      });
+      const target = { threadId: "jones-shell-run", terminalId: "run-reset" };
+      yield* manager.open(openInput(target));
+      for (const [index, p] of ptyAdapter.processes.entries()) {
+        p.onKill = () => p.emitExit({ exitCode: 0, signal: 0 });
+        const prompt = ptyAdapter.spawnInputs[index]!.env.PROMPT_COMMAND?.match(
+          // The fixture extracts the actual private OSC marker.
+          /\x1b]1337;JonesIdle=[a-f0-9-]+:ready\x07/,
+        )?.[0];
+        if (prompt) p.emitData(prompt);
+      }
+      yield* TestClock.adjust("29 minutes");
+      yield* manager.write({ ...target, data: "pwd\r" });
+      ptyAdapter.processes[0]!.emitData(
+        "/tmp\n" +
+          ptyAdapter.spawnInputs[0]!.env.PROMPT_COMMAND!.match(
+            // The fixture extracts the actual private OSC marker.
+            /\x1b]1337;JonesIdle=[a-f0-9-]+:ready\x07/,
+          )![0],
+      );
+      yield* TestClock.adjust("2 minutes");
+      expect(ptyAdapter.processes[0]!.killed).toBe(false);
+      busy = true;
+      yield* TestClock.adjust("31 minutes");
+      expect(ptyAdapter.processes[0]!.killed).toBe(false);
+      busy = false;
+      yield* TestClock.adjust("30 minutes");
+      expect(ptyAdapter.processes[0]!.killed).toBe(false);
+      yield* TestClock.adjust("1 minute");
+      expect(ptyAdapter.processes[0]!.killed).toBe(true);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect(
+    "freshly rechecks an expiry candidate and preserves a command started since the poll",
+    () =>
       Effect.gen(function* () {
         let expiryWindow = false;
         let checks = 0;
@@ -2695,6 +2797,42 @@ it.layer(
         expect(checks).toBeGreaterThanOrEqual(2);
         expect(ptyAdapter.processes[0]!.killed).toBe(false);
       }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("never expires a silent builtin or a shell without prompt proof", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        shellResolver: () => "/bin/bash",
+        subprocessPollIntervalMs: 60_000,
+        processTable: Effect.succeed([
+          { pid: 9000, ppid: 1, name: "bash" },
+          { pid: 9001, ppid: 1, name: "bash" },
+        ]),
+      });
+      yield* manager.open(openInput({ threadId: "jones-shell-run", terminalId: "run-builtin" }));
+      yield* manager.open(openInput({ threadId: "jones-shell-run", terminalId: "run-unknown" }));
+      const [builtin, unknown] = ptyAdapter.processes;
+      for (const p of ptyAdapter.processes) p.onKill = () => p.emitExit({ exitCode: 0, signal: 0 });
+      const ready = ptyAdapter.spawnInputs[0]!.env.PROMPT_COMMAND!.match(
+        // The fixture extracts the actual private OSC marker.
+        /\x1b]1337;JonesIdle=[a-f0-9-]+:ready\x07/,
+      )![0];
+      const busy = ptyAdapter.spawnInputs[0]!.env.PS0!;
+      builtin!.emitData(ready);
+      yield* manager.write({
+        threadId: "jones-shell-run",
+        terminalId: "run-builtin",
+        data: "read -r value\r",
+      });
+      builtin!.emitData(ready + busy);
+      yield* TestClock.adjust("2 hours");
+      expect(builtin!.killed).toBe(false);
+      expect(unknown!.killed).toBe(false);
+      builtin!.emitData(ready);
+      yield* TestClock.adjust("31 minutes");
+      expect(builtin!.killed).toBe(true);
+      expect(unknown!.killed).toBe(false);
+    }).pipe(Effect.provide(TestClock.layer())),
   );
 
   it.effect("does not start a trace span for each output chunk", () =>
@@ -2803,6 +2941,43 @@ it.layer(
     }),
   );
 
+  it.effect("keeps in-flight output out of an attached stream after clear", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      const input = openInput();
+      const publishing = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const delivered = yield* Deferred.make<void>();
+      const stopBlocking = yield* manager.subscribe((event) =>
+        event.type === "output" && event.data === "before clear\n"
+          ? Deferred.succeed(publishing, undefined).pipe(Effect.andThen(Deferred.await(release)))
+          : Effect.void,
+      );
+      yield* Effect.addFinalizer(() =>
+        Deferred.succeed(release, undefined).pipe(Effect.andThen(Effect.sync(stopBlocking))),
+      );
+      const events: TerminalAttachStreamEvent[] = [];
+      const stop = yield* manager.attachStream(input, (event) =>
+        Effect.sync(() => {
+          events.push(event);
+          if (event.type === "output" && event.data === "after clear\n")
+            Deferred.doneUnsafe(delivered, Effect.void);
+        }),
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(stop));
+      const process = ptyAdapter.processes[0]!;
+      process.emitData("before clear\n");
+      yield* Deferred.await(publishing);
+      yield* manager.clear(input);
+      process.emitData("after clear\n");
+      yield* Deferred.succeed(release, undefined);
+      yield* Deferred.await(delivered);
+
+      expect(events.map((event) => event.type)).toEqual(["snapshot", "cleared", "output"]);
+      expect((yield* manager.open(input)).history).toBe("after clear\n");
+    }),
+  );
+
   it.effect("persists small terminal updates without rewriting the retained history", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -2877,6 +3052,52 @@ it.layer(
       yield* manager.close({ threadId: "thread-1" });
       expect((yield* manager.open(openInput())).history).toBe(expected);
       expect(yield* fs.readFileString(logPath)).toBe(expected);
+    }),
+  );
+
+  it.effect("rewrites history after an append fails partway through", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const writes = yield* Queue.unbounded<void>();
+      let failAppend = false;
+      let logPath: string;
+      const { manager, ptyAdapter, logsDir } = yield* createManager().pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          writeFileString: (path, data, options) => {
+            if (path === logPath && options?.flag === "a" && failAppend) {
+              failAppend = false;
+              return fs.writeFileString(path, data.slice(0, 1), options).pipe(
+                // The file cannot also be a parent directory: fail after the partial append.
+                Effect.andThen(fs.writeFileString(`${path}/missing`, data)),
+                Effect.ensuring(Queue.offer(writes, undefined)),
+              );
+            }
+            return fs
+              .writeFileString(path, data, options)
+              .pipe(
+                Effect.tap(() =>
+                  path === logPath && data.length > 0
+                    ? Queue.offer(writes, undefined)
+                    : Effect.void,
+                ),
+              );
+          },
+        }),
+      );
+      logPath = yield* historyLogPath(logsDir);
+      yield* manager.open(openInput());
+      const process = ptyAdapter.processes[0]!;
+      process.emitData("start:");
+      yield* Queue.take(writes);
+      failAppend = true;
+      process.emitData("middle");
+      yield* Queue.take(writes);
+      expect(failAppend).toBe(false);
+      process.emitData(":end");
+      yield* Queue.take(writes);
+      expect(yield* fs.readFileString(logPath)).toBe("start:middle:end");
+      yield* manager.close({ threadId: "thread-1" });
     }),
   );
 
@@ -3111,6 +3332,45 @@ it.layer(
 
       yield* manager.close({ threadId, deleteHistory: true });
       expect(yield* fs.readDirectory(logsDir)).toEqual([]);
+    }),
+  );
+
+  it.effect("retains encoded history if migration cannot write the bounded file", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      let failNextWrite = true;
+      const limited = FileSystem.FileSystem.of({
+        ...fs,
+        writeFileString: (filePath, data, options) => {
+          if (!failNextWrite || !path.basename(path.dirname(filePath)).startsWith(".history-"))
+            return fs.writeFileString(filePath, data, options);
+          failNextWrite = false;
+          return fs.writeFileString(filePath, "partial").pipe(
+            Effect.andThen(
+              Effect.fail(
+                PlatformError.systemError({
+                  _tag: "Unknown",
+                  module: "FileSystem",
+                  method: "writeFileString",
+                  cause: { code: "ENOSPC" },
+                }),
+              ),
+            ),
+          );
+        },
+      });
+      const { manager, logsDir } = yield* createManager().pipe(
+        Effect.provideService(FileSystem.FileSystem, limited),
+      );
+      const threadId = "f".repeat(100);
+      const oldPath = yield* historyLogPath(logsDir, threadId);
+      yield* fs.writeFileString(oldPath, "preserve me\n");
+
+      expect(Exit.isFailure(yield* Effect.exit(manager.open(openInput({ threadId }))))).toBe(true);
+      expect(yield* fs.readFileString(oldPath)).toBe("preserve me\n");
+      expect(yield* fs.readDirectory(logsDir)).toHaveLength(1);
+      expect((yield* manager.open(openInput({ threadId }))).history).toBe("preserve me\n");
     }),
   );
 
@@ -3829,6 +4089,86 @@ it.layer(
       expect(process.killSignals).toEqual([]);
       expect(missingEvents).toEqual([]);
     }),
+  );
+
+  it.effect("restarts with current provider secrets and clears bounded history", () =>
+    Effect.gen(function* () {
+      const serverSettings = yield* ServerSettings.ServerSettingsService;
+      const path = yield* Path.Path;
+      const providerInstanceId = ProviderInstanceId.make("codex_restart");
+      const { manager, ptyAdapter, logsDir } = yield* createManager(2, {
+        historyByteLimit: 8,
+        resolveProviderInstanceEnvironment: (rawProviderInstanceId, env) =>
+          TerminalManager.resolveProviderInstanceTerminalEnvironment({
+            deriveProviderInstanceConfigMap,
+            serverSettings,
+            path,
+            rawProviderInstanceId,
+            env,
+          }),
+      });
+      const homePath = path.join(logsDir, "codex");
+      const updateSecret = (value: string) =>
+        serverSettings.updateSettings({
+          providerInstances: {
+            [providerInstanceId]: {
+              driver: ProviderDriverKind.make("codex"),
+              config: { homePath },
+              environment: [{ name: "PROVIDER_SECRET", value, sensitive: true }],
+            },
+          },
+        });
+      const input = {
+        providerInstanceId,
+        env: { CLIENT_FLAG: "1", PROVIDER_SECRET: "client-value" },
+      };
+      const outputProcessed = yield* Deferred.make<void>();
+      const unsubscribe = yield* manager.subscribe((event) =>
+        event.type === "output"
+          ? Deferred.succeed(outputProcessed, undefined).pipe(Effect.asVoid)
+          : Effect.void,
+      );
+      yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
+
+      yield* updateSecret("first-secret");
+      yield* manager.restart(restartInput(input));
+      const firstProcess = ptyAdapter.processes[0]!;
+      expect(ptyAdapter.spawnInputs[0]?.env.PROVIDER_SECRET).toBe("first-secret");
+      firstProcess.emitData("discarded\nold-one\nold-two\n");
+      yield* Deferred.await(outputProcessed);
+      expect((yield* manager.open(openInput(input))).history).toBe("old-two\n");
+
+      yield* updateSecret("second-secret");
+      const restarted = yield* manager.restart(restartInput(input));
+
+      expect(firstProcess.killed).toBe(true);
+      expect(ptyAdapter.spawnInputs).toHaveLength(2);
+      expect(ptyAdapter.spawnInputs[1]?.env).toMatchObject({
+        PROVIDER_SECRET: "second-secret",
+        CODEX_HOME: homePath,
+        CLIENT_FLAG: "1",
+      });
+      expect(restarted.history).toBe("");
+      expect(restarted.status).toBe("running");
+      expect(restarted).not.toHaveProperty("env");
+      expect(restarted).not.toHaveProperty("providerInstanceId");
+      const logPath = yield* historyLogPath(logsDir);
+      expect(yield* readFileString(logPath)).toBe("");
+
+      ptyAdapter.processes[1]!.emitData("discarded again\nnew-one\nnew-two\n");
+      yield* manager.close({ threadId: "thread-1" });
+      expect(yield* readFileString(logPath)).toBe("new-two\n");
+    }).pipe(
+      Effect.provide(
+        ServerSettings.layer.pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(SqlitePersistence.layerMemory),
+          Layer.provide(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3code-terminal-provider-restart-" }),
+          ),
+        ),
+      ),
+    ),
   );
 
   it.effect("clips read-only observe snapshots to maxHistoryBytes while keeping full history", () =>

@@ -256,6 +256,10 @@ it.effect("sends nothing to a forwarded port until ssh reports it holds the port
       label: "Test",
       target: "test.example",
     }).pipe(
+      Effect.provideService(DeviceDirectGrants, {
+        issue: () => Effect.die("A host without a direct target issues no direct grant"),
+        admit: () => Effect.die("A host without a direct target admits no direct connection"),
+      }),
       Effect.provide(Layer.mergeAll(ServerConfig.layerTest(home, home), Net.layer)),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(

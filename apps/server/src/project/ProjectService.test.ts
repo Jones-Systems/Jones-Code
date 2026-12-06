@@ -14,6 +14,7 @@ import {
   type ProjectTrackedFolder,
   ProviderInstanceId,
   ServerSettingsError,
+  ThreadId,
 } from "@t3tools/contracts";
 import { resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import * as Deferred from "effect/Deferred";

@@ -568,6 +568,10 @@ export class GitVcsDriver extends Context.Service<
       worktreePath: string,
       options?: Pick<CreateWorktreeOptions, "progress" | "submodules">,
     ) => Effect.Effect<void>;
+    /** Jones exact native checkout recreation; absent from drivers that cannot observe it. */
+    readonly recreateCheckout?: (
+      input: RecreationInput,
+    ) => Effect.Effect<RecreationResult, RecreationHold>;
     /** Deletes the macOS worktree checkout cache in the background. */
     readonly clearWorktreeCheckoutCache: Effect.Effect<void>;
     /** Force-updates local `branch` to the primary remote's `ref`. */
@@ -1332,75 +1336,45 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   });
 
   type CaptureInput = VcsDriver.VcsCaptureCheckpointInput & { readonly rebuildIndex?: true };
-  // Annotated: the body captures submodules through `checkpoints`, which closes the inference loop.
-  const capture: {
-    readonly once: (
-      input: CaptureInput,
-    ) => Effect.Effect<
-      VcsDriver.VcsCheckpointRange | null,
-      VcsError | CheckpointCaptureIndex.StaleCaptureIndex
-    >;
-  } = {
-    once: Effect.fn("GitVcsDriver.checkpoints.captureCheckpoint")(function* (input: CaptureInput) {
-      const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
-      // git add rejects a pathspec naming an ignored folder, and skips that folder anyway.
-      const exclusionPathspecs = excludedPathspecs(
-        input.excludePaths === undefined || input.excludePaths.length === 0
-          ? undefined
-          : yield* filterIgnoredPaths(input.cwd, input.excludePaths),
-      );
-      const { gitCommonDir, indexPath, topLevel, prefix, headExists, head } =
-        yield* resolveCaptureRepository(input.cwd);
-      // Read before the snapshot and pinned to the same HEAD: a switch that lands while files are
-      // being staged then belongs to the next checkpoint instead of being applied to this one.
-      const headMoves = head === undefined ? [] : yield* readHeadMoves(input.cwd);
-      const lastMove = headMoves.at(0);
-      // Moves share a second, so the mark also counts how many of that second it has seen.
-      const headMark =
-        lastMove !== undefined && lastMove.to === head
-          ? `${lastMove.at} ${headMoves.filter((move) => move.at === lastMove.at).length}`
-          : undefined;
-      const indexId = yield* random.uuidV4();
-      const tempIndexPath = path.join(gitCommonDir, `t3-checkpoint-index-${indexId}`);
-      const hostEnv = yield* HostProcess.Environment;
-      // VcsProcess clears inherited object selectors, so every other command uses this store.
-      const sharedObjects = path.join(gitCommonDir, "objects");
-      const quotedObjects = quoteGitPatchPath(sharedObjects);
-      // Isolate bulk-checkin packs so cleanup cannot remove another Git writer's objects.
-      const privateObjects = yield* Effect.acquireRelease(
-        fileSystem
-          .makeTempDirectory({ directory: sharedObjects, prefix: "tmp_objdir-t3-checkpoint-" })
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new VcsCheckpointStorageError({
-                  operation,
-                  cwd: input.cwd,
-                  stage: "isolate",
-                  cause,
-                }),
-            ),
-          ),
-        (directory) =>
-          fileSystem.remove(directory, { recursive: true, force: true }).pipe(
-            Effect.catch((cause) =>
-              Effect.logWarning("Could not remove private checkpoint objects", {
-                reason: cause.reason._tag,
-              }),
-            ),
-          ),
-      );
-      // git-lfs's clean filter copies each file into <lfs.storage>/tmp while hashing it and strands
-      // that copy when killed. Give it storage that is removed with the capture's private objects.
-      const privateLfs = path.join(privateObjects, "lfs");
-      const publishLfsObjects = Effect.gen(function* () {
-        const source = path.join(privateLfs, "objects");
-        const objects = (yield* fileSystem.readDirectory(source, { recursive: true }).pipe(
-          // Absent when no file went through the filter; any other failure must stop publication.
-          Effect.catchIf(
-            (cause) => cause.reason._tag === "NotFound",
-            () => Effect.succeed([]),
-          ),
+  const captureOnce: (
+    input: CaptureInput,
+    resolveRepository?: typeof resolveCaptureRepository,
+  ) => Effect.Effect<
+    VcsDriver.VcsCheckpointRange | null,
+    VcsError | CheckpointCaptureIndex.StaleCaptureIndex
+  > = Effect.fn("GitVcsDriver.checkpoints.captureCheckpoint")(function* (
+    input: CaptureInput,
+    resolveRepository = resolveCaptureRepository,
+  ) {
+    const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
+    // git add rejects a pathspec naming an ignored folder, and skips that folder anyway.
+    const exclusionPathspecs = excludedPathspecs(
+      input.excludePaths === undefined || input.excludePaths.length === 0
+        ? undefined
+        : yield* filterIgnoredPaths(input.cwd, input.excludePaths),
+    );
+    const { gitCommonDir, indexPath, topLevel, prefix, headExists, head, resolveSubmodule } =
+      yield* resolveRepository(input.cwd);
+    // Read before the snapshot and pinned to the same HEAD: a switch that lands while files are
+    // being staged then belongs to the next checkpoint instead of being applied to this one.
+    const headMoves = head === undefined ? [] : yield* readHeadMoves(input.cwd);
+    const lastMove = headMoves.at(0);
+    // Moves share a second, so the mark also counts how many of that second it has seen.
+    const headMark =
+      lastMove !== undefined && lastMove.to === head
+        ? `${lastMove.at} ${headMoves.filter((move) => move.at === lastMove.at).length}`
+        : undefined;
+    const indexId = yield* random.uuidV4();
+    const tempIndexPath = path.join(gitCommonDir, `t3-checkpoint-index-${indexId}`);
+    const hostEnv = yield* HostProcess.Environment;
+    // VcsProcess clears inherited object selectors, so every other command uses this store.
+    const sharedObjects = path.join(gitCommonDir, "objects");
+    const quotedObjects = quoteGitPatchPath(sharedObjects);
+    // Isolate bulk-checkin packs so cleanup cannot remove another Git writer's objects.
+    const privateObjects = yield* Effect.acquireRelease(
+      fileSystem
+        .makeTempDirectory({ directory: sharedObjects, prefix: "tmp_objdir-t3-checkpoint-" })
+        .pipe(
           Effect.mapError(
             (cause) =>
               new VcsCheckpointStorageError({
@@ -1418,87 +1392,135 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               reason: cause.reason._tag,
             }),
           ),
-        );
-      });
-      const commitEnv: NodeJS.ProcessEnv = {
-        GIT_INDEX_FILE: tempIndexPath,
-        GIT_OBJECT_DIRECTORY: privateObjects,
-        // A filter must not publish refs that depend on our disposable store.
-        GIT_QUARANTINE_PATH: privateObjects,
-        // Git accepts C-quoted alternate paths, including path-list separators.
-        GIT_ALTERNATE_OBJECT_DIRECTORIES: quotedObjects.startsWith('"')
-          ? quotedObjects
-          : `"${quotedObjects}"`,
-        GIT_AUTHOR_NAME: "T3 Code",
-        GIT_AUTHOR_EMAIL: "t3code@users.noreply.github.com",
-        GIT_COMMITTER_NAME: "T3 Code",
-        GIT_COMMITTER_EMAIL: "t3code@users.noreply.github.com",
-        // Any command on the scratch index can run the clean filter, not just add.
-        ...VcsProcess.gitConfigEnv(hostEnv, "lfs.storage", privateLfs, hostPlatform),
-      };
-
-      const keptIndexPath = `${tempIndexPath}.keep`;
-      const cleanupTempIndex = Effect.forEach(
-        [tempIndexPath, `${tempIndexPath}.lock`, keptIndexPath],
-        (indexFile) => fileSystem.remove(indexFile, { force: true }).pipe(Effect.ignore),
-        { discard: true },
-      );
-
-      const range = yield* Effect.gen(function* () {
-        const config = yield* readCaptureConfig(input.cwd);
-        const sparseValue = CheckpointCaptureIndex.lastConfigValue(
-          config.stdout,
-          "core.sparsecheckout",
-        );
-        let sparseCheckout =
-          sparseValue !== undefined && CheckpointCaptureIndex.gitBool(sparseValue);
-        if (sparseCheckout) {
-          const help = yield* execute({
+        ),
+    );
+    // Bulk-checkin moves completed packs into this alternate object-store bucket.
+    yield* fileSystem.makeDirectory(path.join(privateObjects, "pack")).pipe(
+      Effect.mapError(
+        (cause) =>
+          new VcsCheckpointStorageError({
             operation,
             cwd: input.cwd,
-            args: ["add", "-h"],
-            allowNonZeroExit: true,
-          });
-          sparseCheckout = /--(?:\[no-\])?sparse\b/.test(`${help.stdout}${help.stderr}`);
-        }
-        const workspaceIgnored = yield* isWorkspaceIgnored(input.cwd, prefix);
-        const captureIndex =
-          head === undefined || topLevel === undefined || sparseCheckout || workspaceIgnored
-            ? undefined
-            : {
-                location: captureIndexes.locate({
-                  gitCommonDir,
-                  checkpointRef: input.checkpointRef,
-                  cwd: input.cwd,
-                }),
-                fingerprint: yield* captureIndexes.fingerprint({
-                  cwd: input.cwd,
-                  config: `${config.exitCode}\0${config.stdout}`,
-                  gitCommonDir,
-                  topLevel,
-                  prefix,
-                  hostEnv,
-                }),
-              };
-        const previousTree =
-          captureIndex === undefined || input.rebuildIndex === true
-            ? undefined
-            : yield* captureIndexes.claim({
-                ...captureIndex,
-                topLevel: topLevel!,
-                prefix,
-                excludePaths: input.excludePaths ?? [],
-                head: head!,
-                indexFile: tempIndexPath,
-                env: commitEnv,
-                indexConfig,
-              });
-        if (headExists && previousTree === undefined) {
-          const reusedIndex = yield* Effect.gen(function* () {
-            const userIndexPath =
-              indexPath ??
-              (yield* execute({
-                operation,
+            stage: "isolate",
+            cause,
+          }),
+      ),
+    );
+    // git-lfs's clean filter copies each file into <lfs.storage>/tmp while hashing it and strands
+    // that copy when killed. Give it storage that is removed with the capture's private objects.
+    const privateLfs = path.join(privateObjects, "lfs");
+    const publishLfsObjects = Effect.gen(function* () {
+      const source = path.join(privateLfs, "objects");
+      const objects = (yield* fileSystem.readDirectory(source, { recursive: true }).pipe(
+        // Absent when no file went through the filter; any other failure must stop publication.
+        Effect.catchIf(
+          (cause) => cause.reason._tag === "NotFound",
+          () => Effect.succeed([]),
+        ),
+        Effect.mapError(
+          (cause) =>
+            new VcsCheckpointStorageError({
+              operation,
+              cwd: input.cwd,
+              stage: "publish",
+              cause,
+            }),
+        ),
+      )).filter((entry) => /^[0-9a-f]{2}[\\/][0-9a-f]{2}[\\/][0-9a-f]{64}$/.test(entry));
+      if (objects.length === 0) return;
+      const configured = yield* execute({
+        operation,
+        cwd: input.cwd,
+        args: ["config", "--null", "--get", "lfs.storage"],
+        allowNonZeroExit: true,
+      });
+      // git-lfs reads config with -z and uses the value verbatim, spaces and tabs included.
+      // It resolves a relative lfs.storage against the common Git directory.
+      const configuredStorage = configured.stdout.split("\0", 1)[0] ?? "";
+      const storage = path.resolve(gitCommonDir, configuredStorage || "lfs");
+      yield* Effect.forEach(
+        objects,
+        (entry) =>
+          Effect.gen(function* () {
+            const from = path.join(source, entry);
+            const to = path.join(storage, "objects", entry);
+            if (yield* fileSystem.exists(to)) return;
+            yield* fileSystem.makeDirectory(path.dirname(to), { recursive: true });
+            // Identical oids are interchangeable, so losing a race to another writer is fine.
+            // lfs.storage may be on another volume, where only a copy can move the object.
+            const partial = `${to}.${indexId}`;
+            yield* fileSystem.rename(from, to).pipe(
+              Effect.catch((cause) =>
+                Effect.flatMap(fileSystem.exists(to), (exists) =>
+                  exists
+                    ? Effect.void
+                    : fileSystem.copyFile(from, partial).pipe(
+                        Effect.andThen(fileSystem.rename(partial, to)),
+                        Effect.ensuring(
+                          fileSystem.remove(partial, { force: true }).pipe(Effect.ignore),
+                        ),
+                        Effect.mapError(() => cause),
+                      ),
+                ),
+              ),
+            );
+          }),
+        { concurrency: 16, discard: true },
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new VcsCheckpointStorageError({ operation, cwd: input.cwd, stage: "publish", cause }),
+        ),
+      );
+    });
+    const commitEnv: NodeJS.ProcessEnv = {
+      GIT_INDEX_FILE: tempIndexPath,
+      GIT_OBJECT_DIRECTORY: privateObjects,
+      // A filter must not publish refs that depend on our disposable store.
+      GIT_QUARANTINE_PATH: privateObjects,
+      // Git accepts C-quoted alternate paths, including path-list separators.
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: quotedObjects.startsWith('"')
+        ? quotedObjects
+        : `"${quotedObjects}"`,
+      GIT_AUTHOR_NAME: "T3 Code",
+      GIT_AUTHOR_EMAIL: "t3code@users.noreply.github.com",
+      GIT_COMMITTER_NAME: "T3 Code",
+      GIT_COMMITTER_EMAIL: "t3code@users.noreply.github.com",
+      // Any command on the scratch index can run the clean filter, not just add.
+      ...VcsProcess.gitConfigEnv(hostEnv, "lfs.storage", privateLfs, hostPlatform),
+    };
+
+    const keptIndexPath = `${tempIndexPath}.keep`;
+    const cleanupTempIndex = Effect.forEach(
+      [tempIndexPath, `${tempIndexPath}.lock`, keptIndexPath],
+      (indexFile) => fileSystem.remove(indexFile, { force: true }).pipe(Effect.ignore),
+      { discard: true },
+    );
+
+    const range = yield* Effect.gen(function* () {
+      const config = yield* readCaptureConfig(input.cwd);
+      const sparseValue = CheckpointCaptureIndex.lastConfigValue(
+        config.stdout,
+        "core.sparsecheckout",
+      );
+      let sparseCheckout = sparseValue !== undefined && CheckpointCaptureIndex.gitBool(sparseValue);
+      if (sparseCheckout) {
+        const help = yield* execute({
+          operation,
+          cwd: input.cwd,
+          args: ["add", "-h"],
+          allowNonZeroExit: true,
+        });
+        sparseCheckout = /--(?:\[no-\])?sparse\b/.test(`${help.stdout}${help.stderr}`);
+      }
+      const workspaceIgnored = yield* isWorkspaceIgnored(input.cwd, prefix);
+      const captureIndex =
+        head === undefined || topLevel === undefined || sparseCheckout || workspaceIgnored
+          ? undefined
+          : {
+              location: captureIndexes.locate({
+                gitCommonDir,
+                checkpointRef: input.checkpointRef,
                 cwd: input.cwd,
               }),
               fingerprint: yield* captureIndexes.fingerprint({
@@ -1635,6 +1657,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
               args: [...indexConfig, "update-index", "-z", "--index-info"],
               stdin: flagged.join("\0") + "\0",
               env: commitEnv,
+              indexConfig,
             });
             yield* fileSystem.utimes(tempIndexPath, indexTime, indexTime);
           }

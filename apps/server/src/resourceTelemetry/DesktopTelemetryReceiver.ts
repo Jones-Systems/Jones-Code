@@ -395,7 +395,7 @@ export const writeAllToFileDescriptor = Effect.fn(
   }
 });
 
-function requireDesktopTelemetryWriteProgress(
+export function requireDesktopTelemetryWriteProgress(
   fd: number,
   remainingBytes: number,
   written: number,

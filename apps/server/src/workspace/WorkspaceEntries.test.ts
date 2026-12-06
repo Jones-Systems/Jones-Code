@@ -9,6 +9,7 @@ import * as Layer from "effect/Layer";
 import * as LayerMap from "effect/LayerMap";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as RcMap from "effect/RcMap";
 import { vi } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
@@ -18,6 +19,7 @@ import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 import * as TestClock from "effect/testing/TestClock";
+import * as Fiber from "effect/Fiber";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -655,6 +657,150 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           }),
         ]);
       }),
+    );
+
+    it.effect("maps multi-byte lines to string-indexed ranges", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-content-multibyte-" });
+        yield* writeTextFile(cwd, "src/notes.ts", 'const label = "héllo wörld";\n');
+
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const result = yield* workspaceEntries.searchContents({
+          cwd,
+          query: "wörld",
+          limit: 100,
+          caseSensitive: true,
+          wholeWord: false,
+          useRegex: false,
+        });
+
+        expect(result.matches).toHaveLength(1);
+        const match = result.matches[0]!;
+        const range = match.matchRanges[0]!;
+        expect(match.lineContent.slice(range.start, range.end)).toBe("wörld");
+      }),
+    );
+
+    it.effect("keeps matches past the truncated part of a long line", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-content-long-line-" });
+        yield* writeTextFile(cwd, "dist/app.min.js", `${"x".repeat(600)} needleSuffix\n`);
+
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const search = (wholeWord: boolean) =>
+          workspaceEntries.searchContents({
+            cwd,
+            query: "needle",
+            limit: 100,
+            caseSensitive: true,
+            wholeWord,
+            useRegex: false,
+          });
+
+        expect((yield* search(false)).matches).toEqual([
+          expect.objectContaining({ path: "dist/app.min.js", lineNumber: 1 }),
+        ]);
+        expect((yield* search(true)).matches).toEqual([]);
+      }),
+    );
+
+    it.effect("keeps answering from the live index when a refresh outlasts the scan wait", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTempDir({ prefix: "t3code-workspace-content-refresh-" });
+        yield* writeTextFile(cwd, "src/notes.ts", "const needle = 1;\n");
+        const waiting = Promise.withResolvers<void>();
+        const finishWait = Promise.withResolvers<void>();
+        let finders = 0;
+        let residentSearches = 0;
+        let passiveScans = 0;
+        const replacementGrep = vi.fn<FileFinder["grepAsync"]>(async () => {
+          throw new Error("the replacement is still scanning");
+        });
+        const replacement = {
+          destroy: vi.fn(),
+          grepAsync: replacementGrep,
+          waitForIndexReady: async () => {
+            waiting.resolve();
+            await finishWait.promise;
+            return { ok: true, value: false };
+          },
+          getScanProgressAsync: async () => ({
+            ok: true,
+            value: {
+              isScanning: true,
+              scannedFilesCount: 0,
+              isWatcherReady: false,
+              isWarmupComplete: false,
+            },
+          }),
+        } satisfies Pick<
+          FileFinder,
+          "destroy" | "grepAsync" | "waitForIndexReady" | "getScanProgressAsync"
+        >;
+        const createFinder = FileFinder.create.bind(FileFinder);
+        vi.spyOn(FileFinder, "create").mockImplementation((options) => {
+          if (++finders > 1) return { ok: true, value: replacement as unknown as FileFinder };
+          const created = createFinder(options);
+          if (!created.ok) return created;
+          const finder = created.value;
+          finder.scanFiles = () => {
+            throw new Error("refresh must not rescan on the JS thread");
+          };
+          finder.grep = () => {
+            throw new Error("search must not grep on the JS thread");
+          };
+          finder.reindexAsync = async () => {
+            throw new Error("refresh must not restart the resident finder");
+          };
+          finder.scanFilesAsync = async () => {
+            passiveScans += 1;
+            return { ok: true, value: undefined };
+          };
+          const grep = finder.grepAsync.bind(finder);
+          finder.grepAsync = (...args) => {
+            residentSearches += 1;
+            return grep(...args);
+          };
+          return created;
+        });
+        const workspaceEntries = yield* WorkspaceEntries.WorkspaceEntries;
+        const searchNeedle = workspaceEntries.searchContents({
+          cwd,
+          query: "needle",
+          limit: 100,
+          caseSensitive: true,
+          wholeWord: false,
+          useRegex: false,
+        });
+
+        const primed = yield* searchNeedle;
+        expect(primed.matches.map((match) => match.path)).toEqual(["src/notes.ts"]);
+        expect(residentSearches).toBeGreaterThan(0);
+        expect(finders).toBe(1);
+
+        const refresh = yield* workspaceEntries.refresh(cwd).pipe(Effect.forkChild);
+        yield* Effect.gen(function* () {
+          yield* Effect.raceFirst(
+            Effect.promise(() => waiting.promise),
+            Fiber.join(refresh).pipe(
+              Effect.andThen(
+                Effect.die(new Error("Refresh finished without waiting for its replacement")),
+              ),
+            ),
+          );
+          yield* workspaceEntries.refresh(cwd, "passive");
+        }).pipe(Effect.ensuring(Effect.sync(() => finishWait.resolve())));
+        yield* Fiber.join(refresh);
+        yield* TestClock.adjust("2 minutes");
+        yield* workspaceEntries.refresh(cwd, "passive");
+        const searchesBefore = residentSearches;
+        const result = yield* searchNeedle;
+
+        expect(result.matches.map((match) => match.path)).toEqual(["src/notes.ts"]);
+        expect(residentSearches).toBeGreaterThan(searchesBefore);
+        expect(replacementGrep).not.toHaveBeenCalled();
+        expect({ finders, passiveScans }).toEqual({ finders: 2, passiveScans: 0 });
+      }).pipe(Effect.provide(TestClock.layer())),
     );
 
     it.effect("serves content search once a first scan that outlasted the wait finishes", () =>

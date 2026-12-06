@@ -11,7 +11,7 @@ import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import { describe, expect } from "vite-plus/test";
 
-import { makeApplyDesktopShellEnvironmentSnapshot } from "./DesktopTelemetryReceiver.ts";
+import { makeApplyDesktopShellEnvironmentSnapshot, requireDesktopTelemetryWriteProgress } from "./DesktopTelemetryReceiver.ts";
 
 describe("DesktopTelemetryReceiver", () => {
   it.effect("updates live TLS trust when shell certificates arrive after startup", () =>
@@ -123,5 +123,41 @@ describe("DesktopTelemetryReceiver", () => {
           ...(pending ? { T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1" } : {}),
         });
       }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("ignores legacy activation while applying ordinary shell environment", () =>
+    Effect.gen(function* () {
+      const environment: NodeJS.ProcessEnv = { T3_WORKSTREAM_OWNER_ID: "", UNRELATED: "keep" };
+      const message = {
+        version: 1,
+        type: "shellEnvironment",
+        platform: "darwin",
+        discovered: true,
+        environment: { PATH: "/fresh/bin" },
+        jonesWorkstreamActivation: {
+          T3_WORKSTREAM_OWNER_ID: "must-not-override",
+          T3_WORKSTREAM_SIGNING_SECRET: "synthetic-private-value",
+        },
+      } as const;
+      yield* makeApplyDesktopShellEnvironmentSnapshot(environment, "darwin")(message);
+      expect(environment.T3_WORKSTREAM_OWNER_ID).toBe("");
+      expect(environment.T3_WORKSTREAM_SIGNING_SECRET).toBeUndefined();
+      expect(environment.PATH).toBe("/fresh/bin");
+      expect(environment.UNRELATED).toBe("keep");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("models a zero-byte control write as a stalled descriptor", () =>
+    Effect.gen(function* () {
+      const error = yield* requireDesktopTelemetryWriteProgress(7, 42, 0).pipe(Effect.flip);
+
+      expect(error._tag).toBe("DesktopTelemetryControlStalled");
+      expect(error.fd).toBe(7);
+      expect(error.remainingBytes).toBe(42);
+      expect(error.message).toBe(
+        "Desktop telemetry control stalled on fd 7 with 42 bytes remaining.",
+      );
+      yield* requireDesktopTelemetryWriteProgress(7, 42, 1);
+    }),
   );
 });

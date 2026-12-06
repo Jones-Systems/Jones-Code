@@ -2554,38 +2554,58 @@ const make = Effect.gen(function* () {
     return loadError?.url ?? (url === "about:blank" ? null : url);
   };
 
+  const emptyStatus = (): PreviewAutomationStatus => ({
+    available: true,
+    visible: false,
+    tabId: null,
+    url: null,
+    title: null,
+    loading: false,
+    ...profileStatus(),
+  });
+
   const statusWithTitle = async (
     initialTab: ServerTab | undefined,
     agentSessionId?: string,
     read?: { readonly deadlineMs: number; readonly onStart: () => void },
   ): Promise<PreviewAutomationStatus> => {
-    if (!tab) {
-      return {
-        available: true,
-        visible: false,
-        tabId: null,
-        url: null,
-        title: null,
-        loading: false,
-        ...profileStatus(),
-      };
-    }
-    const loadError = loadErrorOf(tab);
-    const statusUrl = statusUrlOf(tab, loadError);
-    const [viewport, title] = await Promise.all([
+    if (!initialTab) return emptyStatus();
+    read?.onStart();
+    const [measuredViewport, title] = await Promise.all([
       // A late measurement still lands in desktopViewport for the next status.
-      tab.desktop
-        ? withinStatusDeadline(desktopStatusViewport(tab), () => tab.desktopViewport)
-        : tab.page.viewportSize(),
-      statusUrl === null || tab.dialog
+      initialTab.desktop
+        ? withinStatusDeadline(
+            desktopStatusViewport(initialTab),
+            () => initialTab.desktopViewport,
+            read?.deadlineMs,
+          )
+        : initialTab.page.viewportSize(),
+      statusUrlOf(initialTab) === null || initialTab.dialog
         ? null
         : withinStatusDeadline(
-            tab.page.title().catch(() => ""),
+            initialTab.page.title().catch(() => ""),
             () => "",
+            read?.deadlineMs,
           ).then((title) => title || null),
     ]);
+    const tab = tabs.get(tabKey(initialTab.threadId, initialTab.tabId));
+    const replaced = tab !== initialTab;
+    // A mutation cannot confirm its result from a replacement tab.
+    if (replaced && !read)
+      throw new BrowserControlInterrupted({
+        message: "The preview tab changed while its status was being read.",
+        reason: "closed",
+      });
+    if (!tab) return emptyStatus();
+    const loadError = loadErrorOf(tab);
+    const statusUrl = statusUrlOf(tab, loadError);
+    const viewport = replaced
+      ? tab.desktop
+        ? tab.desktopViewport
+        : tab.page.viewportSize()
+      : measuredViewport;
     const visible = isVisible(tab);
-    return {
+    const status = {
       available: true,
       visible,
       ...(visible ? {} : { notVisibleReason: NOT_VISIBLE_REASON }),
@@ -2849,6 +2869,7 @@ const make = Effect.gen(function* () {
                   session: opened,
                   startedAt: new Date().toISOString(),
                   framesInFlight,
+                  screencastParams: Promise.resolve(),
                 };
                 attempt.phase = "active";
                 attempt.startedAt = recording.startedAt;
@@ -2884,24 +2905,14 @@ const make = Effect.gen(function* () {
             },
             attempt,
           );
-          framesInFlight.add(delivered);
-        });
-        await opened.send("Page.startScreencast", RECORDING_SCREENCAST);
-        if (tab.closing) throw new Error("The tab closed while the recording started.");
-        const recording: Recording = {
-          encoder,
-          session: opened,
-          startedAt: new Date().toISOString(),
-          framesInFlight,
-          screencastParams: Promise.resolve(),
-        };
-        tab.recording = recording;
-        return recording;
-      } catch (cause) {
-        await encoder.close().catch(constVoid);
-        await session?.detach().catch(constVoid);
-        throw cause;
-      }
+        } catch (cause) {
+          if (!attempt.tabWorkStarted) {
+            clear();
+            fireRecordingCleanup(encoder, session);
+          }
+          throw cause;
+        }
+      },
     }).finally(() => {
       if (tab.recordingStart === started) tab.recordingStart = null;
     });
@@ -2913,13 +2924,18 @@ const make = Effect.gen(function* () {
   // after the snapshot stops waiting for that session.
   const setRecordingScreencast = (tab: ServerTab, recording: Recording, paused: boolean) => {
     recording.screencastParams = recording.screencastParams.then(async () => {
-      if (tab.recording !== recording || (!paused && tab.capturing > 0)) return;
-      await recording.session
-        .send(
+      // A stopping attempt no longer takes frames, so a queued restart must not revive it.
+      if (
+        tab.recording !== recording ||
+        (!paused && (tab.capturing > 0 || !recording.attempt.frames))
+      )
+        return;
+      await recordingCommand(tab, recording.attempt, recording.session, () =>
+        recording.session.send(
           paused ? "Page.stopScreencast" : "Page.startScreencast",
           paused ? undefined : RECORDING_SCREENCAST,
-        )
-        .catch(constVoid);
+        ),
+      ).catch(constVoid);
     });
     return recording.screencastParams;
   };
@@ -2981,13 +2997,10 @@ const make = Effect.gen(function* () {
       let bytes = 0;
       let encoderError: unknown;
       try {
-        if (!(await settleScreencasts([setRecordingScreencast(tab, recording, true)]))) {
-          throw new ServerBrowserPage.ServerBrowserOperationError({
-            tag: "PreviewAutomationExecutionError",
-            message: "The recording's screencast stop timed out; the recording was discarded.",
-          });
-        }
+        // Save the encoder's bytes even when the native stop has no answer yet.
+        // The stop and all submitted commands still gate success and the next recording.
         await Promise.all(recording.framesInFlight);
+
         // A screencast can miss the last paint when the page goes idle.
         if (!tab.closing && !tab.dialog) {
           const finalFrame = await recordingCommand(tab, attempt, tab.cdp, () =>
@@ -3070,14 +3083,8 @@ const make = Effect.gen(function* () {
           createdAt: new Date().toISOString(),
           uploadedAttachmentId: pendingId,
         };
-      } finally {
-        // Retire before cleanup so a late queued restart cannot revive this
-        // recording. Cleanup acknowledgements must not keep the capture lock.
-        tab.recording = null;
-        await settleScreencasts([
-          recording.session.detach().catch(constVoid),
-          recording.encoder.close().catch(constVoid),
-        ]);
+      } catch (cause) {
+        encoderError = cause;
       }
       if (tab.recording === recording) tab.recording = null;
       await stoppedNative;
