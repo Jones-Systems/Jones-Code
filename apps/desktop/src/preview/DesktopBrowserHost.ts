@@ -1099,6 +1099,7 @@ export const make = Effect.gen(function* () {
 
   return DesktopBrowserHost.of({
     pointers: Stream.fromPubSub(pointers),
+    painting: Stream.fromPubSub(painting),
     viewerSizes: Stream.fromPubSub(viewerSizes),
     // Subscribes before announcing, so no attach falls between the two.
     events: eventsMatching(() => true).pipe(
