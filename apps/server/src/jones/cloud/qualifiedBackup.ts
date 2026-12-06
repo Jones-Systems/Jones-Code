@@ -644,6 +644,99 @@ export async function retainQualifiedAdvancedState(
     );
 }
 
+const ADVANCED_STATE_RETENTION = "advanced-state-retained.json";
+const UPDATE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+interface AdvancedStateRetention {
+  readonly schema: 1;
+  readonly updateId: string;
+  readonly reason: "unproven-writer";
+  readonly recordedAt: string;
+}
+
+function isAdvancedStateRetention(value: unknown, updateId: string): boolean {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as Record<string, unknown>).schema === 1 &&
+    (value as Record<string, unknown>).updateId === updateId &&
+    (value as Record<string, unknown>).reason === "unproven-writer"
+  );
+}
+
+/**
+ * Rollback moves the live state it replaces into `advanced-state`. A trial's own writes are
+ * discarded with it, but when nothing proves the trial was the last writer that state may hold
+ * another writer's work. Record, before rollback starts, that cleanup must keep it; the decision
+ * is durable so a restarted rollback and the next Install's cleanup both honor it.
+ */
+export async function retainQualifiedAdvancedStateThroughCleanup(
+  backupDir: string,
+  updateId: string,
+): Promise<void> {
+  await requireDirectory(backupDir);
+  const path = NodePath.join(backupDir, ADVANCED_STATE_RETENTION);
+  if ((await fileSize(path, true)) !== undefined) {
+    if (!isAdvancedStateRetention(JSON.parse(await NodeFSP.readFile(path, "utf8")), updateId))
+      throw new Error("Advanced state retention record is invalid; recovery held.");
+    return;
+  }
+  const record: AdvancedStateRetention = {
+    schema: 1,
+    updateId,
+    reason: "unproven-writer",
+    // @effect-diagnostics-next-line globalDate:off - The detached launcher cannot load Effect.
+    recordedAt: new Date().toISOString(),
+  };
+  await writeJournal(path, record);
+}
+
+/**
+ * An interrupted snapshot leaves `<update>.staging` beside its generation. The launcher only ever
+ * fills it with copies it made of live state, so removing it cannot touch the live database or
+ * settings; removal never follows a link. Returns whether anything was there.
+ */
+export async function discardQualifiedSnapshotStaging(
+  baseDir: string,
+  updateId: string,
+): Promise<"absent" | "discarded"> {
+  const fail = (category: string): never => {
+    throw new Error(`recovery-cleanup: ${category}`);
+  };
+  if (!UPDATE_ID.test(updateId) || NodePath.basename(updateId) !== updateId)
+    fail("invalid-update-id");
+  if ((await NodeFSP.realpath(baseDir)) !== baseDir) fail("invalid-native-home");
+  const uid = process.getuid?.();
+  let root = baseDir;
+  for (const name of ["runtime", "db-backup"]) {
+    root = NodePath.join(root, name);
+    let stat: NodeFS.Stats;
+    try {
+      stat = await NodeFSP.lstat(root);
+    } catch (cause) {
+      if (isMissing(cause)) return "absent";
+      throw cause;
+    }
+    // Windows has no uid or POSIX mode bits to verify; discarding stays best effort there.
+    if (
+      !stat.isDirectory() ||
+      stat.isSymbolicLink() ||
+      (uid !== undefined && (stat.uid !== uid || (stat.mode & 0o022) !== 0))
+    )
+      fail("unsafe-directory");
+  }
+  const staging = NodePath.join(root, `${updateId}.staging`);
+  try {
+    await NodeFSP.lstat(staging);
+  } catch (cause) {
+    if (isMissing(cause)) return "absent";
+    throw cause;
+  }
+  await NodeFSP.rm(staging, { recursive: true, force: true });
+  await syncDirectory(root);
+  return "discarded";
+}
+
 /** Durable intent owns the one restore buffer; completed copies resume by inode without recopying. */
 export async function restoreQualifiedBackupFile(source: string, target: string): Promise<void> {
   const { temporary, intentPath, completedPath, intent } = restoreFileJournal(source, target);
@@ -845,11 +938,22 @@ export async function removeQualifiedRecoveryPayload(
     };
     if (!NodeUtil.isDeepStrictEqual(await readJournal("paired-binding.json"), expectedBinding))
       fail("binding-mismatch");
-    const advanced = await pin(
-      NodePath.join(generation.path, "advanced-state"),
-      NodePath.join(generation.access, "advanced-state"),
-      true,
-    );
+    // Rollback that could not prove the trial was the last writer keeps the state it replaced.
+    const retainAdvanced =
+      (await statOptional(NodePath.join(generation.access, ADVANCED_STATE_RETENTION))) !==
+      undefined;
+    if (
+      retainAdvanced &&
+      !isAdvancedStateRetention(await readJournal(ADVANCED_STATE_RETENTION), updateId)
+    )
+      fail("retention-invalid");
+    const advanced = retainAdvanced
+      ? undefined
+      : await pin(
+          NodePath.join(generation.path, "advanced-state"),
+          NodePath.join(generation.access, "advanced-state"),
+          true,
+        );
     const payloadDirectories = advanced === undefined ? [generation] : [generation, advanced];
     const candidates: {
       directory: typeof generation;

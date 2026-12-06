@@ -679,6 +679,8 @@
     "apps/server/src/jones/cloud/qualifiedLinuxLease.ts": "jones-owned",
     "apps/server/src/jones/cloud/qualifiedQuiescence.test.ts": "jones-owned",
     "apps/server/src/jones/cloud/qualifiedQuiescence.ts": "jones-owned",
+    "apps/server/src/jones/cloud/qualifiedTrialEvidence.test.ts": "jones-owned",
+    "apps/server/src/jones/cloud/qualifiedTrialEvidence.ts": "jones-owned",
     "apps/server/src/jones/cloud/qualifiedWriterObserver.pl": "jones-owned",
     "apps/server/src/jones/cloud/qualifiedWriterObserver.test.ts": "jones-owned",
     "apps/server/src/jones/cloud/qualifiedWriterObserver.ts": "jones-owned",
