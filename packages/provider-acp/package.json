@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./jones/mcpActiveCall": {
+      "types": "./src/jones/mcpActiveCall.ts",
+      "import": "./src/jones/mcpActiveCall.ts"
+    },
     "./server/AcpSessionRuntime": {
       "types": "./src/server/AcpSessionRuntime.ts",
       "import": "./src/server/AcpSessionRuntime.ts"

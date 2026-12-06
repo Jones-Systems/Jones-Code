@@ -6902,6 +6902,21 @@
       ]
     },
     {
+      "id": "jones-mcp-active-call-deadlines",
+      "tests": [
+        "packages/provider-acp/src/jones/mcpActiveCall.test.ts",
+        "packages/provider-acp/src/jones/mcpOverAcpActiveCall.test.ts",
+        "apps/server/src/jones/mcp/AcpMcpActiveCall.test.ts"
+      ],
+      "commands": [
+        "vp test run packages/provider-acp/src/jones/mcpActiveCall.test.ts packages/provider-acp/src/jones/mcpOverAcpActiveCall.test.ts packages/provider-acp/src/server/mcpOverAcpBridge.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/mcp/AcpMcpActiveCall.test.ts apps/server/src/jones/mcp/AcpMcpBridgeShutdown.test.ts apps/server/src/mcp/AcpMcpStdioBridge.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/provider-acp typecheck",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-worktree-publish",
       "tests": [
         "apps/server/src/jones/worktreePublish/WorktreePublish.test.ts",
