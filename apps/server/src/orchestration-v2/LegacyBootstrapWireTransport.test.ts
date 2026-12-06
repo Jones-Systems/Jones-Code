@@ -97,6 +97,9 @@ import * as WsAntigravityInstallation from "../provider/AntigravityInstallation.
 import * as WsApplicationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as WsProjectService from "../project/ProjectService.ts";
 import * as WsManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as WsThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
+import * as WsAgentMcpServers from "../mcp/AgentMcpServers.ts";
+import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as WsThreadSearch from "../orchestration-v2/ThreadSearch.ts";
 import * as WsProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as WsAnalyticsService from "../telemetry/AnalyticsService.ts";
@@ -677,6 +680,9 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(WsManagedProjectFolders.ManagedProjectFolders)({
       namedProjectsRoot: "/synthetic-unused-projects",
     }),
+    Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
+    Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
+    Layer.mock(ThreadWorktreeRestore)({}),
     Layer.mock(WsProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
     Layer.mock(WsSourceControlDiscovery.SourceControlDiscovery)({}),
     Layer.mock(WsOtlpEndpointCheck.OtlpEndpointCheck)({}),
@@ -1503,6 +1509,9 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                   isScratchProject: () => Effect.succeed(false),
                   folderForThread: () => Effect.succeedNone,
                 }),
+                Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
+                Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
+                Layer.mock(ThreadWorktreeRestore)({}),
               );
               const launchSink = Layer.effect(
                 EventSink.EventSinkV2,
@@ -1607,6 +1616,9 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(WsManagedProjectFolders.ManagedProjectFolders)({
             namedProjectsRoot: "/synthetic-unused-projects",
           }),
+          Layer.mock(WsThreadWorkspaceService.ThreadWorkspaceService)({}),
+          Layer.mock(WsAgentMcpServers.AgentMcpServers)({}),
+          Layer.mock(ThreadWorktreeRestore)({}),
           Layer.mock(WsProviderMaintenanceRunner.ProviderMaintenanceRunner)({}),
           Layer.mock(WsSourceControlDiscovery.SourceControlDiscovery)({}),
           Layer.mock(WsOtlpEndpointCheck.OtlpEndpointCheck)({}),
