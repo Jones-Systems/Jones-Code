@@ -1,0 +1,24 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "once-dispatch-telemetry",
+  "jonesOwnedPaths": ["apps/server/src/jones/scheduledTasks/dispatchTelemetry.ts"],
+  "hookPaths": [
+    "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
+    "apps/server/src/scheduling/Scheduler.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
+      "to": "apps/server/src/jones/scheduledTasks/dispatchTelemetry.ts"
+    },
+    {
+      "from": "apps/server/src/scheduling/Scheduler.ts",
+      "to": "apps/server/src/jones/scheduledTasks/dispatchTelemetry.ts"
+    },
+    {
+      "from": "apps/server/src/scheduling/Scheduler.test.ts",
+      "to": "apps/server/src/jones/scheduledTasks/dispatchTelemetry.ts"
+    }
+  ]
+}

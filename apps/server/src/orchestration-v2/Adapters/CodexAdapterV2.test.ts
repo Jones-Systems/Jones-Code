@@ -6661,6 +6661,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           cachedInputTokens: 2,
           outputTokens: 5,
           reasoningTokens: 1,
+          models: ["gpt-5.4"],
         });
       }
       assert.isEmpty(assistantMessages(harness.events));
@@ -20428,6 +20429,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             cachedInputTokens: 10,
             outputTokens: 6,
             reasoningTokens: 0,
+            models: ["gpt-5.4"],
           },
         );
       }).pipe(
@@ -27865,6 +27867,121 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
     ),
   );
 
+  it.effect(
+    "uses native model evidence across turns and requires fresh settings after a reroute",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "codex-model-evidence";
+        const turnIds = ["first", "second", "rerouted", "unconfirmed", "refreshed"];
+        const opened = codexReplayThreadResult({ nativeThreadId, forkedFromId: null });
+        const entries: Array<CodexReplay.CodexAppServerReplayEntry> = turnIds.flatMap(
+          (nativeTurnId, index) => {
+            const preamble = codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt: "Work" });
+            const beforeTurn: Array<CodexReplay.CodexAppServerReplayEntry> =
+              index === 0
+                ? [
+                    ...preamble.slice(0, 4),
+                    {
+                      type: "emit_inbound",
+                      frame: {
+                        id: 2,
+                        result: { ...opened, model: "native-open", reasoningEffort: "medium" },
+                      },
+                    },
+                  ]
+                : index === 4
+                  ? [
+                      {
+                        type: "emit_inbound",
+                        frame: {
+                          method: "thread/settings/updated",
+                          params: {
+                            threadId: nativeThreadId,
+                            threadSettings: {
+                              model: "native-refreshed",
+                              modelProvider: "openai",
+                              cwd: "/workspace",
+                              approvalPolicy: "never",
+                              approvalsReviewer: "user",
+                              collaborationMode: {
+                                mode: "default",
+                                settings: { model: "native-refreshed" },
+                              },
+                              sandboxPolicy: { type: "dangerFullAccess" },
+                            },
+                          },
+                        },
+                      },
+                    ]
+                  : [];
+            return [
+              ...beforeTurn,
+              ...preamble
+                .slice(5)
+                .map((entry, offset) =>
+                  offset < 2 ? withReplayRequestId(entry, 3 + index) : entry,
+                ),
+              ...(index === 2
+                ? [
+                    {
+                      type: "emit_inbound" as const,
+                      frame: {
+                        method: "model/rerouted",
+                        params: {
+                          threadId: nativeThreadId,
+                          turnId: nativeTurnId,
+                          fromModel: "native-open",
+                          toModel: "native-reroute",
+                          reason: "highRiskCyberActivity",
+                        },
+                      },
+                    },
+                  ]
+                : []),
+              capacityCompletionEntry(nativeThreadId, nativeTurnId, "completed"),
+            ];
+          },
+        );
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({ scenario: nativeThreadId, entries }),
+        );
+        assert.deepEqual(harness.providerThread.runtimeIdentity?.observed.threadSettings, {
+          sourceEvent: "thread/start",
+          model: "native-open",
+          effort: "medium",
+        });
+        for (const [index, id] of turnIds.entries()) {
+          yield* harness.runtime.startTurn({
+            ...makeCodexTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now: yield* DateTime.now,
+              attemptId: RunAttemptId.make(`attempt-model-${id}`),
+              text: "Work",
+            }),
+            providerTurnOrdinal: index + 1,
+            runOrdinal: index + 1,
+          });
+          yield* harness.awaitTerminal(index + 1);
+        }
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.providerTurn.model),
+          ["native-open", "native-open", "native-reroute", undefined, "native-refreshed"],
+        );
+        const last = harness.events.findLast((event) => event.type === "runtime_identity.observed");
+        assert.deepEqual(last?.observed.threadSettings, {
+          sourceEvent: "thread/settings/updated",
+          model: "native-refreshed",
+          effort: null,
+        });
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, layerNodeServicesWithCrypto),
+        ),
+      ),
+  );
+
   it.effect("buffers a native reroute until its thread-open generation is bound", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -28082,6 +28199,7 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
             () => harness.terminalEvents().length === 2,
             "replacement native turn completion",
           );
+          assert.equal(harness.terminalEvents()[1]?.providerTurn.model, "replacement-native");
           assert.deepEqual(lifecycle.slice(0, 3), ["open:0", "close:0", "open:1"]);
           yield* opens[0]!.onTermination!(
             new CodexError.CodexAppServerProcessExitedError({ code: 7 }),

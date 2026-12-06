@@ -4,10 +4,14 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
   EventId,
+  MessageId,
   NodeId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   ThreadId,
   type OrchestrationV2ThreadProjection,
@@ -579,7 +583,7 @@ describe("Jones MCP provider compatibility", () => {
 });
 
 it.effect(
-  "serializes historical and blocked flags through actual MCP thread list and detail methods",
+  "serializes blocked flags and distinguishes requested and executed models in MCP thread reads",
   () =>
     Effect.gen(function* () {
       const providerInstanceId = ProviderInstanceId.make("codex");
@@ -613,13 +617,48 @@ it.effect(
           }),
           ...(blocked === undefined ? {} : { threadMessagesBlocked: blocked }),
         };
-        const projection = emptyProjection({
+        const empty = emptyProjection({
           type: "thread.created",
           id: EventId.make("fixture:mcp-block-serializer"),
           threadId,
           occurredAt: shell.createdAt,
           payload: { ...shell, lastVisitedAt: null },
         });
+        const timestamp = DateTime.makeUnsafe(shell.createdAt);
+        const providerThreadId = ProviderThreadId.make("provider-thread:mcp-model-evidence");
+        const runs: OrchestrationV2ThreadProjection["runs"] = [1, 2].map((ordinal) => ({
+          id: RunId.make(`run:mcp-model-evidence-${ordinal}`),
+          threadId,
+          ordinal,
+          providerInstanceId,
+          modelSelection: shell.modelSelection,
+          providerThreadId,
+          userMessageId: MessageId.make(`message:mcp-model-evidence-${ordinal}`),
+          rootNodeId: NodeId.make(`node:mcp-model-evidence-${ordinal}`),
+          activeAttemptId: RunAttemptId.make(`attempt:mcp-model-evidence-${ordinal}`),
+          status: "completed",
+          requestedAt: timestamp,
+          startedAt: timestamp,
+          completedAt: timestamp,
+          checkpointId: null,
+          contextHandoffId: null,
+        }));
+        const projection: OrchestrationV2ThreadProjection = {
+          ...empty,
+          runs,
+          providerTurns: runs.map((run) => ({
+            id: ProviderTurnId.make(`turn:mcp-model-evidence-${run.ordinal}`),
+            providerThreadId,
+            nodeId: run.rootNodeId!,
+            runAttemptId: run.activeAttemptId,
+            nativeTurnRef: null,
+            ordinal: run.ordinal,
+            status: "completed",
+            startedAt: timestamp,
+            completedAt: timestamp,
+            ...(run.ordinal === 1 ? { model: "native-model" } : {}),
+          })),
+        };
         const dependencies = Layer.mergeAll(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           ServerSettings.layerTest(),
@@ -671,6 +710,13 @@ it.effect(
           assert.equal(detail.thread.threadId, threadId);
           assert.equal(listed.threads[0]?.title, "Serializer fixture");
           assert.equal(detail.thread.title, "Serializer fixture");
+          assert.deepEqual(
+            detail.recentRuns.map(({ model, executedModel }) => [model, executedModel]),
+            [
+              ["test-model", null],
+              ["test-model", "native-model"],
+            ],
+          );
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
       }
     }),

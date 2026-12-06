@@ -1,6 +1,11 @@
 import { compareAndSetModelSelection } from "../jones/scheduledTasks/compareAndSetModelSelection.ts";
 import { makePendingWebhookRuns } from "../jones/scheduledTasks/webhookRunRecovery.ts";
 import { queuedWakeSkipReason, readQueuedWake } from "../jones/scheduledTasks/queuedWake.ts";
+import {
+  CurrentScheduleScan,
+  observeOnceDispatch,
+  type OnceDispatchReceipt,
+} from "../jones/scheduledTasks/dispatchTelemetry.ts";
 import { makeFifoPermit, type FifoPermit } from "../jones/scheduledTasks/fifoPermit.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
 import { assertScheduledTarget } from "../jones/workspaceRetirement/ScheduledTaskAdmission.ts";
@@ -1058,6 +1063,7 @@ export const layer = Layer.effect(
         readonly prompt: string;
         readonly dispatched: Ref.Ref<boolean>;
       },
+      receipt?: OnceDispatchReceipt,
     ) {
       // Read before reserving: nothing between the reservation and its release may fail.
       const startedAt = yield* localNow;
@@ -1222,6 +1228,7 @@ export const layer = Layer.effect(
                     }),
                   ),
                   Effect.map((launched) => launched.threadId),
+                  Effect.tap(() => receipt?.accepted(active) ?? Effect.void),
                   Effect.tap((threadId) =>
                     threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
                   ),
@@ -1231,6 +1238,7 @@ export const layer = Layer.effect(
                 // The stored selection only seeds fresh threads. A bound run
                 // follows the thread's current provider, so it passes none.
                 sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
+                  Effect.tap(() => receipt?.accepted(active) ?? Effect.void),
                   Effect.as(ThreadId.make(active.threadId)),
                 ),
               );
@@ -1418,6 +1426,8 @@ export const layer = Layer.effect(
         const due = tasks.flatMap((task) =>
           task.nextRunAt === null ? [] : [{ task, dueAt: DateTime.makeUnsafe(task.nextRunAt) }],
         );
+        const detectedAt = DateTime.toEpochMillis(yield* localNow);
+        const scan = yield* CurrentScheduleScan;
         yield* Effect.forEach(
           due,
           ({ task, dueAt }) =>
@@ -1428,7 +1438,15 @@ export const layer = Layer.effect(
                     message:
                       "Missed a scheduled run because the server was not running at that time.",
                   })
-                : runTask(task, "scheduled"),
+                : task.schedule.type === "once" && scan !== undefined
+                  ? observeOnceDispatch(
+                      scan,
+                      task,
+                      DateTime.toEpochMillis(dueAt),
+                      detectedAt,
+                      (receipt) => runTask(task, "scheduled", undefined, receipt),
+                    )
+                  : runTask(task, "scheduled"),
             ).pipe(
               Effect.catch((cause) =>
                 Effect.logWarning("Scheduled task run failed", { taskId: task.id, cause }),

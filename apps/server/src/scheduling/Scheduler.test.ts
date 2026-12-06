@@ -7,7 +7,31 @@ import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerActivation from "../serverActivation.ts";
+import { CurrentScheduleScan } from "../jones/scheduledTasks/dispatchTelemetry.ts";
 import * as Scheduler from "./Scheduler.ts";
+
+it.effect("labels startup and measures the gap between admitted scans", () =>
+  Effect.gen(function* () {
+    const scheduler = yield* Scheduler.Scheduler;
+    const scans = yield* Queue.unbounded<unknown>();
+    const release = yield* Deferred.make<void>();
+    yield* scheduler.register(
+      "measured",
+      CurrentScheduleScan.pipe(
+        Effect.flatMap((scan) => Queue.offer(scans, scan)),
+        Effect.andThen(Deferred.await(release)),
+      ),
+    );
+    assert.deepEqual(yield* Queue.take(scans), { scanTrigger: "startup", pollGapMs: null });
+    yield* TestClock.adjust("10 seconds");
+    assert.equal(yield* Queue.size(scans), 0);
+    yield* Deferred.succeed(release, undefined);
+    yield* TestClock.adjust("5 seconds");
+    assert.deepEqual(yield* Queue.take(scans), { scanTrigger: "periodic", pollGapMs: 15_000 });
+    yield* TestClock.adjust("5 seconds");
+    assert.deepEqual(yield* Queue.take(scans), { scanTrigger: "periodic", pollGapMs: 5_000 });
+  }).pipe(Effect.provide(Scheduler.layer)),
+);
 
 it.effect("keeps other sources running after a source defects", () =>
   Effect.gen(function* () {

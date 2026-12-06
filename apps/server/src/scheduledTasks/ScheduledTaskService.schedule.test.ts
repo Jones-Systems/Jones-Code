@@ -6,12 +6,14 @@ import {
   type OrchestrationV2Run,
   MessageId,
   RunId,
+  ThreadId,
   ScheduledTaskUpsertInput,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -24,8 +26,105 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { ServerActivation } from "../serverActivation.ts";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
+
+it.effect("dispatches persisted overdue once tasks once after restart and records each delay", () =>
+  Effect.gen(function* () {
+    const base = Date.parse("2026-07-01T09:00:00.000Z");
+    const restart = base + (24 * 60 + 34) * 60_000;
+    const at = (ms: number) => new Date(ms).toISOString();
+    const launches: string[] = [];
+    const dispatches: unknown[] = [];
+    const deps = Layer.mergeAll(
+      NodeCrypto.layer,
+      Scheduler.layer,
+      ManagedPolicy.layerTest(),
+      Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        launch: (input) =>
+          Effect.gen(function* () {
+            launches.push(input.title);
+            yield* Effect.sleep(input.title === "First" ? "3 seconds" : "2 seconds");
+            return {
+              threadId: ThreadId.make(`thread-once-${input.title}`),
+              resumed: false,
+            } as never;
+          }),
+      }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: "/projects",
+        isScratchProject: () => Effect.succeed(false),
+      }),
+      Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: () => Effect.succeed(null),
+      }),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+    );
+    const serviceLayer = ScheduledTaskService.layer.pipe(Layer.provide(deps));
+    yield* TestClock.setTime(base);
+    const tasks = yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      return yield* Effect.forEach(["First", "Second"], (title, index) =>
+        Effect.gen(function* () {
+          const { task } = yield* service.upsert(
+            yield* decodeUpsertInput({
+              title,
+              prompt: "Check once after startup.",
+              enabled: true,
+              schedule: { type: "once", runAt: at(base + (index + 1) * 1_000) },
+              projectId: "project-restart-once",
+              workspaceStrategy: { type: "root" },
+              threadMode: "new_thread",
+              modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            }),
+          );
+          return task;
+        }),
+      );
+    }).pipe(Effect.provide(serviceLayer), Effect.provideService(ServerActivation, Effect.never));
+    expect(launches).toEqual([]);
+
+    yield* TestClock.setTime(restart);
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* TestClock.adjust("15 seconds");
+      expect(launches).toEqual(["First", "Second"]);
+      expect((yield* service.list()).tasks.map((task) => [task.runCount, task.nextRunAt])).toEqual([
+        [1, null],
+        [1, null],
+      ]);
+      expect(dispatches).toEqual(
+        tasks.map((task, index) => ({
+          taskId: task.id,
+          dueAt: task.nextRunAt,
+          detectedAt: at(restart),
+          dispatchStartedAt: at(restart + (index === 0 ? 0 : 3_000)),
+          dispatchAcceptedAt: at(restart + (index === 0 ? 3_000 : 5_000)),
+          detectionDelayMs: restart - base - (index + 1) * 1_000,
+          batchWaitMs: index === 0 ? 0 : 3_000,
+          dispatchLatencyMs: index === 0 ? 3_000 : 2_000,
+          pollGapMs: null,
+          scanTrigger: "startup",
+          outcome: "accepted",
+        })),
+      );
+    }).pipe(
+      Effect.provide(Layer.fresh(serviceLayer)),
+      Effect.provide(
+        Logger.layer([
+          Logger.make(({ message }) => {
+            if (Array.isArray(message) && message[0] === "scheduled-task.once-dispatch") {
+              dispatches.push(message[1]);
+            }
+          }),
+        ]),
+      ),
+    );
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
 
 it.effect("rejects a stale form save after deletion while preserving creation source", () =>
   Effect.gen(function* () {
