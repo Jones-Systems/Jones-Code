@@ -26,30 +26,50 @@ type PendingPrompt = PiPromptSend & { readonly id: string };
 
 interface TrackedPrompt {
   readonly prompt: PendingPrompt;
-  /** Pi started a run or read a user message after this offer was sent. */
-  reachedNative: boolean;
-  /** When reconciliation first saw this offer unacknowledged; null restarts its window. */
+  readonly text: string | undefined;
+  /** Pi read a user message attributed to this offer. */
+  read: boolean;
+  /** Start of this offer's deadline window; null starts a fresh one at the next reconciliation. */
   reconcilingSince: number | null;
+}
+
+/** An acknowledged offer whose user message Pi has yet to read. */
+interface OwedRead {
+  readonly providerTurnId: TurnId;
+  readonly text: string | undefined;
 }
 
 export const PI_PROMPT_ACK_SETTLEMENT_GRACE = Duration.seconds(1);
 /** Pi reports idle while an offer runs its async `input` hook, which can take seconds. */
 const PI_PROMPT_ACK_DEADLINE_SECONDS = 30;
 const PI_PROMPT_ACK_DEADLINE_MILLIS = PI_PROMPT_ACK_DEADLINE_SECONDS * 1_000;
+export const PI_PROMPT_ACK_DEADLINE = Duration.seconds(PI_PROMPT_ACK_DEADLINE_SECONDS);
 
 type Reconciliation =
-  /** The retired offers' native work ran and settled. */
+  /** Pi read every unacknowledged offer, and its native work settled. */
   | { readonly _tag: "settle" }
   /** Probe again after `delay`; `confirm` marks the final check after native work settled. */
   | { readonly _tag: "probe_again"; readonly confirm: boolean; readonly delay: Duration.Duration }
   /** A native run is active; its agent_settled starts the next probe. */
   | { readonly _tag: "await_native_settle" }
-  /** The offers were retired without evidence that Pi ran them. */
+  /** The window lapsed without evidence that Pi read every offer. */
   | { readonly _tag: "fail"; readonly failure: OrchestrationV2ProviderFailure };
+
+function userMessageText(message: unknown): string {
+  const content = piRecordField(message, "content");
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((block) =>
+      piRecordField(block, "type") === "text" ? (piRecordString(block, "text") ?? "") : "",
+    )
+    .join("");
+}
 
 // The adapter holds its session event permit while changing ACK ownership.
 export function makePiPromptAcknowledgments() {
   let pending: Array<TrackedPrompt> = [];
+  let owedReads: Array<OwedRead> = [];
   let drained: Deferred.Deferred<void, ProviderAdapter.ProviderAdapterProtocolError> | null = null;
   let requireResponseId = false;
   let nativeRunActive = false;
@@ -68,27 +88,45 @@ export function makePiPromptAcknowledgments() {
     yield* Deferred.succeed(barrier, undefined);
   });
 
-  // Retired offers are never resent. A late reply must then carry its ID to be ignored safely.
-  const retire = Effect.fnUntraced(function* (providerTurnId: TurnId, reason: string) {
-    requireResponseId = true;
-    const previousCount = pending.length;
-    pending = pending.filter(({ prompt }) => prompt.providerTurnId !== providerTurnId);
-    yield* releaseIfDrained();
-    yield* Effect.logWarning("Pi settled with missing prompt acknowledgments.", {
-      count: previousCount - pending.length,
-      reason,
-    });
-  });
+  // Pi reads queued user messages in order. Acknowledged offers it still owes are matched
+  // first, so an earlier steer's read never stands in for one still in its input hook.
+  const attributeUserRead = (text: string) => {
+    const owedMatch = owedReads.findIndex((owed) => owed.text === text);
+    if (owedMatch >= 0) {
+      owedReads.splice(owedMatch, 1);
+      return;
+    }
+    const offerMatch = pending.find((tracked) => !tracked.read && tracked.text === text);
+    if (offerMatch !== undefined) {
+      offerMatch.read = true;
+      return;
+    }
+    // Input hooks and templates can rewrite text; fall back to queue order.
+    if (owedReads.length > 0) {
+      owedReads.shift();
+      return;
+    }
+    const oldestUnread = pending.find((tracked) => !tracked.read);
+    if (oldestUnread !== undefined) oldestUnread.read = true;
+  };
 
   return {
     get drainBarrier() {
       return drained;
     },
+    get nativeRunActive() {
+      return nativeRunActive;
+    },
     track: Effect.fnUntraced(function* (prompt: PendingPrompt) {
       drained ??= yield* Deferred.make<void, ProviderAdapter.ProviderAdapterProtocolError>();
-      pending.push({ prompt, reachedNative: false, reconcilingSince: null });
+      pending.push({
+        prompt,
+        text: piRecordString(prompt.record, "message"),
+        read: false,
+        reconcilingSince: yield* Clock.currentTimeMillis,
+      });
     }),
-    take: Effect.fnUntraced(function* (id: string | undefined) {
+    take: Effect.fnUntraced(function* (id: string | undefined, response: PiRpcRecord) {
       const index =
         id === undefined
           ? requireResponseId
@@ -96,25 +134,39 @@ export function makePiPromptAcknowledgments() {
             : 0
           : pending.findIndex(({ prompt }) => prompt.id === id);
       if (index < 0) return undefined;
-      const [response] = pending.splice(index, 1);
+      const [taken] = pending.splice(index, 1);
+      // Only a handled command or a rejection leaves no user message for Pi to read.
+      if (
+        taken !== undefined &&
+        !taken.read &&
+        response["success"] === true &&
+        piRecordString(response["data"], "disposition") !== "handled"
+      ) {
+        owedReads.push({ providerTurnId: taken.prompt.providerTurnId, text: taken.text });
+      }
       yield* releaseIfDrained();
-      return response?.prompt;
+      return taken?.prompt;
     }),
     hasPending,
+    isPending: (id: string) => pending.some(({ prompt }) => prompt.id === id),
     /** Records live native lifecycle evidence; replayed wake events do not pass through here. */
     observeNativeEvent: (event: PiRpcRecord) => {
       const type = event["type"];
       if (type === "agent_settled") nativeRunActive = false;
-      if (type === "agent_start") nativeRunActive = true;
-      const readUserMessage =
-        type === "message_start" && piRecordString(event["message"], "role") === "user";
-      if (type !== "agent_start" && !readUserMessage) return;
-      for (const tracked of pending) tracked.reachedNative = true;
+      if (type === "agent_start") {
+        nativeRunActive = true;
+        // Offers this run does not read get a fresh window once it settles.
+        for (const tracked of pending) tracked.reconcilingSince = null;
+      }
+      if (type === "message_start" && piRecordString(event["message"], "role") === "user") {
+        attributeUserRead(userMessageText(event["message"]));
+      }
     },
     /** A resolved dialog shows the offer's input hook is still progressing. */
-    restartReconciliation: (providerTurnId: TurnId) => {
-      for (const tracked of offersFor(providerTurnId)) tracked.reconcilingSince = null;
-    },
+    restartReconciliation: Effect.fnUntraced(function* (providerTurnId: TurnId) {
+      const now = yield* Clock.currentTimeMillis;
+      for (const tracked of offersFor(providerTurnId)) tracked.reconcilingSince = now;
+    }),
     reconcile: Effect.fnUntraced(function* (
       providerTurnId: TurnId,
       state: unknown,
@@ -130,14 +182,13 @@ export function makePiPromptAcknowledgments() {
         for (const tracked of offers) tracked.reconcilingSince = null;
         return { _tag: "await_native_settle" };
       }
-      if (idle && offers.every((tracked) => tracked.reachedNative)) {
+      if (idle && offers.every((tracked) => tracked.read)) {
         if (!confirmed)
           return {
             _tag: "probe_again",
             confirm: true,
             delay: PI_PROMPT_ACK_SETTLEMENT_GRACE,
           };
-        yield* retire(providerTurnId, "native_work_settled");
         return { _tag: "settle" };
       }
       const now = yield* Clock.currentTimeMillis;
@@ -158,7 +209,6 @@ export function makePiPromptAcknowledgments() {
           delay: Duration.millis(delay),
         };
       }
-      yield* retire(providerTurnId, idle ? "never_started" : "busy_without_run");
       return {
         _tag: "fail",
         failure: makeProviderFailure({
@@ -168,14 +218,32 @@ export function makePiPromptAcknowledgments() {
         }),
       };
     }),
-    /** State probes kept failing while an acknowledgment was the remaining obstacle. */
-    retireUnreachable: Effect.fnUntraced(function* (providerTurnId: TurnId) {
-      yield* retire(providerTurnId, "state_unavailable");
-      return makeProviderFailure({
-        message: "Pi stopped answering state checks while a message was unacknowledged.",
-        class: "transport_error",
-        retryable: false,
+    /**
+     * Offers never outlive their turn, and retired offers are never resent. A late reply must
+     * then carry its ID to be ignored safely. Returns how many offers Pi had not read: such an
+     * offer can still start from its input hook, so the caller must stop that Pi process.
+     */
+    retireTurn: Effect.fnUntraced(function* (providerTurnId: TurnId) {
+      owedReads = owedReads.filter((owed) => owed.providerTurnId !== providerTurnId);
+      const offers = offersFor(providerTurnId);
+      if (offers.length === 0) return 0;
+      requireResponseId = true;
+      pending = pending.filter(({ prompt }) => prompt.providerTurnId !== providerTurnId);
+      yield* releaseIfDrained();
+      const unread = offers.filter((tracked) => !tracked.read).length;
+      yield* Effect.logWarning("Pi turn ended with missing prompt acknowledgments.", {
+        count: offers.length,
+        unread,
       });
+      return unread;
     }),
   };
 }
+
+/** State probes kept failing while an acknowledgment was the remaining obstacle. */
+export const piPromptAckUnreachableFailure = () =>
+  makeProviderFailure({
+    message: "Pi stopped answering state checks while a message was unacknowledged.",
+    class: "transport_error",
+    retryable: false,
+  });

@@ -87,7 +87,9 @@ import { PI_FILE_CHANGE_TOOLS, PI_T3_SERVICE_TIER_COMMAND } from "./mcpExtension
 import { PI_STANDARD_SERVICE_TIER } from "./modelCapabilities.ts";
 import {
   makePiPromptAcknowledgments,
+  PI_PROMPT_ACK_DEADLINE,
   PI_PROMPT_ACK_SETTLEMENT_GRACE,
+  piPromptAckUnreachableFailure,
   type PiPromptSend,
 } from "./jones/promptAcknowledgments.ts";
 
@@ -399,6 +401,12 @@ interface ActivePiTurn {
   /** Pi fails a cancelled compact's response too; that is a stop, not a turn failure. */
   compactionCancelled: boolean;
   manualCompactInFlight: boolean;
+  /** Stop's clear_queue and abort requests in flight; settling first lets abort hit the next turn. */
+  stopRpcsInFlight: number;
+  deferredSettlement: {
+    readonly readUsage: boolean;
+    readonly evidenceKind: "provider_result" | "attributed_abort" | "local_failure";
+  } | null;
   activeCompaction: PiCompactionState | null;
   activeProviderRetry: PiProviderRetryState | null;
   failure: ReturnType<typeof makeProviderFailure> | null;
@@ -804,6 +812,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         const id = `t3-prompt-${nextPromptId++}`;
         yield* connection.send({ ...prompt.record, id });
         yield* promptAcknowledgments.track({ ...prompt, id });
+        // An offer can draw neither an ACK nor a native event; reconcile it once its window lapses.
+        yield* Effect.sleep(PI_PROMPT_ACK_DEADLINE).pipe(
+          Effect.andThen(
+            sessionEventPermit.withPermits(1)(
+              Effect.suspend(() => probeUnacknowledgedOffer(prompt.providerTurnId, id)),
+            ),
+          ),
+          Effect.forkIn(scope),
+        );
       });
       // A just-released prompt has not started yet. Probe only if settlement
       // was already pending, in which case a missing ACK requires confirmation.
@@ -2177,7 +2194,16 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       ) {
         const turn = state.activeTurn;
         if (turn === null) return;
+        // Stop's abort has not reached Pi yet; settling first would let it abort the next turn.
+        if (turn.stopRpcsInFlight > 0 && !closed) {
+          turn.deferredSettlement = { readUsage, evidenceKind };
+          return;
+        }
         state.activeTurn = null;
+        // An offer Pi never read can still start from its input hook, so its process is retired.
+        const recyclePi =
+          (yield* promptAcknowledgments.retireTurn(turn.providerTurn.id)) > 0 && !closed;
+        if (recyclePi) stopRequested = true;
         const interrupted = turn.interrupted || turn.nativeAborted;
         const completedAt = yield* DateTime.now;
         yield* completeOpenStreamItems(turn);
@@ -2300,6 +2326,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             threadDisposition: "reusable",
           });
         }
+        if (recyclePi) yield* connection.terminate;
       });
 
       // Extensions can move Pi to another session file (ctx.newSession); resume that one.
@@ -2374,12 +2401,56 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         );
       });
 
-      // Called after the last blocking dialog is released while settlement is pending.
+      // Called after a dialog is released. Probes only when settlement is pending.
       const resumeIdleSettlement = Effect.fnUntraced(function* (turn: ActivePiTurn | null) {
-        if (turn?.settleWhenIdle !== true || pendingPrompts.size !== 0 || nativeCompacting) return;
-        promptAcknowledgments.restartReconciliation(turn.providerTurn.id);
+        if (turn === null || pendingPrompts.size !== 0) return;
+        // A resolved dialog shows an input hook is still progressing.
+        yield* promptAcknowledgments.restartReconciliation(turn.providerTurn.id);
+        if (!turn.settleWhenIdle || nativeCompacting) return;
         turn.settleProbeGeneration += 1;
         yield* scheduleSettleProbe(turn, true);
+      });
+
+      // Starts reconciliation when an offer's window lapses before any native event did.
+      const probeUnacknowledgedOffer = Effect.fnUntraced(function* (
+        providerTurnId: OrchestrationV2ProviderTurn["id"],
+        offerId: string,
+      ) {
+        const turn = threadState?.activeTurn ?? null;
+        if (
+          turn === null ||
+          turn.providerTurn.id !== providerTurnId ||
+          closed ||
+          stopRequested ||
+          // Settlement is already pending; a dialog, compaction, or probe resumes it.
+          turn.settleWhenIdle ||
+          !promptAcknowledgments.isPending(offerId) ||
+          // The run's agent_settled starts reconciliation.
+          promptAcknowledgments.nativeRunActive
+        )
+          return;
+        turn.settleWhenIdle = true;
+        if (pendingPrompts.size !== 0 || nativeCompacting || turn.activeCompaction !== null) return;
+        turn.settleProbeGeneration += 1;
+        yield* scheduleSettleProbe(turn, true);
+      });
+
+      // Runs once Stop's queue clear and abort are answered, or failed.
+      const releaseStopRpcs = Effect.fnUntraced(function* (turn: ActivePiTurn) {
+        turn.stopRpcsInFlight -= 1;
+        const state = threadState;
+        if (turn.stopRpcsInFlight > 0 || state === null || state.activeTurn !== turn) return;
+        const deferred = turn.deferredSettlement;
+        if (deferred !== null) {
+          turn.deferredSettlement = null;
+          yield* finalizeTurn(state, deferred.readUsage, deferred.evidenceKind);
+          return;
+        }
+        // Idle Pi emits nothing after abort; an unacknowledged offer must not hold the stop.
+        if (promptAcknowledgments.hasPending(turn.providerTurn.id)) {
+          turn.settleProbeGeneration += 1;
+          yield* scheduleSettleProbe(turn, true);
+        }
       });
 
       const stopPendingWake = Effect.fnUntraced(function* (wake: PiWake) {
@@ -2777,7 +2848,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             }
             const responseId = recordString(event, "id");
             const pendingPrompt =
-              command === "prompt" ? yield* promptAcknowledgments.take(responseId) : undefined;
+              command === "prompt"
+                ? yield* promptAcknowledgments.take(responseId, event)
+                : undefined;
             const responseTurn =
               pendingPrompt?.providerTurnId === turn?.providerTurn.id ? turn : null;
             if (
@@ -2920,7 +2993,9 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             ) {
               return;
             }
-            const pendingPromptAck = promptAcknowledgments.hasPending(turn.providerTurn.id);
+            // A stopped turn settles once Pi is idle; finalization retires its offers.
+            const pendingPromptAck =
+              !turn.interrupted && promptAcknowledgments.hasPending(turn.providerTurn.id);
             if (
               (pendingPromptAck && pendingPrompts.size !== 0) ||
               turn.manualCompactInFlight ||
@@ -2932,7 +3007,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               return;
             }
             // The last ACK has its own probe. An older read can precede that input's native work.
-            if (event["awaitingPromptAck"] === true && !pendingPromptAck) return;
+            if (event["awaitingPromptAck"] === true && !pendingPromptAck && !turn.interrupted)
+              return;
             if (probeFailed) {
               if (!settleAfterAgentActivity && !pendingPromptAck) {
                 if (state !== null) yield* finalizeTurn(state, true, "local_failure");
@@ -2955,7 +3031,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                 return;
               }
               // Without native work to stop, release the turn rather than wait on an ACK forever.
-              turn.failure ??= yield* promptAcknowledgments.retireUnreachable(turn.providerTurn.id);
+              turn.failure ??= piPromptAckUnreachableFailure();
               if (state !== null) yield* finalizeTurn(state, false, "local_failure");
               return;
             }
@@ -2976,7 +3052,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               turn.settleWhenIdle = false;
               if (state === null) return;
               adoptLiveSessionFile(state, data);
-              yield* finalizeTurn(state);
+              yield* finalizeTurn(
+                state,
+                true,
+                reconciliation._tag === "fail" ? "local_failure" : "provider_result",
+              );
               return;
             }
             if (
@@ -3869,6 +3949,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               settleWhenIdle: false,
               compactionCancelled: false,
               manualCompactInFlight: compactCommand !== null,
+              stopRpcsInFlight: 0,
+              deferredSettlement: null,
               activeCompaction: null,
               activeProviderRetry: null,
               failure: null,
@@ -4105,10 +4187,13 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               );
               return;
             }
-            yield* clearNativeQueue(turn);
-            yield* request({ type: "abort" }).pipe(
-              Effect.tapError(() => Effect.sync(() => (turn.interrupted = false))),
-            );
+            turn.stopRpcsInFlight += 1;
+            yield* Effect.gen(function* () {
+              yield* clearNativeQueue(turn);
+              yield* request({ type: "abort" }).pipe(
+                Effect.tapError(() => Effect.sync(() => (turn.interrupted = false))),
+              );
+            }).pipe(Effect.ensuring(sessionEventPermit.withPermits(1)(releaseStopRpcs(turn))));
           },
           (effect, interruptInput) =>
             effect.pipe(
