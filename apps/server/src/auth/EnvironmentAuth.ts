@@ -50,6 +50,7 @@ import * as SessionStore from "./SessionStore.ts";
 import { REUSABLE_DEV_SESSION_EXPIRES_AT, resolveReusableDevAuth } from "./ReusableDevAuth.ts";
 import { verifyRequestDpopProof } from "./dpop.ts";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
+import { makePairingExchange } from "../jones/pairingExchange.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
@@ -823,6 +824,7 @@ function isBrowserOriginAllowed(
 export const make = Effect.gen(function* () {
   const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
   const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
+  const runPairingExchange = yield* makePairingExchange;
   const sessions = yield* SessionStore.SessionStore;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const digest = yield* Digest.Digest;
@@ -956,9 +958,8 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.getSessionState"),
     );
 
-  // T3 Connect credential issuance, DPoP exchanges and device revocation take turns. Two mints
-  // at once would open two requests with one code, and a revoke landing between an exchange
-  // spending its credential and trusting the key would be undone by that exchange.
+  // T3 Connect credential issuance, pairing exchanges, and device revocation take turns.
+  // A revoke must not race with an exchange granting a session or trusting a key.
   const connectTrustLock = yield* Semaphore.make(1);
 
   // Counts "revoke all others" runs. An exchange or sign-in approval that began before a run
@@ -1013,25 +1014,35 @@ export const make = Effect.gen(function* () {
             Effect.catchIf(SessionStore.isSessionCredentialInvalidError, () => Effect.void),
             Effect.mapError((cause) => new ServerAuthSessionCredentialValidationError({ cause })),
           );
-    const grant = yield* bootstrapCredentials
-      .consume(credential)
-      .pipe(Effect.mapError(toBootstrapExchangeError));
     const session = yield* issueUnlessOthersRevokedSince(
       revocationsAtStart,
-      sessions
-        .issue({
-          method: "browser-session-cookie",
-          subject: grant.subject,
-          scopes: grant.scopes,
-          ...(previousSession?.method === "browser-session-cookie"
-            ? { replaceSessionId: previousSession.sessionId }
-            : {}),
-          client: {
-            ...requestMetadata,
-            ...(grant.label ? { label: grant.label } : {}),
-          },
-        })
-        .pipe(Effect.mapError((cause) => new ServerAuthAuthenticatedSessionIssueError({ cause }))),
+      runPairingExchange(
+        Effect.gen(function* () {
+          const grant = yield* bootstrapCredentials
+            .consume(credential)
+            .pipe(Effect.mapError(toBootstrapExchangeError));
+          return yield* sessions
+            .issue({
+              method: "browser-session-cookie",
+              subject: grant.subject,
+              scopes: grant.scopes,
+              ...(previousSession?.method === "browser-session-cookie"
+                ? { replaceSessionId: previousSession.sessionId }
+                : {}),
+              client: {
+                ...requestMetadata,
+                ...(grant.label ? { label: grant.label } : {}),
+              },
+            })
+            .pipe(
+              Effect.mapError((cause) => new ServerAuthAuthenticatedSessionIssueError({ cause })),
+            );
+        }),
+      ).pipe(
+        Effect.catchTags({
+          SqlError: (cause) => Effect.fail(new ServerAuthAuthenticatedSessionIssueError({ cause })),
+        }),
+      ),
     );
     return {
       response: {
@@ -1057,33 +1068,26 @@ export const make = Effect.gen(function* () {
       readonly requestedScopes?: ReadonlyArray<AuthEnvironmentScope>;
       readonly requiredScopes?: ReadonlyArray<AuthEnvironmentScope>;
       readonly allowedSubject?: string;
-      /** Shown to approvers when the credential waits on T3 Connect device approval. */
-      readonly requestMetadata?: AuthClientMetadata;
     },
   ): Effect.Effect<
     ResolvedBootstrapGrant,
     | ServerAuthInvalidCredentialError
     | ServerAuthInternalError
     | ServerAuthScopeNotGrantedError
-    | ServerAuthConnectApprovalPendingError
+    | PairingGrantStore.BootstrapCredentialConnectApprovalPendingError
   > => {
     if (!devAuth?.matches(credential)) {
-      return bootstrapCredentials.consume(credential, input).pipe(
-        Effect.catchTags({
-          BootstrapCredentialConnectApprovalPendingError: (pending) =>
-            recordConnectRequest(pending.pairingLinkId, input?.requestMetadata).pipe(
-              Effect.andThen(Effect.fail(new ServerAuthConnectApprovalPendingError({}))),
-            ),
-        }),
-        Effect.mapError((cause) =>
-          cause._tag === "BootstrapCredentialScopeNotGrantedError"
-            ? new ServerAuthScopeNotGrantedError({})
-            : cause._tag === "ServerAuthConnectApprovalPendingError" ||
-                cause._tag === "ServerAuthConnectDevicesError"
-              ? cause
-              : toBootstrapExchangeError(cause),
-        ),
-      );
+      return bootstrapCredentials
+        .consume(credential, input)
+        .pipe(
+          Effect.mapError((cause) =>
+            cause._tag === "BootstrapCredentialScopeNotGrantedError"
+              ? new ServerAuthScopeNotGrantedError({})
+              : cause._tag === "BootstrapCredentialConnectApprovalPendingError"
+                ? cause
+                : toBootstrapExchangeError(cause),
+          ),
+        );
     }
     return sessions.verify(credential).pipe(
       mapSessionVerificationErrors,
@@ -1143,10 +1147,9 @@ export const make = Effect.gen(function* () {
 
   const exchangeBootstrapCredentialForAccessToken: EnvironmentAuth["Service"]["exchangeBootstrapCredentialForAccessToken"] =
     (credential, requestedScopes, requestMetadata, input) => {
-      const exchangeSince = (revocationsAtStart: number) =>
+      const exchange = runPairingExchange(
         resolveBootstrapGrant(credential, {
           ...input,
-          requestMetadata,
           ...(requestedScopes !== undefined ? { requestedScopes } : {}),
         }).pipe(
           // Every T3 Connect key that gets in is remembered, so turning approval on later
@@ -1173,7 +1176,7 @@ export const make = Effect.gen(function* () {
                 input?.proofKeyThumbprint !== undefined &&
                 grant.method === "one-time-token" &&
                 grant.subject === PAIRING_LINK_SUBJECT;
-              const issue = sessions
+              return yield* sessions
                 .issue({
                   method: input?.proofKeyThumbprint ? "dpop-access-token" : "bearer-access-token",
                   subject: grant.subject,
@@ -1196,20 +1199,30 @@ export const make = Effect.gen(function* () {
                     (cause) => new ServerAuthAuthenticatedAccessTokenIssueError({ cause }),
                   ),
                 );
-              // A proof-key exchange holds the lock from before it spends its credential.
-              return yield* input?.proofKeyThumbprint
-                ? issue
-                : issueUnlessOthersRevokedSince(revocationsAtStart, issue);
             }),
           ),
           Effect.flatMap(toAccessTokenResult),
-          (exchange) =>
-            input?.proofKeyThumbprint ? connectTrustLock.withPermits(1)(exchange) : exchange,
-        );
-      return Ref.get(otherSessionRevocations).pipe(
-        Effect.flatMap(exchangeSince),
-        Effect.withSpan("EnvironmentAuth.exchangeBootstrapCredentialForAccessToken"),
+        ),
+      ).pipe(
+        Effect.catchTags({
+          SqlError: (cause) =>
+            Effect.fail(new ServerAuthAuthenticatedAccessTokenIssueError({ cause })),
+          // Pending approval is an unsuccessful exchange. Record its metadata after rollback.
+          BootstrapCredentialConnectApprovalPendingError: (pending) =>
+            recordConnectRequest(pending.pairingLinkId, requestMetadata).pipe(
+              Effect.andThen(Effect.fail(new ServerAuthConnectApprovalPendingError({}))),
+            ),
+        }),
       );
+      return (
+        input?.proofKeyThumbprint
+          ? connectTrustLock.withPermits(1)(exchange)
+          : Ref.get(otherSessionRevocations).pipe(
+              Effect.flatMap((revocationsAtStart) =>
+                issueUnlessOthersRevokedSince(revocationsAtStart, exchange),
+              ),
+            )
+      ).pipe(Effect.withSpan("EnvironmentAuth.exchangeBootstrapCredentialForAccessToken"));
     };
 
   const toPairingCredential = (issued: IssuedPairingLink): AuthPairingCredentialResult => ({
@@ -1747,7 +1760,7 @@ export const make = Effect.gen(function* () {
       Effect.catchTags({
         ServerAuthInvalidCredentialError: () =>
           Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
-        ServerAuthConnectApprovalPendingError: () =>
+        BootstrapCredentialConnectApprovalPendingError: () =>
           Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "unknown_or_used" })),
         ServerAuthScopeNotGrantedError: () =>
           Effect.fail(new ServerAuthMcpApprovalCodeError({ reason: "insufficient_scope" })),

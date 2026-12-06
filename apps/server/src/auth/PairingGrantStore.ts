@@ -29,6 +29,7 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as AuthConnectDevices from "../persistence/AuthConnectDevices.ts";
@@ -353,6 +354,7 @@ const PAIRING_TOKEN_PATTERN = new RegExp(
 
 const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
+  const sql = yield* SqlClient.SqlClient;
   const config = yield* ServerConfig.ServerConfig;
   const pairingLinks = yield* AuthPairingLinks.AuthPairingLinkRepository;
   const connectDevices = yield* AuthConnectDevices.AuthConnectDeviceRepository;
@@ -660,7 +662,7 @@ const make = Effect.gen(function* () {
 
       if (Option.isSome(consumed)) {
         if (!consumed.value.subject.startsWith(AuthPairingLinks.MCP_APPROVAL_SUBJECT_PREFIX)) {
-          yield* emitRemoved(consumed.value.id);
+          yield* sql.afterCommit(emitRemoved(consumed.value.id));
         }
         return {
           method: consumed.value.method,
@@ -764,7 +766,7 @@ const make = Effect.gen(function* () {
     yield* connectDevices
       .trust({ proofKeyThumbprint, client, approvedAt })
       .pipe(Effect.mapError((cause) => new ConnectDevicesError({ operation: "trust", cause })));
-    yield* emitConnectDevicesChanged;
+    yield* sql.afterCommit(emitConnectDevicesChanged);
   });
 
   const approveConnectRequest: PairingGrantStore["Service"]["approveConnectRequest"] = Effect.fn(

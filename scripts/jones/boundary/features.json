@@ -1883,7 +1883,12 @@
         "apps/server/src/serverRuntimeStartup.autoPull.test.ts",
         "apps/server/src/cli/pair.test.ts"
       ],
-      "scope": "Startup console and structured logs withhold pairing credentials and token-bearing URLs unconditionally while preserving browser launch and explicit pair commands. Synthetic logging and existing runtime integration fixtures prove both paths."
+      "scope": "Foreground and service startup advertise the listening address and explicit pair command without issuing a pairing credential. Startup console and structured logs withhold pairing credentials and token-bearing URLs while preserving browser launch. The shared CLI edit updates serve help, and existing startup tests retain foreground and service coverage."
+    },
+    {
+      "id": "pairing-exchange",
+      "tests": ["apps/server/src/jones/pairingExchange.test.ts"],
+      "scope": "One-time grant consumption commits with browser session or access token issuance and applicable Connect trust writes. The accepted shared auth integration retains existing grant checks, session methods, and Connect revocation serialization. The grant store publishes changes after commit, and Jones integration tests exercise retry, expiry, revocation, and concurrent exchange."
     },
     {
       "id": "launcher-commit-diagnostics",
