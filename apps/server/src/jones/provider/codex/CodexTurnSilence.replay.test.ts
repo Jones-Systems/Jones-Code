@@ -163,7 +163,7 @@ it.effect("fails a turn that Codex acknowledged and then never spoke on again", 
               ? { ...step, await: false, key: "run:1" }
               : step,
           ),
-        { type: "await_run_status", threadId, runId: runId as never, status: "running" },
+        { type: "await_run_steerable", threadId, runId: runId as never },
         { type: "advance_clock", duration: SILENCE },
         { type: "await_run_status", threadId, runId: runId as never, status: "failed" },
       ],
