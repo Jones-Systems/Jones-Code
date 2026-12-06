@@ -5,16 +5,22 @@ import * as NodeURL from "node:url";
 
 import { isEntrypoint } from "./entrypoint.ts";
 
+type SeaEntry = "binMain.mjs" | "serverComputeWorker.mjs";
+const seaEntries: ReadonlySet<string> = new Set<SeaEntry>([
+  "binMain.mjs",
+  "serverComputeWorker.mjs",
+]);
+
 // Keep the executable's module URL so embedded entries resolve their installed assets beside it.
-function loadSeaEntry<T>(asset: "binMain.mjs" | "serverComputeWorker.mjs"): T {
+function loadSeaEntry<T>(entry: SeaEntry): T {
   const require = NodeModule.createRequire(import.meta.url);
   // require() resolves links in the executable path, such as a Windows junction.
   const cliUrl = NodeURL.pathToFileURL(require.resolve(process.execPath)).href;
   // The CLI's chunks are assets that appear to sit beside the executable. The hooks stay
   // registered because the CLI imports most of its chunks lazily.
-  const assets = new Map([[cliUrl, "binMain.mjs"]]);
+  const assets = new Map<string, string>([[cliUrl, entry]]);
   for (const key of NodeSea.getAssetKeys()) {
-    if (key !== "binMain.mjs") assets.set(new URL(key, cliUrl).href, key);
+    if (!seaEntries.has(key)) assets.set(new URL(key, cliUrl).href, key);
   }
   NodeModule.registerHooks({
     resolve(specifier, context, next) {
@@ -36,12 +42,14 @@ function loadSeaEntry<T>(asset: "binMain.mjs" | "serverComputeWorker.mjs"): T {
       };
     },
   });
-  return require(process.execPath) as typeof import("./binMain.ts");
+  return require(process.execPath) as T;
 }
 
 // Keep the CLI outside the launcher's module graph.
 async function loadCliMain(): Promise<typeof import("./binMain.ts")> {
-  return NodeSea.isSea() ? loadSeaEntry("binMain.mjs") : import("./binMain.ts");
+  return NodeSea.isSea()
+    ? loadSeaEntry<typeof import("./binMain.ts")>("binMain.mjs")
+    : import("./binMain.ts");
 }
 
 function ignoreOutputError(): void {}

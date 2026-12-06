@@ -6,9 +6,12 @@ import * as NodePath from "node:path";
 import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { afterAll, assert, describe, it } from "@effect/vitest";
+import * as ByteSize from "effect/ByteSize";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Sink from "effect/Sink";
@@ -16,7 +19,13 @@ import * as Stream from "effect/Stream";
 import { Command } from "effect/cli";
 import { ChildProcessSpawner } from "effect/process";
 
-import { createDevRunnerEnv, resolveModePortOffsets, runDevRunnerWithInput } from "./dev-runner.ts";
+import {
+  createDevRunnerEnv,
+  DEFAULT_T3_HOME,
+  devRunnerCli,
+  resolveModePortOffsets,
+  runDevRunnerWithInput,
+} from "./dev-runner.ts";
 
 const emptyConfigLayer = ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }));
 const netServiceLayer = Layer.succeed(NetService.NetService, {
@@ -165,6 +174,163 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(optedIn.T3CODE_TELEMETRY_ENABLED, "true");
       }),
     );
+
+    it.effect("strips inherited live voice and queue variables and logs names only", () =>
+      Effect.gen(function* () {
+        const names = [
+          "T3CODE_VOICE_REVIEW_BROKER_URL",
+          "T3CODE_VOICE_REVIEW_REVIEWER_TOKEN_FILE",
+          "T3CODE_VOICE_REVIEW_SOURCE_ID",
+          "T3CODE_VOICE_REVIEW_NATIVE_BINDING",
+          "T3CODE_VOICE_REVIEW_ALLOWED_SESSION_IDS",
+          "T3CODE_VOICE_REVIEW_ALLOWED_DPOP_IDENTITIES",
+          "T3CODE_WORK_QUEUE_METADATA_PATH",
+          "T3CODE_WORK_QUEUE_METADATA_QUEUE_ID",
+          "T3CODE_WORK_QUEUE_METADATA_HOST_ID",
+          "T3CODE_WORK_QUEUE_METADATA_ENVIRONMENT_REF",
+          "T3CODE_WORK_QUEUE_METADATA_EXPORTER_INSTANCE_ID",
+          "T3CODE_WORK_QUEUE_METADATA_MAX_AGE_MS",
+        ] as const;
+        // Synthetic stand-ins for live values, including a loopback URL and a path that the
+        // fixture rule would accept if the home allowed it.
+        const baseEnv: Record<string, string> = { UNRELATED_SETTING: "kept" };
+        for (const name of names) baseEnv[name] = `synthetic-sentinel-${name}`;
+        baseEnv.T3CODE_VOICE_REVIEW_BROKER_URL = "http://127.0.0.1:1";
+        const lines: string[] = [];
+
+        const env = yield* createDevRunnerEnv({
+          mode: "dev",
+          baseEnv,
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          browser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        }).pipe(
+          Effect.provide(
+            Logger.layer([Logger.make((options) => void lines.push(String(options.message)))]),
+          ),
+        );
+
+        for (const name of names) assert.equal(env[name], undefined, name);
+        assert.equal(env.UNRELATED_SETTING, "kept");
+        const logged = lines.join("\n");
+        for (const name of names) assert.include(logged, name);
+        assert.notInclude(logged, "synthetic-sentinel");
+        assert.notInclude(logged, "127.0.0.1");
+      }),
+    );
+
+    describe("voice and queue fixture home", () => {
+      const makeAccountHome = Effect.acquireRelease(
+        Effect.sync(() =>
+          NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-devrunner-voice-")),
+        ),
+        (home) => Effect.sync(() => NodeFS.rmSync(home, { recursive: true, force: true })),
+      );
+
+      const envFor = (input: {
+        readonly accountHome: string;
+        readonly valuesHome: string;
+        readonly t3Home: string | undefined;
+        readonly t3HomeFromFlag: boolean | undefined;
+      }) =>
+        createDevRunnerEnv({
+          mode: "dev",
+          baseEnv: voiceQueueFixtureEnv(input.valuesHome),
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: input.t3Home,
+          t3HomeFromFlag: input.t3HomeFromFlag,
+          browser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, input.accountHome));
+
+      it.effect("removes them when --home-dir names the live ~/.t3", () =>
+        Effect.gen(function* () {
+          const accountHome = yield* makeAccountHome;
+          const liveHome = NodePath.join(accountHome, ".t3");
+          writeVoiceQueueFixture(liveHome);
+
+          const env = yield* envFor({
+            accountHome,
+            valuesHome: liveHome,
+            t3Home: liveHome,
+            t3HomeFromFlag: true,
+          });
+
+          assert.equal(env.T3CODE_HOME, undefined);
+          assert.deepEqual(voiceQueueSurvivors(env), []);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("keeps a fixture under a non-live --home-dir, without the identity bindings", () =>
+        Effect.gen(function* () {
+          const accountHome = yield* makeAccountHome;
+          const explicitHome = NodePath.join(accountHome, "explicit-home");
+          writeVoiceQueueFixture(explicitHome);
+
+          const env = yield* envFor({
+            accountHome,
+            valuesHome: explicitHome,
+            t3Home: explicitHome,
+            t3HomeFromFlag: true,
+          });
+
+          assert.equal(env.T3CODE_HOME, explicitHome);
+          assert.deepEqual(voiceQueueSurvivors(env), [...VOICE_QUEUE_FIXTURE_NAMES]);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("removes them for a home that did not come from --home-dir", () =>
+        Effect.gen(function* () {
+          const accountHome = yield* makeAccountHome;
+          // A worktree default or an ambient T3CODE_HOME reaches createDevRunnerEnv as t3Home.
+          const selectedHome = NodePath.join(accountHome, "worktree", ".t3");
+          writeVoiceQueueFixture(selectedHome);
+
+          for (const t3HomeFromFlag of [undefined, false]) {
+            const env = yield* envFor({
+              accountHome,
+              valuesHome: selectedHome,
+              t3Home: selectedHome,
+              t3HomeFromFlag,
+            });
+
+            assert.equal(env.T3CODE_HOME, selectedHome);
+            assert.deepEqual(voiceQueueSurvivors(env), [], String(t3HomeFromFlag));
+          }
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("removes them for the implicit default home", () =>
+        Effect.gen(function* () {
+          const accountHome = yield* makeAccountHome;
+          // Paths only: nothing is written to, or read from, the default home.
+          const defaultHome = yield* DEFAULT_T3_HOME;
+
+          for (const t3HomeFromFlag of [undefined, true]) {
+            const env = yield* envFor({
+              accountHome,
+              valuesHome: defaultHome,
+              t3Home: undefined,
+              t3HomeFromFlag,
+            });
+
+            assert.equal(env.T3CODE_HOME, undefined);
+            assert.deepEqual(voiceQueueSurvivors(env), [], String(t3HomeFromFlag));
+          }
+        }).pipe(Effect.scoped),
+      );
+    });
 
     it.effect.each(["dev"] as const)("leaves the client backend URLs unset in %s mode", (mode) =>
       Effect.gen(function* () {
@@ -414,6 +580,62 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           return captured ?? {};
         });
 
+      const spawnedHome = (input: {
+        readonly t3Home: string | undefined;
+        readonly cwd: string;
+        readonly ambientHome: string | undefined;
+      }) => Effect.map(spawnedEnv(input), (env) => env.T3CODE_HOME);
+
+      const makeMainCheckout = Effect.acquireRelease(
+        Effect.sync(() => {
+          const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-devrunner-main-"));
+          // A .git directory is a main checkout, so the worktree default does not apply.
+          NodeFS.mkdirSync(NodePath.join(root, ".git"));
+          return root;
+        }),
+        (root) => Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true })),
+      );
+
+      it.effect("passes voice and queue fixture values only for an explicit --home-dir", () =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const root = yield* makeWorktree;
+          const explicitHome = path.join(path.resolve(root), "explicit-home");
+          writeVoiceQueueFixture(explicitHome);
+          const explicit = yield* spawnedEnv({
+            t3Home: explicitHome,
+            cwd: root,
+            ambientHome: undefined,
+            inheritedEnv: voiceQueueFixtureEnv(explicitHome),
+          });
+          assert.equal(explicit.T3CODE_HOME, explicitHome);
+          assert.deepEqual(voiceQueueSurvivors(explicit), [...VOICE_QUEUE_FIXTURE_NAMES]);
+
+          const worktreeHome = path.join(path.resolve(root), ".t3");
+          writeVoiceQueueFixture(worktreeHome);
+          const worktreeDefault = yield* spawnedEnv({
+            t3Home: undefined,
+            cwd: root,
+            ambientHome: undefined,
+            inheritedEnv: voiceQueueFixtureEnv(worktreeHome),
+          });
+          assert.equal(worktreeDefault.T3CODE_HOME, worktreeHome);
+          assert.deepEqual(voiceQueueSurvivors(worktreeDefault), []);
+
+          const checkout = yield* makeMainCheckout;
+          const ambientHome = path.join(path.resolve(checkout), "ambient-home");
+          writeVoiceQueueFixture(ambientHome);
+          const ambient = yield* spawnedEnv({
+            t3Home: undefined,
+            cwd: checkout,
+            ambientHome,
+            inheritedEnv: voiceQueueFixtureEnv(ambientHome),
+          });
+          assert.equal(ambient.T3CODE_HOME, ambientHome);
+          assert.deepEqual(voiceQueueSurvivors(ambient), []);
+        }).pipe(Effect.scoped),
+      );
+
       it.effect("prefers the worktree .t3 over an ambient T3CODE_HOME", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;
@@ -476,6 +698,212 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           }
         }).pipe(Effect.scoped),
       );
+
+      it.effect.each([
+        { sourceBytes: 500 * 1024 * 1024 - 1, shouldSeed: true },
+        { sourceBytes: 500 * 1024 * 1024, shouldSeed: true },
+        { sourceBytes: 500 * 1024 * 1024 + 1, shouldSeed: false },
+      ])(
+        "checks source size before seeding an empty worktree: $sourceBytes bytes",
+        ({ sourceBytes, shouldSeed }) =>
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const root = yield* makeWorktree;
+            const home = path.join(root, "home");
+            const source = path.join(home, ".t3", "userdata", "statev2.sqlite");
+            NodeFS.mkdirSync(path.dirname(source), { recursive: true });
+            NodeFS.writeFileSync(source, "");
+            const spawned: Array<ReadonlyArray<string>> = [];
+            const warnings: Array<string> = [];
+            const spawnerLayer = Layer.succeed(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make((command) => {
+                spawned.push((command as unknown as { readonly args: ReadonlyArray<string> }).args);
+                return Effect.succeed(mockProcess(0));
+              }),
+            );
+
+            yield* runDevRunnerWithInput({ ...devServerInput, t3Home: undefined, seed: true }).pipe(
+              Effect.provide([
+                emptyConfigLayer,
+                netServiceLayer,
+                spawnerLayer,
+                Logger.layer([
+                  Logger.make((options) => {
+                    if (options.logLevel === "Warn") warnings.push(String(options.message));
+                  }),
+                ]),
+              ]),
+              Effect.provideService(FileSystem.FileSystem, {
+                ...fs,
+                stat: (file) =>
+                  fs
+                    .stat(file)
+                    .pipe(
+                      Effect.map((info) =>
+                        file === source ? { ...info, size: ByteSize.bytes(sourceBytes) } : info,
+                      ),
+                    ),
+              }),
+              Effect.provideService(HostProcess.Platform, "linux"),
+              Effect.provideService(HostProcess.WorkingDirectory, root),
+              Effect.provideService(HostProcess.HomeDirectory, home),
+              Effect.provideService(HostProcess.Environment, {}),
+            );
+
+            assert.equal(
+              spawned.some((args) => args.some((arg) => arg.endsWith("migrate-dev-db.ts"))),
+              shouldSeed,
+            );
+            assert.deepStrictEqual(spawned.at(-1), [
+              "run",
+              "--filter=t3",
+              "dev",
+              ...devServerInput.runArgs,
+            ]);
+            if (shouldSeed) {
+              assert.deepStrictEqual(warnings, []);
+            } else {
+              assert.lengthOf(warnings, 1);
+              assert.include(warnings[0]!, source);
+              assert.include(warnings[0]!, "skipping automatic database seeding");
+              assert.include(warnings[0]!, "vp run migrate-dev-db");
+            }
+          }).pipe(Effect.scoped),
+      );
+
+      it.effect.each([
+        { name: "default startup", args: [], env: {}, seed: false },
+        { name: "explicit flag opt-in", args: ["--seed"], env: {}, seed: true },
+        { name: "environment opt-in", args: [], env: { T3CODE_DEV_SEED: "1" }, seed: true },
+        { name: "environment opt-out", args: [], env: { T3CODE_DEV_SEED: "0" }, seed: false },
+        {
+          name: "flag opt-in overrides environment fallback",
+          args: ["--seed"],
+          env: { T3CODE_DEV_SEED: "0" },
+          seed: true,
+        },
+        {
+          name: "flag opt-out overrides environment opt-in",
+          args: ["--no-seed"],
+          env: { T3CODE_DEV_SEED: "1" },
+          seed: false,
+        },
+        {
+          name: "explicit isolated home is not auto-seeded",
+          args: ["--seed"],
+          env: {},
+          seed: false,
+          explicitHome: true,
+        },
+        { name: "dry run with opt-in", args: ["--seed", "--dry-run"], env: {}, seed: false },
+        {
+          name: "existing V1 data with opt-in",
+          args: ["--seed"],
+          env: {},
+          seed: false,
+          existingDatabase: "state.sqlite",
+        },
+        {
+          name: "existing V2 data with opt-in",
+          args: ["--seed"],
+          env: {},
+          seed: false,
+          existingDatabase: "statev2.sqlite",
+        },
+      ])("Jones seed privacy: $name", (scenario) =>
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+          const root = yield* makeWorktree;
+          const home = path.join(root, "synthetic-home");
+          const privateRoot = path.join(home, ".t3");
+          const source = path.join(privateRoot, "userdata", "statev2.sqlite");
+          NodeFS.mkdirSync(path.dirname(source), { recursive: true });
+          NodeFS.writeFileSync(source, "synthetic-source-unchanged");
+          const existingDatabase =
+            "existingDatabase" in scenario && scenario.existingDatabase
+              ? path.join(root, ".t3", "userdata", scenario.existingDatabase)
+              : undefined;
+          if (existingDatabase !== undefined) {
+            NodeFS.mkdirSync(path.dirname(existingDatabase), { recursive: true });
+            NodeFS.writeFileSync(existingDatabase, "existing-worktree-data");
+          }
+          const sourceAccesses: string[] = [];
+          const observe = (file: string) => {
+            if (file === privateRoot || file.startsWith(`${privateRoot}${path.sep}`)) {
+              sourceAccesses.push(file);
+            }
+          };
+          const observedFs: FileSystem.FileSystem = {
+            ...fs,
+            exists: (file) => {
+              observe(file);
+              return fs.exists(file);
+            },
+            stat: (file) => {
+              observe(file);
+              return fs.stat(file);
+            },
+            readFile: (file) => {
+              observe(file);
+              return fs.readFile(file);
+            },
+            readFileString: (file, encoding) => {
+              observe(file);
+              return fs.readFileString(file, encoding);
+            },
+          };
+          const spawned: Array<ReadonlyArray<string>> = [];
+          const spawnerLayer = Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) => {
+              spawned.push((command as unknown as { readonly args: ReadonlyArray<string> }).args);
+              return Effect.succeed(mockProcess(0));
+            }),
+          );
+          const args = ["dev:server", "--port", "13773", ...scenario.args];
+          if ("explicitHome" in scenario) {
+            args.push("--home-dir", path.join(root, "isolated-destination"));
+          }
+          yield* Command.runWith(devRunnerCli, { version: "0.0.0" })(args).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                ConfigProvider.layer(ConfigProvider.fromEnv({ env: scenario.env })),
+                netServiceLayer,
+                spawnerLayer,
+              ),
+            ),
+            Effect.provideService(FileSystem.FileSystem, observedFs),
+            Effect.provideService(HostProcess.Platform, "linux"),
+            Effect.provideService(HostProcess.WorkingDirectory, root),
+            Effect.provideService(HostProcess.HomeDirectory, home),
+            Effect.provideService(HostProcess.Environment, scenario.env),
+          );
+          const seedCommands = spawned.filter((args) =>
+            args.some((arg) => arg.endsWith("migrate-dev-db.ts")),
+          );
+          if (scenario.seed) {
+            assert.deepStrictEqual(sourceAccesses, [source]);
+            assert.equal(seedCommands.length, 1);
+            assert.deepStrictEqual(seedCommands[0]?.slice(1), [
+              "--base-dir",
+              path.join(root, ".t3"),
+              "--source",
+              source,
+            ]);
+          } else {
+            assert.deepStrictEqual(sourceAccesses, []);
+            assert.deepStrictEqual(seedCommands, []);
+          }
+          assert.equal(NodeFS.readFileSync(source, "utf8"), "synthetic-source-unchanged");
+          if (existingDatabase !== undefined) {
+            assert.equal(NodeFS.readFileSync(existingDatabase, "utf8"), "existing-worktree-data");
+          }
+        }).pipe(Effect.scoped),
+      );
+
     });
   });
 });

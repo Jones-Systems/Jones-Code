@@ -7,10 +7,11 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { createPackageWithOptions, extractFile } from "@electron/asar";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
@@ -23,17 +24,29 @@ import {
   buildDesktopBundles,
   BundleNotSelfContainedError,
   BuildCommandFailedError,
+  DesktopBuildDependencyResolutionError,
+  DesktopMacAdHocSigningConflictError,
+  MAC_AD_HOC_SIGNING,
   readWorkspaceConfig,
   createBuildConfig,
   createStagePatchedDependencies,
   createStageWorkspaceConfig,
   DESKTOP_FILE_EXCLUSIONS,
+  DESKTOP_EXTRA_RESOURCES,
+  MAC_APPLE_SPEECH_EXTRA_RESOURCES,
   packWindowsServerAsar,
   renderMacPasskeyEntitlements,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
   resolveMergedStageDependencies,
+  resolveDesktopRuntimeDependencies,
+  planDesktopStageDependencies,
+  resolveFffNativeDependencies,
+  resolveDesktopBuildIconAssets,
+  resolveDesktopProductName,
+  resolveDesktopUpdateChannel,
+  resolveDesktopWebAssetBrand,
   stageWslRuntimeArchive,
   validateLinuxPackagedPayload,
   validateMacPackagedPayload,
@@ -62,7 +75,39 @@ import { BRAND_ASSET_PATHS } from "./lib/brand-assets.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
-// Keeps pnpm from auto-installing TypeScript, a types-only peer, into the app.
+const readCommittedDesktopStageInputs = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const repoRoot = yield* path.fromFileUrl(new URL("../", import.meta.url));
+  const decodeManifest = Schema.decodeEffect(
+    Schema.fromJsonString(
+      Schema.Struct({ dependencies: Schema.Record(Schema.String, Schema.String) }),
+    ),
+  );
+  const server = yield* decodeManifest(
+    yield* fs.readFileString(path.join(repoRoot, "apps/server/package.json")),
+  );
+  const desktop = yield* decodeManifest(
+    yield* fs.readFileString(path.join(repoRoot, "apps/desktop/package.json")),
+  );
+  const workspace = yield* readWorkspaceConfig();
+  const catalog = workspace.catalog ?? {};
+  const fffNodeVersion = server.dependencies["@ff-labs/fff-node"];
+  if (!fffNodeVersion) {
+    return yield* new DesktopBuildDependencyResolutionError({
+      kind: "server-production",
+      manifestPath: "apps/server/package.json",
+      cause: "Missing committed @ff-labs/fff-node version.",
+    });
+  }
+  return {
+    serverDependencies: resolveCatalogDependencies(server.dependencies, catalog, "apps/server"),
+    desktopDependencies: resolveDesktopRuntimeDependencies(desktop.dependencies, catalog),
+    fffNodeVersion,
+    workspace,
+    lockfile: yield* fs.readFileString(path.join(repoRoot, "pnpm-lock.yaml")),
+  };
+});
 
 const makeLinuxCliArchiveFixture = Effect.fn("test.makeLinuxCliArchiveFixture")(function* (input: {
   readonly root: string;
@@ -245,6 +290,36 @@ const makeLinuxPackagedAppFixture = Effect.fn("test.makeLinuxPackagedAppFixture"
 );
 
 it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
+  it("resolves the dedicated nightly updater channel from nightly versions", () => {
+    assert.equal(resolveDesktopUpdateChannel("0.0.17-nightly.20260413.42"), "nightly");
+    assert.equal(resolveDesktopUpdateChannel("0.0.17"), "latest");
+  });
+
+  it("keeps the Jones Code app name across release channels", () => {
+    assert.equal(resolveDesktopProductName("0.1.0"), "Jones Code");
+    assert.equal(resolveDesktopProductName("0.0.17-nightly.20260413.42"), "Jones Code");
+    assert.equal(resolveDesktopProductName("0.0.44-preview.20261002.36963972634"), "Jones Code");
+  });
+
+  it("keeps the JC Mac icon while selecting channel artwork for other platforms", () => {
+    assert.deepStrictEqual(resolveDesktopBuildIconAssets("0.0.17"), {
+      macIconPng: BRAND_ASSET_PATHS.jonesMacIconPng,
+      linuxIconPng: BRAND_ASSET_PATHS.productionLinuxIconPng,
+      windowsIconIco: BRAND_ASSET_PATHS.productionWindowsIconIco,
+    });
+
+    assert.deepStrictEqual(resolveDesktopBuildIconAssets("0.0.17-nightly.20260413.42"), {
+      macIconPng: BRAND_ASSET_PATHS.jonesMacIconPng,
+      linuxIconPng: BRAND_ASSET_PATHS.nightlyLinuxIconPng,
+      windowsIconIco: BRAND_ASSET_PATHS.nightlyWindowsIconIco,
+    });
+  });
+
+  it("switches the bundled splash and favicon branding for nightly versions", () => {
+    assert.equal(resolveDesktopWebAssetBrand("0.0.17"), "production");
+    assert.equal(resolveDesktopWebAssetBrand("0.0.17-nightly.20260413.42"), "nightly");
+  });
+
   it.effect(
     "builds web, server and desktop with the resolved version, restores changed manifests and preserves edits to matching ones",
     () =>
