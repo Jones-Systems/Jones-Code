@@ -47,9 +47,13 @@ import {
 } from "./dispatcherFailure";
 import { updateDispatcherRecoveries } from "./dispatcherRecoveryStore";
 import { orchestratorRequest } from "./draft";
-import { dispatcherStatus } from "./DispatcherReceipt";
+import {
+  DispatcherReceiptReader,
+  dispatcherRoutingSummary,
+  dispatcherStatus,
+} from "./DispatcherReceipt";
 import { OrchestratorRecoveryNotice } from "./OrchestratorRecoveryNotice";
-import { observedRoutingEvidence } from "./receipts";
+import { observedRoutingEvidence, resolveDispatcherReply } from "./receipts";
 
 interface RetryDispatcher extends ScopedThreadRef {
   readonly modelSelection: ModelSelection;
@@ -59,6 +63,7 @@ interface RetryDispatcher extends ScopedThreadRef {
 }
 
 interface RecoveryActions {
+  readonly composerVisible?: boolean;
   readonly retryDispatcher: () => RetryDispatcher | null;
   readonly onChangeModel: (ref: ScopedThreadRef) => void;
   readonly onChangeDispatcher: () => void;
@@ -399,21 +404,40 @@ function DispatcherFailureCard({
   const retainedFailure =
     runId === undefined || runId === record.runId ? record.failure : undefined;
   const displayedFailure = failure ?? retainedFailure;
-  const failureDetail = failure?.message ?? retainedFailure?.message;
+  const failureDetail = displayedFailure
+    ? failure?.message || retainedFailure?.message || gt("Failure details unavailable.")
+    : undefined;
+  const title = displayedFailure
+    ? gt("Dispatcher failed")
+    : dispatcherStatus(observation?.run?.status ?? null, observation?.run?.startedAt === null, gt);
   return (
     <OrchestratorRecoveryNotice
-      title={
-        displayedFailure
-          ? gt("Dispatcher failed")
-          : dispatcherStatus(
-              observation?.run?.status ?? null,
-              observation?.run?.startedAt === null,
-              gt,
+      title={title}
+      heading={
+        <DispatcherReceiptReader
+          environmentId={record.environmentId}
+          title={title}
+          subtitle={thread?.title}
+          composerVisible={actions.composerVisible}
+          getReply={() =>
+            resolveDispatcherReply(
+              projection,
+              { ...record, requestId: record.routingRequestId },
+              observation?.run,
             )
+          }
+          failure={failureDetail}
+          routingSummary={dispatcherRoutingSummary(
+            destinationCount > 0,
+            calls.map((item) =>
+              observedRoutingEvidence(record.environmentId, record.routingRequestId, item),
+            ),
+            !outcome.canRetry && !record.routingObserved,
+            gt,
+          )}
+        />
       }
-      danger={displayedFailure !== undefined}
       text={record.text}
-      detail={displayedFailure ? (failureDetail ?? gt("Failure details unavailable.")) : undefined}
       actions={[
         ...(outcome.canRetry && !record.retry
           ? [

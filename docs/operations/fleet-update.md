@@ -43,9 +43,12 @@ executable; a backend's command ends with `--bootstrap-fd 3`.
 Run the `t3` commands below as the account that runs Jones Code, with a CLI from
 the checkout that contains the target commit.
 
-1. **Preflight.** Run `t3 jones install doctor`. Continue only when it reports
-   no blocker: no held preparation or cleanup, no attached Jones-owned DMG, and
-   enough free space for the recovery reserve.
+1. **Preflight.** Run `t3 jones install doctor`. Continue only when it exits 0
+   (nothing under **Blocks install** or **Could not inspect**), no Jones-owned
+   DMG is attached, and there is enough free space for the recovery reserve.
+   **Holds cleanup only** means install retention is held: older recovery
+   material is kept, but this install is not blocked. Reconcile its reason
+   before approving retention cleanup.
 2. **Stage.** Run the staging script from a checkout that contains the commit.
    Use `--artifact-dir` for an artifact you have already downloaded.
 

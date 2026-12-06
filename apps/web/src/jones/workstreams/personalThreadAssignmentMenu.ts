@@ -13,8 +13,17 @@ import type { ThreadActionMenuId } from "../../components/threadActionMenu.logic
 import { toastManager } from "../../components/ui/toast";
 import { m } from "../../i18n/messages";
 import { showPersonalAssignment, showPersonalFailure } from "./personalNotifications";
+import { resolveWorkstreamMenuIconImages } from "./workstreamNameIconMenuImages";
+import type { WorkstreamNameIconProject } from "./WorkstreamNameIconPicker";
 
 import type { PlacementWrite } from "./personalPlacementOperation";
+
+export function resolvePersonalWorkstreamMenuIcons(
+  state: PersonalWorkstreamsState,
+  projects: readonly WorkstreamNameIconProject[],
+): Promise<ReadonlyMap<string, string>> {
+  return resolveWorkstreamMenuIconImages(openPersonalWorkstreams(state), projects);
+}
 
 type AssignableThread = PersonalThreadRef & Partial<Pick<EnvironmentThreadShell, "pinnedAt">>;
 
@@ -95,9 +104,9 @@ export function personalThreadAssignmentMenu(input: {
   additionalThreads?: readonly AssignableThread[];
   canOperate: () => boolean;
   openPicker: () => void;
-  iconImagesByProjectKey?: ReadonlyMap<string, string>;
+  iconImages?: ReadonlyMap<string, string>;
 }) {
-  const { controller, state, thread, canOperate, openPicker, iconImagesByProjectKey } = input;
+  const { controller, state, thread, canOperate, openPicker, iconImages } = input;
   const threads = [thread, ...(input.additionalThreads ?? [])];
   const canAssign = () => canOperate() && threads.every((item) => controller.canAssign(item));
   const disabled = !canAssign();
@@ -117,14 +126,13 @@ export function personalThreadAssignmentMenu(input: {
       disabled,
     },
     ...workstreams.map((item) => {
-      const projectKey = item.nameIcon?.projectKey;
-      const iconImage = projectKey ? iconImagesByProjectKey?.get(projectKey) : undefined;
+      const iconImage = iconImages?.get(item.id);
       return {
         id: `assign-workstream:group:${item.id}` as const,
         label: item.name,
         checked: visibleIds.every((id) => id === item.id),
         disabled,
-        ...(iconImage ? { iconImage } : {}),
+        ...(iconImage === undefined ? {} : { iconImage }),
       };
     }),
     {

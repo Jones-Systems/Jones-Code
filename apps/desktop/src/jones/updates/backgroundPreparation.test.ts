@@ -147,7 +147,10 @@ function memoryStore(initial?: BackgroundPreparationRecord) {
   return { state, store };
 }
 
-function harness(initial?: BackgroundPreparationRecord) {
+function harness(
+  initial?: BackgroundPreparationRecord,
+  historicalHandles?: () => Promise<ReadonlyArray<string>>,
+) {
   const clock = { now: 1_000_000 };
   const controller = new FakeController();
   const { state, store } = memoryStore(initial);
@@ -162,6 +165,7 @@ function harness(initial?: BackgroundPreparationRecord) {
     now: () => clock.now,
     settleMs: SETTLE,
     backoffMs: BACKOFF,
+    ...(historicalHandles === undefined ? {} : { historicalHandles }),
     reclaim: async (handle) => {
       reclaims.push(handle);
       if (reclaim.fails) throw new Error("Payload removal failed.");
@@ -336,6 +340,49 @@ describe("JonesBackgroundPreparation", () => {
     await h.background.idle();
     expect(h.reclaims).toEqual(["9".repeat(64)]);
     expect(h.store.record?.unreclaimed).toEqual([]);
+  });
+
+  it("sweeps at most four historical stages per run, skipping staged, ledgered and delayed handles", async () => {
+    const ledgered = "9".repeat(64);
+    const historical = ["1", "2", "3", "4", "5", "6", "9"].map((digit) => digit.repeat(64));
+    const h = harness({ enabled: false, unreclaimed: [ledgered] }, async () => historical);
+    h.controller.stage(build(1));
+    h.reclaim.result = { status: "referenced" };
+    await h.background.start();
+    await h.background.idle();
+    // The ledgered handle is retried first; "1"… is the staged build and is never offered.
+    expect(h.reclaims).toEqual([ledgered, ...["2", "3", "4", "5"].map((d) => d.repeat(64))]);
+    h.reclaims.length = 0;
+    await h.background.tick();
+    // Referenced handles back off; the next run offers only the rest within the bound.
+    expect(h.reclaims).toEqual(["6".repeat(64)]);
+    h.reclaims.length = 0;
+    h.reclaim.result = { status: "reclaimed", bytes: 1 };
+    h.clock.now += 60 * 60_000;
+    await h.background.tick();
+    expect(h.reclaims).toEqual([ledgered, ...["2", "3", "4", "5"].map((d) => d.repeat(64))]);
+    expect(h.store.record?.unreclaimed).toEqual([]);
+    h.background.close();
+  });
+
+  it("treats an unreadable historical listing as nothing to sweep", async () => {
+    const h = harness({ enabled: false, unreclaimed: [] }, async () => {
+      throw new Error("Unreadable staging root.");
+    });
+    await h.background.start();
+    await h.background.idle();
+    expect(h.reclaims).toEqual([]);
+    expect(h.controller.status).toEqual({ enabled: false, phase: "off" });
+    h.background.close();
+  });
+
+  it("offers no historical stage while an install holds the controller", async () => {
+    const h = harness({ enabled: false, unreclaimed: [] }, async () => ["2".repeat(64)]);
+    h.controller.preparationHold = { kind: "install" };
+    await h.background.start();
+    await h.background.idle();
+    expect(h.reclaims).toEqual([]);
+    h.background.close();
   });
 
   it("pins an accepted install's stage and names the newer build it is holding back", async () => {

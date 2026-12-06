@@ -1,5 +1,5 @@
 import { LayersIcon } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { openPersonalWorkstreams } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { ComposerContextLabel } from "../../components/ComposerContextLabel";
@@ -13,8 +13,11 @@ import {
   MenuTrigger,
 } from "../../components/ui/menu";
 import { Separator } from "../../components/ui/separator";
-import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
+import {
+  findWorkstreamNameIconProject,
+  useWorkstreamNameIconProjects,
+} from "../workstreams/workstreamNameIconMenuImages";
 import { availableComposerWorkstreams } from "./newThreadWorkstream";
 
 const NO_WORKSTREAM = "";
@@ -33,11 +36,7 @@ export function NewThreadWorkstreamPicker({
   showContextDivider?: boolean;
 }) {
   const { state } = usePersonalWorkstreams();
-  const projectGroups = useSidebarProjectGroups();
-  const projectByKey = useMemo(
-    () => new Map(projectGroups.map((group) => [group.projectKey, group])),
-    [projectGroups],
-  );
+  const nameIconProjects = useWorkstreamNameIconProjects();
   const [menuOpenedAt, setMenuOpenedAt] = useState(Date.now);
   const environment = state.environments.find((entry) => entry.environmentId === environmentId);
   const canAssign = environment?.confirmed === true && environment.status === "ready";
@@ -47,9 +46,7 @@ export function NewThreadWorkstreamPicker({
   if (!canAssign && value === null) return null;
 
   const selected = state.workstreams.find(({ id }) => id === value);
-  const selectedIconProject = selected?.nameIcon?.projectKey
-    ? projectByKey.get(selected.nameIcon.projectKey)
-    : undefined;
+  const selectedIconProject = findWorkstreamNameIconProject(nameIconProjects, selected);
   const label = selected?.name ?? (value === null ? "Workstream" : "Unavailable Workstream");
   return (
     <div className="flex min-w-0 max-w-[38%] flex-initial items-center gap-1">
@@ -84,17 +81,13 @@ export function NewThreadWorkstreamPicker({
               No Workstream
             </MenuRadioItem>
             {options.map((workstream) => {
-              const iconProject = workstream.nameIcon?.projectKey
-                ? projectByKey.get(workstream.nameIcon.projectKey)
-                : undefined;
+              const iconProject = findWorkstreamNameIconProject(nameIconProjects, workstream);
               return (
                 <MenuRadioItem key={workstream.id} value={workstream.id} closeOnClick>
-                  <span className="flex min-w-0 items-center gap-1.5">
-                    {iconProject ? (
-                      <ProjectFavicon project={iconProject} className="size-3.5 shrink-0" />
-                    ) : null}
-                    <span className="truncate">{workstream.name}</span>
-                  </span>
+                  {iconProject ? (
+                    <ProjectFavicon project={iconProject} className="size-3.5 shrink-0" />
+                  ) : null}
+                  {workstream.name}
                 </MenuRadioItem>
               );
             })}

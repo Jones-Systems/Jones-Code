@@ -497,6 +497,11 @@
       "scope": "The advisory Linux pilot compares a cold and restored weighted shard with the required fresh run. Per-file Vite+ tasks can optionally declare their case reports as cache outputs. The existing upstream task fixture proves report replay, dependency invalidation and failure propagation. The Jones evidence adapter compares file and case identities, keeps transfer evidence fresh, and audits a hit without caching."
     },
     {
+      "id": "jones-update-qualification-gates",
+      "tests": ["scripts/jones/ci/update-qualification-gates.node-test.mjs"],
+      "scope": "Every Jones-owned module imported by the install and update entry points selects the update qualification workflow, its macOS gate and, for the renderer fixture's imports, its Preview gate. The test parses the three path gates from the workflow and walks Jones-owned imports, stopping at listed shared infrastructure. It runs in the required Test job."
+    },
+    {
       "id": "jones-pr-cache-capacity",
       "tests": ["scripts/jones/ci/pr-cache-capacity.node-test.mjs"],
       "scope": "A default-branch Actions workflow frees space below the included cache cap by evicting least recently used PR archives first. Policy tests cover paginated inventory, exact deletion IDs, shared archive protection, and refusal on incomplete evidence."
@@ -851,6 +856,7 @@
       "tests": [
         "apps/desktop/src/jones/updates/backgroundPreparationPolicy.test.ts",
         "apps/desktop/src/jones/updates/backgroundPreparation.test.ts",
+        "apps/desktop/src/jones/updates/stageSweep.test.ts",
         "apps/desktop/src/jones/updates/stagingJobs.test.ts",
         "apps/desktop/src/jones/updates/stagingWorkerClient.test.ts",
         "apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts",
@@ -3219,6 +3225,7 @@
         "apps/desktop/src/jones/updates/backgroundPreparation.test.ts",
         "apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts",
         "apps/desktop/src/jones/updates/jonesNativePreparation.test.ts",
+        "apps/desktop/src/jones/updates/installStageTotality.test.ts",
         "apps/desktop/src/jones/updates/jonesNativeRecovery.test.ts",
         "apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts",
         "apps/desktop/src/jones/updates/preloadInstall.test.ts",
@@ -3239,6 +3246,7 @@
         "apps/server/src/jones/updates/followerPolicy.test.ts",
         "apps/server/src/jones/updates/http.test.ts",
         "apps/server/src/jones/updates/installDoctorCli.test.ts",
+        "apps/server/src/jones/updates/installDoctorFindings.test.ts",
         "apps/server/src/jones/updates/installRecoveryCli.test.ts",
         "apps/server/src/jones/updates/operations/cleanupReview.test.ts",
         "apps/server/src/jones/updates/operations/ledger.test.ts",
@@ -3704,12 +3712,14 @@
       "id": "install-retention",
       "tests": [
         "apps/desktop/src/jones/updates/installRetention.test.ts",
+        "apps/desktop/src/jones/updates/installRetentionGc.test.ts",
         "scripts/jones/updates/install-retention.node-test.mjs",
         "apps/desktop/src/jones/updates/stagingJobs.test.ts",
+        "apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts",
         "packages/contracts/src/settings.test.ts",
         "apps/web/src/components/settings/StorageSettings.browser.test.tsx"
       ],
-      "scope": "C10 manual-install transitive recovery closure, exact-plan retention under the existing activation/admission/startup lock, per-candidate identity and generation comparison, durable intent and held partial effects. Retained external app bundles and launcher generations remain held for unknown consumers. Shared settings/schema/UI edits add propose-default and explicit retire plus optional capability negotiation. The small launcher hooks only publish bounded proposals under launcher ownership and the staging lock. No next-install admission relaxation, native receipt rewrite, runtime adoption, operational disposal authority or external bundle removal. Protocol fixtures use real source functions and CLI contention with synthetic native boundaries; Node/Python source evidence is distinct from packaged macOS acceptance."
+      "scope": "C10 manual-install transitive recovery closure, exact-plan retention under the existing activation/admission/startup lock, per-candidate identity and generation comparison, durable intent and held partial effects. Retained external app bundles and launcher generations remain held for unknown consumers. Shared settings/schema/UI edits add propose-default and explicit retire plus optional capability negotiation. The small launcher hooks only publish bounded proposals under launcher ownership and the staging lock. No next-install admission relaxation or runtime adoption. R1 adds bounded external bundle retirement only for launched manual receipts strictly older than the intact newest rollback pair and outside every material pin, with a durable per-receipt audit sidecar instead of a receipt rewrite; their database copies retire through the existing exact-plan database route. Automatic post-start GC approves only the helper-published plan by SHA-256 and only under explicit retire; holds and failures are recorded diagnostics. Native disk preflight reports free space, live database, candidate app and clone/copy budgets with a plain-English capacity warning. Protocol fixtures use real source functions and CLI contention with synthetic native boundaries; Node/Python source evidence is distinct from packaged macOS acceptance."
     },
     {
       "id": "conversation-workspace",
@@ -3875,6 +3885,7 @@
         "apps/server/src/jones/workstreams/personal/service.test.ts",
         "apps/server/src/jones/workstreamsLegacyHttp.test.ts",
         "apps/web/src/jones/workstreams/personalNative.browser.test.tsx",
+        "apps/web/src/jones/workstreams/workstreamNameIconMenuImages.browser.test.tsx",
         "apps/web/src/jones/workstreams/personalNotifications.test.ts",
         "apps/web/src/jones/workstreams/personalSettings.browser.test.tsx",
         "packages/client-runtime/src/jones/workstreams/personal/controller.test.ts",

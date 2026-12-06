@@ -482,9 +482,7 @@ export function showContextMenuFallback<T extends string>(
           const image = document.createElement("img");
           image.src = item.iconImage;
           image.alt = "";
-          image.className = "size-4.5 shrink-0 sm:size-4";
-          image.style.cssText =
-            "display:inline-block;width:1rem;height:1rem;flex-shrink:0;border-radius:0.1875rem;object-fit:contain;";
+          image.className = "size-4.5 shrink-0 object-contain sm:size-4";
           button.appendChild(image);
         } else if (typeof item.checked !== "boolean" && typeof item.icon === "string") {
           const icon = createIconElement(item.icon, isLeafDestructive ? "destructive" : "neutral");
