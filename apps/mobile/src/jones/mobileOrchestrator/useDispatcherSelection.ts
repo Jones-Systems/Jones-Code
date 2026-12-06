@@ -85,14 +85,12 @@ export function useDispatcherSelection(
     inFlight.current = true;
     setSaving(true);
     setError(null);
-    try {
-      await action();
-    } catch {
-      setError(gt("Could not finish selecting the dispatcher. Try again."));
-    } finally {
-      inFlight.current = false;
-      setSaving(false);
-    }
+    await action()
+      .catch(() => setError(gt("Could not finish selecting the dispatcher. Try again.")))
+      .finally(() => {
+        inFlight.current = false;
+        setSaving(false);
+      });
   }
 
   async function finishSelection() {

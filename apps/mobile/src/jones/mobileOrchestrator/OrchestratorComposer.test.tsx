@@ -41,6 +41,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ComposerEditorProps } from "../../native/T3ComposerEditor.types";
+import type { Preferences } from "../../persistence/mobile-preferences";
 import {
   isPresentedRoute,
   nativeStackPopAction,
@@ -517,6 +518,15 @@ function threadDetail() {
 }
 
 const testRegistry = AtomRegistry.make();
+
+function readPreferences(): Preferences {
+  return {
+    ...(mocks.savedTarget ? { mobileOrchestratorTarget: mocks.savedTarget } : {}),
+    mobileDispatcherRecoveries: mocks.recoveries,
+    mobileOrchestratorReplies: mocks.replies,
+  };
+}
+
 vi.mock("../../state/atom-registry", () => ({
   appAtomRegistry: {
     get: (atom: Atom.Atom<unknown> | string) => {
@@ -561,12 +571,7 @@ vi.mock("../../state/peerLinks", () => ({
     mocks.linkedReader ? new Map([[routedTarget.environmentId, "Laptop"]]) : new Map(),
 }));
 vi.mock("../../state/preferences", () => ({
-  mobilePreferencesAtom: () =>
-    AsyncResult.success({
-      mobileOrchestratorTarget: mocks.savedTarget,
-      mobileDispatcherRecoveries: mocks.recoveries,
-      mobileOrchestratorReplies: mocks.replies,
-    }),
+  mobilePreferencesAtom: () => AsyncResult.success(readPreferences()),
   saveMobilePreferences: mocks.savePreferences,
 }));
 vi.mock("../../state/presentation", () => ({ useEnvironmentPresentation: () => ({}) }));
@@ -692,6 +697,23 @@ vi.mock("./dispatcherRecoveryStore", () => ({
     mocks.recoveries = update(mocks.recoveries);
   },
 }));
+// These tests exercise composing for a selected target. The failover tests cover host resolution.
+vi.mock("./dispatcherSync", () => ({
+  bindDispatcher: vi.fn(),
+  rotateDispatcher: vi.fn(),
+  useDispatcherSlots: () => ({
+    target: mocks.savedTarget ?? null,
+    setupEnvironmentId: null,
+    hosts: [
+      {
+        environmentId: target.environmentId,
+        reachable: mocks.connected && mocks.canOperate,
+        supported: false,
+      },
+    ],
+    order: [target.environmentId],
+  }),
+}));
 vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
 vi.mock("../../state/orchestration", () => ({ orchestrationEnvironment: { turnItem: vi.fn() } }));
 vi.mock("../../features/threads/useOpenLinkedThread", () => ({
@@ -778,10 +800,10 @@ beforeEach(() => {
     .mockImplementation(
       async (update: {
         optimistic?: false;
-        transform: () => { mobileOrchestratorTarget: ScopedThreadRef };
+        transform: (current: Preferences) => { mobileOrchestratorTarget: ScopedThreadRef };
       }) => {
         expect(update.optimistic).toBe(false);
-        const value = update.transform();
+        const value = update.transform(readPreferences());
         mocks.savedTarget = value.mobileOrchestratorTarget;
         return AsyncResult.success(value);
       },
