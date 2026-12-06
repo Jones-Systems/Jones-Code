@@ -1723,6 +1723,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         continue;
       }
       if (
+        session.retained !== true &&
         draftTerminalLabel(session, draftTerminalLabels) === null &&
         !composerDraftHasUserContent(store.draftsByThreadKey[draftKey])
       ) {

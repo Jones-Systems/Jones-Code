@@ -190,7 +190,12 @@ export function ReviewPage({
   const lookedUpItem =
     state.selectedItem && matchesSelection(state.selectedItem) ? state.selectedItem : null;
   const listedItem = page?.records.find(matchesSelection);
-  const item = capabilities?.canDecide ? (listedItem ?? lookedUpItem) : null;
+  const unavailableItem = state.unavailableItem;
+  const selectionUnavailable =
+    unavailableItem !== null &&
+    unavailableItem.id === selection?.id &&
+    (unavailableItem.digest === undefined || unavailableItem.digest === selectedDigest);
+  const item = canDecide && !selectionUnavailable ? (listedItem ?? lookedUpItem) : null;
   const itemView = item ? admissionPresentation(item.record) : null;
   // A row that left the active view (for example Recheck moved Unresolved to Done) is no longer
   // refreshed by the page, so its exact record is read again and its new home is named.
@@ -200,6 +205,7 @@ export function ReviewPage({
     typeof selectedDigest === "string" &&
     page !== null &&
     !state.loading &&
+    !selectionUnavailable &&
     state.view !== "access" &&
     listedItem === undefined;
   const refreshId = selection?.id;
@@ -759,7 +765,7 @@ export function ReviewPage({
               ) : (
                 <>
                   <p role="status" className="text-sm text-muted-foreground">
-                    Exact request unavailable.
+                    <T>Exact request unavailable.</T>
                   </p>
                   {selection.fromLink ? (
                     <Button

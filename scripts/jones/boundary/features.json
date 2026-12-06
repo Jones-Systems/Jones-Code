@@ -4,6 +4,21 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "superwhisper-capture",
+      "tests": [
+        "apps/desktop/src/jones/superwhisper/rootResolver.test.ts",
+        "apps/desktop/src/jones/superwhisper/metaParser.test.ts",
+        "apps/desktop/src/jones/superwhisper/DesktopSuperwhisperService.test.ts",
+        "apps/desktop/src/jones/superwhisper/ipcMethods.test.ts",
+        "apps/desktop/src/settings/DesktopAppSettings.test.ts",
+        "apps/desktop/src/window/DesktopWindow.test.ts",
+        "apps/web/src/jones/superwhisper/draftRetention.test.ts",
+        "apps/web/src/jones/superwhisper/dispatchSuperwhisperTranscript.test.ts",
+        "apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx"
+      ],
+      "scope": "macOS Desktop Superwhisper recording capture in the composer with durable new-thread draft retention (preserving Workstream, checkout/worktree settings, model, modes, and attachments across navigation, reload, and cancellation), symlink-safe recordings folder watching with LLM post-processing and 500ms stability gating, multi-arm FIFO folder isolation, and live completion-time detached dispatch to local or linked environments."
+    },
+    {
       "id": "provider-recovery-deadlines",
       "tests": [
         "apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts",
@@ -2104,7 +2119,7 @@
         "packages/client-runtime/src/jones/settlementNotifications/threadEvidence.test.ts",
         "apps/server/src/jones/persistence/Migrations/146_JonesSettlementOriginRetention.test.ts"
       ],
-      "scope": "Persistent device-local settlement inbox from confirmed active and archived shell snapshots. First-use silent baseline, supported offline catch-up, exact-ID clicked dismissals, unbounded pending and acknowledgement retention, commutative merge and serialized inbox-before-baseline writes. Capability-gated server origin evidence suppresses manual app settlements across clients; only validated client origins are silent, with bounded conservative fallback and classification-gated baseline persistence. Web/desktop and native mobile hooks share the core; explicit-dismiss toast behavior prevents Escape/swipe removal. Subagent lineage suppresses new arrivals and tombstones saved child entries after a confirmed shell observation, including additive web storage, cross-tab and delayed classification merges; top-level threads, forks and unknown offline entries remain. No provider/focus exclusions, baseline GC or server history claims. Deferred self-settlement project items are stored atomically in sparse Jones rows keyed by the original acceptance; exact settlement identity resolves plain-text bullets without changing upstream payloads. Web settlement rows retain independently collapsed compact remaining-work bullets through toast updates; only expanded aggregate settlement panels opt into intrinsic width capped at twice the viewport toast width and available screen width. Single web/desktop remaining-work previews expand on row click or the keyboard-accessible chevron into wrapped full text within the existing scroll area; title navigation stays separate."
+      "scope": "Persistent device-local settlement inbox from confirmed active and archived shell snapshots. First-use silent baseline, supported offline catch-up, exact-ID clicked dismissals, unbounded pending and acknowledgement retention, commutative merge and serialized inbox-before-baseline writes. Capability-gated server origin evidence suppresses manual app settlements across clients; only validated client origins are silent, with bounded conservative fallback and classification-gated baseline persistence. Web/desktop and native mobile hooks share the core; explicit-dismiss toast behavior prevents Escape/swipe removal. Subagent lineage suppresses new arrivals and tombstones saved child entries after a confirmed shell observation, including additive web storage, cross-tab and delayed classification merges; top-level threads, forks and unknown offline entries remain. No provider/focus exclusions, baseline GC or server history claims. Deferred self-settlement project items are stored atomically in sparse Jones rows keyed by the original acceptance; exact settlement identity resolves plain-text bullets without changing upstream payloads. Web and desktop settlement lists opt into a viewport-bounded 30-rem scroll pane and intrinsic width for single-thread notes and the expanded aggregate. Both clients render expanded multiline Markdown with project icons, saved Workstream labels and independent row collapse. The shared renderer can focus the Workstream sidebar and open Files on the settled thread through an optional ChatMarkdown callback. Mobile displays saved Workstream labels and uses its native Markdown renderer and viewport-limited list."
     },
     {
       "id": "delegated-task-workspace",
@@ -2273,6 +2288,7 @@
         "apps/server/src/project/ProjectService.test.ts",
         "apps/server/src/http.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/RequestManagement.test.ts",
+        "apps/server/src/jones/remoteAdmissionIntegration/requestManagementCli.test.ts",
         "apps/web/src/jones/remoteAdmission/ReviewClientsCoordinator.browser.test.tsx",
         "packages/client-runtime/src/jones/remoteAdmission/controller.test.ts",
         "apps/server/src/jones/peerTransport/LinkedRequestContext.http.test.ts",
@@ -4512,6 +4528,19 @@
         "apps/server/src/jones/worktreePublish/WorktreePublish.test.ts",
         "apps/web/src/jones/worktreePublish/WorktreePublishSection.browser.test.tsx"
       ]
+    },
+    {
+      "id": "thread-attachment-forwarding",
+      "tests": [
+        "apps/server/src/jones/mcp/admissionReplay.integration.test.ts",
+        "apps/server/src/jones/mcp/LinkedAttachmentSend.test.ts",
+        "packages/contracts/src/jones/threadAttachmentForwarding.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/server/src/assets/AttachmentUpload.test.ts",
+        "apps/server/src/orchestration-v2/AttachmentClaims.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts"
+      ],
+      "scope": "MCP SEND copies the files named by authorized thread and message references, using ordinary attachment intake and send receipts. Linked peers negotiate v1 and stage a signed upload under the authenticated send key."
     }
   ]
 }

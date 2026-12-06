@@ -27,6 +27,7 @@ const DesktopSettingsPatch = Schema.Struct({
   ),
   mainWindowMaximized: Schema.optionalKey(Schema.Boolean),
   serverExposureMode: Schema.optionalKey(Schema.Literals(["local-only", "network-accessible"])),
+  superwhisperRecordingsDir: Schema.optionalKey(Schema.NullOr(Schema.String)),
   tailscaleServeEnabled: Schema.optionalKey(Schema.Boolean),
   tailscaleServePort: Schema.optionalKey(Schema.Number),
   updateChannel: Schema.optionalKey(Schema.Literals(["latest", "nightly"])),
@@ -96,6 +97,38 @@ function writeSettingsPatch(patch: typeof DesktopSettingsPatch.Type) {
 }
 
 describe("DesktopSettings", () => {
+  it.effect("normalizes and clears a persisted Superwhisper recording folder", () =>
+    withSettings(
+      Effect.gen(function* () {
+        const settings = yield* DesktopAppSettings.DesktopAppSettings;
+        const fs = yield* FileSystem.FileSystem;
+        const { desktopSettingsPath } = yield* DesktopEnvironment.DesktopEnvironment;
+        yield* writeSettingsPatch({
+          superwhisperRecordingsDir: "  /manual  ",
+          tailscaleServeEnabled: true,
+        });
+        assert.equal((yield* settings.load).superwhisperRecordingsDir, "/manual");
+
+        const update = yield* settings.setSuperwhisperRecordingsDir("  /new  ");
+        assert.isTrue(update.changed);
+        assert.equal(update.settings.superwhisperRecordingsDir, "/new");
+        const persisted = yield* decodeDesktopSettingsPatch(
+          yield* fs.readFileString(desktopSettingsPath),
+        );
+        assert.equal(persisted.superwhisperRecordingsDir, "/new");
+        assert.isTrue(persisted.tailscaleServeEnabled);
+
+        const cleared = yield* settings.setSuperwhisperRecordingsDir(null);
+        assert.isTrue(cleared.changed);
+        const afterClear = yield* decodeDesktopSettingsPatch(
+          yield* fs.readFileString(desktopSettingsPath),
+        );
+        assert.isUndefined(afterClear.superwhisperRecordingsDir);
+        assert.isTrue(afterClear.tailscaleServeEnabled);
+      }),
+    ),
+  );
+
   it.effect(
     "persists disabling and re-enabling local execution without clearing backend settings",
     () =>

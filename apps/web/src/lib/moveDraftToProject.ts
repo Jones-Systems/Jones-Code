@@ -18,9 +18,9 @@ import { retargetDraftWorkspace } from "./retargetDraftWorkspace";
 import { seedDraftModelSelection } from "./seedDraftModelSelection";
 
 /**
- * Moves an unsent draft with content or active dictation to `project`. For an empty draft with
- * no active dictation, the caller should open the project's own draft to avoid replacing it
- * and stranding browser tabs on it.
+ * Moves an unsent draft with content, active dictation or explicit retention to `project`, keeping
+ * its content. For an untouched empty draft, the caller should open the project's own draft: moving
+ * it would replace that draft and strand browser tabs on it, and other routes can still open it.
  */
 export function moveDraftToProject(draftId: DraftId, project: EnvironmentProject): boolean {
   const store = useComposerDraftStore.getState();
@@ -28,7 +28,8 @@ export function moveDraftToProject(draftId: DraftId, project: EnvironmentProject
   if (
     session === null ||
     session.promotedTo != null ||
-    (!composerDraftHasUserContent(store.getComposerDraft(draftId)) &&
+    (session.retained !== true &&
+      !composerDraftHasUserContent(store.getComposerDraft(draftId)) &&
       !hasActiveVoiceInput(composerTargetKey(draftId)))
   ) {
     return false;

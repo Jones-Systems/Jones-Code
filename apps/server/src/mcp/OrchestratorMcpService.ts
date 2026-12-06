@@ -1,3 +1,5 @@
+import { THREAD_ATTACHMENT_FORWARDING_VERSION } from "@t3tools/contracts";
+import * as AttachmentForwarding from "../jones/mcp/ThreadAttachmentForwarding.ts";
 import {
   WORKSPACE_FETCH_VERSION,
   WORKSPACE_INSPECTION_VERSION,
@@ -1620,6 +1622,9 @@ const make = Effect.gen(function* () {
   const linkedThreads = yield* Effect.serviceOption(LinkedThreads.LinkedThreads);
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
   const sendIngress = yield* SendIngress.make(threadManagement);
+  const attachmentForwarding = Option.getOrUndefined(
+    yield* Effect.serviceOption(AttachmentForwarding.ThreadAttachmentForwarding),
+  );
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const providerAdapters = yield* ProviderAdapterRegistry.ProviderAdapterRegistryV2;
   const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
@@ -3529,6 +3534,9 @@ const make = Effect.gen(function* () {
           };
         }),
         features: {
+          ...(attachmentForwarding === undefined
+            ? {}
+            : { threadAttachmentForwardingVersion: THREAD_ATTACHMENT_FORWARDING_VERSION }),
           ...(yield* remoteAdmissionFeatures),
           appOwnedSubagents: true,
           ...(autoAccountRouter.available && scope.client?.linked !== true
@@ -4992,7 +5000,19 @@ const make = Effect.gen(function* () {
                 }),
           };
         }
-        const result = yield* threadManagement
+        if (input.forwardedAttachments !== undefined && attachmentForwarding === undefined)
+          return yield* failure(
+            "capability_denied",
+            "This environment cannot forward attachments.",
+          );
+        const sender =
+          input.forwardedAttachments === undefined
+            ? threadManagement
+            : {
+                sendToThread: (message: Parameters<typeof threadManagement.sendToThread>[0]) =>
+                  attachmentForwarding!.send(scope, input, message),
+              };
+        const result = yield* sender
           .sendToThread({
             projectId: target.thread.projectId,
             commandId,
@@ -5024,14 +5044,16 @@ const make = Effect.gen(function* () {
             Effect.provideService(IncomingLinkedMessage, scope.client?.linked === true),
             Effect.provideService(DependencyCommit, resultRequest),
             Effect.mapError((error) =>
-              error._tag === "OrchestratorThreadMessagesBlockedError"
-                ? failure("thread_not_sendable", error.message)
-                : isThreadManagementError(error)
-                  ? threadManagementFailure(error)
-                  : failure(
-                      "orchestration_error",
-                      `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                    ),
+              error._tag === "OrchestratorMcpFailure"
+                ? error
+                : error._tag === "OrchestratorThreadMessagesBlockedError"
+                  ? failure("thread_not_sendable", error.message)
+                  : isThreadManagementError(error)
+                    ? threadManagementFailure(error)
+                    : failure(
+                        "orchestration_error",
+                        `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                      ),
             ),
           );
         const acceptedRequest =

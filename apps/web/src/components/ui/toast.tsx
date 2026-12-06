@@ -65,6 +65,7 @@ export type ThreadToastData = {
   fullDescription?: boolean;
   expandableContent?: ReactNode;
   expandableFitWidth?: boolean;
+  expandableSize?: "large";
   expandableLabels?: { expand?: string; collapse?: string };
   expandableDescriptionTrigger?: boolean;
   actionLayout?: "inline" | "stacked-end";
@@ -184,14 +185,16 @@ function CopyErrorButton({ text }: { text: string }) {
 }
 
 const toastExpandablePanelClassName =
-  "mt-2 max-h-40 min-h-0 overflow-y-auto overscroll-contain pr-0.5 select-text";
+  "mt-2 min-h-0 overflow-y-auto overscroll-contain pr-0.5 select-text";
 
 function ToastExpandableSection({
   children,
   labels,
+  maxHeightClassName,
 }: {
   children: ReactNode;
   labels: { expand?: string; collapse?: string };
+  maxHeightClassName: string;
 }) {
   const [open, setOpen] = useState(false);
   const gt = useGT();
@@ -214,7 +217,10 @@ function ToastExpandableSection({
         {open ? collapseLabel : expandLabel}
       </button>
       {open ? (
-        <div data-slot="toast-expandable-panel" className={toastExpandablePanelClassName}>
+        <div
+          data-slot="toast-expandable-panel"
+          className={cn(toastExpandablePanelClassName, maxHeightClassName)}
+        >
           {children}
         </div>
       ) : null}
@@ -234,6 +240,10 @@ function ToastDescriptionAndExpandable({
   const expandableContent = toastData?.expandableContent;
   const labels = toastData?.expandableLabels ?? {};
   const descriptionTrigger = toastData?.expandableDescriptionTrigger ?? false;
+  const maxHeightClassName =
+    toastData?.expandableSize === "large"
+      ? "max-h-[min(30rem,calc(100dvh-var(--toast-header-offset)-10rem))]"
+      : "max-h-40";
   const gt = useGT();
   const descriptionClassName = cn(
     "min-w-0 select-text wrap-break-word text-muted-foreground",
@@ -249,7 +259,9 @@ function ToastDescriptionAndExpandable({
     return (
       <>
         <Toast.Description className={descriptionClassName} data-slot="toast-description" />
-        <ToastExpandableSection labels={labels}>{expandableContent}</ToastExpandableSection>
+        <ToastExpandableSection labels={labels} maxHeightClassName={maxHeightClassName}>
+          {expandableContent}
+        </ToastExpandableSection>
       </>
     );
   }
@@ -312,7 +324,10 @@ function ToastDescriptionAndExpandable({
         <TooltipPopup side="top">{open ? collapseLabel : expandLabel}</TooltipPopup>
       </Tooltip>
       {open ? (
-        <div data-slot="toast-expandable-panel" className={toastExpandablePanelClassName}>
+        <div
+          data-slot="toast-expandable-panel"
+          className={cn(toastExpandablePanelClassName, maxHeightClassName)}
+        >
           {expandableContent}
         </div>
       ) : null}

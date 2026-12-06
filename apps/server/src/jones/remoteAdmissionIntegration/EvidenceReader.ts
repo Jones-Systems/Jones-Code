@@ -36,13 +36,14 @@ const creationBirth = Effect.fn("AdmissionRecovery.creationBirth")(function* (
   )
     return null;
   const rows = yield* sql<{
+    sequence: number;
     thread_id: string | null;
     project_id: string | null;
     link_origin_session_id: string | null;
     delegated_from_env: string | null;
     delegated_from_thread: string | null;
     delegated: string | null;
-  }>`SELECT json_extract(payload_json,'$.id') thread_id,
+  }>`SELECT sequence,json_extract(payload_json,'$.id') thread_id,
     json_extract(payload_json,'$.projectId') project_id,
     json_extract(payload_json,'$.linkOrigin.sessionId') link_origin_session_id,
     json_extract(payload_json,'$.delegatedFrom.environmentId') delegated_from_env,
@@ -55,6 +56,7 @@ const creationBirth = Effect.fn("AdmissionRecovery.creationBirth")(function* (
   const projectId = text(event.project_id);
   if (projectId === null) return null;
   return {
+    sequence: event.sequence,
     threadId: event.thread_id,
     projectId,
     linkOriginSessionId: text(event.link_origin_session_id),
@@ -66,7 +68,7 @@ const creationBirth = Effect.fn("AdmissionRecovery.creationBirth")(function* (
             threadId: text(event.delegated_from_thread),
           }
         : null,
-  } satisfies LaunchBirth;
+  } satisfies LaunchBirth & { sequence: number };
 });
 
 /**
@@ -203,6 +205,11 @@ export function makeLaunchEvidenceReader(
                     : `client:${sessionId}`,
             };
       const delegation = claimedDelegation(payload.params.delegatedFrom);
+      const matchesOrigin = (
+        claim: { environmentId: string | null; threadId: string | null } | null,
+      ) =>
+        !bound?.thread ||
+        (claim?.environmentId === bound.environmentId && claim.threadId === bound.thread.threadId);
       const linksPresent = yield* presence("jones_thread_links");
       const readPath = Effect.fn("AdmissionRecovery.readPath")(function* (commandId: string) {
         const creation = Option.getOrNull(
@@ -236,15 +243,19 @@ export function makeLaunchEvidenceReader(
           // A rejected creation writes no birth or link; its command is already session-bound.
           claimMatches:
             creation?.status !== "accepted" ||
-            launchAttribution({
-              sessionId,
-              threadId: commandId,
-              birth,
-              shellLinkOriginSessionId: shellSession(shell),
-              claimedDelegation: delegation,
-              links,
-              expectedLink,
-            }),
+            ((delegation === null ||
+              (delegation !== "malformed" &&
+                matchesOrigin(delegation) &&
+                matchesOrigin(birth?.delegatedFrom ?? null))) &&
+              launchAttribution({
+                sessionId,
+                threadId: commandId,
+                birth,
+                shellLinkOriginSessionId: shellSession(shell),
+                claimedDelegation: delegation,
+                links,
+                expectedLink,
+              })),
         } satisfies RecoveryPath;
       });
       // Sequential reads retain the caller's SQL transaction; do not parallelize its connection.
@@ -282,6 +293,7 @@ export function makeKeyedLaunchResultReader(
   sql: SqlClient.SqlClient,
   receipts: Receipts.CommandReceiptStoreV2["Service"],
   projections: Projections.ProjectionStoreV2["Service"],
+  receiverEnvironmentId: string,
 ) {
   const presence = makeJonesTablePresence(sql);
   return Effect.fn("AdmissionRecovery.readKeyedResult")(
@@ -309,6 +321,12 @@ export function makeKeyedLaunchResultReader(
           message,
           creationCarriesInitialMessage:
             message === null && (yield* creationCarriesPrompt(sql, creation, commandId)),
+          // The receipt ends at the birth for a plain create. A later sequence may cover
+          // prompt events that have since been pruned.
+          mayHaveInitialMessage:
+            birth !== null &&
+            creation?.status === "accepted" &&
+            birth.sequence < creation.resultSequence,
           shell:
             shell === null
               ? null
@@ -328,9 +346,12 @@ export function makeKeyedLaunchResultReader(
               shellLinkOriginSessionId: shellSession(shell),
               claimedDelegation: undefined,
               links,
-              expectedLink: { assertedBy: `link:${sessionId}` },
+              expectedLink: {
+                assertedBy: `link:${sessionId}`,
+                toEnvironmentId: receiverEnvironmentId,
+              },
             }),
-        } satisfies RecoveryPath;
+        } satisfies RecoveryPath & { mayHaveInitialMessage: boolean };
       });
       const hashed = yield* read(ids.hashed),
         legacy = yield* read(ids.legacy);
@@ -343,6 +364,8 @@ export function makeKeyedLaunchResultReader(
         initialMessageRequested:
           hashed.message !== null ||
           legacy.message !== null ||
+          hashed.mayHaveInitialMessage ||
+          legacy.mayHaveInitialMessage ||
           hashed.creationCarriesInitialMessage === true ||
           legacy.creationCarriesInitialMessage === true,
         observedAt: DateTime.formatIso(yield* DateTime.now),

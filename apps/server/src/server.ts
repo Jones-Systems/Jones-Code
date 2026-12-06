@@ -1,3 +1,5 @@
+import * as ThreadAttachmentForwarding from "./jones/mcp/ThreadAttachmentForwarding.ts";
+import * as LinkedAttachmentSend from "./jones/mcp/LinkedAttachmentSend.ts";
 import * as SearchGitProbe from "./jones/workspace/SearchGitProbe.ts";
 import * as RepoFreshness from "./jones/git/RepoFreshness.ts";
 import * as CoreFollowUpOwner from "./jones/orchestration/FollowUpCommandOwnerLayer.ts";
@@ -1088,7 +1090,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ),
   ),
   JonesHttp.remoteAdmissionResumeLayer.pipe(
-    Layer.provideMerge(McpHttpServer.layer),
+    Layer.provideMerge(McpHttpServer.layer.pipe(Layer.provide(ThreadAttachmentForwarding.layer))),
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
     Layer.provide(ProjectionStoreV2.layer),
@@ -1151,7 +1153,7 @@ const layerMakeRoutes = Layer.mergeAll(
     // Links to other environments, shared by Settings (WebSocket) and agents (/mcp).
     Layer.provide(
       Layer.mergeAll(
-        PeerForwarding.layer,
+        PeerForwarding.layer.pipe(Layer.provide(LinkedAttachmentSend.layer)),
         PeerThreadRelay.layer,
         PeerClientPairing.layer,
         OriginRegistration.workerLayer,

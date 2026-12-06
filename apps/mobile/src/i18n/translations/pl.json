@@ -14657,6 +14657,8 @@
     " cannot be used"
   ],
   "6e3c06abba891abf": "Settings changes are not saved until the file is fixed.",
+  "ed08b8eb78b72fce": ["Show remaining work for ", ["title"]],
+  "18c9b45aa07c77d7": ["Hide remaining work for ", ["title"]],
   "4dfe9f88f9352d3b": "Routed",
   "5e1289ae5bbfc27e": "Downloaded build",
   "9f367964825b92ae": ["Downloaded ", ["build"]],

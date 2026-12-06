@@ -1,3 +1,4 @@
+import { ForwardedThreadAttachments } from "./jones/threadAttachmentForwarding.ts";
 import {
   HostStartAdmissionSnapshot,
   HostStartAdmissionStatus,
@@ -703,6 +704,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   /** Compare the target incarnation under its command lock before SEND; unsupported fences fail closed. */
   expectedThreadCreatedAt: Schema.optional(IsoDateTime),
   awaitResult: Schema.optional(Schema.Boolean),
+  forwardedAttachments: Schema.optionalKey(ForwardedThreadAttachments),
   resultRequest: Schema.optional(ThreadResultRequestDescriptor),
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -1028,6 +1030,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   hostStartAdmission: Schema.optional(HostStartAdmissionSnapshot),
   providers: Schema.Array(OrchestratorMcpProviderCapability),
   features: Schema.Struct({
+    threadAttachmentForwardingVersion: Schema.optionalKey(Schema.String),
     // Optional acceptance only. The server advertises both only after the full mechanism exists.
     remoteFollowUpSendVersion: Schema.optional(Schema.Literal(REMOTE_FOLLOW_UP_RECEIPT_VERSION)),
     remoteFollowUpReceiptVersion: Schema.optional(Schema.Literal(REMOTE_FOLLOW_UP_RECEIPT_VERSION)),

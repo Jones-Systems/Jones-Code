@@ -49,7 +49,7 @@ import {
   EnvironmentContextRecord,
   type ServerProvider,
   type ScopedProjectRef,
-  type ScopedThreadRef,
+  ScopedThreadRef,
   ThreadId,
   SnapShotSource,
 } from "@t3tools/contracts";
@@ -215,12 +215,22 @@ function mergeComposerDraftStates(
     ) {
       // Another tab reserved this draft since our last snapshot.
       draftThreadsByThreadKey[key] = draft;
+    } else {
+      const merged = draftThreadsByThreadKey[key];
+      if (draft.retained === true && merged && merged.retained !== true) {
+        draftThreadsByThreadKey[key] = { ...merged, retained: true };
+      }
     }
   }
   const pick = <K extends keyof PersistedComposerDraftStoreState>(key: K) => {
     const value = Equal.equals(local[key], baseline[key]) ? stored[key] : local[key];
     return value === undefined ? {} : { [key]: value };
   };
+  const promotedRetainedDrafts = mergeDraftRecord(
+    stored.promotedRetainedDrafts,
+    local.promotedRetainedDrafts ?? {},
+    baseline.promotedRetainedDrafts ?? {},
+  );
   return {
     draftsByThreadKey: mergeDraftRecord(
       stored.draftsByThreadKey,
@@ -228,6 +238,7 @@ function mergeComposerDraftStates(
       baseline.draftsByThreadKey,
     ),
     draftThreadsByThreadKey,
+    ...(Object.keys(promotedRetainedDrafts).length > 0 ? { promotedRetainedDrafts } : {}),
     logicalProjectDraftThreadKeyByLogicalProjectKey: mergeDraftRecord(
       stored.logicalProjectDraftThreadKeyByLogicalProjectKey,
       local.logicalProjectDraftThreadKeyByLogicalProjectKey,
@@ -501,6 +512,7 @@ const PersistedDraftThreadState = Schema.Struct({
   ),
   worktreeRepositories: Schema.optionalKey(Schema.Array(Schema.String)),
   newThreadWorkstreamId: Schema.optionalKey(Schema.String),
+  retained: Schema.optionalKey(Schema.Boolean),
   pendingAutoLaunch: Schema.optionalKey(PendingAutoLaunch),
   promotedTo: Schema.optionalKey(
     Schema.NullOr(
@@ -517,6 +529,7 @@ const PersistedComposerDraftStoreState = Schema.Struct({
   draftsByThreadKey: Schema.Record(Schema.String, PersistedComposerThreadDraftState),
   draftThreadsByThreadKey: Schema.Record(Schema.String, PersistedDraftThreadState),
   logicalProjectDraftThreadKeyByLogicalProjectKey: Schema.Record(Schema.String, Schema.String),
+  promotedRetainedDrafts: Schema.optionalKey(Schema.Record(Schema.String, ScopedThreadRef)),
   stickyModelSelectionByProvider: Schema.optionalKey(
     Schema.Record(ProviderInstanceId, ModelSelection),
   ),
@@ -608,6 +621,7 @@ export interface DraftSessionState {
   /** Tracked repository paths selected for this draft. Absence uses the project's default. */
   worktreeRepositories?: ReadonlyArray<string>;
   newThreadWorkstreamId?: string;
+  readonly retained?: boolean;
   pendingAutoLaunch?: PendingAutoLaunch;
   promotedTo?: ScopedThreadRef | null;
 }
@@ -648,6 +662,8 @@ interface ComposerDraftStoreState {
    * "Open draft" toast) after the draft is gone. In memory only, one small entry per sent draft.
    */
   promotedDraftRedirects: Record<string, ScopedThreadRef>;
+  /** Recordings can still complete for explicitly retained drafts after a renderer reload. */
+  promotedRetainedDrafts: Record<string, ScopedThreadRef>;
   rewindingThreadKeys: ReadonlySet<string>;
   stickyModelSelectionByProvider: Partial<Record<ProviderInstanceId, ModelSelection>>;
   stickyOptionsByModelByProvider: Partial<
@@ -722,6 +738,7 @@ interface ComposerDraftStoreState {
     },
   ) => void;
   setNewThreadWorkstream: (draftId: DraftId, workstreamId: string | null) => void;
+  retainDraftThread: (draftId: DraftId) => void;
   clearProjectDraftThreadId: (projectRef: ScopedProjectRef) => void;
   clearProjectDraftThreadById: (
     projectRef: ScopedProjectRef,
@@ -1818,7 +1835,7 @@ export function resolveLiveComposerDraftTarget(
 ): ComposerThreadTarget | null {
   if (typeof target !== "string") return target;
   const state = composerDraftStore.getState();
-  const promoted = state.promotedDraftRedirects[target];
+  const promoted = state.promotedDraftRedirects[target] ?? state.promotedRetainedDrafts[target];
   if (promoted) return promoted;
   return state.draftThreadsByThreadKey[target] || state.draftsByThreadKey[target] ? target : null;
 }
@@ -1934,6 +1951,7 @@ function createDraftThreadState(
     ...(existingThread?.newThreadWorkstreamId
       ? { newThreadWorkstreamId: existingThread.newThreadWorkstreamId }
       : {}),
+    ...(existingThread?.retained === true ? { retained: true } : {}),
     promotedTo: null,
   };
 }
@@ -1998,6 +2016,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     checkoutPullRequestsEqual(left.checkoutPullRequest, right.checkoutPullRequest) &&
     worktreeRepositoriesEqual(left.worktreeRepositories, right.worktreeRepositories) &&
     left.newThreadWorkstreamId === right.newThreadWorkstreamId &&
+    left.retained === right.retained &&
     scopedThreadRefsEqual(left.promotedTo, right.promotedTo)
   );
 }
@@ -2167,6 +2186,7 @@ function normalizePersistedDraftThreads(
         envMode: normalizeDraftThreadEnvMode(candidateDraftThread.envMode, normalizedWorktreePath),
         startFromOrigin,
         ...(candidateDraftThread.workspaceExplicit === true ? { workspaceExplicit: true } : {}),
+        ...(candidateDraftThread.retained === true ? { retained: true } : {}),
         ...(typeof candidateDraftThread.newThreadWorkstreamId === "string" &&
         candidateDraftThread.newThreadWorkstreamId.length > 0
           ? { newThreadWorkstreamId: candidateDraftThread.newThreadWorkstreamId }
@@ -2263,6 +2283,9 @@ function normalizePersistedDraftThreads(
 }
 
 const decodePersistedModelSelection = Schema.decodeUnknownOption(ModelSelection);
+const decodePromotedRetainedDrafts = Schema.decodeUnknownOption(
+  Schema.Record(Schema.String, ScopedThreadRef),
+);
 
 /** Storage v3-v5 wrote `provider` and object-shaped options; the schema upgrades both. */
 function normalizePersistedModelSelectionByProvider(
@@ -2448,6 +2471,7 @@ function normalizePersistedDraftsByThreadId(
     const hasModelData =
       Object.keys(modelSelectionByProvider).length > 0 || activeProvider !== null;
     if (
+      draftThreadsByThreadKey[threadKeyOrId]?.retained !== true &&
       promptCandidate.length === 0 &&
       attachments.length === 0 &&
       files.length === 0 &&
@@ -2531,6 +2555,7 @@ function stripLegacyModelSeedsFromEmptyDraftSessions(
     Object.entries(draftsByThreadKey).flatMap(([threadKey, draft]) => {
       if (
         draftThreadsByThreadKey[threadKey] === undefined ||
+        draftThreadsByThreadKey[threadKey]?.retained === true ||
         draft.modelSelectionExplicit === true ||
         persistedComposerDraftHasUserContent(draft)
       ) {
@@ -2562,10 +2587,11 @@ function migratePersistedComposerDraftStoreState(
   };
 }
 
-function serializeComposerThreadDraft(draft: ComposerThreadDraftState) {
+function serializeComposerThreadDraft(draft: ComposerThreadDraftState, keepEmpty = false) {
   const hasModelData =
     Object.keys(draft.modelSelectionByProvider).length > 0 || draft.activeProvider !== null;
   if (
+    !keepEmpty &&
     draft.prompt.length === 0 &&
     draft.persistedAttachments.length === 0 &&
     draft.files.length === 0 &&
@@ -2667,6 +2693,7 @@ export function partializeComposerDraftStoreState(
       .filter(
         ([threadKey, draftThread]) =>
           mappedDraftKeys.has(threadKey) ||
+          draftThread.retained === true ||
           isDraftThreadPromoting(draftThread) ||
           composerDraftHasUserContent(state.draftsByThreadKey[threadKey]) ||
           draftThreadHasOpenPreview(draftThread),
@@ -2683,7 +2710,10 @@ export function partializeComposerDraftStoreState(
     if (state.draftThreadsByThreadKey[threadKey] !== undefined && !keptSessionKeys.has(threadKey)) {
       continue;
     }
-    const persistedDraft = serializeComposerThreadDraft(draft);
+    const persistedDraft = serializeComposerThreadDraft(
+      draft,
+      state.draftThreadsByThreadKey[threadKey]?.retained === true,
+    );
     if (persistedDraft) persistedDraftsByThreadKey[threadKey] = persistedDraft;
   }
   const persistedDraftThreadsByThreadKey: DeepMutable<
@@ -2702,6 +2732,9 @@ export function partializeComposerDraftStoreState(
   return {
     draftsByThreadKey: persistedDraftsByThreadKey,
     draftThreadsByThreadKey: persistedDraftThreadsByThreadKey,
+    ...(Object.keys(state.promotedRetainedDrafts).length > 0
+      ? { promotedRetainedDrafts: state.promotedRetainedDrafts }
+      : {}),
     logicalProjectDraftThreadKeyByLogicalProjectKey:
       state.logicalProjectDraftThreadKeyByLogicalProjectKey,
     stickyModelSelectionByProvider: compactModelSelectionByProvider(
@@ -2769,6 +2802,9 @@ function normalizeCurrentPersistedComposerDraftStoreState(
     stickyActiveProvider = normalizeProviderInstanceId(normalizedPersistedState.stickyProvider);
   }
 
+  const promotedRetainedDrafts = decodePromotedRetainedDrafts(
+    normalizedPersistedState.promotedRetainedDrafts,
+  );
   return {
     draftsByThreadKey: normalizePersistedDraftsByThreadId(
       normalizedPersistedState.draftsByThreadKey ?? normalizedPersistedState.draftsByThreadId,
@@ -2776,6 +2812,9 @@ function normalizeCurrentPersistedComposerDraftStoreState(
     ),
     draftThreadsByThreadKey,
     logicalProjectDraftThreadKeyByLogicalProjectKey,
+    ...(Option.isSome(promotedRetainedDrafts)
+      ? { promotedRetainedDrafts: promotedRetainedDrafts.value }
+      : {}),
     stickyModelSelectionByProvider: compactModelSelectionByProvider(stickyModelSelectionByProvider),
     stickyOptionsByModelByProvider:
       normalizedPersistedState.stickyOptionsByModelByProvider === undefined
@@ -2995,6 +3034,7 @@ function toHydratedDraftThreadState(
     envMode: persistedDraftThread.envMode,
     startFromOrigin: persistedDraftThread.startFromOrigin,
     ...(persistedDraftThread.workspaceExplicit ? { workspaceExplicit: true } : {}),
+    ...(persistedDraftThread.retained === true ? { retained: true } : {}),
     ...(persistedDraftThread.newThreadWorkstreamId
       ? { newThreadWorkstreamId: persistedDraftThread.newThreadWorkstreamId }
       : {}),
@@ -3036,6 +3076,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
         logicalProjectDraftThreadKeyByLogicalProjectKey: {},
         backgroundSubmissionThreadKeys: {},
         promotedDraftRedirects: {},
+        promotedRetainedDrafts: {},
         rewindingThreadKeys: new Set<string>(),
         stickyModelSelectionByProvider: {},
         stickyOptionsByModelByProvider: {},
@@ -3112,7 +3153,8 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           }
           return null;
         },
-        getPromotedDraftRedirect: (draftId) => get().promotedDraftRedirects[draftId] ?? null,
+        getPromotedDraftRedirect: (draftId) =>
+          get().promotedDraftRedirects[draftId] ?? get().promotedRetainedDrafts[draftId] ?? null,
         getDraftThread: (threadRef) => {
           if (typeof threadRef === "string") {
             return get().getDraftSession(DraftId.make(threadRef));
@@ -3205,6 +3247,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 previousThreadKeyForLogicalProject,
               ) &&
               !isDraftThreadPromoting(previousDraftThread) &&
+              previousDraftThread?.retained !== true &&
               !composerDraftHasUserContent(
                 state.draftsByThreadKey[previousThreadKeyForLogicalProject],
               ) &&
@@ -3318,6 +3361,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...(existing.newThreadWorkstreamId
                 ? { newThreadWorkstreamId: existing.newThreadWorkstreamId }
                 : {}),
+              ...(existing.retained === true ? { retained: true } : {}),
               promotedTo: existing.promotedTo ?? null,
             };
             if (draftThreadsEqual(existing, nextDraftThread)) {
@@ -3359,6 +3403,18 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               },
             };
           });
+        },
+        retainDraftThread: (draftId) => {
+          const store = get();
+          const session = store.draftThreadsByThreadKey[draftId];
+          if (!session || session.retained === true) return;
+          set({
+            draftThreadsByThreadKey: {
+              ...store.draftThreadsByThreadKey,
+              [draftId]: { ...session, retained: true },
+            },
+          });
+          composerDebouncedStorage.flush();
         },
         clearProjectDraftThreadId: (projectRef) => {
           set((state) => {
@@ -3443,6 +3499,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
                 ...state.promotedDraftRedirects,
                 [threadKey]: existing.promotedTo,
               },
+              ...(existing.retained === true
+                ? {
+                    promotedRetainedDrafts: {
+                      ...state.promotedRetainedDrafts,
+                      [threadKey]: existing.promotedTo,
+                    },
+                  }
+                : {}),
             };
           });
         },
@@ -4940,6 +5004,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           ...currentState,
           draftsByThreadKey,
           draftThreadsByThreadKey,
+          promotedRetainedDrafts: normalizedPersisted.promotedRetainedDrafts ?? {},
           logicalProjectDraftThreadKeyByLogicalProjectKey:
             normalizedPersisted.logicalProjectDraftThreadKeyByLogicalProjectKey,
           stickyModelSelectionByProvider: normalizedPersisted.stickyModelSelectionByProvider ?? {},
@@ -5381,6 +5446,11 @@ export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): vo
       logicalProjectDraftThreadKeyByLogicalProjectKey: nextLogicalMappings,
       backgroundSubmissionThreadKeys: nextBackgroundSubmissionThreadKeys,
       promotedDraftRedirects: nextPromotedDraftRedirects,
+      promotedRetainedDrafts: Object.fromEntries(
+        Object.entries(state.promotedRetainedDrafts).filter(
+          ([, destination]) => destination.environmentId !== environmentId,
+        ),
+      ),
       rewindingThreadKeys: new Set(
         [...state.rewindingThreadKeys].filter(
           (threadKey) => parseScopedThreadKey(threadKey)?.environmentId !== environmentId,
@@ -5395,6 +5465,11 @@ export function useComposerThreadDraft(threadRef: ComposerThreadTarget): Compose
   return useComposerDraftStore((state) => {
     return getComposerDraftState(state, threadRef) ?? EMPTY_THREAD_DRAFT;
   });
+}
+
+/** Persist a transcript before acknowledging its native delivery. */
+export function flushComposerDraftStorage(): void {
+  composerDebouncedStorage.flush();
 }
 
 export function useThreadHasUnsentDraft(threadRef: ScopedThreadRef | null): boolean {

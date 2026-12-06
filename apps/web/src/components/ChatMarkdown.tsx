@@ -266,6 +266,8 @@ interface ChatMarkdownProps {
   /** Folders the agent worked in before writing `text`, the latest first; read when a link opens. */
   agentDirectories?: (() => ReadonlyArray<string>) | undefined;
   threadRef?: ScopedThreadRef | undefined;
+  /** Runs when a file link requests the thread's Files panel. */
+  onOpenFilePanel?: (() => void) | undefined;
   pullRequestPanelRef?: ScopedThreadRef | undefined;
   environmentId?: EnvironmentId | undefined;
   onTaskListChange?: ((input: { markerOffset: number; checked: boolean }) => void) | undefined;
@@ -610,6 +612,7 @@ function useChatMarkdownState(
     cwd,
     agentDirectories,
     threadRef,
+    onOpenFilePanel,
     pullRequestPanelRef,
     environmentId: explicitEnvironmentId,
     onTaskListChange,
@@ -1111,7 +1114,10 @@ function useChatMarkdownState(
         resolveCopyPaths={async () =>
           markdownFileCopyPaths(fileLinkMeta, await resolveHostPath(), cwd)
         }
-        onOpenInPanel={(path) => openFileInPanel(fileLinkMeta, path)}
+        onOpenInPanel={(path) => {
+          openFileInPanel(fileLinkMeta, path);
+          onOpenFilePanel?.();
+        }}
         onOpenMedia={
           threadRef && canPreviewMedia
             ? () => openMarkdownMedia(mediaPath, fileLinkMeta.filePath)
@@ -1175,6 +1181,7 @@ function useChatMarkdownState(
     openExternalLink,
     openExternalLinkInPreview,
     openMarkdownMedia,
+    onOpenFilePanel,
     projects,
     issueProjects,
     issueTrackers,
@@ -1387,6 +1394,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       markdownFileLinkMetaByHref,
       threadRef,
       openMarkdownMedia,
+      onOpenFilePanel,
       openChangeRequestLink,
       startDeferredLinkOpen,
       openIssueLink,
@@ -1425,7 +1433,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
               <button
                 type="button"
                 className="chat-markdown-file-link cursor-pointer text-primary hover:underline"
-                onClick={() => useRightPanelStore.getState().openRemoteFile(threadRef, href)}
+                onClick={() => {
+                  useRightPanelStore.getState().openRemoteFile(threadRef, href);
+                  onOpenFilePanel?.();
+                }}
               >
                 {label}
               </button>

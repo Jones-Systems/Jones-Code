@@ -1,3 +1,4 @@
+import * as ForwardingBundle from "../../../jones/mcp/threadAttachmentBundle.ts";
 import { type ChatAttachment, MessageId, OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as AssetSigner from "../../../assets/AssetSigner.ts";
@@ -42,15 +43,18 @@ export const layer = McpToolAccess.toLayer(
       t3_attachment_prepare_upload: McpToolAccess.writes(
         (input) =>
           Effect.gen(function* () {
-            const result = yield* Upload.issueAttachmentUploadUrl(input.upload).pipe(
-              Effect.provideService(AssetSigner.AssetSigner, assetSigner),
-              Effect.mapError(unavailable),
-            );
             const scope = yield* McpInvocationContext.McpInvocationContext;
-            yield* uploadOwners.record(
-              result.attachmentId,
-              McpInvocationContext.pendingUploadOwner(scope),
-            );
+            const result = yield* (
+              input.forwardedSend === undefined
+                ? Upload.issueAttachmentUploadUrl(input.upload).pipe(Effect.mapError(unavailable))
+                : ForwardingBundle.issueUpload(scope, input.forwardedSend, input.upload)
+            ).pipe(Effect.provideService(AssetSigner.AssetSigner, assetSigner));
+            if (input.forwardedSend === undefined) {
+              yield* uploadOwners.record(
+                result.attachmentId,
+                McpInvocationContext.pendingUploadOwner(scope),
+              );
+            }
             const { origin } = scope;
             return origin === undefined
               ? result
@@ -62,6 +66,14 @@ export const layer = McpToolAccess.toLayer(
         (input) =>
           Effect.gen(function* () {
             const scope = yield* McpInvocationContext.McpInvocationContext;
+            if (input.forwardedSend !== undefined) {
+              yield* ForwardingBundle.discardUpload(
+                scope,
+                input.forwardedSend,
+                input.attachmentId,
+              ).pipe(Effect.provideService(AssetSigner.AssetSigner, assetSigner));
+              return {};
+            }
             if (
               !uploadOwners.owns(input.attachmentId, McpInvocationContext.pendingUploadOwner(scope))
             ) {
