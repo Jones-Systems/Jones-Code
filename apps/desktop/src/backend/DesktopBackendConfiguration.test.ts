@@ -918,11 +918,13 @@ describe("DesktopBackendConfiguration", () => {
   );
 
   it.effect.each([
-    { backendPort: null, expectedPort: 3774 },
-    { backendPort: 3773, expectedPort: 3773 },
+    { version: 2 as const, backendPort: null, expectedPort: 3774 },
+    { version: 2 as const, backendPort: 3773, expectedPort: 3773 },
+    // WSL 1 shares Windows sockets: the Windows scan sees its listener and /proc is never read.
+    { version: 1 as const, backendPort: null, expectedPort: 3774 },
   ])(
-    "resolves the WSL-only primary with configured port $backendPort",
-    ({ backendPort, expectedPort }) =>
+    "resolves the WSL $version primary with configured port $backendPort",
+    ({ version, backendPort, expectedPort }) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const baseDir = yield* fs.makeTempDirectoryScoped({
@@ -939,6 +941,7 @@ describe("DesktopBackendConfiguration", () => {
           if (command._tag !== "StandardCommand" || command.command !== "wsl.exe") {
             return Effect.die("unexpected probe command");
           }
+          if (version === 1) return Effect.die("WSL 1 must not read /proc/net/tcp");
           assert.deepEqual(command.args, ["-d", "Ubuntu", "--exec", "sh", "-s"]);
           const distro = command.args[1];
           if (typeof distro !== "string") return Effect.die("missing probe distro");
@@ -969,7 +972,9 @@ describe("DesktopBackendConfiguration", () => {
           Effect.provide(layerServerExposure),
         );
         const layer = layerBackendConfiguration(true, {
-          canListenOnHost: () => Effect.succeed(true),
+          // WSL 2 NAT hides the Linux listener from Windows; WSL 1 exposes it there.
+          canListenOnHost: (candidate) =>
+            Effect.succeed(!(version === 1 && occupied && candidate === 3773)),
         }).pipe(
           Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
           Layer.provide(
@@ -1007,7 +1012,7 @@ describe("DesktopBackendConfiguration", () => {
           Layer.provide(
             DesktopWslEnvironment.layerTest({
               isAvailable: true,
-              distros: [{ name: "Ubuntu", isDefault: true, version: 2 }],
+              distros: [{ name: "Ubuntu", isDefault: true, version }],
               getDistroIp: () => Option.some("172.27.0.99"),
               windowsToWslPath: () => Option.some("/mnt/c/runtime"),
               ensureNodePty: () => ({
@@ -1031,7 +1036,10 @@ describe("DesktopBackendConfiguration", () => {
           assert.equal(restarted.bootstrap.port, expectedPort);
           assert.equal(restarted.httpBaseUrl.origin, `http://172.27.0.99:${expectedPort}`);
           assert.deepEqual(published, backendPort === null ? [expectedPort] : []);
-          assert.deepEqual(probedDistros, backendPort === null ? ["Ubuntu", "Ubuntu"] : []);
+          assert.deepEqual(
+            probedDistros,
+            backendPort === null && version === 2 ? ["Ubuntu", "Ubuntu"] : [],
+          );
         }).pipe(Effect.provide(layer));
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );

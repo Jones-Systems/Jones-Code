@@ -301,8 +301,12 @@ import {
   readTailscaleStatus,
 } from "@t3tools/tailscale";
 import * as ServerActivation from "./serverActivation.ts";
+import { withRuntimeProcessStartTime } from "./jones/hostService/runtimeProcessIdentity.ts";
 import * as DatabaseMigrationProgress from "./persistence/DatabaseMigrationProgress.ts";
-import { superviseDesktopServe } from "./jones/desktopServe/desktopServe.ts";
+import {
+  releaseDisabledDesktopServe,
+  superviseDesktopServe,
+} from "./jones/desktopServe/desktopServe.ts";
 
 // Escaped MCP handoff provenance can exceed find-my-way's 100-character segment default.
 const HTTP_ROUTER_CONFIG = {
@@ -1221,13 +1225,12 @@ const layerMakeServer = Layer.unwrap(
           serviceManaged: launcher.managed,
           managedPolicy: yield* ManagedPolicy.loadedPolicy(yield* ManagedPolicy.ManagedPolicy),
         });
-        yield* ownership
-          .publish(state)
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Failed to persist server runtime state", { cause }),
-            ),
-          );
+        yield* withRuntimeProcessStartTime(state).pipe(
+          Effect.flatMap(ownership.publish),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to persist server runtime state", { cause }),
+          ),
+        );
       }),
     );
     const tailscaleServeRootHolder = (target: { readonly host: string; readonly port: number }) =>
@@ -1383,7 +1386,22 @@ const layerMakeServer = Layer.unwrap(
             ),
           ),
         ).pipe(Layer.provide(NetService.layer))
-      : Layer.empty;
+      : config.mode === "desktop" && config.desktopBootstrapSecret !== undefined
+        ? Layer.effectDiscard(
+            awaitActivation.pipe(
+              Effect.andThen(
+                releaseDisabledDesktopServe({
+                  stateDir: config.stateDir,
+                  bootstrapSecret: config.desktopBootstrapSecret,
+                }),
+              ),
+              Effect.catch((cause) =>
+                Effect.logWarning("Failed to disable Tailscale Serve", { cause }),
+              ),
+              Effect.forkScoped,
+            ),
+          )
+        : Layer.empty;
     const layerCloudDesiredLinkReconcile = Layer.effectDiscard(
       Effect.gen(function* () {
         const cloudLink = yield* CloudLink.CloudLink;

@@ -13,9 +13,11 @@ import { readTailscaleServeConfigJson } from "../tailscale.ts";
 import {
   acquireServeMapping,
   classifyServeConfig,
+  classifyServeRoot,
   decidePairWrite,
   queryServeMapping,
   releaseServeMapping,
+  releaseServeRoot,
 } from "./serveOwnership.ts";
 
 const claim = { servePort: 8443, expectedTarget: "http://127.0.0.1:3773" };
@@ -252,5 +254,81 @@ describe("Serve configuration ownership", () => {
       });
       assert.deepEqual(commands, [statusArgs, nodeStatusArgs, writeArgs, statusArgs]);
     }).pipe(Effect.provide(layer));
+  });
+
+  describe("root handler ownership", () => {
+    const site = { servePort: 8443, expectedHost: "node.tail.ts.net" };
+    const withSibling = (root?: string) =>
+      JSON.stringify({
+        TCP: { "8443": { HTTPS: true } },
+        Web: {
+          "node.tail.ts.net:8443": {
+            Handlers: {
+              ...(root === undefined ? {} : { "/": { Proxy: root } }),
+              "/other": { Proxy: "http://127.0.0.1:9100" },
+            },
+          },
+        },
+      });
+
+    it("separates a sole root from a root that shares its port", () => {
+      assert.deepEqual(classifyServeRoot("{}", site), { _tag: "absent" });
+      assert.deepEqual(classifyServeRoot(exact, site), {
+        _tag: "sole",
+        target: claim.expectedTarget,
+      });
+      assert.deepEqual(classifyServeRoot(withSibling(claim.expectedTarget), site), {
+        _tag: "shared",
+        rootTarget: claim.expectedTarget,
+      });
+      assert.deepEqual(classifyServeRoot(withSibling(), site), { _tag: "shared" });
+      assert.deepEqual(
+        classifyServeRoot(
+          JSON.stringify({ ...config(), AllowFunnel: { "node.tail.ts.net:8443": true } }),
+          site,
+        ),
+        { _tag: "shared", rootTarget: claim.expectedTarget },
+      );
+      // Another site's root is not the expected site's root.
+      assert.deepEqual(classifyServeRoot(exact, { ...site, expectedHost: "other.tail.ts.net" }), {
+        _tag: "shared",
+      });
+      assert.deepEqual(classifyServeRoot("{broken", site), {
+        _tag: "unknown",
+        reason: "decode-failed",
+      });
+    });
+
+    it.effect("removes only the owned root and keeps its sibling", () => {
+      const { commands, layer } = recordingLayer([
+        { stdout: withSibling(claim.expectedTarget) },
+        {},
+        { stdout: withSibling() },
+      ]);
+      return Effect.gen(function* () {
+        assert.equal(
+          yield* releaseServeRoot({ ...site, targets: [claim.expectedTarget] }),
+          "removed",
+        );
+        assert.deepEqual(commands, [statusArgs, offArgs, statusArgs]);
+      }).pipe(Effect.provide(layer));
+    });
+
+    it.effect("leaves a root it does not own and reports one it could not remove", () => {
+      const { commands, layer } = recordingLayer([
+        { stdout: withSibling("http://127.0.0.1:1") },
+        { stdout: withSibling(claim.expectedTarget) },
+        { code: 1 },
+        { stdout: withSibling(claim.expectedTarget) },
+        { stdout: "" },
+      ]);
+      return Effect.gen(function* () {
+        const release = releaseServeRoot({ ...site, targets: [claim.expectedTarget] });
+        assert.equal(yield* release, "absent");
+        assert.equal(yield* release, "unknown");
+        assert.equal(yield* release, "unknown");
+        assert.deepEqual(commands, [statusArgs, statusArgs, offArgs, statusArgs, statusArgs]);
+      }).pipe(Effect.provide(layer));
+    });
   });
 });

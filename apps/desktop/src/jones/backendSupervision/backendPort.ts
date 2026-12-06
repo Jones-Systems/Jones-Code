@@ -124,6 +124,20 @@ export const readWslListeningPorts = Effect.fn("desktop.readWslListeningPorts")(
   return ports;
 });
 
+/**
+ * Ports the Windows socket scan cannot see. WSL 1 shares the Windows network stack, which that
+ * scan already probes, and its `/proc/net/tcp` can be empty, so only WSL 2 reads the distro.
+ */
+export const readWslOccupiedPorts = (distro: {
+  readonly name: string;
+  readonly version: 1 | 2;
+}): Effect.Effect<
+  ReadonlySet<number>,
+  PlatformError.PlatformError,
+  ChildProcessSpawner.ChildProcessSpawner
+> =>
+  distro.version === 1 ? Effect.succeed(new Set<number>()) : readWslListeningPorts(distro.name);
+
 export const reloadAfterBackendPortChange = (input: {
   readonly initialPort: number;
   readonly readyPorts: Stream.Stream<number>;

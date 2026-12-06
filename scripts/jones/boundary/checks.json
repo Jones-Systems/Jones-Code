@@ -6621,7 +6621,7 @@
       ],
       "commands": [
         "vp test run --maxWorkers=1 apps/desktop/src/jones/backendSupervision/backendPort.test.ts apps/desktop/src/backend/DesktopBackendConfiguration.test.ts apps/server/src/jones/desktopServe/desktopServe.test.ts apps/desktop/src/app/DesktopApp.test.ts apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts apps/desktop/src/backend/DesktopBackendManager.test.ts apps/desktop/src/app/DesktopStartupRecovery.test.ts",
-        "vp lint apps/desktop/src/jones/backendSupervision apps/desktop/src/backend/DesktopBackendManager.ts apps/desktop/src/backend/DesktopBackendConfiguration.ts apps/desktop/src/app/DesktopApp.ts apps/desktop/src/app/DesktopStartupRecovery.ts",
+        "vp lint apps/desktop/src/jones/backendSupervision apps/desktop/src/backend/DesktopBackendManager.ts apps/desktop/src/backend/DesktopBackendConfiguration.ts apps/desktop/src/app/DesktopApp.ts apps/desktop/src/app/DesktopStartupRecovery.ts apps/server/src/jones/desktopServe",
         "vp run --filter @t3tools/desktop typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]

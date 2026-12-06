@@ -27,7 +27,7 @@ import { ChildProcessSpawner } from "effect/process";
 import serverPackageJson from "../../../server/package.json" with { type: "json" };
 
 import {
-  readWslListeningPorts,
+  readWslOccupiedPorts,
   refreshBackendPort,
 } from "../jones/backendSupervision/backendPort.ts";
 import { currentJonesDesktopOwner } from "../jones/updates/jonesNativeStartup.ts";
@@ -305,6 +305,7 @@ type WslPreflightRuntime =
 interface WslPreflightSuccess {
   readonly _tag: "Ready";
   readonly runningDistro: string;
+  readonly runningDistroVersion: 1 | 2;
   readonly windowsEntryPath: string;
   readonly runtime: WslPreflightRuntime;
   readonly resolvedPath: string;
@@ -373,12 +374,12 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
   }
 
   const installedDistros = distroProbe.distros;
-  const runningDistro = input.distro
-    ? (installedDistros.find(
+  const running = input.distro
+    ? installedDistros.find(
         (installed) => installed.name.toLowerCase() === input.distro?.toLowerCase(),
-      )?.name ?? null)
-    : (installedDistros.find((installed) => installed.isDefault)?.name ?? null);
-  if (runningDistro === null) {
+      )
+    : installedDistros.find((installed) => installed.isDefault);
+  if (running === undefined) {
     return {
       _tag: "Failed",
       reason: input.distro
@@ -389,6 +390,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
       fatal: true,
     } as const;
   }
+  const runningDistro = running.name;
 
   const nodePtyOptions = {
     allowBuild: input.allowBuild,
@@ -451,6 +453,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
         return {
           _tag: "Ready",
           runningDistro,
+          runningDistroVersion: running.version,
           windowsEntryPath: environment.backendEntryPath,
           runtime: { kind: "executable", entryPath: `${runtime.linuxAppRoot}/t3` },
           resolvedPath: stagedProbe.resolvedPath,
@@ -494,6 +497,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
   return {
     _tag: "Ready",
     runningDistro,
+    runningDistroVersion: running.version,
     windowsEntryPath: mounted.windowsEntryPath,
     runtime: {
       kind: "node-script",
@@ -615,7 +619,10 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     readonly port: number;
     readonly distro: string | null;
     readonly readiness: LaunchReadiness;
-    readonly selectPort?: (distro: string) => Effect.Effect<number, PlatformError.PlatformError>;
+    readonly selectPort?: (distro: {
+      readonly name: string;
+      readonly version: 1 | 2;
+    }) => Effect.Effect<number, PlatformError.PlatformError>;
   },
 ): Effect.fn.Return<
   DesktopBackendManager.DesktopBackendStartConfig,
@@ -672,8 +679,10 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   const runningDistro = preflight._tag === "Ready" ? preflight.runningDistro : null;
   const distroForConfig = runningDistro ?? input.distro;
   let port = input.port;
-  if (runningDistro !== null && input.selectPort !== undefined) {
-    const selection = yield* Effect.result(input.selectPort(runningDistro));
+  if (preflight._tag === "Ready" && input.selectPort !== undefined) {
+    const selection = yield* Effect.result(
+      input.selectPort({ name: preflight.runningDistro, version: preflight.runningDistroVersion }),
+    );
     if (selection._tag === "Success") port = selection.success;
     else preflight = { _tag: "Failed", reason: selection.failure.message, fatal: false };
   }
@@ -884,8 +893,8 @@ export const make = Effect.gen(function* () {
       ...(Option.isSome(environment.configuredBackendPort)
         ? {}
         : {
-            selectPort: (distro: string) =>
-              readWslListeningPorts(distro).pipe(
+            selectPort: (distro) =>
+              readWslOccupiedPorts(distro).pipe(
                 Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                 Effect.flatMap((ports) =>
                   refreshBackendPort(environment.configuredBackendPort, serverExposure, ports),
