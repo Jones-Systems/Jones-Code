@@ -5273,11 +5273,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
     Effect.gen(function* () {
       const prompted = `msg_t3_turn_${SESSION}:attempt:earlier`;
       const { runtime, thread } = yield* resumed([
-        out("message.list", "<any>"),
-        reply("message.list", {
-          data: [{ id: prompted, time: { created: 1 }, text: "earlier", type: "user" }],
-          cursor: {},
-        }),
+        ...messageGet(prompted, { text: "earlier", type: "user" }),
         out("session.revert.stage", { sessionID: SESSION, messageID: prompted, files: false }),
         reply("session.revert.stage", "<hang>"),
         out("session.revert.clear", { sessionID: SESSION }),
@@ -5355,7 +5351,7 @@ it.layer(McpProviderSessions.layer)("OpenCode2 adapter", (it) => {
             permissions: [
               { action: "*", resource: "*", effect: "allow" },
               { action: "t3-code-*", resource: "*", effect: "deny" },
-              { action: "t3-code-thread_opencode2-adapter_fork_*", resource: "*", effect: "allow" },
+              { action: "t3-code-7c81f4ba96860743_*", resource: "*", effect: "allow" },
               { action: "t3u-*", resource: "*", effect: "deny" },
             ],
           }),
