@@ -164,6 +164,7 @@ import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "./mcpApps/McpSignIn.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
+import { makeAccountRoutingRpcHandlers } from "./jones/accountRouting/rpcHandlers.ts";
 import { resolveLaunchAutoAccount } from "./jones/accountRouting/launchIngress.ts";
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
@@ -1606,6 +1607,7 @@ export const layerWsRpc = (
         | ServerSettings.ServerSettingsService
         | DocumentText.DocumentText
       >();
+      const accountRoutingHandlers = yield* makeAccountRoutingRpcHandlers;
       const autoLaunchContext =
         yield* Effect.context<Effect.Services<ReturnType<typeof resolveLaunchAutoAccount>>>();
       const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
@@ -2796,6 +2798,7 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.serverProbe]: (_input) =>
           Effect.map(DateTime.now, (now) => ({ serverTime: DateTime.formatIso(now) })),
+        ...accountRoutingHandlers,
         [WS_METHODS.serverGetConfig]: (_input) =>
           loadServerConfig({
             usageLimitsCommand: false,

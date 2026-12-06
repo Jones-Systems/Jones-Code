@@ -1,3 +1,4 @@
+import * as AccountRoutingControl from "../jones/mcp/accountRoutingControl.ts";
 import * as WorkspaceInspectionTools from "../jones/workspaceInspection/tools.ts";
 import * as WorktreePublishRegistration from "../jones/worktreePublish/registration.ts";
 import * as DocumentSections from "../jones/documentSections/DocumentSections.ts";
@@ -1854,6 +1855,7 @@ export const layerTools = Layer.mergeAll(
   ),
   layerAttachmentToolkit,
   layerProjectRegistration,
+  toolkitRegistration(AccountRoutingControl.toolkit, AccountRoutingControl.handlers),
   layerFeedbackToolkit,
   layerEnvironmentToolkit,
   layerThemeToolkit,

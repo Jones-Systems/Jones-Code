@@ -477,6 +477,7 @@ it.effect(
         [183, "UserResponseRequestCancellations"],
         [184, "WorktreePublish"],
         [185, "AccountRoutingPolicies"],
+        [186, "AccountRoutingProvenance"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

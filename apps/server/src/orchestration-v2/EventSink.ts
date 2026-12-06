@@ -2111,7 +2111,7 @@ const layerBase: Layer.Layer<
                 ? target?.worktreePath
                 : preparation.type === "existing_worktree"
                   ? preparation.worktreePath
-                  : preparation.type === "root"
+                  : preparation.type === "root" || preparation.type === "worktree"
                     ? null
                     : undefined;
             const project = target ? yield* projectStore.get(target.projectId) : Option.none();

@@ -6,7 +6,9 @@
     "apps/server/src/jones/accountRouting/",
     "apps/server/src/jones/mcp/accountRouting.ts",
     "apps/server/src/jones/mcp/launchModelSelection.ts",
-    "apps/web/src/jones/accountRouting/"
+    "apps/web/src/jones/accountRouting/",
+    "apps/server/src/jones/cli/accountRouting.ts",
+    "apps/server/src/jones/mcp/accountRoutingControl.ts"
   ],
   "hookPaths": ["packages/provider-core/src/server/failure.test.ts"],
   "tombstones": [],
@@ -253,6 +255,42 @@
     },
     {
       "from": "packages/contracts/src/orchestrationV2.ts",
+      "to": "packages/contracts/src/jones/accountRouting.ts"
+    },
+    {
+      "from": "apps/server/src/binCli.ts",
+      "to": "apps/server/src/jones/cli/accountRouting.ts"
+    },
+    {
+      "from": "apps/server/src/cli/thread.test.ts",
+      "to": "apps/server/src/jones/cli/accountRouting.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/mcp/accountRoutingControl.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/accountRouting/AccountRoutingControlService.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/accountRouting/AccountRoutingControlService.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/accountRouting/routingPolicyStore.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/accountRouting/rpcHandlers.ts"
+    },
+    {
+      "from": "packages/contracts/src/orchestratorMcp.ts",
+      "to": "packages/contracts/src/jones/accountRouting.ts"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
       "to": "packages/contracts/src/jones/accountRouting.ts"
     }
   ]

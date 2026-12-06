@@ -57,6 +57,8 @@ import { withWorkspaceModels } from "../../OrchestratorMcpService.ts";
 import { withAccountLaunchBinding } from "../../../jones/accountRouting/accountBinding.ts";
 import {
   existingAccountRoutingWorkspaceRequired,
+  concreteLaunchSelection,
+  launchRoutingIntent,
   localAccountRoutingRequired,
 } from "../../../jones/mcp/accountRouting.ts";
 import {
@@ -310,7 +312,10 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
 ) {
   const keyedCaller = input.clientRequestId === undefined ? undefined : yield* readCaller();
   const modes = yield* gate.start;
-  if (input.accountRouting !== undefined) {
+  const explicitAuto =
+    input.accountRouting !== undefined ||
+    (input.modelSelection !== undefined && "family" in input.modelSelection);
+  if (explicitAuto) {
     if (modes.linkOrigin !== undefined) return yield* localAccountRoutingRequired();
     if (input.delegatedFrom !== undefined || input.workflowRun !== undefined)
       return yield* new OrchestratorMcpFailure({
@@ -321,13 +326,9 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
       return yield* new OrchestratorMcpFailure({
         code: "invalid_request",
         message:
-          "Auto account routing requires an explicit modelSelection with a provider and model.",
+          "Auto account routing requires an explicit modelSelection with a family or provider and model.",
       });
-    if (
-      input.scratch === true ||
-      input.workspaceStrategy?.type === "worktree" ||
-      input.workspaceStrategy?.type === "auto"
-    )
+    if (input.scratch === true || input.workspaceStrategy?.type === "auto")
       return yield* existingAccountRoutingWorkspaceRequired();
   }
   // Jones replay owns local keyed launches; linked keyed launches use upstream's hashed id
@@ -337,27 +338,6 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
     input.clientRequestId !== undefined &&
     modes.linkOrigin === undefined
   ) {
-    if (
-      input.accountRouting === undefined &&
-      input.modelSelection?.options?.length &&
-      keyedCaller.limits.runtimeMode !== "full-access" &&
-      (yield* ClientLaunch.lookupLocalForCaller(keyedCaller, input.clientRequestId)).state ===
-        "absent"
-    ) {
-      const { instanceId, options } = input.modelSelection;
-      const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
-      yield* refuseAgentModePick({
-        callerRuntimeMode: keyedCaller.limits.runtimeMode,
-        picked: options,
-        descriptors: providerOptionDescriptors(
-          providers.find((provider) => provider.instanceId === instanceId),
-        ),
-        held:
-          keyedCaller.caller?.modelSelection.instanceId === instanceId
-            ? keyedCaller.caller.modelSelection.options
-            : undefined,
-      });
-    }
     return yield* ClientLaunch.launch(
       { ...input, clientRequestId: input.clientRequestId },
       keyedCaller,
@@ -493,10 +473,18 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
     workspaceStrategy?.type === "existing_worktree"
       ? workspaceStrategy.worktreePath
       : project?.workspaceRoot;
+  const routing = replaying
+    ? undefined
+    : yield* launchRoutingIntent(
+        input.modelSelection,
+        explicitAuto,
+        linkOrigin === undefined && input.scratch !== true,
+      );
+  const pinnedSelection = concreteLaunchSelection(input.modelSelection);
   const validatedModelSelection =
-    !replaying && input.accountRouting === undefined && input.modelSelection !== undefined
-      ? yield* validateLaunchModel(context, input.modelSelection, cwd)
-      : input.modelSelection;
+    !replaying && routing === undefined && pinnedSelection !== undefined
+      ? yield* validateLaunchModel(context, pinnedSelection, cwd)
+      : pinnedSelection;
   const projectSettings =
     replaying || project === undefined
       ? undefined
@@ -514,8 +502,6 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
     projectSettings !== undefined &&
     (projectSettings.defaultThreadEnvMode ??
       (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree";
-  if (input.accountRouting !== undefined && wantsDefaultWorktree)
-    return yield* existingAccountRoutingWorkspaceRequired();
   const requestedStrategy =
     wantsDefaultWorktree && project !== undefined && projectSettings !== undefined
       ? yield* defaultWorktreeStrategy(
@@ -566,13 +552,12 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
         )
       : runtimeMode;
   let routedSelection;
-  if (input.accountRouting !== undefined) {
-    if (project === undefined || cwd === undefined || input.modelSelection === undefined)
-      return yield* unavailable();
+  if (routing !== undefined) {
+    if (project === undefined || cwd === undefined) return yield* unavailable();
     routedSelection = yield* resolveAutoLaunchModel({
       caller: context,
       projectId,
-      modelSelection: input.modelSelection,
+      ...routing,
       runtimeMode: startedRuntimeMode,
       interactionMode,
       cwd,
@@ -606,7 +591,7 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
       message:
         "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
     });
-  if (!replaying && input.accountRouting === undefined) {
+  if (!replaying && routing === undefined) {
     const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
     startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
       modelSelection,
@@ -721,7 +706,10 @@ const handlers = (
     // The launched thread carries the caller's link, if it has one.
     "stamped",
     (input) =>
-      input.accountRouting === undefined ? Effect.void : Effect.fail(localAccountRoutingRequired()),
+      input.accountRouting === undefined &&
+      (input.modelSelection === undefined || "instanceId" in input.modelSelection)
+        ? Effect.void
+        : Effect.fail(localAccountRoutingRequired()),
   ),
   // Jones hook: capability checks precede every launch-state read or fence write.
   t3_thread_launch_lookup: McpToolAccess.reads((input) =>

@@ -1,3 +1,4 @@
+import { AccountRoutingEpoch, AccountRoutingProvenance } from "./jones/accountRouting.ts";
 import {
   HostStartAdmissionSnapshot,
   HostStartAdmissionStatus,
@@ -138,7 +139,8 @@ export const OrchestratorMcpTarget = Schema.Struct({
   ),
   driverKind: Schema.optional(
     ProviderDriverKind.annotate({
-      description: "Prefer `providerInstanceId`.",
+      description:
+        "A Codex or Claude driver with an explicit model and no providerInstanceId uses the family routing policy for a fresh local task.",
     }),
   ),
   model: Schema.optional(TrimmedNonEmptyString),
@@ -275,6 +277,8 @@ export const OrchestratorMcpRemoteWaitReason = Schema.Union([
 export type OrchestratorMcpRemoteWaitReason = typeof OrchestratorMcpRemoteWaitReason.Type;
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  routingStale: Schema.optionalKey(Schema.Boolean),
+  accountRoutingProvenance: Schema.optionalKey(AccountRoutingProvenance),
   ...DelegatedTaskLivenessFields,
   nativeSession: Schema.optional(DelegatedTaskNativeSession),
   remoteObservation: Schema.optional(RemoteTaskObservation),
@@ -683,6 +687,8 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
+  routingStale: Schema.optionalKey(Schema.Boolean),
+  accountRoutingProvenance: Schema.optionalKey(AccountRoutingProvenance),
   remoteMessagePolicy: Schema.optional(LinkedMessagePolicy),
   remoteObservation: Schema.optional(RemoteTaskObservation),
   hostAdmission: Schema.optional(HostStartAdmissionStatus),
@@ -1014,6 +1020,7 @@ export type OrchestratorMcpEnvironmentLinksResult =
   typeof OrchestratorMcpEnvironmentLinksResult.Type;
 
 export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
+  accountRoutingEpochs: Schema.optionalKey(Schema.Array(AccountRoutingEpoch)),
   parentThreadId: Schema.NullOr(ThreadId),
   inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),
   inheritedModel: Schema.NullOr(Schema.String),

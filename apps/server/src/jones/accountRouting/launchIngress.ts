@@ -77,8 +77,7 @@ const resolveWorkspace = Effect.fn("AccountRouting.resolveLaunchWorkspace")(func
   input: OrchestrationV2ThreadLaunchInput,
 ) {
   const strategy = input.workspaceStrategy;
-  if (strategy.type !== "root" && strategy.type !== "existing_worktree")
-    return yield* unsupportedAccountRoutingWorkspace();
+  if (strategy.type === "auto") return yield* unsupportedAccountRoutingWorkspace();
   const projects = yield* ProjectStore.ProjectStoreV2;
   const project = yield* projects.get(input.projectId).pipe(Effect.mapError(unavailable));
   if (Option.isNone(project)) return yield* unavailable();
@@ -87,7 +86,8 @@ const resolveWorkspace = Effect.fn("AccountRouting.resolveLaunchWorkspace")(func
   const physicalRoot = yield* fs
     .realPath(projectRoot)
     .pipe(Effect.mapError(unsupportedAccountRoutingWorkspace));
-  if (strategy.type === "root") return { projectRoot, physicalRoot, worktreePath: null };
+  if (strategy.type !== "existing_worktree")
+    return { projectRoot, physicalRoot, worktreePath: null };
 
   const path = yield* Path.Path;
   if (!path.isAbsolute(strategy.worktreePath)) return yield* unsupportedAccountRoutingWorkspace();

@@ -81,6 +81,7 @@
     {
       "id": "account-auto-routing",
       "tests": [
+        "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
         "apps/server/src/jones/accountRouting/policy.test.ts",
         "apps/server/src/jones/accountRouting/launchIngress.test.ts",
         "apps/server/src/jones/accountRouting/accountBindingStore.test.ts",
@@ -115,7 +116,7 @@
         "packages/client-runtime/src/operations/commands.test.ts",
         "packages/contracts/src/jones/accountRouting.test.ts"
       ],
-      "scope": "Opt-in native Codex and Claude account selection for fresh launches in an existing execution directory. Promptless, contextual provider authentication and ordinary allowance govern admission. The existing immutable launch claim records a concrete instance for replay and follow-ups. Web and desktop share a fresh-thread picker. Mobile persists Auto intent in version 5 outbox rows, preserves the legacy draft file through sign-out, and reconciles by the original command ID. The CLI checks the active MCP capability. Local keyed and unkeyed MCP launches and explicit local delegation use contextual admission. Shared-file hooks expose the optional wire intent and capability, attach provider observations, and integrate existing launch, picker and outbox paths. Shared integration tests reuse the established transport, renderer and delivery harnesses. Native recovery, scheduled selections, and persisted server event shapes retain their existing contracts."
+      "scope": "Native Codex and Claude account selection for fresh launches, including new worktrees. Family-only MCP and CLI launches use the live routing policy. Server controls preview and update policies, while epochs and binding provenance expose routing changes. Promptless, contextual provider authentication and ordinary allowance govern admission. The existing immutable launch claim records a concrete instance for replay and follow-ups. Web and desktop share a fresh-thread picker. Mobile persists Auto intent in version 5 outbox rows, preserves the legacy draft file through sign-out, and reconciles by the original command ID. The CLI checks the active MCP capability. Local keyed and unkeyed MCP launches and explicit local delegation use contextual admission. Shared-file hooks expose the optional wire intent and capability, attach provider observations, and integrate existing launch, picker and outbox paths. Shared integration tests reuse the established transport, renderer and delivery harnesses. Native recovery, scheduled selections, and persisted server event shapes retain their existing contracts."
     },
     {
       "id": "antigravity-global-rules",

@@ -3368,6 +3368,42 @@ it.effect("refuses an initial Auto preparation retry after the registered root r
   }).pipe(Effect.provide(Layer.merge(harness.layer, NodeServices.layer)));
 });
 
+it.effect("prepares a new Auto worktree and replays its original admission", () => {
+  const harness = makeHarness();
+  return Effect.gen(function* () {
+    const launches = yield* ThreadLaunch.ThreadLaunchService;
+    const sink = yield* EventSink.EventSinkV2;
+    yield* seedAutoLaunchProject(sink);
+    const input = launchInput({
+      command: "auto-new-worktree",
+      thread: "auto-new-worktree-target",
+      message: "Start in a new checkout",
+      workspace: { type: "worktree", baseRef: "main", branch: "synthetic-branch" },
+    });
+    const request = autoLaunchRequest({ ...input, accountRouting: { mode: "auto" } })!;
+    const created = yield* withAccountLaunchBinding(
+      launches.launch(input).pipe(
+        Effect.provideService(AutoLaunchIntent, {
+          request,
+          workspace: autoLaunchWorkspace,
+        }),
+      ),
+      input.commandId,
+      { instanceId: modelSelection.instanceId, digest: "synthetic-account" },
+    );
+    const settled = yield* preparationSettled(created.threadId);
+    assert.isNotNull(settled.thread.worktreePath);
+    assert.equal(settled.thread.branch, "synthetic-branch");
+    assert.lengthOf(harness.createWorktree.mock.calls, 1);
+    const replay = yield* launches
+      .launch(input)
+      .pipe(Effect.provideService(AutoLaunchIntent, { request }));
+    assert.isTrue(replay.resumed);
+    assert.equal(replay.threadId, created.threadId);
+    assert.lengthOf(harness.createWorktree.mock.calls, 1);
+  }).pipe(Effect.provide(harness.layer));
+});
+
 it.effect.each([false, true])(
   "replays only the original Auto launch, with first message %s",
   (withPrompt) => {

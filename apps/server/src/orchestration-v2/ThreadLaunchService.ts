@@ -146,7 +146,7 @@ export type ThreadLaunchWorkspaceStrategy =
     };
 
 const existingLaunchWorktreePath = (strategy: ThreadLaunchWorkspaceStrategy) =>
-  strategy.type === "root"
+  strategy.type === "root" || strategy.type === "worktree"
     ? null
     : strategy.type === "existing_worktree"
       ? strategy.worktreePath
@@ -931,7 +931,9 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
     if (
       accountWorkspace !== undefined &&
       (project.workspaceRoot !== accountWorkspace.projectRoot ||
-        existingLaunchWorktreePath(input.workspaceStrategy) !== accountWorkspace.worktreePath ||
+        (existingLaunchWorktreePath(input.workspaceStrategy) !== accountWorkspace.worktreePath &&
+          // Resumed preparation uses the checkout already recorded for this run.
+          !(input.reusedWorktree !== undefined && accountWorkspace.worktreePath === null)) ||
         !(yield* isPhysicalLaunchWorkspaceCurrent(accountWorkspace)))
     )
       return yield* mapError(

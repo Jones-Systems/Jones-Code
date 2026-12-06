@@ -1,4 +1,4 @@
-import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -11,60 +11,9 @@ import {
   type RoutingAllowanceEvidence,
 } from "./policy.ts";
 
-const AccountKey = Schema.NonEmptyString;
-export type AccountKey = typeof AccountKey.Type;
-
-const RoutingStrategy = Schema.Literals(["ordered", "balanced"]);
-export type RoutingStrategy = typeof RoutingStrategy.Type;
-
-const PhaseUntil = Schema.Literals(["allHitWeeklyZero", "allHitAnyAccountWindowZero"]);
-export type PhaseUntil = typeof PhaseUntil.Type;
-
-const DrainTo = Schema.Literals(["zero", "normal"]);
-export type DrainTo = typeof DrainTo.Type;
-
-const WhenStalled = Schema.Literals(["spill", "wait"]);
-export type WhenStalled = typeof WhenStalled.Type;
-
-const OnComplete = Schema.Literals(["baseline", "hold"]);
-export type OnComplete = typeof OnComplete.Type;
-
-const AgentPinMode = Schema.Literals(["honor", "reroute_during_rules", "always_reroute"]);
-export type AgentPinMode = typeof AgentPinMode.Type;
-
-const AccountRoutingPhase = Schema.Struct({
-  id: Schema.NonEmptyString,
-  accounts: Schema.Array(AccountKey),
-  strategy: RoutingStrategy,
-  drainTo: DrainTo,
-  until: PhaseUntil,
-  whenStalled: WhenStalled,
-});
-export type AccountRoutingPhase = typeof AccountRoutingPhase.Type;
-
-const AccountRoutingRule = Schema.Struct({
-  id: Schema.NonEmptyString,
-  label: Schema.String,
-  enabled: Schema.Boolean,
-  startsAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  expiresAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  phases: Schema.Array(AccountRoutingPhase),
-  onComplete: OnComplete,
-  refreshLongRunners: Schema.optionalKey(Schema.Boolean),
-});
-export type AccountRoutingRule = typeof AccountRoutingRule.Type;
-
-export const FamilyRoutingPolicy = Schema.Struct({
-  schemaVersion: Schema.Literal(1),
-  family: ProviderDriverKind,
-  revision: Schema.Int,
-  epoch: Schema.Int,
-  updatedAt: Schema.String,
-  agentPins: AgentPinMode,
-  exclude: Schema.Array(AccountKey),
-  rules: Schema.Array(AccountRoutingRule),
-});
-export type FamilyRoutingPolicy = typeof FamilyRoutingPolicy.Type;
+export { FamilyRoutingPolicy } from "@t3tools/contracts";
+import type { AccountKey, FamilyRoutingPolicy } from "@t3tools/contracts";
+export type { AccountKey, AccountRoutingPhase, AccountRoutingRule } from "@t3tools/contracts";
 
 export const PhaseLatchReason = Schema.Literals(["weeklyZero", "accountWindowZero"]);
 export interface PhaseAccountLatch {
@@ -185,6 +134,13 @@ export function activeRoutingRule(policy: FamilyRoutingPolicy, now: number) {
       rule.enabled &&
       now >= timestamp(rule.startsAt, -Infinity) &&
       now < timestamp(rule.expiresAt, Infinity),
+  );
+}
+
+export function reroutesAgentPins(policy: FamilyRoutingPolicy | undefined, now: number): boolean {
+  return (
+    policy?.agentPins === "always_reroute" ||
+    (policy?.agentPins === "reroute_during_rules" && activeRoutingRule(policy, now) !== undefined)
   );
 }
 
