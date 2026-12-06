@@ -12,7 +12,7 @@
         "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
         "packages/provider-cursor/src/server/adapter.test.ts"
       ],
-      "scope": "OpenCode v2 preserves slow owned-server recovery and quarantines timed-out processes through the existing process owner while cleanup and exit confirmation are pending. Cursor bounds send acknowledgements, run silence and callback drain during teardown while allowing quiet foreground tools. The owner and process runner harnesses exercise stalled process finalization and blocked NDJSON callback delivery during shutdown."
+      "scope": "OpenCode v2 preserves slow owned-server recovery and quarantines timed-out processes through the existing process owner while cleanup and exit confirmation are pending. The owner lock is never held while a process's cleanup runs or its exit is awaited. Owner shutdown starts no new process and waits, within the same bound, for a retired process to settle before it finishes; past the bound it logs the unconfirmed cleanup. Cursor bounds send acknowledgements, run silence and callback drain during teardown while allowing quiet foreground tools. Once session close returns, no further delta, startup phase or run result reaches that run's callbacks, even after a callback that blocked uninterruptibly resumes. The owner and process runner harnesses exercise stalled process finalization and blocked NDJSON callback delivery during shutdown."
     },
     {
       "id": "codex-model-observability",

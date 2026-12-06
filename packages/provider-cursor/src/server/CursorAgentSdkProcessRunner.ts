@@ -90,20 +90,26 @@ interface ActiveWorkerRun {
   shellStartDeliveryFailed: boolean;
 }
 
+// Synchronously latches delivery and discards queued frames. The consumer checks the latch
+// before every callback, so a callback that blocked uninterruptibly cannot resume delivery later.
 const stopRunDelivery = (run: ActiveWorkerRun, error: CursorAgentSdk.CursorAgentSdkRunnerError) =>
   Effect.sync(() => {
     run.doneEnqueued = true;
     Deferred.doneUnsafe(run.stopDelivery, Exit.void);
+    Queue.shutdownUnsafe(run.queue);
     Deferred.doneUnsafe(run.nativeWaitDeferred, Exit.fail(error));
     Deferred.doneUnsafe(run.waitDeferred, Exit.fail(error));
   });
 
+const isRunDeliveryStopped = (run: ActiveWorkerRun) => Deferred.isDoneUnsafe(run.stopDelivery);
+
+// Received terminal frames get a bounded drain; either way, nothing is delivered once it returns.
 const drainRunCallbacks = (run: ActiveWorkerRun) =>
   Deferred.await(run.waitDeferred).pipe(
     Effect.ignore,
-    Effect.timeoutOrElse({
-      duration: RUN_CALLBACK_DRAIN_TIMEOUT,
-      orElse: () =>
+    Effect.timeoutOption(RUN_CALLBACK_DRAIN_TIMEOUT),
+    Effect.ensuring(
+      Effect.suspend(() =>
         stopRunDelivery(
           run,
           toRunnerError(
@@ -111,7 +117,8 @@ const drainRunCallbacks = (run: ActiveWorkerRun) =>
             new Error("Cursor SDK run callbacks did not finish before teardown."),
           ),
         ),
-    }),
+      ),
+    ),
   );
 
 function toRunnerError(method: string, cause: unknown): CursorAgentSdk.CursorAgentSdkRunnerError {
@@ -165,7 +172,7 @@ interface SpawnedCursorWorker {
     onStartupPhase: ActiveWorkerRun["onStartupPhase"],
   ) => Effect.Effect<ActiveWorkerRun>;
   readonly unregisterRun: (sendId: number) => Effect.Effect<void>;
-  readonly failSessionRuns: (sessionId: number) => Effect.Effect<void>;
+  readonly settleSessionRuns: (sessionId: number) => Effect.Effect<void>;
   readonly setBackgroundShellListener: (
     sessionId: number,
     sendId: number,
@@ -424,8 +431,11 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
               }
               return Effect.void;
             }
-            case "startupPhase":
-              return activeRuns.get(parsed.sendId)?.onStartupPhase?.(parsed.phase) ?? Effect.void;
+            case "startupPhase": {
+              const run = activeRuns.get(parsed.sendId);
+              if (run === undefined || isRunDeliveryStopped(run)) return Effect.void;
+              return run.onStartupPhase?.(parsed.phase) ?? Effect.void;
+            }
             case "runNativeDone": {
               const run = activeRuns.get(parsed.sendId);
               if (run === undefined || run.doneEnqueued) return Effect.void;
@@ -1074,8 +1084,12 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                 // preceding onDelta finishes before run.wait resolves, matching the in-process runner.
                 yield* Effect.gen(function* () {
                   let callbackFailure: { readonly cause: unknown } | undefined;
-                  while (!Deferred.isDoneUnsafe(runState.stopDelivery)) {
+                  // Every callback re-checks the latch right before it starts: an earlier callback
+                  // may have blocked uninterruptibly past session.close.
+                  const stopped = () => isRunDeliveryStopped(runState);
+                  while (!stopped()) {
                     const item = yield* Queue.take(runState.queue);
+                    if (stopped()) return;
                     if (item._tag === "delta") {
                       if (callbackFailure !== undefined) continue;
                       const deltaExit = yield* Effect.exit(
@@ -1087,7 +1101,15 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                             runId,
                             update: item.update,
                           },
-                        }).pipe(Effect.andThen(sendInput.onDelta?.(item.update) ?? Effect.void)),
+                        }).pipe(
+                          Effect.andThen(
+                            Effect.suspend(() =>
+                              stopped()
+                                ? Effect.void
+                                : (sendInput.onDelta?.(item.update) ?? Effect.void),
+                            ),
+                          ),
+                        ),
                       );
                       if (Exit.isFailure(deltaExit)) {
                         callbackFailure = { cause: Cause.squash(deltaExit.cause) };
@@ -1107,6 +1129,7 @@ export const makeCursorAgentSdkProcessRunner = Effect.fn("makeCursorAgentSdkProc
                     }
                     if (item.shellBarrier !== undefined) {
                       yield* Deferred.await(item.shellBarrier);
+                      if (stopped()) return;
                       runState.backgroundShellRosterClosed = !runState.shellStartDeliveryFailed;
                     }
                     yield* log({

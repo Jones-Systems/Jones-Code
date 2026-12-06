@@ -2,8 +2,10 @@ import { it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
+import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import { expect } from "vite-plus/test";
 
@@ -55,6 +57,36 @@ const makeRuntime = Effect.gen(function* () {
     loadOpenCodeSkills: unusedRuntimeMethod,
   };
   return { runtime, starts, closes, failNextStart, started, closed };
+});
+
+// The first process's cleanup waits for `releaseCleanup`, and it exits only on `exited`.
+const makeStallingRuntime = Effect.gen(function* () {
+  const testRuntime = yield* makeRuntime;
+  const cleanupStarted = yield* Deferred.make<void>();
+  const releaseCleanup = yield* Deferred.make<void>();
+  const exited = yield* Deferred.make<number>();
+  const runtime: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
+    ...testRuntime.runtime,
+    startOpenCodeServerProcess: (input) =>
+      testRuntime.runtime.startOpenCodeServerProcess(input).pipe(
+        Effect.flatMap((server) =>
+          Effect.gen(function* () {
+            if ((yield* Ref.get(testRuntime.starts)) !== 1) return server;
+            yield* Effect.addFinalizer(() =>
+              Deferred.succeed(cleanupStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseCleanup)),
+              ),
+            );
+            return { ...server, exitCode: Deferred.await(exited) };
+          }),
+        ),
+      ),
+  };
+  const settleFirstProcess = Deferred.succeed(releaseCleanup, undefined).pipe(
+    Effect.andThen(Deferred.succeed(exited, 0)),
+    Effect.asVoid,
+  );
+  return { ...testRuntime, runtime, cleanupStarted, releaseCleanup, exited, settleFirstProcess };
 });
 
 it.effect("shares concurrent borrowers and closes after the idle TTL", () =>
@@ -158,6 +190,85 @@ it.effect("quarantines a retiring process whose scope finalizer is still waiting
       }).pipe(Effect.ensuring(Deferred.succeed(exited, 0))),
     ).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime));
   }).pipe(Effect.provide(TestClock.layer())),
+);
+
+it.effect("does not hold the owner lock while an exited process's cleanup stalls", () =>
+  Effect.gen(function* () {
+    const stalling = yield* makeStallingRuntime;
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const owner = yield* OpenCodeServerOwner.make({
+          binaryPath: "opencode",
+          directory: "/project",
+        });
+        const server = yield* owner.withServer(Effect.succeed);
+        yield* Deferred.succeed(stalling.exited, 0);
+        // The exit watcher has detached the process and its cleanup is now stalled.
+        yield* Deferred.await(stalling.cleanupStarted);
+        const retiring = yield* owner.retire(server).pipe(Effect.flip, Effect.forkChild);
+        const borrowing = yield* owner
+          .withServer((next) => Effect.succeed(next.url))
+          .pipe(Effect.flip, Effect.forkChild);
+
+        yield* TestClock.adjust("5 seconds");
+        expect(retiring.pollUnsafe()).toBeDefined();
+        expect(borrowing.pollUnsafe()).toBeDefined();
+        expect((yield* Fiber.join(retiring)).operation).toBe("retireOpenCodeServerProcess");
+        expect((yield* Fiber.join(borrowing)).operation).toBe("retireOpenCodeServerProcess");
+        expect(yield* Ref.get(stalling.starts)).toBe(1);
+
+        yield* Deferred.succeed(stalling.releaseCleanup, undefined);
+        expect(yield* owner.withServer((next) => Effect.succeed(next.url))).toBe(
+          "http://127.0.0.1:2",
+        );
+      }).pipe(Effect.ensuring(stalling.settleFirstProcess)),
+    ).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, stalling.runtime));
+  }).pipe(Effect.provide(TestClock.layer())),
+);
+
+it.effect.each([true, false])(
+  "does not finish closing while a retired process is unsettled (it exits: %s)",
+  (processExits) =>
+    Effect.gen(function* () {
+      const stalling = yield* makeStallingRuntime;
+      const ownerScope = yield* Scope.make();
+      const makeOwner = (scope: Scope.Scope) =>
+        OpenCodeServerOwner.make({ binaryPath: "opencode", directory: "/project" }).pipe(
+          Effect.provideService(Scope.Scope, scope),
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, stalling.runtime),
+        );
+      const owner = yield* makeOwner(ownerScope);
+      const server = yield* owner.withServer(Effect.succeed);
+      const retiring = yield* owner.retire(server).pipe(Effect.exit, Effect.forkChild);
+      yield* Deferred.await(stalling.cleanupStarted);
+
+      const closing = yield* Effect.forkChild(Scope.close(ownerScope, Exit.void), {
+        startImmediately: true,
+      });
+      yield* TestClock.adjust("4 seconds");
+      expect(closing.pollUnsafe()).toBeUndefined();
+      // The closing owner never starts a process beside the one it retired.
+      const refused = yield* owner.withServer((next) => Effect.succeed(next.url)).pipe(Effect.flip);
+      expect(refused.detail).toMatch(/owner has closed/);
+
+      if (processExits) {
+        yield* stalling.settleFirstProcess;
+        yield* Fiber.join(closing);
+        expect(Exit.isSuccess(yield* Fiber.join(retiring))).toBe(true);
+      } else {
+        // Past the bound, shutdown reports the unconfirmed cleanup instead of hanging.
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(closing);
+        expect(Exit.isFailure(yield* Fiber.join(retiring))).toBe(true);
+      }
+      expect(yield* Ref.get(stalling.starts)).toBe(1);
+
+      yield* stalling.settleFirstProcess;
+      const replacement = yield* makeOwner(yield* Scope.Scope);
+      expect(yield* replacement.withServer((next) => Effect.succeed(next.url))).toBe(
+        "http://127.0.0.1:2",
+      );
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
 );
 
 it.effect("replaces a dead cached process before its exit watcher runs", () =>

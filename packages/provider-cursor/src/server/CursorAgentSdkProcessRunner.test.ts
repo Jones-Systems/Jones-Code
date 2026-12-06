@@ -518,6 +518,74 @@ describe("CursorAgentSdkProcessRunner", () => {
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
+  it.effect.each(["delta callback", "protocol log"] as const)(
+    "delivers nothing after session.close returns while a %s stays blocked uninterruptibly",
+    (blockedIn) =>
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        const blocked = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const resumed = yield* Deferred.make<void>();
+        let sessionClosed = false;
+        const afterClose: string[] = [];
+        const block = Deferred.succeed(blocked, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.andThen(Deferred.succeed(resumed, undefined)),
+          Effect.uninterruptible,
+        );
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({ command: executable, args: [scriptPath] }),
+          protocolLoggerFor: () => (event) =>
+            Effect.gen(function* () {
+              const { payload } = event;
+              if (payload.type !== "interaction.update" && payload.type !== "run.completed") return;
+              if (sessionClosed) afterClose.push(`log:${payload.type}`);
+              if (
+                blockedIn === "protocol log" &&
+                payload.type === "interaction.update" &&
+                payload.update.type === "text-delta" &&
+                payload.update.text === "late"
+              ) {
+                yield* block;
+              }
+            }),
+        });
+        const session = yield* runner.open(openInput);
+        const peer = yield* runner.open(openInput);
+        const run = yield* session.send({
+          message: "finish",
+          onDelta: (update) =>
+            Effect.gen(function* () {
+              if (update.type !== "text-delta") return;
+              if (sessionClosed) afterClose.push(`delta:${update.text}`);
+              if (blockedIn === "delta callback" && update.text === "early-") yield* block;
+            }),
+        });
+        yield* Deferred.await(blocked);
+        // The message reply follows both terminal frames on stdout.
+        yield* session.listMessages;
+        const waiting = yield* Effect.forkChild(run.wait);
+        const closing = yield* Effect.forkChild(session.close, { startImmediately: true });
+        // The peer's reply follows the worker's close-session acknowledgement.
+        yield* peer.listMessages;
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(closing);
+        sessionClosed = true;
+
+        yield* Deferred.succeed(release, undefined);
+        yield* Deferred.await(resumed);
+        for (let turn = 0; turn < 20; turn += 1) yield* Effect.yieldNow;
+        assert.deepEqual(afterClose, []);
+        assert.match(
+          CursorAgentSdk.cursorSdkFailureMessage(yield* Fiber.join(waiting).pipe(Effect.flip)),
+          /callbacks did not finish/,
+        );
+        assert.isTrue(peer.isAlive?.());
+        yield* peer.close;
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect.each([true, false])(
     "honors the quiet tool allowance when the tool returns: %s",
     (toolReturns) =>
