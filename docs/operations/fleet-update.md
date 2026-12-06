@@ -49,6 +49,18 @@ the checkout that contains the target commit.
    **Holds cleanup only** means install retention is held: older recovery
    material is kept, but this install is not blocked. Reconcile its reason
    before approving retention cleanup.
+
+   Before a fleet plan, add `--fleet` for a read-only check of every plan
+   device and linked follower. Followers reject link credentials on HTTP
+   routes, so pass `--fleet-credentials FILE`: an owner-only JSON object that
+   maps each follower's environment ID to a token issued there with
+   `t3 auth session issue --scopes orchestration:read --ttl 30m --token-only`.
+   Without a token, that follower is **Could not inspect**. **DEGRADED** marks a
+   follower whose launcher predates `recoveryPolicy: 1`: it installs through
+   its legacy recovery fallback and does not block. `--fleet` never changes a
+   follower and refuses `--fix`. `--export-fixture PATH` writes a sanitized
+   snapshot of the observed host shapes for rehearsal tests.
+
 2. **Stage.** Run the staging script from a checkout that contains the commit.
    Use `--artifact-dir` for an artifact you have already downloaded.
 

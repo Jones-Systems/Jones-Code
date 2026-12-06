@@ -3269,6 +3269,7 @@
         "apps/server/src/jones/updates/http.test.ts",
         "apps/server/src/jones/updates/installDoctorCli.test.ts",
         "apps/server/src/jones/updates/installDoctorFindings.test.ts",
+        "apps/server/src/jones/updates/installDoctorFleet.test.ts",
         "apps/server/src/jones/updates/installRecoveryCli.test.ts",
         "apps/server/src/jones/updates/operations/cleanupReview.test.ts",
         "apps/server/src/jones/updates/operations/ledger.test.ts",
