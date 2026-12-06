@@ -666,8 +666,11 @@ export const layerTest = (initialSettings: DesktopSettings = DEFAULT_DESKTOP_SET
             return update((settings) => setServerExposureMode(settings, mode));
           },
         ),
-        setSuperwhisperRecordingsDir: (recordingsDir) =>
-          update((settings) => setSuperwhisperRecordingsDir(settings, recordingsDir)),
+        setSuperwhisperRecordingsDir: Effect.fn("DesktopAppSettings.setSuperwhisperRecordingsDir")(
+          function (recordingsDir) {
+            return update((settings) => setSuperwhisperRecordingsDir(settings, recordingsDir));
+          },
+        ),
         setTailscaleServe: Effect.fn("DesktopAppSettings.setTailscaleServe")(function (input) {
           return update((settings) => setTailscaleServe(settings, input));
         }),

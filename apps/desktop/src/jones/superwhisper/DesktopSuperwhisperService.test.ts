@@ -1,10 +1,12 @@
-import { createHash } from "node:crypto";
-import { appendFile, mkdir, rename, rm, symlink, writeFile } from "node:fs/promises";
-import path from "node:path";
+// @effect-diagnostics nodeBuiltinImport:off -- The synthetic recordings use real inode and birth-time metadata.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { EnvironmentId, type SuperwhisperEvent, type SuperwhisperTarget } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as FileSystem from "effect/FileSystem";
@@ -26,10 +28,11 @@ const fixture = Effect.fnUntraced(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const homeDir = yield* fs.makeTempDirectoryScoped({ prefix: "jones-superwhisper-service-" });
-  const dir = path.join(homeDir, "superwhisper", "recordings");
-  yield* Effect.promise(() => mkdir(dir, { recursive: true }));
+  const dir = NodePath.join(homeDir, "superwhisper", "recordings");
+  yield* Effect.promise(() => NodeFSP.mkdir(dir, { recursive: true }));
 
   let time = 0;
+  let wallBase = yield* Effect.promise(async () => (await NodeFSP.stat(dir)).birthtimeMs);
   let wallOffset = 1_000;
   const events: SuperwhisperEvent[] = [];
   const changes = yield* Queue.unbounded<SuperwhisperEvent>();
@@ -40,7 +43,7 @@ const fixture = Effect.fnUntraced(function* (
     platform: "darwin",
     homeDir,
     nowMonotonicMs: () => time,
-    nowWallIso: () => new Date(Date.now() + wallOffset).toISOString(),
+    nowWallIso: () => DateTime.formatIso(DateTime.makeUnsafe(wallBase + wallOffset)),
     pollIntervalMs: 0,
     watcherFactory: (directory, onChange) => {
       watches.push(directory);
@@ -70,17 +73,20 @@ const fixture = Effect.fnUntraced(function* (
 
   const replaceMeta = (id: string, metadata: Record<string, unknown>) =>
     Effect.promise(async () => {
-      const temporary = path.join(dir, id, "meta.tmp");
+      const temporary = NodePath.join(dir, id, "meta.tmp");
       const bytes = JSON.stringify(metadata);
-      await writeFile(temporary, bytes);
-      await rename(temporary, path.join(dir, id, "meta.json"));
+      await NodeFSP.writeFile(temporary, bytes);
+      await NodeFSP.rename(temporary, NodePath.join(dir, id, "meta.json"));
       return bytes;
     });
   const writeFolder = (id: string, metadata?: Record<string, unknown>) =>
     Effect.gen(function* () {
       yield* Effect.promise(async () => {
-        await mkdir(path.join(dir, id));
-        await writeFile(path.join(dir, id, "output.wav"), "wave");
+        const folder = NodePath.join(dir, id);
+        await NodeFSP.mkdir(folder);
+        // The service compares its injected wall clock to the filesystem's birth time.
+        wallBase = (await NodeFSP.stat(folder)).birthtimeMs;
+        await NodeFSP.writeFile(NodePath.join(folder, "output.wav"), "wave");
       });
       if (metadata !== undefined) yield* replaceMeta(id, metadata);
     });
@@ -100,7 +106,7 @@ const fixture = Effect.fnUntraced(function* (
       wallOffset += ms;
     },
     grow: (id: string) =>
-      Effect.promise(() => appendFile(path.join(dir, id, "output.wav"), "more")),
+      Effect.promise(() => NodeFSP.appendFile(NodePath.join(dir, id, "output.wav"), "more")),
     tick: (ms = 0) =>
       Effect.sync(() => {
         time += ms;
@@ -219,16 +225,16 @@ describe("DesktopSuperwhisperService", () => {
         assert.deepEqual(yield* service.listPendingDeliveries, []);
 
         yield* Effect.promise(() =>
-          writeFile(path.join(dir, "formatted", "meta.json"), bytes + "\n"),
+          NodeFSP.writeFile(NodePath.join(dir, "formatted", "meta.json"), bytes + "\n"),
         );
         yield* tick(1);
         yield* tick(499);
         assert.deepEqual(yield* service.listPendingDeliveries, []);
         yield* tick(1);
-        const metaSha256 = createHash("sha256")
+        const metaSha256 = NodeCrypto.createHash("sha256")
           .update(bytes + "\n")
           .digest("hex");
-        const deliveryId = createHash("sha256")
+        const deliveryId = NodeCrypto.createHash("sha256")
           .update(`${arm.armId}:formatted:${metaSha256}`)
           .digest("hex")
           .slice(0, 24);
@@ -366,7 +372,7 @@ describe("DesktopSuperwhisperService", () => {
         const { service, dir, writeFolder, tick, events, closed } = yield* fixture();
         yield* writeFolder("lost");
         const arm = yield* service.arm({ target: draft("lost") });
-        yield* Effect.promise(() => rm(path.join(dir, "lost"), { recursive: true }));
+        yield* Effect.promise(() => NodeFSP.rm(NodePath.join(dir, "lost"), { recursive: true }));
         yield* writeFolder("unrelated", { rawResult: "unrelated" });
         yield* tick(250);
         assert.deepEqual(yield* service.listActiveArms, []);
@@ -392,8 +398,8 @@ describe("DesktopSuperwhisperService", () => {
         yield* service.arm({ target: draft("lost") });
         yield* writeFolder("unrelated", { rawResult: "private" });
         yield* Effect.promise(async () => {
-          await rename(path.join(dir, "recording"), path.join(dir, "renamed"));
-          await symlink(path.join(dir, "unrelated"), path.join(dir, "recording"));
+          await NodeFSP.rename(NodePath.join(dir, "recording"), NodePath.join(dir, "renamed"));
+          await NodeFSP.symlink(NodePath.join(dir, "unrelated"), NodePath.join(dir, "recording"));
         });
         yield* tick(250);
         assert.equal(events.at(-1)?.type, "arm-ended");
@@ -429,7 +435,7 @@ describe("DesktopSuperwhisperService", () => {
         yield* service.arm({ target: draft("stalled") });
         yield* tick(119_999);
         yield* Effect.promise(() =>
-          writeFile(path.join(dir, "stalled", "meta.json"), '{"rawResult":'),
+          NodeFSP.writeFile(NodePath.join(dir, "stalled", "meta.json"), '{"rawResult":'),
         );
         yield* tick();
         yield* tick(119_999);

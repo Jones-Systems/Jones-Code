@@ -115,7 +115,7 @@ async function prepareWorkspace(
     resumeCompactionTokens: null,
     keepFullHistory: false,
     phase: "disconnected",
-    dispatchMode: "start",
+    dispatchMode: "auto",
     freshContext: false,
   });
   if (plan.missingWorktreeBaseBranch && !config.environment.capabilities.worktreeDefaultBase) {

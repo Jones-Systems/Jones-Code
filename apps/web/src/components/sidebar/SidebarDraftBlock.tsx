@@ -224,10 +224,8 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
             {superwhisperLabel ? (
               <span
                 className={cn(
-                  "flex min-w-0 shrink-0 items-center gap-1 text-[0.625rem] font-medium",
-                  arm?.state === "armed"
-                    ? "text-amber-600 dark:text-amber-400"
-                    : "text-sky-600 dark:text-sky-400",
+                  "flex min-w-0 shrink-0 items-center gap-1 text-3xs font-medium",
+                  arm?.state === "armed" ? "text-warning" : "text-info",
                 )}
               >
                 <span aria-hidden className="size-1.5 rounded-full bg-current" />

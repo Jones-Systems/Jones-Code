@@ -1,5 +1,6 @@
-import { readdir } from "node:fs/promises";
-import path from "node:path";
+// @effect-diagnostics nodeBuiltinImport:off -- Root and mode enumeration share the native recording-file checks.
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import type { SuperwhisperRootResolution } from "@t3tools/contracts";
 
@@ -32,7 +33,7 @@ export async function resolveSuperwhisperRoot({
 
   const override = trimmedString(overrideDir);
   if (override !== null) {
-    const stats = await readPathStats(path.resolve(override));
+    const stats = await readPathStats(NodePath.resolve(override));
     const valid = stats.kind === "ready" && stats.stats.isDirectory();
     return {
       status: valid ? "ready" : "missing",
@@ -45,8 +46,8 @@ export async function resolveSuperwhisperRoot({
 
   const candidates: string[] = [];
   for (const candidate of [
-    path.join(homeDir, "superwhisper", "recordings"),
-    path.join(homeDir, "Documents", "superwhisper", "recordings"),
+    NodePath.join(homeDir, "superwhisper", "recordings"),
+    NodePath.join(homeDir, "Documents", "superwhisper", "recordings"),
   ]) {
     const result = await readPathStats(candidate);
     if (result.kind === "ready" && result.stats.isDirectory()) candidates.push(candidate);
@@ -76,15 +77,15 @@ export async function resolveSuperwhisperRoot({
 export async function readSuperwhisperModeHints(
   recordingsDir: string,
 ): Promise<Map<string, boolean>> {
-  const directory = path.resolve(recordingsDir, "..", "modes");
+  const directory = NodePath.resolve(recordingsDir, "..", "modes");
   const hints = new Map<string, boolean>();
   const directoryStats = await readPathStats(directory);
   if (directoryStats.kind !== "ready" || !directoryStats.stats.isDirectory()) return hints;
 
   try {
-    for (const name of (await readdir(directory)).sort()) {
+    for (const name of (await NodeFSP.readdir(directory)).sort()) {
       if (!name.endsWith(".json")) continue;
-      const file = await readRegularFileSafe(path.join(directory, name), 256 * 1024);
+      const file = await readRegularFileSafe(NodePath.join(directory, name), 256 * 1024);
       if (file.kind !== "ready") continue;
       try {
         const mode = jsonObject(JSON.parse(file.bytes.toString("utf8")));

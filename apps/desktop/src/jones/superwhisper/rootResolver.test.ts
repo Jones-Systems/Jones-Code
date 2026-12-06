@@ -1,5 +1,6 @@
-import { mkdir, symlink, unlink, writeFile } from "node:fs/promises";
-import path from "node:path";
+// @effect-diagnostics nodeBuiltinImport:off -- Synthetic directory and symlink fixtures exercise native root resolution.
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -18,9 +19,11 @@ const withHome = (run: (homeDir: string) => Promise<void>) =>
 describe("Superwhisper root and mode discovery", () => {
   it.effect("uses a trimmed explicit override even when an automatic root exists", () =>
     withHome(async (homeDir) => {
-      const overrideDir = path.join(homeDir, "custom");
-      await mkdir(path.join(homeDir, "superwhisper", "recordings"), { recursive: true });
-      await mkdir(overrideDir);
+      const overrideDir = NodePath.join(homeDir, "custom");
+      await NodeFSP.mkdir(NodePath.join(homeDir, "superwhisper", "recordings"), {
+        recursive: true,
+      });
+      await NodeFSP.mkdir(overrideDir);
       assert.deepEqual(
         await resolveSuperwhisperRoot({
           platform: "darwin",
@@ -42,11 +45,11 @@ describe("Superwhisper root and mode discovery", () => {
     "holds an unavailable override without falling back, including a symlink with a trailing slash",
     () =>
       withHome(async (homeDir) => {
-        const actual = path.join(homeDir, "superwhisper", "recordings");
-        await mkdir(actual, { recursive: true });
-        const linked = path.join(homeDir, "linked");
-        await symlink(actual, linked);
-        for (const overrideDir of [path.join(homeDir, "missing"), linked, linked + "/"]) {
+        const actual = NodePath.join(homeDir, "superwhisper", "recordings");
+        await NodeFSP.mkdir(actual, { recursive: true });
+        const linked = NodePath.join(homeDir, "linked");
+        await NodeFSP.symlink(actual, linked);
+        for (const overrideDir of [NodePath.join(homeDir, "missing"), linked, linked + "/"]) {
           assert.deepEqual(
             await resolveSuperwhisperRoot({ platform: "darwin", homeDir, overrideDir }),
             {
@@ -65,8 +68,8 @@ describe("Superwhisper root and mode discovery", () => {
     "discovers the sole root under %s",
     (parent) =>
       withHome(async (homeDir) => {
-        const recordingsDir = path.join(homeDir, parent, "recordings");
-        await mkdir(recordingsDir, { recursive: true });
+        const recordingsDir = NodePath.join(homeDir, parent, "recordings");
+        await NodeFSP.mkdir(recordingsDir, { recursive: true });
         assert.deepEqual(
           await resolveSuperwhisperRoot({ platform: "darwin", homeDir, overrideDir: " " }),
           {
@@ -84,8 +87,8 @@ describe("Superwhisper root and mode discovery", () => {
     "reports missing, ignores a symlink candidate, and holds two real roots as ambiguous",
     () =>
       withHome(async (homeDir) => {
-        const direct = path.join(homeDir, "superwhisper", "recordings");
-        const documents = path.join(homeDir, "Documents", "superwhisper", "recordings");
+        const direct = NodePath.join(homeDir, "superwhisper", "recordings");
+        const documents = NodePath.join(homeDir, "Documents", "superwhisper", "recordings");
         const resolve = () => resolveSuperwhisperRoot({ platform: "darwin", homeDir });
         assert.deepEqual(await resolve(), {
           status: "missing",
@@ -94,13 +97,13 @@ describe("Superwhisper root and mode discovery", () => {
           candidates: [],
           message: "No Superwhisper recordings folder was found.",
         });
-        await mkdir(path.dirname(documents), { recursive: true });
-        await mkdir(path.dirname(direct));
-        await symlink(documents, direct);
-        await mkdir(documents);
+        await NodeFSP.mkdir(NodePath.dirname(documents), { recursive: true });
+        await NodeFSP.mkdir(NodePath.dirname(direct));
+        await NodeFSP.symlink(documents, direct);
+        await NodeFSP.mkdir(documents);
         assert.strictEqual((await resolve()).recordingsDir, documents);
-        await unlink(direct);
-        await mkdir(direct);
+        await NodeFSP.unlink(direct);
+        await NodeFSP.mkdir(direct);
         assert.deepEqual(await resolve(), {
           status: "ambiguous",
           recordingsDir: null,
@@ -133,31 +136,31 @@ describe("Superwhisper root and mode discovery", () => {
 
   it.effect("reads bounded regular JSON files keyed by normalized mode name and key", () =>
     withHome(async (homeDir) => {
-      const recordingsDir = path.join(homeDir, "recordings");
-      const modes = path.join(homeDir, "modes");
-      await mkdir(recordingsDir);
-      await mkdir(modes);
-      await writeFile(
-        path.join(modes, "voice.json"),
+      const recordingsDir = NodePath.join(homeDir, "recordings");
+      const modes = NodePath.join(homeDir, "modes");
+      await NodeFSP.mkdir(recordingsDir);
+      await NodeFSP.mkdir(modes);
+      await NodeFSP.writeFile(
+        NodePath.join(modes, "voice.json"),
         JSON.stringify({ name: " Voice ", key: "VOICE_KEY", languageModelID: " " }),
       );
-      await writeFile(
-        path.join(modes, "formatted.json"),
+      await NodeFSP.writeFile(
+        NodePath.join(modes, "formatted.json"),
         JSON.stringify({ name: "Meeting", key: "Meeting-Notes", languageModelId: " model " }),
       );
-      await writeFile(
-        path.join(modes, "uppercase.json"),
+      await NodeFSP.writeFile(
+        NodePath.join(modes, "uppercase.json"),
         JSON.stringify({ key: "Special", languageModelID: "model" }),
       );
-      await writeFile(path.join(modes, "partial.json"), "{");
-      await writeFile(
-        path.join(modes, "large.json"),
+      await NodeFSP.writeFile(NodePath.join(modes, "partial.json"), "{");
+      await NodeFSP.writeFile(
+        NodePath.join(modes, "large.json"),
         JSON.stringify({ key: "large", extra: "x".repeat(256 * 1024) }),
       );
-      const external = path.join(homeDir, "external.json");
-      await writeFile(external, '{"key":"external","languageModelID":"model"}');
-      await symlink(external, path.join(modes, "linked.json"));
-      await mkdir(path.join(modes, "directory.json"));
+      const external = NodePath.join(homeDir, "external.json");
+      await NodeFSP.writeFile(external, '{"key":"external","languageModelID":"model"}');
+      await NodeFSP.symlink(external, NodePath.join(modes, "linked.json"));
+      await NodeFSP.mkdir(NodePath.join(modes, "directory.json"));
       assert.deepEqual(
         await readSuperwhisperModeHints(recordingsDir),
         new Map([
@@ -173,15 +176,15 @@ describe("Superwhisper root and mode discovery", () => {
 
   it.effect("ignores an entirely symlinked modes directory", () =>
     withHome(async (homeDir) => {
-      const recordingsDir = path.join(homeDir, "recordings");
-      const external = path.join(homeDir, "external");
-      await mkdir(recordingsDir);
-      await mkdir(external);
-      await writeFile(
-        path.join(external, "mode.json"),
+      const recordingsDir = NodePath.join(homeDir, "recordings");
+      const external = NodePath.join(homeDir, "external");
+      await NodeFSP.mkdir(recordingsDir);
+      await NodeFSP.mkdir(external);
+      await NodeFSP.writeFile(
+        NodePath.join(external, "mode.json"),
         '{"name":"format","languageModelID":"model"}',
       );
-      await symlink(external, path.join(homeDir, "modes"));
+      await NodeFSP.symlink(external, NodePath.join(homeDir, "modes"));
       assert.deepEqual(await readSuperwhisperModeHints(recordingsDir), new Map());
     }),
   );

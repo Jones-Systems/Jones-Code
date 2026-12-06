@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
-import { constants, type Stats } from "node:fs";
-import { lstat, open, type FileHandle } from "node:fs/promises";
-import path from "node:path";
+// @effect-diagnostics nodeBuiltinImport:off -- Secure reads require O_NOFOLLOW, O_NONBLOCK, and descriptor identity checks.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import type { SuperwhisperModeProfile } from "@t3tools/contracts";
 
@@ -12,7 +13,7 @@ type FileRead =
   | { readonly kind: "ready"; readonly bytes: Buffer }
   | { readonly kind: ReadFailureKind };
 type SafeStats =
-  | { readonly kind: "ready"; readonly stats: Stats }
+  | { readonly kind: "ready"; readonly stats: NodeFS.Stats }
   | { readonly kind: ReadFailureKind };
 
 function fsFailure(error: unknown): ReadFailureKind {
@@ -33,13 +34,13 @@ function fsFailure(error: unknown): ReadFailureKind {
 
 export async function readPathStats(filePath: string): Promise<SafeStats> {
   try {
-    return { kind: "ready", stats: await lstat(filePath) };
+    return { kind: "ready", stats: await NodeFSP.lstat(filePath) };
   } catch (error) {
     return { kind: fsFailure(error) };
   }
 }
 
-export function sameFile(left: Stats, right: Stats): boolean {
+export function sameFile(left: NodeFS.Stats, right: NodeFS.Stats): boolean {
   return left.dev === right.dev && left.ino === right.ino && left.birthtimeMs === right.birthtimeMs;
 }
 
@@ -48,13 +49,15 @@ export async function readRegularFileSafe(filePath: string, maxBytes: number): P
   if (pathStats.kind !== "ready") return pathStats;
   if (!pathStats.stats.isFile() || pathStats.stats.size > maxBytes) return { kind: "invalid" };
 
-  let handle: FileHandle | undefined;
+  let handle: NodeFSP.FileHandle | undefined;
   try {
     // The identity check also covers platforms without O_NOFOLLOW. Nonblocking
     // open keeps a regular-file-to-FIFO replacement from hanging the watcher.
-    handle = await open(
+    handle = await NodeFSP.open(
       filePath,
-      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+      NodeFS.constants.O_RDONLY |
+        (NodeFS.constants.O_NOFOLLOW ?? 0) |
+        (NodeFS.constants.O_NONBLOCK ?? 0),
     );
     const before = await handle.stat();
     if (!before.isFile() || before.size > maxBytes) return { kind: "invalid" };
@@ -140,8 +143,8 @@ type RecordingRead =
 
 export async function readRecordingFiles(folderPath: string): Promise<RecordingRead> {
   const [wav, meta] = await Promise.all([
-    readPathStats(path.join(folderPath, "output.wav")),
-    readRegularFileSafe(path.join(folderPath, "meta.json"), MAX_META_BYTES),
+    readPathStats(NodePath.join(folderPath, "output.wav")),
+    readRegularFileSafe(NodePath.join(folderPath, "meta.json"), MAX_META_BYTES),
   ]);
   const wavStats =
     wav.kind === "ready" && wav.stats.isFile()
@@ -153,7 +156,9 @@ export async function readRecordingFiles(folderPath: string): Promise<RecordingR
     wavObserved: wav.kind === "ready" || wav.kind === "missing",
     metaObserved: meta.kind === "ready" || meta.kind === "missing",
     metaSha256:
-      meta.kind === "ready" ? createHash("sha256").update(meta.bytes).digest("hex") : null,
+      meta.kind === "ready"
+        ? NodeCrypto.createHash("sha256").update(meta.bytes).digest("hex")
+        : null,
   };
 
   if (meta.kind !== "ready") return { ...files, kind: meta.kind };

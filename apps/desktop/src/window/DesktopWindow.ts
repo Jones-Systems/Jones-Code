@@ -1345,11 +1345,14 @@ export const make = Effect.gen(function* () {
     }),
     // The renderer reloads pending deliveries on mount. Queuing an event here could
     // replay a delivery cancelled while the renderer was loading.
-    dispatchSuperwhisperEvent: (event) =>
-      dispatchRendererEvent(DESKTOP_SUPERWHISPER_CHANNELS.event, event, {
-        reveal: false,
-        waitForLoad: false,
-      }).pipe(Effect.ignoreCause),
+    dispatchSuperwhisperEvent: Effect.fn("desktop.window.dispatchSuperwhisperEvent")(
+      function (event) {
+        return dispatchRendererEvent(DESKTOP_SUPERWHISPER_CHANNELS.event, event, {
+          reveal: false,
+          waitForLoad: false,
+        }).pipe(Effect.ignoreCause);
+      },
+    ),
     zoomMain: Effect.fn("desktop.window.zoomMain")(function* (direction) {
       yield* Effect.annotateCurrentSpan({ direction });
       const window = yield* electronWindow.main;

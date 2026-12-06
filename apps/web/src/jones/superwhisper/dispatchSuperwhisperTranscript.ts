@@ -142,8 +142,8 @@ async function sendTranscript(
   { router, sendTurn }: DispatchOptions,
 ) {
   const originalTarget = composerTargetForSuperwhisper(delivery.target);
-  let target = resolveTarget(originalTarget);
-  if (target === null) {
+  const initialTarget = resolveTarget(originalTarget);
+  if (initialTarget === null) {
     toastManager.add(
       stackedThreadToast({
         type: "warning",
@@ -155,6 +155,7 @@ async function sendTranscript(
     );
     return;
   }
+  let target = initialTarget;
   if (!delivery.text.trim()) {
     toastManager.add(
       stackedThreadToast({
@@ -316,7 +317,7 @@ async function sendTranscript(
         title:
           live === null
             ? m(msg("Couldn't send Superwhisper recording"))
-            : m(msg("Couldn't send Superwhisper recording — kept in draft")),
+            : m(msg("Couldn't send Superwhisper recording. Kept in draft.")),
         description: thrownErrorMessage(error, m) ?? undefined,
         ...(live === null ? {} : { actionProps: superwhisperOpenAction(router, live) }),
       }),

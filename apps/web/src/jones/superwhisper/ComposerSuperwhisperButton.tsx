@@ -33,11 +33,11 @@ export function ComposerSuperwhisperButton({
   const waiting = state === "armed";
   const sending = state === "delivering";
   const label = waiting
-    ? resolve(msg("Waiting for Superwhisper recording — click to cancel"))
+    ? resolve(msg("Waiting for Superwhisper recording. Click to cancel."))
     : state === "bound"
-      ? resolve(msg("Superwhisper is recording — click to cancel"))
+      ? resolve(msg("Superwhisper is recording. Click to cancel."))
       : state === "stabilizing"
-        ? resolve(msg("Superwhisper is post-processing — click to cancel"))
+        ? resolve(msg("Superwhisper is post-processing. Click to cancel."))
         : sending
           ? resolve(msg("Sending Superwhisper recording"))
           : resolve(msg("Consume Superwhisper recording"));
@@ -65,7 +65,7 @@ export function ComposerSuperwhisperButton({
             <span
               className={cn(
                 "flex items-center gap-1.5 whitespace-nowrap",
-                waiting ? "text-amber-600 dark:text-amber-400" : "text-sky-600 dark:text-sky-400",
+                waiting ? "text-warning" : "text-info",
               )}
             >
               <span

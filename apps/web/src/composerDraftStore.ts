@@ -2280,6 +2280,9 @@ function normalizePersistedDraftThreads(
 }
 
 const decodePersistedModelSelection = Schema.decodeUnknownOption(ModelSelection);
+const decodePromotedRetainedDrafts = Schema.decodeUnknownOption(
+  Schema.Record(Schema.String, ScopedThreadRef),
+);
 
 /** Storage v3-v5 wrote `provider` and object-shaped options; the schema upgrades both. */
 function normalizePersistedModelSelectionByProvider(
@@ -2796,9 +2799,9 @@ function normalizeCurrentPersistedComposerDraftStoreState(
     stickyActiveProvider = normalizeProviderInstanceId(normalizedPersistedState.stickyProvider);
   }
 
-  const promotedRetainedDrafts = Schema.decodeUnknownOption(
-    Schema.Record(Schema.String, ScopedThreadRef),
-  )(normalizedPersistedState.promotedRetainedDrafts);
+  const promotedRetainedDrafts = decodePromotedRetainedDrafts(
+    normalizedPersistedState.promotedRetainedDrafts,
+  );
   return {
     draftsByThreadKey: normalizePersistedDraftsByThreadId(
       normalizedPersistedState.draftsByThreadKey ?? normalizedPersistedState.draftsByThreadId,

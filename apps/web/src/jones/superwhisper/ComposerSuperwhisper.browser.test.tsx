@@ -2,7 +2,7 @@ import "~/index.css";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { ThreadId } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
-import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 import { act, render, stubGlobal } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { SidebarDraftBlock, useSidebarDrafts } from "../../components/sidebar/SidebarDraftBlock";
@@ -17,6 +17,7 @@ import {
   deliveryFixture,
   localId,
   projectFixture,
+  providerId,
 } from "./superwhisperTestFixtures";
 
 const sendTurn = vi.hoisted(() => vi.fn<ReturnType<typeof usePendingTurn>>());
@@ -56,7 +57,7 @@ function Fixture() {
   );
 }
 
-beforeEach(() => {
+function setupDraft(): Disposable {
   useComposerDraftStore.persist.clearStorage();
   useComposerDraftStore.setState({
     draftThreadsByThreadKey: {},
@@ -69,14 +70,16 @@ beforeEach(() => {
     .getState()
     .setProjectDraftThreadId(scopeProjectRef(localId, project.id), draftId, { threadId });
   useSuperwhisperStore.getState().reset();
-});
-
-afterEach(() => {
-  useComposerDraftStore.persist.clearStorage();
-  vi.resetAllMocks();
-});
+  return {
+    [Symbol.dispose]() {
+      useComposerDraftStore.persist.clearStorage();
+      vi.resetAllMocks();
+    },
+  };
+}
 
 it("tracks recording progress beside the composer and retains the empty sidebar draft after cancel", async () => {
+  using _draft = setupDraft();
   const { bridge, emit } = bridgeFixture();
   const arm = armFixture(target);
   using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
@@ -95,7 +98,7 @@ it("tracks recording progress beside the composer and retains the empty sidebar 
 
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "bound" } }));
   await expect
-    .element(screen.getByRole("button", { name: "Superwhisper is recording — click to cancel" }))
+    .element(screen.getByRole("button", { name: "Superwhisper is recording. Click to cancel." }))
     .toBeVisible();
   await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "stabilizing" } }));
@@ -106,7 +109,7 @@ it("tracks recording progress beside the composer and retains the empty sidebar 
   await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "stabilizing" } }));
   await screen
-    .getByRole("button", { name: "Superwhisper is post-processing — click to cancel" })
+    .getByRole("button", { name: "Superwhisper is post-processing. Click to cancel." })
     .click();
   expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: arm.armId });
   await expect.element(row.getByText("New draft", { exact: true }).last()).toBeVisible();
@@ -114,6 +117,7 @@ it("tracks recording progress beside the composer and retains the empty sidebar 
 });
 
 it("delivers away from the draft route and deduplicates a native replay", async () => {
+  using _draft = setupDraft();
   const { bridge, emit } = bridgeFixture();
   const delivery = deliveryFixture(target, "browser-replay");
   const arm = {
@@ -137,6 +141,8 @@ it("delivers away from the draft route and deduplicates a native replay", async 
   vi.mocked(prepareSuperwhisperTurn).mockImplementation(async ({ draft }) => ({
     input: {
       threadId,
+      modelSelection: { instanceId: providerId, model: "gpt-5.5" },
+      modelSelectionExplicit: false,
       runtimeMode: "full-access",
       interactionMode: "default",
       dispatchMode: "start",
@@ -191,6 +197,7 @@ it("delivers away from the draft route and deduplicates a native replay", async 
 });
 
 it("omits the composer action without a desktop bridge", async () => {
+  using _draft = setupDraft();
   using _bridge = stubGlobal("desktopBridge", undefined);
   await using screen = await render(<Fixture />);
   await expect

@@ -1,14 +1,14 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "superwhisper-capture",
-  "jonesOwnedPaths": [
-    "packages/contracts/src/jones/superwhisper.ts",
-    "apps/desktop/src/jones/superwhisper/",
-    "apps/web/src/jones/superwhisper/"
-  ],
+  "jonesOwnedPaths": ["apps/desktop/src/jones/superwhisper/", "apps/web/src/jones/superwhisper/"],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/desktop/src/app/DesktopApp.test.ts",
+      "to": "apps/desktop/src/jones/superwhisper/DesktopSuperwhisperService.ts"
+    },
     {
       "from": "apps/desktop/src/ipc/DesktopIpcHandlers.ts",
       "to": "apps/desktop/src/jones/superwhisper/index.ts"

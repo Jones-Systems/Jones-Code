@@ -1,9 +1,10 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { AnyRouter } from "@tanstack/react-router";
 import {
   DEFAULT_SERVER_SETTINGS,
+  OrchestrationDispatchCommandError,
   ProviderDriverKind,
   RunId,
   ThreadId,
@@ -22,6 +23,7 @@ import { prepareTurnAttachments } from "../../components/chat/chatViewSend";
 import { toastManager } from "../../components/ui/toast";
 import { readProject, readThreadShell } from "../../state/entities";
 import { readEnvironment, readEnvironmentProviders } from "../../state/environments";
+import { makeThreadProjectionFixture } from "../../test-fixtures";
 import { ensureWorktreeLayoutApproved } from "../../worktreeLayoutApproval";
 import { assignNewThreadWorkstream } from "../composer/newThreadWorkstream";
 import { armSuperwhisperTarget } from "./armSuperwhisperTarget";
@@ -286,22 +288,26 @@ it("follows a promoted draft across a reload and queues into its busy linked thr
   flushComposerDraftStorage();
   useComposerDraftStore.setState({ promotedDraftRedirects: {}, promotedRetainedDrafts: {} });
   await useComposerDraftStore.persist.rehydrate();
-  vi.mocked(readThreadShell).mockReturnValue({
-    ...ref,
-    id: threadId,
-    projectId: project.id,
-    latestRun: null,
-    itemCount: 1,
-    modelSelection: { instanceId: providerId, model: "gpt-5.5" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    runtime: {
+  const runId = RunId.make("busy");
+  vi.mocked(readThreadShell).mockReturnValue(
+    presentThreadShell(remoteId, {
+      ...makeThreadProjectionFixture().thread,
+      id: threadId,
+      projectId: project.id,
+      lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+      latestRunId: runId,
+      activeRunId: runId,
+      itemCount: 1,
+      visibleItemCount: 1,
+      modelSelection: { instanceId: providerId, model: "gpt-5.5" },
       status: "running",
-      activeRunId: RunId.make("busy"),
       providerInstanceId: providerId,
-      providerName: "codex",
-    },
-  } as EnvironmentThreadShell);
+      pendingRuntimeRequest: null,
+      latestVisibleMessage: null,
+      latestUserMessageAt: null,
+      hasActionableProposedPlan: false,
+    }),
+  );
   const options = createOptions();
   await dispatchSuperwhisperTranscript(deliveryFixture(target, "existing-busy"), options);
   expect(options.sendTurn).toHaveBeenCalledWith(
@@ -361,7 +367,11 @@ it.each(["disconnected", "rejected"] as const)(
       options.sendTurn.mockImplementationOnce(async ({ beforeDispatch }) => {
         await beforeDispatch?.({} as Parameters<NonNullable<typeof beforeDispatch>>[0]);
         expect(store.getComposerDraft(draftId)?.prompt ?? "").toBe("");
-        return AsyncResult.failure(Cause.fail(new Error("The server rejected the send")));
+        return AsyncResult.failure(
+          Cause.fail(
+            new OrchestrationDispatchCommandError({ message: "The server rejected the send" }),
+          ),
+        );
       });
     const delivery = deliveryFixture(target, `failed-${failure}`);
     await dispatchSuperwhisperTranscript(delivery, options);
@@ -376,7 +386,7 @@ it.each(["disconnected", "rejected"] as const)(
       images: [image],
     });
     const toast = vi.mocked(toastManager.add).mock.calls.at(-1)?.[0];
-    expect(toast?.title).toBe("Couldn't send Superwhisper recording — kept in draft");
+    expect(toast?.title).toBe("Couldn't send Superwhisper recording. Kept in draft.");
     expect(toast?.actionProps?.children).toBe("Open draft");
     toast?.actionProps?.onClick?.({} as MouseEvent<HTMLButtonElement>);
     expect(options.navigate).toHaveBeenCalledWith({ to: "/draft/$draftId", params: { draftId } });

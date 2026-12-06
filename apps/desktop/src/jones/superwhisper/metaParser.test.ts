@@ -1,6 +1,7 @@
-import { createHash } from "node:crypto";
-import { mkdir, rename, symlink, writeFile } from "node:fs/promises";
-import path from "node:path";
+// @effect-diagnostics nodeBuiltinImport:off -- Synthetic files exercise native link, replacement, and byte-identity checks.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -14,9 +15,9 @@ const withFolder = (run: (folder: string) => Promise<void>) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "jones-superwhisper-meta-" });
-    const folder = path.join(root, "recordings", "sample");
+    const folder = NodePath.join(root, "recordings", "sample");
     yield* Effect.promise(async () => {
-      await mkdir(folder, { recursive: true });
+      await NodeFSP.mkdir(folder, { recursive: true });
       await run(folder);
     });
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
@@ -30,17 +31,17 @@ const inspect = (
 describe("Superwhisper recording metadata", () => {
   it.effect("rejects links, nonregular paths and metadata beyond one MiB", () =>
     withFolder(async (folder) => {
-      const meta = path.join(folder, "meta.json");
-      const target = path.join(folder, "external.json");
+      const meta = NodePath.join(folder, "meta.json");
+      const target = NodePath.join(folder, "external.json");
       const max = 1_048_576;
       assert.deepEqual(await readRegularFileSafe(meta, max), { kind: "missing" });
-      await writeFile(target, JSON.stringify({ rawResult: "private", modeName: "Voice" }));
-      await symlink(target, meta);
+      await NodeFSP.writeFile(target, JSON.stringify({ rawResult: "private", modeName: "Voice" }));
+      await NodeFSP.symlink(target, meta);
       assert.deepEqual(await readRegularFileSafe(meta, max), { kind: "invalid" });
       assert.deepEqual(await readRegularFileSafe(folder, max), { kind: "invalid" });
-      await writeFile(target, Buffer.alloc(max + 1));
+      await NodeFSP.writeFile(target, Buffer.alloc(max + 1));
       assert.deepEqual(await readRegularFileSafe(target, max), { kind: "invalid" });
-      await writeFile(target, Buffer.alloc(max));
+      await NodeFSP.writeFile(target, Buffer.alloc(max));
       const exact = await readRegularFileSafe(target, max);
       if (exact.kind !== "ready") throw new Error("Expected a valid file at the size limit");
       assert.equal(exact.bytes.length, max);
@@ -49,18 +50,21 @@ describe("Superwhisper recording metadata", () => {
 
   it.effect("retries partial JSON and reopens atomic replacements with an exact byte digest", () =>
     withFolder(async (folder) => {
-      const file = path.join(folder, "meta.json");
-      const replacement = path.join(folder, "replacement.json");
+      const file = NodePath.join(folder, "meta.json");
+      const replacement = NodePath.join(folder, "replacement.json");
       const partial = '{"rawResult": ';
-      await writeFile(file, partial);
+      await NodeFSP.writeFile(file, partial);
       const incomplete = await inspect(folder, "raw");
       assert.equal(incomplete.kind, "transient");
-      assert.equal(incomplete.metaSha256, createHash("sha256").update(partial).digest("hex"));
-      await symlink(file, path.join(folder, "output.wav"));
+      assert.equal(
+        incomplete.metaSha256,
+        NodeCrypto.createHash("sha256").update(partial).digest("hex"),
+      );
+      await NodeFSP.symlink(file, NodePath.join(folder, "output.wav"));
 
       const finalBytes = Buffer.from(' { "rawResult": " first ", "result": " second " }\n', "utf8");
-      await writeFile(replacement, finalBytes);
-      await rename(replacement, file);
+      await NodeFSP.writeFile(replacement, finalBytes);
+      await NodeFSP.rename(replacement, file);
       const complete = await inspect(folder, "raw");
       if (complete.kind !== "ready") throw new Error("Expected replacement metadata");
       assert.deepEqual(complete.completion, {
@@ -68,7 +72,10 @@ describe("Superwhisper recording metadata", () => {
         text: "second",
         usedLlmResult: false,
       });
-      assert.equal(complete.metaSha256, createHash("sha256").update(finalBytes).digest("hex"));
+      assert.equal(
+        complete.metaSha256,
+        NodeCrypto.createHash("sha256").update(finalBytes).digest("hex"),
+      );
       assert.isNull(complete.wavStats);
     }),
   );
@@ -77,13 +84,13 @@ describe("Superwhisper recording metadata", () => {
     "requires both raw and LLM results in formatted mode, and treats blank fields as absent",
     () =>
       withFolder(async (folder) => {
-        const meta = path.join(folder, "meta.json");
+        const meta = NodePath.join(folder, "meta.json");
         for (const [rawResult, llmResult] of [
           ["raw", " "],
           ["", "edited"],
           [" ", undefined],
         ]) {
-          await writeFile(
+          await NodeFSP.writeFile(
             meta,
             JSON.stringify({ rawResult, llmResult, result: "fallback", modeName: "Voice" }),
           );
@@ -92,7 +99,7 @@ describe("Superwhisper recording metadata", () => {
           assert.isTrue(result.expectsLlmPostProcessing);
           assert.isNull(result.completion);
         }
-        await writeFile(
+        await NodeFSP.writeFile(
           meta,
           '{"rawResult":" raw ", "llmResult":" edited ", "result":" ignored "}',
         );
@@ -108,8 +115,8 @@ describe("Superwhisper recording metadata", () => {
 
   it.effect("accepts raw and Voice output and trims descriptive metadata", () =>
     withFolder(async (folder) => {
-      await writeFile(
-        path.join(folder, "meta.json"),
+      await NodeFSP.writeFile(
+        NodePath.join(folder, "meta.json"),
         JSON.stringify({
           rawResult: " speech ",
           result: " ",
@@ -141,11 +148,17 @@ describe("Superwhisper recording metadata", () => {
 
   it.effect("prefers mode hints, then LLM evidence, and requires evidence to infer raw mode", () =>
     withFolder(async (folder) => {
-      const modes = path.resolve(folder, "..", "..", "modes");
-      await mkdir(modes);
-      await writeFile(path.join(modes, "format.json"), '{"key":"format","languageModelID":"id"}');
-      await writeFile(path.join(modes, "raw.json"), '{"name":"Custom Raw","languageModelID":" "}');
-      const hints = await readSuperwhisperModeHints(path.dirname(folder));
+      const modes = NodePath.resolve(folder, "..", "..", "modes");
+      await NodeFSP.mkdir(modes);
+      await NodeFSP.writeFile(
+        NodePath.join(modes, "format.json"),
+        '{"key":"format","languageModelID":"id"}',
+      );
+      await NodeFSP.writeFile(
+        NodePath.join(modes, "raw.json"),
+        '{"name":"Custom Raw","languageModelID":" "}',
+      );
+      const hints = await readSuperwhisperModeHints(NodePath.dirname(folder));
       const cases = [
         {
           metadata: { modeName: "FORMAT", result: "speech", processingTime: 0 },
@@ -172,8 +185,8 @@ describe("Superwhisper recording metadata", () => {
         { metadata: {}, formatted: true, text: null },
       ];
       for (const { metadata, formatted, text } of cases) {
-        await writeFile(
-          path.join(folder, "meta.json"),
+        await NodeFSP.writeFile(
+          NodePath.join(folder, "meta.json"),
           JSON.stringify({ rawResult: "speech", ...metadata }),
         );
         const result = await inspect(folder, "auto", hints);
