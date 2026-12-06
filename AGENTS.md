@@ -74,6 +74,11 @@ Jones-owned tables keyed by upstream IDs, without references to upstream tables.
 - Use focused checks. Do not run repository-wide checks unless the owner asks.
   Do not invoke automated PR review services or reviewer bots for Jones-Systems
   pull requests.
+- On a MacBook, do not run automated tests, Vitest browser suites
+  (`chrome-headless-shell`), or heavy builds locally: call `t3_environment_links`
+  and delegate the execution lane with an explicit `target.environmentId`
+  (Mac mini first, then VPS or Test Server), or push focused changes and let
+  GitHub CI verify.
 - These instructions do not authorize credential access, shared route changes,
   process termination outside the task, privileged operations, release, or
   deployment. Ordinary PR publication and merge follow the contract below.
