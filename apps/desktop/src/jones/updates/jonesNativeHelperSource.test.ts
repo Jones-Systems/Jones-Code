@@ -499,6 +499,8 @@ else:
 const manualInstallSetup = String.raw`
 manual_fault = sys.argv[3]
 launch_services_available = lambda: manual_fault != 'launch-unavailable'
+# Synthetic captured PIDs are not live kernel processes; process preflight has its own tests.
+manual_process_preflight = lambda expected, proofs: None
 # A completed old transaction remains historical; manual adoption creates no warm transaction.
 durable(tx / 'journal.json', {'intent': intent, 'phase': 'resumed'}, True)
 installed = dict(expected, version='old-13', sourceSha='3' * 40, sourceTree='4' * 40,
@@ -1871,6 +1873,14 @@ assert os.readlink(copied / 'entry') == 'Contents/MacOS/Jones'
     "response-lost",
     "interrupted-witness",
     "full-retry",
+    "auto-clear",
+    "planless",
+    "copy-mode",
+    "arbitrary-message",
+    "relaunched-writes",
+    "pair-mtime",
+    "incoming-content",
+    "incoming-executable-mode",
     "receipt-phase",
     "changed-plan-bytes",
     "replaced-plan-inode",
@@ -1880,28 +1890,28 @@ assert os.readlink(copied / 'entry') == 'Contents/MacOS/Jones'
     "foreign-witness",
     "forged-marker",
     "pair-sidecar",
-    "pair-mtime",
     "reserve-inode",
     "swapped-generation",
-    "incoming-content",
-    "incoming-executable-mode",
+    "live-database-unreadable",
     "writer-active",
     "writer-inspection-failed",
     "stale-proof",
-  ])("validates held manual settlement with %s", async (fault) => {
+  ])("classifies and settles a paired pre-swap abort from invariants: %s", async (fault) => {
     const f = await fixture();
     try {
       const definitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0];
       const setup = activationScenario.split("\nevents = []")[0];
       const scenario = String.raw`
 import errno
+copy_mode = manual_fault == 'copy-mode'
 expected = dict(installed)
 durable(manifest_path, expected)
 plan['expectedManifestSha256'] = digest(manifest_path)
 (candidate_app / 'Contents').chmod(0o755)
 candidate['appDigest'] = app_digest(candidate_app)
 captured = {'pid': 123, 'startSec': 100, 'startUsec': 42, 'executable': expected['executablePath']}
-plan.update(stateRecovery='clone-required', processes=[captured])
+plan['processes'] = [captured]
+if not copy_mode: plan['stateRecovery'] = 'clone-required'
 durable(plan_path, plan, True)
 wal = pathlib.Path(str(database) + '-wal')
 wal.write_bytes(b'previous-wal')
@@ -1928,7 +1938,7 @@ activation_lock.write('jones-activation-lock-v1\n')
 activation_lock.flush()
 fcntl.flock(activation_lock, fcntl.LOCK_EX)
 retention_exclusion_descriptor, retention_exclusion_held = activation_lock.fileno(), True
-try: manual_install(plan_path, digest(plan_path), apply=True, clone_required=True)
+try: manual_install(plan_path, digest(plan_path), apply=True, clone_required=not copy_mode)
 except RuntimeError as error: assert str(error) == 'Staged app integrity changed during bundle preparation.', str(error)
 else: raise AssertionError('Historical copy should have failed before swap')
 directory, = (manifest_path.parent / 'jones-manual-installs').iterdir()
@@ -1940,23 +1950,54 @@ retained = previous_app.with_name(previous_app.name + '.jones-previous-' + expec
 reserve = directory / 'recovery-reserve.bin'
 receipt = read(receipt_path)
 assert receipt['phase'] == 'held' and receipt['stoppedAt'] == 'paired'
-assert reserve.is_file() and not (directory / 'recovery-journal-reserve.bin').exists()
+assert reserve.is_file() != copy_mode and not (directory / 'recovery-journal-reserve.bin').exists()
+assert ('recoveryReserves' in receipt) != copy_mode and receipt['stateRecovery'] == ('clone-or-copy' if copy_mode else 'clone-required')
 assert (pair / 'state.sqlite-wal').read_bytes() == wal.read_bytes()
-assert not (pair / 'state.sqlite-shm').exists() and not retained.exists()
-evidence = {p: digest(p) for p in [manifest_path, receipt_path, database, wal, pair / 'pair.json',
-            pair / 'state.sqlite', pair / 'state.sqlite-wal', home / 'settings.json', pair / 'settings.json']}
-bundle_digests = [app_digest(path) for path in (previous_app, candidate_app, incoming)]
-reserve_id = retention_identity(directory), reserve.stat().st_ino
+assert not (pair / 'state.sqlite-shm').exists() and not retained.exists() and incoming.is_dir()
+if manual_fault == 'arbitrary-message':
+    # The failure text is a diagnostic, never a recovery key.
+    durable(receipt_path, dict(receipt, message='Synthetic unrelated failure: EIO while copying Frameworks'))
+    receipt = read(receipt_path)
+if manual_fault == 'relaunched-writes':
+    # The old app was started again; its own writes never make a pre-swap abort ambiguous.
+    with sqlite3.connect(database) as db: db.execute("INSERT INTO identity VALUES ('relaunched-old-app')")
+    (home / 'settings.json').write_text('{"fixture":"relaunched-settings"}')
+live = {p: digest(p) for p in [manifest_path, receipt_path, database, wal, home / 'settings.json']}
+installed_digest = app_digest(previous_app)
 def inspect(): return manual_settlement(identifier, plan_path)
 def refused(action):
     try: action()
     except (RuntimeError, SelectionRefused, OSError): return
     raise AssertionError('Accepted changed settlement evidence: ' + manual_fault)
+def preflight(): return manual_install(plan_path, digest(plan_path), clone_required=not copy_mode)
+# Unsettled, the abort blocks database retirement and Laptop startup admission,
+# but the read-only classifier proves it abort-clean for the doctor and preflight.
+refused(lambda: database_admission(read(manifest_path)))
+assert manual_classify(directory)['class'] == 'abort-clean', manual_classify(directory)
+pending = preflight()
+assert pending['status'] == 'ready' and pending['pendingSettlements'] == [{'transactionId': identifier, 'stoppedAt': 'paired'}]
+assert not marker.exists() and not list(directory.glob('manual-settlement-proof-*')) and pair.is_dir() and incoming.is_dir()
 result = inspect()
 proof = result['proofSha256']
 witness = directory / ('manual-settlement-proof-' + proof + '.json')
-assert result['status'] == 'ready' and len(proof) == 64 and not marker.exists()
-if manual_fault in ('response-lost', 'interrupted-witness', 'full-retry'):
+assert result == {'status': 'ready', 'proofSha256': proof, 'transactionId': identifier, 'stoppedAt': 'paired'} and not marker.exists()
+settles = manual_fault in ('response-lost', 'interrupted-witness', 'full-retry', 'auto-clear', 'planless', 'copy-mode',
+    'arbitrary-message', 'relaunched-writes', 'pair-mtime', 'incoming-content', 'incoming-executable-mode')
+if settles:
+    if manual_fault in ('pair-mtime', 'incoming-content', 'incoming-executable-mode'):
+        if manual_fault == 'pair-mtime':
+            paired_db = pair / 'state.sqlite'
+            info = paired_db.stat()
+            os.utime(paired_db, ns=(info.st_atime_ns, info.st_mtime_ns - 2_000_000_000))
+        if manual_fault == 'incoming-content': (incoming / 'Contents/MacOS/Jones').write_text('tampered payload')
+        if manual_fault == 'incoming-executable-mode':
+            executable = incoming / 'Contents/MacOS/Jones'
+            executable.chmod(stat.S_IMODE(executable.stat().st_mode) ^ 0o100)
+        # The inspected proof binds exact artifacts: a change needs a fresh proof.
+        refused(lambda: manual_settlement(identifier, plan_path, proof))
+        assert not marker.exists()
+        proof = inspect()['proofSha256']
+        witness = directory / ('manual-settlement-proof-' + proof + '.json')
     if manual_fault == 'interrupted-witness':
         link = os.link
         def crash_before_commit(source, target, **kwargs):
@@ -1966,9 +2007,11 @@ if manual_fault in ('response-lost', 'interrupted-witness', 'full-retry'):
         try: refused(lambda: manual_settlement(identifier, plan_path, proof))
         finally: os.link = link
         assert not marker.exists() and witness.is_file() and not manual_aborted_before_swap(directory)
-        # A crash while writing a witness may leave an exact short prefix.
+        # A crash while writing a witness may leave an exact short prefix. It admits
+        # nothing by itself; the preflight reproves the invariants before settling.
         with witness.open('r+b') as stream: stream.truncate(witness.stat().st_size // 2)
-        refused(lambda: manual_install(plan_path, digest(plan_path), clone_required=True))
+        assert preflight()['pendingSettlements'] == [{'transactionId': identifier, 'stoppedAt': 'paired'}]
+        assert not marker.exists() and pair.is_dir()
     if manual_fault == 'response-lost':
         sync = sync_parent
         def lose_response(path):
@@ -1977,17 +2020,12 @@ if manual_fault in ('response-lost', 'interrupted-witness', 'full-retry'):
         sync_parent = lose_response
         try: refused(lambda: manual_settlement(identifier, plan_path, proof))
         finally: sync_parent = sync
-    else: assert manual_settlement(identifier, plan_path, proof)['status'] == 'settled'
-    assert marker.is_file() and marker.samefile(witness) and marker.stat().st_nlink == 2
-    assert manual_aborted_before_swap(directory)
-    committed_marker = marker.read_bytes()
-    assert manual_settlement(identifier, plan_path, proof)['status'] == 'settled'
-    assert marker.read_bytes() == committed_marker
-    assert all(digest(path) == sha for path, sha in evidence.items())
-    assert [app_digest(path) for path in (previous_app, candidate_app, incoming)] == bundle_digests
-    assert (retention_identity(directory), reserve.stat().st_ino) == reserve_id and not retained.exists()
-    assert manual_install(plan_path, digest(plan_path), clone_required=True)['status'] == 'ready'
-    if manual_fault == 'full-retry':
+        # Committed before the release: the artifacts wait for the retry.
+        assert marker.samefile(witness) and manual_aborted_before_swap(directory) and pair.is_dir()
+        state = manual_classify(directory)
+        assert state['class'] == 'abort-clean' and state['reason'] == 'release-pending', state
+    if manual_fault in ('full-retry', 'auto-clear'):
+        if manual_fault == 'full-retry': assert manual_settlement(identifier, plan_path, proof)['status'] == 'settled'
         clone_tree, swap_bundle = qualified_copy, qualified_swap
         launches = []
         def launch(active):
@@ -1995,16 +2033,39 @@ if manual_fault in ('response-lost', 'interrupted-witness', 'full-retry'):
             launches.append(dict(active))
             return dict(captured, pid=456)
         mask = os.umask(0o077)
-        try: outcome = manual_install(plan_path, digest(plan_path), apply=True, clone_required=True)
+        try: outcome = manual_install(plan_path, digest(plan_path), apply=True, clone_required=not copy_mode)
         finally: os.umask(mask)
         assert outcome['status'] == 'launched' and launches == [read(manifest_path)]
         new_receipt = pathlib.Path(outcome['receiptPath'])
         assert new_receipt.parent != directory and read(new_receipt)['phase'] == 'launched'
-        assert new_receipt.parent.name == launches[0]['generation']
         assert app_digest(previous_app) == candidate['appDigest'] and app_digest(retained) == installed['appDigest']
-        assert manual_aborted_before_swap(directory) and inspect()['status'] == 'settled'
-        assert marker.read_bytes() == committed_marker and digest(receipt_path) == evidence[receipt_path]
-    elif manual_fault == 'response-lost':
+    elif manual_fault == 'planless':
+        settled = manual_settle_abort(directory, 'install-doctor')
+        assert settled == {'status': 'settled', 'proofSha256': settled['proofSha256'], 'transactionId': identifier,
+                           'recoveryReserves': 'released', 'stateArtifacts': 'released'}, settled
+    else:
+        settled = manual_settlement(identifier, plan_path, proof)
+        assert settled == {'status': 'settled', 'proofSha256': proof, 'transactionId': identifier,
+                           'recoveryReserves': 'released', 'stateArtifacts': 'released'}, settled
+    record = json.loads(marker.read_bytes())
+    witness = directory / ('manual-settlement-proof-' + record['proofSha256'] + '.json')
+    assert record['proof'].get('settledBy') == {'planless': 'install-doctor', 'auto-clear': 'manual-install-preflight'}.get(manual_fault)
+    # The receipt and both commit names remain as the audit record; capacity,
+    # the unswapped candidate copy and the stale state pair are released.
+    assert marker.is_file() and marker.samefile(witness) and marker.stat().st_nlink == 2
+    assert sorted(p.name for p in directory.iterdir()) == sorted(['receipt.json', marker.name, witness.name])
+    assert not reserve.exists() and not pair.exists() and not incoming.exists()
+    assert all(digest(path) == sha for path, sha in live.items() if manual_fault not in ('full-retry', 'auto-clear') or path != manifest_path)
+    if manual_fault not in ('full-retry', 'auto-clear'):
+        assert app_digest(previous_app) == installed_digest and not retained.exists()
+    assert manual_aborted_before_swap(directory) and manual_classify(directory)['class'] == 'settled'
+    committed_marker = marker.read_bytes()
+    assert manual_settlement(identifier, plan_path, record['proofSha256'])['status'] == 'settled'
+    assert manual_settlement(identifier, plan_path)['status'] == 'settled' and marker.read_bytes() == committed_marker
+    # A settled paired abort no longer blocks database retirement or later installs.
+    database_admission(read(manifest_path))
+    if manual_fault not in ('full-retry', 'auto-clear'): assert preflight()['pendingSettlements'] == []
+    if manual_fault == 'response-lost':
         durable(receipt_path, dict(receipt, phase='launched'))
         try: trusted = manual_aborted_before_swap(directory)
         except (RuntimeError, SelectionRefused, OSError): trusted = False
@@ -2034,18 +2095,11 @@ else:
         finally: os.link = link
         assert marker.read_bytes() == witness.read_bytes() and not marker.samefile(witness)
     if manual_fault == 'pair-sidecar': (pair / 'state.sqlite-shm').write_bytes(b'unexpected')
-    if manual_fault == 'pair-mtime':
-        paired_db = pair / 'state.sqlite'
-        info = paired_db.stat()
-        os.utime(paired_db, ns=(info.st_atime_ns, info.st_mtime_ns - 2_000_000_000))
     if manual_fault == 'reserve-inode':
         reserve.rename(root / 'original-reserve')
         shutil.copy2(root / 'original-reserve', reserve)
     if manual_fault == 'swapped-generation': retained.mkdir()
-    if manual_fault == 'incoming-content': (incoming / 'Contents/MacOS/Jones').write_text('tampered payload')
-    if manual_fault == 'incoming-executable-mode':
-        executable = incoming / 'Contents/MacOS/Jones'
-        executable.chmod(stat.S_IMODE(executable.stat().st_mode) ^ 0o100)
+    if manual_fault == 'live-database-unreadable': database.write_bytes(b'not a database')
     if manual_fault == 'writer-active': kernel_process_identity = lambda pid: captured
     if manual_fault == 'writer-inspection-failed':
         def kernel_process_identity(pid): raise KernelProcessError('process-inspection-failed', 'proc_pidpath', errno.EPERM)
@@ -2054,14 +2108,24 @@ else:
     else: refused(inspect)
     refused(lambda: manual_settlement(identifier, plan_path, proof))
     assert marker.exists() == (manual_fault == 'forged-marker')
-    if manual_fault != 'manifest-drift': assert digest(manifest_path) == evidence[manifest_path]
+    if manual_fault != 'manifest-drift': assert digest(manifest_path) == live[manifest_path]
     assert not (root / 'absent-witness-target').exists()
+    # Fail-closed holds: the doctor and preflight preserve every artifact and name the invariant.
+    reasons = {'receipt-phase': 'mid-swap', 'stable-drift': 'installed-app-changed', 'manifest-drift': 'manifest-changed',
+               'forged-marker': 'witness-unknown', 'pair-sidecar': 'pair-inventory-changed', 'reserve-inode': 'reserve-changed',
+               'swapped-generation': 'previous-bundle-present', 'live-database-unreadable': 'database-integrity-unavailable'}
+    if manual_fault in reasons:
+        state = manual_classify(directory)
+        assert state['class'] == 'hold' and state['reason'] == reasons[manual_fault], state
+        refused(lambda: manual_settle_abort(directory, 'install-doctor'))
+        refused(preflight)
+        assert pair.is_dir() and incoming.is_dir() and reserve.exists() and marker.exists() == (manual_fault == 'forged-marker')
 activation_lock.close()
 `;
       runPython(
         definitions + "\n" + setup + "\n" + manualInstallSetup + "\n" + scenario,
         [f.directory, "success", fault],
-        { encoding: "utf8", timeout: 10000 },
+        { encoding: "utf8", timeout: 20000 },
       );
     } finally {
       await f.cleanup();
@@ -2079,6 +2143,9 @@ activation_lock.close()
     "backup-present",
     "incoming-present",
     "pair-present",
+    "partial-pair",
+    "arbitrary-message",
+    "planless",
     "stopped-at-paired",
     "stopped-at-swap-intent",
     "phase-not-held",
@@ -2091,7 +2158,7 @@ activation_lock.close()
     "changed-plan-bytes",
     "maintenance",
     "stale-proof",
-  ])("settles a manual hold stopped while preparing only with exact proof: %s", async (fault) => {
+  ])("classifies and settles a preparing pre-swap abort from invariants: %s", async (fault) => {
     const f = await fixture();
     try {
       const definitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0];
@@ -2141,9 +2208,16 @@ activation_lock.flush()
 fcntl.flock(activation_lock, fcntl.LOCK_EX)
 retention_exclusion_descriptor, retention_exclusion_held = activation_lock.fileno(), True
 manifest_bytes, installed_digest = manifest_path.read_bytes(), app_digest(previous_app)
+uncertain = manual_fault == 'reserve-ownership-uncertain'
+native_release = release_recovery_reserve
+def journal_release_fails(reserves, purpose=None):
+    if purpose == 'journal': raise OSError('Synthetic journal reserve release failure')
+    return native_release(reserves, purpose)
+if uncertain: release_recovery_reserve = journal_release_fails
 try: manual_install(plan_path, digest(plan_path), apply=True, clone_required=clone_required)
 except QuiescenceError as error: assert str(error) == 'Native descriptor access is unknown; recovery held.', str(error)
 else: raise AssertionError('The mapped helper descriptor was accepted')
+release_recovery_reserve = native_release
 assert len(lsof_calls) > 1, 'Quiescence did not recheck the exiting helper'
 directory, = (manifest_path.parent / 'jones-manual-installs').iterdir()
 identifier = directory.name
@@ -2154,12 +2228,13 @@ previous = stable.with_name(stable.name + '.jones-previous-' + expected['generat
 incoming = stable.with_name(stable.name + '.jones-incoming-' + identifier)
 receipt = read(receipt_path)
 assert receipt['phase'] == 'held' and receipt['stoppedAt'] == 'preparing'
-assert receipt['message'] == 'Native descriptor access is unknown; recovery held.'
+assert receipt['message'] == 'Native descriptor access is unknown; recovery held.' + ('; recovery reserve ownership uncertain' if uncertain else '')
 assert receipt['diagnostics'] == {'error': 'descriptor-access-unknown', 'call': 'lsof', 'attempts': len(lsof_calls), 'descriptorCount': 1,
     'descriptors': 'pid=4242 command=Jones Code Helper fd=txt type=REG access=blank path=GPUCache'}, receipt['diagnostics']
 if clone_required:
     assert [item['purpose'] for item in receipt['recoveryReserves']] == ['journal', 'recovery']
-    assert sorted(p.name for p in directory.iterdir()) == ['receipt.json', 'recovery-reserve.bin']
+    # A failed journal release leaves its exact recorded inode; settlement releases it.
+    assert sorted(p.name for p in directory.iterdir()) == sorted(['receipt.json', 'recovery-reserve.bin'] + (['recovery-journal-reserve.bin'] if uncertain else []))
 else:
     assert 'recoveryReserves' not in receipt and sorted(p.name for p in directory.iterdir()) == ['receipt.json']
 assert manifest_path.read_bytes() == manifest_bytes and app_digest(previous_app) == installed_digest
@@ -2179,10 +2254,13 @@ def refused(action):
     except (RuntimeError, SelectionRefused, OSError): return
     raise AssertionError('Accepted unproved preparing settlement: ' + manual_fault)
 def blocked():
-    refused(lambda: manual_install_plan(plan_path, digest(plan_path), clone_required))
     assert startup()['reason'] == 'manual-install-pending'
     refused(lambda: database_admission(read(manifest_path)))
 blocked()
+# The read-only classifier proves the abort clean regardless of its failure text;
+# the next manual preflight reports it for settlement instead of deadlocking.
+assert manual_classify(directory)['class'] == 'abort-clean', manual_classify(directory)
+assert manual_install_plan(plan_path, digest(plan_path), clone_required)[3] == [{'transactionId': identifier, 'stoppedAt': 'preparing'}]
 receipt_digest = digest(receipt_path)
 reserve_identity = (reserve.stat().st_dev, reserve.stat().st_ino) if clone_required else None
 calls_before = len(lsof_calls)
@@ -2190,7 +2268,12 @@ if manual_fault == 'active-changed': durable(manifest_path, dict(expected, gener
 if manual_fault == 'installed-app-changed': (previous_app / 'Contents/MacOS/Jones').write_bytes(b'changed installed executable')
 if manual_fault == 'backup-present': shutil.copytree(previous_app, previous, symlinks=True)
 if manual_fault == 'incoming-present': shutil.copytree(candidate_app, incoming, symlinks=True)
-if manual_fault == 'pair-present': (directory / 'previous-pair').mkdir(mode=0o700)
+if manual_fault in ('pair-present', 'partial-pair'): (directory / 'previous-pair').mkdir(mode=0o700)
+# A pairing failure can leave a partial copy of live state; it is a stale copy, never the live state.
+if manual_fault == 'partial-pair': shutil.copy2(database, directory / 'previous-pair' / 'state.sqlite')
+if manual_fault == 'arbitrary-message':
+    durable(receipt_path, dict(receipt, message='Synthetic: unrelated helper text'))
+    receipt_digest = digest(receipt_path)
 if manual_fault == 'stopped-at-paired': durable(receipt_path, dict(receipt, stoppedAt='paired'))
 if manual_fault == 'stopped-at-swap-intent': durable(receipt_path, dict(receipt, stoppedAt='swap-intent'))
 if manual_fault == 'phase-not-held': durable(receipt_path, dict(receipt, phase='preparing'))
@@ -2200,24 +2283,42 @@ if manual_fault == 'reserve-replaced':
 if manual_fault == 'reserve-missing': reserve.unlink()
 if manual_fault == 'journal-reserve-present': (directory / 'recovery-journal-reserve.bin').write_bytes(b'unknown')
 if manual_fault == 'unknown-file': (directory / 'manual-install.log').write_bytes(b'unknown')
-if manual_fault == 'reserve-ownership-uncertain':
-    durable(receipt_path, dict(receipt, message=receipt['message'] + '; recovery reserve ownership uncertain'))
 if manual_fault == 'writer-alive': running['captured'] = True
 if manual_fault == 'changed-plan-bytes': plan_path.write_bytes(plan_path.read_bytes() + b'\n')
 if manual_fault == 'maintenance': (manifest_path.parent / 'jones-maintenance').mkdir()
-settles = manual_fault in ('success', 'legacy-receipt', 'clone-or-copy', 'response-lost', 'release-interrupted', 'stale-proof')
+settles = manual_fault in ('success', 'legacy-receipt', 'clone-or-copy', 'response-lost', 'release-interrupted', 'stale-proof',
+    'pair-present', 'partial-pair', 'arbitrary-message', 'reserve-ownership-uncertain', 'planless')
 if not settles:
     refused(lambda: manual_settlement(identifier, plan_path))
     refused(lambda: manual_settlement(identifier, plan_path, '0' * 64))
     assert not marker.exists() and not list(directory.glob('manual-settlement-proof-*'))
-    if manual_fault not in ('stopped-at-paired', 'stopped-at-swap-intent', 'phase-not-held', 'reserve-ownership-uncertain'):
+    if manual_fault not in ('stopped-at-paired', 'stopped-at-swap-intent', 'phase-not-held'):
         assert digest(receipt_path) == receipt_digest
     if manual_fault not in ('reserve-replaced', 'reserve-missing'):
         assert (reserve.stat().st_dev, reserve.stat().st_ino) == reserve_identity
-    if manual_fault != 'maintenance': refused(lambda: manual_install_plan(plan_path, digest(plan_path), clone_required))
+    # Without the original plan the doctor cannot see writers or plan bytes; every
+    # other invariant failure is a hold the doctor and preflight also preserve.
+    if manual_fault not in ('writer-alive', 'changed-plan-bytes'):
+        state = manual_classify(directory)
+        assert state['class'] == 'hold', state
+        refused(lambda: manual_settle_abort(directory, 'install-doctor'))
+        if manual_fault != 'maintenance': refused(lambda: manual_install_plan(plan_path, digest(plan_path), clone_required))
     try: trusted = manual_aborted_before_swap(directory)
     except (RuntimeError, SelectionRefused, OSError): trusted = False
     assert not trusted
+elif manual_fault == 'planless':
+    settled = manual_settle_abort(directory, 'install-doctor')
+    proof = settled['proofSha256']
+    assert settled == {'status': 'settled', 'proofSha256': proof, 'transactionId': identifier, 'recoveryReserves': 'released', 'stateArtifacts': 'released'}, settled
+    witness = directory / ('manual-settlement-proof-' + proof + '.json')
+    assert marker.samefile(witness) and not reserve.exists()
+    assert sorted(p.name for p in directory.iterdir()) == sorted(['receipt.json', marker.name, witness.name])
+    assert digest(receipt_path) == receipt_digest and manual_classify(directory)['class'] == 'settled'
+    # The original plan still names a doctor settlement by its digest.
+    assert manual_settlement(identifier, plan_path)['status'] == 'settled'
+    assert manual_install(plan_path, digest(plan_path), clone_required=clone_required)['pendingSettlements'] == []
+    assert startup()['status'] == 'settled'
+    database_admission(read(manifest_path))
 else:
     result = manual_settlement(identifier, plan_path)
     proof = result['proofSha256']
@@ -2248,7 +2349,7 @@ else:
             finally: release_recovery_reserve = release
             assert marker.samefile(witness) and reserve.exists() and manual_aborted_before_swap(directory)
         settled = manual_settlement(identifier, plan_path, proof)
-        assert settled == {'status': 'settled', 'proofSha256': proof, 'transactionId': identifier, 'recoveryReserves': 'released'}, settled
+        assert settled == {'status': 'settled', 'proofSha256': proof, 'transactionId': identifier, 'recoveryReserves': 'released', 'stateArtifacts': 'released'}, settled
         assert marker.is_file() and marker.samefile(witness) and marker.stat().st_nlink == 2
         assert not reserve.exists() and sorted(p.name for p in directory.iterdir()) == sorted(['receipt.json', marker.name, witness.name])
         # The failure receipt is retained unchanged for audit history.
@@ -2286,6 +2387,345 @@ activation_lock.close()
       await f.cleanup();
     }
   });
+
+  it.each([
+    "cleanup-held",
+    "launch-intent",
+    "admission-unproved",
+    "rollback-pair-missing",
+    "rollback-bundle-changed",
+    "installed-app-changed",
+    "database-corrupt",
+    "reserve-replaced",
+    "swap-intent",
+  ])("rolls a verified admitted manual install forward only from invariants: %s", async (fault) => {
+    const f = await fixture();
+    try {
+      const definitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0];
+      const setup = activationScenario.split("\nevents = []")[0];
+      const scenario = String.raw`
+import errno
+expected = dict(installed)
+durable(manifest_path, expected)
+plan['expectedManifestSha256'] = digest(manifest_path)
+captured = {'pid': 123, 'startSec': 100, 'startUsec': 42, 'executable': expected['executablePath']}
+plan.update(stateRecovery='clone-required', processes=[captured])
+durable(plan_path, plan, True)
+def exited(pid): raise KernelProcessError('process-exited', 'proc_pidinfo', errno.ESRCH)
+kernel_process_identity = exited
+stop_exact = lambda proofs: None
+prove_quiescence = lambda active: None
+def fixture_clone(source, target, flags):
+    shutil.copy2(os.fsdecode(source), os.fsdecode(target))
+    return 0
+darwin_clonefile = lambda: fixture_clone
+admitted = manual_fault != 'cleanup-held' and manual_fault != 'installed-app-changed' and manual_fault != 'reserve-replaced'
+native_release = release_recovery_reserve
+def cleanup_fails(reserves, purpose=None):
+    if purpose is None: raise OSError('Synthetic reserve cleanup failure')
+    return native_release(reserves, purpose)
+def launch(active):
+    if admitted: raise RuntimeError('Synthetic launch response lost')
+    return dict(captured, pid=456, executable=active['executablePath'])
+if not admitted: release_recovery_reserve = cleanup_fails
+activation_lock = manifest_path.with_name('jones-activation.lock').open('x+')
+activation_lock.write('jones-activation-lock-v1\n')
+activation_lock.flush()
+fcntl.flock(activation_lock, fcntl.LOCK_EX)
+retention_exclusion_descriptor, retention_exclusion_held = activation_lock.fileno(), True
+try: outcome = manual_install(plan_path, digest(plan_path), apply=True, clone_required=True)
+except RuntimeError as error: assert admitted and str(error) == 'Synthetic launch response lost', str(error)
+else: assert not admitted and outcome['status'] == 'launched'
+release_recovery_reserve = native_release
+directory, = (manifest_path.parent / 'jones-manual-installs').iterdir()
+receipt_path, reserve = directory / 'receipt.json', directory / 'recovery-reserve.bin'
+receipt = read(receipt_path)
+if admitted: assert receipt['phase'] == 'held' and receipt['stoppedAt'] == 'launch-intent'
+else: assert receipt['phase'] == 'launched' and receipt['recoveryReserveCleanup'] == 'held'
+assert read(manifest_path) == receipt['nextActive'] and reserve.is_file()
+retained = previous_app.with_name(previous_app.name + '.jones-previous-' + expected['generation'])
+def refused(action):
+    try: action()
+    except (RuntimeError, SelectionRefused, OSError): return
+    raise AssertionError('Accepted an unverified roll-forward: ' + manual_fault)
+# Held cleanup blocks database retirement until it is reconciled.
+refused(lambda: database_admission(read(manifest_path)))
+if manual_fault == 'admission-unproved': durable(manifest_path, expected)
+if manual_fault == 'rollback-pair-missing': (directory / 'previous-pair' / 'settings.json').unlink()
+if manual_fault == 'rollback-bundle-changed': (retained / 'Contents/MacOS/Jones').write_text('changed rollback bundle')
+if manual_fault == 'installed-app-changed': (previous_app / 'Contents/MacOS/Jones').write_text('changed live bundle')
+if manual_fault == 'database-corrupt': database.write_bytes(b'not a database')
+if manual_fault == 'reserve-replaced':
+    reserve.rename(root / 'original-reserve')
+    shutil.copy2(root / 'original-reserve', reserve)
+if manual_fault == 'swap-intent':
+    durable(receipt_path, dict(receipt, stoppedAt='swap-intent'))
+    receipt = read(receipt_path)
+state = manual_classify(directory)
+reasons = {'admission-unproved': 'admission-unproved', 'rollback-pair-missing': 'rollback-pair-missing',
+           'rollback-bundle-changed': 'rollback-bundle-changed', 'installed-app-changed': 'installed-app-changed',
+           'database-corrupt': 'database-integrity-unavailable', 'reserve-replaced': 'reserve-changed', 'swap-intent': 'mid-swap'}
+if manual_fault in reasons:
+    assert state['class'] == 'hold' and state['reason'] == reasons[manual_fault], state
+    receipt_bytes, reserve_identity = receipt_path.read_bytes(), (reserve.stat().st_dev, reserve.stat().st_ino)
+    refused(lambda: manual_roll_forward(directory))
+    report = install_doctor(fix=True)
+    entry, = [item for item in report['transactions'] if item['store'] == 'manual']
+    assert report['status'] == 'held' and entry['class'] == 'hold' and entry.get('fix') is None, report
+    assert receipt_path.read_bytes() == receipt_bytes and (reserve.stat().st_dev, reserve.stat().st_ino) == reserve_identity
+    refused(lambda: database_admission(read(manifest_path)))
+else:
+    assert state['class'] == 'roll-forward' and state['reason'] == 'admitted-target-verified', state
+    assert install_doctor()['status'] == 'fixable'
+    report = install_doctor(fix=True)
+    entry, = [item for item in report['transactions'] if item['store'] == 'manual']
+    assert entry['fix'] == {'status': 'rolled-forward', 'transactionId': directory.name, 'from': receipt['stoppedAt'] if admitted else 'launched', 'recoveryReserves': 'released'}, entry
+    assert entry['class'] == 'clean' and report['status'] == 'clean', report
+    updated = read(receipt_path)
+    assert updated['phase'] == 'launched' and updated['recoveryReserveCleanup'] == 'released'
+    assert updated.get('rolledForwardFrom') == ('launch-intent' if admitted else None)
+    assert not list(directory.glob('*reserve.bin'))
+    # The last verified rollback pair and bundle are retained.
+    assert (directory / 'previous-pair' / 'pair.json').is_file() and app_digest(retained) == installed['appDigest']
+    assert read(manifest_path) == receipt['nextActive']
+    database_admission(read(manifest_path))
+    assert install_doctor()['status'] == 'clean'
+activation_lock.close()
+`;
+      runPython(
+        definitions + "\n" + setup + "\n" + manualInstallSetup + "\n" + scenario,
+        [f.directory, "success", fault],
+        { encoding: "utf8", timeout: 20000 },
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  it.each([
+    "success",
+    "current-verified",
+    "current-app-changed",
+    "reserve-replaced",
+    "database-corrupt",
+  ])(
+    "rolls a resumed warm activation's held reserve cleanup forward only when verified: %s",
+    async (fault) => {
+      const f = await fixture();
+      try {
+        const definitions = jonesNativeHelperSource.split(
+          "\nparser = argparse.ArgumentParser()",
+        )[0];
+        const setup = activationScenario.split("\nevents = []")[0];
+        const scenario = String.raw`
+warm_fault = sys.argv[3]
+reserves = [dict(allocate_recovery_file(tx / 'recovery-journal-reserve.bin', 4096), purpose='journal'),
+            dict(allocate_recovery_file(tx / 'recovery-reserve.bin', 8192), purpose='recovery')]
+seed_record(tx / 'journal.json', {'intent': intent, 'phase': 'resumed', 'recoveryReserves': reserves, 'recoveryReserveCleanup': 'held',
+    'message': 'Update resumed; recovery reserve cleanup is held for reconciliation.'}, True)
+if warm_fault in ('current-verified', 'current-app-changed'):
+    # The resumed transaction is the active generation running the staged app.
+    shutil.rmtree(previous_app)
+    shutil.copytree(candidate_app, previous_app, symlinks=True)
+    if warm_fault == 'current-app-changed': (previous_app / 'Contents/MacOS/Jones').write_text('drifted')
+    durable(manifest_path, dict(expected, generation=transaction_id, transactionId=transaction_id, appDigest=staged['appDigest'],
+                                sourceSha=staged['sourceSha'], sourceTree=staged['sourceTree']))
+if warm_fault == 'reserve-replaced':
+    (tx / 'recovery-reserve.bin').rename(root / 'original-reserve')
+    shutil.copy2(root / 'original-reserve', tx / 'recovery-reserve.bin')
+if warm_fault == 'database-corrupt': database.write_bytes(b'not a database')
+bundle_identity = lambda active, stable=True: None
+activation_lock = manifest_path.with_name('jones-activation.lock').open('x+')
+activation_lock.write('jones-activation-lock-v1\n')
+activation_lock.flush()
+fcntl.flock(activation_lock, fcntl.LOCK_EX)
+retention_exclusion_descriptor, retention_exclusion_held = activation_lock.fileno(), True
+journal_bytes = (tx / 'journal.json').read_bytes()
+state = warm_classify(tx)
+holds = {'current-app-changed': 'installed-app-changed', 'reserve-replaced': 'reserve-changed', 'database-corrupt': 'database-integrity-unavailable'}
+if warm_fault in holds:
+    assert state['class'] == 'hold' and state['reason'] == holds[warm_fault], state
+    report = install_doctor(fix=True)
+    assert report['status'] == 'held' and all('fix' not in entry for entry in report['transactions']), report
+    assert (tx / 'journal.json').read_bytes() == journal_bytes and (tx / 'recovery-reserve.bin').exists()
+else:
+    assert state == {'store': 'warm', 'transactionId': transaction_id, 'phase': 'resumed', 'class': 'roll-forward', 'reason': 'resumed-target-verified',
+                     'diagnostic': 'Update resumed; recovery reserve cleanup is held for reconciliation.'}, state
+    report = install_doctor(fix=True)
+    entry, = report['transactions']
+    assert entry['fix'] == {'status': 'rolled-forward', 'transactionId': transaction_id, 'recoveryReserves': 'released'} and entry['class'] == 'clean', entry
+    journal = read(tx / 'journal.json')
+    assert journal['recoveryReserveCleanup'] == 'released' and journal['phase'] == 'resumed'
+    assert not (tx / 'recovery-reserve.bin').exists() and not (tx / 'recovery-journal-reserve.bin').exists()
+    # Startup inspection and database retirement no longer see the warm hold.
+    inspect_selection_transactions(read(manifest_path), startup=False)
+    assert install_doctor()['status'] == 'clean'
+activation_lock.close()
+`;
+        runPython(definitions + "\n" + setup + "\n" + scenario, [f.directory, "success", fault], {
+          encoding: "utf8",
+          timeout: 20000,
+        });
+      } finally {
+        await f.cleanup();
+      }
+    },
+  );
+
+  it("assigns Desktop roles by exact kernel lineage and refuses incomplete manual plans before any effect", async () => {
+    const f = await fixture();
+    try {
+      const definitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0];
+      const scenario = String.raw`
+app = '/Applications/Jones Code.app'
+exe = app + '/Contents/MacOS/Jones Code'
+active = {'appPath': app, 'executablePath': exe}
+def proof(pid, executable=exe): return {'pid': pid, 'startSec': 1000 + pid, 'startUsec': 7, 'executable': executable}
+table = {}
+os.path.realpath = lambda path: path
+kernel_user_pids = lambda: sorted(table)
+def kernel_process_sample(pid):
+    entry = table[pid]
+    if isinstance(entry, KernelProcessError): raise entry
+    return entry
+helper_exe = app + '/Contents/Frameworks/Jones Code Helper (GPU).app/Contents/MacOS/Jones Code Helper (GPU)'
+def running():
+    table.clear()
+    table.update({500: (proof(500), 1), 501: (proof(501), 500), 502: (proof(502, helper_exe), 500),
+                  503: (proof(503, helper_exe), 502), 600: (proof(600), 77), 700: (proof(700, '/bin/zsh'), 1)})
+running()
+found = discover_installed_processes(active)
+roles = {p['pid']: p['role'] for p in found['processes']}
+assert found['status'] == 'running' and roles == {500: 'main', 501: 'backend', 502: 'helper', 503: 'helper', 600: 'external'}, found
+# A process that exits during discovery is skipped; one that cannot be inspected fails closed.
+table[800] = KernelProcessError('process-exited', 'proc_pidinfo')
+assert discover_installed_processes(active)['status'] == 'running'
+table[801] = KernelProcessError('process-inspection-failed', 'proc_pidpath', 1)
+failed = discover_installed_processes(active)
+assert failed['status'] == 'failed' and failed['reason'] == 'process-inspection-failed' and failed['uninspectable'] == [801]
+running(); table[900] = (proof(900), 1)
+assert discover_installed_processes(active)['reason'] == 'multiple-desktop-main'
+table.clear(); table[700] = (proof(700, '/bin/zsh'), 1)
+assert discover_installed_processes(active) == {'protocol': 1, 'operation': 'discover-processes', 'executable': exe, 'status': 'desktop-down', 'processes': []}
+table.clear(); table.update({600: (proof(600), 77)})
+assert discover_installed_processes(active)['status'] == 'incomplete'
+# Preflight: dead captures, omitted Desktop main or backend, and failed discovery all refuse.
+live = {}
+kernel_process_identity = lambda pid: live[pid] if pid in live else (_ for _ in ()).throw(KernelProcessError('process-exited', 'proc_pidinfo'))
+def refuses(proofs, message):
+    try: manual_process_preflight(active, proofs)
+    except RuntimeError as error:
+        assert message in str(error), str(error)
+        return
+    raise AssertionError('Preflight accepted ' + message)
+running()
+live.update({500: proof(500), 501: proof(501)})
+manual_process_preflight(active, [proof(500), proof(501)])
+refuses([proof(501)], 'Running Jones Code processes 500 are not captured')
+refuses([proof(500)], 'Running Jones Code processes 501 are not captured')
+live.pop(501)
+refuses([proof(500), proof(501)], 'Captured process 501 is no longer running')
+live[501] = proof(501)
+table.clear(); table.update({501: (proof(501), 77)})
+refuses([proof(501)], 'does not capture a live Desktop main process')
+table[801] = KernelProcessError('process-inspection-failed', 'proc_pidpath', 1)
+refuses([proof(501)], 'process discovery failed (process-inspection-failed)')
+`;
+      runPython(definitions + "\n" + scenario, [f.directory], { encoding: "utf8", timeout: 10000 });
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  // The real helper refuses every action off macOS; in-process tests above cover the logic.
+  it.skipIf(HostProcess.Platform.defaultValue() !== "darwin").each(["fixable", "held", "busy"])(
+    "runs the headless install doctor through the real helper command: %s",
+    async (mode) => {
+      const f = await fixture();
+      try {
+        const definitions = jonesNativeHelperSource.split(
+          "\nparser = argparse.ArgumentParser()",
+        )[0];
+        const setup = activationScenario.split("\nevents = []")[0];
+        const helperPath = NodePath.join(f.directory, "helper.py");
+        await NodeFSP.writeFile(helperPath, productionNativeHelperSource, { mode: 0o700 });
+        const scenario = String.raw`
+import errno
+doctor_mode = sys.argv[3]
+helper = sys.argv[4]
+expected = dict(installed)
+durable(manifest_path, expected)
+plan['expectedManifestSha256'] = digest(manifest_path)
+(candidate_app / 'Contents').chmod(0o755)
+candidate['appDigest'] = app_digest(candidate_app)
+plan.update(stateRecovery='clone-required', processes=[{'pid': 123, 'startSec': 100, 'startUsec': 42, 'executable': expected['executablePath']}])
+durable(plan_path, plan, True)
+kernel_process_identity = lambda pid: (_ for _ in ()).throw(KernelProcessError('process-exited', 'proc_pidinfo', errno.ESRCH))
+stop_exact = lambda proofs: None
+prove_quiescence = lambda active: None
+def fixture_clone(source, target, flags):
+    shutil.copy2(os.fsdecode(source), os.fsdecode(target))
+    return 0
+darwin_clonefile = lambda: fixture_clone
+def historical_umask_copy(source, target):
+    shutil.copytree(source, target, symlinks=True)
+    (target / 'Contents').chmod(0o700)
+clone_tree = historical_umask_copy
+lock_path = manifest_path.with_name('jones-activation.lock')
+activation_lock = lock_path.open('x+')
+activation_lock.write('jones-activation-lock-v1\n')
+activation_lock.flush()
+fcntl.flock(activation_lock, fcntl.LOCK_EX)
+retention_exclusion_descriptor, retention_exclusion_held = activation_lock.fileno(), True
+try: manual_install(plan_path, digest(plan_path), apply=True, clone_required=True)
+except RuntimeError: pass
+directory, = (manifest_path.parent / 'jones-manual-installs').iterdir()
+pair = directory / 'previous-pair'
+if doctor_mode == 'held': (previous_app / 'Contents/MacOS/Jones').write_text('changed installed executable')
+def doctor(*flags):
+    result = subprocess.run([sys.executable, '-I', '-B', helper, '--manifest', str(manifest_path), '--install-doctor', *flags],
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+if doctor_mode == 'busy':
+    report = doctor('--fix')
+    assert report == {'protocol': 1, 'operation': 'install-doctor', 'mode': 'fix', 'status': 'refused', 'reason': 'busy', 'transactions': []}, report
+    assert pair.is_dir()
+else:
+    activation_lock.close()
+    report = doctor()
+    manual, = [entry for entry in report['transactions'] if entry['store'] == 'manual']
+    assert report['mode'] == 'inspect' and report['active']['sourceSha'] == expected['sourceSha']
+    assert manual['stoppedAt'] == 'paired' and manual['diagnostic'] == 'Staged app integrity changed during bundle preparation.'
+    if doctor_mode == 'held':
+        assert report['status'] == 'held' and manual['class'] == 'hold' and manual['reason'] == 'installed-app-changed', report
+        fixed = doctor('--fix')
+        assert fixed['status'] == 'held' and all('fix' not in entry for entry in fixed['transactions']), fixed
+        assert pair.is_dir() and (directory / 'recovery-reserve.bin').exists() and not (directory / 'aborted-before-swap.json').exists()
+    else:
+        assert report['status'] == 'fixable' and manual['class'] == 'abort-clean', report
+        assert pair.is_dir() and not (directory / 'aborted-before-swap.json').exists()
+        fixed = doctor('--fix')
+        manual, = [entry for entry in fixed['transactions'] if entry['store'] == 'manual']
+        assert fixed['status'] == 'clean' and manual['class'] == 'settled' and manual['fix']['status'] == 'settled', fixed
+        assert not pair.exists() and not (directory / 'recovery-reserve.bin').exists()
+        assert read(directory / 'aborted-before-swap.json')['proof']['settledBy'] == 'install-doctor'
+        assert doctor()['status'] == 'clean'
+    unsupported = subprocess.run([sys.executable, '-I', '-B', helper, '--manifest', str(manifest_path), '--inspect-install-retention', '--fix'], capture_output=True, text=True)
+    assert unsupported.returncode == 2 and '--fix requires --install-doctor' in unsupported.stderr
+    discovered = subprocess.run([sys.executable, '-I', '-B', helper, '--manifest', str(manifest_path), '--discover-processes'], capture_output=True, text=True, timeout=60)
+    assert discovered.returncode == 0 and json.loads(discovered.stdout)['status'] == 'desktop-down', discovered
+`;
+        runPython(
+          definitions + "\n" + setup + "\n" + manualInstallSetup + "\n" + scenario,
+          [f.directory, "success", mode, helperPath],
+          { encoding: "utf8", timeout: 60000 },
+        );
+      } finally {
+        await f.cleanup();
+      }
+    },
+  );
 
   it.each([
     "success",
