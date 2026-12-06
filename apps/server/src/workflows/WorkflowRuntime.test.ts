@@ -745,7 +745,12 @@ it.effect("cancellation stops linked launches and corrections acknowledged late"
         yield* Deferred.await(recorded);
         yield* workflows.sweep;
         assert.deepStrictEqual(stops, [
-          { threadId: "thread", environment: "env-b", turnId: `${runId}/${late}` },
+          {
+            workflowRunId: runId,
+            threadId: "thread",
+            environment: "env-b",
+            turnId: `${runId}/${late}`,
+          },
         ]);
       }).pipe(
         Effect.provide(runtime),

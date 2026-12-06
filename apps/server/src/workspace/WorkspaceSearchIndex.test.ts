@@ -1,8 +1,4 @@
-import {
-  FileFinder,
-  type GrepResult,
-  type WatchEvent,
-} from "@ff-labs/fff-node";
+import { FileFinder, type GrepResult, type WatchEvent } from "@ff-labs/fff-node";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { afterEach, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -13,7 +9,6 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import { vi } from "vite-plus/test";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import * as WorkspaceSearchIndex from "./WorkspaceSearchIndex.ts";
 import { VcsProcessStdinWriteError } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
