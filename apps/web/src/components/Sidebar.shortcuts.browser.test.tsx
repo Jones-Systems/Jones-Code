@@ -11,6 +11,7 @@ import "~/components/ChatView";
 import "~/index.css";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
+import { readDelegatedUnderParent, readThreadShells } from "~/state/entities";
 import {
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -140,7 +141,11 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
         (row) =>
           `${row.getAttribute("data-sidebar-row")}${row.getAttribute("aria-current") ? "*" : ""}`,
       ),
-      sidebar: document.querySelector('[aria-label="Threads"]')?.textContent?.slice(0, 600),
+      shells: readThreadShells().map(
+        (shell) =>
+          `${shell.id}:${shell.settledOverride ?? "-"}:${shell.pinnedAt == null ? "-" : "pinned"}:${shell.archivedAt == null ? "-" : "archived"}:${shell.snoozedUntil == null ? "-" : "snoozed"}`,
+      ),
+      delegated: [...readDelegatedUnderParent()],
       storage: Object.keys(localStorage).filter((key) => key.startsWith("jones:")),
     }),
   );
