@@ -39,7 +39,7 @@ export function useDispatcherSelection(draftKey: string, onSelected: () => void)
       transform: () => ({ mobileOrchestratorTarget: ref }),
     });
     if (result._tag !== "Success") {
-      setError(gt("Could not save the dispatcher."));
+      setError(gt`Could not save the dispatcher.`);
       return false;
     }
     if (draftKey === UNASSIGNED_ORCHESTRATOR_DRAFT) {
@@ -47,7 +47,7 @@ export function useDispatcherSelection(draftKey: string, onSelected: () => void)
       try {
         await flushComposerDrafts();
       } catch {
-        setError(gt("Dispatcher selected. Could not save the dispatcher draft."));
+        setError(gt`Dispatcher selected. Could not save the dispatcher draft.`);
         return false;
       }
     }
@@ -65,7 +65,7 @@ export function useDispatcherSelection(draftKey: string, onSelected: () => void)
     try {
       await action();
     } catch {
-      setError(gt("Could not finish selecting the dispatcher. Try again."));
+      setError(gt`Could not finish selecting the dispatcher. Try again.`);
     }
     inFlight.current = false;
     setSaving(false);
@@ -76,7 +76,7 @@ export function useDispatcherSelection(draftKey: string, onSelected: () => void)
     if (!request) return;
     if (!request.created) {
       if (!readEnvironmentScope(request.ref.environmentId, AuthOrchestrationOperateScope)) {
-        setError(gt("This environment cannot create the dispatcher right now."));
+        setError(gt`This environment cannot create the dispatcher right now.`);
         return;
       }
       const result = await createThread({
@@ -84,7 +84,7 @@ export function useDispatcherSelection(draftKey: string, onSelected: () => void)
         input: request.input,
       });
       if (result._tag !== "Success") {
-        setError(gt("Could not confirm dispatcher creation. Retry to check the same thread."));
+        setError(gt`Could not confirm dispatcher creation. Retry to check the same thread.`);
         return;
       }
       request.created = true;
@@ -106,7 +106,7 @@ export function useDispatcherSelection(draftKey: string, onSelected: () => void)
             createdAt: metadata.createdAt,
             threadId,
             projectId: project.id,
-            title: gt("Dispatcher"),
+            title: gt`Dispatcher`,
             creationSource: "mobile",
             interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
             // An idle dispatcher uses the existing project checkout.

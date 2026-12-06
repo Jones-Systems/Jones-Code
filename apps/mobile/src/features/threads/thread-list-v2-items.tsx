@@ -1135,7 +1135,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
   const rowAccessibilityLabel = [
     baseAccessibilityLabel,
-    props.routedUnseen ? gt("Routed") : null,
+    props.routedUnseen ? gt`Routed` : null,
     hostPressure?.title,
   ]
     .filter(Boolean)

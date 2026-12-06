@@ -42,9 +42,9 @@ export function OrchestratorAnswerNotice(props: {
     origin?.title.trim() ||
     dispatcherShell?.title.trim() ||
     answer.dispatcherTitle;
-  const title = verifiedTitle || gt("Answer");
+  const title = verifiedTitle || gt`Answer`;
   const excerpt = (answer.excerpt ?? answer.title).slice(0, ANSWER_REPLY_EXCERPT_LIMIT);
-  const dismissLabel = gt("Dismiss answer");
+  const dismissLabel = gt`Dismiss answer`;
   function finishReply(reply: AnswerReply) {
     setPendingReply(null);
     setOpen(false);
@@ -77,7 +77,7 @@ export function OrchestratorAnswerNotice(props: {
         onDelete={noop}
         secondaryAction={null}
         primaryAction={{
-          label: gt("Dismiss"),
+          label: gt`Dismiss`,
           accessibilityLabel: dismissLabel,
           icon: "xmark",
           onPress: onDismiss,
@@ -87,7 +87,7 @@ export function OrchestratorAnswerNotice(props: {
           <View className="flex-row items-start gap-2 rounded-2xl bg-grouped-card p-3">
             <Pressable
               accessibilityRole="button"
-              accessibilityHint={gt("Open the full answer")}
+              accessibilityHint={gt`Open the full answer`}
               className="min-w-0 flex-1 gap-1"
               onPress={() => {
                 const openSheet = () => {
@@ -104,7 +104,7 @@ export function OrchestratorAnswerNotice(props: {
                 className="font-t3-medium text-foreground"
                 numberOfLines={1}
               >
-                {verifiedTitle ? gt("Answer · {title}", { title: verifiedTitle }) : title}
+                {verifiedTitle ? gt`Answer · ${{ title: verifiedTitle }}` : title}
               </Text>
               {excerpt ? (
                 <Text className="text-sm text-foreground-muted" numberOfLines={2}>
@@ -135,7 +135,7 @@ export function OrchestratorAnswerNotice(props: {
           footer={
             <View className="items-end px-4 py-3">
               <Button
-                label={gt("Reply")}
+                label={gt`Reply`}
                 tone="primary"
                 onPress={replyToAnswer}
                 disabled={!props.replyEnabled || pendingReply !== null}

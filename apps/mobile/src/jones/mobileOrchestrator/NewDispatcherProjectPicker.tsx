@@ -98,8 +98,8 @@ export function NewDispatcherProjectPicker(props: {
   return (
     <View className="flex-1 gap-3 px-4">
       <TextInput
-        accessibilityLabel={gt("Search projects")}
-        placeholder={gt("Search projects")}
+        accessibilityLabel={gt`Search projects`}
+        placeholder={gt`Search projects`}
         placeholderTextColor={colors["--color-foreground-muted"]}
         value={query}
         onChangeText={setQuery}
@@ -127,16 +127,16 @@ export function NewDispatcherProjectPicker(props: {
           );
         })}
         {groups.length === 0 ? (
-          <Text className="text-foreground-muted">{gt("No available projects.")}</Text>
+          <Text className="text-foreground-muted">{gt`No available projects.`}</Text>
         ) : null}
       </ScreenScrollView>
       {project && (!config || !selection) ? (
         <Text className="text-sm text-foreground-muted">
-          {gt("A model must be available before creating a dispatcher.")}
+          {gt`A model must be available before creating a dispatcher.`}
         </Text>
       ) : null}
       <Button
-        label={gt("Create dispatcher")}
+        label={gt`Create dispatcher`}
         disabled={props.saving || !project || !config || !selection}
         onPress={() => {
           if (project && config && selection)

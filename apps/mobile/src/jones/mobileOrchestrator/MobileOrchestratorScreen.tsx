@@ -206,10 +206,10 @@ export function MobileOrchestratorScreen() {
   const setupMessage = targetRef
     ? null
     : loading
-      ? gt("Loading dispatcher…")
+      ? gt`Loading dispatcher…`
       : canAddEnvironment
-        ? gt("Pair with the Jones Code environment that will route your requests.")
-        : gt("Choose your Jarvis chat or create a dedicated chat to dispatch requests.");
+        ? gt`Pair with the Jones Code environment that will route your requests.`
+        : gt`Choose your Jarvis chat or create a dedicated chat to dispatch requests.`;
   const incompleteQueues =
     workspace.hasPendingShellSnapshot ||
     environments.some((item) => item.isEnabled && item.connectionState !== "connected");
@@ -221,13 +221,13 @@ export function MobileOrchestratorScreen() {
   const completionLabel = (thread: EnvironmentThreadShell) => {
     switch (thread.latestRun?.status) {
       case "failed":
-        return thread.source.lastErrorClass === "usage_limit" ? gt("Usage limit") : gt("Failed");
+        return thread.source.lastErrorClass === "usage_limit" ? gt`Usage limit` : gt`Failed`;
       case "interrupted":
-        return gt("Interrupted");
+        return gt`Interrupted`;
       case "cancelled":
-        return gt("Cancelled");
+        return gt`Cancelled`;
       case "rolled_back":
-        return gt("Rolled back");
+        return gt`Rolled back`;
       default:
         return undefined;
     }
@@ -254,9 +254,9 @@ export function MobileOrchestratorScreen() {
     const status =
       queue === "input"
         ? orchestratorNeedsApproval(thread)
-          ? gt("Approval")
-          : gt("Question")
-        : (completionIssue ?? gt("Done"));
+          ? gt`Approval`
+          : gt`Question`
+        : (completionIssue ?? gt`Done`);
     return (
       <OrchestratorSwipeRow
         key={threadKey(thread)}
@@ -287,7 +287,7 @@ export function MobileOrchestratorScreen() {
 
   return (
     <View className="flex-1 bg-screen">
-      {Platform.OS === "android" ? <AppBar embedded title={gt("Orchestrator")} /> : null}
+      {Platform.OS === "android" ? <AppBar embedded title={gt`Orchestrator`} /> : null}
       {/* Hidden, not unmounted: the draft editor and a running dictation outlive a queue visit. */}
       <View className={view === "compose" ? "flex-1" : "hidden"}>
         <OrchestratorComposer
@@ -343,26 +343,26 @@ export function MobileOrchestratorScreen() {
           targetConnection &&
           targetConnection.connectionState !== "connected" ? (
             <Button
-              label={gt("Reconnect dispatcher")}
+              label={gt`Reconnect dispatcher`}
               size="compact"
               onPress={() => void retryEnvironment(targetConnection.environmentId)}
             />
           ) : !routingThread && family.error ? (
-            <Button label={gt("Retry dispatcher")} size="compact" onPress={family.refresh} />
+            <Button label={gt`Retry dispatcher`} size="compact" onPress={family.refresh} />
           ) : null}
           {otherDrafts.length > 0 ? (
             <View className="gap-1">
               <Text className="font-t3-medium text-foreground">
-                {gt("Other dispatcher requests and drafts")}
+                {gt`Other dispatcher requests and drafts`}
               </Text>
               {otherDrafts.map(({ key, owner, thread, reply }, index) => (
                 <OrchestratorThreadRow
                   key={key}
                   title={
                     reply
-                      ? gt("Replying to {title}", { title: reply.originTitle })
+                      ? gt`Replying to ${{ title: reply.originTitle }}`
                       : (thread?.title ??
-                        (owner ? gt("Unavailable dispatcher") : gt("Unassigned draft")))
+                        (owner ? gt`Unavailable dispatcher` : gt`Unassigned draft`))
                   }
                   subtitle={reply?.excerpt}
                   thread={thread}
@@ -402,25 +402,23 @@ export function MobileOrchestratorScreen() {
                   accessibilityRole="header"
                   className="text-2xl font-t3-semibold text-foreground"
                 >
-                  {view === "done" ? gt("Done") : gt("Needs input")}
+                  {view === "done" ? gt`Done` : gt`Needs input`}
                 </Text>
               </View>
               {incompleteQueues ? (
-                <Notice message={gt("Some environments are offline or still syncing.")} />
+                <Notice message={gt`Some environments are offline or still syncing.`} />
               ) : null}
               <SwipeableScrollGateProvider enabled={swipeEnabled}>
                 {queues[view].visible.length === 0 && queues[view].hidden.length === 0 ? (
                   <EmptyState
                     variant="plain"
-                    title={
-                      view === "done" ? gt("No recent completions") : gt("No requests for input")
-                    }
+                    title={view === "done" ? gt`No recent completions` : gt`No requests for input`}
                     detail={
                       incompleteQueues
-                        ? gt("Check again when your environments are connected.")
+                        ? gt`Check again when your environments are connected.`
                         : view === "done"
-                          ? gt("Threads appear here for three hours after they finish.")
-                          : gt("Approvals and questions appear here when they need you.")
+                          ? gt`Threads appear here for three hours after they finish.`
+                          : gt`Approvals and questions appear here when they need you.`
                     }
                   />
                 ) : queues[view].visible.length > 0 ? (
@@ -462,9 +460,9 @@ export function MobileOrchestratorScreen() {
           variant="card"
           selected={view}
           options={[
-            { value: "done", label: gt("Done {count}", { count: queues.done.visible.length }) },
-            { value: "compose", label: gt("Composer") },
-            { value: "input", label: gt("Input {count}", { count: queues.input.visible.length }) },
+            { value: "done", label: gt`Done ${{ count: queues.done.visible.length }}` },
+            { value: "compose", label: gt`Composer` },
+            { value: "input", label: gt`Input ${{ count: queues.input.visible.length }}` },
           ]}
           onSelect={(next) => {
             if (next === view) return;
@@ -513,7 +511,7 @@ function BackToSavedDispatcher(props: { readonly onPress: () => void }) {
   const afterEditorFlush = use(OrchestratorDraftSwitchContext);
   return (
     <Button
-      label={gt("Back to saved dispatcher")}
+      label={gt`Back to saved dispatcher`}
       tone="text"
       size="compact"
       onPress={() => {
@@ -659,17 +657,17 @@ function RoutingThreadPicker(props: {
                   accessibilityRole="header"
                   className="text-xl font-t3-semibold text-foreground"
                 >
-                  {props.creating ? gt("Choose project") : gt("Choose dispatcher")}
+                  {props.creating ? gt`Choose project` : gt`Choose dispatcher`}
                 </Text>
                 <View className="flex-row items-center gap-1">
                   <Button
-                    label={props.creating ? gt("Back") : gt("New Dispatcher")}
+                    label={props.creating ? gt`Back` : gt`New Dispatcher`}
                     size="compact"
                     onPress={props.creating ? props.onBack : props.onNew}
                     disabled={props.saving}
                   />
                   <Button
-                    label={gt("Close")}
+                    label={gt`Close`}
                     size="compact"
                     onPress={props.onClose}
                     disabled={props.saving}
@@ -678,8 +676,8 @@ function RoutingThreadPicker(props: {
               </View>
               {!props.creating ? (
                 <TextInput
-                  accessibilityLabel={gt("Search threads")}
-                  placeholder={gt("Search threads")}
+                  accessibilityLabel={gt`Search threads`}
+                  placeholder={gt`Search threads`}
                   placeholderTextColor={colors["--color-foreground-muted"]}
                   value={query}
                   onChangeText={setQuery}
@@ -694,8 +692,8 @@ function RoutingThreadPicker(props: {
                   <Button
                     label={
                       props.pendingStage === "save"
-                        ? gt("Retry dispatcher selection")
-                        : gt("Retry dispatcher creation")
+                        ? gt`Retry dispatcher selection`
+                        : gt`Retry dispatcher creation`
                     }
                     size="compact"
                     onPress={props.onRetryCreation}
@@ -733,8 +731,8 @@ function RoutingThreadPicker(props: {
                 ListEmptyComponent={
                   <Text className="px-6 py-4 text-foreground-muted">
                     {search
-                      ? gt("No matching threads.")
-                      : gt("Choose an environment with send access and create a chat.")}
+                      ? gt`No matching threads.`
+                      : gt`Choose an environment with send access and create a chat.`}
                   </Text>
                 }
               />
