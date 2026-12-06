@@ -771,6 +771,10 @@
       "types": "./src/jones/threadReadDwell.ts",
       "default": "./src/jones/threadReadDwell.ts"
     },
+    "./jones/routed-arrival-dwell": {
+      "types": "./src/jones/routedArrivalDwell.ts",
+      "default": "./src/jones/routedArrivalDwell.ts"
+    },
     "./jones/threadReferenceExcerpt": {
       "types": "./src/jones/threadReferenceExcerpt.ts",
       "default": "./src/jones/threadReferenceExcerpt.ts"

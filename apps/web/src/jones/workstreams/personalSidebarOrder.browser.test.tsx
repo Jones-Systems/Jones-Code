@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import "~/index.css";
+import { useAtomValue } from "@effect/atom-react";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import type * as Context from "effect/Context";
@@ -14,6 +15,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import type {
   PersonalThreadRef,
+  PersonalRoutedArrivalRef,
   PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
@@ -36,7 +38,7 @@ import {
   threadWithHistory,
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { ChatHeader } from "../../components/chat/ChatHeader";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -111,6 +113,8 @@ async function withSidebar(
     replaySavedActiveOrder: () => Promise<ReadonlyMap<string, string>>;
     threadIds: readonly string[];
     assign: ReturnType<typeof vi.fn>;
+    publishRouted: (...ids: string[]) => Promise<void>;
+    acknowledgeRouted: ReturnType<typeof vi.fn>;
   }) => Promise<void>,
   {
     pinnedFixture = false,
@@ -201,12 +205,43 @@ async function withSidebar(
         ]),
     ),
     pendingThreadKeys: new Set(),
-    canCreate: false,
+    canCreate: writableFixture,
   };
   const unexpectedMutation = vi.fn(async () => {
     throw new Error("Navigation must not mutate Workstreams");
   });
   const workstreamState = Atom.make(state);
+  const publishRouted = (...ids: string[]) =>
+    act(() => {
+      const current = appAtomRegistry.get(workstreamState);
+      appAtomRegistry.set(workstreamState, {
+        ...current,
+        routedUnseenByThreadKey: new Map(
+          ids.map((id) => {
+            const threadId = ThreadId.make(id);
+            const key = personalThreadKey({ environmentId: ENVIRONMENT_ID, id: threadId });
+            return [
+              key,
+              {
+                threadId,
+                revision: 1,
+                routedAt: at,
+                workstreamId: id.startsWith("a") ? "alpha" : "beta",
+              },
+            ];
+          }),
+        ),
+      });
+    });
+  const acknowledgeRouted = vi.fn(async (arrivals: readonly PersonalRoutedArrivalRef[]) => {
+    const current = appAtomRegistry.get(workstreamState);
+    const remaining = new Map(current.routedUnseenByThreadKey);
+    for (const { environmentId, threadId } of arrivals) {
+      remaining.delete(personalThreadKey({ environmentId, id: threadId }));
+    }
+    appAtomRegistry.set(workstreamState, { ...current, routedUnseenByThreadKey: remaining });
+    return { accepted: true };
+  });
   const assign = vi.fn(async (thread: PersonalThreadRef, workstreamId: string | null) => {
     if (persistAssignments) {
       const current = appAtomRegistry.get(workstreamState);
@@ -239,8 +274,11 @@ async function withSidebar(
     setEnvironments: vi.fn(),
     loadCache: vi.fn(),
     dispose: vi.fn(),
+    acknowledgeRouted,
   };
-  vi.mocked(usePersonalWorkstreams).mockReturnValue({ controller, state });
+  vi.mocked(usePersonalWorkstreams).mockImplementation(function useFixtureWorkstreams() {
+    return { controller, state: useAtomValue(workstreamState) };
+  });
   using _restore = {
     [Symbol.dispose]() {
       showHeader.value = false;
@@ -311,6 +349,8 @@ async function withSidebar(
     replaySavedActiveOrder,
     threadIds,
     assign,
+    publishRouted,
+    acknowledgeRouted,
   });
 }
 
@@ -383,6 +423,68 @@ it("traverses the visible Workstream order in reverse", async () => {
     const order = rows();
     await visit(order[order.length - 1]!);
     for (const id of order.slice(0, -1).reverse()) await step("previous", id);
+  });
+});
+
+it("traverses overflow and collapsed routed rows and finds a hidden anchor before overflow", async () => {
+  await withSidebar(async ({ rows, visit, step, publishRouted }) => {
+    await userEvent.click(page.getByRole("button", { name: "Show 2 more threads in alpha" }));
+    const alpha = rows().filter((id) => id.startsWith("a"));
+    await userEvent.click(page.getByRole("button", { name: "Show only 5 threads in alpha" }));
+    await userEvent.click(page.getByRole("button", { name: "Collapse beta", exact: true }));
+    await publishRouted(alpha[6]!, "b1");
+    expect(rows().slice(2)).toEqual([...alpha.slice(0, 5), alpha[6], "b1"]);
+    await visit(alpha[5]!);
+    await step("previous", alpha[6]!);
+    await step("next", "b1");
+    await step("previous", alpha[6]!);
+  });
+});
+
+it("keeps routed arrivals on title double-click rename and dismisses them on committed minimize", async () => {
+  await withSidebar(
+    async ({ publishRouted, rows, acknowledgeRouted }) => {
+      await publishRouted("a1");
+      using _timers = fakeTimers();
+      const title = page.getByText("alpha", { exact: true });
+      await userEvent.dblClick(title);
+      const editor = page.getByRole("textbox", { name: "Workstream name", exact: true });
+      expect(editor.element()).toBeTruthy();
+      await act(() => vi.advanceTimersByTime(500));
+      expect(acknowledgeRouted).not.toHaveBeenCalled();
+      await userEvent.keyboard("{Escape}");
+      expect(rows()).toContain("a1");
+      await userEvent.click(title);
+      expect(acknowledgeRouted).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTime(500));
+      expect(acknowledgeRouted).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ threadId: "a1", workstreamId: "alpha", revision: 1 }),
+      ]);
+      expect(rows().some((id) => id.startsWith("a"))).toBe(false);
+    },
+    { writableFixture: true },
+  );
+});
+
+it("expands around a selected peek and clears its retention on the next minimize", async () => {
+  await withSidebar(async ({ publishRouted, rows, visit, acknowledgeRouted }) => {
+    const toggle = async (action: "Collapse" | "Expand") =>
+      await act(() => {
+        const button = page
+          .getByRole("button", { name: `${action} alpha`, exact: true })
+          .element() as HTMLButtonElement;
+        button.click();
+      });
+    await toggle("Collapse");
+    await publishRouted("a7");
+    await visit("a7");
+    await toggle("Expand");
+    expect(acknowledgeRouted).not.toHaveBeenCalled();
+    expect(rows()).toContain("a7");
+    await publishRouted();
+    expect(rows()).toContain("a7");
+    await toggle("Collapse");
+    expect(rows()).not.toContain("a7");
   });
 });
 

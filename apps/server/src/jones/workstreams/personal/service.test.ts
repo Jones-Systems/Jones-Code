@@ -31,6 +31,7 @@ import lifecycleMigration from "../../persistence/Migrations/159_JonesWorkstream
 import snoozeMigration from "../../persistence/Migrations/160_JonesWorkstreamSnooze.ts";
 import nameIconMigration from "../../persistence/Migrations/161_JonesWorkstreamNameIcons.ts";
 import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkstreamFleet.ts";
+import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
 import * as Personal from "./service.ts";
 import * as FleetWorker from "./fleetWorker.ts";
 import * as FleetProtocol from "./fleetProtocol.ts";
@@ -62,6 +63,7 @@ const database = Layer.effectDiscard(
     yield* snoozeMigration;
     yield* nameIconMigration;
     yield* fleetMigration;
+    yield* routedUnseenMigration;
   }),
 ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
 const dependencies = Layer.mergeAll(
@@ -530,6 +532,100 @@ it.effect("persists a name icon, its explicit clear, and a snooze across legacy 
   }).pipe(Effect.provide(fixture)),
 );
 
+it.effect("acknowledges exact routed assignments once and publishes one sequence for a batch", () =>
+  Effect.gen(function* () {
+    const s = yield* Personal.PersonalWorkstreams;
+    const sql = yield* SqlClient.SqlClient;
+    const otherId = ThreadId.make("other-routed-thread");
+    yield* sql`INSERT INTO orchestration_v2_projection_threads(thread_id) VALUES(${otherId})`;
+    const a = w("first");
+    const b = w("second");
+    const route = { markRoutedUnseen: true };
+    const assign = (id: ThreadId, workstream: P.PersonalWorkstream, expectedRevision: number) =>
+      s.assign({ threadId: id, workstream, expectedRevision }, route);
+
+    yield* assign(threadId, a, 0);
+    yield* assign(threadId, b, 1);
+    const last = yield* assign(threadId, a, 2);
+    yield* assign(otherId, a, 0);
+    const before = yield* s.snapshot();
+    const current = { threadId, workstreamId: a.id, revision: 3 };
+    assert.deepInclude(before.routedUnseen ?? [], {
+      ...current,
+      routedAt: last.assignment.updatedAt,
+    });
+    assert.deepEqual(
+      yield* s.acknowledgeRouted({
+        arrivals: [
+          { ...current, revision: 1 },
+          { ...current, workstreamId: b.id },
+        ],
+      }),
+      { acknowledgedCount: 0, sequence: before.sequence },
+    );
+    assert.deepEqual((yield* s.snapshot()).routedUnseen, before.routedUnseen);
+
+    const ready = yield* Deferred.make<void>();
+    const frames = yield* s.changes.pipe(
+      Stream.tap(() => Deferred.succeed(ready, undefined)),
+      Stream.take(2),
+      Stream.runCollect,
+      Effect.forkChild,
+    );
+    yield* Deferred.await(ready);
+    assert.deepEqual(
+      yield* s.acknowledgeRouted({
+        arrivals: [current, current, { ...current, threadId: otherId, revision: 1 }],
+      }),
+      { acknowledgedCount: 2, sequence: before.sequence + 1 },
+    );
+    const [, acknowledged] = yield* Fiber.join(frames);
+    assert.equal(acknowledged?.sequence, before.sequence + 1);
+    assert.deepEqual(acknowledged?.routedUnseen, []);
+    assert.deepEqual(acknowledged?.assignments, before.assignments);
+    const retry = yield* assign(threadId, a, 2);
+    assert.equal(retry.outcome, "already_satisfied");
+    assert.equal(retry.sequence, acknowledged?.sequence);
+    assert.deepEqual((yield* s.snapshot()).routedUnseen, []);
+  }).pipe(Effect.provide(fixture)),
+);
+
+it.effect("manual moves, unassignment, and workstream deletion clear routed arrival rows", () =>
+  Effect.gen(function* () {
+    const s = yield* Personal.PersonalWorkstreams;
+    const sql = yield* SqlClient.SqlClient;
+    const a = w("routed");
+    const b = w("manual");
+    const route = (expectedRevision: number) =>
+      s.assign({ threadId, workstream: a, expectedRevision }, { markRoutedUnseen: true });
+    const assertCleared = Effect.gen(function* () {
+      assert.deepEqual((yield* s.snapshot()).routedUnseen, []);
+      assert.deepEqual(
+        yield* sql`SELECT thread_id FROM jones_personal_workstream_routed_unseen`,
+        [],
+      );
+    });
+
+    yield* route(0);
+    const same = yield* s.assign({ threadId, workstream: a, expectedRevision: 1 });
+    assert.equal(same.outcome, "already_satisfied");
+    assert.lengthOf((yield* s.snapshot()).routedUnseen ?? [], 1);
+    yield* s.assign({ threadId, workstream: b, expectedRevision: 1 });
+    yield* assertCleared;
+    yield* route(2);
+    yield* s.assign(
+      { threadId, workstream: null, expectedRevision: 3 },
+      { markRoutedUnseen: true },
+    );
+    yield* assertCleared;
+    yield* route(4);
+    yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at='deleted' WHERE thread_id=${threadId}`;
+    assert.deepEqual((yield* s.snapshot()).routedUnseen, []);
+    yield* s.put(P.deletePersonalWorkstream(a, "2026-01-03T00:00:00.000Z", "fixture"));
+    yield* assertCleared;
+  }).pipe(Effect.provide(fixture)),
+);
+
 it.effect("desired-first retries, ABA/CAS rollback, LWW and terminal deletion use real SQL", () =>
   Effect.gen(function* () {
     const s = yield* Personal.PersonalWorkstreams;
@@ -865,6 +961,7 @@ it.effect(
         yield* snoozeMigration;
         yield* nameIconMigration;
         yield* fleetMigration;
+        yield* routedUnseenMigration;
         yield* stage();
         const s = yield* fresh;
         yield* s.assign({ threadId, workstream: null, expectedRevision: 1 });
@@ -957,6 +1054,15 @@ it.effect("MCP catalog creates, assigns and reads without a UI; read-only writes
       })
       .pipe(Stream.unwrap, Stream.runCollect);
     assert.equal(assigned.at(-1)?.isFailure, false);
+    const workstreams = yield* Personal.PersonalWorkstreams;
+    assert.deepEqual(
+      (yield* workstreams.snapshot()).routedUnseen?.map((arrival) => [
+        arrival.threadId,
+        arrival.workstreamId,
+        arrival.revision,
+      ]),
+      [[threadId, "agent-created", 1]],
+    );
     const read = yield* tools
       .handle("t3_thread_workstream_read", { threadId })
       .pipe(Stream.unwrap, Stream.runCollect);

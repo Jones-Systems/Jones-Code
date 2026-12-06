@@ -31,6 +31,21 @@ export const THREAD_BOARD_MEASUREMENTS = {
     unit: "",
     initial: 500,
   },
+  headerIconSize: { variable: "header-icon-size", min: 14, max: 46, unit: "px", initial: 26 },
+  headerWrappedTitleSize: {
+    variable: "header-wrapped-title-size",
+    min: 10,
+    max: 22,
+    unit: "px",
+    initial: 13,
+  },
+  headerWrappedPadding: {
+    variable: "header-wrapped-padding",
+    min: 0,
+    max: 18,
+    unit: "px",
+    initial: 6,
+  },
   countSize: { variable: "count-size", min: 8, max: 18, unit: "px", initial: 10 },
   countGap: { variable: "count-gap", min: 0, max: 14, unit: "px", initial: 4 },
   filterSize: { variable: "filter-size", min: 9, max: 18, unit: "px", initial: 12 },
@@ -65,11 +80,17 @@ export const ThreadBoardAppearanceSchema = Schema.Struct({
   headerPaddingInline: measurement("headerPaddingInline"),
   headerTitleSize: measurement("headerTitleSize"),
   headerTitleWeight: measurement("headerTitleWeight"),
+  headerIconSize: measurement("headerIconSize"),
+  headerWrappedTitleSize: measurement("headerWrappedTitleSize"),
+  headerWrappedPadding: measurement("headerWrappedPadding"),
   countSize: measurement("countSize"),
   countGap: measurement("countGap"),
   filterSize: measurement("filterSize"),
   filterGap: measurement("filterGap"),
   headerGap: measurement("headerGap"),
+  headerIconFit: Schema.optionalKey(Schema.Literals(["padded", "tight", "flush"])),
+  headerIconAlign: Schema.optionalKey(Schema.Literals(["center", "top"])),
+  headerTitleLines: Schema.optionalKey(Schema.Literals(["1", "2", "2-uniform"])),
   filterSpacing: Schema.optionalKey(Schema.Literals(["adaptive", "fixed"])),
   background: Schema.optionalKey(ThreadBoardColor),
   unassignedBackground: Schema.optionalKey(ThreadBoardColor),
@@ -115,7 +136,12 @@ export function threadBoardAppearanceScope(value: ThreadBoardAppearance) {
     variables["--jones-board-unassigned-background"] = value.unassignedBackground;
   }
   return {
-    attributes: { "data-jones-board-filter-spacing": value.filterSpacing ?? "adaptive" },
+    attributes: {
+      "data-jones-board-filter-spacing": value.filterSpacing ?? "adaptive",
+      "data-jones-board-header-icon-fit": value.headerIconFit ?? "tight",
+      "data-jones-board-header-icon-align": value.headerIconAlign ?? "center",
+      "data-jones-board-header-title-lines": value.headerTitleLines ?? "1",
+    },
     variables,
   };
 }

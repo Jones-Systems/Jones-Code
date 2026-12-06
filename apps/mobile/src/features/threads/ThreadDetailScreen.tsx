@@ -18,6 +18,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { createMobileThreadVisitTracker } from "../../jones/threadVisits/tracker";
+import { useFocusedRoutedArrivalDwell } from "../../jones/threadVisits/useFocusedRoutedArrivalDwell";
 import { useDescendantApproval } from "../../jones/descendantApproval/useDescendantApproval";
 import { DescendantApprovalCard } from "../../jones/descendantApproval/DescendantApprovalCard";
 import {
@@ -289,11 +290,13 @@ export interface ThreadDetailScreenProps {
   readonly activePendingApproval: PendingApproval | null;
   readonly activePendingApprovals: ReadonlyArray<PendingApproval>;
   readonly respondingApprovalId: RuntimeRequestId | null;
+  readonly activeApprovalError?: string | undefined;
   readonly activePendingUserInput: PendingUserInput | null;
   readonly userInputPager?: InputRequestPager | null;
   readonly activePendingUserInputDrafts: Record<string, PendingUserInputDraftAnswer>;
   readonly activePendingUserInputAnswers: Record<string, string | ReadonlyArray<string>> | null;
   readonly respondingUserInputId: RuntimeRequestId | null;
+  readonly activeUserInputError?: string | undefined;
   readonly connectionStateLabel: EnvironmentConnectionPhase;
   readonly historyControls?: ThreadFeedHistoryControls;
   readonly activeThreadBusy: boolean;
@@ -1222,6 +1225,7 @@ function ThreadDetailBody(
       canOperateThread={props.canOperateThread}
       approval={props.activePendingApproval}
       respondingApprovalId={props.respondingApprovalId}
+      responseError={props.activeApprovalError}
       onRespond={props.onRespondToApproval}
     />
   ) : null;
@@ -1351,22 +1355,14 @@ function ThreadDetailBody(
   };
   const showContent = props.showContent ?? true;
   const focused = useIsFocused();
-  const [appActive, setAppActive] = useState(AppState.currentState === "active");
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe read dwell ownership to native app visibility.
-  useEffect(() => {
-    const subscription = AppState.addEventListener("change", (state) =>
-      setAppActive(state === "active"),
-    );
-    return () => subscription.remove();
-  }, []);
+  const appActive = useAppActive();
+  const threadRef = props.draftMode
+    ? null
+    : { environmentId: props.environmentId, threadId: props.selectedThread.id };
+  const threadVisible = showContent && focused && appActive;
   // Showing the thread counts as viewing it, before its live shell arrives too.
-  useAtomMount(
-    threadVisitTracker(
-      showContent && focused && appActive && !props.draftMode
-        ? { environmentId: props.environmentId, threadId: props.selectedThread.id }
-        : null,
-    ),
-  );
+  useAtomMount(threadVisitTracker(threadVisible ? threadRef : null));
+  useFocusedRoutedArrivalDwell(threadRef, showContent && focused);
   const layoutVariant = props.layoutVariant ?? "compact";
   const isSplitLayout = layoutVariant !== "compact";
   const contentMaxWidth =
@@ -2016,6 +2012,7 @@ function ThreadDetailBody(
                               drafts={props.activePendingUserInputDrafts}
                               answers={props.activePendingUserInputAnswers}
                               respondingUserInputId={props.respondingUserInputId}
+                              responseError={props.activeUserInputError}
                               onSelectOption={props.onSelectUserInputOption}
                               onChangeCustomAnswer={props.onChangeUserInputCustomAnswer}
                               onSubmit={props.onSubmitUserInput}

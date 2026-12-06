@@ -539,9 +539,3 @@ export const installCloseoutCommand = Command.make("closeout", {
     }),
   ),
 );
-
-/** `t3 jones install …`: post-install maintenance that does not need the desktop app. */
-export const jonesInstallCommand = Command.make("install").pipe(
-  Command.withDescription("Post-install maintenance for the Laptop's Jones Code install."),
-  Command.withSubcommands([installCloseoutCommand]),
-);

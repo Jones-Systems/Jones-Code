@@ -129,6 +129,7 @@ import {
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import type { MessageResolver } from "../../i18n/messages";
 import { isQuickModelOption, QuickModelOption } from "../../jones/modelOptions/QuickModelOptions";
+import { useModelPickerFavoritesOnly } from "../../jones/modelOptions/useModelPickerFavoritesOnly";
 import { orchestratorDraftKey, orchestratorOptionsKey } from "../../jones/mobileOrchestrator/draft";
 
 const PRIMARY_PROVIDER_DRIVERS: ReadonlySet<string> = new Set([
@@ -517,10 +518,7 @@ function ThreadSettingsSessionProvider(
     });
   };
   const [showLegacyToggle, setShowLegacyToggle] = useState(false);
-  const [favoritesFilter, setFavoritesOnly] = useState<boolean | undefined>();
-  const favoritesOnly =
-    favoritesFilter ??
-    (AsyncResult.isSuccess(preferences) && preferences.value.modelPickerFavoritesOnly === true);
+  const [favoritesOnly, setFavoritesOnly] = useModelPickerFavoritesOnly();
   const [providerFilter, setProviderFilter] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [providerExpansionOverrides, setProviderExpansionOverrides] = useState<ReadonlySet<string>>(

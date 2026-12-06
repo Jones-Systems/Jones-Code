@@ -24,7 +24,6 @@ import {
   composerAttachmentsStillUploading,
 } from "./composer-attachment-uploads";
 import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
 
 import {
   type EnvironmentId,
@@ -45,6 +44,10 @@ import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
 import { threadEnvironment } from "./threads";
+import {
+  requestActionStateAtom,
+  runRequestAction,
+} from "../jones/questionAnswer/requestActionErrors";
 import { useInputRequestSelection } from "../jones/questionAnswer/requestSelection";
 import {
   buildPendingUserInputAnswers,
@@ -57,32 +60,6 @@ import { useSelectedThreadPendingRequests } from "./use-thread-detail";
 import { useThreadSelection } from "./use-thread-selection";
 import { useAtomCommand } from "./use-atom-command";
 import { readEnvironmentScope } from "./session";
-
-const inputResponsesInFlightAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(
-  Atom.keepAlive,
-  Atom.withLabel("mobile:user-input-responses-in-flight"),
-);
-
-async function runInputResponse<A extends { readonly _tag: string }>(
-  environmentId: EnvironmentId,
-  threadId: ThreadId,
-  requestId: RuntimeRequestId,
-  respond: () => Promise<A>,
-) {
-  const responseKey = userInputDraftKey(environmentId, threadId, requestId);
-  const current = appAtomRegistry.get(inputResponsesInFlightAtom);
-  if (current.has(responseKey)) return;
-  appAtomRegistry.set(inputResponsesInFlightAtom, new Set(current).add(responseKey));
-  try {
-    const result = await respond();
-    if (result._tag === "Success") collectAnsweredRequestDrafts(environmentId, threadId, requestId);
-    return result;
-  } finally {
-    const inFlight = new Set(appAtomRegistry.get(inputResponsesInFlightAtom));
-    inFlight.delete(responseKey);
-    appAtomRegistry.set(inputResponsesInFlightAtom, inFlight);
-  }
-}
 
 const EMPTY_PENDING_REQUESTS: PendingThreadRequests = { approvals: [], userInputs: [] };
 
@@ -268,11 +245,19 @@ export function useSelectedThreadRequests() {
   const { selectedThread: selectedThreadShell } = useThreadSelection();
   const pendingRequests = useSelectedThreadPendingRequests();
   const userInputDraftsByRequestKey = useAtomValue(userInputDraftsByRequestKeyAtom);
-  const userInputResponsesInFlight = useAtomValue(inputResponsesInFlightAtom);
-  const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
+  const requestActions = useAtomValue(requestActionStateAtom);
+  const requestAction = (requestId: RuntimeRequestId) =>
+    selectedThreadShell
+      ? requestActions[
+          userInputDraftKey(selectedThreadShell.environmentId, selectedThreadShell.id, requestId)
+        ]
+      : undefined;
 
   const activePendingApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
   const activePendingApproval = activePendingApprovals[0] ?? null;
+  const respondingApprovalId =
+    activePendingApprovals.find(({ requestId }) => requestAction(requestId)?.attempt)?.requestId ??
+    null;
   const activePendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
   const selection = useInputRequestSelection(
     selectedThreadShell,
@@ -281,15 +266,7 @@ export function useSelectedThreadRequests() {
   const activePendingUserInput =
     activePendingUserInputs.find((request) => request.requestId === selection.requestId) ?? null;
   const respondingUserInputId =
-    selectedThreadShell &&
-    activePendingUserInput &&
-    userInputResponsesInFlight.has(
-      userInputDraftKey(
-        selectedThreadShell.environmentId,
-        selectedThreadShell.id,
-        activePendingUserInput.requestId,
-      ),
-    )
+    activePendingUserInput && requestAction(activePendingUserInput.requestId)?.attempt
       ? activePendingUserInput.requestId
       : null;
   const questionServerConfigs = useServerConfigs();
@@ -400,18 +377,22 @@ export function useSelectedThreadRequests() {
       return;
     }
 
-    setRespondingApprovalId(requestId);
-    const result = await respondToApproval({
-      environmentId: selectedThreadShell.environmentId,
-      input: {
-        threadId: selectedThreadShell.id,
-        requestId,
-        decision,
-        ...(feedback === undefined ? {} : { feedback }),
-      },
-    });
-    setRespondingApprovalId((current) => (current === requestId ? null : current));
-    return result;
+    const { environmentId, id: threadId } = selectedThreadShell;
+    return runRequestAction(
+      { environmentId, threadId },
+      requestId,
+      m(msg("Failed to submit approval decision.")),
+      () =>
+        respondToApproval({
+          environmentId,
+          input: {
+            threadId,
+            requestId,
+            decision,
+            ...(feedback === undefined ? {} : { feedback }),
+          },
+        }),
+    );
   };
 
   const submitUserInputAnswers = async (
@@ -466,18 +447,23 @@ export function useSelectedThreadRequests() {
         })),
       );
     }
-    return runInputResponse(environmentId, threadId, requestId, () =>
-      respondToUserInput({
-        environmentId,
-        input: {
-          threadId,
-          requestId,
-          answers,
-          ...(attachmentsByQuestionId.size > 0
-            ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
-            : {}),
-        },
-      }),
+    return runRequestAction(
+      { environmentId, threadId },
+      requestId,
+      m(msg("Failed to submit user input.")),
+      () =>
+        respondToUserInput({
+          environmentId,
+          input: {
+            threadId,
+            requestId,
+            answers,
+            ...(attachmentsByQuestionId.size > 0
+              ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
+              : {}),
+          },
+        }),
+      () => collectAnsweredRequestDrafts(environmentId, threadId, requestId),
     );
   };
 
@@ -512,7 +498,7 @@ export function useSelectedThreadRequests() {
       selectedThreadShell.id,
       requestId,
     );
-    if (appAtomRegistry.get(inputResponsesInFlightAtom).has(requestKey)) return;
+    if (appAtomRegistry.get(requestActionStateAtom)[requestKey]?.attempt) return;
     const notes = supportsUserResponseAnswerNotes(activePendingUserInput.responseCapability);
     const draft = setUserInputDraftOption(requestKey, currentQuestion, value, notes);
     if (currentQuestion.multiSelect) return;
@@ -545,8 +531,12 @@ export function useSelectedThreadRequests() {
     }
 
     const { environmentId, id: threadId } = selectedThreadShell;
-    return runInputResponse(environmentId, threadId, requestId, () =>
-      dismissUserInput({ environmentId, input: { threadId, requestId } }),
+    return runRequestAction(
+      { environmentId, threadId },
+      requestId,
+      m(msg("Failed to dismiss the question.")),
+      () => dismissUserInput({ environmentId, input: { threadId, requestId } }),
+      () => collectAnsweredRequestDrafts(environmentId, threadId, requestId),
     );
   };
 
@@ -559,6 +549,12 @@ export function useSelectedThreadRequests() {
     activePendingUserInputAnswers,
     respondingApprovalId,
     respondingUserInputId,
+    activeApprovalError: activePendingApproval
+      ? requestAction(activePendingApproval.requestId)?.error
+      : undefined,
+    activeUserInputError: activePendingUserInput
+      ? requestAction(activePendingUserInput.requestId)?.error
+      : undefined,
     onRespondToApproval,
     onSelectUserInputOption,
     onChangeUserInputCustomAnswer,

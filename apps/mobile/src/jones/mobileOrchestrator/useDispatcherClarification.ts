@@ -11,7 +11,8 @@ import { useRef, useState } from "react";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { mobilePreferencesAtom } from "../../state/preferences";
-import { useEnvironmentThread } from "../../state/threads";
+import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { clearComposerDraft, getComposerDraftSnapshot } from "../../state/use-composer-drafts";
 import {
   clarificationReplyInput,
@@ -24,6 +25,12 @@ import {
   dispatcherClarifications,
   type DispatcherClarification,
 } from "./requestRecovery";
+import {
+  structuredSubmissionKey,
+  structuredSubmissionsAtom,
+  submitStructuredClarification,
+  type StructuredClarificationAnswers,
+} from "./structuredClarification";
 
 export type ClarificationReplyStatus = "saving" | "failed" | "too-long";
 
@@ -32,7 +39,6 @@ export function useDispatcherClarification(target: ScopedThreadRef | null, mount
   const [selected, setSelected] = useState<{
     readonly targetKey: string;
     readonly request: DispatcherClarification;
-    readonly returningFromDispatcher: boolean;
   } | null>(null);
   const [submission, setSubmission] = useState<{
     key: string;
@@ -40,6 +46,9 @@ export function useDispatcherClarification(target: ScopedThreadRef | null, mount
   } | null>(null);
   const inFlight = useRef(false);
   const preferences = useAtomValue(mobilePreferencesAtom);
+  const structuredSubmissions = useAtomValue(structuredSubmissionsAtom);
+  const respondToUserInput = useAtomCommand(threadEnvironment.respondToUserInput);
+
   const replies = AsyncResult.isSuccess(preferences)
     ? (preferences.value.mobileOrchestratorReplies ?? []).filter(
         (row) => target?.environmentId === row.environmentId && target.threadId === row.threadId,
@@ -52,24 +61,56 @@ export function useDispatcherClarification(target: ScopedThreadRef | null, mount
   );
   const projection = Option.getOrUndefined(detail.data);
   const scopedSelection = selected?.targetKey === targetKey ? selected : null;
-  const resolvedInDispatcher =
-    scopedSelection?.returningFromDispatcher &&
-    projection?.runtimeRequests.some(
-      (request) => request.id === scopedSelection.request.requestId && request.status !== "pending",
-    );
-  if (resolvedInDispatcher) setSelected(null);
-  const active = mounted && !resolvedInDispatcher ? (scopedSelection?.request ?? null) : null;
-  const pending = dispatcherClarifications(projection).filter(
-    (request) => !replies.some((reply) => reply.requestId === request.requestId),
-  );
+  const structuredState =
+    target && scopedSelection
+      ? structuredSubmissions[structuredSubmissionKey(target, scopedSelection.request)]
+      : undefined;
+  const closed =
+    scopedSelection !== null &&
+    (structuredState?.status === "accepted" ||
+      detail.status === "deleted" ||
+      (detail.status === "live" &&
+        Option.isNone(detail.error) &&
+        projection?.thread.id === target?.threadId &&
+        !projection?.runtimeRequests.some(
+          (request) =>
+            request.id === scopedSelection.request.requestId && request.status === "pending",
+        )));
+  if (closed) setSelected(null);
+  const clarifications = dispatcherClarifications(projection);
+  const selection = scopedSelection?.request;
+  const active =
+    mounted && !closed && selection
+      ? (clarifications.find(
+          (request) =>
+            request.requestId === selection.requestId &&
+            request.messageId === selection.messageId &&
+            request.routingRequestId === selection.routingRequestId,
+        ) ?? selection)
+      : null;
+  const pending = target
+    ? clarifications.filter(
+        (request) =>
+          structuredSubmissions[structuredSubmissionKey(target, request)]?.status !== "accepted" &&
+          !replies.some((reply) => reply.requestId === request.requestId),
+      )
+    : [];
   const draftKey = target && active ? clarificationDraftKey(target, active.requestId) : null;
 
   function begin(request: DispatcherClarification) {
-    if (targetKey) setSelected({ targetKey, request, returningFromDispatcher: false });
+    if (targetKey) setSelected({ targetKey, request });
   }
 
   function submit() {
-    if (!target || !active?.questionId || !draftKey || inFlight.current) return;
+    if (
+      !target ||
+      !active?.questionId ||
+      !draftKey ||
+      inFlight.current ||
+      structuredState?.status === "submitting" ||
+      (structuredState?.status === "failed" && structuredState.retry)
+    )
+      return;
     const text = getComposerDraftSnapshot(draftKey).text;
     if (!text.trim()) return;
     const reply: ClarificationReply = {
@@ -118,8 +159,19 @@ export function useDispatcherClarification(target: ScopedThreadRef | null, mount
     replies,
     status: submission?.key === draftKey ? submission.status : undefined,
     submit,
-    suspendForDispatcher: () =>
-      setSelected((current) => current && { ...current, returningFromDispatcher: true }),
+    structuredSubmitting: structuredState?.status === "submitting",
+    structuredError: structuredState?.status === "failed" ? structuredState.error : undefined,
+    structuredRetry: structuredState?.status === "failed" && structuredState.retry !== undefined,
+    submitStructured: (answers: StructuredClarificationAnswers | null) => {
+      if (
+        target &&
+        active &&
+        !inFlight.current &&
+        !replies.some((reply) => reply.requestId === active.requestId)
+      ) {
+        void submitStructuredClarification(target, active, answers, respondToUserInput);
+      }
+    },
     close: () => setSelected(null),
   };
 }

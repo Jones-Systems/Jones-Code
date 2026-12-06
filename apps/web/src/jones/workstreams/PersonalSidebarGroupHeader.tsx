@@ -1,12 +1,15 @@
-import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { BanIcon } from "lucide-react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { observeResize } from "../../lib/observeResize";
 import { useSidebarAppearancePresentation } from "../sidebarAppearance/SidebarAppearanceContext";
 import { observePersonalStatusSpacing, PersonalStatusPill } from "./PersonalStatusPill";
 import { formatPersonalThreadCount, type PersonalThreadSummary } from "./personalPresentation";
 import type { PersonalStatusFilter } from "./personalStatusFilter";
 
 const nameIconClassName = "me-[0.4em] inline-block size-[1em] align-[-0.125em] [&>*]:size-full";
+const TITLE_DOUBLE_CLICK_MS = 500;
 
 type ActivePersonalStatusFilter = Exclude<PersonalStatusFilter, "all">;
 
@@ -41,6 +44,7 @@ export function PersonalSidebarGroupHeader({
   name,
   collapsed,
   onToggle,
+  deferTitleToggle = false,
   summary,
   rosterTotal,
   nameIcon,
@@ -56,6 +60,7 @@ export function PersonalSidebarGroupHeader({
   collapsed: boolean;
   // Return a reversal when title double-click rename is enabled.
   onToggle: () => void | (() => void);
+  deferTitleToggle?: boolean;
   summary: PersonalThreadSummary;
   rosterTotal?: number;
   nameIcon?: ReactNode;
@@ -76,14 +81,54 @@ export function PersonalSidebarGroupHeader({
   const total = rosterTotal ?? summary.total;
   const numericCount = appearance?.countStyle === "numeric-right";
   const descriptionId = useId();
+  const headerRef = useRef<HTMLDivElement>(null);
   const titleLaneRef = useRef<HTMLDivElement>(null);
+  const titleBoxRef = useRef<HTMLDivElement>(null);
+  const wrapProbeRef = useRef<HTMLSpanElement>(null);
   const titleProbeRef = useRef<HTMLSpanElement>(null);
   const titleProbeTextRef = useRef<HTMLSpanElement>(null);
   const titleProbeIconRef = useRef<HTMLSpanElement>(null);
   const countersRef = useRef<HTMLSpanElement>(null);
   const undoTitleClickRef = useRef<(() => void) | null>(null);
+  const titleToggleTimer = useRef<number | undefined>(undefined);
+  const commitTitleToggle = useStableCallback(() => {
+    if (!collapsed) onToggle();
+  });
+  const cancelTitleToggle = () => {
+    window.clearTimeout(titleToggleTimer.current);
+    titleToggleTimer.current = undefined;
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A pending title gesture belongs to the mounted header.
+  useEffect(() => () => window.clearTimeout(titleToggleTimer.current), []);
   const description = `${formatPersonalThreadCount(total)}, ${summary.running} working, ${summary.attention} need attention, ${summary.done} done, ${summary.failed} failed.`;
   const hasNameIcon = Boolean(nameIcon);
+  // Measure whether the title would wrap at its base unwrapped font size so
+  // applying a smaller wrapped font size never oscillates back to one line.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize DOM wrapped attribute from layout measurement without React re-renders.
+  useLayoutEffect(() => {
+    const header = headerRef.current;
+    if (!header) return;
+    if (showFilterButtons || nameEditor) {
+      delete header.dataset.personalGroupWrapped;
+      return;
+    }
+    const box = titleBoxRef.current;
+    const probe = wrapProbeRef.current;
+    if (!box || !probe) return;
+    const measure = () => {
+      const boxWidth = box.getBoundingClientRect().width;
+      probe.textContent = name;
+      const probeWidth = probe.getBoundingClientRect().width;
+      probe.textContent = "Mw0123456789";
+      if (boxWidth > 0 && probeWidth > boxWidth + 0.5) {
+        header.dataset.personalGroupWrapped = "true";
+      } else {
+        delete header.dataset.personalGroupWrapped;
+      }
+    };
+    measure();
+    return observeResize([box, probe], measure);
+  }, [name, nameEditor, showFilterButtons]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fit the DOM counter pill to measured title lines and keep resize/font subscriptions mounted.
   useLayoutEffect(() => {
     if (!showFilterButtons) return;
@@ -141,7 +186,12 @@ export function PersonalSidebarGroupHeader({
   }, [name, nameEditor, hasNameIcon, showFilterButtons]);
   return (
     <div
+      ref={headerRef}
       data-personal-group-header
+      data-personal-group-layout={showFilterButtons ? "filters" : "compact"}
+      data-personal-group-has-icon={
+        !showFilterButtons && hasNameIcon && !nameEditor ? "" : undefined
+      }
       className={`group/ws-header relative flex-1 rounded-md px-2 py-1 text-left hover:bg-sidebar-row-hover ${
         showFilterButtons
           ? "grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-x-0.75"
@@ -158,6 +208,7 @@ export function PersonalSidebarGroupHeader({
               aria-expanded={!collapsed}
               aria-keyshortcuts={hasContextMenu ? "Shift+F10" : undefined}
               onClick={() => {
+                cancelTitleToggle();
                 undoTitleClickRef.current = null;
                 onToggle();
               }}
@@ -195,17 +246,50 @@ export function PersonalSidebarGroupHeader({
             </span>
           </span>
         ) : null}
-        <div className="relative min-w-0 flex-auto [&_input]:pointer-events-auto">
+        {!showFilterButtons && hasNameIcon && !nameEditor ? (
+          <span
+            aria-hidden="true"
+            data-personal-group-icon
+            className="inline-flex shrink-0 items-center justify-center overflow-hidden [&>*]:size-full"
+          >
+            {nameIcon}
+          </span>
+        ) : null}
+        <div
+          ref={titleBoxRef}
+          data-personal-group-title-body
+          className="relative min-w-0 flex-auto [&_input]:pointer-events-auto"
+        >
+          {!showFilterButtons && !nameEditor ? (
+            <span
+              aria-hidden="true"
+              data-personal-group-wrap-probe
+              ref={wrapProbeRef}
+              className="pointer-events-none invisible absolute top-0 left-0 whitespace-nowrap text-sm font-semibold leading-5"
+            />
+          ) : null}
           {nameEditor ?? (
             <span
               data-personal-group-title
               onClick={(event) => {
                 event.stopPropagation();
                 if (onRenameRequested && event.detail !== 0) {
-                  // Retain the first click's reversal for the browser's native
-                  // double-click interval, including slower double-click settings.
-                  if (event.detail === 1) undoTitleClickRef.current = onToggle() ?? null;
+                  if (event.detail === 1) {
+                    cancelTitleToggle();
+                    if (deferTitleToggle) {
+                      // Dismissing a routed arrival cannot be undone by a second click.
+                      undoTitleClickRef.current = null;
+                      titleToggleTimer.current = window.setTimeout(() => {
+                        titleToggleTimer.current = undefined;
+                        commitTitleToggle();
+                      }, TITLE_DOUBLE_CLICK_MS);
+                    } else {
+                      // Reversible toggles can follow the native double-click interval.
+                      undoTitleClickRef.current = onToggle() ?? null;
+                    }
+                  }
                 } else {
+                  cancelTitleToggle();
                   undoTitleClickRef.current = null;
                   onToggle();
                 }
@@ -214,6 +298,7 @@ export function PersonalSidebarGroupHeader({
                 onRenameRequested
                   ? (event) => {
                       event.stopPropagation();
+                      cancelTitleToggle();
                       undoTitleClickRef.current?.();
                       undoTitleClickRef.current = null;
                       onRenameRequested();
@@ -224,7 +309,7 @@ export function PersonalSidebarGroupHeader({
                 showFilterButtons ? "line-clamp-2 break-words" : "block truncate"
               }`}
             >
-              {hasNameIcon ? (
+              {showFilterButtons && hasNameIcon ? (
                 <span aria-hidden="true" className={nameIconClassName}>
                   {nameIcon}
                 </span>
@@ -240,13 +325,17 @@ export function PersonalSidebarGroupHeader({
             statusFilter={statusFilter}
             {...(onStatusFilterChange ? { onStatusFilterChange } : {})}
             onInteract={() => {
+              cancelTitleToggle();
               undoTitleClickRef.current = null;
             }}
           />
         ) : null}
       </div>
       {!showFilterButtons ? (
-        <div className="pointer-events-none relative flex shrink-0 items-center gap-1.5">
+        <div
+          data-personal-group-trailing
+          className="pointer-events-none relative flex shrink-0 items-center gap-1.5"
+        >
           {activeFilter ? (
             <span
               role="img"

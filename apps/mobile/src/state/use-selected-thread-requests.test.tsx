@@ -9,7 +9,13 @@ import {
   ThreadId,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
-import type { PendingThreadRequests } from "@t3tools/client-runtime/state/thread-requests";
+import {
+  declinePendingApprovals,
+  makeThreadRequestsResolvedAnnouncer,
+  sendApprovalFeedback,
+  type PendingThreadRequests,
+} from "@t3tools/client-runtime/state/thread-requests";
+import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -159,7 +165,7 @@ const last = request("last");
 
 let fixtureNumber = 0;
 
-function renderRequests(...inputs: Array<ReturnType<typeof request>>) {
+function renderRequests(...inputs: PendingThreadRequests["userInputs"]) {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   const originalThread = { environmentId: "env", id: `fixture-${++fixtureNumber}` };
   services.thread = originalThread;
@@ -167,7 +173,7 @@ function renderRequests(...inputs: Array<ReturnType<typeof request>>) {
   services.pending = { approvals: [], userInputs: inputs };
   services.answer.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   services.dismiss.mockReset().mockResolvedValue(AsyncResult.success(undefined));
-  services.approve.mockClear();
+  services.approve.mockReset().mockResolvedValue(AsyncResult.success(undefined));
   services.enqueue.mockClear();
   let current: ReturnType<typeof useSelectedThreadRequests>;
   const element = document.createElement("div");
@@ -307,6 +313,141 @@ it.each(["submit", "dismiss"] as const)(
     expect(screen.requests.respondingUserInputId).toBeNull();
   },
 );
+
+it("surfaces a failed checkout quick tap, keeps its exact answer, and clears the error for a retry", async () => {
+  const checkoutQuestion = {
+    id: "checkout-recovery",
+    header: "Checkout unavailable",
+    question: "Choose how to continue",
+    options: [{ value: "conversation", label: "Continue only", description: "Keep chatting" }],
+    allowCustomAnswer: false,
+    multiSelect: false,
+  } as const;
+  const checkout = {
+    ...first,
+    responseCapability: "message" as const,
+    questions: [checkoutQuestion],
+  };
+  using screen = renderRequests(checkout);
+  services.answer.mockResolvedValueOnce(
+    AsyncResult.failure(Cause.fail(new Error("Checkout moved."))),
+  );
+  const tap = () =>
+    screen.requests.onSelectUserInputOption(checkout.requestId, checkoutQuestion, "conversation");
+
+  await act(async () => {
+    tap();
+  });
+  expect(services.answer).toHaveBeenCalledExactlyOnceWith({
+    environmentId: services.thread.environmentId,
+    input: {
+      threadId: services.thread.id,
+      requestId: checkout.requestId,
+      answers: { "checkout-recovery": "conversation" },
+    },
+  });
+  expect(screen.requests.activeUserInputError).toBe("Checkout moved.");
+  expect(screen.requests.respondingUserInputId).toBeNull();
+  expect(screen.requests.activePendingUserInputAnswers).toEqual({
+    "checkout-recovery": "conversation",
+  });
+
+  const reply = Promise.withResolvers<unknown>();
+  services.answer.mockReturnValueOnce(reply.promise);
+  act(() => {
+    tap();
+  });
+  expect(screen.requests.activeUserInputError).toBeUndefined();
+  expect(screen.requests.respondingUserInputId).toBe(checkout.requestId);
+  await act(async () => reply.resolve(AsyncResult.success(undefined)));
+  expect(screen.requests.activeUserInputError).toBeUndefined();
+  expect(screen.requests.respondingUserInputId).toBeNull();
+});
+
+it("scopes dismissal failures and ignores an error arriving after authoritative resolution", async () => {
+  using screen = renderRequests(first, middle);
+  const thread = services.thread;
+  const announce = makeThreadRequestsResolvedAnnouncer(
+    EnvironmentId.make(thread.environmentId),
+    ThreadId.make(thread.id),
+  );
+  const pending = [first, middle].map(({ requestId }) => ({
+    id: requestId,
+    status: "pending" as const,
+  }));
+  act(() => announce(pending));
+  services.dismiss.mockResolvedValueOnce(AsyncResult.failure(Cause.fail(null)));
+  await act(async () => {
+    await screen.requests.onDismissUserInput(first.requestId);
+  });
+  expect(screen.requests.activeUserInputError).toBe("Failed to dismiss the question.");
+  act(() => screen.requests.userInputPager?.selectNext?.());
+  expect(screen.requests.activeUserInputError).toBeUndefined();
+  act(() => screen.requests.userInputPager?.selectPrevious?.());
+  expect(screen.requests.activeUserInputError).toBe("Failed to dismiss the question.");
+  act(() => announce([pending[1]!]));
+  expect(screen.requests.activeUserInputError).toBeUndefined();
+
+  const late = Promise.withResolvers<unknown>();
+  services.dismiss.mockReturnValueOnce(late.promise);
+  let response: Promise<unknown>;
+  act(() => {
+    response = screen.requests.onDismissUserInput(first.requestId);
+    announce(pending);
+    announce([pending[1]!]);
+  });
+  await act(async () => {
+    late.reject(new Error("Late failure."));
+    await response;
+  });
+  expect(screen.requests.activeUserInputError).toBeUndefined();
+  expect(screen.requests.respondingUserInputId).toBeNull();
+});
+
+it("surfaces failures from composer approval feedback and decline and clears the responder after a throw", async () => {
+  const approval = {
+    requestId: RuntimeRequestId.make("composer-approval"),
+    requestKind: "command" as const,
+    createdAt: first.createdAt,
+    responseCapability: "live" as const,
+    supportsFeedback: true,
+  };
+  using screen = renderRequests();
+  screen.update({ approvals: [approval], userInputs: [] });
+  services.approve.mockResolvedValueOnce(
+    AsyncResult.failure(Cause.fail(new Error("Feedback rejected."))),
+  );
+  await act(async () => {
+    expect(
+      await sendApprovalFeedback(approval, "Try again", screen.requests.onRespondToApproval),
+    ).toBe(false);
+  });
+  expect(services.approve.mock.calls[0]?.[0].input).toMatchObject({
+    decision: "decline",
+    feedback: "Try again",
+  });
+  expect(screen.requests.activeApprovalError).toBe("Feedback rejected.");
+  expect(screen.requests.respondingApprovalId).toBeNull();
+
+  const result = Promise.withResolvers<unknown>();
+  services.approve.mockReturnValueOnce(result.promise);
+  let declined: Promise<boolean>;
+  act(() => {
+    declined = declinePendingApprovals([approval], screen.requests.onRespondToApproval);
+  });
+  expect(screen.requests.activeApprovalError).toBeUndefined();
+  expect(screen.requests.respondingApprovalId).toBe(approval.requestId);
+  await act(async () => {
+    result.reject(new Error("Approval connection failed."));
+    expect(await declined).toBe(false);
+  });
+  expect(screen.requests.activeApprovalError).toBe("Approval connection failed.");
+  expect(screen.requests.respondingApprovalId).toBeNull();
+  await act(async () => {
+    await screen.requests.onRespondToApproval(approval.requestId, "accept");
+  });
+  expect(screen.requests.activeApprovalError).toBeUndefined();
+});
 
 it.each([
   { keyboardHeight: 0, capability: "live", actionLabel: "Queue", dispatchMode: "queue" },

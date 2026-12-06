@@ -683,6 +683,7 @@ type SidebarThreadRowProps = {
   snoozeWakeLabelText: string | null;
   wokeAt: string | null;
   isActive: boolean;
+  isRoutedUnseen?: boolean;
   // Set on the active row only; scrolls it into view when a reveal is owed.
   revealRef?: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
   // Unlike isActive, never true for the ancestor standing in for an open
@@ -1508,6 +1509,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       </span>
     )
   ) : null;
+  const routedPill = props.isRoutedUnseen ? (
+    <span data-jones-routed-pill="true" className="shrink-0">
+      <T>Routed</T>
+    </span>
+  ) : null;
   const renderCustomLayout = (layout: SidebarRowLayout) => {
     const environmentIcon = (
       <EnvironmentMachineIcon
@@ -1602,23 +1608,34 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {props.projectDisplayName}
             </span>
           ) : null;
-        case "environment":
-          if (!showDevice) return null;
-          return token.form === "compact" ? (
-            compactEnvironment
-          ) : (
+        case "environment": {
+          if (!showDevice && !routedPill) return null;
+          if (token.form === "compact" && !routedPill) return compactEnvironment;
+          const showLabel = showDevice && token.form !== "compact" && !devicePresentation.hidden;
+          const laneClassName = routedPill
+            ? showLabel
+              ? "min-w-0 flex-1"
+              : "grow shrink-0"
+            : sidebarRowItemFlexClassName(token, titleStretches);
+          return (
             <span
               className={cn(
                 "flex items-center gap-1.5 text-secondary-label text-xs",
-                sidebarRowItemFlexClassName(token, titleStretches),
+                laneClassName,
               )}
             >
-              {environmentIcon}
-              <span data-jones-device-label className="min-w-0 truncate">
-                {devicePresentation.hidden ? null : deviceLabel}
-              </span>
+              {showDevice && (token.form === "compact" ? compactEnvironment : environmentIcon)}
+              {showDevice &&
+              token.form !== "compact" &&
+              (!routedPill || !devicePresentation.hidden) ? (
+                <span data-jones-device-label className="min-w-0 truncate">
+                  {devicePresentation.hidden ? null : deviceLabel}
+                </span>
+              ) : null}
+              {routedPill}
             </span>
           );
+        }
         case "branch":
           if (!checkoutThread.branch) return null;
           return token.form === "compact" ? (
@@ -1738,6 +1755,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     // A hidden time leaves the status in the corner, so a status never goes missing.
     const statusInSlot = timeInStatusSlot || layout.hidden.some((token) => token.id === "time");
     const topTokens = tokensFor("top").filter((token) => token !== slotTime);
+    // Keep the marker on an existing line when the custom layout hides the environment token.
+    const routedFallback =
+      routedPill &&
+      ![...topTokens, ...tokensFor("middle"), ...tokensFor("bottom")].some(
+        (token) => token.id === "environment",
+      )
+        ? routedPill
+        : null;
     // The pin sits after a leading project icon, where it sat before the line could be arranged.
     const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
     const metaLine = bottomFolds ? null : (
@@ -1752,6 +1777,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             (titleWraps ? (titleGrows ? "min-h-5 items-start" : "h-10 items-start") : "h-5"),
         )}
       >
+        {routedFallback ? (
+          <span className="flex grow shrink-0 items-center">{routedFallback}</span>
+        ) : null}
         {renderLine(tokensFor("bottom"))}
       </div>
     );
@@ -1769,12 +1797,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     const cardHeight = `calc(${heightRem}rem * var(--jones-board-card-effective-scale, var(--jones-sidebar-card-scale, 1)))`;
     return {
       metaLine,
-      titleLineItems,
+      titleLineItems: (
+        <>
+          {titleLineItems}
+          {bottomFolds && routedFallback}
+        </>
+      ),
       middleFolds,
       statusInSlot,
       timeInStatusSlot,
       topBeforePin: renderLine(topTokens.slice(0, leadingTopTokens)),
-      topAfterPin: renderLine(topTokens.slice(leadingTopTokens)),
+      topAfterPin: (
+        <>
+          {renderLine(topTokens.slice(leadingTopTokens))}
+          {bottomFolds && middleFolds && routedFallback}
+        </>
+      ),
       cardHeight,
       titleGrows,
       titleLine,
@@ -1786,28 +1824,35 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   // Only the trailing icons would remain, so the row moves them to the title line instead.
   const metaLineEmpty =
     !showDevice &&
+    !routedPill &&
     prBadge === null &&
     issueBadge === null &&
     diff === null &&
     runningTerminalIds.length === 0;
   const metaLine = metaLineEmpty ? null : (
     <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-secondary-label text-xs">
-      {showDevice ? (
-        <>
-          <EnvironmentMachineIcon
-            aria-hidden
-            label={device?.label ?? props.environmentLabel}
-            override={iconOverridden}
-            kind={props.environmentMachine}
-            className="size-3.5 shrink-0 text-icon-muted"
-          />
-          <span data-jones-device-label className="min-w-0 flex-1 truncate">
-            {devicePresentation.hidden ? null : deviceLabel}
-          </span>
-        </>
-      ) : (
-        <span className="flex-1" />
-      )}
+      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+        {showDevice ? (
+          <>
+            <EnvironmentMachineIcon
+              aria-hidden
+              label={device?.label ?? props.environmentLabel}
+              override={iconOverridden}
+              kind={props.environmentMachine}
+              className="size-3.5 shrink-0 text-icon-muted"
+            />
+            {!routedPill || !devicePresentation.hidden ? (
+              <span
+                data-jones-device-label
+                className={cn("min-w-0 truncate", !routedPill && "flex-1")}
+              >
+                {devicePresentation.hidden ? null : deviceLabel}
+              </span>
+            ) : null}
+          </>
+        ) : null}
+        {routedPill}
+      </span>
       {terminalStatusIcon}
       <ThreadWorktreeIndicator thread={checkoutThread} />
       {prBadge}
@@ -2087,7 +2132,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             data-sidebar-row={threadKey}
             data-sidebar-parent={props.navigationParent}
             data-jones-sidebar-card-surface=""
-            aria-label={accessibility.label + deviceSuffix}
+            data-jones-routed-unseen={props.isRoutedUnseen ? "true" : undefined}
+            aria-label={
+              accessibility.label + deviceSuffix + (props.isRoutedUnseen ? `, ${gt("Routed")}` : "")
+            }
             aria-current={accessibility.current}
             data-testid="sidebar-row-card"
             aria-busy={isRegeneratingTitle || undefined}

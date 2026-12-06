@@ -10,7 +10,7 @@ import * as ProcessRunner from "../../processRunner.ts";
 import * as HostService from "./HostService.ts";
 import * as HostServiceConfig from "./HostServiceConfig.ts";
 
-import { jonesInstallCommand } from "../updates/installCloseoutCli.ts";
+import { installDoctorCommand } from "../updates/installDoctorCli.ts";
 import { installRecoveryCommand } from "../updates/installRecoveryCli.ts";
 
 const encodeStatusJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown, { space: 2 }));
@@ -279,7 +279,7 @@ const routeRemove = Command.make("route-remove", { ...baseFlags, dryRun }).pipe(
 export const jonesCommand = Command.make("jones").pipe(
   Command.withSubcommands([
     installRecoveryCommand,
-    jonesInstallCommand,
+    installDoctorCommand,
     Command.make("host").pipe(
       Command.withSubcommands([stage, setup, adopt, adoptSystem, status, routeRemove]),
     ),

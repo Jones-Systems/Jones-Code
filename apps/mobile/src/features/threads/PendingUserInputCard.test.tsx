@@ -49,6 +49,13 @@ vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ children }: Children) => <span>{children}</span>,
 }));
+vi.mock("../../components/ui/Notice", () => ({
+  Notice: ({ message, tone }: { message: string; tone: string }) => (
+    <div role="status" data-tone={tone}>
+      {message}
+    </div>
+  ),
+}));
 vi.mock("../../components/ui/ControlPill", () => ({
   ControlPill: (props: {
     accessibilityLabel?: string;
@@ -355,4 +362,48 @@ it("pages in both swipe directions and with accessible controls, clamping at bot
   act(() => previous().click());
   expect(container.textContent).toContain("1 of 3");
   expect(previous().disabled).toBe(true);
+});
+
+it("keeps the checkout option tappable beside the danger notice after a failed response", async () => {
+  const onSelectOption = vi.fn(() => undefined);
+  const requestId = "checkout-request" as RuntimeRequestId;
+  using screen = setup("", {
+    pendingUserInput: {
+      requestId,
+      createdAt: "2026-12-05T00:00:00Z",
+      responseCapability: "message",
+      dismissible: true,
+      questions: [
+        {
+          id: "checkout-recovery",
+          header: "Checkout unavailable",
+          question: "Choose how to continue",
+          multiSelect: false,
+          allowCustomAnswer: false,
+          options: [
+            {
+              value: "conversation",
+              label: "Continue conversation only",
+              description: "Keep chatting.",
+            },
+          ],
+        },
+      ],
+    },
+    responseError: "Checkout recovery failed.",
+    onSelectOption,
+  });
+  expect(screen.container.querySelector('[role="status"][data-tone="danger"]')?.textContent).toBe(
+    "Checkout recovery failed.",
+  );
+  const option = [...screen.container.querySelectorAll("span")].find(
+    (node) => node.textContent === "Continue conversation only",
+  );
+  expect(option).toBeDefined();
+  await act(async () => option!.click());
+  expect(onSelectOption).toHaveBeenCalledExactlyOnceWith(
+    requestId,
+    expect.objectContaining({ id: "checkout-recovery" }),
+    "conversation",
+  );
 });
