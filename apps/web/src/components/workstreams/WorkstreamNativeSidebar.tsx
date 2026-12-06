@@ -45,6 +45,8 @@ import {
   liftPersonalThreadCard,
   personalThreadContextRefs,
   personalThreadDragKeys,
+  resolvePersonalThreadDragSlot,
+  type PersonalThreadDragRect,
 } from "../../jones/workstreams/personalThreadDrag";
 import {
   personalPlacementPending,
@@ -149,6 +151,9 @@ export function WorkstreamNativeSidebar({
     after: boolean;
     height: number;
   } | null>(null);
+  const [dragSource, setDragSource] = useState<{ key: string; groupId: string | null } | null>(
+    null,
+  );
   const draggedHeight = useRef(0);
   const root = useRef<HTMLDivElement | null>(null);
   const sensor = useRef<SidebarPointerSensor | null>(null);
@@ -242,6 +247,7 @@ export function WorkstreamNativeSidebar({
     point: { x: number; y: number },
     thread: EnvironmentThreadShell,
     external = false,
+    draggedRect?: PersonalThreadDragRect,
   ): Target | null => {
     const reject = () => {
       setDropRow(null);
@@ -258,7 +264,7 @@ export function WorkstreamNativeSidebar({
     if (id !== null && !state.workstreams.some((item) => item.id === id)) return reject();
     const key = personalThreadKey(thread);
     const gap = element?.closest<HTMLElement>("[data-personal-thread-insertion]");
-    if (gap) {
+    if (gap && !draggedRect) {
       // The placeholder displaced its neighbor; keep its captured slot rather than re-hit-testing shifted rows.
       const target = JSON.parse(gap.dataset.personalThreadSlot!) as Target;
       const neighbor = threads.find((entry) => personalThreadKey(entry) === target.neighborKey);
@@ -266,9 +272,76 @@ export function WorkstreamNativeSidebar({
       setDrop(id);
       return target;
     }
-    const row = list?.contains(element)
-      ? element?.closest<HTMLElement>("[data-personal-thread]")
-      : null;
+    const withinList = list?.contains(element);
+    const row = withinList ? element?.closest<HTMLElement>("[data-personal-thread]") : null;
+    const sameGroup = groupId(thread) === id;
+    const members =
+      id === null
+        ? unassignedThreads
+        : (grouping.groups.find((group) => group.workstream.id === id)?.threads ?? []);
+    const listRect = draggedRect && sameGroup && !withinList ? list?.getBoundingClientRect() : null;
+    if (
+      draggedRect &&
+      list &&
+      (withinList ||
+        (listRect && draggedRect.bottom > listRect.top && draggedRect.top < listRect.bottom))
+    ) {
+      const membersByKey = new Map(members.map((entry) => [personalThreadKey(entry), entry]));
+      const rows: { key: string; height: number; positionable: boolean }[] = [];
+      let listContentTop = Infinity;
+      let sourceIndex = -1;
+      for (const item of list.querySelectorAll<HTMLElement>(
+        ":scope > [data-personal-thread], :scope > [data-personal-thread-insertion]",
+      )) {
+        const rect = item.getBoundingClientRect();
+        if (rect.height > 0) listContentTop = Math.min(listContentTop, rect.top);
+        const rowKey = item.dataset.personalThread;
+        if (sameGroup && rowKey === key) sourceIndex = rows.length;
+        else if (rowKey && rect.height > 0) {
+          const neighbor = membersByKey.get(rowKey);
+          rows.push({
+            key: rowKey,
+            height: rect.height,
+            positionable:
+              neighbor !== undefined &&
+              (sameGroup || !!placeThread) &&
+              canPosition(id, thread, neighbor, false),
+          });
+        }
+      }
+      if (sameGroup && sourceIndex === -1) return reject();
+      const hoveredKey = row?.dataset.personalThread;
+      const hovered = hoveredKey === undefined ? undefined : membersByKey.get(hoveredKey);
+      // A pin can retain its visible slot and still unpin by landing on the first active card.
+      const sameSlotBeforeKey =
+        id === null && thread.pinnedAt != null && hovered && hovered.pinnedAt == null
+          ? hoveredKey
+          : undefined;
+      const slot = resolvePersonalThreadDragSlot({
+        ghostTop: draggedRect.top,
+        listContentTop,
+        rows,
+        rowGap: Number.parseFloat(getComputedStyle(list).rowGap) || 0,
+        sameGroup,
+        sourceIndex,
+        sameSlotBeforeKey,
+      });
+      if (
+        !slot &&
+        (sameGroup || (id === null && hovered?.pinnedAt != null && thread.pinnedAt == null))
+      )
+        return reject();
+      const target = { id, neighborKey: slot?.neighborKey ?? null, after: slot?.after ?? !row };
+      setDrop(id);
+      const empty =
+        members.length === 0 && placeThread && canPosition(id, thread, undefined, false);
+      setDropRow(
+        (slot || empty) && draggedRect.height > 0
+          ? { id, key: target.neighborKey, after: target.after, height: draggedRect.height }
+          : null,
+      );
+      return target;
+    }
     let neighbor = threads.find(
       (entry) => personalThreadKey(entry) === row?.dataset.personalThread,
     );
@@ -289,10 +362,6 @@ export function WorkstreamNativeSidebar({
     const ordinal =
       neighbor !== undefined && positionable && (Boolean(placeThread) || groupId(thread) === id);
     if ((!ordinal || !neighbor) && !external && groupId(thread) === id) return reject();
-    const members =
-      id === null
-        ? unassignedThreads
-        : (grouping.groups.find((group) => group.workstream.id === id)?.threads ?? []);
     if (
       ordinal &&
       groupId(thread) === id &&
@@ -504,7 +573,12 @@ export function WorkstreamNativeSidebar({
       }
       target =
         currentThread && actions.groupId(currentThread) === startedGroup
-          ? actions.locate(point, currentThread)
+          ? actions.locate(
+              point,
+              currentThread,
+              false,
+              dragKeys.length === 1 ? lifted.current?.rectAt(point) : undefined,
+            )
           : null;
     };
     sensor.current?.cancel();
@@ -520,6 +594,7 @@ export function WorkstreamNativeSidebar({
           sensor.current = null;
           lifted.current?.dispose();
           lifted.current = null;
+          setDragSource(null);
           endThreadContextDrag();
           clearDrop();
         },
@@ -553,6 +628,7 @@ export function WorkstreamNativeSidebar({
           draggedHeight.current = source.getBoundingClientRect().height;
           if (dragKeys.length === 1 || !readDragSelection)
             lifted.current = liftPersonalThreadCard(source, point);
+          if (dragKeys.length === 1) setDragSource({ key, groupId: startedGroup });
           autoScroll = createSidebarDragAutoScroll(source, locateCurrent);
         }
       },
@@ -650,23 +726,38 @@ export function WorkstreamNativeSidebar({
                   No threads match the current filters
                 </li>
               ) : null}
-              {members.map((thread) => (
-                <Fragment key={personalThreadKey(thread)}>
-                  {insertion?.key === personalThreadKey(thread) && !insertion.after
-                    ? renderGap()
-                    : null}
-                  <li
-                    data-personal-thread={personalThreadKey(thread)}
-                    className="relative cursor-grab active:cursor-grabbing"
-                    onPointerDown={(event) => pointerDown(event, thread)}
-                  >
-                    <ul>{renderThread(thread)}</ul>
-                  </li>
-                  {insertion?.key === personalThreadKey(thread) && insertion.after
-                    ? renderGap()
-                    : null}
-                </Fragment>
-              ))}
+              {members.map((thread) => {
+                const key = personalThreadKey(thread);
+                const collapseSource =
+                  insertion !== null && dragSource?.key === key && id === dragSource.groupId;
+                return (
+                  <Fragment key={key}>
+                    {insertion?.key === key && !insertion.after ? renderGap() : null}
+                    <li
+                      data-personal-thread={key}
+                      data-personal-thread-collapsed={collapseSource ? "" : undefined}
+                      aria-hidden={collapseSource || undefined}
+                      className="relative cursor-grab active:cursor-grabbing"
+                      style={
+                        collapseSource
+                          ? {
+                              height: 0,
+                              overflow: "hidden",
+                              margin: 0,
+                              padding: 0,
+                              border: 0,
+                              pointerEvents: "none",
+                            }
+                          : undefined
+                      }
+                      onPointerDown={(event) => pointerDown(event, thread)}
+                    >
+                      <ul>{renderThread(thread)}</ul>
+                    </li>
+                    {insertion?.key === key && insertion.after ? renderGap() : null}
+                  </Fragment>
+                );
+              })}
               {insertion?.key === null ? renderGap() : null}
             </ul>
           );
