@@ -50,6 +50,8 @@
     "apps/web/src/jones/workstreams/PersonalWorkstreamColorMenu.tsx",
     "apps/web/src/jones/workstreams/PersonalWorkstreamTitleEditor.tsx",
     "apps/web/src/jones/workstreams/WorkstreamNameIconPicker.tsx",
+    "apps/web/src/jones/workstreams/workstreamNameIconMenuImages.tsx",
+    "apps/web/src/jones/workstreams/workstreamNameIconMenuImages.browser.test.tsx",
     "apps/web/src/jones/workstreams/useStartWorkstreamThread.ts",
     "apps/web/src/jones/workstreams/useStartWorkstreamThread.test.ts",
     "apps/web/src/jones/workstreams/personalInlineRename.browser.test.tsx",

@@ -10,11 +10,16 @@ import { readThreadShell } from "../../state/entities";
 import { ensureEnvironmentScope, readEnvironmentScope } from "../../state/session";
 import { personalWorkstreamsController as controller } from "../../state/workstreamsPersonal";
 import { projectWorkstreamSnoozes } from "./personalSnooze";
-import { personalThreadAssignmentMenu } from "./personalThreadAssignmentMenu";
+import {
+  personalThreadAssignmentMenu,
+  resolvePersonalWorkstreamMenuIcons,
+} from "./personalThreadAssignmentMenu";
+import { useWorkstreamNameIconProjects } from "./workstreamNameIconMenuImages";
 import { WorkstreamPicker } from "./WorkstreamPicker";
 
 export function useLinkedThreadWorkstreamMenu(thread: PersonalThreadRef | null) {
   const [pickerThread, setPickerThread] = useState<PersonalThreadRef | null>(null);
+  const nameIconProjects = useWorkstreamNameIconProjects();
 
   const onContextMenu = (event: MouseEvent<HTMLAnchorElement>) => {
     if (event.defaultPrevented || thread === null) return;
@@ -42,12 +47,14 @@ export function useLinkedThreadWorkstreamMenu(thread: PersonalThreadRef | null) 
         utcMinute: now.toISOString().slice(0, 16),
         wakeClockMs: now.getTime(),
       });
+      const iconImages = await resolvePersonalWorkstreamMenuIcons(visibleState, nameIconProjects);
       const assignment = personalThreadAssignmentMenu({
         controller,
         state: visibleState,
         thread: readThreadShell({ environmentId, threadId }) ?? thread,
         canOperate: () => readEnvironmentScope(environmentId, AuthOrchestrationOperateScope),
         openPicker: () => setPickerThread(thread),
+        iconImages,
       });
       const action = await api.contextMenu.show(
         [
@@ -84,6 +91,7 @@ export function useLinkedThreadWorkstreamMenu(thread: PersonalThreadRef | null) 
       pickerThread === null ? null : (
         <WorkstreamPicker
           controller={controller}
+          nameIconProjects={nameIconProjects}
           thread={pickerThread}
           onClose={() => setPickerThread(null)}
         />

@@ -3875,6 +3875,7 @@
         "apps/server/src/jones/workstreams/personal/service.test.ts",
         "apps/server/src/jones/workstreamsLegacyHttp.test.ts",
         "apps/web/src/jones/workstreams/personalNative.browser.test.tsx",
+        "apps/web/src/jones/workstreams/workstreamNameIconMenuImages.browser.test.tsx",
         "apps/web/src/jones/workstreams/personalNotifications.test.ts",
         "apps/web/src/jones/workstreams/personalSettings.browser.test.tsx",
         "packages/client-runtime/src/jones/workstreams/personal/controller.test.ts",
