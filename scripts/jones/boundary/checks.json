@@ -3580,6 +3580,7 @@
         "apps/server/src/project/ProjectService.test.ts",
         "apps/server/src/http.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/RequestManagement.test.ts",
+        "apps/server/src/jones/remoteAdmissionIntegration/requestManagementCli.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/reviewHttp.test.ts",
         "apps/web/src/jones/remoteAdmission/ReviewClientsCoordinator.browser.test.tsx",
         "apps/web/src/jones/remoteAdmission/ReviewNotifications.browser.test.tsx",
@@ -3613,7 +3614,7 @@
       "commands": [
         "vp test run apps/server/src/orchestration-v2/ThreadMessageIntake.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/orchestration-v2/runtimeLayer.test.ts apps/server/src/project/ProjectService.test.ts apps/server/src/jones/runtime/RuntimeStop.test.ts -t 'commits a linked question binding atomically|records one reserved linked-answer delivery notice|cannot claim a linked-answer ID' --maxWorkers=1 --no-file-parallelism",
-        "vp test run apps/server/src/http.test.ts apps/server/src/jones/remoteAdmissionIntegration/RequestManagement.test.ts apps/server/src/jones/remoteAdmissionIntegration/reviewHttp.test.ts packages/client-runtime/src/jones/remoteAdmission/controller.test.ts packages/client-runtime/src/jones/remoteAdmission/reviewHttp.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/http.test.ts apps/server/src/jones/remoteAdmissionIntegration/RequestManagement.test.ts apps/server/src/jones/remoteAdmissionIntegration/requestManagementCli.test.ts apps/server/src/jones/remoteAdmissionIntegration/reviewHttp.test.ts packages/client-runtime/src/jones/remoteAdmission/controller.test.ts packages/client-runtime/src/jones/remoteAdmission/reviewHttp.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp test run --root apps/web --config vite.config.ts --project browser src/jones/remoteAdmission/ReviewClientsCoordinator.browser.test.tsx src/jones/remoteAdmission/ReviewNotifications.browser.test.tsx src/jones/remoteAdmission/ReviewPage.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/web/src/reactCompilerCoverage.test.ts -t \"compiles apps/web/src/jones/remoteAdmission/useAdmission.ts\" --maxWorkers=1 --no-file-parallelism",
         "vp test run apps/server/src/jones/remoteAdmission/RemoteAdmission.test.ts packages/contracts/src/jones/environmentHttpGroups.test.ts apps/server/src/jones/remoteAdmissionIntegration/RemoteAdmissionIntake.test.ts apps/server/src/jones/remoteAdmissionIntegration/http.test.ts apps/server/src/jones/remoteAdmissionIntegration/target.test.ts apps/web/src/jones/remoteAdmission/presentation.test.ts apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts apps/server/src/jones/remoteAdmissionIntegration/owner.test.ts apps/server/src/textGeneration/jones/CodexRemoteRequestEvaluation.test.ts apps/server/src/textGeneration/jones/remoteEvaluationModel.test.ts apps/web/src/jones/remoteAdmission/store.test.ts --maxWorkers=1 --no-file-parallelism",

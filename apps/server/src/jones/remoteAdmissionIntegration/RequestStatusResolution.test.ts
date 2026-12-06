@@ -307,6 +307,36 @@ it.effect("recheck of an unresolved send is a diagnosis, then settles from the r
   }).pipe(Effect.provide(receiverP1Layer)),
 );
 
+it.effect.each(["startup", "recheck"] as const)(
+  "%s settles historical successful sends that have no extension",
+  (method) =>
+    Effect.gen(function* () {
+      const { sql, intake, review } = yield* p1Services;
+      let calls = 0;
+      intake.register("t3_thread_send", () => Effect.sync(() => ({ calls: ++calls })), target);
+      const { id, bindingDigest } = yield* approvedAndDispatched(
+        "t3_thread_send",
+        sendParams("legacy-send"),
+      );
+      yield* sql`DELETE FROM jones_remote_admission_extensions WHERE admission_id=${id}`;
+      yield* sql`UPDATE jones_remote_admission_results SET result_json='{"ok":true}' WHERE admission_id=${id}`;
+      const saved = yield* sql`SELECT * FROM jones_remote_admission_results`;
+      const revisions = yield* sql`SELECT * FROM jones_remote_admission_peer_revisions`;
+      expect(yield* tabOf(id)).toEqual(["unresolved"]);
+      expect((yield* review.item(id, p1Owner)).extension.recheckEligible).toBe(true);
+      if (method === "startup") yield* intake.resumeApproved();
+      else
+        expect((yield* review.recheck({ id, bindingDigest }, p1Owner)).diagnosis).toBeUndefined();
+      expect((yield* outcomeOf(sql, id))?.outcome).toBe("success");
+      expect(yield* tabOf(id)).toEqual(["done"]);
+      expect((yield* review.item(id, p1Owner)).extension.recheckEligible).toBe(false);
+      expect(calls).toBe(1);
+      expect(yield* sql`SELECT * FROM jones_remote_admission_results`).toEqual(saved);
+      expect(yield* sql`SELECT * FROM jones_remote_admission_peer_revisions`).toEqual(revisions);
+      expect(yield* sql`SELECT * FROM jones_remote_admission_recovered_notices`).toEqual([]);
+    }).pipe(Effect.provide(receiverP1Layer)),
+);
+
 const interruptedLaunch = (params: Record<string, unknown> = scratch) =>
   Effect.gen(function* () {
     const { sql, intake } = yield* p1Services;

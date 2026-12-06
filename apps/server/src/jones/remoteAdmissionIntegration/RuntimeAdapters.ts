@@ -25,7 +25,7 @@ import { ReceiverClaimTracker } from "./ClaimTracker.ts";
 import { ReceiverRecoveryEvidence, RecoveryUnavailable } from "./RecoveryStore.ts";
 import { ReceiverReviewReaders } from "./ReviewService.ts";
 import { makeLaunchEvidenceReader } from "./EvidenceReader.ts";
-import { findGrantSourceAdmission } from "./grantSource.ts";
+import { findGrantSourceAdmission, withGrantDestination } from "./grantSource.ts";
 import { makeReturnBindingReader } from "./returnBinding.ts";
 
 const sqlFailure = (cause: unknown) => new SqlError({ reason: new UnknownError({ cause }) });
@@ -206,19 +206,8 @@ export const runtimeAdaptersLayer = Layer.unwrap(
         // The original immutable admission stores the verified token ceiling; never invent one from a grant.
         const record = yield* findGrantSourceAdmission(sql, admissions, grant);
         if (!record) continue;
-        const current = {
-          ...record,
-          envelope: {
-            ...record.envelope,
-            target: {
-              ...record.envelope.target,
-              threadId: binding.destinationThreadId,
-              runtimeMode: binding.runtimeMode,
-              interactionMode: binding.interactionMode,
-            },
-          },
-        };
-        if (yield* authorize(current)) valid.push(grant.grant_id);
+        if (yield* authorize(withGrantDestination(record, binding, binding.destinationThreadId)))
+          valid.push(grant.grant_id);
       }
       return valid;
     }, Effect.mapError(sqlFailure));
