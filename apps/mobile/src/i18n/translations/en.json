@@ -5880,5 +5880,7 @@
   "b6d5102ee63a8d36": "Downloaded build",
   "52c1f7d7f2b1ecbb": "Downloaded {build}",
   "e865b47b00cd5d4d": "Last update target {version}",
-  "8a31def0d224a9b7": "Pending at preflight: {upstream} upstream, {jones} Jones"
+  "8a31def0d224a9b7": "Pending at preflight: {upstream} upstream, {jones} Jones",
+  "6a5b090ef6206661": "Show remaining work for {title}",
+  "236d3628fbce010e": "Hide remaining work for {title}"
 }
