@@ -1,0 +1,28 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "acp-retry-mcp-shutdown",
+  "jonesOwnedPaths": [
+    "packages/provider-acp/src/jones/promptInactivity.ts",
+    "packages/provider-acp/src/jones/promptInactivity.test.ts",
+    "apps/server/src/jones/provider/StalledRetryEscalation.ts",
+    "apps/server/src/jones/provider/StalledRetryEscalation.test.ts",
+    "apps/server/src/jones/mcp/AcpMcpBridgeShutdown.ts",
+    "apps/server/src/jones/mcp/AcpMcpBridgeShutdown.test.ts"
+  ],
+  "hookPaths": ["apps/server/src/mcp/AcpMcpStdioBridge.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/provider-acp/src/server/adapter.ts",
+      "to": "packages/provider-acp/src/jones/promptInactivity.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",
+      "to": "apps/server/src/jones/provider/StalledRetryEscalation.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/AcpMcpStdioBridge.ts",
+      "to": "apps/server/src/jones/mcp/AcpMcpBridgeShutdown.ts"
+    }
+  ]
+}
