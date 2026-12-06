@@ -13,7 +13,11 @@ import sendReceipts from "../persistence/Migrations/163_JonesRemoteSendReceipts.
 import { makeReceiverAccess } from "../remoteAdmission/ReceiverAccess.ts";
 import { threadSendIdentity } from "../threadResultDependencies/RemoteRequestProtocol.ts";
 import { makeRecoveryStore, type ReceiverRecoveryEvidence } from "./RecoveryStore.ts";
-import { recoveryIdentities, type LaunchEvidenceInput } from "./LaunchRecovery.ts";
+import {
+  classifyLaunchEvidence,
+  recoveryIdentities,
+  type LaunchEvidenceInput,
+} from "./LaunchRecovery.ts";
 import { writeAcceptedSendReceipt } from "./receiver.testkit.ts";
 const now = "2026-11-16T00:00:00.000Z";
 const defaultRecord: RemoteAdmissionRecord = {
@@ -88,7 +92,7 @@ const memory = Layer.effectDiscard(
 const failed = (code: string, message = "unknown") =>
   JSON.stringify({ ok: false, value: { _tag: "OrchestratorMcpFailure", code, message } });
 interface SetupOptions {
-  readonly authorized?: () => boolean;
+  readonly authorized?: (target: RemoteAdmissionRecord["envelope"]["target"]) => boolean;
   readonly record?: RemoteAdmissionRecord;
   readonly result?: string;
 }
@@ -112,7 +116,8 @@ const setup = (read: ReceiverRecoveryEvidence["Service"]["read"], options: Setup
       },
       {
         read,
-        authorize: () => Effect.succeed(options.authorized?.() ?? true),
+        authorize: (current) =>
+          Effect.succeed(options.authorized?.(current.envelope.target) ?? true),
         root: () =>
           Effect.succeed({
             rootObservationKey: "root",
@@ -245,6 +250,7 @@ const created = (): LaunchEvidenceInput => ({
       commandType: "thread.create",
       status: "accepted",
     },
+    shell: { id: ids.hashed, projectId: "project", deletedAt: null },
   },
 });
 const recheckInput = { id: record.id, bindingDigest: record.bindingDigest };
@@ -263,8 +269,8 @@ const pendingGrant = (access: ReturnType<typeof makeReceiverAccess>, sql: SqlCli
         originThreadId: "origin",
         destinationThreadId: null,
         operation: "t3_thread_send",
-        runtimeMode: "auto",
-        interactionMode: "default",
+        runtimeMode: "approval-required",
+        interactionMode: "plan",
       },
       durationSeconds: 86400,
       now,
@@ -318,7 +324,12 @@ it.effect("an unauthorized recheck records the observed result but never activat
   Effect.gen(function* () {
     let authorized = false;
     const { sql, store, access } = yield* setup(() => Effect.succeed(created()), {
-      authorized: () => authorized,
+      authorized: ({ threadId, runtimeMode, interactionMode }) =>
+        threadId === null ||
+        (threadId === ids.hashed &&
+          runtimeMode === "approval-required" &&
+          interactionMode === "plan" &&
+          authorized),
     });
     yield* pendingGrant(access, sql);
     const first = yield* store.recheck(recheckInput);
@@ -352,6 +363,70 @@ it.effect("an unauthorized recheck records the observed result but never activat
     expect(yield* count(sql, "jones_remote_admission_recovered_results")).toBe(1);
     expect(yield* count(sql, "jones_remote_admission_recovered_notices")).toBe(1);
   }).pipe(Effect.provide(memory)),
+);
+
+it.effect("recheck records a deleted recovered destination without activating its grant", () =>
+  Effect.gen(function* () {
+    const proof = created();
+    const { sql, store, access } = yield* setup(() =>
+      Effect.succeed({
+        ...proof,
+        hashed: { ...proof.hashed, shell: { ...proof.hashed.shell!, deletedAt: now } },
+      }),
+    );
+    yield* pendingGrant(access, sql);
+    expect((yield* store.recheck(recheckInput)).recoveredResult?.result).toMatchObject({
+      outcome: "created",
+      threadId: ids.hashed,
+      stages: { availability: "deleted" },
+    });
+    expect(yield* grantRow(sql)).toMatchObject({ state: "pending", destination_thread_id: null });
+  }).pipe(Effect.provide(memory)),
+);
+
+it.effect.each(["original", "recovered"] as const)(
+  "recheck retains accepted initial-message proof from the %s result after pruning",
+  (source) =>
+    Effect.gen(function* () {
+      let evidence: LaunchEvidenceInput = {
+        ...created(),
+        initialMessageRequested: true,
+        hashed: { ...created().hashed, creationCarriesInitialMessage: true },
+      };
+      const original = classifyLaunchEvidence(evidence).result;
+      const { sql, store } = yield* setup(
+        () => Effect.succeed(evidence),
+        source === "original"
+          ? { result: JSON.stringify({ ok: true, launchResult: original }) }
+          : {},
+      );
+      if (source === "recovered") yield* store.recheck(recheckInput);
+      evidence = {
+        ...evidence,
+        hashed: { ...evidence.hashed, creationCarriesInitialMessage: false },
+      };
+      if (source === "recovered") {
+        const pruned = (yield* store.recheck(recheckInput)).recoveredResult;
+        expect(pruned?.revision).toBe(1);
+        expect(pruned?.result.stages.initialMessage).toBe("accepted");
+      }
+      evidence = {
+        ...evidence,
+        hashed: {
+          ...evidence.hashed,
+          shell: { ...evidence.hashed.shell!, deletedAt: now },
+        },
+      };
+      expect((yield* store.recheck(recheckInput)).recoveredResult?.result).toMatchObject({
+        outcome: "created",
+        threadId: ids.hashed,
+        stages: { initialMessage: "accepted", availability: "deleted" },
+      });
+      yield* store.recheck(recheckInput);
+      expect(yield* count(sql, "jones_remote_admission_recovered_results")).toBe(
+        source === "recovered" ? 2 : 1,
+      );
+    }).pipe(Effect.provide(memory)),
 );
 
 it.effect("an authorized first recheck activates the pending grant with the recorded result", () =>

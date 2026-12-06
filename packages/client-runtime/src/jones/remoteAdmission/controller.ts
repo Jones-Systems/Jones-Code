@@ -67,14 +67,15 @@ export const isLaunchResultItem = (item: Item) =>
   Boolean(item.launchResult) || item.record.envelope.operation === "t3_thread_launch";
 /**
  * The one Request view that holds this item, mirroring the receiver's disjoint tab rules.
- * Returns `null` when no tab can be derived: a request that is still evaluating, or a dispatched
- * non-launch request whose receiver reported no dispatch result (older receivers), where its
+ * Returns `null` when no tab can be derived, such as for a dispatched non-launch request
+ * whose receiver reported no dispatch result (older receivers), where its
  * tab depends on a stored outcome this item does not carry.
  */
 export function itemHomeView(item: Item): Exclude<View, "access"> | null {
   switch (item.record.status) {
     case "held":
       return item.blocked ? "blocked" : "current";
+    case "evaluating":
     case "passed":
     case "approved":
     case "dispatching":
@@ -172,6 +173,9 @@ export interface ReviewClient {
 }
 export const bindingKey = (item: Pick<RemoteAdmissionRecord, "id" | "bindingDigest">) =>
   JSON.stringify([item.id, item.bindingDigest]);
+type RequestBinding = { id: string; digest?: string };
+const matchesRequest = (item: Item, { id, digest }: RequestBinding) =>
+  item.record.id === id && (digest === undefined || item.record.bindingDigest === digest);
 export const attentionKey = (receiver: string, item: Item) =>
   JSON.stringify([receiver, item.record.id, item.record.bindingDigest, item.attempt]);
 export interface AttentionSnapshot {
@@ -206,6 +210,7 @@ export interface ReviewState {
   incoming: readonly Item[];
   currentHeldCount: number;
   selectedItem: Item | null;
+  unavailableItem: RequestBinding | null;
   selectedAccess: Access | null;
   selectedAccessFromId: string | null;
   accessSelectionRevision: number;
@@ -255,11 +260,14 @@ export function createReviewController(
     incoming: [],
     currentHeldCount: 0,
     selectedItem: null,
+    unavailableItem: null,
     selectedAccess: null,
     selectedAccessFromId: null,
     accessSelectionRevision: 0,
   };
   let readOrdinal = 0;
+  let pageReadEpoch = 0;
+  let latestPageItems: readonly Item[] = [];
   let mutationEpoch = 0;
   let policyWriting = false;
   let cursor: string | null = null;
@@ -288,12 +296,14 @@ export function createReviewController(
     ++readOrdinal;
     ++requestReadOrdinal;
     ++accessReadOrdinal;
+    latestPageItems = [];
     publish({
       capabilities,
       authorityRevision: state.authorityRevision + 1,
       page: null,
       policyRevision: null,
       selectedItem: null,
+      unavailableItem: null,
       selectedAccess: null,
       selectedAccessFromId: null,
       incoming: [],
@@ -328,6 +338,9 @@ export function createReviewController(
         : {}),
       ...(state.selectedItem && bindingKey(state.selectedItem.record) === bindingKey(item.record)
         ? { selectedItem: item }
+        : {}),
+      ...(state.unavailableItem && matchesRequest(item, state.unavailableItem)
+        ? { unavailableItem: null }
         : {}),
       incoming: state.incoming.map((old) =>
         bindingKey(old.record) === bindingKey(item.record) ? item : old,
@@ -364,6 +377,19 @@ export function createReviewController(
           }
         : {}),
     });
+  };
+  const observePageItems = (items: readonly Item[]) => {
+    latestPageItems = items;
+    ++pageReadEpoch;
+    const selectedKey = state.selectedItem && bindingKey(state.selectedItem.record);
+    const selectedItem = items.find((item) => bindingKey(item.record) === selectedKey);
+    const unavailable = state.unavailableItem;
+    return {
+      ...(selectedItem ? { selectedItem } : {}),
+      ...(unavailable && items.some((item) => matchesRequest(item, unavailable))
+        ? { unavailableItem: null }
+        : {}),
+    };
   };
   const lookupAccess = async (id: string) => {
     const ordinal = ++accessReadOrdinal;
@@ -453,6 +479,7 @@ export function createReviewController(
       )
         acceptAccess(refreshedAccess);
       publish({
+        ...observePageItems(observed),
         page: { ...page, records, access },
         policyRevision: page.policyRevision,
         uncertain,
@@ -490,6 +517,7 @@ export function createReviewController(
     const attention = await client.page("current");
     if (signal.aborted || ordinal !== readOrdinal || epoch !== mutationEpoch) return;
     publish({
+      ...observePageItems(attention.records),
       policyRevision: attention.policyRevision,
       incoming: attention.records.filter((item) => !item.blocked && item.record.status === "held"),
       currentHeldCount: attention.counts.currentHeldAdmissions,
@@ -823,13 +851,50 @@ export function createReviewController(
     async lookup(id: string, digest?: string) {
       const ordinal = ++requestReadOrdinal;
       const epoch = mutationEpoch;
-      const item = await client.lookup(id, digest);
-      if (item.record.id !== id || (digest !== undefined && item.record.bindingDigest !== digest))
-        throw new Error("Request binding mismatch");
-      if (ordinal !== requestReadOrdinal || epoch !== mutationEpoch) return;
-      publish({ selectedItem: item });
-      acceptItem(item);
-      return item;
+      const binding = { id, ...(digest === undefined ? {} : { digest }) };
+      const matches = (item: Item) => matchesRequest(item, binding);
+      const isCurrent = () => ordinal === requestReadOrdinal && epoch === mutationEpoch;
+      while (isCurrent()) {
+        const pageEpoch = pageReadEpoch;
+        let item: Item;
+        try {
+          item = await client.lookup(id, digest);
+          if (!matches(item)) throw new Error("Request binding mismatch");
+        } catch (error) {
+          if (!isCurrent()) return;
+          if (pageEpoch !== pageReadEpoch) continue;
+          if (
+            typeof error === "object" &&
+            error !== null &&
+            "code" in error &&
+            error.code === "item_unavailable"
+          ) {
+            const page = state.page;
+            publish({
+              unavailableItem: binding,
+              ...(state.selectedItem && matches(state.selectedItem) ? { selectedItem: null } : {}),
+              incoming: state.incoming.filter((entry) => !matches(entry)),
+              ...(page
+                ? { page: { ...page, records: page.records.filter((entry) => !matches(entry)) } }
+                : {}),
+            });
+          }
+          throw error;
+        }
+        if (!isCurrent()) return;
+        if (pageEpoch !== pageReadEpoch) {
+          const refreshed = latestPageItems.find(
+            (entry) => bindingKey(entry.record) === bindingKey(item.record),
+          );
+          // Where the newer page has no copy, repeat the exact read for that snapshot.
+          if (!refreshed) continue;
+          publish({ selectedItem: refreshed, unavailableItem: null });
+          return refreshed;
+        }
+        publish({ selectedItem: item, unavailableItem: null });
+        acceptItem(item);
+        return item;
+      }
     },
     async withPolicyBarrier(write: () => Promise<void>) {
       if (policyWriting || state.pending.size > 0 || state.uncertain.size > 0) return;
