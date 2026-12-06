@@ -2,6 +2,7 @@ import { readT3ToolCall } from "@t3tools/client-runtime/t3ToolSummary";
 import {
   type EnvironmentId,
   type MessageId,
+  type OrchestrationV2Run,
   type RunId,
   type ThreadId,
   type OrchestrationV2ThreadProjection,
@@ -16,6 +17,8 @@ import {
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
+import remarkParse from "remark-parse";
+import { unified } from "unified";
 
 import { ORCHESTRATOR_ANSWER_HEADER, readOrchestratorRequest } from "./draft";
 
@@ -172,6 +175,130 @@ export function dispatcherProviderFailure(
   const correlatedError =
     run && threadError?.lastErrorSource?.startsWith(`${run.id}@`) ? threadError.lastError : null;
   return { item, reason: item?.failure.message.trim() || correlatedError?.trim() || undefined };
+}
+
+const markdownParser = unified().use(remarkParse).freeze();
+const receiptLabels = ["Destination", "What was sent", "Dispatch receipt", "Client request ID"];
+
+function requestReplySections(markdown: string, requestId: string) {
+  const source = markdown.startsWith("\uFEFF") ? markdown.slice(1) : markdown;
+  const { children } = markdownParser.parse(source);
+  const sections: string[] = [];
+  for (const [blockIndex, block] of children.entries()) {
+    const start = block.position?.start.offset;
+    const end = block.position?.end.offset;
+    if (start === undefined || end === undefined) continue;
+    if (
+      block.type === "heading" &&
+      block.depth === 2 &&
+      source.slice(start, end).trimEnd() === `${ORCHESTRATOR_ANSWER_HEADER}${requestId}`
+    ) {
+      const nextHeading = children.findIndex(
+        (next, index) => index > blockIndex && next.type === "heading" && next.depth <= 2,
+      );
+      const body = children.slice(blockIndex + 1, nextHeading === -1 ? undefined : nextHeading);
+      // A routing receipt belongs outside an answer. A mixed section has no reliable boundary.
+      const mixed = body.some(
+        (node) =>
+          node.type === "list" &&
+          node.children.some((item) => {
+            const offset = item.position?.start.offset;
+            return offset !== undefined && source.startsWith("- **Client request ID:** ", offset);
+          }),
+      );
+      const answer = source.slice(end, children[nextHeading]?.position?.start.offset).trim();
+      if (answer && !mixed) sections.push(answer);
+    }
+    if (block.type !== "list" || block.ordered) continue;
+    // Each routing receipt has four adjacent bullets, ending in its operation's key.
+    // A tool call's key alone cannot attribute neighboring assistant prose.
+    for (let index = 0; index + receiptLabels.length <= block.children.length; index++) {
+      const bullets = block.children.slice(index, index + receiptLabels.length).map((item) => {
+        const itemStart = item.position?.start.offset;
+        const itemEnd = item.position?.end.offset;
+        return itemStart === undefined || itemEnd === undefined
+          ? ""
+          : source.slice(itemStart, itemEnd);
+      });
+      if (!bullets.every((bullet, i) => bullet.startsWith(`- **${receiptLabels[i]}:** `))) continue;
+      const key = /^- \*\*Client request ID:\*\* `?([^\s`]+)`?\s*$/.exec(bullets[3] ?? "")?.[1];
+      if (key && (key === requestId || key.startsWith(`${requestId}:`))) {
+        sections.push(bullets.join("\n"));
+      }
+    }
+  }
+  return sections.join("\n\n") || undefined;
+}
+
+export function resolveDispatcherReply(
+  projection:
+    | (Pick<OrchestrationV2ThreadProjection, "messages" | "turnItems"> & {
+        readonly thread: Pick<OrchestrationV2ThreadProjection["thread"], "id">;
+      })
+    | undefined,
+  request: {
+    readonly threadId: ThreadId;
+    readonly messageId: MessageId;
+    readonly requestId: string;
+  },
+  run: Pick<OrchestrationV2Run, "id" | "threadId" | "userMessageId" | "status"> | undefined,
+): string | undefined {
+  if (
+    projection?.thread.id !== request.threadId ||
+    run?.threadId !== request.threadId ||
+    (run.status !== "completed" &&
+      run.status !== "failed" &&
+      run.status !== "interrupted" &&
+      run.status !== "cancelled")
+  ) {
+    return undefined;
+  }
+  const shared =
+    run.userMessageId !== request.messageId ||
+    projection.messages.some(
+      (message) =>
+        message.threadId === run.threadId &&
+        message.runId === run.id &&
+        message.role === "user" &&
+        message.id !== request.messageId,
+    );
+  const assistantItems = new Map(
+    projection.turnItems.flatMap((item) =>
+      item.type === "assistant_message" && item.threadId === run.threadId && item.runId === run.id
+        ? [[item.messageId, item] as const]
+        : [],
+    ),
+  );
+  let legacy: string | undefined;
+  for (let index = projection.messages.length - 1; index >= 0; index--) {
+    const message = projection.messages[index];
+    if (
+      !message ||
+      message.role !== "assistant" ||
+      message.threadId !== run.threadId ||
+      message.runId !== run.id ||
+      message.streaming ||
+      message.notification ||
+      !message.text.trim()
+    ) {
+      continue;
+    }
+    const item = assistantItems.get(message.id);
+    if (
+      item?.delivery === "async" ||
+      item?.phase === "commentary" ||
+      item?.phase === "partial_answer" ||
+      (item && (item.streaming || item.status !== "completed"))
+    ) {
+      continue;
+    }
+    const markdown = shared ? requestReplySections(message.text, request.requestId) : message.text;
+    if (!markdown) continue;
+    if (item?.phase === "final_answer") return markdown;
+    // Older projections may have no phase. Only a successful run can establish its final reply.
+    if (run.status === "completed") legacy ??= markdown;
+  }
+  return legacy;
 }
 
 function sharedSteeredSend(
