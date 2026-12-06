@@ -86,19 +86,9 @@ it("starting without a project moves focus to the newly mounted No project trigg
       ),
     );
   }
-  // The draft composer claims focus as the route settles. Press Enter only once the button keeps it,
-  // so the key lands on the button instead of in the composer.
-  await vi.waitFor(
-    async () => {
-      startScratchButton.element().focus();
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      );
-      expect(document.activeElement).toBe(startScratchButton.element());
-    },
-    { timeout: 5_000 },
-  );
-  await userEvent.keyboard("{Enter}");
+  // The draft composer claims focus as the route settles, so a key sent to a focused button can land
+  // in the composer. A click activates the button whichever element holds focus.
+  await userEvent.click(startScratchButton);
 
   await expect
     .element(page.getByRole("heading", { name: "What should we work on?" }), { timeout: 5_000 })

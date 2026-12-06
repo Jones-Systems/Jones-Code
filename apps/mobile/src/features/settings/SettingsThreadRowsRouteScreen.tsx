@@ -345,6 +345,7 @@ export function SettingsThreadRowsRouteScreen() {
                 <ThreadListV2Row
                   key={sample.thread.id}
                   preview
+                  inWorkingShelf={false}
                   thread={sample.thread}
                   variant="card"
                   pinned={sample.pinned}
@@ -378,6 +379,7 @@ export function SettingsThreadRowsRouteScreen() {
                   onRenameThread={noop}
                   onRegenerateThreadTitle={noop}
                   onSettleThread={noopAsync}
+                  onUndoSettleThread={noopAsync}
                   onSnoozeThread={noop}
                   onUnsnoozeThread={noop}
                   onUnsettleThread={noop}
