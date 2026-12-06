@@ -6,7 +6,49 @@ import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { AuthAccessReadScope, AuthEnvironmentScope, AuthOrchestrationOperateScope, AuthOrchestrationReadScope, AuthSessionId, AuthSourceControlWriteScope, AuthTerminalOperateScope, ORCHESTRATION_PROTOCOL_VERSION, ORCHESTRATION_PROTOCOL_QUERY_PARAM, EnvironmentId, EventId, GitManagerError, VcsProcessSpawnError, MessageId, mcpClientScopes, ProjectId, ThreadId, TurnItemId, ProviderDriverKind, ProviderInstanceId, ProviderThreadId, RunId, WS_METHODS, WsRpcGroup, WsServerRefreshProvidersRpc, WsSubscribeServerConfigRpc, isListedThreadLineage, type AuthAccessStreamEvent, type OrchestrationV2AppThread, type OrchestrationV2DomainEvent, type OrchestrationV2ShellSnapshot, type OrchestrationV2StoredEvent, type OrchestrationV2ThreadShell, type OrchestrationProjectShell, type ServerConfigStreamEvent, type ServerProvider, AuthPreviewOperateScope, type CompanionDown, type PreviewOpenInput, type PreviewSessionSnapshot, type ServerConfig } from "@t3tools/contracts";
+import {
+  AuthAccessReadScope,
+  AuthEnvironmentScope,
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSessionId,
+  AuthSourceControlWriteScope,
+  AuthTerminalOperateScope,
+  ORCHESTRATION_PROTOCOL_VERSION,
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  EnvironmentId,
+  EventId,
+  GitManagerError,
+  VcsProcessSpawnError,
+  MessageId,
+  mcpClientScopes,
+  ProjectId,
+  ThreadId,
+  TurnItemId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ProviderThreadId,
+  RunId,
+  WS_METHODS,
+  WsRpcGroup,
+  WsServerRefreshProvidersRpc,
+  WsSubscribeServerConfigRpc,
+  isListedThreadLineage,
+  type AuthAccessStreamEvent,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2DomainEvent,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2StoredEvent,
+  type OrchestrationV2ThreadShell,
+  type OrchestrationProjectShell,
+  type ServerConfigStreamEvent,
+  type ServerProvider,
+  AuthPreviewOperateScope,
+  type CompanionDown,
+  type PreviewOpenInput,
+  type PreviewSessionSnapshot,
+  type ServerConfig,
+} from "@t3tools/contracts";
 import { SOCKET_FRAME_PARTS_QUERY_PARAM } from "@t3tools/shared/socketFrameParts";
 import * as Deferred from "effect/Deferred";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
@@ -167,7 +209,6 @@ import * as TokenAccountingService from "./tokenAccounting/TokenAccountingServic
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as ShellMaterialization from "./jones/orchestration/shellMaterialization.ts";
-import * as ScratchThreadPromotion from "./project/ScratchThreadPromotion.ts";
 import * as DesktopBrowserChannel from "./preview/DesktopBrowserChannel.ts";
 import * as JonesHttp from "./jones/http/registration.ts";
 import * as CompanionHostRegistry from "./jones/previewCompanion/CompanionHostRegistry.ts";
@@ -1638,7 +1679,6 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   // Personal behavior uses real SQLite in its Jones-owned tests; fail if these config tests invoke it.
   Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
   Layer.mock(WorkstreamFleetWorker)({}),
-  Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
   Layer.succeed(BuiltInDrivers.SourceControlDrivers, []),
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ShellMaterialization.ShellMaterialization)({}),
@@ -2816,7 +2856,6 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
         scratchRoot: Effect.succeedNone,
         namedProjectsRoot: process.cwd(),
       }),
-      Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
       Layer.mock(ServerEnvironment.ServerEnvironment)({}),
       Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
     );
@@ -4089,7 +4128,6 @@ it.effect("WS preview opens freeze host selection before later defaults can chan
         Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
         Layer.mock(DirectEndpoints.DirectEndpoints)({}),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
-        Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
         Layer.mock(ServerEnvironment.ServerEnvironment)({}),
         Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
         Layer.mock(ServerBrowser.ServerBrowser)({}),

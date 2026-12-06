@@ -4,7 +4,6 @@ import * as PeerThreadRelay from "../peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "../peer/handoff/ThreadHandoff.ts";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as QueueCompatibility from "./QueueCompatibility.ts";
-import * as ScratchThreadPromotion from "../project/ScratchThreadPromotion.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as SourceControlSignIn from "../sourceControl/SourceControlSignIn.ts";
 import * as TriageService from "../triage/TriageService.ts";
@@ -766,7 +765,6 @@ it("rejects unauthenticated and query-token WebSocket ingress at the actual prod
     Layer.mock(WsTraceDiagnostics.TraceDiagnostics)({}),
     Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
     Layer.mock(QueueCompatibility.QueueCompatibility)({}),
-    Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
     Layer.mock(SecretResolver.SecretResolver)({}),
     Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
     Layer.mock(TriageService.TriageService)({}),
@@ -1755,7 +1753,6 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
           Layer.mock(WsTraceDiagnostics.TraceDiagnostics)({}),
           Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
           Layer.mock(QueueCompatibility.QueueCompatibility)({}),
-          Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
           Layer.mock(SecretResolver.SecretResolver)({}),
           Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
           Layer.mock(TriageService.TriageService)({}),
