@@ -1627,41 +1627,44 @@ const layerMakeServer = Layer.unwrap(
       HeapSnapshot.layer,
     );
 
-    return layerServerApplication.pipe(
-      Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
-      Layer.provideMerge(layerRuntimeServices),
-      // One gateway for the sessions that route through it and the /mcp/up route that serves them.
-      Layer.provideMerge(
-        McpGateway.layer.pipe(
-          Layer.provideMerge(McpClientOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+    return layerServerApplication
+      .pipe(
+        Layer.provide(CloudLink.layer.pipe(Layer.provideMerge(ConnectReachability.layer))),
+        Layer.provideMerge(layerRuntimeServices),
+        // One gateway for the sessions that route through it and the /mcp/up route that serves them.
+        Layer.provideMerge(
+          McpGateway.layer.pipe(
+            Layer.provideMerge(McpClientOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+          ),
         ),
-      ),
-      Layer.provideMerge(AgentMcpServers.layer),
-      Layer.provideMerge(McpServerIcons.layer),
-      Layer.provide(layerUpdateAdmission),
-      Layer.provide(Layer.succeed(ServerOwnership.ServerOwnershipLifetime, ownership.lifetime)),
-      Layer.provide(DependencyChanges.layer),
-      Layer.provideMerge(
-        McpSessionRegistry.layer.pipe(
-          Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+        Layer.provideMerge(AgentMcpServers.layer),
+        Layer.provideMerge(McpServerIcons.layer),
+        Layer.provide(layerUpdateAdmission),
+        Layer.provide(Layer.succeed(ServerOwnership.ServerOwnershipLifetime, ownership.lifetime)),
+        Layer.provide(DependencyChanges.layer),
+        Layer.provideMerge(
+          McpSessionRegistry.layer.pipe(
+            Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),
+          ),
         ),
-      ),
-      Layer.provide(layerActivation),
-      Layer.provideMerge(
-        RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
-      ),
-      Layer.provideMerge(layerHttpServer),
-      Layer.provide(DatabaseMigrationProgress.layer),
-      Layer.provide(layerApplicationObservability),
-      Layer.provideMerge(FetchHttpClient.layer),
-      Layer.provide(VcsProcess.layer),
-      Layer.provide(ProcessRunner.layer),
-      Layer.provideMerge(ProcessPlacementRuntime.layer),
-      Layer.provideMerge(Layer.merge(layerPlatformServices, FeatureFlags.layer)),
-      Layer.provide(NetService.layer),
-      Layer.provide(Layer.succeed(HeldRuntimeOwner, { token: ownership.heldRuntimeOwner })),
-      Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
-    );
+        Layer.provide(layerActivation),
+        Layer.provideMerge(
+          RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
+        ),
+        Layer.provideMerge(layerHttpServer),
+      )
+      .pipe(
+        Layer.provide(DatabaseMigrationProgress.layer),
+        Layer.provide(layerApplicationObservability),
+        Layer.provideMerge(FetchHttpClient.layer),
+        Layer.provide(VcsProcess.layer),
+        Layer.provide(ProcessRunner.layer),
+        Layer.provideMerge(ProcessPlacementRuntime.layer),
+        Layer.provideMerge(Layer.merge(layerPlatformServices, FeatureFlags.layer)),
+        Layer.provide(NetService.layer),
+        Layer.provide(Layer.succeed(HeldRuntimeOwner, { token: ownership.heldRuntimeOwner })),
+        Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
+      );
   }),
 ).pipe(Layer.provide(ProcessRunner.layer));
 

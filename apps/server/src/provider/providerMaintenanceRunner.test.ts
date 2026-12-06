@@ -305,6 +305,7 @@ function layerFailingLatestLookupAfterFirst() {
         }
         return yield* lookup;
       }),
+    lastKnown: () => Effect.succeed(null),
     invalidate: () => Effect.void,
     invalidateAll: Effect.void,
   });
@@ -1029,7 +1030,9 @@ describe("providerMaintenanceRunner", () => {
               packageName: "@openai/codex-instance-test",
               updateExecutable: "vp",
               updateArgs: ["i", "-g", "@openai/codex"],
-              updateLockKey: "vite-plus-global",
+              // Siblings on one installation share update state; these have their own.
+              updateLockKey:
+                instanceId === workInstanceId ? "vite-plus-work-global" : "vite-plus-global",
             }),
           ).pipe(Effect.tap(() => Effect.sync(() => capabilityReads.push(instanceId)))),
         refreshAfterUpdate: (provider, selectedInstanceId) =>
@@ -1056,8 +1059,11 @@ describe("providerMaintenanceRunner", () => {
           args: ["i", "-g", "@openai/codex"],
         },
       ]);
+      // The runner reads each sibling's capabilities when it looks for the instances that
+      // share the installation, before and after the command.
       assert.deepStrictEqual(capabilityReads, [
         personalInstanceId,
+        workInstanceId,
         personalInstanceId,
         workInstanceId,
         personalInstanceId,
@@ -1107,6 +1113,18 @@ describe("providerMaintenanceRunner", () => {
         ]);
         const updater = yield* makeTestRunner({
           ...registry,
+          // Each sibling is its own install, so the update does not share its state with them.
+          getProviderMaintenanceCapabilitiesForInstance: (instanceId, provider) =>
+            registry.getProviderMaintenanceCapabilitiesForInstance(instanceId, provider).pipe(
+              Effect.map((capabilities) =>
+                (instanceId === siblingId || instanceId === failingId) && capabilities.update
+                  ? {
+                      ...capabilities,
+                      update: { ...capabilities.update, lockKey: `${instanceId}-install` },
+                    }
+                  : capabilities,
+              ),
+            ),
           refreshAfterUpdate: (provider, selectedInstanceId) =>
             Effect.gen(function* () {
               assert.equal(provider, CODEX_DRIVER);

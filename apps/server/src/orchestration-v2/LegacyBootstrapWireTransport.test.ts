@@ -1335,6 +1335,12 @@ effectIt.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer), { excludeTe
                           exitCode: Effect.succeed(
                             ChildProcessSpawner.ExitCode(args.includes("--get-regexp") ? 1 : 0),
                           ),
+                          exitStatus: Effect.map(
+                            Effect.succeed(
+                              ChildProcessSpawner.ExitCode(args.includes("--get-regexp") ? 1 : 0),
+                            ),
+                            (code) => ({ _tag: "Exited" as const, code }),
+                          ),
                           isRunning: Effect.succeed(false),
                           kill: () => Effect.die("No process to kill in synthetic checkout"),
                           unref: Effect.succeed(Effect.void),

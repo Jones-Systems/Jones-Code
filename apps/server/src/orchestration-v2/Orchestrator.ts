@@ -680,8 +680,13 @@ export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }> & {
   readonly allowAlreadySettled?: true;
 };
+/** What a caller may dispatch. Failure D needs the private owner-authenticated port. */
 type DispatchCommand =
   | Exclude<RecordedServerCommand, { readonly type: "run.interrupt" }>
+  | RunInterruptCommand;
+/** What the dispatch pipeline runs once a public command has passed the lifecycle gate. */
+type InternalDispatchCommand =
+  | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
   | RunInterruptCommand;
 
 export interface OrchestratorV2DispatchResult {
@@ -21080,7 +21085,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   type PendingRestartStop = Pick<Parameters<typeof markStoppedRun>[0], "thread" | "run">;
 
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
-    command: DispatchCommand,
+    command: InternalDispatchCommand,
     sideChatIds: ReadonlyArray<ThreadId>,
     accountWorkspace: AccountLaunchAdmission["workspace"],
     pendingRestartStop?: PendingRestartStop,
@@ -22408,7 +22413,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const dispatchWithReceiptEffect = Effect.fn("orchestrationV2.dispatch.withReceipt")(function* (
-    command: DispatchCommand,
+    command: InternalDispatchCommand,
     sideChatIds: ReadonlyArray<ThreadId> = [],
     cancelledTask?: OrchestrationV2Subagent,
     nativeLineage?: NativeStage.NativeCreationStageDispatch,
@@ -23355,9 +23360,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // Public command sources cannot supply the executing owner's private D proof.
   const requireLifecycleCommand = (
-    command: RecordedServerCommand,
+    command: DispatchCommand,
   ): Effect.Effect<
-    Exclude<RecordedServerCommand, { readonly type: "legacy-bootstrap.failure-delete" }>,
+    Exclude<DispatchCommand, { readonly type: "legacy-bootstrap.failure-delete" }>,
     OrchestratorDispatchError
   > =>
     command.type === "legacy-bootstrap.failure-delete"
@@ -23397,7 +23402,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   // dispatchWithReceiptEffect owns the dispatch span; this wrapper selects the thread locks.
   const dispatchWithReceipt = Effect.fnUntraced(function* (
-    command: DispatchCommand,
+    command: InternalDispatchCommand,
     checkout?: PreparationContext,
   ) {
     if (yield* RemoteSendReceipts.SendPreparation)
@@ -25026,7 +25031,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }),
     dispatch: Effect.fn("OrchestratorV2.dispatch")(
       (
-        command: RecordedServerCommand,
+        command: DispatchCommand,
         checkout?: PreparationContext,
       ): Effect.Effect<OrchestratorV2DispatchResult, OrchestratorV2Error> =>
         requireLifecycleCommand(command).pipe(

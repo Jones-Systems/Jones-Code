@@ -402,7 +402,10 @@ export const readMissingInterruptRequests = Effect.fn(
  */
 export function directSecondStagePrefix(
   prefix: ThreadHistoryPrefix,
-  pageItems: ReadonlyArray<Pick<OrchestrationV2ProjectedTurnItem, "sourceItemId" | "item">>,
+  pageItems: ReadonlyArray<{
+    readonly sourceItemId: string;
+    readonly item: Parameters<typeof isThreadHistoryUserTurn>[0];
+  }>,
   firstSourceItemId: string | undefined,
 ): ThreadHistoryPrefix {
   const firstIndex =
