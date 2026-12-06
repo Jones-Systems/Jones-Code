@@ -62,7 +62,12 @@ import {
 import { ClosedWorkstreams } from "../../jones/workstreams/ClosedWorkstreams";
 import { showPersonalFailure } from "../../jones/workstreams/personalNotifications";
 import * as Schema from "effect/Schema";
-import { useLocalStorage } from "../../hooks/useLocalStorage";
+import {
+  readLocalStorageValue,
+  useLocalStorage,
+  writeLocalStorageValue,
+} from "../../hooks/useLocalStorage";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { PersonalWorkstreamVisibleThreads } from "../../jones/workstreams/PersonalWorkstreamDisplayControls";
 import {
   PersonalSidebarGroupHeader,
@@ -99,7 +104,9 @@ import {
   setPersonalGroupsCollapsed,
 } from "../../jones/workstreams/personalSidebarOrder";
 import {
+  personalThreadExpandedKey,
   projectPersonalThreadWindow,
+  readPersonalThreadWindow,
   usePersonalThreadWindow,
   type RetainedPersonalThreadPeek,
 } from "../../jones/workstreams/personalThreadWindow";
@@ -109,6 +116,7 @@ import {
   workstreamDragType,
 } from "../../jones/workstreams/workstreamReferenceDrop";
 import { useRegisterNamedWorkstreamsReveal } from "../../jones/workstreams/workstreamSidebarFocus";
+import { useRegisterWorkstreamThreadReveal } from "../../jones/threadSidebarFocus/threadSidebarFocus";
 import { createSidebarDragAutoScroll } from "../../jones/workstreams/sidebarDragAutoScroll";
 
 function currentSnoozePresets(
@@ -780,6 +788,34 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
   const namedGroupsId = useId();
   const allOpenWorkstreams = openPersonalWorkstreams(state);
   const openWorkstreams = allOpenWorkstreams.filter((entry) => !snoozedIds.has(entry.id));
+  useRegisterWorkstreamThreadReveal((threadKey) => {
+    const matchesThread = (member: T) =>
+      scopedThreadKey(scopeThreadRef(member.environmentId, member.id)) === threadKey;
+    const unassignedMembers = membersByGroup.get(null) ?? [];
+    const unassignedIndex = unassignedMembers.findIndex(matchesThread);
+    if (unassignedIndex !== -1) {
+      if (unassignedCollapsed) setUnassignedCollapsed(false);
+      if (!unassignedWindow.expanded && unassignedIndex >= unassignedWindow.limit) {
+        unassignedWindow.setExpanded(true);
+      }
+      return;
+    }
+    for (const item of openWorkstreams) {
+      const members = membersByGroup.get(item.id) ?? [];
+      const memberIndex = members.findIndex(matchesThread);
+      if (memberIndex === -1) continue;
+      if (namedHidden) setNamedHidden(false);
+      const collapsedKey = personalGroupCollapsedKey(item.id);
+      if (readLocalStorageValue(collapsedKey, false, collapsedSchema)) {
+        writeLocalStorageValue(collapsedKey, false, false, collapsedSchema);
+      }
+      const groupWindow = readPersonalThreadWindow(item.id);
+      if (!groupWindow.expanded && memberIndex >= groupWindow.limit) {
+        writeLocalStorageValue(personalThreadExpandedKey(item.id), true, false, Schema.Boolean);
+      }
+      return;
+    }
+  });
   const automaticColors = personalWorkstreamAutomaticColors(allOpenWorkstreams);
   const namedIds = openWorkstreams.map((entry) => entry.id);
   const dismissRoutedPeeks = (
