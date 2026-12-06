@@ -18,6 +18,8 @@ const HANDLE = /^[a-f0-9]{64}$/;
 const SOURCE = /^[a-f0-9]{40}$/;
 /** A payload whose removal failed is retried at most this often. */
 const RECLAIM_RETRY_MS = 60 * 60_000;
+/** Each run offers at most this many historical stages; a pinned one waits RECLAIM_RETRY_MS. */
+const HISTORICAL_SWEEP_PER_RUN = 4;
 /** The ledger never grows past this; replacement pauses long before it is reached. */
 const MAX_LEDGER_ENTRIES = 16;
 const UNREADABLE =
@@ -120,6 +122,8 @@ export interface JonesBackgroundPreparationOptions {
   readonly store: BackgroundPreparationStore;
   /** Removes a replaced payload in the preparation process. */
   readonly reclaim: (handle: string) => Promise<JonesReclaimResult>;
+  /** Unledgered historical stage handles; the reclaim job's reference proof still decides. */
+  readonly historicalHandles?: () => Promise<ReadonlyArray<string>>;
   readonly now?: () => number;
   readonly settleMs?: number;
   readonly backoffMs?: number;
@@ -273,6 +277,22 @@ export class JonesBackgroundPreparation {
     if (this.#controller.preparationHold !== undefined) return;
     for (const handle of this.#record.unreclaimed) {
       if ((this.#reclaimRetryAt.get(handle) ?? 0) > this.#now()) continue;
+      await this.#controller.reclaimExclusive(() => this.#reclaim(handle)).catch(() => undefined);
+    }
+    // Bounded sweep of older stages no selection, attempt, plan or retained install names.
+    const historical = await (this.#options.historicalHandles?.() ?? Promise.resolve([])).catch(
+      (): ReadonlyArray<string> => [],
+    );
+    let offered = 0;
+    for (const handle of historical) {
+      if (offered >= HISTORICAL_SWEEP_PER_RUN || this.#closed) break;
+      if (
+        handle === this.#controller.stagedBuild?.handle ||
+        this.#record.unreclaimed.includes(handle) ||
+        (this.#reclaimRetryAt.get(handle) ?? 0) > this.#now()
+      )
+        continue;
+      offered += 1;
       await this.#controller.reclaimExclusive(() => this.#reclaim(handle)).catch(() => undefined);
     }
   }

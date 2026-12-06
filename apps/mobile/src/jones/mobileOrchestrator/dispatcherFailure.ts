@@ -13,7 +13,12 @@ import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Schema from "effect/Schema";
 
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
-import { readOrchestratorRequest } from "./draft";
+import {
+  AnswerReplySchema,
+  classifyOrchestratorPreamble,
+  readOrchestratorRequest,
+  recoverOrchestratorAnswerReply,
+} from "./draft";
 import {
   dispatcherProviderFailure,
   dispatcherRunBinding,
@@ -26,8 +31,13 @@ const identity = {
   messageId: MessageId,
   routingRequestId: Schema.String.check(Schema.isNonEmpty()),
 };
+const envelopeMetadata = {
+  preamble: Schema.optionalKey(Schema.Literals(["full", "short"])),
+  answerReply: Schema.optionalKey(AnswerReplySchema),
+};
 const recovery = Schema.Struct({
   ...identity,
+  ...envelopeMetadata,
   text: Schema.String,
   attachmentIds: Schema.optional(Schema.Array(Schema.String)),
   attachmentNames: Schema.Array(Schema.String),
@@ -39,11 +49,20 @@ const recovery = Schema.Struct({
   destinations: Schema.optional(
     Schema.Array(Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId })),
   ),
-  retry: Schema.optional(Schema.Struct(identity)),
+  retry: Schema.optional(Schema.Struct({ ...identity, ...envelopeMetadata })),
   dismissed: Schema.optional(Schema.Literal(true)),
 });
 export type DispatcherRecovery = typeof recovery.Type;
 const isRecovery = Schema.is(recovery);
+
+export function dispatcherEnvelopeMetadata(text: string) {
+  const preamble = classifyOrchestratorPreamble(text);
+  const answerReply = recoverOrchestratorAnswerReply(text);
+  return {
+    ...(preamble ? { preamble } : {}),
+    ...(answerReply ? { answerReply } : {}),
+  };
+}
 
 export function readDispatcherRecoveries(
   value: unknown,
@@ -84,6 +103,7 @@ export function acceptedDispatcherRequest(message: QueuedThreadMessage): Dispatc
         messageId: message.messageId,
         routingRequestId: request.id,
         text: request.text,
+        ...dispatcherEnvelopeMetadata(message.text),
         attachmentIds: message.attachments.map(
           (attachment) => attachment.uploadedAttachmentId ?? attachment.id,
         ),

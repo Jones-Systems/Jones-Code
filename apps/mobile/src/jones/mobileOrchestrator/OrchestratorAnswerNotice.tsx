@@ -1,28 +1,18 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useGT } from "gt-react-native";
 import { use, useState } from "react";
-import { Keyboard, Modal, Platform, Pressable, View } from "react-native";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { Keyboard, Platform, Pressable, View } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useControlTheme } from "../../components/ui/useControlTheme";
-import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
 import { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
-import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
-import { normalizeNativeMarkdownUrl } from "../../lib/markdownLinks";
-import { tryOpenWebLink } from "../../lib/openExternalUrl";
-import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
-import { appAtomRegistry } from "../../state/atom-registry";
-import { resolveThreadLink, useThreadShell } from "../../state/entities";
+import { useThreadShell } from "../../state/entities";
 import { answerNoticeKey, type AnswerNotice } from "./answerNotices";
 import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
-import { OrchestratorThreadLinkContext } from "./directThreadNavigation";
 import { ANSWER_REPLY_EXCERPT_LIMIT, type AnswerReply } from "./draft";
-import { useSheetScrollReturn } from "./useSheetScrollReturn";
+import { OrchestratorMessageSheet } from "./OrchestratorMessageSheet";
 
 const noop = () => {};
 
@@ -135,96 +125,25 @@ export function OrchestratorAnswerNotice(props: {
         )}
       </ThreadSwipeable>
       {open ? (
-        <AnswerSheet
-          answer={answer}
+        <OrchestratorMessageSheet
           title={title}
+          markdown={answer.markdown}
+          environmentId={dispatcher.environmentId}
           visible={props.composerVisible !== false && pendingReply === null}
           onClose={() => setOpen(false)}
-          onReply={replyToAnswer}
-          replyEnabled={props.replyEnabled && pendingReply === null}
           onDismiss={pendingReply ? () => finishReply(pendingReply) : undefined}
+          footer={
+            <View className="items-end px-4 py-3">
+              <Button
+                label={gt("Reply")}
+                tone="primary"
+                onPress={replyToAnswer}
+                disabled={!props.replyEnabled || pendingReply !== null}
+              />
+            </View>
+          }
         />
       ) : null}
     </View>
-  );
-}
-
-function AnswerSheet(props: {
-  readonly answer: AnswerNotice;
-  readonly title: string;
-  readonly visible: boolean;
-  readonly onClose: () => void;
-  readonly onReply: () => void;
-  readonly replyEnabled: boolean;
-  readonly onDismiss: (() => void) | undefined;
-}) {
-  const gt = useGT();
-  const { colors } = useControlTheme();
-  const styles = useMarkdownPreviewStyles();
-  const environmentId = EnvironmentId.make(props.answer.environmentId);
-  const openThread = useOpenThreadLink(environmentId);
-  const openDirectThread = use(OrchestratorThreadLinkContext);
-  const scroll = useSheetScrollReturn();
-  function openLink(href: string) {
-    const link = parseThreadLinkHref(href);
-    if (link) {
-      const target = resolveThreadLink(
-        (atom) => appAtomRegistry.get(atom),
-        link,
-        environmentId,
-      ) ?? { environmentId: link.environmentId ?? environmentId, threadId: link.threadId };
-      if (openDirectThread) scroll.rememberOffset();
-      else props.onClose();
-      openThread(target);
-      return;
-    }
-    void tryOpenWebLink(normalizeNativeMarkdownUrl(href), "markdown-link");
-  }
-
-  return (
-    <Modal
-      visible={props.visible}
-      animationType="slide"
-      presentationStyle="pageSheet"
-      backdropColor={colors["--color-screen"]}
-      onRequestClose={props.onClose}
-      onDismiss={props.onDismiss}
-    >
-      <SafeAreaProvider style={{ flex: 1 }}>
-        <SafeAreaView style={{ flex: 1, backgroundColor: colors["--color-screen"] }}>
-          <View className="flex-row items-center justify-between gap-3 px-4 py-3">
-            <Text
-              accessibilityRole="header"
-              numberOfLines={2}
-              className="min-w-0 flex-1 text-xl font-t3-semibold text-foreground"
-            >
-              {props.title}
-            </Text>
-            <Button label={gt("Close")} size="compact" onPress={props.onClose} />
-          </View>
-          <ScreenScrollView
-            style={{ flex: 1 }}
-            contentContainerStyle={{ flexGrow: 1, padding: 16 }}
-            contentOffset={scroll.contentOffset}
-            onScroll={scroll.onScroll}
-            scrollEventThrottle={16}
-          >
-            <SelectableMarkdownText
-              markdown={props.answer.markdown}
-              textStyle={styles.nativeTextStyle}
-              onLinkPress={openLink}
-            />
-          </ScreenScrollView>
-          <View className="items-end px-4 py-3">
-            <Button
-              label={gt("Reply")}
-              tone="primary"
-              onPress={props.onReply}
-              disabled={!props.replyEnabled}
-            />
-          </View>
-        </SafeAreaView>
-      </SafeAreaProvider>
-    </Modal>
   );
 }

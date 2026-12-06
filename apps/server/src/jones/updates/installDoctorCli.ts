@@ -16,17 +16,29 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { baseDirFlag } from "../../cli/config.ts";
 import { resolveBaseDir } from "../../os-jank.ts";
 import { installCloseoutCommand } from "./installCloseoutCli.ts";
+import {
+  DOCTOR_NOT_INSPECTED,
+  doctorExitCode,
+  doctorFindings,
+  type DoctorFinding,
+  formatDoctorFindings,
+  InstallRetentionReport,
+  type RetentionInspection,
+  retentionInspection,
+} from "./installDoctorFindings.ts";
 
 /**
- * Headless `t3 jones install doctor`: runs the desktop's own native helper
- * against the install journals under the helper's activation lock. It needs no
- * running desktop app. The helper owns the invariant classifier; this module
- * only finds a trusted helper, runs it, and reports the result.
+ * Headless `t3 jones install doctor`: runs the desktop's own native helper under its activation
+ * lock, with no running desktop app. The helper owns the classifier and the retention closure;
+ * this module finds a trusted helper, runs both inspections and reports findings by severity.
  */
 
 export const SYSTEM_PYTHON = "/usr/bin/python3";
 /** The parser line that only doctor-capable helper revisions contain. */
 export const DOCTOR_HELPER_MARKER = "action.add_argument('--install-doctor', action='store_true')";
+/** The parser line of helper revisions that can inspect install retention. */
+export const RETENTION_HELPER_MARKER =
+  "action.add_argument('--inspect-install-retention', action='store_true')";
 const HELPER_NAME = /^activate-v1-([0-9a-f]{64})\.py$/;
 const MAX_HELPER_BYTES = 8 * 1024 * 1024;
 
@@ -70,6 +82,7 @@ export const InstallDoctorReport = Schema.Struct({
 export type InstallDoctorReport = typeof InstallDoctorReport.Type;
 
 const decodeReport = Schema.decodeUnknownEffect(Schema.fromJsonString(InstallDoctorReport));
+const decodeRetention = Schema.decodeUnknownEffect(Schema.fromJsonString(InstallRetentionReport));
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 export interface HelperCandidate {
@@ -84,9 +97,16 @@ export interface HelperCandidate {
 export interface SelectedHelper {
   readonly path: string;
   readonly sha256: string;
+  readonly inspectsRetention: boolean;
 }
 
 const sha256 = (content: string) => NodeCrypto.createHash("sha256").update(content).digest("hex");
+
+const toSelectedHelper = (candidate: HelperCandidate): SelectedHelper => ({
+  path: candidate.path,
+  sha256: sha256(candidate.content),
+  inspectsRetention: candidate.content.includes(RETENTION_HELPER_MARKER),
+});
 
 /** Owner-only, unmodified, doctor-capable; the most recently written wins. */
 export function selectDoctorHelper(
@@ -106,26 +126,15 @@ export function selectDoctorHelper(
   const newest = trusted.toSorted(
     (left, right) => right.mtimeMs - left.mtimeMs || left.path.localeCompare(right.path),
   )[0];
-  return newest === undefined ? undefined : { path: newest.path, sha256: sha256(newest.content) };
+  return newest === undefined ? undefined : toSelectedHelper(newest);
 }
 
-const DOCTOR_NOT_INSPECTED = 3;
-
-/** 0 clean, 1 proven fixes remain, 2 a true hold, 3 the doctor could not inspect. */
-export function doctorExitCode(report: InstallDoctorReport): number {
-  switch (report.status) {
-    case "clean":
-      return 0;
-    case "fixable":
-      return 1;
-    case "held":
-      return 2;
-    case "refused":
-      return DOCTOR_NOT_INSPECTED;
-  }
-}
-
-export function formatDoctorReport(report: InstallDoctorReport, helper: SelectedHelper): string {
+export function formatDoctorReport(
+  report: InstallDoctorReport,
+  helper: SelectedHelper,
+  retention: RetentionInspection,
+  findings: ReadonlyArray<DoctorFinding>,
+): string {
   const active = report.active as Record<string, unknown> | undefined;
   const lines = [
     `Install doctor (${report.mode}): ${report.status}${report.reason === undefined ? "" : ` (${report.reason})`}`,
@@ -147,14 +156,7 @@ export function formatDoctorReport(report: InstallDoctorReport, helper: Selected
     const fix = entry.fix as Record<string, unknown> | undefined;
     if (fix !== undefined) lines.push(`    fix: ${String(fix.status ?? "applied")}`);
   }
-  if (report.status === "fixable")
-    lines.push(
-      "Run `t3 jones install doctor --fix` to settle proven abort-clean and roll-forward entries.",
-    );
-  if (report.status === "held")
-    lines.push(
-      "Hold entries need operator reconciliation; the doctor never changes them. Each reason names the invariant that failed.",
-    );
+  lines.push(...formatDoctorFindings(findings, retention));
   return lines.join("\n");
 }
 
@@ -195,7 +197,7 @@ const resolveHelper = Effect.fn("InstallDoctor.resolveHelper")(function* (
       return yield* new InstallDoctorError({
         detail: `${explicit} is not an owner-only native helper with install doctor support.`,
       });
-    return { path: candidate.path, sha256: sha256(candidate.content) };
+    return toSelectedHelper(candidate);
   }
   const names = yield* fs.readDirectory(updatesRoot).pipe(Effect.orElseSucceed(() => []));
   const candidates: HelperCandidate[] = [];
@@ -221,7 +223,58 @@ export interface InstallDoctorInput {
   readonly python?: string;
 }
 
-/** Runs the helper's journal-only doctor under its activation lock. */
+const runHelper = Effect.fn("InstallDoctor.runHelper")(function* (
+  python: string,
+  helper: SelectedHelper,
+  args: ReadonlyArray<string>,
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  return yield* spawner
+    .string(
+      ChildProcess.make(python, ["-I", "-B", helper.path, ...args], {
+        stdin: "ignore",
+        stderr: "inherit",
+      }),
+    )
+    .pipe(
+      Effect.mapError(
+        (cause) =>
+          new InstallDoctorError({ detail: `The native helper could not run: ${String(cause)}` }),
+      ),
+    );
+});
+
+/**
+ * Retention never blocks an install, but a hold keeps recovery material, so the doctor reports
+ * it beside the transactions. The helper computes the closure under the same activation lock
+ * and removes nothing; like the desktop's startup inspection, it refreshes its proposal-only
+ * plan record. Any failure is reported as not inspected rather than as clean.
+ */
+const inspectRetention = Effect.fn("InstallDoctor.inspectRetention")(function* (
+  python: string,
+  helper: SelectedHelper,
+  manifest: string,
+) {
+  if (!helper.inspectsRetention)
+    return {
+      status: "could-not-inspect",
+      reason: "this helper cannot inspect install retention",
+    } satisfies RetentionInspection;
+  return yield* runHelper(python, helper, [
+    "--manifest",
+    manifest,
+    "--inspect-install-retention",
+  ]).pipe(
+    Effect.flatMap((stdout) => decodeRetention(stdout.trim())),
+    Effect.map(retentionInspection),
+    Effect.orElseSucceed((): RetentionInspection => ({
+      status: "could-not-inspect",
+      reason: "the native helper returned no install retention report",
+    })),
+  );
+});
+
+/** Runs the helper's journal-only doctor, then its retention inspection, under its activation lock. */
 export const runInstallDoctor = Effect.fn("InstallDoctor.run")(function* (
   input: InstallDoctorInput,
 ) {
@@ -238,29 +291,13 @@ export const runInstallDoctor = Effect.fn("InstallDoctor.run")(function* (
     input.helper,
     input.userId,
   );
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const stdout = yield* spawner
-    .string(
-      ChildProcess.make(
-        input.python ?? SYSTEM_PYTHON,
-        [
-          "-I",
-          "-B",
-          helper.path,
-          "--manifest",
-          manifest,
-          "--install-doctor",
-          ...(input.fix ? ["--fix"] : []),
-        ],
-        { stdin: "ignore", stderr: "inherit" },
-      ),
-    )
-    .pipe(
-      Effect.mapError(
-        (cause) =>
-          new InstallDoctorError({ detail: `The native helper could not run: ${String(cause)}` }),
-      ),
-    );
+  const python = input.python ?? SYSTEM_PYTHON;
+  const stdout = yield* runHelper(python, helper, [
+    "--manifest",
+    manifest,
+    "--install-doctor",
+    ...(input.fix ? ["--fix"] : []),
+  ]);
   const report = yield* decodeReport(stdout.trim()).pipe(
     Effect.mapError(
       () =>
@@ -269,7 +306,8 @@ export const runInstallDoctor = Effect.fn("InstallDoctor.run")(function* (
         }),
     ),
   );
-  return { report, helper };
+  const retention = yield* inspectRetention(python, helper, manifest);
+  return { report, helper, retention, findings: doctorFindings(report, retention) };
 });
 
 const doctor = Command.make("doctor", {
@@ -277,7 +315,7 @@ const doctor = Command.make("doctor", {
   json: Flag.Boolean("json").pipe(Flag.withDefault(false)),
   fix: Flag.Boolean("fix").pipe(
     Flag.withDescription(
-      "Apply only proven abort-clean settlements and roll-forward reserve releases; never touch holds.",
+      "Apply only proven abort-clean settlements and roll-forward reserve releases; never touch holds or retention.",
     ),
     Flag.withDefault(false),
   ),
@@ -289,7 +327,7 @@ const doctor = Command.make("doctor", {
   ),
 }).pipe(
   Command.withDescription(
-    "Classify native install transactions headlessly. Exit 0 clean, 1 fixable, 2 held, 3 not inspected.",
+    "Classify native install transactions and install retention headlessly. Only --fix settles proven entries; holds and retention are never changed. Exit 0 nothing blocks an install (cleanup holds are still listed), 1 only fixable blockers, 2 held, 3 not inspected.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -302,18 +340,21 @@ const doctor = Command.make("doctor", {
       const baseDir = yield* resolveBaseDir(
         Option.getOrUndefined(flags.baseDir) ?? Option.getOrUndefined(configured),
       );
-      const { report, helper } = yield* runInstallDoctor({
+      const { report, helper, retention, findings } = yield* runInstallDoctor({
         baseDir,
         fix: flags.fix,
         helper: Option.getOrUndefined(flags.helper),
         userId: yield* HostProcess.UserId,
       });
+      const exitCode = doctorExitCode(findings);
       yield* Console.log(
         flags.json
-          ? yield* encodeJson({ ...report, helper }).pipe(Effect.orDie)
-          : formatDoctorReport(report, helper),
+          ? yield* encodeJson({ ...report, helper, retention, findings, exitCode }).pipe(
+              Effect.orDie,
+            )
+          : formatDoctorReport(report, helper, retention, findings),
       );
-      return doctorExitCode(report);
+      return exitCode;
     }).pipe(
       // A doctor that could not inspect must not exit 1, which means "fixable".
       Effect.catchTags({

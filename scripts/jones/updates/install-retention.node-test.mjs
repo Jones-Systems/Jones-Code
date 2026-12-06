@@ -9,6 +9,11 @@ import * as NodeProcess from "node:process";
 import { jonesNativeHelperSource } from "../../../apps/desktop/src/jones/updates/jonesNativeHelperSource.ts";
 import { proposeRuntimeStagingRetention } from "../../../apps/server/src/jones/cloud/runtimeStagingRetention.ts";
 import { withQualifiedRuntimeLock } from "../../../apps/server/src/jones/cloud/qualifiedRuntime.ts";
+import {
+  INSTALL_RETENTION_STATUS_FILE,
+  recordInstallRetentionReport,
+  runBoundedInstallRetention,
+} from "../../../apps/desktop/src/jones/updates/installRetentionGc.ts";
 
 const definitions = jonesNativeHelperSource.slice(
   0,
@@ -1023,5 +1028,333 @@ assert tree() == before
       encoding: "utf8",
       timeout: 20000,
     });
+  }),
+);
+
+// R1 bounded floor: X is active with its newest intact rollback pair; W1-W3 are
+// older launched receipts kept as lineage. Pairs use the production writer.
+const lineageSeed = String.raw`
+root = pathlib.Path(sys.argv[1])
+manifest_path = root / 'runtime' / 'jones-active-install.json'
+live = root / 'userdata'; live.mkdir()
+for name in ('state.sqlite', 'state.sqlite-wal', 'state.sqlite-shm', 'environment-id'):
+    (live / name).write_bytes(b'{}')
+app = root / 'Jones Code.app'
+base = {'protocol': 1, 'owner': 'desktop', 'home': str(root), 'databasePath': str(live / 'state.sqlite'),
+        'profile': str(root / 'profile'), 'environmentId': 'synthetic', 'appPath': str(app)}
+manifest_path.parent.mkdir(parents=True)
+lock_path = manifest_path.with_name('jones-activation.lock')
+lock_path.write_bytes(b'jones-activation-lock-v1\n')
+lock = open(lock_path, 'r'); fcntl.flock(lock, fcntl.LOCK_EX)
+retention_exclusion_held, retention_exclusion_descriptor = True, lock.fileno()
+clone_file = lambda source, target, **kwargs: bool(shutil.copy2(source, target))
+manual = manifest_path.parent / 'jones-manual-installs'
+chain = ['w1', 'w2', 'w3', 'x']
+W = {name: str(index + 1) * 64 for index, name in enumerate(chain)}
+def manifest_for(name):
+    return dict(base, generation=W[name], transactionId='manual-' + W[name]) if name else dict(base, generation='bootstrap', transactionId='bootstrap')
+def prior_of(name):
+    index = chain.index(name)
+    return chain[index - 1] if index else None
+def previous_of(name):
+    return pathlib.Path(str(app) + '.jones-previous-' + manifest_for(prior_of(name))['generation'])
+def make_bundle(path, size=1000):
+    (path / 'Contents' / 'MacOS').mkdir(parents=True)
+    (path / 'Contents' / 'MacOS' / 'Jones').write_bytes(b'x' * size)
+    versions = path / 'Contents' / 'Frameworks' / 'F.framework' / 'Versions'
+    (versions / 'A').mkdir(parents=True)
+    (versions / 'A' / 'F').write_bytes(b'f')
+    (versions / 'Current').symlink_to('A')
+    return path
+def stamp(name, at):
+    receipt = manual / W[name] / 'receipt.json'
+    os.utime(receipt, ns=(at, at))
+def rewrite(name, **fields):
+    receipt = manual / W[name] / 'receipt.json'
+    at = receipt.stat().st_mtime_ns
+    durable(receipt, dict(read(receipt), **fields)); os.utime(receipt, ns=(at, at))
+def install(name, at):
+    expected = manifest_for(prior_of(name))
+    directory = manual / W[name]
+    directory.mkdir(parents=True)
+    pair_state(expected, directory / 'previous-pair')
+    durable(directory / 'receipt.json', {'protocol': 1, 'operation': 'manual-install', 'transactionId': W[name], 'phase': 'launched',
+            'originalManifest': json.dumps(expected), 'pairedState': str(directory / 'previous-pair'),
+            'incomingBundle': str(app) + '.jones-incoming-' + W[name], 'previousBundle': str(previous_of(name))})
+    stamp(name, at)
+    make_bundle(previous_of(name))
+make_bundle(app)
+for index, name in enumerate(chain): install(name, (index + 1) * 10 ** 18)
+durable(manifest_path, manifest_for('x'))
+def enable_retire():
+    durable(live / 'settings.json', {'storageCleanup': {'installRetention': 'retire'}})
+def retire_database(name):
+    selection = ['manual:' + W[name]]
+    ready = database_retirement_command(False, selection)
+    assert ready['status'] == 'ready', ready
+    assert database_retirement_command(True, selection, ready['planSha256'])['status'] == 'retired'
+def bundle_ids(plan): return sorted(value['transactionId'] for value in plan['bundleCandidates'])
+def tree():
+    return {str(p.relative_to(root)): (p.lstat().st_mode, p.lstat().st_ino, p.lstat().st_size, p.lstat().st_mtime_ns)
+            for p in [root] + sorted(root.rglob('*'))}
+`;
+async function lineagePython(body) {
+  await fixture(async (root) => {
+    NodeChildProcess.execFileSync("python3", ["-B", "-", root], {
+      input: `${definitions}\n${lineageSeed}\n${body}\n`,
+      encoding: "utf8",
+      timeout: 30000,
+    });
+  });
+}
+
+NodeTest.test(
+  "R1: superseded lineage bundles retire with markers; the newest rollback pair stays",
+  () =>
+    lineagePython(String.raw`
+retire_database('w2')
+(manual / W['w3'] / 'previous-pair' / 'pair.json').unlink()
+receipts = {name: (manual / W[name] / 'receipt.json').read_bytes() for name in chain}
+plan = install_retention_plan()
+assert plan['rollbackAnchor'] == 'manual-' + W['x'], plan['rollbackAnchor']
+assert plan['keep'] == sorted(W.values()) and plan['candidates'] == [], plan
+assert bundle_ids(plan) == sorted(W[name] for name in ('w1', 'w2', 'w3')), plan['bundleCandidates']
+assert {value['path'] for value in plan['bundleCandidates']} == {str(previous_of(name)) for name in ('w1', 'w2', 'w3')}
+assert all(value['bytes'] == 1001 for value in plan['bundleCandidates']), plan['bundleCandidates']
+assert plan['preservedBundles'] == [] and plan['databaseCandidates'] == ['manual:' + W['w1']], plan
+assert install_retention_summary()['status'] == 'proposed'
+try: apply_install_retention(plan)
+except RuntimeError: pass
+else: raise AssertionError('propose mode removed a bundle')
+assert all(previous_of(name).exists() for name in chain)
+enable_retire()
+plan = install_retention_plan()
+result = apply_install_retention(plan)
+assert sorted(result['bundles']) == bundle_ids(plan) and result['transactions'] == [], result
+assert result['reclaimedBundleBytes'] == 3003, result
+for name in ('w1', 'w2', 'w3'):
+    assert not os.path.lexists(previous_of(name)), name
+    marker = read(manual / W[name] / MANUAL_BUNDLE_RETIREMENT)
+    assert marker['effect'] == 'previous-bundle-retired' and marker['path'] == str(previous_of(name)), marker
+    assert read(manifest_path.parent / 'jones-install-retention' / (W[name] + '.previous-bundle.json'))['status'] == 'removed'
+for name in chain:
+    assert (manual / W[name] / 'receipt.json').read_bytes() == receipts[name], name
+assert (previous_of('x') / 'Contents' / 'MacOS' / 'Jones').read_bytes() == b'x' * 1000
+assert (app / 'Contents' / 'MacOS' / 'Jones').exists()
+assert (manual / W['x'] / 'previous-pair' / 'state.sqlite').exists() and (manual / W['w1'] / 'previous-pair' / 'state.sqlite').exists()
+plan = install_retention_plan()
+assert plan['bundleCandidates'] == [] and plan['candidates'] == [] and plan['databaseCandidates'] == ['manual:' + W['w1']], plan
+retire_database('w1')
+assert (manual / W['x'] / 'previous-pair' / 'state.sqlite').exists()
+plan = install_retention_plan()
+assert plan['databaseCandidates'] == [] and install_retention_summary()['status'] == 'clean', plan
+before = tree()
+assert apply_install_retention(plan) == {'protocol': 1, 'operation': 'install-retention', 'status': 'removed', 'transactions': [], 'bundles': [], 'reclaimedBundleBytes': 0}
+assert tree() == before and install_retention_plan() == plan
+`),
+);
+
+NodeTest.test(
+  "R1: a newest rollback pair without pair.json, or a newer pairless receipt, holds",
+  () =>
+    lineagePython(String.raw`
+enable_retire()
+before = tree()
+pair = manual / W['x'] / 'previous-pair' / 'pair.json'
+pair.rename(root / 'saved-pair')
+held = propose_install_retention()
+assert held['status'] == 'held' and held['reason'] == 'Completed manual receipt lacks its recovery pair; preserved.', held
+assert install_retention_summary()['status'] == 'held'
+(root / 'saved-pair').rename(pair)
+(manual / W['w3'] / 'previous-pair' / 'pair.json').unlink()
+stamp('w3', 5 * 10 ** 18)
+assert propose_install_retention()['status'] == 'held'
+stamp('w3', 3 * 10 ** 18)
+durable(manifest_path, dict(manifest_for('x'), transactionId='bootstrap', generation='bootstrap'))
+assert propose_install_retention()['status'] == 'held'
+durable(manifest_path, manifest_for('x'))
+assert bundle_ids(install_retention_plan()) == sorted(W[name] for name in ('w1', 'w2', 'w3'))
+assert all(previous_of(name).exists() for name in chain)
+`),
+);
+
+NodeTest.test("R1: unresolved holds and active pins keep their bundles and database copies", () =>
+  lineagePython(String.raw`
+enable_retire()
+rewrite('w2', recoveryReserveCleanup='held')
+durable(manifest_path.parent / 'jones-updates' / 'staging' / 'selection.json', {'active': manifest_for('w1')})
+plan = install_retention_plan()
+assert bundle_ids(plan) == [W['w3']] and plan['databaseCandidates'] == ['manual:' + W['w3']], plan
+pinned = manifest_path.parent / 'jones-updates' / 'attempt-selections' / 'attempt.json'
+durable(pinned, {'expected': manifest_for('w3')})
+(manual / W['w3'] / 'previous-pair' / 'pair.json').rename(root / 'saved-pair')
+assert propose_install_retention()['reason'] == 'Completed manual receipt lacks its recovery pair; preserved.'
+(root / 'saved-pair').rename(manual / W['w3'] / 'previous-pair' / 'pair.json')
+pinned.unlink()
+result = apply_install_retention(install_retention_plan())
+assert result['bundles'] == [W['w3']], result
+assert previous_of('w1').exists() and previous_of('w2').exists() and previous_of('x').exists()
+assert not previous_of('w3').exists()
+plan = install_retention_plan()
+assert plan['bundleCandidates'] == [] and plan['databaseCandidates'] == ['manual:' + W['w3']], plan
+`),
+);
+
+NodeTest.test("R1: bundle drift after approval holds without removing anything", () =>
+  lineagePython(String.raw`
+enable_retire()
+plan = install_retention_plan()
+(previous_of('w1') / 'Contents' / 'extra').write_bytes(b'late')
+try: apply_install_retention(plan)
+except RuntimeError as error: assert 'changed' in str(error), error
+else: raise AssertionError('drifted bundle was removed')
+assert all(previous_of(name).exists() for name in chain)
+assert not (manifest_path.parent / 'jones-install-retention').exists()
+os.link(previous_of('w2') / 'Contents' / 'MacOS' / 'Jones', root / 'hard-link')
+plan = install_retention_plan()
+assert bundle_ids(plan) == sorted([W['w1'], W['w3']]), plan['bundleCandidates']
+assert [value['reason'] for value in plan['preservedBundles']] == ['unknown-previous-bundle'], plan['preservedBundles']
+`),
+);
+
+NodeTest.test("R1: actual CLI retirement is exact-plan, idempotent and reports holds as JSON", () =>
+  fixture(async (root) => {
+    const helper = NodePath.join(root, "helper.py");
+    const platformGuard =
+      "\nif sys.platform != 'darwin': raise SystemExit('The Jones native helper requires macOS.')\n";
+    NodeAssert.strict.equal(jonesNativeHelperSource.split(platformGuard).length, 2);
+    await NodeFSP.writeFile(helper, jonesNativeHelperSource.replace(platformGuard, "\n"));
+    NodeChildProcess.execFileSync("python3", ["-B", "-", root, helper], {
+      input:
+        `${definitions}\n${lineageSeed}\n` +
+        String.raw`
+helper = sys.argv[2]
+enable_retire()
+lock.close()
+command = [sys.executable, '-B', helper, '--manifest', str(manifest_path)]
+def cli(*args):
+    value = subprocess.run(command + list(args), capture_output=True, text=True, timeout=20)
+    assert value.returncode == 0, value.stderr
+    return json.loads(value.stdout)
+plan_path = manifest_path.parent / 'jones-install-retention-plan.json'
+plan = cli('--inspect-install-retention')
+assert read(plan_path) == plan and len(plan['bundleCandidates']) == 3
+held = cli('--retire-install-retention', str(plan_path), '--plan-sha256', '0' * 64)
+assert held['status'] == 'held' and 'approval changed' in held['reason'], held
+assert all(previous_of(name).exists() for name in chain)
+result = cli('--retire-install-retention', str(plan_path), '--plan-sha256', digest(plan_path))
+assert result['status'] == 'removed' and len(result['bundles']) == 3, result
+assert previous_of('x').exists() and not any(previous_of(name).exists() for name in ('w1', 'w2', 'w3'))
+stale = cli('--retire-install-retention', str(plan_path), '--plan-sha256', digest(plan_path))
+assert stale['status'] == 'held', stale
+plan = cli('--inspect-install-retention')
+assert plan['bundleCandidates'] == [] and plan['databaseCandidates'] == ['manual:' + W[name] for name in ('w1', 'w2', 'w3')], plan['databaseCandidates']
+again = cli('--retire-install-retention', str(plan_path), '--plan-sha256', digest(plan_path))
+assert again['status'] == 'removed' and again['bundles'] == [] and again['transactions'] == [], again
+doctor = cli('--install-doctor')
+assert doctor['installRetention']['pending'] == {'receipts': 0, 'bundles': 0, 'databaseSnapshots': 3}, doctor['installRetention']
+`,
+      encoding: "utf8",
+      timeout: 60000,
+    });
+  }),
+);
+
+NodeTest.test("R1: automatic bounded GC retires through the real helper, then is a no-op", () =>
+  fixture(async (root) => {
+    const helper = NodePath.join(root, "helper.py");
+    const platformGuard =
+      "\nif sys.platform != 'darwin': raise SystemExit('The Jones native helper requires macOS.')\n";
+    await NodeFSP.writeFile(helper, jonesNativeHelperSource.replace(platformGuard, "\n"));
+    NodeChildProcess.execFileSync("python3", ["-B", "-", root], {
+      input: `${definitions}\n${lineageSeed}\nlock.close()\n`,
+      encoding: "utf8",
+      timeout: 30000,
+    });
+    const manifestPath = NodePath.join(root, "runtime", "jones-active-install.json");
+    const calls = [];
+    const run = (args) => {
+      calls.push(args[0]);
+      return new Promise((resolve, reject) =>
+        NodeChildProcess.execFile(
+          "python3",
+          ["-B", helper, "--manifest", manifestPath, ...args],
+          { encoding: "utf8", timeout: 60000 },
+          (error, stdout) => (error ? reject(error) : resolve(stdout)),
+        ),
+      );
+    };
+    const gc = () => runBoundedInstallRetention({ manifestPath, helper: run });
+    const previous = (id) => NodePath.join(root, `Jones Code.app.jones-previous-${id}`);
+    const ids = ["1", "2", "3", "4"].map((digit) => digit.repeat(64));
+    const exists = (path) =>
+      NodeFSP.lstat(path).then(
+        () => true,
+        () => false,
+      );
+
+    const proposed = await gc();
+    NodeAssert.strict.equal(proposed.status, "proposed");
+    NodeAssert.strict.deepEqual(proposed.pending, {
+      receipts: 0,
+      bundles: 3,
+      databaseSnapshots: 3,
+    });
+    NodeAssert.strict.deepEqual(calls, ["--inspect-install-retention"]);
+    NodeAssert.strict.ok(await exists(previous("bootstrap")));
+
+    await NodeFSP.writeFile(
+      NodePath.join(root, "userdata", "settings.json"),
+      JSON.stringify({ storageCleanup: { installRetention: "retire" } }),
+      { mode: 0o600 },
+    );
+    calls.length = 0;
+    const retired = await gc();
+    NodeAssert.strict.equal(retired.status, "retired", JSON.stringify(retired));
+    NodeAssert.strict.deepEqual([...retired.retiredBundles].sort(), ids.slice(0, 3));
+    NodeAssert.strict.deepEqual(
+      retired.retiredDatabaseSnapshots,
+      ids.slice(0, 3).map((id) => `manual:${id}`),
+    );
+    NodeAssert.strict.equal(retired.reclaimedBundleBytes, 3003);
+    NodeAssert.strict.ok(retired.reclaimedDatabaseBytes > 0);
+    NodeAssert.strict.deepEqual(retired.pending, { receipts: 0, bundles: 0, databaseSnapshots: 0 });
+    for (const id of ["bootstrap", ids[0], ids[1]])
+      NodeAssert.strict.equal(await exists(previous(id)), false);
+    NodeAssert.strict.ok(await exists(previous(ids[2])), "the newest rollback app stays");
+    NodeAssert.strict.ok(
+      await exists(
+        NodePath.join(
+          root,
+          "runtime",
+          "jones-manual-installs",
+          ids[3],
+          "previous-pair",
+          "state.sqlite",
+        ),
+      ),
+      "the newest rollback database stays",
+    );
+    await recordInstallRetentionReport(manifestPath, retired, "2026-12-05T00:00:00.000Z");
+    const status = JSON.parse(
+      await NodeFSP.readFile(NodePath.join(root, "runtime", INSTALL_RETENTION_STATUS_FILE), "utf8"),
+    );
+    NodeAssert.strict.equal(status.status, "retired");
+
+    calls.length = 0;
+    const again = await gc();
+    NodeAssert.strict.equal(again.status, "clean");
+    NodeAssert.strict.deepEqual(calls, ["--inspect-install-retention"]);
+
+    await NodeFSP.rename(
+      NodePath.join(root, "runtime", "jones-manual-installs", ids[3], "previous-pair", "pair.json"),
+      NodePath.join(root, "saved-pair.json"),
+    );
+    calls.length = 0;
+    const held = await gc();
+    NodeAssert.strict.equal(held.status, "held");
+    NodeAssert.strict.match(held.reason, /lacks its recovery pair/);
+    NodeAssert.strict.deepEqual(calls, ["--inspect-install-retention"]);
+    NodeAssert.strict.ok(await exists(previous(ids[2])));
   }),
 );

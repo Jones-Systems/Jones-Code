@@ -1803,7 +1803,10 @@ def inspect_recovery(active, handle, selection_path, selection_sha256):
         clone = {'status': 'unsupported', 'reason': 'No existing state to back up; no clone choice is available.'} if first_install else strict_recovery_probe(state, recovery)
         if read(manifest_path) != active or selection_binding(active, handle, selection_path, selection_sha256)[2] != raw:
             raise RuntimeError('Native selection or generation changed during recovery inspection.')
-        return {'protocol': 1, 'firstInstall': first_install, 'stateBytes': state_bytes, 'candidateBytes': candidate_bytes, 'volumes': list(requirements.values()), 'clone': clone}
+        result = {'protocol': 1, 'firstInstall': first_install, 'stateBytes': state_bytes, 'candidateBytes': candidate_bytes, 'volumes': list(requirements.values()), 'clone': clone}
+        warning = storage_capacity_warning(list(requirements.items()), candidate_bytes, app_parent.stat().st_dev)
+        if warning is not None: result['warning'] = warning
+        return result
     finally:
         for descriptor in descriptors: os.close(descriptor)
 
@@ -2495,6 +2498,54 @@ def database_retirement_command(execute, snapshots, plan_sha=None):
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, SelectionRefused) as error:
         return dict(result, status='uncertain' if execute and affected else 'refused', reason=error.reason if isinstance(error, SelectionRefused) else 'plan-changed')
 
+# Bounded retention floor: the active install, its newest verified rollback pair
+# and every unresolved pin. Older superseded launched receipts stay as lineage;
+# only their external previous bundle and database copy become retirable.
+MANUAL_BUNDLE_RETIREMENT = 'previous-bundle-retirement.json'
+# Plan fields that describe later work; a whole-receipt removal never acts on them.
+RETENTION_DERIVED = ('bundleCandidates', 'preservedBundles', 'databaseCandidates')
+
+def retention_bundle_inventory(path, identity):
+    # Read-only proof that remove_retention_tree(links=True) can remove every entry.
+    if retention_identity(path) != identity: raise RuntimeError('Superseded bundle identity changed; preserved.')
+    total, count, pending = 0, 0, [(path, 0)]
+    while pending:
+        directory, depth = pending.pop()
+        if depth > 32: raise RuntimeError('Superseded bundle depth exceeds its bound; preserved.')
+        names = sorted(os.listdir(directory))
+        if len(names) > 10000: raise RuntimeError('Superseded bundle directory exceeds its bound; preserved.')
+        for name in names:
+            count += 1
+            if count > 200000: raise RuntimeError('Superseded bundle exceeds its file-count bound; preserved.')
+            child = directory / name
+            info = child.lstat()
+            if info.st_dev != identity[0] or info.st_uid != os.getuid(): raise RuntimeError('Superseded bundle ownership changed; preserved.')
+            if stat.S_ISDIR(info.st_mode): pending.append((child, depth + 1))
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1: total += info.st_size
+            elif not stat.S_ISLNK(info.st_mode): raise RuntimeError('Superseded bundle holds a hard link or special file; preserved.')
+    return {'bytes': total, 'entries': count}
+
+def manual_bundle_retirement(directory, identifier, receipt):
+    path = directory / MANUAL_BUNDLE_RETIREMENT
+    if not os.path.lexists(path): return None
+    value, raw, _ = bounded_native_json(path)
+    if (value.get('protocol') != 1 or value.get('operation') != 'install-retention' or value.get('effect') != 'previous-bundle-retired'
+            or value.get('transactionId') != identifier or value.get('path') != receipt.get('previousBundle')):
+        raise RuntimeError('Unknown previous bundle retirement; retention held.')
+    return hashlib.sha256(raw).hexdigest()
+
+def retention_candidates(records, keep, bundles):
+    # A receipt keeps its directory until its external bundle is retired first,
+    # so the bundle is never orphaned by removing the receipt that binds it.
+    pending = {value['transactionId'] for value in bundles}
+    return [value for value in records if value['transactionId'] not in keep and value['transactionId'] not in pending]
+
+def retention_core(plan):
+    return {key: value for key, value in plan.items() if key not in RETENTION_DERIVED}
+
+def retention_overlaps(left, right):
+    return left == right or left.startswith(right + os.sep) or right.startswith(left + os.sep)
+
 def install_retention_plan(in_progress=None, retiring=None):
     require_retention_exclusion()
     database_retirement_pending()
@@ -2512,6 +2563,7 @@ def install_retention_plan(in_progress=None, retiring=None):
     if mode not in ('propose', 'retire'): raise RuntimeError('Unknown install retention setting; preserved.')
     root = manifest_path.parent / 'jones-manual-installs'
     records, snapshots, roots, failed = {}, [], set(), []
+    pairless, launched_at = set(), {}
     if root.exists() or root.is_symlink():
         root_identity = retention_identity(root)
         entries = sorted(root.iterdir())
@@ -2521,7 +2573,7 @@ def install_retention_plan(in_progress=None, retiring=None):
             if len(identifier) != 64 or any(c not in '0123456789abcdef' for c in identifier):
                 raise RuntimeError('Unknown manual recovery entry; retention held.')
             identity = retention_identity(directory)
-            if set(child.name for child in directory.iterdir() if not (child.name.startswith(MANUAL_EVIDENCE) and os.path.lexists(directory / MANUAL_ABORT))) - {'receipt.json', 'previous-pair', 'recovery-reserve.bin', 'recovery-journal-reserve.bin', 'manual-install.log', MANUAL_ABORT}:
+            if set(child.name for child in directory.iterdir() if not (child.name.startswith(MANUAL_EVIDENCE) and os.path.lexists(directory / MANUAL_ABORT))) - {'receipt.json', 'previous-pair', 'recovery-reserve.bin', 'recovery-journal-reserve.bin', 'manual-install.log', MANUAL_ABORT, MANUAL_BUNDLE_RETIREMENT}:
                 raise RuntimeError('Unknown manual recovery payload; retention held.')
             receipt_path = directory / 'receipt.json'
             try:
@@ -2543,10 +2595,15 @@ def install_retention_plan(in_progress=None, retiring=None):
                 if database_marker_state(pair_path.parent, 'manual', identifier, pair_raw) == 'retired':
                     database_marker_sha = digest(pair_path.parent / DATABASE_RETIREMENT_MARKER)
             elif receipt.get('phase') == 'launched':
-                raise RuntimeError('Completed manual receipt lacks its recovery pair; preserved.')
+                # Decided after the closure: only a superseded receipt may lack its pair.
+                pairless.add('manual-' + identifier)
+            bundle_marker_sha = manual_bundle_retirement(directory, identifier, receipt)
             snapshots.append({'transactionId': identifier, 'identity': identity, 'receiptIdentity': [receipt_info.st_dev, receipt_info.st_ino],
-                              'receiptSha256': hashlib.sha256(raw).hexdigest(), 'pairIdentity': pair_identity, 'pairSha256': pair_digest, 'databaseMarkerSha256': database_marker_sha})
+                              'receiptSha256': hashlib.sha256(raw).hexdigest(), 'receiptMtimeNs': receipt_info.st_mtime_ns,
+                              'pairIdentity': pair_identity, 'pairSha256': pair_digest, 'databaseMarkerSha256': database_marker_sha,
+                              'bundleRetirementSha256': bundle_marker_sha})
             records['manual-' + identifier] = {'receipt': receipt, 'pair': pair}
+            launched_at['manual-' + identifier] = receipt_info.st_mtime_ns
             if receipt.get('phase') != 'launched' or receipt.get('recoveryReserveCleanup') == 'held': roots.add('manual-' + identifier)
             if receipt.get('phase') in ('held', 'failed'):
                 failed.append((receipt_path.stat().st_mtime_ns, identifier))
@@ -2565,12 +2622,13 @@ def install_retention_plan(in_progress=None, retiring=None):
                 for value in (record['receipt'] if identifier.startswith('manual-') else record['journal.json'],)
                 for field in ('incomingBundle', 'previousBundle') if isinstance(value.get(field), str)]
     roots.update(retention_references(active, records, stores, payloads))
-    superseded = manifest_path.with_name(manifest_path.name + '.superseded')
-    bindings = []
-    if superseded.exists() or superseded.is_symlink():
-        value, raw, _ = bounded_native_json(superseded)
+    superseded_manifest = manifest_path.with_name(manifest_path.name + '.superseded')
+    bindings, protected_apps = [], [active.get('appPath')]
+    if superseded_manifest.exists() or superseded_manifest.is_symlink():
+        value, raw, _ = bounded_native_json(superseded_manifest)
         roots.update(retention_references(value, records, stores, payloads))
         bindings.append(hashlib.sha256(raw).hexdigest())
+        protected_apps.append(value.get('appPath'))
     for name in ('staging', 'attempt-selections'):
         reference_root = manifest_path.parent / 'jones-updates' / name
         if not reference_root.exists() and not reference_root.is_symlink(): continue
@@ -2607,14 +2665,77 @@ def install_retention_plan(in_progress=None, retiring=None):
     manual_keep = {identifier for identifier in closure(roots | set(warm_records)) if identifier.startswith('manual-')}
     warm_keep = sorted(identifier for identifier in closure(roots | manual_keep) if not identifier.startswith('manual-'))
     keep = sorted(identifier.removeprefix('manual-') for identifier in manual_keep)
+    # Recovery material (pair state and previous bundle) stays for every direct pin:
+    # the active install's own record, unresolved receipts, selections, the
+    # superseded manifest and one hop from every retained warm transaction.
+    material = set(roots)
+    for identifier, record in warm_records.items():
+        material.add(identifier)
+        material.update(retention_references(record, records, stores, payloads))
+    anchor, anchor_at = active.get('transactionId'), None
+    if isinstance(anchor, str) and anchor in records:
+        if anchor.startswith('manual-'):
+            if records[anchor]['pair'] is not None: anchor_at = launched_at[anchor]
+        elif records[anchor]['journal.json'].get('phase') == 'resumed' and 'previous-pair/pair.json' in records[anchor]:
+            anchor_at = (transactions / anchor / 'journal.json').stat().st_mtime_ns
+    def superseded(identifier):
+        # Strictly older than the intact newest rollback pair and never pinned.
+        receipt = records[identifier]['receipt']
+        return (anchor_at is not None and identifier != anchor and identifier not in material and receipt.get('phase') == 'launched'
+                and receipt.get('recoveryReserveCleanup') != 'held' and launched_at[identifier] < anchor_at)
+    for identifier in sorted(pairless):
+        if not superseded(identifier): raise RuntimeError('Completed manual receipt lacks its recovery pair; preserved.')
+    retired_bundle = {'manual-' + value['transactionId']: value['bundleRetirementSha256'] for value in snapshots}
+    claims, protected = {}, [value for value in protected_apps if isinstance(value, str)]
+    for identifier, record in records.items():
+        value = record['receipt'] if identifier.startswith('manual-') else record['journal.json']
+        for field in ('incomingBundle', 'previousBundle'):
+            if not isinstance(value.get(field), str): continue
+            if field == 'previousBundle' and identifier.startswith('manual-') and superseded(identifier):
+                if retired_bundle[identifier] is None: claims.setdefault(value[field], []).append(identifier)
+            else: protected.append(value[field])
+    app_path = active.get('appPath')
+    receipt_digests = {'manual-' + value['transactionId']: value['receiptSha256'] for value in snapshots}
+    bundle_candidates, preserved = [], []
+    for path_text, owners in sorted(claims.items()):
+        if not os.path.lexists(path_text): continue
+        identifier = owners[0]
+        try: expected = json.loads(records[identifier]['receipt'].get('originalManifest', 'null'))
+        except ValueError: expected = None
+        reason, identity, inventory = None, None, None
+        if len(owners) != 1: reason = 'shared-previous-bundle'
+        elif (not isinstance(app_path, str) or not isinstance(expected, dict) or expected.get('appPath') != app_path or not isinstance(expected.get('generation'), str)
+              or path_text != str(pathlib.Path(app_path).with_name(pathlib.Path(app_path).name + '.jones-previous-' + expected['generation']))):
+            reason = 'unbound-previous-bundle'
+        elif any(retention_overlaps(path_text, value) for value in protected): reason = 'protected-previous-bundle'
+        else:
+            try:
+                identity = retention_identity(pathlib.Path(path_text))
+                inventory = retention_bundle_inventory(pathlib.Path(path_text), identity)
+            except (OSError, RuntimeError): reason = 'unknown-previous-bundle'
+        if reason is not None:
+            preserved.append({'transactionId': identifier.removeprefix('manual-'), 'path': path_text, 'reason': reason})
+            continue
+        bundle_candidates.append({'transactionId': identifier.removeprefix('manual-'), 'path': path_text, 'identity': identity,
+                                  'bytes': inventory['bytes'], 'entries': inventory['entries'], 'receiptSha256': receipt_digests[identifier]})
+    database_candidates = []
+    for value in snapshots:
+        identifier = 'manual-' + value['transactionId']
+        pair = records[identifier]['pair']
+        if identifier not in manual_keep or pair is None or value['databaseMarkerSha256'] is not None or not superseded(identifier): continue
+        files = pair.get('files')
+        if isinstance(files, dict) and any(files.get(suffix) is True for suffix in DATABASE_SUFFIXES):
+            database_candidates.append('manual:' + value['transactionId'])
     snapshot = {'manifestSha256': hashlib.sha256(manifest_raw).hexdigest(), 'manifestIdentity': [manifest_info.st_dev, manifest_info.st_ino],
                 'settingsSha256': settings_sha, 'rootIdentity': root_identity,
                 'records': snapshots, 'bindings': bindings, 'warmRecords': warm_snapshot, 'warmKeep': warm_keep, 'keep': keep}
     return {'protocol': 1, 'operation': 'install-retention', 'mode': mode,
             'execution': 'exact-plan-approval-required' if mode == 'retire' else 'proposal-only',
             'snapshot': snapshot, 'closureGeneration': retirement_digest(snapshot),
-            'keep': sorted(keep), 'candidates': [value for value in snapshots if value['transactionId'] not in keep],
-            'externalBundles': 'held-uninventoried-consumers'}
+            'keep': sorted(keep), 'candidates': retention_candidates(snapshots, keep, bundle_candidates),
+            'rollbackAnchor': anchor if anchor_at is not None else None,
+            'bundleCandidates': bundle_candidates, 'preservedBundles': preserved, 'databaseCandidates': database_candidates,
+            'externalBundles': 'superseded-manual-previous-bundles'}
 
 def require_retention_exclusion():
     if not globals().get('retention_exclusion_held', False):
@@ -2659,22 +2780,66 @@ def remove_retention_tree(path, identity, links=False):
         sync_parent(path)
     finally: os.close(descriptor)
 
+def retention_after_bundle(plan, candidate, marker_sha):
+    records = [dict(value, bundleRetirementSha256=marker_sha) if value['transactionId'] == candidate['transactionId'] else value
+               for value in plan['snapshot']['records']]
+    snapshot = dict(plan['snapshot'], records=records)
+    bundles = [value for value in plan['bundleCandidates'] if value != candidate]
+    return dict(plan, snapshot=snapshot, closureGeneration=retirement_digest(snapshot), bundleCandidates=bundles,
+                candidates=retention_candidates(records, plan['keep'], bundles))
+
 def apply_install_retention(plan):
     require_retention_exclusion()
     if plan.get('mode') != 'retire': raise RuntimeError('Propose mode cannot remove install material.')
     # Every candidate gets its own fresh closure/identity comparison. Publication
     # of an intent precedes effects; any failure holds instead of replaying it.
     expected = plan
-    removed = []
+    removed, bundles, reclaimed = [], [], 0
+    audit = manifest_path.parent / 'jones-install-retention'
+    manual = manifest_path.parent / 'jones-manual-installs'
+    # Superseded external bundles go first, while their receipts still bind them.
+    for candidate in plan.get('bundleCandidates', []):
+        current = install_retention_plan()
+        if current != expected or candidate not in current['bundleCandidates']:
+            raise RuntimeError('Retention closure generation or bundle candidate changed.')
+        audit.mkdir(mode=0o700, exist_ok=True)
+        retention_identity(audit)
+        marker = audit / (candidate['transactionId'] + '.previous-bundle.json')
+        directory = manual / candidate['transactionId']
+        _, receipt_raw, _ = bounded_native_json(directory / 'receipt.json')
+        if hashlib.sha256(receipt_raw).hexdigest() != candidate['receiptSha256']:
+            raise RuntimeError('Retention receipt changed before intent publication.')
+        intent = {'protocol': 1, 'status': 'intent', 'effect': 'previous-bundle', 'candidate': candidate, 'closureGeneration': current['closureGeneration']}
+        durable(marker, intent, True)
+        try:
+            if install_retention_plan((marker, intent)) != current:
+                raise RuntimeError('Retention closure changed immediately before bundle removal.')
+            path = pathlib.Path(candidate['path'])
+            if retention_bundle_inventory(path, candidate['identity']) != {'bytes': candidate['bytes'], 'entries': candidate['entries']}:
+                raise RuntimeError('Superseded bundle changed immediately before removal.')
+            remove_retention_tree(path, candidate['identity'], links=True)
+            # The receipt stays as lineage; this marker records what was reclaimed.
+            sidecar = directory / MANUAL_BUNDLE_RETIREMENT
+            durable(sidecar, {'protocol': 1, 'operation': 'install-retention', 'effect': 'previous-bundle-retired',
+                              'transactionId': candidate['transactionId'], 'path': candidate['path'], 'identity': candidate['identity'],
+                              'bytes': candidate['bytes'], 'receiptSha256': candidate['receiptSha256'],
+                              'closureGeneration': current['closureGeneration']}, True)
+            durable(marker, dict(intent, status='removed'))
+            bundles.append(candidate['transactionId'])
+            reclaimed += candidate['bytes']
+            expected = retention_after_bundle(expected, candidate, digest(sidecar))
+            if install_retention_plan() != expected: raise RuntimeError('Retention closure changed after bundle removal.')
+        except Exception:
+            durable(marker, dict(intent, status='held'))
+            raise
     for candidate in plan['candidates']:
         current = install_retention_plan()
         if current != expected or candidate not in current['candidates']:
             raise RuntimeError('Retention closure generation or candidate changed.')
-        audit = manifest_path.parent / 'jones-install-retention'
         audit.mkdir(mode=0o700, exist_ok=True)
         retention_identity(audit)
         marker = audit / (candidate['transactionId'] + '.json')
-        path = manifest_path.parent / 'jones-manual-installs' / candidate['transactionId']
+        path = manual / candidate['transactionId']
         retained_receipt, retained_raw, _ = bounded_native_json(path / 'receipt.json')
         if hashlib.sha256(retained_raw).hexdigest() != candidate['receiptSha256']:
             raise RuntimeError('Retention receipt changed before intent publication.')
@@ -2689,14 +2854,18 @@ def apply_install_retention(plan):
             remove_retention_tree(path, candidate['identity'])
             durable(marker, dict(intent, status='removed'))
             removed.append(candidate['transactionId'])
-            expected = dict(expected, candidates=[value for value in expected['candidates'] if value != candidate],
-                            snapshot=dict(expected['snapshot'], records=[value for value in expected['snapshot']['records'] if value != candidate]))
-            expected['closureGeneration'] = retirement_digest(expected['snapshot'])
-            if install_retention_plan() != expected: raise RuntimeError('Retention closure changed after removal.')
+            predicted = dict(expected, candidates=[value for value in expected['candidates'] if value != candidate],
+                             snapshot=dict(expected['snapshot'], records=[value for value in expected['snapshot']['records'] if value != candidate]))
+            predicted['closureGeneration'] = retirement_digest(predicted['snapshot'])
+            # Removing one receipt can only change what later passes may act on.
+            fresh = install_retention_plan()
+            if retention_core(fresh) != retention_core(predicted): raise RuntimeError('Retention closure changed after removal.')
+            expected = fresh
         except Exception:
             durable(marker, dict(intent, status='held'))
             raise
-    return {'protocol': 1, 'status': 'removed', 'transactions': removed}
+    return {'protocol': 1, 'operation': 'install-retention', 'status': 'removed', 'transactions': removed,
+            'bundles': bundles, 'reclaimedBundleBytes': reclaimed}
 
 def propose_install_retention():
     try:
@@ -2705,6 +2874,15 @@ def propose_install_retention():
         return plan
     except Exception as error:
         return {'protocol': 1, 'operation': 'install-retention', 'status': 'held', 'reason': str(error)}
+
+def install_retention_summary():
+    # Read-only report for the install doctor; it never changes the doctor's status.
+    try: plan = install_retention_plan()
+    except Exception as error: return {'status': 'held', 'reason': str(error)[:512]}
+    pending = {'receipts': len(plan['candidates']), 'bundles': len(plan['bundleCandidates']), 'databaseSnapshots': len(plan['databaseCandidates'])}
+    return {'status': 'clean' if not any(pending.values()) else 'retirable' if plan['mode'] == 'retire' else 'proposed',
+            'mode': plan['mode'], 'rollbackAnchor': plan['rollbackAnchor'], 'pending': pending,
+            'bundleBytes': sum(value['bytes'] for value in plan['bundleCandidates']), 'preservedBundles': len(plan['preservedBundles'])}
 
 # A held receipt remains an accurate history. Only this companion, committed after
 # proving the pre-swap invariants, classifies an interrupted attempt as aborted.
@@ -3265,7 +3443,7 @@ def install_doctor(fix=False):
             entry.update({'class': after['class'], 'reason': after['reason']})
     classes = {entry['class'] for entry in entries}
     status = 'held' if 'hold' in classes else 'fixable' if classes & {'abort-clean', 'roll-forward'} else 'clean'
-    return dict(result, status=status, transactions=entries)
+    return dict(result, status=status, transactions=entries, installRetention=install_retention_summary())
 
 def kernel_user_pids():
     import ctypes
@@ -3422,8 +3600,14 @@ def manual_install(plan_path, plan_sha256, apply=False, clone_required=False):
     plan, expected, manifest_raw, settle = manual_install_plan(plan_path, plan_sha256, clone_required)
     state_recovery = 'clone-required' if clone_required else 'clone-or-copy'
     if not apply:
+        # Inspection reports the exact budget the apply preflight will enforce.
+        recovery = manifest_path.parent / 'jones-manual-installs'
+        while not recovery.exists(): recovery = recovery.parent
+        try: storage = storage_budget(expected, plan['candidate'], recovery, clone_required)
+        except (OSError, RuntimeError, KeyError, TypeError) as error: storage = {'status': 'unknown', 'reason': str(error)[:512]}
         return {'protocol': 1, 'operation': 'manual-install', 'status': 'ready', 'pendingSettlements': settle,
-                'automaticContinuationRequested': False, 'sourceSha': plan['candidate']['sourceSha'], 'stateRecovery': state_recovery}
+                'automaticContinuationRequested': False, 'sourceSha': plan['candidate']['sourceSha'], 'stateRecovery': state_recovery,
+                'storage': storage}
     # Earlier pre-swap aborts are settled before this attempt creates any record.
     for item in settle: manual_settle_abort(manifest_path.parent / 'jones-manual-installs' / item['transactionId'], 'manual-install-preflight')
     transaction_id = uuid.uuid4().hex + uuid.uuid4().hex
@@ -3698,10 +3882,15 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         print(json.dumps(install_doctor(args.fix)))
         raise SystemExit(0)
     if args.retire_install_retention:
-        plan, raw, _ = bounded_native_json(pathlib.Path(args.retire_install_retention))
-        if hashlib.sha256(raw).hexdigest() != args.plan_sha256:
-            raise SystemExit('Exact retention plan approval changed; preserved.')
-        print(json.dumps(apply_install_retention(plan)))
+        # A hold is a normal, reportable outcome: automatic callers never parse tracebacks.
+        try:
+            plan, raw, _ = bounded_native_json(pathlib.Path(args.retire_install_retention))
+            if hashlib.sha256(raw).hexdigest() != args.plan_sha256:
+                raise RuntimeError('Exact retention plan approval changed; preserved.')
+            result = apply_install_retention(plan)
+        except Exception as error:
+            result = {'protocol': 1, 'operation': 'install-retention', 'status': 'held', 'reason': str(error) or type(error).__name__}
+        print(json.dumps(result))
         raise SystemExit(0)
     active = read(manifest_path)
     if active.get('protocol') != PROTOCOL or active.get('owner') != 'desktop':

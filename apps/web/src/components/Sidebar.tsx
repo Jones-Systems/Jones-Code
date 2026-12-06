@@ -56,7 +56,10 @@ import {
 import { usePersonalStatusSelection } from "../jones/workstreams/personalStatusFilter";
 import { placePersonalThread } from "../jones/workstreams/personalThreadPlacement";
 import { usePersonalWorkstreams } from "../state/workstreamsPersonal";
-import { personalThreadAssignmentMenu } from "../jones/workstreams/personalThreadAssignmentMenu";
+import {
+  personalThreadAssignmentMenu,
+  resolvePersonalWorkstreamMenuIcons,
+} from "../jones/workstreams/personalThreadAssignmentMenu";
 import { readThreadDragKeys } from "../jones/workstreams/personalThreadDrag";
 import { WorkstreamPicker } from "../jones/workstreams/WorkstreamPicker";
 import {
@@ -2988,6 +2991,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return thread ? [thread] : [];
       });
       const [firstThread, ...additionalThreads] = selectedThreads;
+      const workstreamIconImages =
+        workstreamsEnabled && firstThread
+          ? await resolvePersonalWorkstreamMenuIcons(visibleWorkstreamState, nameIconProjects)
+          : undefined;
       const assignmentMenu =
         workstreamsEnabled && firstThread
           ? personalThreadAssignmentMenu({
@@ -2997,6 +3004,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               additionalThreads,
               canOperate: () => canOperateThreads(selectedThreads),
               openPicker: () => setAssignmentPicker({ thread: firstThread, additionalThreads }),
+              ...(workstreamIconImages ? { iconImages: workstreamIconImages } : {}),
             })
           : undefined;
       const settlingThreads = selectedThreads.filter(
@@ -3352,6 +3360,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           threadRef.environmentId,
           AuthOrchestrationOperateScope,
         );
+        const workstreamIconImages = workstreamsEnabled
+          ? await resolvePersonalWorkstreamMenuIcons(visibleWorkstreamState, nameIconProjects)
+          : undefined;
         const assignmentMenu = workstreamsEnabled
           ? personalThreadAssignmentMenu({
               controller: workstreamController.controller,
@@ -3360,6 +3371,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               canOperate: () =>
                 readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope),
               openPicker: () => setAssignmentPicker({ thread }),
+              ...(workstreamIconImages ? { iconImages: workstreamIconImages } : {}),
             })
           : undefined;
         const threadWorkspacePath =
@@ -4663,6 +4675,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         {assignmentPicker !== null ? (
           <WorkstreamPicker
             controller={workstreamController.controller}
+            nameIconProjects={nameIconProjects}
             {...assignmentPicker}
             canOperate={() =>
               canOperateThreads([
