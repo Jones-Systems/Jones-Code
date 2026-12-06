@@ -52,6 +52,8 @@
     "apps/server/src/jones/cloud/qualifiedLauncher.test.ts",
     "apps/server/src/jones/cloud/qualifiedRuntime.test.ts",
     "apps/server/src/jones/cloud/qualifiedRuntime.ts",
+    "apps/server/src/jones/cloud/qualifiedTrialEvidence.test.ts",
+    "apps/server/src/jones/cloud/qualifiedTrialEvidence.ts",
     "apps/server/src/jones/cloud/stageStorage.ts",
     "apps/server/src/jones/cloud/qualifiedStartup.test.ts",
     "apps/server/src/jones/cloud/qualifiedStartup.ts",
@@ -493,6 +495,10 @@
     {
       "from": "apps/server/src/serviceLauncher.ts",
       "to": "apps/server/src/jones/cloud/qualifiedBackup.ts"
+    },
+    {
+      "from": "apps/server/src/serviceLauncher.ts",
+      "to": "apps/server/src/jones/cloud/qualifiedTrialEvidence.ts"
     },
     {
       "from": "apps/server/src/serviceLauncher.ts",

@@ -8,6 +8,10 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { discardResponseBody, responsePayloads } from "@t3tools/shared/mcpResponsePayloads";
+import {
+  boundSessionTermination,
+  drainInFlightRequests,
+} from "../jones/mcp/AcpMcpBridgeShutdown.ts";
 
 import {
   MCP_TOOL_EXPOSURE_HEADER,
@@ -167,11 +171,17 @@ export const mcpToolSession = (
   const terminate = Effect.suspend(() =>
     sessionId === null
       ? Effect.void
-      : Effect.tryPromise({
-          try: () =>
-            fetchImplementation(options.endpoint, { method: "DELETE", headers: headers() }),
-          catch: bridgeError,
-        }).pipe(Effect.flatMap(discardResponseBody), Effect.ignore),
+      : boundSessionTermination(
+          Effect.tryPromise({
+            try: (signal) =>
+              fetchImplementation(options.endpoint, {
+                method: "DELETE",
+                headers: headers(),
+                signal,
+              }),
+            catch: bridgeError,
+          }).pipe(Effect.flatMap(discardResponseBody)),
+        ),
   );
 
   // Registered before the handshake so a session the server opened is ended
@@ -359,7 +369,8 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       Stream.runForEach(dispatch),
       Effect.ignoreCause,
     );
-    yield* Fiber.awaitAll(running);
+    // The caller is gone once stdin closes, so a request that never completes cannot keep us alive.
+    yield* drainInFlightRequests(running);
   });
 }
 
