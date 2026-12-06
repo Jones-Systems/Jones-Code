@@ -7,7 +7,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
-import { deletePendingAttachment } from "../../assets/AttachmentUpload.ts";
+import {
+  deletePendingAttachment,
+  validateAttachmentUploadToken,
+} from "../../assets/AttachmentUpload.ts";
+import { AssetSigner } from "../../assets/AssetSigner.ts";
 import * as PendingUploadOwners from "../../assets/PendingUploadOwners.ts";
 import {
   parseThreadSegmentFromAttachmentId,
@@ -68,6 +72,25 @@ const make = Effect.gen(function* () {
         message: "Only the caller that prepared a pending upload can import it.",
       });
     }
+    const claims = yield* validateAttachmentUploadToken(input.bundle.uploadToken).pipe(
+      Effect.provideService(AssetSigner, signer),
+    );
+    if (
+      claims?.attachmentId !== input.bundle.attachmentId ||
+      claims.type !== "file" ||
+      claims.mimeType !== "application/x-git-bundle"
+    ) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "The move needs the signed upload token for its checkout bundle.",
+      });
+    }
+    if (!/^[a-f0-9]{32}$/u.test(input.handoffId)) {
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "The checkout bundle has an invalid move ID.",
+      });
+    }
     const bundlePath = resolveAttachmentPathById({
       attachmentsDir: config.attachmentsDir,
       attachmentId: input.bundle.attachmentId,
@@ -111,17 +134,15 @@ const make = Effect.gen(function* () {
             "This environment's worktree location is not usable. Fix it in Settings → Storage.",
         });
       }
-      // Thread worktree paths are stored trimmed, so the folder must not end in whitespace the branch
-      // keeps. A branch like "\u00a0.\u00a0" trims to ".", which would name the parent itself.
-      const trimmed = (input.bundle.branch ?? "").replace(/\//g, "-").trim();
-      const name = trimmed === "" || trimmed === "." ? `handoff-${input.handoffId}` : trimmed;
-      const preferred = path.join(parent, path.basename(input.repoRoot), name);
-      // An earlier move of the same branch may still have its checkout there.
-      const worktreePath = (yield* fileSystem
-        .exists(preferred)
-        .pipe(Effect.orElseSucceed(() => true)))
-        ? `${preferred}-${input.handoffId.slice(0, 8)}`
-        : preferred;
+      // Named by the move, not the branch, so a repeated move finds the checkout it already made.
+      const name = `handoff-${input.handoffId}`;
+      const worktreePath = path.join(parent, path.basename(input.repoRoot), name);
+      if (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true))) {
+        return yield* new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: "A checkout already sits where this one would go.",
+        });
+      }
       const applied = yield* git
         .apply({
           repoRoot: input.repoRoot,

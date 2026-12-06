@@ -61,6 +61,11 @@ const retried = {
   times: 5,
   while: (error: OrchestratorMcpFailure) => !isFinal(error),
 };
+const decodeSend = Schema.decodeUnknownEffect(OrchestratorMcpThreadSendInput);
+const encodeSend = Schema.encodeEffect(OrchestratorMcpThreadSendInput);
+const structuredOutputCapability = Schema.Struct({
+  features: Schema.Struct({ structuredWorkflowOutput: Schema.optional(Schema.Boolean) }),
+});
 
 type Service = WorkflowAgents["Service"];
 type Route = { readonly environmentId: EnvironmentId; readonly generation: string };
@@ -72,35 +77,30 @@ export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const journal = WorkflowAgentJournal.make(sql);
 
-  const callPeer = <S extends Schema.Decoder<unknown>>(
-    environment: string,
-    tool: string,
+  const read = <S extends Schema.Decoder<unknown>>(
+    route: Route,
+    tool: "t3_project_list" | "t3_thread_read" | "t3_thread_wait" | "orchestrator_capabilities",
     success: S,
     args: Record<string, unknown>,
   ) =>
-    peers.call({
-      environmentId: environment as EnvironmentId,
-      tool,
-      arguments: args,
-      limits: LIMITS,
-      success,
-    });
-
-  const refused = (environment: string, tool: string, error: OrchestratorMcpFailure) =>
-    `Environment ${environment} refused ${tool}: ${error.message}`;
-
-  const call = <S extends Schema.Decoder<unknown>>(
-    environment: string,
-    tool: string,
-    success: S,
-    args: Record<string, unknown>,
-  ) =>
-    callPeer(environment, tool, success, args).pipe(
-      Effect.retry(retried),
-      Effect.mapError(
-        (error) => new WorkflowAgentError({ reason: refused(environment, tool, error) }),
-      ),
-    );
+    peers
+      .call({
+        environmentId: route.environmentId,
+        expectedGeneration: route.generation,
+        tool,
+        arguments: args,
+        limits: LIMITS,
+        success,
+      })
+      .pipe(
+        Effect.retry(retried),
+        Effect.mapError(
+          (error) =>
+            new WorkflowAgentError({
+              reason: `Environment ${route.environmentId} refused ${tool}: ${error.message}`,
+            }),
+        ),
+      );
 
   const requireStructuredOutput = Effect.fn("WorkflowAgentLinks.requireStructuredOutput")(
     function* (route: Route, needsOutput: boolean) {
@@ -558,12 +558,12 @@ export const make = Effect.gen(function* () {
       if (waited.timedOut) continue;
       // The wait follows restart continuations, so the run it names may be a later one.
       const turnId = waited.runId ?? turn.turnId;
-      const read = yield* call(environment, "t3_thread_read", OrchestratorMcpThreadReadResult, {
+      const page = yield* read(route, "t3_thread_read", OrchestratorMcpThreadReadResult, {
         threadId: turn.threadId,
         limit: 1,
         runLimit: 50,
       });
-      const status = read.recentRuns.find((run) => run.runId === turnId)?.status;
+      const status = page.recentRuns.find((run) => run.runId === turnId)?.status;
       if (status === undefined) {
         return yield* new WorkflowAgentError({
           reason: `Thread ${turn.threadId} in ${environment} no longer lists turn ${turnId}.`,
@@ -577,7 +577,7 @@ export const make = Effect.gen(function* () {
         return {
           ending: "completed",
           detail: "",
-          reply: yield* reply({ ...turn, turnId }, environment),
+          reply: yield* reply({ ...turn, turnId }, route),
           ...(Option.isNone(output) ? {} : { output: output.value }),
         };
       }
@@ -594,34 +594,68 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  const interrupt = (
-    threadId: string,
+  const interrupt = Effect.fn("WorkflowAgentLinks.interrupt")(function* (
+    target: Parameters<Service["interrupt"]>[0],
     environment: string,
-    runId?: string,
-    options?: Parameters<Service["interrupt"]>[1],
-  ) => {
-    const tool = "t3_thread_interrupt";
-    const request = callPeer(environment, tool, OrchestratorMcpThreadInterruptResult, {
+    _options?: Parameters<Service["interrupt"]>[1],
+  ) {
+    const { threadId, turnId, workflowRunId } = target;
+    if (turnId === undefined || workflowRunId === undefined) {
+      return yield* new WorkflowAgentMutationUncertain({
+        environment,
+        operation: "which workflow turn to interrupt",
+        threadId,
+      });
+    }
+    // Timeout, failed-turn cleanup and cancellation are all stopping the same turn.
+    const key = yield* turnKey(environment, { threadId, turnId });
+    const requestId = `workflow:interrupt:${key}`;
+    const uncertain = new WorkflowAgentMutationUncertain({
+      environment,
+      operation: `interruption of turn ${turnId}`,
+      requestId,
       threadId,
-      ...(runId === undefined ? {} : { runId }),
-      reason: "Its workflow run was cancelled",
     });
-    return (options?.once ? request : request.pipe(Effect.retry(retried))).pipe(
-      Effect.map((stopped): "stopped" | "ended" =>
-        stopped.status === "interrupt_requested" ? "stopped" : "ended",
-      ),
+    const route = yield* acceptedRoute(workflowRunId, environment, key).pipe(
+      Effect.mapError(() => uncertain),
+    );
+    if (route === undefined) return yield* uncertain;
+    yield* requireOriginalPairing(route).pipe(Effect.mapError(() => uncertain));
+    const args = {
+      threadId,
+      runId: turnId,
+      clientRequestId: requestId,
+      reason: "Its workflow run was cancelled",
+    };
+    const intent = yield* recordIntent(
+      workflowRunId,
+      requestId,
+      { kind: "turn", name: key },
+      ["t3_thread_interrupt", args],
+      Result.succeed(route),
+      uncertain,
+    );
+    if (!intent.first) return yield* uncertain;
+    // The write is never retried, so `once` needs no separate path here.
+    const outcome = yield* write(
+      intent,
+      "t3_thread_interrupt",
+      OrchestratorMcpThreadInterruptResult,
+      args,
+    ).pipe(
+      Effect.map((stopped) => ({ stopped })),
       Effect.catch((error) =>
         error.code === "thread_not_found" || error.code === "run_not_found"
           ? Effect.succeed("ended" as const)
-          : Effect.fail(
-              new WorkflowAgentError({
-                reason: refused(environment, tool, error),
-                final: isFinal(error),
-              }),
-            ),
+          : Effect.fail(uncertain),
       ),
     );
-  };
+    if (outcome === "ended") return "ended" as const;
+    const { stopped } = outcome;
+    if (stopped.threadId !== threadId || (stopped.runId !== null && stopped.runId !== turnId))
+      return yield* uncertain;
+    return stopped.status === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);
+  });
 
   return { start, result, interrupt };
 });

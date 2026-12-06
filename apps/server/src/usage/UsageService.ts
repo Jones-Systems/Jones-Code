@@ -1726,16 +1726,16 @@ export const make = Effect.gen(function* () {
         ? 0
         : Math.max(0, startedAtMs - settings.usageHistoryRetentionDays * 24 * 60 * 60 * 1000);
 
-    const inWindow = usageTimestampFilter({ ...input, ...hourlyWindow });
+    const inWindow = usageTimestampFilter({ ...input, ...exactWindow });
     const windowEndMs =
-      hourlyWindow?.untilTimeMs ??
+      exactWindow?.untilTimeMs ??
       Date.parse(`${input.untilDay}T00:00:00Z`) + 86400000 + MTIME_SLACK_MS;
     const strictTzMarginMs = 15 * 60 * 60 * 1000;
     const strictWindowMinMs =
-      hourlyWindow?.sinceTimeMs ?? Date.parse(`${input.sinceDay}T00:00:00Z`) + strictTzMarginMs;
+      exactWindow?.sinceTimeMs ?? Date.parse(`${input.sinceDay}T00:00:00Z`) + strictTzMarginMs;
     const strictWindowMaxMs =
-      hourlyWindow !== null
-        ? hourlyWindow.untilTimeMs - 1
+      exactWindow !== null
+        ? exactWindow.untilTimeMs - 1
         : Date.parse(`${input.untilDay}T00:00:00Z`) + 86400000 - strictTzMarginMs;
 
     const awaitRefresh = input.awaitRefresh === true;
@@ -1945,7 +1945,7 @@ export const make = Effect.gen(function* () {
       sinceDay: input.sinceDay,
       untilDay: input.untilDay,
       resolution: input.resolution ?? "day",
-      ...hourlyWindow,
+      ...exactWindow,
       rates: scanRates,
       priceOverrides,
       modelAliases,
@@ -1953,9 +1953,6 @@ export const make = Effect.gen(function* () {
       ...(input.modelFilter === undefined ? {} : { modelFilter: input.modelFilter }),
     });
 
-    const windowEndMs =
-      exactWindow?.untilTimeMs ??
-      Date.parse(`${input.untilDay}T00:00:00Z`) + 86400000 + MTIME_SLACK_MS;
     let resolvedAny = false;
     for (const { reader } of transcriptReaders) {
       if (reader.resolveServiceTiers === undefined || fromMemory) continue;

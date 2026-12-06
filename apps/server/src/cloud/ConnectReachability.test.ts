@@ -1,5 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - reads the user guide to check its anchors.
 import * as NodeNet from "node:net";
+
+import { EnvironmentId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution, type SpawnExecutableResolver } from "@t3tools/shared/shell";
 import { describe, expect, it } from "@effect/vitest";
@@ -11,13 +13,7 @@ import * as Queue from "effect/Queue";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientError,
-  HttpClientRequest,
-  HttpClientResponse,
-} from "effect/http";
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse, HttpServer, FetchHttpClient } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import { vi } from "vite-plus/test";
 
@@ -79,6 +75,7 @@ const reachabilityLayer = (
     readonly spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
     readonly resolveExecutable?: SpawnExecutableResolver;
     readonly httpClient?: Layer.Layer<HttpClient.HttpClient>;
+    readonly onLoopback?: () => void;
   } = {},
 ) =>
   ConnectReachability.layer.pipe(
@@ -92,22 +89,36 @@ const reachabilityLayer = (
         Layer.mock(ServerSecretStore.ServerSecretStore)({
           get: () => Effect.succeedSome(new Uint8Array()),
         }),
+        Layer.mock(HttpServer.HttpServer)({
+          address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 43129),
+        }),
+        Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(EnvironmentId.make("synthetic-connect-test")),
+          getDescriptor: Effect.die("loopback must read the HTTP descriptor"),
+        }),
         options.httpClient ??
           Layer.succeed(
             HttpClient.HttpClient,
             HttpClient.make((request) =>
-              (Effect.isEffect(respond) ? respond : respond(request)).pipe(
-                Effect.map(({ status, body }) =>
-                  HttpClientResponse.fromWeb(
-                    request,
-                    new Response(
-                      typeof body === "object" && "cloudflareError" in body
-                        ? cloudflareErrorPage(request, body.cloudflareError)
-                        : body,
-                      { status },
+              request.url.startsWith("http://127.0.0.1:43129/")
+                ? Effect.sync(() => {
+                    options.onLoopback?.();
+                    return HttpClientResponse.fromWeb(request, Response.json({}));
+                  })
+                : (Effect.isEffect(respond) ? respond : respond(request)).pipe(
+                    Effect.map(({ status, body }) =>
+                      HttpClientResponse.fromWeb(
+                        request,
+                        new Response(
+                          typeof body === "object" && "cloudflareError" in body
+                            ? cloudflareErrorPage(request, body.cloudflareError)
+                            : body,
+                          { status },
+                        ),
+                      ),
                     ),
                   ),
-                ),
+            ),
           ),
         Layer.succeed(
           ChildProcessSpawner.ChildProcessSpawner,
@@ -230,7 +241,9 @@ describe("ConnectReachability endpoint probe", () => {
       using _connect = mockEdgeConnect();
       const redirectModes: Array<RequestInit["redirect"]> = [];
       // Following the redirect would reach a host that answers 200.
-      const fetch: typeof globalThis.fetch = async (_url, init) => {
+      const fetch: typeof globalThis.fetch = async (url, init) => {
+        // The loopback probe is not the endpoint's answer.
+        if (String(url).startsWith("http://127.0.0.1:43129/")) return Response.json({});
         redirectModes.push(init?.redirect);
         return init?.redirect === "manual"
           ? new Response(null, { status: 302, headers: { location: "https://elsewhere.test/" } })
@@ -311,6 +324,66 @@ describe("ConnectReachability tailscale and edge probes", () => {
         }),
       );
       expect(result).toMatchObject({ cause: "edge_unreachable", hint: exitNodeHint });
+      expect(counter.spawns).toBe(1);
+    }),
+  );
+
+  it.effect("skips the exit node lookup when the edge answers", () =>
+    Effect.gen(function* () {
+      using connectSpy = mockEdgeConnect();
+      const { counter, spawner } = countingSpawner();
+      const result = yield* runCheck(
+        reachabilityLayer(Effect.succeed({ status: 200, body: "" }), noRestart, {
+          connector: notConnected,
+          spawner,
+          resolveExecutable: tailscaleOnPath,
+        }),
+      );
+      expect(result).toMatchObject({ cause: "connector_not_ready" });
+      expect(connectSpy).toHaveBeenCalled();
+      expect(counter.spawns).toBe(0);
+    }),
+  );
+
+  it.effect.each([
+    [502, "", "origin_unreachable", false],
+    [530, { cloudflareError: 1033 }, "no_connector", false],
+    [403, "", "unexpected_response", true],
+  ] as const)("runs only the probes needed for HTTP %i", ([status, body, cause, usesLoopback]) =>
+    Effect.gen(function* () {
+      using connectSpy = mockEdgeConnect();
+      const { counter, spawner } = countingSpawner();
+      const onLoopback = vi.fn();
+      const result = yield* runCheck(
+        reachabilityLayer(Effect.succeed({ status, body }), noRestart, {
+          spawner,
+          resolveExecutable: tailscaleOnPath,
+          onLoopback,
+        }),
+      );
+      expect(result).toMatchObject({ cause });
+      expect(connectSpy).not.toHaveBeenCalled();
+      expect(counter.spawns).toBe(0);
+      expect(onLoopback).toHaveBeenCalledTimes(usesLoopback ? 1 : 0);
+    }),
+  );
+
+  it.effect("reads only the exit node for a stale DNS answer", () =>
+    Effect.gen(function* () {
+      using connectSpy = mockEdgeConnect();
+      const { counter, spawner } = countingSpawner();
+      const result = yield* runCheck(
+        reachabilityLayer(
+          (request) =>
+            request.url.startsWith("https://1.1.1.1/dns-query")
+              ? Effect.succeed({ status: 200, body: JSON.stringify({ Status: 0 }) })
+              : lookupFailed("ENOTFOUND"),
+          noRestart,
+          { spawner, resolveExecutable: tailscaleOnPath },
+        ),
+      );
+      expect(result).toMatchObject({ cause: "dns_failed", hint: exitNodeHint });
+      expect(connectSpy).not.toHaveBeenCalled();
       expect(counter.spawns).toBe(1);
     }),
   );

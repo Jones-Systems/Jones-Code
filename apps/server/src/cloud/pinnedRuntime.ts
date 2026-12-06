@@ -27,7 +27,6 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 
-import * as ProcessRunner from "../processRunner.ts";
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 
 import * as JonesArtifact from "../jones/hostService/artifactVerification.ts";

@@ -149,8 +149,8 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
       );
       if (Option.isSome(result)) return result.value;
     }
-    // A stop that still fails pauses the run, so resuming tries the stop again. A step that
-    // returns its failure says the turn may still be running.
+    // Linked stops have a durable intent shared with cancellation. An unknown stop holds
+    // the workflow even when the step normally returns failures to its caller.
     const stopping = agents
       .interrupt({ ...threadOf, turnId: turn.turnId, workflowRunId })
       .pipe(turn.environment === undefined ? Effect.retry({ times: 2 }) : identity);

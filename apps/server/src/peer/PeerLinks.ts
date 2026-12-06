@@ -9,6 +9,7 @@ import {
   type ExecutionEnvironmentCapabilities,
   isManagedSettingPath,
   managedPolicyDeniedMessage,
+  type ExecutionEnvironmentDescriptor,
   MCP_PEER_LINK_SOFTWARE_ID,
   type PeerLink,
   type PeerLinkCreateInput,
@@ -709,16 +710,24 @@ const make = Effect.gen(function* () {
     const rows = yield* readRows;
     const now = yield* DateTime.now;
     const denial = yield* policyDenial;
-    if (denial !== undefined) {
-      return links.map((link) => ({
-        ...link,
-        status: DateTime.isLessThanOrEqualTo(link.expiresAt, now) ? "expired" : "unreachable",
-        lastError: denial,
-      }));
-    }
-    return yield* Effect.forEach(links, (link) => statusOf(link, now), {
-      concurrency: "unbounded",
-    });
+    return yield* Effect.forEach(
+      rows,
+      (row) =>
+        toLink(row).pipe(
+          Effect.flatMap((link) =>
+            denial === undefined
+              ? statusOf(link, row.secret_name, now)
+              : Effect.succeed({
+                  ...link,
+                  status: DateTime.isLessThanOrEqualTo(link.expiresAt, now)
+                    ? ("expired" as const)
+                    : ("unreachable" as const),
+                  lastError: denial,
+                }),
+          ),
+        ),
+      { concurrency: "unbounded" },
+    );
   });
 
   const names: PeerLinks["Service"]["names"] = Effect.gen(function* () {
@@ -804,7 +813,7 @@ const make = Effect.gen(function* () {
   );
 
   const resolve: PeerLinks["Service"]["resolve"] = Effect.fn("PeerLinks.resolve")(
-    function* (environmentId) {
+    function* (environmentId, options) {
       const denial = yield* policyDenial;
       if (denial !== undefined) {
         return yield* new PeerLinkError({ reason: "disabled", message: denial });

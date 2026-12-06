@@ -15,24 +15,28 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
-
-import WorkflowAgentJournalMigration from "../jones/persistence/Migrations/167_JonesWorkflowAgentJournal.ts";
-import * as UpdateAdmission from "../jones/updates/UpdateAdmissionFence.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
 import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
 import WorkflowMailSenderMigration from "../persistence/Migrations/117_WorkflowMailSender.ts";
 import WorkflowPoolsMigration from "../persistence/Migrations/118_WorkflowPools.ts";
 import WorkflowRunSubjectMigration from "../persistence/Migrations/119_WorkflowRunSubject.ts";
-import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
-import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
-import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
-import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
+import {
+  type AgentResult,
+  WorkflowAgents,
+  WorkflowAgentMutationUncertain,
+} from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import { type WorkflowDefinition } from "./workflow.ts";
 import * as Workflows from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
+import WorkflowAgentJournalMigration from "../jones/persistence/Migrations/167_JonesWorkflowAgentJournal.ts";
+import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
+import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_WorkflowRunResultPreviews.ts";
+import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
+import * as UpdateAdmission from "../jones/updates/UpdateAdmissionFence.ts";
+import { ServerActivation } from "../serverActivation.ts";
 
 /** Waits to be let go. */
 const hold = `T3.workflow("hold", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () =>
@@ -45,6 +49,10 @@ workflow("greet", { version: 1, payload: Schema.Struct({}), returns: Schema.Stri
 );
 `;
 
+/**
+ * A folder holding `hold.ts`, and the workflow runtime over it on a fresh database. `engine`
+ * stands in for the real one, which needs the clock to run for as long as it is up.
+ */
 /**
  * A folder holding `hold.ts`, and the workflow runtime over it on a fresh database. `engine`
  * stands in for the real one, which needs the clock to run for as long as it is up.
@@ -75,6 +83,7 @@ const setup = Effect.fn("setup")(function* (
       Effect.andThen(WorkflowOpenedRunReceiptsMigration),
       Effect.andThen(WorkflowRunTagIndexMigration),
       Effect.andThen(WorkflowRunResultPreviewsMigration),
+      Effect.andThen(WorkflowAgentJournalMigration),
     ),
     database,
   );
@@ -284,6 +293,46 @@ it.effect(
         Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a file that never finishes loading is given up on, and later files still load", () =>
+  Effect.gen(function* () {
+    const { at, fileSystem } = yield* setup();
+    yield* fileSystem.writeFileString(at("stuck.ts"), "await new Promise(() => {});\n");
+    yield* fileSystem.writeFileString(at("greet.ts"), greet("hi"));
+    const stuck = yield* WorkflowRuntime.loadDefinitions(at("stuck.ts"), 0, 50).pipe(Effect.flip);
+    if (stuck._tag !== "WorkflowDefinitionsLoadError") return assert.fail(stuck.message);
+    assert.include(String(stuck.cause), "did not finish loading");
+    const loaded = yield* WorkflowRuntime.loadDefinitions(at("greet.ts"));
+    assert.deepStrictEqual(
+      loaded.map((definition) => definition.name),
+      ["greet"],
+    );
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("a file loads whatever kinds its asks name, and only a malformed `asks` is refused", () =>
+  Effect.gen(function* () {
+    const { at, fileSystem } = yield* setup();
+    const sorter = (asks: string) => `const { workflow, ask } = T3;
+workflow("sorter", { version: 1, payload: Schema.Struct({})${asks} }, () =>
+  ask("sort", { kind: "feture", title: "Which way?", choices: ["Yes", "No"] }),
+);
+`;
+    // A kind the workflow does not declare, and one on a workflow that declares none.
+    for (const asks of [', asks: { feature: "Feature wanted?" }', ""]) {
+      yield* fileSystem.writeFileString(at("sorter.ts"), sorter(asks));
+      const loaded = yield* WorkflowRuntime.loadDefinitions(at("sorter.ts"), asks.length);
+      assert.deepStrictEqual(
+        loaded.map((definition) => Object.keys(definition.asks)),
+        [asks === "" ? [] : ["feature"]],
+      );
+    }
+    yield* fileSystem.writeFileString(at("sorter.ts"), sorter(', asks: { feature: "" }'));
+    const refused = yield* WorkflowRuntime.loadDefinitions(at("sorter.ts"), 1).pipe(Effect.flip);
+    if (refused._tag !== "WorkflowDefinitionsLoadError") return assert.fail(refused.message);
+    assert.include(String(refused.cause), 'asks gives the kind "feature" no label');
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 // Vitest's module runner loads a file its own way; only Node keeps a CommonJS file by its path.

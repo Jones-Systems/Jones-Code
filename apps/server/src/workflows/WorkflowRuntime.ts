@@ -244,6 +244,8 @@ export const loadDefinitions = Effect.fn("WorkflowRuntime.loadDefinitions")(func
   const start = () => {
     const evaluation: Evaluation = { registered: [], open: true };
     forget(file);
+    reloadImports();
+    importsOf.set(`?${load}`, imports);
     const evaluated = evaluate(url, evaluation).then((definitions) => {
       if (!definitions.every(isDefinition)) {
         throw new Error(
@@ -254,17 +256,52 @@ export const loadDefinitions = Effect.fn("WorkflowRuntime.loadDefinitions")(func
     });
     const result = within(evaluated, deadlineMs).finally(() => {
       evaluation.open = false;
+      importsOf.delete(`?${load}`);
       forget(file);
-      reloadImports();
-      importsOf.set(`?${load}`, imports);
-      return within(evaluate(url, evaluation), deadlineMs).finally(() => {
-        evaluation.open = false;
-        importsOf.delete(`?${load}`);
-        forget(file);
-      });
-    },
-    catch: (cause) => new WorkflowDefinitionsLoadError({ module, cause }),
-  }).pipe(loading.withPermits(1));
+    });
+    return { evaluated, result };
+  };
+  const read = (result: Promise<ReadonlyArray<WorkflowDefinition> | undefined>) =>
+    Effect.tryPromise({
+      try: () => result,
+      catch: (cause) => new WorkflowDefinitionsLoadError({ module, cause }),
+    });
+  const definitions = yield* loading.withPermits(1)(
+    Option.isNone(fence)
+      ? Effect.suspend(() => read(start().result))
+      : Effect.gen(function* () {
+          const reported = yield* Deferred.make<
+            ReadonlyArray<WorkflowDefinition> | undefined,
+            WorkflowDefinitionsLoadError | UpdateAdmissionRefused
+          >();
+          // Node cannot cancel an import. Its timeout still frees the loader to look at other
+          // files, but handoff must drain the import even if the loader has stopped waiting.
+          yield* admission
+            .run(
+              Effect.suspend(() => {
+                const { evaluated, result } = start();
+                return Deferred.complete(reported, read(result)).pipe(
+                  Effect.andThen(
+                    Effect.promise(() =>
+                      evaluated.then(
+                        () => undefined,
+                        () => undefined,
+                      ),
+                    ),
+                  ),
+                );
+              }),
+            )
+            .pipe(
+              Effect.onExit((exit) =>
+                Exit.isFailure(exit) ? Deferred.done(reported, exit) : Effect.void,
+              ),
+              ServerActivation.withoutParentSpan,
+              Effect.forkDetach({ startImmediately: true }),
+            );
+          return yield* Deferred.await(reported);
+        }),
+  );
   if (definitions === undefined) {
     return yield* new WorkflowDefinitionsLoadError({
       module,
@@ -504,7 +541,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   const load = Effect.fn("WorkflowRuntime.load")(function* (from: string, name: string) {
     const load = ++loads;
     const imports = new Set<string>();
-    const definitions = yield* loadDefinitions(from, load, imports).pipe(
+    const loaded = yield* loadDefinitions(from, load, imports).pipe(
       Effect.provideContext(services),
       Effect.map((definitions) => ({ definitions }) as const),
       Effect.catchTags({
@@ -513,13 +550,11 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
       }),
     );
     const helpers = [...imports].toSorted();
-    if (definitions._tag === "Failure") {
-      return { problem: loadProblem(definitions.failure, from, name), helpers } as const;
-    }
+    if ("problem" in loaded) return { problem: loaded.problem, helpers } as const;
     // Alone and with no runs to keep, a file can only be wrong by defining a version twice.
-    const twice = definitionProblems([{ name, definitions: definitions.success }], [])[0];
+    const twice = definitionProblems([{ name, definitions: loaded.definitions }], [])[0];
     return twice === undefined
-      ? ({ definitions: definitions.success, helpers } as const)
+      ? ({ definitions: loaded.definitions, helpers } as const)
       : ({ problem: { ...twice.problem, file: name }, helpers } as const);
   });
   /** What would run with these files, in the folder's order. */
@@ -564,11 +599,12 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
       const source = yield* fileSystem.readFileString(file).pipe(Effect.option);
       if (Option.isNone(source)) continue;
       if (seen.get(name) === (yield* snapshot(source.value, helpers.get(name) ?? []))) continue;
-      changed = true;
+      // Loaded before it is noted, so a load an update refused is looked at again.
       const loaded = yield* load(file, name);
       helpers.set(name, loaded.helpers);
       seen.set(name, yield* snapshot(source.value, loaded.helpers));
-      if (loaded.definitions === undefined) {
+      changed = true;
+      if ("problem" in loaded) {
         broken.set(name, loaded.problem);
         pending.delete(name);
         yield* Effect.logWarning("A workflow definitions file was not loaded", loaded.problem);
@@ -633,7 +669,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
       yield* report;
       return true;
     }
-    const failed = yield* boot(gathered(next).flatMap((file) => file.definitions));
+    const failed = yield* admission.run(boot(gathered(next).flatMap((file) => file.definitions)));
     unstarted = failed !== null;
     // Kept pending until an engine runs them, so a retry still checks them against the runs of
     // the definitions that came back.
@@ -678,40 +714,42 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     // No file defines anything yet, though runs kept from before may still be read.
     if (!(yield* Deferred.isDone(ready))) yield* admission.hold(boot([]));
 
-  // The folder, not a file: an editor that saves by renaming replaces the file it was watching.
-  // Its subfolders too, where shared helpers live, so a helper edit alone reaches the rescan.
-  // A watch that fails ends; `watchDirectoryPath` opens it again, and its first event rescans
-  // for edits made while nothing was watching.
-  const watchFolder = Stream.unwrap(
-    Effect.gen(function* () {
-      const watching = yield* Deferred.make<void>();
-      const onReady = () => Deferred.doneUnsafe(watching, Exit.void);
-      return Stream.merge(
-        fileSystem.watch(directory, { onReady, recursive: !single }).pipe(Stream.as(undefined)),
-        Stream.fromEffect(Deferred.await(watching)),
-        { haltStrategy: "left" },
-      );
-    }),
-  ).pipe(
-    Stream.catchCause((cause) =>
-      Cause.hasInterruptsOnly(cause)
-        ? Stream.empty
-        : Stream.fromEffectDrain(
-            Effect.logWarning(
-              "Workflow definitions are not watched for changes",
-              Cause.pretty(cause),
+    // The folder, not a file: an editor that saves by renaming replaces the file it was watching.
+    // Its subfolders too, where shared helpers live, so a helper edit alone reaches the rescan.
+    // A watch that fails ends; `watchDirectoryPath` opens it again, and its first event rescans
+    // for edits made while nothing was watching.
+    const watchFolder = Stream.unwrap(
+      Effect.gen(function* () {
+        const watching = yield* Deferred.make<void>();
+        const onReady = () => Deferred.doneUnsafe(watching, Exit.void);
+        return Stream.merge(
+          fileSystem.watch(directory, { onReady, recursive: !single }).pipe(Stream.as(undefined)),
+          Stream.fromEffect(Deferred.await(watching)),
+          { haltStrategy: "left" },
+        );
+      }),
+    ).pipe(
+      Stream.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Stream.empty
+          : Stream.fromEffectDrain(
+              Effect.logWarning(
+                "Workflow definitions are not watched for changes",
+                Cause.pretty(cause),
+              ),
             ),
-          ),
-    ),
-  );
-  yield* watchDirectoryPath(directory, watchFolder, Ref.getAndSet(directoryMissing, false)).pipe(
-    Stream.debounce(RELOAD_SETTLE),
-    Stream.runForEach(() =>
-      lock
-        .withPermits(1)(reload())
-        .pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
+      ),
+    );
+    yield* admission.hold(
+      Effect.suspend(() =>
+        watchDirectoryPath(directory, watchFolder, Ref.getAndSet(directoryMissing, false)).pipe(
+          Stream.debounce(RELOAD_SETTLE),
+          Stream.runForEach(() =>
+            reloadWhenOpen.pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
+              ),
+            ),
           ),
           Effect.catchCause((cause) =>
             Effect.logWarning(
@@ -721,22 +759,40 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
           ),
           Effect.forkIn(outer, { startImmediately: true }),
         ),
-    ),
-    Effect.forkIn(outer),
-  );
-
-  yield* Effect.sleep(HELD_RETRY).pipe(
-    Effect.andThen(
-      Effect.suspend(() =>
-        held.size > 0 || unstarted ? lock.withPermits(1)(reload()) : Effect.void,
       ),
-    ),
-    Effect.catchCause((cause) =>
-      Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
-    ),
-    Effect.forever,
-    Effect.forkIn(outer),
-  );
+    );
+    yield* Effect.sleep(HELD_RETRY).pipe(
+      Effect.andThen(
+        Effect.suspend(() => (held.size > 0 || unstarted ? reloadWhenOpen : Effect.void)),
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
+      ),
+      Effect.forever,
+      Effect.forkIn(outer),
+    );
+  });
+
+  if (Option.isNone(fence)) {
+    yield* initialize;
+  } else {
+    yield* initialize.pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.gen(function* () {
+              yield* Deferred.succeed(ready, Workflows.disabled);
+              between = [
+                { message: `The workflow runtime did not start: ${text(Cause.squash(cause))}` },
+              ];
+              yield* report;
+              yield* Effect.logWarning("Workflows did not start", Cause.pretty(cause));
+            }),
+      ),
+      ServerActivation.withoutParentSpan,
+      Effect.forkIn(outer),
+    );
+  }
 
   const current = Effect.suspend(() => Deferred.await(ready));
   const readyForWrite = Effect.suspend(() => {

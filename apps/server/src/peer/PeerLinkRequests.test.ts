@@ -855,6 +855,19 @@ it.live("a link that expired goes through the card, so the user can link it agai
   ),
 );
 
+it.live("a link made before links were fenced goes through the card, as an expired one", () =>
+  withBoth((a, b) =>
+    Effect.gen(function* () {
+      yield* seedThread(a);
+      yield* linkTo(a.links, b);
+      yield* a.linksSql`UPDATE ${a.linksSql(peerEnvironmentLinksTable)} SET fenced = 0`;
+      const asked = yield* a.call({ environmentId: box.environmentId });
+      expect(asked.structuredContent).toMatchObject({ status: "pending" });
+      yield* pendingCard(a);
+    }),
+  ),
+);
+
 it.live(
   "a card for a machine named by id keeps it, and the user may keep a link it already has",
   () =>
