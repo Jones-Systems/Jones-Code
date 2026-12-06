@@ -1,5 +1,15 @@
 import { expect, it, vi } from "vite-plus/test";
-import { createReviewController, type Item, type Page, type ReviewClient } from "./controller.ts";
+import {
+  bindingKey,
+  createReviewController,
+  isLaunchResultItem,
+  itemHomeView,
+  refreshPinnedRows,
+  type ChangeBatch,
+  type Item,
+  type Page,
+  type ReviewClient,
+} from "./controller.ts";
 
 const time = "2026-11-19T16:00:00.000Z";
 const hold: Item = {
@@ -279,4 +289,277 @@ it("retries watchResults after a transient feed failure instead of stopping perm
     controller.stopResults();
     await feed;
   }
+});
+
+const emptyCounts: Page["counts"] = {
+  currentHeldAdmissions: 0,
+  blockedHeldAdmissions: 0,
+  heldAdmissions: 0,
+  inFlightAdmissions: 0,
+  failedAdmissions: 0,
+  unresolvedAdmissions: 0,
+  activeAccessScopes: 0,
+  activeThreads: 0,
+};
+const pageOf = (records: readonly Item[]): Page => ({
+  revision: "revision-1",
+  policyRevision: "receiver-policy",
+  counts: emptyCounts,
+  records,
+  access: [],
+  nextCursor: null,
+  recordCount: records.length,
+});
+const unknownLaunch: Item = {
+  ...hold,
+  record: {
+    ...hold.record,
+    id: "unresolved-launch",
+    bindingDigest: "c".repeat(64),
+    status: "dispatched",
+  },
+  outcome: "unknown",
+  launchResult: {
+    outcome: "unknown",
+    stages: {
+      creation: "unknown",
+      availability: "unknown",
+      initialMessage: "unconfirmed",
+      preparation: "unknown",
+      providerProgress: "unknown",
+    },
+    threadId: null,
+    recordedAt: time,
+    reasonCode: "evidence_incomplete",
+  },
+  canRecheck: true,
+};
+const createdLaunch: Item = {
+  ...hold,
+  record: {
+    ...hold.record,
+    id: "created-launch",
+    bindingDigest: "e".repeat(64),
+    status: "dispatched",
+  },
+  outcome: "created",
+  availability: "available",
+  threadId: "created-thread",
+  launchResult: {
+    outcome: "created",
+    stages: {
+      creation: "confirmed",
+      availability: "available",
+      initialMessage: "accepted",
+      preparation: "ready",
+      providerProgress: "not_started",
+    },
+    threadId: "created-thread",
+    recordedAt: time,
+    reasonCode: "creation_receipt",
+  },
+};
+const sendWith = (id: string, outcome: "success" | "failure" | "unknown", digit: string): Item => ({
+  ...hold,
+  record: {
+    ...hold.record,
+    id,
+    bindingDigest: digit.repeat(64),
+    status: "dispatched",
+    envelope: { ...hold.record.envelope, operation: "t3_thread_send" },
+  },
+  outcome: outcome === "success" ? "succeeded" : outcome === "failure" ? "failed" : "unknown",
+  dispatchResult: {
+    outcome,
+    reasonCode: outcome === "success" ? "dispatched" : "send_rejected",
+    errorCode: outcome === "success" ? null : "send_rejected",
+    message: outcome === "success" ? null : "The thread is archived.",
+  },
+  canRecheck: outcome === "unknown",
+});
+
+it("keeps Recheck usable and records a diagnosis when the evidence is still inconclusive", async () => {
+  const diagnosis = {
+    reasonCode: "contradictory_evidence",
+    contradictions: ["both_identities" as const],
+    observedAt: time,
+  };
+  const client: ReviewClient = {
+    capabilities: async () => ({
+      canDecide: true,
+      features: new Set(["reviewV2", "recoveredResult"]),
+    }),
+    page: vi.fn(async (view) => pageOf(view === "unresolved" ? [unknownLaunch] : [])),
+    lookup: vi.fn(),
+    lookupAccess: vi.fn(),
+    mutate: vi.fn(async () => ({ item: unknownLaunch, inconclusiveRecheck: { diagnosis } })),
+    head: vi.fn(async () => "head"),
+    changes: vi.fn(),
+  };
+  const controller = createReviewController(client);
+  await controller.load("unresolved");
+  const recheck = {
+    action: "recheck" as const,
+    id: unknownLaunch.record.id,
+    bindingDigest: unknownLaunch.record.bindingDigest,
+  };
+  await controller.mutate({ ...recheck, commandId: "first" });
+  const afterFirst = controller.getSnapshot();
+  // An inconclusive answer is normal: it is neither an unknown outcome nor a locked action.
+  expect(afterFirst.uncertain.size).toBe(0);
+  expect(afterFirst.error).toBeNull();
+  expect(afterFirst.recheckNotices[bindingKey(unknownLaunch.record)]).toEqual({
+    attempt: "original",
+    diagnosis,
+  });
+  await controller.mutate({ ...recheck, commandId: "second" });
+  expect(client.mutate).toHaveBeenCalledTimes(2);
+  expect(client.lookup).not.toHaveBeenCalled();
+});
+
+it("drops the Recheck notice once new evidence arrives for the exact request", async () => {
+  const diagnosis = { reasonCode: "claim_live", contradictions: [], observedAt: time };
+  const resolved: Item = {
+    ...unknownLaunch,
+    attempt: "recovered:1",
+    outcome: "created",
+    launchResult: createdLaunch.launchResult ?? null,
+    canRecheck: true,
+  };
+  const client: ReviewClient = {
+    capabilities: async () => ({
+      canDecide: true,
+      features: new Set(["reviewV2", "recoveredResult"]),
+    }),
+    page: vi.fn(async () => pageOf([unknownLaunch])),
+    lookup: vi.fn(),
+    lookupAccess: vi.fn(),
+    mutate: vi
+      .fn<ReviewClient["mutate"]>()
+      .mockResolvedValueOnce({ item: unknownLaunch, inconclusiveRecheck: { diagnosis } })
+      .mockResolvedValueOnce({ item: resolved }),
+    head: vi.fn(async () => "head"),
+    changes: vi.fn(),
+  };
+  const controller = createReviewController(client);
+  await controller.load("unresolved");
+  const input = {
+    action: "recheck" as const,
+    id: unknownLaunch.record.id,
+    bindingDigest: unknownLaunch.record.bindingDigest,
+  };
+  await controller.mutate({ ...input, commandId: "first" });
+  expect(Object.keys(controller.getSnapshot().recheckNotices)).toHaveLength(1);
+  await controller.mutate({ ...input, commandId: "second" });
+  expect(controller.getSnapshot().recheckNotices).toEqual({});
+});
+
+it("keeps message and other non-launch results out of the thread-created feed", async () => {
+  const batch: ChangeBatch = {
+    cursor: "after-batch",
+    revision: "revision-2",
+    results: [
+      sendWith("send-failed", "failure", "1"),
+      sendWith("send-unknown", "unknown", "2"),
+      sendWith("send-delivered", "success", "3"),
+      createdLaunch,
+    ],
+  };
+  const client: ReviewClient = {
+    capabilities: async () => ({ canDecide: true, features: new Set(["reviewV2", "changeFeed"]) }),
+    page: vi.fn(async () => pageOf([])),
+    lookup: vi.fn(),
+    lookupAccess: vi.fn(),
+    mutate: vi.fn(),
+    head: vi.fn(async () => "head"),
+    changes: vi
+      .fn<ReviewClient["changes"]>()
+      .mockResolvedValueOnce(batch)
+      .mockImplementation(
+        (_cursor, signal) =>
+          new Promise<never>((_resolve, reject) =>
+            signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
+          ),
+      ),
+  };
+  const controller = createReviewController(client);
+  const feed = controller.watchResults();
+  try {
+    await vi.waitFor(() => expect(controller.getSnapshot().results).toHaveLength(1));
+    expect(controller.getSnapshot().results.map((item) => item.record.id)).toEqual([
+      createdLaunch.record.id,
+    ]);
+  } finally {
+    controller.stopResults();
+    await feed;
+  }
+});
+
+it("discards retained non-launch results instead of announcing them as created threads", () => {
+  const controller = createReviewController({
+    capabilities: async () => ({ canDecide: true, features: new Set() }),
+    page: vi.fn(),
+    lookup: vi.fn(),
+    lookupAccess: vi.fn(),
+    mutate: vi.fn(),
+    head: vi.fn(),
+    changes: vi.fn(),
+  });
+  controller.setAttentionPersistence({
+    read: () => ({
+      cursor: "retained",
+      results: [sendWith("retained-send", "failure", "4"), createdLaunch],
+    }),
+    write: vi.fn(),
+  });
+  expect(controller.getSnapshot().results.map((item) => item.record.id)).toEqual([
+    createdLaunch.record.id,
+  ]);
+});
+
+it("places each request in exactly the tab the receiver lists it under", () => {
+  const withStatus = (status: Item["record"]["status"], patch: Partial<Item> = {}): Item => ({
+    ...hold,
+    record: { ...hold.record, status },
+    ...patch,
+  });
+  expect(itemHomeView(withStatus("held"))).toBe("current");
+  expect(itemHomeView(withStatus("held", { blocked: true }))).toBe("blocked");
+  for (const status of ["passed", "approved", "dispatching"] as const)
+    expect(itemHomeView(withStatus(status))).toBe("inflight");
+  for (const status of ["denied", "cancelled"] as const)
+    expect(itemHomeView(withStatus(status))).toBe("done");
+  expect(itemHomeView(withStatus("evaluating"))).toBeNull();
+  expect(itemHomeView(unknownLaunch)).toBe("unresolved");
+  expect(itemHomeView(createdLaunch)).toBe("done");
+  expect(itemHomeView({ ...hold, record: { ...hold.record, status: "dispatched" } })).toBe(
+    "unresolved",
+  );
+  expect(itemHomeView(sendWith("a", "unknown", "5"))).toBe("unresolved");
+  expect(itemHomeView(sendWith("b", "failure", "6"))).toBe("done");
+  expect(itemHomeView(sendWith("c", "success", "7"))).toBe("done");
+  // An older receiver reports no dispatch result, so the tab cannot be derived honestly.
+  expect(itemHomeView({ ...sendWith("d", "success", "8"), dispatchResult: null })).toBeNull();
+  expect(isLaunchResultItem(sendWith("e", "success", "9"))).toBe(false);
+  expect(isLaunchResultItem(createdLaunch)).toBe(true);
+  expect(isLaunchResultItem(hold)).toBe(true);
+});
+
+it("keeps pinned order but shows the latest value of every row still present", () => {
+  const key = (row: { id: string }) => row.id;
+  const pinned = [
+    { id: "a", label: "Awaiting confirmation" },
+    { id: "b", label: "Dispatched" },
+    { id: "gone", label: "Last seen" },
+  ];
+  const live = [
+    { id: "new", label: "Inserted while hovered" },
+    { id: "b", label: "Message not delivered" },
+    { id: "a", label: "Message delivered" },
+  ];
+  expect(refreshPinnedRows(pinned, live, key)).toEqual([
+    { id: "a", label: "Message delivered" },
+    { id: "b", label: "Message not delivered" },
+    { id: "gone", label: "Last seen" },
+  ]);
 });
