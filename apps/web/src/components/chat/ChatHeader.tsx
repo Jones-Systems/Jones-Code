@@ -51,6 +51,7 @@ import { observeResize } from "~/lib/observeResize";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useThreadTitleDrag } from "../../jones/threadTitleDrag/threadTitleDrag";
+import { requestThreadSidebarFocus } from "../../jones/threadSidebarFocus/threadSidebarFocus";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
@@ -236,6 +237,10 @@ export const ChatHeader = memo(function ChatHeader({
     const rect = event.currentTarget.getBoundingClientRect();
     openMenu({ x: rect.left, y: rect.bottom + 4 }, contextMenuSourceOf(event));
   };
+  const focusThreadInSidebar = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (isTrailingDoubleClick(event.detail)) return;
+    requestThreadSidebarFocus(activeThreadRef);
+  };
   // A native menu takes the second click, so only the in-page menu lets a double-click reach here.
   const handleTitleDoubleClick = (event: ReactMouseEvent) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -386,30 +391,36 @@ export const ChatHeader = memo(function ChatHeader({
               onKeyDown={handleRenameKeyDown}
             />
           ) : isServerThread ? (
-            <SharedTooltipTrigger
-              render={
-                <button
-                  ref={titleButtonRef}
-                  type="button"
-                  aria-label={gt`Thread actions for ${{ title: activeThreadTitle }}`}
-                  aria-haspopup="menu"
-                  onClick={openMenuFromTitle}
-                  onPointerDown={startThreadTitleDrag}
-                  onDoubleClick={canOperateThread ? handleTitleDoubleClick : undefined}
-                  className="group/thread-title inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                />
-              }
-              label={activeThreadTitle}
-            >
-              <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
-                <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
-              </h2>
-              <ChevronDownIcon
-                aria-hidden
+            <span className="group/thread-title inline-flex min-w-0 max-w-full items-center gap-1">
+              <SharedTooltipTrigger
+                render={
+                  <button
+                    ref={titleButtonRef}
+                    type="button"
+                    aria-label={gt`Focus thread in sidebar: ${{ title: activeThreadTitle }}`}
+                    onClick={focusThreadInSidebar}
+                    onPointerDown={startThreadTitleDrag}
+                    onDoubleClick={canOperateThread ? handleTitleDoubleClick : undefined}
+                    className="inline-flex min-w-0 max-w-full cursor-pointer items-center rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  />
+                }
+                label={activeThreadTitle}
+              >
+                <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
+                  <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
+                </h2>
+              </SharedTooltipTrigger>
+              <button
+                type="button"
                 data-thread-title-chevron
-                className="size-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/thread-title:opacity-100 group-focus-visible/thread-title:opacity-100"
-              />
-            </SharedTooltipTrigger>
+                aria-label={gt`Thread actions for ${{ title: activeThreadTitle }}`}
+                aria-haspopup="menu"
+                onClick={openMenuFromTitle}
+                className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover/thread-title:opacity-100 group-focus-within/thread-title:opacity-100 focus-visible:opacity-100 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <ChevronDownIcon aria-hidden className="size-3.5" />
+              </button>
+            </span>
           ) : (
             <SharedTooltipTrigger
               render={

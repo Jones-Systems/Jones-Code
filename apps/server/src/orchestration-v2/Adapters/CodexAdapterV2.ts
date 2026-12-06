@@ -261,6 +261,11 @@ import { backgroundWorkNotification } from "@t3tools/provider-core/server/notifi
 import { isExpectedCodexBackgroundTermination } from "../../jones/provider/codex/CodexBackgroundCompletion.ts";
 import { codexUndecodableLifecycleOptions } from "../../jones/provider/codex/CodexUndecodableLifecycle.ts";
 import {
+  CODEX_TURN_SILENT,
+  codexTurnSilenceMessage,
+  makeCodexTurnSilenceGuard,
+} from "../../jones/provider/codex/CodexTurnSilence.ts";
+import {
   makeProviderFailure,
   makeProviderFailureTurnItem,
   makeProviderRetryTurnItem,
@@ -2763,6 +2768,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           makeCodexLateStartRecovery<NonNullable<CodexTurnStartParams["additionalContext"]>>(
             handoffCompaction,
           );
+        // Jones: ends an acknowledged turn that then goes silent for the whole budget.
+        const turnSilence = yield* makeCodexTurnSilenceGuard();
         const threadRetirements = makeCodexThreadRetirements<CodexRuntimeProducer>();
         const admissionTarget = (
           threadId: string | null,
@@ -2881,7 +2888,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     environment: resolvedRuntime?.environment ?? adapterOptions.environment,
                     onTermination: (error) =>
                       Deferred.succeed(termination, error).pipe(Effect.asVoid),
-                    observeDecodedReply: (frame) => lateStarts.observeFrame(generation, frame),
+                    observeDecodedReply: (frame) => {
+                      lateStarts.observeFrame(generation, frame);
+                      turnSilence.observeFrame(generation, frame);
+                    },
                     captureProcessExit: retirement.captureProcessExit,
                     runtimeGeneration: generation,
                     ...(useProducer === undefined
@@ -3085,7 +3095,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             producer.client.handleServerRequest(method, (payload) =>
               Effect.suspend(() =>
                 producer.active && producer === currentProducer
-                  ? handler(payload).pipe(Effect.provideService(CodexProducerContext, producer))
+                  ? // Jones: Codex is quiet while an approval or question waits for an answer.
+                    turnSilence.holdWhileHandling(
+                      producer.generation,
+                      payload,
+                      handler(payload).pipe(Effect.provideService(CodexProducerContext, producer)),
+                    )
                   : Effect.fail(
                       CodexErrors.CodexAppServerRequestError.invalidRequest(
                         "The Codex request belongs to a retired runtime.",
@@ -5081,6 +5096,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return updated;
             });
           }
+          // Jones: armed before the run is announced as running, so the budget starts at the ack.
+          yield* armTurnSilenceWatch(producer, context);
           if (continuation !== undefined && nativeThreadId != null) {
             capacityContinuations.delete(nativeThreadId);
           }
@@ -10500,6 +10517,64 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               );
           },
         );
+        // Jones: the turn was acknowledged and then Codex sent nothing for the whole silence budget.
+        const failSilentTurn = Effect.fn("CodexAdapterV2.failSilentTurn")(function* (
+          context: ActiveCodexTurnContext,
+          silentMs: number,
+        ) {
+          const finalized = yield* finalizeCodexTurn({
+            context,
+            nativeTurnId: context.nativeTurnId,
+            status: "failed",
+            completedAt: yield* DateTime.now,
+            evidenceKind: "local_failure",
+            failureMessage: codexTurnSilenceMessage(silentMs),
+            failureCode: CODEX_TURN_SILENT,
+          });
+          if (!finalized) return;
+          // The native turn may still be alive; ask Codex to stop it so it cannot run unseen.
+          const nativeThreadId = yield* getNativeThreadId(context.providerThread);
+          yield* client
+            .request("turn/interrupt", { threadId: nativeThreadId, turnId: context.nativeTurnId })
+            .pipe(
+              Effect.timeout("10 seconds"),
+              Effect.catch((cause) =>
+                Effect.logWarning("orchestration-v2.codex-silent-turn-interrupt-failed", {
+                  nativeThreadId,
+                  nativeTurnId: context.nativeTurnId,
+                  cause,
+                }),
+              ),
+            );
+        });
+        // Jones: watches a root turn from Codex's acknowledgement of `turn/start`, including one
+        // still waiting for `turn/started`. The guard counts the whole native thread's frames and
+        // open work, so a turn queued behind a busy one is not silent. A provider retry and a stop
+        // keep their own deadlines.
+        const armTurnSilenceWatch = (
+          producer: CodexRuntimeProducer,
+          context: ActiveCodexTurnContext,
+        ) => {
+          const nativeThreadId = context.providerThread.nativeThreadRef?.nativeId;
+          if (nativeThreadId == null || context.subagent !== null) return Effect.void;
+          return turnSilence
+            .watch({
+              runtimeGeneration: producer.generation,
+              nativeThreadId,
+              isCurrent: Effect.map(
+                Ref.get(activeTurns),
+                (turns) => producer.active && turns.get(context.nativeTurnId) === context,
+              ),
+              isSuppressed: Effect.gen(function* () {
+                return (
+                  (yield* Ref.get(providerRetries)).has(context.providerTurnId) ||
+                  (yield* Ref.get(interruptingNativeTurns)).has(context.nativeTurnId)
+                );
+              }),
+              onSilent: (silentMs) => failSilentTurn(context, silentMs).pipe(Effect.orDie),
+            })
+            .pipe(Effect.forkIn(producer.scope, { startImmediately: true }), Effect.asVoid);
+        };
         // Jones hooks around upstream's capacity retry: only a turn whose start
         // owner is still the current binding may continue, and the continuation
         // is sent by that owner with its retained settings.

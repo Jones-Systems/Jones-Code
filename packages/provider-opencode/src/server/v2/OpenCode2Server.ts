@@ -30,6 +30,8 @@ export interface OpenCode2Connection extends OpenCode2Client.OpenCode2Api {
   };
   /** Only owned processes have an authoritative lifetime signal. */
   readonly processExit?: Effect.Effect<void>;
+  /** Retires this exact owned process and fences replacements until it exits. */
+  readonly retire?: Effect.Effect<void, OpenCodeRuntime.OpenCodeRuntimeError>;
 }
 
 export class OpenCode2Server extends Context.Service<
@@ -134,6 +136,8 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   readonly serverPassword: string;
   readonly directory: string;
   readonly environment: NodeJS.ProcessEnv;
+  /** Shared by owners that replace one another or share files; see `OpenCodeServerOwner.make`. */
+  readonly retirementKeys?: ReadonlyArray<string>;
 }) {
   const opencode = yield* OpenCode2Client.OpenCode2Client;
   const connectTo = Effect.fn("OpenCode2Server.connectTo")(function* (
@@ -192,6 +196,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
     directory: input.directory,
     environment: serverEnvironment(input.environment, password),
     verify: (url) => connectTo(url, password, false).pipe(Effect.flatMap(remember)),
+    ...(input.retirementKeys !== undefined ? { retirementKeys: input.retirementKeys } : {}),
   });
   return OpenCode2Server.of({
     withConnection: Effect.fn("OpenCode2Server.withConnection")(
@@ -218,6 +223,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
                     }
                   : {}),
                 processExit: server.exitCode.pipe(Effect.asVoid),
+                retire: owner.retire(server),
               };
             }
             return use(latest);

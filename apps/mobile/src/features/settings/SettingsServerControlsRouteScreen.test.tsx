@@ -185,6 +185,27 @@ afterEach(() => {
 });
 
 describe("SettingsServerControlsRouteScreen", () => {
+  it("warns about a selected environment whose settings file cannot be used", () => {
+    const laptop = environment("laptop", "Laptop");
+    Object.assign(laptop.serverConfig, {
+      issues: [{ kind: "settings.malformed", message: "Settings file /x is not valid JSON." }],
+    });
+    mocks.targets = [environment("local", "Local"), laptop];
+    act(() => root.render(<SettingsWorktreesRouteScreen />));
+
+    expect(container.textContent).toContain("The settings file on Laptop cannot be used");
+    expect(container.textContent).toContain("Settings file /x is not valid JSON.");
+    expect(container.textContent).not.toContain("The settings file on Local");
+
+    // The environment repaired its file: the next config has no settings issue.
+    const repaired = environment("laptop", "Laptop");
+    Object.assign(repaired.serverConfig, { issues: [] });
+    mocks.targets = [environment("local", "Local"), repaired];
+    // A new key remounts the screen, so it reads the repaired targets.
+    act(() => root.render(<SettingsWorktreesRouteScreen key="repaired" />));
+    expect(container.textContent).not.toContain("cannot be used");
+  });
+
   it("sends a draft saved during a pending write once that write settles", async () => {
     const pending = Promise.withResolvers<AsyncResult.Success<void>>();
     mocks.updateSettings.mockReturnValueOnce(pending.promise);

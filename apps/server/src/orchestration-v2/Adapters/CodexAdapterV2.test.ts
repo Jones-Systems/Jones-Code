@@ -18993,8 +18993,10 @@ describe("CodexAdapterV2 post-settle continuation (Jones retained)", () => {
         if (state === "capacity") yield* awaitCapacityDelay(harness);
         if (state === "completed") yield* harness.firstTerminal;
         if (state === "silent") {
+          // Jones: the silence guard fails an acknowledged turn Codex never speaks on again.
           yield* TestClock.adjust("1 hour");
-          assert.lengthOf(harness.terminalEvents(), 0);
+          assert.lengthOf(harness.terminalEvents(), 1);
+          assert.equal(harness.terminalEvents()[0]?.failure?.code, "codex_turn_silent");
         }
         assert.isDefined(opened?.onTermination);
         yield* opened!.onTermination!(new CodexError.CodexAppServerProcessExitedError({ code: 7 }));

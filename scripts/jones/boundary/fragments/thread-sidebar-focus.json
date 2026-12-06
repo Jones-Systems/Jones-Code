@@ -1,0 +1,17 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "thread-sidebar-focus",
+  "jonesOwnedPaths": ["apps/web/src/jones/threadSidebarFocus/"],
+  "hookPaths": ["apps/web/src/components/chat/ChatHeader.browser.test.tsx"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/src/components/chat/ChatHeader.tsx",
+      "to": "apps/web/src/jones/threadSidebarFocus/threadSidebarFocus.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/threadSidebarFocus/threadSidebarFocus.ts"
+    }
+  ]
+}

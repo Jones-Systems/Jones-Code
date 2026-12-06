@@ -59,6 +59,7 @@ import {
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import { readOpenCodeProtocolSource } from "./jones/protocolFreshness.ts";
+import { openCodeRetirementKeys } from "./jones/retirementKeys.ts";
 import {
   selectOpenCodeRuntimeAdapter,
   selectOpenCodeRuntimeTextGeneration,
@@ -332,6 +333,12 @@ export const OpenCodeDriver: ProviderDriver<
           }),
       ),
     );
+    // Shared by this instance's OpenCode 1 and 2 servers and by instances sharing their files.
+    const retirementKeys = yield* openCodeRetirementKeys({
+      instanceId,
+      directory: host.paths.cwd,
+      environment: processEnv,
+    });
     const openCode2Server = yield* OpenCode2Server.make({
       ...(authority !== undefined ? { authority } : {}),
       binaryPath: effectiveConfig.binaryPath,
@@ -339,6 +346,8 @@ export const OpenCodeDriver: ProviderDriver<
       serverPassword: effectiveConfig.serverPassword,
       directory: host.paths.cwd,
       environment: processEnv,
+      // A rebuilt instance never starts beside its predecessor's unsettled process.
+      retirementKeys,
     }).pipe(
       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
       Effect.provideService(
@@ -538,6 +547,7 @@ export const OpenCodeDriver: ProviderDriver<
       directory: host.paths.cwd,
       ...(effectiveConfig.serverPassword ? { serverPassword: effectiveConfig.serverPassword } : {}),
       environment: processEnv,
+      retirementKeys,
     });
     const textGeneration = selectOpenCodeRuntimeTextGeneration(
       runtimeProbe,

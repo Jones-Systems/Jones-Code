@@ -1,0 +1,40 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "provider-refresh-probes-hardening",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/provider/claudeUsageProbe.ts",
+    "apps/server/src/jones/provider/claudeUsageProbe.test.ts",
+    "apps/server/src/jones/provider/claudeUsageProbe.full.ts",
+    "apps/server/src/jones/provider/claudeUsageProbe.full.test.ts",
+    "apps/server/src/jones/provider/providerRegistryRefreshInterrupt.test.ts",
+    "apps/server/src/jones/provider/steppedScheduler.testkit.ts",
+    "packages/provider-core/src/server/jones/usageIdentityFence.ts",
+    "packages/provider-core/src/server/jones/usageIdentityFence.test.ts"
+  ],
+  "hookPaths": [
+    "apps/server/src/provider/Drivers/ClaudeDriver.ts",
+    "apps/server/src/provider/ClaudeCodeModelRoutes.ts",
+    "apps/server/src/provider/ClaudeProvider.ts",
+    "apps/server/src/provider/claudeUsageLimits.ts",
+    "packages/provider-core/src/server/managedProvider.ts"
+  ],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/provider/Drivers/ClaudeDriver.ts",
+      "to": "apps/server/src/jones/provider/claudeUsageProbe.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/ClaudeDriver.ts",
+      "to": "apps/server/src/jones/provider/claudeUsageProbe.full.ts"
+    },
+    {
+      "from": "apps/server/src/provider/ClaudeProvider.ts",
+      "to": "apps/server/src/jones/provider/claudeUsageProbe.ts"
+    },
+    {
+      "from": "packages/provider-core/src/server/managedProvider.ts",
+      "to": "packages/provider-core/src/server/jones/usageIdentityFence.ts"
+    }
+  ]
+}

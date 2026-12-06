@@ -7,6 +7,10 @@
       "types": "./src/jones/workspaceInspection/state.ts",
       "import": "./src/jones/workspaceInspection/state.ts"
     },
+    "./jones/worktreePublish": {
+      "types": "./src/jones/worktreePublish/http.ts",
+      "import": "./src/jones/worktreePublish/http.ts"
+    },
     "./navigation-entries": {
       "types": "./src/navigationEntries.ts",
       "default": "./src/navigationEntries.ts"
@@ -918,6 +922,14 @@
     "./voice-review": {
       "types": "./src/voice-review.ts",
       "default": "./src/voice-review.ts"
+    },
+    "./state/server-config-projection": {
+      "types": "./src/state/serverConfigProjection.ts",
+      "default": "./src/state/serverConfigProjection.ts"
+    },
+    "./jones/settings-file-issues": {
+      "types": "./src/jones/settingsFileIssues.ts",
+      "default": "./src/jones/settingsFileIssues.ts"
     },
     "./jones/remoteAdmission/controller": {
       "types": "./src/jones/remoteAdmission/controller.ts",

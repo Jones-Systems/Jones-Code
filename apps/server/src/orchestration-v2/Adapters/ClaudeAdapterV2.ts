@@ -4,6 +4,17 @@ import {
   parseClaudeLimitNotice,
   type ClaudeLimitNotice,
 } from "../../jones/provider/claudeLimitNotice.ts";
+import {
+  classifyClaudeTurnAuthOutcome,
+  type ClaudeAuthReadiness,
+} from "../../jones/provider/claudeAuthReadiness.ts";
+import {
+  CLAUDE_OFFER_UNANSWERED_MESSAGE,
+  classifyClaudeSilenceFrame,
+  claudeSilenceFailureMessage,
+  nextClaudeSilenceDeadline,
+  offerWithinClaudeBudget,
+} from "../../jones/provider/claudeSilenceWatch.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { APP_IDENTITY } from "../../jones/runtimeIdentity/AppIdentity.ts";
 import {
@@ -5589,23 +5600,6 @@ function isClaudeProviderContinuationTurn(
   return input.message.createdBy === "agent" && input.message.creationSource === "provider";
 }
 
-// Evidence that the CLI is working on the prompt, beyond the lifecycle `started` and `requesting`
-// frames that arm the watch: older CLIs send assistant output without either, and an API retry or
-// status change means a request already went out. Hook and queue frames are not evidence.
-function isClaudePromptStartEvidence(message: SDKMessage): boolean {
-  switch (message.type) {
-    case "assistant":
-    case "stream_event":
-    case "user":
-    case "result":
-      return true;
-    case "system":
-      return message.subtype === "status" || message.subtype === "api_retry";
-    default:
-      return false;
-  }
-}
-
 function isClaudePromptEchoGatedFrame(message: SDKMessage): boolean {
   switch (message.type) {
     case "assistant":
@@ -6021,6 +6015,9 @@ interface ActiveClaudeTurnContext {
   // True from the prompt's offer until the turn shows it started; routine frames in between
   // (queued, init, hook progress) restart the silence budget instead of clearing it.
   awaitingPromptStart?: boolean | undefined;
+  // When the current stretch without real progress began; restarts keep it, so the whole stretch
+  // stays under one ceiling. Cleared by the first substantive frame.
+  preProgressStartedAtMs?: number | undefined;
   readonly queryPolicy: ClaudeRuntimeQueryPolicy;
   readonly input: ProviderAdapter.ProviderAdapterV2TurnInput;
   readonly autoCompactWindow: string;
@@ -6706,6 +6703,8 @@ export interface ClaudeAdapterV2Options {
   readonly queryRunner: ClaudeAgentSdkQueryRunnerShape;
   readonly scopedLimitNames?: Ref.Ref<ClaudeScopedLimitNames>;
   readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
+  /** Told how each turn ended, so the instance's readiness follows an authentication failure. */
+  readonly authReadiness?: Pick<ClaudeAuthReadiness, "report">;
   /**
    * Called with the requested cwd on a process's first init message, after its synchronous
    * SessionStart hooks have run, so cwd-keyed workspace scans can be refreshed.
@@ -7957,9 +7956,18 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
         // Partial messages are on, so a started prompt or a sent request streams within seconds.
         // A gateway can hold the request open without ever letting the CLI time out and retry.
+        const unansweredRequestFailure = (message: string) =>
+          makeProviderFailure({
+            class: "transport_error",
+            code: "claude_request_unanswered",
+            message,
+            retryable: false,
+          });
+
         const failUnansweredRequest = Effect.fn("ClaudeAdapterV2.failUnansweredRequest")(function* (
           context: ActiveClaudeTurnContext,
           since: DateTime.Utc,
+          ceilingBound: boolean,
         ) {
           const isUnanswered = Effect.map(
             Ref.get(activeTurn),
@@ -7968,33 +7976,46 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (!(yield* isUnanswered)) return;
           yield* failStalledTurn(
             context,
-            makeProviderFailure({
-              class: "transport_error",
-              code: "claude_request_unanswered",
-              message: `Claude sent nothing for ${PROVIDER_RETRY_BUDGET_MS / 60_000} minutes. The API or a gateway in front of it is not responding.`,
-              retryable: false,
-            }),
+            unansweredRequestFailure(claudeSilenceFailureMessage(ceilingBound)),
             // Once the stop is sent, a frame clearing the silence must not skip forced settlement.
             Effect.map(Ref.get(activeTurn), (active) => active === context),
           );
         });
 
+        // The prompt offer never returned within the budget, so no frame can ever answer it.
+        const failHungPromptOffer = (context: ActiveClaudeTurnContext) =>
+          failStalledTurn(
+            context,
+            unansweredRequestFailure(CLAUDE_OFFER_UNANSWERED_MESSAGE),
+            Effect.map(Ref.get(activeTurn), (active) => active === context),
+          );
+
         const clearUnansweredRequestWatch = (context: ActiveClaudeTurnContext) => {
           const watch = context.unansweredRequestWatch;
           context.unansweredRequestWatch = undefined;
+          context.preProgressStartedAtMs = undefined;
           return watch === undefined ? Effect.void : Fiber.interrupt(watch);
         };
 
-        // Starts (or restarts) the silence budget; the turn's next root frame clears it.
+        // Starts (or restarts) the silence budget; the turn's first frame of real progress clears it.
+        // A restart keeps the stretch's start, so frames that only restart the budget cannot extend
+        // the stretch past its ceiling.
         const armUnansweredRequestWatch = Effect.fn("ClaudeAdapterV2.armUnansweredRequestWatch")(
           function* (context: ActiveClaudeTurnContext) {
             const since = yield* DateTime.now;
             context.unansweredRequestSince = since;
+            const deadline = nextClaudeSilenceDeadline({
+              nowMs: DateTime.toEpochMillis(since),
+              phaseStartedAtMs: context.preProgressStartedAtMs,
+            });
+            context.preProgressStartedAtMs = deadline.phaseStartedAtMs;
             const previousWatch = context.unansweredRequestWatch;
             // Only the wait is interruptible: a fired failure runs on its own fiber.
-            context.unansweredRequestWatch = yield* Effect.sleep(PROVIDER_RETRY_BUDGET_MS).pipe(
+            context.unansweredRequestWatch = yield* Effect.sleep(deadline.delayMs).pipe(
               Effect.andThen(
-                failUnansweredRequest(context, since).pipe(Effect.forkIn(sessionScope)),
+                failUnansweredRequest(context, since, deadline.ceilingBound).pipe(
+                  Effect.forkIn(sessionScope),
+                ),
               ),
               Effect.forkIn(sessionScope),
             );
@@ -12684,12 +12705,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               heldTurnNotificationsByNativeThread.delete(liveQuery.nativeThreadId);
             }
             const lifecycle = claudePromptLifecycle(message);
-            if (
-              (message.type === "system" &&
-                message.subtype === "status" &&
-                message.status === "requesting") ||
-              (lifecycle?.state === "started" && lifecycle.uuid === context.promptUuid)
-            ) {
+            // Jones: only real progress ends the silence watch; see claudeSilenceWatch.ts.
+            const silenceFrame = classifyClaudeSilenceFrame({
+              message,
+              promptUuid: context.promptUuid,
+              ownPromptStarted:
+                lifecycle?.state === "started" && lifecycle.uuid === context.promptUuid,
+            });
+            if (silenceFrame === "request_sent") {
               if (
                 message.type === "system" &&
                 message.subtype === "status" &&
@@ -12700,25 +12723,20 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }
               context.awaitingPromptStart = false;
               yield* armUnansweredRequestWatch(context);
-            } else if (
-              // Background tasks from earlier turns keep streaming while the root request hangs.
-              // Only the root starts depth-1 tasks, so such a start (a forked skill) is this turn's.
-              Reflect.get(message, "parent_tool_use_id") == null &&
-              !(
-                message.type === "system" &&
-                message.subtype.startsWith("task_") &&
-                !(message.subtype === "task_started" && (message.spawn_depth ?? 1) <= 1)
-              )
-            ) {
-              if (context.awaitingPromptStart === true && !isClaudePromptStartEvidence(message)) {
-                // A CLI that is still working through hooks or MCP setup stays within budget.
+            } else if (silenceFrame === "pre_progress") {
+              // A CLI that is still working through hooks or MCP setup stays within budget, but only
+              // while a watch is running: once the turn has progressed, hook frames start none.
+              if (
+                context.awaitingPromptStart === true ||
+                context.unansweredRequestWatch !== undefined
+              ) {
                 yield* armUnansweredRequestWatch(context);
-              } else {
-                context.awaitingPromptStart = false;
-                context.unansweredRequestSince = undefined;
-                yield* clearUnansweredRequestWatch(context);
-                if (reportedStartupPhase === "connecting") yield* reportStartupPhase(undefined);
               }
+            } else if (silenceFrame === "progress") {
+              context.awaitingPromptStart = false;
+              context.unansweredRequestSince = undefined;
+              yield* clearUnansweredRequestWatch(context);
+              if (reportedStartupPhase === "connecting") yield* reportStartupPhase(undefined);
             }
           }
           const focusedPlugin = claudeFocusRequestedPanePlugin(message);
@@ -14157,6 +14175,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 current?.query === liveQuery.query ? null : current,
               );
               yield* liveQuery.query.close.pipe(Effect.ignore);
+            }
+            // Jones: how the turn ended says whether the credentials work; see claudeAuthReadiness.ts.
+            const authOutcome = classifyClaudeTurnAuthOutcome({
+              status,
+              authenticationFailureMessage: context.authenticationFailureMessage,
+              failureClass: terminalFailure?.class,
+              apiErrorStatus: message.subtype === "success" ? message.api_error_status : undefined,
+              modelResponded: context.rootModels.size > 0,
+            });
+            if (authOutcome !== undefined && adapterOptions.authReadiness !== undefined) {
+              yield* adapterOptions.authReadiness.report(authOutcome);
             }
             yield* finalizeActiveTurn({
               context,
@@ -16562,38 +16591,41 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 context.appContextOffered = claudeAppContextDigests(appContext);
               }
             };
-            const offerUserMessage =
-              userMessage === null
-                ? Effect.void
-                : startUserTurnForWakeReports(nativeThreadId).pipe(
-                    Effect.andThen(turnInput.revalidateStartAdmission ?? Effect.void),
-                    Effect.andThen(
-                      Effect.uninterruptibleMask((restore) =>
-                        restore(querySession.query.offer(userMessage, commitOffer)).pipe(
-                          Effect.tap(() => Effect.sync(commitOffer)),
-                        ),
-                      ),
-                    ),
-                    // The silence budget starts at the offer; until the turn shows it started, each
-                    // routine root frame restarts it, so a hung hook or MCP reconnect is failed
-                    // after a whole silent budget. A resume probe's empty prompt may draw no frame.
-                    Effect.andThen(
-                      turnInput.resume
-                        ? Effect.void
-                        : Effect.suspend(() => {
-                            context.awaitingPromptStart = true;
-                            return armUnansweredRequestWatch(context);
-                          }),
-                    ),
-                  );
+            // True when the offer never returned within the pre-start budget and was abandoned.
+            const offerUserMessage = Effect.gen(function* () {
+              if (userMessage === null) return false;
+              yield* startUserTurnForWakeReports(nativeThreadId);
+              yield* turnInput.revalidateStartAdmission ?? Effect.void;
+              const offerStartedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+              // The offer is inside the budget too: a write to a wedged CLI never returns.
+              const hung = yield* Effect.uninterruptibleMask((restore) =>
+                restore(
+                  offerWithinClaudeBudget(querySession.query.offer(userMessage, commitOffer)),
+                ).pipe(
+                  Effect.tap((abandoned) => (abandoned ? Effect.void : Effect.sync(commitOffer))),
+                ),
+              );
+              if (hung) return true;
+              // The silence budget runs from the offer; until the turn shows real progress, each
+              // routine root frame restarts it, so a hung hook or MCP reconnect is failed after a
+              // whole silent budget. A resume probe's empty prompt may draw no frame.
+              if (!turnInput.resume) {
+                context.awaitingPromptStart = true;
+                context.preProgressStartedAtMs = offerStartedAtMs;
+                yield* armUnansweredRequestWatch(context);
+              }
+              return false;
+            });
             if (userMessage !== null && !turnInput.resume) {
               const offer = attachTurn.pipe(
                 Effect.andThen(turnInput.revalidateStartAdmission ?? Effect.void),
                 Effect.andThen(offerUserMessage),
               );
-              yield* nativeSessionProof === undefined
+              const hungOffer = yield* nativeSessionProof === undefined
                 ? offer
                 : sdkMessageLock.withPermits(1)(offer);
+              // Failed outside the SDK message lock: the stop this starts must not wait on a lock the hung offer held.
+              if (hungOffer) yield* failHungPromptOffer(context);
               return;
             }
             // Transcript reads suspend replay; hold SDK frames until the buffer is applied to preserve order.
@@ -16744,9 +16776,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               }),
             );
             if (userMessage !== null) {
-              yield* sdkMessageLock.withPermits(1)(
+              const hungOffer = yield* sdkMessageLock.withPermits(1)(
                 Effect.gen(function* () {
-                  if ((yield* Ref.get(activeTurn)) !== context) return;
+                  if ((yield* Ref.get(activeTurn)) !== context) return false;
                   // A native wake replay can settle the resume without offering any input.
                   // Check only when the still-active resume will actually send its input.
                   yield* verifyAutoAllowance.pipe(
@@ -16758,9 +16790,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       }),
                     ),
                   );
-                  yield* offerUserMessage;
+                  return yield* offerUserMessage;
                 }),
               );
+              if (hungOffer) yield* failHungPromptOffer(context);
             }
           },
           (effect, turnInput) =>
@@ -18283,7 +18316,12 @@ export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
     input: ProviderAdapterDriverCreateInput<ClaudeSettings>,
     hooks: Pick<
       ClaudeAdapterV2Options,
-      "scopedLimitNames" | "onUsageLimits" | "onSessionInit" | "modelCatalog" | "routeModelCatalog"
+      | "scopedLimitNames"
+      | "onUsageLimits"
+      | "authReadiness"
+      | "onSessionInit"
+      | "modelCatalog"
+      | "routeModelCatalog"
     > = {},
   ) {
     const { instanceId, environment, enabled, config } = input;

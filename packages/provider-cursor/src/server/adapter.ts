@@ -92,6 +92,7 @@ import {
   subagentThreadTitle,
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
+import { isCursorWorkerTimeout } from "../jones/cursorWorkerDeadlines.ts";
 import { isCursorSdkError } from "./sdk.ts";
 export { cursorSdkModelSelection } from "./sdkModel.ts";
 
@@ -2912,9 +2913,11 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           }
           yield* completeReasoning(input.context);
           yield* completeAssistant(input.context);
+          const canReadCheckpoint = input.context.session.isAlive?.() !== false;
           // The turn's billed totals count every step; only the checkpoint knows the context fill.
           const contextUsage = yield* (
-            input.context.session.readContextUsage ?? Effect.undefined
+            (canReadCheckpoint ? input.context.session.readContextUsage : undefined) ??
+            Effect.undefined
           ).pipe(
             Effect.catch((cause) =>
               Effect.logWarning("orchestration-v2.cursor-context-usage-unavailable", {
@@ -2927,6 +2930,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           const runCheckpointed = input.context.session.runCheckpointed;
           const promptDropped =
             (input.status === "failed" || input.status === "cancelled") &&
+            canReadCheckpoint &&
             !input.context.compacted &&
             input.context.prompt !== undefined &&
             runCheckpointed !== undefined &&
@@ -4016,6 +4020,11 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                     yield* finalizeTurn({
                       context,
                       status: "failed",
+                      threadDisposition:
+                        CursorAgentSdk.isCursorAgentSdkRunnerError(cause) &&
+                        isCursorWorkerTimeout(cause.cause)
+                          ? "broken"
+                          : "reusable",
                       failure: makeProviderFailure({
                         cause,
                         message: CursorAgentSdk.isCursorAgentSdkRunnerError(cause)

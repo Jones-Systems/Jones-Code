@@ -12,6 +12,7 @@ import { readReplayFixtureTranscript as readTranscript } from "../../../orchestr
 import { runOrchestratorV2ProviderReplayScenario } from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { simpleInput } from "../../../orchestration-v2/testkit/fixtures/simple/input.ts";
 import {
+  assertAssistantTextIncludes,
   CODEX_MODEL_SELECTION,
   materializeFixtureInput,
 } from "../../../orchestration-v2/testkit/fixtures/shared.ts";
@@ -27,6 +28,8 @@ const runDriftedCompletion = (
   fixtureName: string,
   turn: Record<string, unknown> | ((recorded: Record<string, unknown>) => Record<string, unknown>),
   reshapeUserMessage = false,
+  /** Rewrites a recorded frame before the other changes; returning undefined drops it. */
+  reshapeEntry: (entry: ProviderReplayEntry) => ProviderReplayEntry | undefined = (entry) => entry,
 ) =>
   Effect.gen(function* () {
     const workspace = yield* checkpointWorkspace(fixtureName);
@@ -36,7 +39,11 @@ const runDriftedCompletion = (
         import.meta.url,
       ),
     );
-    const entries = recorded.entries.map((entry): ProviderReplayEntry => {
+    const entries = recorded.entries.flatMap((original): ReadonlyArray<ProviderReplayEntry> => {
+      const entry = reshapeEntry(original);
+      return entry === undefined ? [] : [reshapeRecorded(entry)];
+    });
+    function reshapeRecorded(entry: ProviderReplayEntry): ProviderReplayEntry {
       if (entry.type !== "emit_inbound") return entry;
       if (
         reshapeUserMessage &&
@@ -52,12 +59,12 @@ const runDriftedCompletion = (
       if (entry.label !== "turn/completed") return entry;
       const frame = entry.frame as CompletedFrame;
       const recordedTurn = frame.params.turn;
-      const reshaped = typeof turn === "function" ? turn(recordedTurn) : turn;
+      const replacement = typeof turn === "function" ? turn(recordedTurn) : turn;
       return {
         ...entry,
-        frame: { ...frame, params: { ...frame.params, turn: { ...recordedTurn, ...reshaped } } },
+        frame: { ...frame, params: { ...frame.params, turn: { ...recordedTurn, ...replacement } } },
       };
-    });
+    }
     const transcript = yield* CodexOrchestratorReplayHarness.decodeTranscript(
       materializeReplayTranscriptWorkspace(
         JSON.parse(
@@ -185,5 +192,65 @@ it.effect("keeps a reshaped user message as delivery proof on an interrupted tur
     const turn = projection.providerTurns[0];
     assert.equal(turn?.status, "interrupted");
     assert.isUndefined(turn?.promptDropped);
+  }).pipe(provideReplay),
+);
+
+/**
+ * Removes the streamed text so the completed item is the only carrier of the answer, and gives
+ * that item a phase this build's schema does not know, which rejects the whole notification.
+ */
+const reshapeAnswerCompletion = (entry: ProviderReplayEntry): ProviderReplayEntry | undefined => {
+  if (entry.type !== "emit_inbound") return entry;
+  if (entry.label === "item/agentMessage/delta") return undefined;
+  if (entry.label !== "item/completed") return entry;
+  const frame = entry.frame as { params: { item: Record<string, unknown> } };
+  if (frame.params.item.type !== "agentMessage") return entry;
+  const item = { ...frame.params.item, phase: "future_phase" };
+  return { ...entry, frame: { ...frame, params: { ...frame.params, item } } };
+};
+
+it.effect("keeps the assistant answer when its item/completed has a new shape", () =>
+  Effect.gen(function* () {
+    const projection = yield* runDriftedCompletion(
+      "codex_undecodable_item_completed",
+      {},
+      false,
+      reshapeAnswerCompletion,
+    );
+
+    assert.deepEqual(
+      projection.runs.map((run) => run.status),
+      ["completed"],
+    );
+    assertAssistantTextIncludes(projection, "fixture simple ok");
+  }).pipe(provideReplay),
+);
+
+it.effect("still loses an answer whose item/completed has an unknown item type", () =>
+  Effect.gen(function* () {
+    // Nothing in this build can interpret the item, so it is dropped and the turn still settles.
+    const projection = yield* runDriftedCompletion(
+      "codex_undecodable_item_type",
+      {},
+      false,
+      (entry) => {
+        const reshaped = reshapeAnswerCompletion(entry);
+        if (reshaped?.type !== "emit_inbound" || reshaped.label !== "item/completed")
+          return reshaped;
+        const frame = reshaped.frame as { params: { item: Record<string, unknown> } };
+        const item = {
+          ...frame.params.item,
+          type:
+            frame.params.item.type === "agentMessage" ? "futureMessage" : frame.params.item.type,
+        };
+        return { ...reshaped, frame: { ...frame, params: { ...frame.params, item } } };
+      },
+    );
+
+    assert.deepEqual(
+      projection.runs.map((run) => run.status),
+      ["completed"],
+    );
+    assert.isFalse(projection.turnItems.some((item) => item.type === "assistant_message"));
   }).pipe(provideReplay),
 );

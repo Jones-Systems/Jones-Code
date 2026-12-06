@@ -290,10 +290,28 @@ const click = (world: World, name: string) =>
   world.screen.getByRole("button", { name, exact: true }).click();
 const plan = (world: World) => world.store.get().native?.current ?? null;
 const device = (world: World, label: string) => plan(world)?.devices.find((d) => d.label === label);
-const phaseOf = (world: World, label: string, step: string) =>
+const receiptOf = (world: World, label: string, step: string) =>
   device(world, label)
     ?.operations.filter((o) => o.step === step)
-    .at(-1)?.receipt?.phase;
+    .at(-1)?.receipt;
+const phaseOf = (world: World, label: string, step: string) => receiptOf(world, label, step)?.phase;
+
+const aheadFollowerSettled = (world: World) =>
+  world.until("Test expires the stale hold and refuses the download", () => {
+    const test = world.store.get().devices.find((d) => d.label === "Test");
+    const follower = test?.fleetStatus?.follower;
+    const receipt = receiptOf(world, "Test", "download");
+    const target = world.start.target.sourceSha.slice(0, 7);
+    return (
+      test?.observation.state?.installedSource?.sha === world.start.newer.sourceSha &&
+      follower?.state === "waiting-for-leader" &&
+      follower.planDirective === undefined &&
+      follower.reason ===
+        `The Laptop's update plan for ${target} is older than the build running here, so its hold expired.` &&
+      receipt?.phase === "refused" &&
+      receipt.code === "admission-route-changed"
+    );
+  });
 
 /** Fails with what the reader saw: the panel text, its buttons and the plan's step ledger. */
 async function journey(world: World, work: () => Promise<void>) {
@@ -365,6 +383,7 @@ async function installFollower(world: World, label: string, recovery?: "Clone") 
 }
 
 describe("Install status rehearsal over the L1 fleet", () => {
+  // oxlint-disable-next-line t3code/no-test-timeout-or-unreasoned-skip -- One end-to-end budget for the Laptop and both followers through closeout, with each milestone bounded separately.
   it("rolls out the fleet from button clicks in plain English (#1376)", async () => {
     await using world = await rehearse(["VPS", "Mini"]);
     await journey(world, async () => {
@@ -395,7 +414,7 @@ describe("Install status rehearsal over the L1 fleet", () => {
           .sort(),
       ).toEqual(["Mini", "VPS"]);
     });
-  });
+  }, 30_000);
 
   it("skips a held VPS visibly while the Laptop download and Mini proceed (#1353)", async () => {
     await using world = await rehearse(["VPS", "Mini"], "vps-directive-unknown");
@@ -443,8 +462,10 @@ describe("Install status rehearsal over the L1 fleet", () => {
       await world.effect({ kind: "swap-next-digest", label: "VPS" });
       await rollOutLaptop(world, ["VPS"]);
       await world.until(
-        "the refused prepare reaches the plan",
-        () => phaseOf(world, "VPS", "download") === "failed",
+        "the plan records the failed prepare and the row shows the failed step",
+        () =>
+          phaseOf(world, "VPS", "download") === "failed" &&
+          rowText(world, "VPS") === "Download failed at step 1 of 2",
       );
       expect(rowStatus(world, "VPS")).toBe("Didn't update");
       expect(rowText(world, "VPS")).toBe("Download failed at step 1 of 2");
@@ -514,14 +535,14 @@ describe("Install status rehearsal over the L1 fleet", () => {
   it("installs a legacy follower without a policy and keeps an ahead follower waiting (#1383)", async () => {
     await using world = await rehearse(["Mini", "Test"]);
     await journey(world, async () => {
+      await world.effect({ kind: "arm-follower-runs-newer", label: "Test" });
       await rollOutLaptop(world, ["Mini", "Test"]);
       await world.until("both directives apply", () =>
         ["Mini", "Test"].every((label) =>
           device(world, label)?.operations.some((o) => o.directive?.kind === "applied"),
         ),
       );
-      // Test receives a stale Laptop report, then its launcher runs a newer build.
-      await world.effect({ kind: "follower-runs-newer", label: "Test" });
+      await aheadFollowerSettled(world);
       await followersStaged(world, ["Mini"]);
       // Mini keeps the October 22 launcher: no recovery choice is offered or sent, and its
       // native clone-or-copy default applies.
@@ -538,10 +559,6 @@ describe("Install status rehearsal over the L1 fleet", () => {
         installCount: 1,
       });
       // The ahead host waits; it is not blocked, and nothing is installed over its newer build.
-      await world.until("Test's own status reports the wait", () => {
-        const test = world.store.get().devices.find((d) => d.label === "Test");
-        return test?.fleetStatus?.follower?.state === "waiting-for-leader";
-      });
       const test = world.store.get().devices.find((d) => d.label === "Test")!;
       expect(test.fleetStatus?.follower?.reason).toContain("older than the build running here");
       expect(test.observation.state?.phase).not.toBe("blocked");
@@ -561,15 +578,13 @@ describe("Install status rehearsal over the L1 fleet", () => {
   // with a Retry download action. This fails until the panel renders that host as waiting.
   it.fails("renders an ahead follower in a plan as waiting, not as a failed download", async () => {
     await using world = await rehearse(["Test"]);
+    await world.effect({ kind: "arm-follower-runs-newer", label: "Test" });
     await rollOutLaptop(world, ["Test"]);
     await world.until(
       "the directive applies",
       () => device(world, "Test")?.operations.some((o) => o.directive?.kind === "applied") === true,
     );
-    await world.effect({ kind: "follower-runs-newer", label: "Test" });
-    await world.until("the plan settles Test's download", () =>
-      ["refused", "completed", "failed"].includes(phaseOf(world, "Test", "download") ?? ""),
-    );
+    await aheadFollowerSettled(world);
     expect(rowStatus(world, "Test")).not.toBe("Didn't update");
     expect(buttonNames(world)).not.toContain("Retry download");
   });

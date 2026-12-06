@@ -34,6 +34,7 @@ import { SourceControlProvidersSection } from "./components/SourceControlProvide
 import { SettingsProjectOverridesSection } from "./components/SettingsProjectOverridesSection";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { useSettingsWriter } from "./useSettingsWriter";
+import { SettingsFileHealthNotice } from "../../jones/settings/SettingsFileHealthNotice";
 import {
   managedSettingReason,
   planMobileScopedSettingsClear,
@@ -310,6 +311,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
           </Text>
         ) : (
           <>
+            <SettingsFileHealthNotice targets={targets.map((target) => target.environment)} />
             <ManagedPolicyNotice targets={targets} />
             {projectSelected ? (
               <SettingsProjectOverridesSection

@@ -1,6 +1,7 @@
 import { SettingsGroup } from "./SettingsGroup";
 import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
+import { SettingsFileHealthNotice } from "~/jones/settings/SettingsFileHealthNotice";
 import { SortableProviderRows } from "~/jones/settings/SortableProviderRows";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
@@ -1104,6 +1105,10 @@ export function EnvironmentProviderSettings({
             />
           </SettingsGroup>
         ) : null}
+        <SettingsFileHealthNotice
+          environmentId={environmentId}
+          environmentLabel={environmentLabel}
+        />
         <SettingsGroup
           divided={false}
           className={cn(

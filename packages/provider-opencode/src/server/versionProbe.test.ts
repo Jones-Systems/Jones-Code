@@ -10,6 +10,7 @@ import * as HttpClientError from "effect/http/HttpClientError";
 
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import {
+  classifyOpenCodeCliResult,
   classifyOpenCodeCliVersion,
   probeOpenCodeRuntime,
   makeOpenCodeRuntimeProbe,
@@ -44,6 +45,60 @@ describe("OpenCode version probe", () => {
     });
     assert.isUndefined(classifyOpenCodeCliVersion("opencode dev build\n"));
   });
+
+  it("classifies a finished `--version` run only when it succeeded, from either stream", () => {
+    assert.deepStrictEqual(
+      classifyOpenCodeCliResult({ stdout: "1.18.32\n", stderr: "", code: 0 }),
+      { generation: "v1", version: "1.18.32" },
+    );
+    // A successful wrapper may print the version to stderr.
+    assert.deepStrictEqual(
+      classifyOpenCodeCliResult({ stdout: "", stderr: "opencode v2.0.18\n", code: 0 }),
+      { generation: "v2", version: "2.0.18" },
+    );
+    // A failing run names no version, even when it prints one.
+    assert.isUndefined(
+      classifyOpenCodeCliResult({ stdout: "opencode v2.0.18\n", stderr: "", code: 1 }),
+    );
+    assert.isUndefined(
+      classifyOpenCodeCliResult({ stdout: "", stderr: "mise 2026.1.2 error\n", code: 127 }),
+    );
+  });
+
+  it.effect("does not let a failing `--version` run pick a protocol generation", () =>
+    Effect.gen(function* () {
+      const probeWith = (result: OpenCodeRuntime.OpenCodeCommandResult) =>
+        probeOpenCodeRuntime({ binaryPath: "opencode", serverUrl: "", serverPassword: "" }).pipe(
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
+            runOpenCodeCommand: () => Effect.succeed(result),
+          } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"]),
+          Effect.provideService(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("A local binary must not be probed over HTTP")),
+          ),
+        );
+
+      // A wrapper that fails after printing a 2.x version must not select the v2 protocol.
+      const failed = yield* Effect.flip(
+        probeWith({ stdout: "opencode v2.0.18\n", stderr: "wrapper: boom\n", code: 3 }),
+      );
+      assert.match(failed.detail, /exited with code 3/);
+      assert.notInclude(failed.detail, "2.0.18");
+      assert.notInclude(failed.detail, "wrapper");
+
+      // A successful run that reports on stderr is still identified.
+      assert.deepStrictEqual(
+        yield* probeWith({ stdout: "", stderr: "opencode v2.0.18\n", code: 0 }),
+        { generation: "v2", version: "2.0.18" },
+      );
+
+      // Success without a recognizable version keeps the existing refusal.
+      const unknown = yield* Effect.flip(
+        probeWith({ stdout: "opencode dev build\n", stderr: "", code: 0 }),
+      );
+      assert.match(unknown.detail, /Unable to determine OpenCode version/);
+    }),
+  );
 
   it.effect("finds 2.x at /api/info without falling through to its HTML /global/health", () =>
     Effect.gen(function* () {

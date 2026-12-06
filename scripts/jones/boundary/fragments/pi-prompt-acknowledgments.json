@@ -1,0 +1,20 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "pi-prompt-acknowledgments",
+  "jonesOwnedPaths": [
+    "packages/provider-pi/src/server/jones/promptAcknowledgments.ts",
+    "packages/provider-pi/src/server/jones/promptAcknowledgmentSettlement.testkit.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/provider-pi/src/server/adapter.ts",
+      "to": "packages/provider-pi/src/server/jones/promptAcknowledgments.ts"
+    },
+    {
+      "from": "packages/provider-pi/src/server/adapter.test.ts",
+      "to": "packages/provider-pi/src/server/jones/promptAcknowledgmentSettlement.testkit.ts"
+    }
+  ]
+}

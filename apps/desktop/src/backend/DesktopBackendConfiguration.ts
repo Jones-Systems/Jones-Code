@@ -8,6 +8,7 @@ import {
   isValidDesktopReadinessProof,
 } from "@t3tools/shared/desktopReadinessProof";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Net from "@t3tools/shared/Net";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -21,9 +22,14 @@ import * as PlatformError from "effect/PlatformError";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SynchronizedRef from "effect/SynchronizedRef";
+import { ChildProcessSpawner } from "effect/process";
 
 import serverPackageJson from "../../../server/package.json" with { type: "json" };
 
+import {
+  readWslOccupiedPorts,
+  refreshBackendPort,
+} from "../jones/backendSupervision/backendPort.ts";
 import { currentJonesDesktopOwner } from "../jones/updates/jonesNativeStartup.ts";
 import { resolveJonesColdBackendPermit } from "../jones/updates/jonesColdBackendCustody.ts";
 
@@ -299,6 +305,7 @@ type WslPreflightRuntime =
 interface WslPreflightSuccess {
   readonly _tag: "Ready";
   readonly runningDistro: string;
+  readonly runningDistroVersion: 1 | 2;
   readonly windowsEntryPath: string;
   readonly runtime: WslPreflightRuntime;
   readonly resolvedPath: string;
@@ -367,12 +374,12 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
   }
 
   const installedDistros = distroProbe.distros;
-  const runningDistro = input.distro
-    ? (installedDistros.find(
+  const running = input.distro
+    ? installedDistros.find(
         (installed) => installed.name.toLowerCase() === input.distro?.toLowerCase(),
-      )?.name ?? null)
-    : (installedDistros.find((installed) => installed.isDefault)?.name ?? null);
-  if (runningDistro === null) {
+      )
+    : installedDistros.find((installed) => installed.isDefault);
+  if (running === undefined) {
     return {
       _tag: "Failed",
       reason: input.distro
@@ -383,6 +390,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
       fatal: true,
     } as const;
   }
+  const runningDistro = running.name;
 
   const nodePtyOptions = {
     allowBuild: input.allowBuild,
@@ -445,6 +453,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
         return {
           _tag: "Ready",
           runningDistro,
+          runningDistroVersion: running.version,
           windowsEntryPath: environment.backendEntryPath,
           runtime: { kind: "executable", entryPath: `${runtime.linuxAppRoot}/t3` },
           resolvedPath: stagedProbe.resolvedPath,
@@ -488,6 +497,7 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
   return {
     _tag: "Ready",
     runningDistro,
+    runningDistroVersion: running.version,
     windowsEntryPath: mounted.windowsEntryPath,
     runtime: {
       kind: "node-script",
@@ -534,15 +544,15 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       readonly cliPath: Option.Option<string>;
       readonly shellEnvironmentPrepared: boolean;
       readonly desktopAppUpdate: boolean;
+      readonly backendExposure: DesktopServerExposure.DesktopServerExposureBackendConfig;
     },
   ): Effect.fn.Return<
     DesktopBackendManager.DesktopBackendStartConfig,
     never,
-    DesktopEnvironment.DesktopEnvironment | DesktopServerExposure.DesktopServerExposure
+    DesktopEnvironment.DesktopEnvironment
   > {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
-    const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
-    const backendExposure = yield* serverExposure.backendConfig;
+    const { backendExposure } = input;
 
     const jonesDesktopOwner = currentJonesDesktopOwner();
     const bootstrap = {
@@ -609,6 +619,10 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     readonly port: number;
     readonly distro: string | null;
     readonly readiness: LaunchReadiness;
+    readonly selectPort?: (distro: {
+      readonly name: string;
+      readonly version: 1 | 2;
+    }) => Effect.Effect<number, PlatformError.PlatformError>;
   },
 ): Effect.fn.Return<
   DesktopBackendManager.DesktopBackendStartConfig,
@@ -625,21 +639,6 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
 
   // wslhost loopback forwarding is unreliable on some Windows hosts; advertise the WSL IP instead.
   const wslBindHost = "0.0.0.0";
-
-  const bootstrap = {
-    mode: "desktop" as const,
-    noBrowser: true,
-    port: input.port,
-    // Omit t3Home to keep the Linux backend from sharing the primary's Windows SQLite file.
-    host: wslBindHost,
-    desktopBootstrapToken: input.bootstrapToken,
-    desktopBootstrapSecret: input.bootstrapSecret,
-    desktopReadinessSecret: input.readiness.secret,
-    // PortSchema rejects 0 even when Tailscale Serve is disabled.
-    tailscaleServeEnabled: false,
-    tailscaleServePort: 443,
-    ...buildObservabilityFragment(input.observabilitySettings),
-  };
 
   const archivePath = environment.path.join(environment.resourcesPath, WSL_RUNTIME_ARCHIVE_NAME);
   const archiveHashPath = environment.path.join(
@@ -663,7 +662,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     );
   }
 
-  const preflight = yield* runWslPreflight({
+  let preflight = yield* runWslPreflight({
     distro: input.distro,
     runtimeArchive:
       archiveHash === null
@@ -679,6 +678,29 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   // Pin the preflight distro so a default change cannot race backend startup.
   const runningDistro = preflight._tag === "Ready" ? preflight.runningDistro : null;
   const distroForConfig = runningDistro ?? input.distro;
+  let port = input.port;
+  if (preflight._tag === "Ready" && input.selectPort !== undefined) {
+    const selection = yield* Effect.result(
+      input.selectPort({ name: preflight.runningDistro, version: preflight.runningDistroVersion }),
+    );
+    if (selection._tag === "Success") port = selection.success;
+    else preflight = { _tag: "Failed", reason: selection.failure.message, fatal: false };
+  }
+
+  const bootstrap = {
+    mode: "desktop" as const,
+    noBrowser: true,
+    port,
+    // Omit t3Home to keep the Linux backend from sharing the primary's Windows SQLite file.
+    host: wslBindHost,
+    desktopBootstrapToken: input.bootstrapToken,
+    desktopBootstrapSecret: input.bootstrapSecret,
+    desktopReadinessSecret: input.readiness.secret,
+    // PortSchema rejects 0 even when Tailscale Serve is disabled.
+    tailscaleServeEnabled: false,
+    tailscaleServePort: 443,
+    ...buildObservabilityFragment(input.observabilitySettings),
+  };
 
   const distroIp = yield* wslEnvironment.getDistroIp(distroForConfig);
   const usesSharedNetworkStack = Option.match(distroIp, {
@@ -688,7 +710,7 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
   const rendererHost = usesSharedNetworkStack
     ? "127.0.0.1"
     : Option.getOrElse(distroIp, () => "127.0.0.1");
-  const httpBaseUrl = new URL(`http://${rendererHost}:${input.port}`);
+  const httpBaseUrl = new URL(`http://${rendererHost}:${port}`);
 
   const distroArgs = distroForConfig ? ["-d", distroForConfig] : [];
   const forwardedEnv: Record<string, string> = { [DESKTOP_HOST_SCOPE_ENV]: input.hostScope };
@@ -790,6 +812,12 @@ export const make = Effect.gen(function* () {
   const shellEnvironment = yield* DesktopShellEnvironment.DesktopShellEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+  const net = yield* Net.NetService;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const resolveBackendExposure = refreshBackendPort(
+    environment.configuredBackendPort,
+    serverExposure,
+  ).pipe(Effect.provideService(Net.NetService, net));
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const wslServerTree = yield* DesktopWslServerTree.DesktopWslServerTree;
   const settings = yield* DesktopAppSettings.DesktopAppSettings;
@@ -853,15 +881,28 @@ export const make = Effect.gen(function* () {
   });
 
   const buildWslPrimaryConfig = Effect.gen(function* () {
-    const backendExposure = yield* serverExposure.backendConfig;
     const persistedSettings = yield* settings.get;
     const shared = yield* sharedInputs;
     yield* wslEnvironment.preWarm(persistedSettings.wslDistro);
+    const backendExposure = yield* serverExposure.backendConfig;
     return yield* resolveWslStartConfig({
       ...shared,
       port: backendExposure.port,
       distro: persistedSettings.wslDistro,
       readiness: yield* makeLaunchReadiness,
+      ...(Option.isSome(environment.configuredBackendPort)
+        ? {}
+        : {
+            selectPort: (distro) =>
+              readWslOccupiedPorts(distro).pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+                Effect.flatMap((ports) =>
+                  refreshBackendPort(environment.configuredBackendPort, serverExposure, ports),
+                ),
+                Effect.map((exposure) => exposure.port),
+                Effect.provideService(Net.NetService, net),
+              ),
+          }),
     }).pipe(
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
       Effect.provideService(DesktopWslEnvironment.DesktopWslEnvironment, wslEnvironment),
@@ -887,10 +928,8 @@ export const make = Effect.gen(function* () {
       cliPath,
       shellEnvironmentPrepared,
       desktopAppUpdate: yield* Ref.get(desktopState.canInstallUpdates),
-    }).pipe(
-      Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
-      Effect.provideService(DesktopServerExposure.DesktopServerExposure, serverExposure),
-    );
+      backendExposure: yield* resolveBackendExposure,
+    }).pipe(Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment));
   });
 
   // Resolve on each restart so toggling wsl-only takes effect without recreating the pool.

@@ -1,4 +1,11 @@
 import * as RetirementAdmission from "../jones/providerRetirement/admissionWait.ts";
+import {
+  makeProviderSessionClosures,
+  matchesProviderSessionCredentials,
+  type CredentialBinding,
+  type ProviderSessionClosureMatch,
+} from "../jones/provider/providerSessionClosures.ts";
+import * as StalledRetryEscalation from "../jones/provider/StalledRetryEscalation.ts";
 import * as DutyRelease from "../jones/workspaceRetirement/DutyRelease.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as DecisionSnapshotAccess from "../jones/mcp/decisionSnapshot/access.ts";
@@ -168,8 +175,6 @@ const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60 * 1000;
 // A runtime that cannot restore its session comes back as a summary of the thread, so it stays longer.
 const NO_RESUME_IDLE_TIMEOUT_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_IDLE_PIN_MS = 4 * 60 * 60 * 1000;
-// Jones: the shared shutdown budget derives the server child grace from this bound.
-const RELEASE_SCOPE_CLOSE_TIMEOUT_MS = PROVIDER_SCOPE_CLOSE_TIMEOUT_MS;
 /** Past adapters' own 10 s stop fallbacks, so they settle first when the provider answers at all. */
 export const PROVIDER_INTERRUPT_TIMEOUT_MS = 15 * 1000;
 
@@ -418,11 +423,18 @@ export interface ProviderSessionManagerV2Shape {
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   readonly closeInstance: (
     instanceId: ProviderInstanceId,
+    options?: {
+      /** Joins every original close, matched by the owner captured before native startup. */
+      readonly awaitRetirement?: boolean;
+      /** Sign-out retires only sessions whose captured credentials match. */
+      readonly credentialBinding?: CredentialBinding;
+    },
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   readonly release: (input: {
     readonly providerSessionId: ProviderSessionId;
     readonly reason: ProviderSessionReleaseReason;
     readonly detail?: string;
+    readonly credentialOwner?: ProviderSessionClosureMatch;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   readonly detach: (input: {
     readonly providerSessionId: ProviderSessionId;
@@ -512,6 +524,7 @@ interface ProviderSessionEventSubscriber {
 }
 
 interface LiveSessionEntry {
+  readonly credentialOwner: ProviderSessionClosureMatch;
   readonly eventPumpSettled: Deferred.Deferred<void>;
   readonly failureOwnership: { readonly permit: Semaphore.Semaphore; failed: boolean };
   readonly completedThreadTransfers: ReadonlyMap<ThreadId, CompletedThreadTransfer>;
@@ -728,10 +741,6 @@ export const layerWithOptions = (
       yield* WorkspaceDuty.startup;
       const workspaceDuty = yield* WorkspaceDuty.hooks;
       const dutyRelease = yield* DutyRelease.make;
-      const workspaceDuties = new Map<
-        Scope.Closeable,
-        Effect.Success<ReturnType<typeof workspaceDuty.hold>>
-      >();
       type OriginalThreadLoad = {
         target:
           | (Pick<
@@ -1610,7 +1619,6 @@ export const layerWithOptions = (
             );
 
       const drainingRuntimes = new WeakSet<ProviderAdapterV2SessionRuntime>();
-      const scopeClosures = new WeakMap<Scope.Closeable, Deferred.Deferred<Exit.Exit<void>>>();
       const subscriberReleaseCleanup = new WeakMap<
         Queue.Queue<ProviderSessionEventSignal, Cause.Done>,
         Effect.Effect<void>
@@ -2393,13 +2401,18 @@ export const layerWithOptions = (
           readonly providerSessionId: ProviderSessionId;
           readonly onlyIfIdleGeneration?: number;
           readonly onlyIfRuntime?: ProviderAdapterV2SessionRuntime;
+          readonly credentialOwner?: ProviderSessionClosureMatch;
           readonly drainSubscribers?: boolean;
           readonly keepIfBusyOtherThan?: OwnBusyTurns;
           readonly keepIf?: Effect.Effect<boolean>;
         }): Effect.fn.Return<readonly [Option.Option<LiveSessionEntry>, DateTime.Utc]> {
           const key = sessionKey(input.providerSessionId);
           const candidate = (yield* Ref.get(sessions)).get(key);
-          if (candidate === undefined) {
+          if (
+            candidate === undefined ||
+            (input.credentialOwner !== undefined &&
+              !matchesProviderSessionCredentials(candidate.credentialOwner, input.credentialOwner))
+          ) {
             return [Option.none<LiveSessionEntry>(), yield* DateTime.now] as const;
           }
           const remove = (keepRequested: boolean) =>
@@ -2465,57 +2478,27 @@ export const layerWithOptions = (
 
       // Scope close can wedge on a misbehaving adapter finalizer (e.g. a
       // provider process that never yields its message stream).
+      const scopeClosures = yield* makeProviderSessionClosures(dutyRelease.retry);
+      const closeManagedScope = (scope: Scope.Closeable) =>
+        Effect.suspend(() => {
+          const owner = lifecycleOwners.get(scope);
+          if (owner !== undefined) owner.active = false;
+          return Scope.close(scope, Exit.void).pipe(
+            Effect.tap(() => retirements.completeScope(scope)),
+            // Late successful native completion drains the captured handles only.
+            Effect.tap(() => dutyRelease.drained([scope])),
+          );
+        });
       const closeScopeWithin = Effect.fn("ProviderSessionManager.closeScopeWithin")(function* (
         scope: Scope.Closeable,
         annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
       ) {
-        const owner = lifecycleOwners.get(scope);
-        if (owner !== undefined) owner.active = false;
-        const closeCompletion = yield* Effect.uninterruptible(
-          Effect.gen(function* () {
-            const existing = scopeClosures.get(scope);
-            if (existing !== undefined) return existing;
-            const completion = Deferred.makeUnsafe<Exit.Exit<void>>();
-            const closed = scope === sessionScopes ? [...workspaceDuties.keys()] : [scope];
-            const ownedHandles = closed.filter((owned) => workspaceDuties.has(owned));
-            scopeClosures.set(scope, completion);
-            yield* Scope.close(scope, Exit.void).pipe(
-              Effect.tap(() => retirements.completeScope(scope)),
-              // Late successful native completion drains the captured handles only.
-              Effect.tap(() => dutyRelease.drained(ownedHandles)),
-              Effect.exit,
-              Effect.flatMap((exit) => Deferred.succeed(completion, exit)),
-              Effect.forkDetach({ startImmediately: true }),
-            );
-            return completion;
-          }),
-        );
-        yield* dutyRelease.retry;
-        const closeExit = yield* Deferred.await(closeCompletion).pipe(
-          Effect.timeoutOption(RELEASE_SCOPE_CLOSE_TIMEOUT_MS),
-        );
-        if (Option.isNone(closeExit)) {
-          yield* Effect.logWarning("orchestration-v2.provider-session-scope-close-timeout", {
-            ...annotations,
-            timeoutMs: RELEASE_SCOPE_CLOSE_TIMEOUT_MS,
-          });
-          yield* Deferred.await(closeCompletion).pipe(
-            Effect.flatMap((exit) =>
-              Exit.isFailure(exit)
-                ? Effect.logWarning("orchestration-v2.provider-session-scope-close-failed", {
-                    ...annotations,
-                    cause: exit.cause,
-                  })
-                : Effect.logInfo(
-                    "orchestration-v2.provider-session-scope-close-completed-late",
-                    annotations,
-                  ),
-            ),
-            Effect.forkDetach,
-          );
-        }
-        return closeExit;
+        return yield* scopeClosures.closeWithin(scope, closeManagedScope(scope), annotations);
       });
+      const isLiveScope = (scope: Scope.Closeable) =>
+        Ref.get(sessions).pipe(
+          Effect.map((current) => [...current.values()].some((entry) => entry.scope === scope)),
+        );
 
       const releaseEntry = (input: {
         readonly providerSessionId: ProviderSessionId;
@@ -2525,6 +2508,7 @@ export const layerWithOptions = (
         readonly cancelIdleFiber?: boolean;
         readonly onlyIfIdleGeneration?: number;
         readonly onlyIfRuntime?: ProviderAdapterV2SessionRuntime;
+        readonly credentialOwner?: ProviderSessionClosureMatch;
         readonly keepIfBusyOtherThan?: OwnBusyTurns;
         readonly keepIf?: Effect.Effect<boolean>;
         readonly gracefulSubscribers?: boolean;
@@ -2542,6 +2526,13 @@ export const layerWithOptions = (
               // Jones: a release that finds no live entry still waits, within the
               // shared scope-close budget, for a pending session or opening retirement.
               if (Option.isNone(entry)) {
+                // Credential retirement joins a matching close that a concurrent release owns,
+                // within the same budget as that release. A failed close fails this release.
+                if (input.credentialOwner !== undefined) {
+                  return yield* scopeClosures
+                    .joinReleased(input.providerSessionId, input.credentialOwner, isLiveScope)
+                    .pipe(Effect.timeoutOption(PROVIDER_SCOPE_CLOSE_TIMEOUT_MS), Effect.asVoid);
+                }
                 const pending =
                   retirements.find(input.providerSessionId, undefined, "session") ??
                   retirements.find(input.providerSessionId, undefined, "opening");
@@ -2613,7 +2604,6 @@ export const layerWithOptions = (
                       return yield* Effect.failCause(closeExit.value.cause);
                     }
                   }).pipe(
-                    Effect.ensuring(Effect.sync(() => drainingRuntimes.delete(entry.runtime))),
                     withMetrics({
                       counter: providerSessionsTotal,
                       attributes: {
@@ -2629,29 +2619,39 @@ export const layerWithOptions = (
             Option.match(entry, {
               onNone: () => Effect.void,
               onSome: (entry) =>
-                // Revoke recorded credentials after process death, except those held by live replacements.
-                Ref.get(sessions).pipe(
-                  Effect.flatMap((current) =>
-                    Effect.forEach(
-                      entry.mcpCredentialIdByThread,
-                      ([threadId, mcpCredentialId]) => {
-                        // Only holders of this credential may prevent its revocation; stale credentials must not leak it.
-                        const heldElsewhere =
-                          isMcpCredentialReserved(threadId, mcpCredentialId) ||
-                          Array.from(current.values()).some(
-                            (other) =>
-                              other !== entry &&
-                              (other.attachedThreadIds.has(threadId) ||
-                                other.mcpCredentialIdByThread.get(threadId) === mcpCredentialId),
-                          );
-                        return heldElsewhere
-                          ? Effect.void
-                          : clearMcpSession(threadId, mcpCredentialId);
-                      },
-                      { discard: true },
+                // An interrupted release can own the retirement before it starts closing.
+                // Start the same close here if the release failed before reaching it.
+                scopeClosures
+                  .start(
+                    entry.scope,
+                    interruptSubscribers(entry).pipe(
+                      Effect.ensuring(closeManagedScope(entry.scope)),
+                    ),
+                  )
+                  .pipe(
+                    Effect.andThen(Effect.sync(() => drainingRuntimes.delete(entry.runtime))),
+                    Effect.andThen(Ref.get(sessions)),
+                    Effect.flatMap((current) =>
+                      Effect.forEach(
+                        entry.mcpCredentialIdByThread,
+                        ([threadId, mcpCredentialId]) => {
+                          // Only holders of this credential may prevent its revocation; stale credentials must not leak it.
+                          const heldElsewhere =
+                            isMcpCredentialReserved(threadId, mcpCredentialId) ||
+                            Array.from(current.values()).some(
+                              (other) =>
+                                other !== entry &&
+                                (other.attachedThreadIds.has(threadId) ||
+                                  other.mcpCredentialIdByThread.get(threadId) === mcpCredentialId),
+                            );
+                          return heldElsewhere
+                            ? Effect.void
+                            : clearMcpSession(threadId, mcpCredentialId);
+                        },
+                        { discard: true },
+                      ),
                     ),
                   ),
-                ),
             }),
         ).pipe(
           Effect.catchCause((cause) =>
@@ -5046,6 +5046,8 @@ export const layerWithOptions = (
         const runningRetries = new Map<ProviderTurnId, ProviderRetryItem>();
         const stalledRetries = new Map<ProviderTurnId, ProviderRetryItem>();
         const stallTimers = new Map<ProviderTurnId, Fiber.Fiber<void>>();
+        // Completed by a stalled turn's terminal event, which ends the wait on its stop.
+        const terminalSignals = new Map<ProviderTurnId, Deferred.Deferred<void>>();
         // Claude and Pi keep the retry row running while a recovered reply streams, so any
         // event on the retry's thread counts as the provider being alive.
         const activeSinceCheck = new Set<ProviderTurnId>();
@@ -5066,7 +5068,59 @@ export const layerWithOptions = (
             if (item.threadId === threadId) activeSinceCheck.add(item.providerTurnId);
           }
         };
+        // The retry is neither superseded by a newer announcement nor settled by a terminal.
+        const isUnsettledStall = (item: ProviderRetryItem) => {
+          const running = runningRetries.get(item.providerTurnId);
+          return (
+            running === item ||
+            (running === undefined && stalledRetries.get(item.providerTurnId) === item)
+          );
+        };
+        // A provider that ignores the stop would hold its thread running forever, so the session
+        // is replaced the way a failed event stream replaces it. Detached: the release closes
+        // the pump this timer belongs to.
+        const escalateStalledRetry = Effect.fn("ProviderSessionManager.escalateStalledRetry")(
+          function* (
+            item: ProviderRetryItem,
+            reason: StalledRetryEscalation.StalledRetryEscalationReason,
+          ) {
+            const current = (yield* Ref.get(sessions)).get(
+              sessionKey(entry.runtime.providerSessionId),
+            );
+            if (current?.runtime !== entry.runtime || !isUnsettledStall(item)) return;
+            yield* Effect.logWarning("orchestration-v2.provider-retry-stall-escalated", {
+              providerSessionId: entry.runtime.providerSessionId,
+              providerTurnId: item.providerTurnId,
+              reason,
+            });
+            const cause = Cause.fail(
+              new ProviderAdapter.ProviderAdapterEventStreamError({
+                driver: entry.runtime.driver,
+                providerSessionId: entry.runtime.providerSessionId,
+                raisedByT3: true,
+                cause: "The provider did not end a turn whose retry stalled.",
+              }),
+            );
+            yield* entry.failureOwnership.permit.withPermits(1)(
+              Effect.sync(() => {
+                entry.failureOwnership.failed = true;
+              }),
+            );
+            yield* releaseEntry({
+              providerSessionId: entry.runtime.providerSessionId,
+              onlyIfRuntime: entry.runtime,
+              reason: "runtime_error",
+              detail: makeProviderFailure({ cause }).message,
+              eventStreamCause: cause,
+            }).pipe(
+              logReleaseFailure(entry.runtime.providerSessionId),
+              Effect.forkIn(layerScope),
+              Effect.asVoid,
+            );
+          },
+        );
         // Stops the stalled turn; its interrupted terminal is then reported as the retry's failure.
+        // A stop that times out, fails or never ends the turn is followed through, not abandoned.
         const stopStalledRetry = Effect.fn("ProviderSessionManager.stopStalledRetry")(
           function* (item: ProviderRetryItem) {
             if (runningRetries.get(item.providerTurnId) !== item) return;
@@ -5083,28 +5137,42 @@ export const layerWithOptions = (
             if (providerThread === undefined || runningRetries.get(item.providerTurnId) !== item)
               return;
             stalledRetries.set(item.providerTurnId, item);
-            yield* entry.exposedRuntime
-              .interruptTurn({ providerThread, providerTurnId: item.providerTurnId })
-              .pipe(
-                // A slow stop can still end the turn later, so that terminal keeps the retry failure.
-                Effect.catchTags({
-                  ProviderAdapterInterruptTimeoutError: (cause) =>
-                    Effect.logWarning("orchestration-v2.provider-retry-stall-stop-timed-out", {
-                      providerSessionId: entry.runtime.providerSessionId,
-                      cause,
-                    }),
-                }),
-              );
+            const terminal = yield* Deferred.make<void>();
+            terminalSignals.set(item.providerTurnId, terminal);
+            yield* StalledRetryEscalation.stopStalledRetry({
+              interrupt: entry.exposedRuntime.interruptTurn({
+                providerThread,
+                providerTurnId: item.providerTurnId,
+              }),
+              terminal,
+              // A slow stop can still end the turn later, so that terminal keeps the retry failure.
+              onInterruptFailure: (cause) =>
+                Effect.logWarning(
+                  Option.exists(
+                    Cause.findErrorOption(cause),
+                    (error) => error._tag === "ProviderAdapterInterruptTimeoutError",
+                  )
+                    ? "orchestration-v2.provider-retry-stall-stop-timed-out"
+                    : "orchestration-v2.provider-retry-stall-stop-failed",
+                  { providerSessionId: entry.runtime.providerSessionId, cause },
+                ),
+              escalate: (reason) => escalateStalledRetry(item, reason),
+            }).pipe(
+              Effect.ensuring(Effect.sync(() => terminalSignals.delete(item.providerTurnId))),
+            );
           },
           (effect, item) =>
             effect.pipe(
               Effect.catchCause((cause) =>
-                Effect.sync(() => stalledRetries.delete(item.providerTurnId)).pipe(
+                Effect.logWarning("orchestration-v2.provider-retry-stall-stop-failed", {
+                  providerSessionId: entry.runtime.providerSessionId,
+                  cause,
+                }).pipe(
+                  // Without a stop to wait on, the thread still must not stay running forever.
                   Effect.andThen(
-                    Effect.logWarning("orchestration-v2.provider-retry-stall-stop-failed", {
-                      providerSessionId: entry.runtime.providerSessionId,
-                      cause,
-                    }),
+                    Cause.hasInterruptsOnly(cause)
+                      ? Effect.void
+                      : escalateStalledRetry(item, "interrupt_failed"),
                   ),
                 ),
               ),
@@ -5122,6 +5190,8 @@ export const layerWithOptions = (
           readonly event: ProviderAdapter.ProviderAdapterV2Event;
           readonly armed?: ProviderRetryItem;
           readonly settled?: ProviderTurnId;
+          /** The turn's terminal event, which ends the wait on a stalled retry's stop. */
+          readonly terminated?: ProviderTurnId;
         } => {
           noteThreadActivity(event);
           if (event.type === "turn_item.updated") {
@@ -5169,9 +5239,10 @@ export const layerWithOptions = (
             stalled === undefined ||
             (event.status !== "interrupted" && event.status !== "cancelled")
           )
-            return { event, settled };
+            return { event, settled, terminated: settled };
           return {
             settled,
+            terminated: settled,
             event: {
               type: "turn.terminal",
               driver: event.driver,
@@ -5196,6 +5267,10 @@ export const layerWithOptions = (
           // Runs for every provider event; spans would be per-event noise. Timers are children
           // of the pump fiber, so a released session takes them down.
           update: Effect.fnUntraced(function* (tracked: ReturnType<typeof trackProviderRetry>) {
+            if (tracked.terminated !== undefined) {
+              const signal = terminalSignals.get(tracked.terminated);
+              if (signal !== undefined) yield* Deferred.succeed(signal, undefined);
+            }
             const item = tracked.armed;
             if (item === undefined) {
               if (tracked.settled !== undefined) yield* stopStallTimer(tracked.settled);
@@ -5461,7 +5536,8 @@ export const layerWithOptions = (
       });
 
       // Shutdown must fit the launcher's 5 s deadline with up to 15 sessions.
-      const sessionScopes = yield* Scope.make("parallel");
+      const sessionScopes = yield* Scope.make();
+      yield* Scope.addFinalizer(sessionScopes, scopeClosures.closeAll(closeManagedScope));
       const shutdown = Effect.gen(function* () {
         const activeSessions = [...(yield* Ref.get(sessions)).values()];
         yield* Effect.forEach(
@@ -6491,8 +6567,10 @@ export const layerWithOptions = (
               );
             }),
           ),
-        open: (input) =>
-          sessionOpen
+        open: (input) => {
+          // Jones: a scope registered for sign-out starts closing if the open fails before going live.
+          const opening: { scope: Scope.Closeable | undefined } = { scope: undefined };
+          return sessionOpen
             .withLock(
               input.providerSessionId,
               Effect.gen(function* () {
@@ -6666,6 +6744,10 @@ export const layerWithOptions = (
 
                 const adapter = yield* lookupAdapter(target);
                 yield* checkDriver(target, adapter.driver);
+                const credentialOwner = {
+                  instanceId: adapter.instanceId,
+                  credentialBinding: adapter.credentialBinding,
+                };
                 const openedWithLinkedEnvironments = yield* readLinkedEnvironments;
                 const prepared = yield* prepareMcpSession(
                   input.threadId,
@@ -6679,7 +6761,19 @@ export const layerWithOptions = (
                     dropMcpCredentialReservation(input.threadId, mcpCredentialId);
                   }
                 });
-                const sessionScope = yield* Scope.fork(sessionScopes);
+                const clearPreparedMcp = dropReservation.pipe(
+                  Effect.andThen(
+                    prepared.issued
+                      ? clearMcpSession(input.threadId, mcpCredentialId)
+                      : Effect.void,
+                  ),
+                );
+                const sessionScope = yield* Scope.make();
+                // Jones: owned before native startup, so sign-out can join every teardown of it.
+                opening.scope = sessionScope;
+                yield* scopeClosures
+                  .register(sessionScope, credentialOwner, input.providerSessionId)
+                  .pipe(Effect.onError(() => clearPreparedMcp));
                 // Signal after the adapter's finalizers so the pump can ingest shutdown events.
                 const sessionClosed = yield* Deferred.make<void>();
                 yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
@@ -6708,18 +6802,13 @@ export const layerWithOptions = (
                     ),
                   ),
                   (releaseWorkspaceDuty) => {
-                    workspaceDuties.set(sessionScope, releaseWorkspaceDuty);
-                    dutyRelease.register(
-                      sessionScope,
-                      releaseWorkspaceDuty.pipe(
-                        Effect.tap(() => Effect.sync(() => workspaceDuties.delete(sessionScope))),
-                      ),
-                    );
+                    dutyRelease.register(sessionScope, releaseWorkspaceDuty);
                     return installationGate
                       .execute(
                         input.modelSelection.instanceId,
                         beforeOpen.pipe(
                           Effect.andThen(agentScope.clear(input.threadId)),
+                          Effect.andThen(scopeClosures.beginStartup(sessionScope)),
                           Effect.andThen(
                             adapter.openSession({
                               threadId: input.threadId,
@@ -6816,12 +6905,7 @@ export const layerWithOptions = (
                         sessionWide: true,
                         bindings: [],
                       });
-                      yield* dropReservation.pipe(
-                        Effect.andThen(
-                          prepared.issued
-                            ? clearMcpSession(input.threadId, mcpCredentialId)
-                            : Effect.void,
-                        ),
+                      yield* clearPreparedMcp.pipe(
                         Effect.ensuring(
                           closeScopeWithin(sessionScope, {
                             providerSessionId: input.providerSessionId,
@@ -6838,6 +6922,7 @@ export const layerWithOptions = (
                 writerPresence.attach(runtime, input.threadId);
                 const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
                 const entry: LiveSessionEntry = {
+                  credentialOwner,
                   eventPumpSettled: yield* Deferred.make<void>(),
                   failureOwnership: { permit: yield* Semaphore.make(1), failed: false },
                   attachedThreadIds: new Set([input.threadId]),
@@ -6874,7 +6959,16 @@ export const layerWithOptions = (
                       return updated;
                     }),
                   )
-                  .pipe(Effect.uninterruptible);
+                  .pipe(
+                    // Jones: live and listed together, so sign-out sees it as opening or live.
+                    Effect.andThen(scopeClosures.markLive(sessionScope)),
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        opening.scope = undefined;
+                      }),
+                    ),
+                    Effect.uninterruptible,
+                  );
                 yield* dropReservation;
                 // Deletion plans and commits under this lock: it either sees this attachment and
                 // detaches it, or committed first and this open must not outlive the thread.
@@ -6923,17 +7017,23 @@ export const layerWithOptions = (
                 }
                 yield* scheduleIdleRelease(input.providerSessionId);
                 return exposedRuntime;
-              }).pipe((effect) =>
-                withSessionInvocation(
-                  input.threadId,
-                  input.providerSessionId,
-                  effect,
-                  (cause) =>
-                    new ProviderSessionActivityError({
-                      providerSessionId: input.providerSessionId,
-                      cause,
-                    }),
+              }).pipe(
+                Effect.onError(() =>
+                  opening.scope === undefined
+                    ? Effect.void
+                    : scopeClosures.start(opening.scope, closeManagedScope(opening.scope)),
                 ),
+                (effect) =>
+                  withSessionInvocation(
+                    input.threadId,
+                    input.providerSessionId,
+                    effect,
+                    (cause) =>
+                      new ProviderSessionActivityError({
+                        providerSessionId: input.providerSessionId,
+                        cause,
+                      }),
+                  ),
               ),
             )
             .pipe((effect) =>
@@ -6958,7 +7058,8 @@ export const layerWithOptions = (
                       : cause,
                   ),
                 ),
-            ),
+            );
+        },
         isLive: (providerSessionId) =>
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
@@ -7035,36 +7136,45 @@ export const layerWithOptions = (
             ),
           ),
         closeInstance: Effect.fn("ProviderSessionManager.closeInstance")(
-          function* (instanceId) {
-            const active = [...(yield* Ref.get(sessions)).values()].filter(
-              (entry) => entry.runtime.instanceId === instanceId,
-            );
-            const outcomes = yield* Effect.forEach(
-              active,
-              (entry) =>
-                releaseEntry({
-                  providerSessionId: entry.runtime.providerSessionId,
-                  onlyIfRuntime: entry.runtime,
-                  reason: "manual_shutdown",
-                  detail: `Provider instance ${instanceId} logged out.`,
-                }).pipe(Effect.exit),
-              { concurrency: "unbounded" },
-            );
-            const failure = outcomes.find(Exit.isFailure);
-            if (failure !== undefined && Exit.isFailure(failure)) {
-              return yield* Effect.failCause(failure.cause);
-            }
+          function* (instanceId, options) {
+            const match = { instanceId, credentialBinding: options?.credentialBinding };
+            const releaseLive = Effect.gen(function* () {
+              const active = [...(yield* Ref.get(sessions)).values()].filter((entry) =>
+                options?.awaitRetirement
+                  ? matchesProviderSessionCredentials(entry.credentialOwner, match)
+                  : entry.runtime.instanceId === instanceId,
+              );
+              const outcomes = yield* Effect.forEach(
+                active,
+                (entry) =>
+                  releaseEntry({
+                    providerSessionId: entry.runtime.providerSessionId,
+                    onlyIfRuntime: entry.runtime,
+                    reason: "manual_shutdown",
+                    detail: `Provider instance ${instanceId} logged out.`,
+                  }).pipe(Effect.exit),
+                { concurrency: "unbounded" },
+              );
+              const failure = outcomes.find(Exit.isFailure);
+              if (failure !== undefined && Exit.isFailure(failure)) {
+                return yield* Effect.failCause(failure.cause);
+              }
+            });
+            if (!options?.awaitRetirement) return yield* releaseLive;
+            // Jones: joins closes by the owner captured before native startup, not the live registry.
+            yield* scopeClosures.retire(match, releaseLive, isLiveScope);
           },
           (effect, instanceId) =>
             effect.pipe(
-              Effect.mapError(
-                (cause) =>
+              Effect.catchCause((cause) =>
+                Effect.fail(
                   new ProviderSessionCloseError({
                     providerSessionId: ProviderSessionId.make(
                       `provider-session:provider-instance:${instanceId}`,
                     ),
                     cause,
                   }),
+                ),
               ),
             ),
         ),

@@ -198,6 +198,24 @@ export const RemoteAdmissionRecoveredResult = Schema.Struct({
   evidence: RemoteAdmissionRecoveryEvidence,
   result: RemoteAdmissionLaunchResult,
 });
+/**
+ * Classified terminal outcome of a non-launch dispatch (for example `t3_thread_send`).
+ * `unknown` means the receiver could not prove whether the handler's effect happened;
+ * it is never inferred from a handler failure alone.
+ */
+export const RemoteAdmissionDispatchResult = Schema.Struct({
+  outcome: Schema.Literals(["success", "failure", "unknown"]),
+  reasonCode: Id,
+  errorCode: Schema.NullOr(Id),
+  /** Length-bounded, receiver-sanitized failure message; never a raw error or stack. */
+  message: Schema.NullOr(Schema.String),
+});
+/** Why current launch evidence still cannot classify a launch, for owner display and copy. */
+export const RemoteAdmissionLaunchDiagnosis = Schema.Struct({
+  reasonCode: Id,
+  contradictions: RemoteAdmissionRecoveryEvidence.fields.contradictions,
+  observedAt: Time,
+});
 export const RemoteAdmissionReviewExtension = Schema.Struct({
   // Exact retained managed scope/restore head, independent of a grant issued by this request.
   managedAccessGrantId: Schema.optionalKey(Schema.NullOr(Id)),
@@ -213,6 +231,10 @@ export const RemoteAdmissionReviewExtension = Schema.Struct({
   originNotifiedAt: Schema.NullOr(Time),
   retryEligible: Schema.Boolean,
   recheckEligible: Schema.Boolean,
+  /** Present for dispatched non-launch requests whose handler ran; additive and optional. */
+  dispatch: Schema.optionalKey(Schema.NullOr(RemoteAdmissionDispatchResult)),
+  /** Present for a dispatched launch whose effective result is still unknown. */
+  launchDiagnosis: Schema.optionalKey(Schema.NullOr(RemoteAdmissionLaunchDiagnosis)),
 });
 export const RemoteAdmissionReviewItem = Schema.Struct({
   record: RemoteAdmissionRecord,
@@ -325,6 +347,8 @@ export const RemoteAdmissionRecheckInput = Schema.Struct({
 export const RemoteAdmissionRecheckResult = Schema.Struct({
   item: RemoteAdmissionReviewItem,
   recoveredResult: Schema.NullOr(RemoteAdmissionRecoveredResult),
+  /** An inconclusive recheck is a normal outcome: it records nothing and explains why. */
+  diagnosis: Schema.optionalKey(Schema.NullOr(RemoteAdmissionLaunchDiagnosis)),
 });
 export const RemoteAdmissionChangesQuery = Schema.Struct({
   after: Schema.optionalKey(RemoteAdmissionReviewCursor),
@@ -648,6 +672,8 @@ export type RemoteAdmissionLaunchStages = typeof RemoteAdmissionLaunchStages.Typ
 export type RemoteAdmissionLaunchResult = typeof RemoteAdmissionLaunchResult.Type;
 export type RemoteAdmissionRecoveryEvidence = typeof RemoteAdmissionRecoveryEvidence.Type;
 export type RemoteAdmissionRecoveredResult = typeof RemoteAdmissionRecoveredResult.Type;
+export type RemoteAdmissionDispatchResult = typeof RemoteAdmissionDispatchResult.Type;
+export type RemoteAdmissionLaunchDiagnosis = typeof RemoteAdmissionLaunchDiagnosis.Type;
 export type RemoteAdmissionReviewExtension = typeof RemoteAdmissionReviewExtension.Type;
 export type RemoteAdmissionReviewItem = typeof RemoteAdmissionReviewItem.Type;
 export type RemoteAdmissionReviewView = typeof RemoteAdmissionReviewView.Type;

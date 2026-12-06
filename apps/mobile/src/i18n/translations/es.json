@@ -4938,6 +4938,26 @@
       }
     ]
   ],
+  "f78b1f6e03d45f97": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Resolved ", ["count"], " unknown thread launch"],
+        "other": ["Resolved ", ["count"], " unknown thread launches"]
+      }
+    ]
+  ],
+  "4115893428a70cd4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to resolve ", ["count"], " unknown thread launch"],
+        "other": ["Tried to resolve ", ["count"], " unknown thread launches"]
+      }
+    ]
+  ],
   "0e1af1cb6d4044af": [
     [
       "count",
@@ -4955,6 +4975,26 @@
       {
         "one": ["Intentó interrumpir ", ["count"], " hilo"],
         "other": ["Intentó interrumpir ", ["count"], " hilos"]
+      }
+    ]
+  ],
+  "4b71d828b21da202": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Requested settlement for ", ["count"], " thread"],
+        "other": ["Requested settlement for ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "caa6f6807e86192c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to request settlement for ", ["count"], " thread"],
+        "other": ["Tried to request settlement for ", ["count"], " threads"]
       }
     ]
   ],
@@ -5877,6 +5917,26 @@
       {
         "one": ["Intentó consultar la configuración del hilo ", ["count"], " vez"],
         "other": ["Intentó consultar la configuración del hilo ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "411203c6d81fa8ab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Saved thread defaults for future runs ", ["count"], " time"],
+        "other": ["Saved thread defaults for future runs ", ["count"], " times"]
+      }
+    ]
+  ],
+  "5555ac5eac9afca2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to save thread defaults for future runs ", ["count"], " time"],
+        "other": ["Tried to save thread defaults for future runs ", ["count"], " times"]
       }
     ]
   ],
@@ -13541,6 +13601,15 @@
   "8a1f9bbe21d7c3c8": "Previous",
   "bbfee7d6375fc94b": [["position"], " of ", ["count"]],
   "5eb8c8980296dbfb": "Next",
+  "0637c5c7790d4260": [
+    "The settings file on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " cannot be used"
+  ],
+  "6e3c06abba891abf": "Settings changes are not saved until the file is fixed.",
   "4dfe9f88f9352d3b": "Routed",
   "5e1289ae5bbfc27e": "Downloaded build",
   "9f367964825b92ae": ["Downloaded ", ["build"]],

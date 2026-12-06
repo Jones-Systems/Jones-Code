@@ -1,10 +1,12 @@
-import type { ServerConfigIssue } from "@t3tools/contracts";
+import type { ServerConfigIssue, ServerSettings } from "@t3tools/contracts";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as PlatformError from "effect/PlatformError";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 
 /**
  * What is wrong with settings.json, as clients and refused saves describe it. Only the path and
@@ -49,19 +51,61 @@ export const settingsFileIssue = (
       };
 
 /**
+ * Settings as published to subscribers, with the settings file's issues as they stood when that
+ * revision was published. A subscriber that reads health later cannot tell which revision it
+ * describes, so every publication carries its own.
+ */
+export interface SettingsChange {
+  readonly settings: ServerSettings;
+  readonly issues: ReadonlyArray<ServerConfigIssue>;
+}
+
+interface SettingsChangeSource {
+  readonly subscribeChanges: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
+  readonly subscribeChangesWithIssues?: Effect.Effect<
+    Stream.Stream<SettingsChange>,
+    never,
+    Scope.Scope
+  >;
+}
+
+/**
+ * Subscribes to settings changes with the issues each was published with. A settings service
+ * without file health publishes none, which clients read as "no issues".
+ */
+export const subscribeSettingsChanges = (
+  service: SettingsChangeSource,
+): Effect.Effect<Stream.Stream<SettingsChange>, never, Scope.Scope> =>
+  service.subscribeChangesWithIssues ??
+  Effect.map(
+    service.subscribeChanges,
+    Stream.map((settings) => ({ settings, issues: [] })),
+  );
+
+/**
  * The settings file's state as of the last load. The settings service records every load
  * outcome here; the file watcher's reload is what clears a problem once the file is fixed.
  */
 export const makeSettingsFileHealth = (settingsPath: string) => {
   let problem: SettingsFileProblem | null = null;
+  // Set when a read ends an unreadable state, until a publication carries the new health.
+  let recoveryUnpublished = false;
+  const currentIssues = (): ReadonlyArray<ServerConfigIssue> =>
+    problem === null ? [] : [settingsFileIssue(problem, settingsPath)];
   return {
-    /** A load that read the file (or found none); `decodeCause` is set when it was not trusted. */
+    /**
+     * A load that read the file (or found none); `decodeCause` is set when it was not trusted.
+     * Returns whether the read ended an unreadable state, whose end subscribers have not seen.
+     */
     recordRead: (raw: string | undefined, decodeCause: unknown) =>
       Effect.sync(() => {
+        const endsUnreadable = problem?.kind === "unreadable";
         problem =
           raw === undefined || decodeCause === undefined
             ? null
             : { kind: "malformed", reason: malformedReason(raw) };
+        if (endsUnreadable) recoveryUnpublished = true;
+        return endsUnreadable;
       }),
     /**
      * A file that vanished between the existence check and the read (a replace in progress) is
@@ -80,9 +124,16 @@ export const makeSettingsFileHealth = (settingsPath: string) => {
     get unreadable() {
       return problem?.kind === "unreadable";
     },
-    issues: Effect.sync((): ReadonlyArray<ServerConfigIssue> =>
-      problem === null ? [] : [settingsFileIssue(problem, settingsPath)],
-    ),
+    /** Whether the end of an unreadable state still needs a publication. */
+    get recoveryUnpublished() {
+      return recoveryUnpublished;
+    },
+    issues: Effect.sync(currentIssues),
+    /** The issues to publish with a settings revision. Publishing them settles a pending recovery. */
+    publishedIssues: Effect.sync(() => {
+      recoveryUnpublished = false;
+      return currentIssues();
+    }),
   };
 };
 export type SettingsFileHealth = ReturnType<typeof makeSettingsFileHealth>;

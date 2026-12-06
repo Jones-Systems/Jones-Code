@@ -1,4 +1,9 @@
-import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
+import {
+  parseCliVersionResult,
+  parseGenericCliVersion,
+  resolveProviderProbeTimeoutMs,
+  type CommandResult,
+} from "@t3tools/provider-core/server/snapshotProbe";
 import { parseSemver } from "@t3tools/shared/semver";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -7,7 +12,6 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
-import { parseGenericCliVersion } from "@t3tools/provider-core/server/snapshotProbe";
 import { makeOpenCodeProtocolFreshness, type ProbedOpenCode } from "./jones/protocolFreshness.ts";
 
 export type { ProbedOpenCode } from "./jones/protocolFreshness.ts";
@@ -31,6 +35,13 @@ function probed(version: string | null | undefined): ProbedOpenCode | undefined 
 
 export const classifyOpenCodeCliVersion = (output: string) =>
   probed(parseGenericCliVersion(output));
+
+/**
+ * Classifies a finished `--version` run. A failing run reports no version, since its output can
+ * belong to a wrapper; a successful one may print the version on either stream.
+ */
+export const classifyOpenCodeCliResult = (result: CommandResult) =>
+  probed(parseCliVersionResult(result));
 
 // Cross-version paths return HTML 200s, so require JSON; either version returns 401 for bad passwords.
 function classifyOpenCodeProbeResponse(
@@ -61,7 +72,7 @@ export const probeOpenCodeBinary = Effect.fn("probeOpenCodeBinary")(function* (
     OPENCODE_VERSION_PROBE_TIMEOUT_MS,
     environment,
   );
-  const { stdout } = yield* runtime
+  const commandResult = yield* runtime
     .runOpenCodeCommand({
       binaryPath,
       args: ["--version"],
@@ -79,11 +90,15 @@ export const probeOpenCodeBinary = Effect.fn("probeOpenCodeBinary")(function* (
           ),
       }),
     );
-  const result = classifyOpenCodeCliVersion(stdout);
+  const result = classifyOpenCodeCliResult(commandResult);
   if (result) return result;
+  // Report the exit code only; the output of a failing wrapper is not ours to echo.
   return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
     operation: "probeOpenCodeBinary",
-    detail: "Unable to determine OpenCode version from `opencode --version` output.",
+    detail:
+      commandResult.code === 0
+        ? "Unable to determine OpenCode version from `opencode --version` output."
+        : `\`opencode --version\` exited with code ${commandResult.code}, so its output was not used to identify the OpenCode version.`,
   });
 });
 

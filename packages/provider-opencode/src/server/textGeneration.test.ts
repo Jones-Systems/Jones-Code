@@ -63,6 +63,13 @@ const runtimeMock = {
   },
 };
 
+// A fake server process that exits once its scope's cleanup stops it.
+const exitOnClose = Effect.gen(function* () {
+  const exited = yield* Deferred.make<number>();
+  yield* Effect.addFinalizer(() => Deferred.succeed(exited, 0));
+  return Deferred.await(exited);
+});
+
 const OpenCodeRuntimeTestDouble: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
   startOpenCodeServerProcess: ({ binaryPath, serverPassword, environment }) =>
     Effect.gen(function* () {
@@ -86,7 +93,7 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
           : {}),
         version: "1.14.19",
         isRunning: Effect.succeed(true),
-        exitCode: Effect.never,
+        exitCode: yield* exitOnClose,
       };
     }),
   connectToOpenCodeServer: ({ serverUrl, serverPassword }) =>

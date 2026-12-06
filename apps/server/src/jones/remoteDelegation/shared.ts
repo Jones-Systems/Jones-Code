@@ -68,6 +68,11 @@ export const canonicalJson = (value: unknown): string => {
   return JSON.stringify(value);
 };
 
+export const canonicalSendArguments = (encoded: Readonly<Record<string, unknown>>): string => {
+  const { environmentId: _routing, ...args } = encoded;
+  return canonicalJson(args);
+};
+
 const assertJson = (value: unknown): void => {
   if (value === null || typeof value === "string" || typeof value === "boolean") return;
   if (typeof value === "number" && Number.isFinite(value)) return;

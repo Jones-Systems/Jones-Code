@@ -50,6 +50,7 @@ import {
   makeDelegatedLaunchFences,
 } from "../remoteDelegation/LaunchFences.ts";
 import { classifyLaunchEvidence, recoveryNamespaceIdentities } from "./LaunchRecovery.ts";
+import { classifyNonLaunchDispatch, reconcileDispatchOutcome } from "./DispatchOutcome.ts";
 import { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import { isRemoteAdmissionOwner } from "./owner.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
@@ -520,11 +521,20 @@ const make = Effect.gen(function* () {
     const launchResult =
       record.envelope.operation === "t3_thread_launch"
         ? Option.isSome(recoveryEvidence)
-          ? yield* recoveryEvidence.value.read(record).pipe(
-              Effect.map((raw) => classifyLaunchEvidence({ ...raw, liveClaim: false }).result),
+          ? // The handler has returned. Keep the tracker held until the terminal write commits.
+            yield* recoveryEvidence.value.read(claim.record, { claimClosed: true }).pipe(
+              Effect.map((raw) => classifyLaunchEvidence(raw).result),
               Effect.orElseSucceed(() => unknownLaunchResult),
             )
           : unknownLaunchResult
+        : null;
+    // A non-launch handler failure is conclusive only with no-effect or receipt evidence; any
+    // ambiguity stays unknown and is never inferred from the failure alone.
+    const dispatchResult =
+      launchResult === null
+        ? yield* classifyNonLaunchDispatch(sql, record, outcome).pipe(
+            Effect.orElseSucceed(() => ({ outcome: outcome.ok ? "success" : "unknown" }) as const),
+          )
         : null;
     yield* sql.withTransaction(
       Effect.gen(function* () {
@@ -532,7 +542,7 @@ const make = Effect.gen(function* () {
         const now = yield* nowIso;
         if (yield* presence("jones_remote_admission_extensions")) {
           yield* sql`INSERT INTO jones_remote_admission_extensions(admission_id,outcome,terminal_at)
-          VALUES(${record.id},${launchResult ? (launchResult.outcome === "unknown" ? "unknown" : launchResult.outcome === "created" ? "success" : "failure") : outcome.ok ? "success" : "unknown"},${now})
+          VALUES(${record.id},${launchResult ? (launchResult.outcome === "unknown" ? "unknown" : launchResult.outcome === "created" ? "success" : "failure") : (dispatchResult?.outcome ?? "unknown")},${now})
           ON CONFLICT(admission_id) DO UPDATE SET outcome=excluded.outcome,terminal_at=excluded.terminal_at`;
           if (launchResult?.outcome === "created" && launchResult.threadId) {
             const grants = yield* sql<{
@@ -600,6 +610,50 @@ const make = Effect.gen(function* () {
       yield* Effect.yieldNow;
     }
   });
+  // Settle `unknown` non-launch outcomes that stored evidence now proves. Read-only against
+  // receipts and the stored result: it never runs a handler, rewrites a result or notifies a peer.
+  const reconcileDispatchOutcomes = Effect.fn("RemoteAdmissionIntake.reconcileDispatchOutcomes")(
+    function* () {
+      if (!(yield* presence("jones_remote_admission_extensions"))) return;
+      type Cursor = { id: string; created_at: string };
+      let cursor: Cursor | undefined;
+      for (;;) {
+        const after = cursor
+          ? sql`AND (a.created_at, a.id) > (${cursor.created_at}, ${cursor.id})`
+          : sql``;
+        const rows = yield* sql<Cursor>`SELECT a.id, a.created_at FROM jones_remote_admissions a
+          JOIN jones_remote_admission_extensions e ON e.admission_id = a.id
+          JOIN jones_remote_admission_results r ON r.admission_id = a.id
+          WHERE a.status = 'dispatched' AND e.outcome = 'unknown'
+            AND json_extract(a.envelope_json, '$.operation') != 't3_thread_launch' ${after}
+          ORDER BY a.created_at, a.id LIMIT ${PRUNE_BATCH_SIZE}`;
+        for (const row of rows) {
+          yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                const record = yield* admissions.get(row.id);
+                if (!record) return;
+                yield* reconcileDispatchOutcome(sql, record, yield* nowIso, (id, now) =>
+                  admissions.access.bumpInTransaction("admission", id, now),
+                );
+              }),
+            )
+            .pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterrupts(cause)
+                  ? Effect.interrupt
+                  : Effect.logWarning("Unable to reconcile a remote admission outcome.", {
+                      admissionId: row.id,
+                    }),
+              ),
+            );
+        }
+        if (rows.length < PRUNE_BATCH_SIZE) return;
+        cursor = rows.at(-1);
+        yield* Effect.yieldNow;
+      }
+    },
+  );
   const pruneFinished = Effect.fn("RemoteAdmissionIntake.pruneFinished")(function* (now: string) {
     const cutoff = DateTime.formatIso(DateTime.subtract(DateTime.makeUnsafe(now), { days: 30 }));
     const review = yield* presence("jones_remote_admission_extensions");
@@ -1058,6 +1112,11 @@ const make = Effect.gen(function* () {
       yield* recoverDispatching().pipe(
         Effect.catch((cause) =>
           Effect.logWarning("Unable to close interrupted remote admissions.", { cause }),
+        ),
+      );
+      yield* reconcileDispatchOutcomes().pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Unable to reconcile remote admission outcomes.", { cause }),
         ),
       );
       yield* nowIso.pipe(

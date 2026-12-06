@@ -504,6 +504,26 @@
       }
     ]
   ],
+  "f78b1f6e03d45f97": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Resolved ", ["count"], " unknown thread launch"],
+        "other": ["Resolved ", ["count"], " unknown thread launches"]
+      }
+    ]
+  ],
+  "4115893428a70cd4": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to resolve ", ["count"], " unknown thread launch"],
+        "other": ["Tried to resolve ", ["count"], " unknown thread launches"]
+      }
+    ]
+  ],
   "0e1af1cb6d4044af": [
     [
       "count",
@@ -521,6 +541,26 @@
       {
         "one": ["Tentou interromper ", ["count"], " thread"],
         "other": ["Tentou interromper ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "4b71d828b21da202": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Requested settlement for ", ["count"], " thread"],
+        "other": ["Requested settlement for ", ["count"], " threads"]
+      }
+    ]
+  ],
+  "caa6f6807e86192c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to request settlement for ", ["count"], " thread"],
+        "other": ["Tried to request settlement for ", ["count"], " threads"]
       }
     ]
   ],
@@ -1443,6 +1483,26 @@
       {
         "one": ["Tentou verificar a configuração da thread ", ["count"], " vez"],
         "other": ["Tentou verificar a configuração da thread ", ["count"], " vezes"]
+      }
+    ]
+  ],
+  "411203c6d81fa8ab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Saved thread defaults for future runs ", ["count"], " time"],
+        "other": ["Saved thread defaults for future runs ", ["count"], " times"]
+      }
+    ]
+  ],
+  "5555ac5eac9afca2": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to save thread defaults for future runs ", ["count"], " time"],
+        "other": ["Tried to save thread defaults for future runs ", ["count"], " times"]
       }
     ]
   ],
@@ -9410,6 +9470,7 @@
   ],
   "bb5a5ea74c0d66a4": "Fast e Ultrafast não estão disponíveis com esta conexão do ChatGPT. Use um login existente do Codex CLI para as opções de velocidade que sua conta permite.",
   "5c0eb4217bb673bd": "Usando o plano do ChatGPT",
+  "a41e4f3ddb88717f": ["Focus thread in sidebar: ", ["title"]],
   "8db02b98d4297404": ["Ações da thread ", ["title"]],
   "6776c8c65bce6d94": [
     "Nova thread em ",
@@ -22800,6 +22861,17 @@
   "d6e07221906c7290": "No eligible requests to approve.",
   "a8112dc1280201b8": "No eligible requests to deny.",
   "f9a0dfcd13341d0e": ["No held requests older than ", ["ageLabel"], "."],
+  "ae188cf29e4b1246": ["Listed under ", ["view"]],
+  "70b2c9d7c6583815": ["Moved to ", ["view"]],
+  "5ca574c4cab9f30c": ["Show ", ["view"]],
+  "7c41236281bf1e4c": "Request outcome",
+  "aba5e59aa08144b3": "Target thread now",
+  "daafa059c70d994a": "Not observed",
+  "5f0ab3e70b3997f1": "These stages are as recorded in the launch receipt. Preparation and provider progress are not observed again; see Target thread now for the live state.",
+  "01a06e99ba99b5d7": "These stages are as recorded in the launch receipt. Preparation and provider progress are not observed again.",
+  "33f62a0a6e05f53d": "Recorded dispatch result",
+  "354cf18a4062e707": "Why unresolved",
+  "2977faf88fc42ce8": "Recheck read the current evidence and it is still not conclusive. Nothing was sent, created or changed, and you can recheck again.",
   "df200fe727ed7203": [
     {
       "i": 1,
@@ -22808,6 +22880,43 @@
     " requests selected · Right-click for bulk actions"
   ],
   "4f113bb0bc732b3d": "Clear",
+  "1b05b20f77a4479c": [
+    "Reason: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "5a6797182d91bec3": "Request outcome:",
+  "0b5da43b5a664624": "Result",
+  "0d9339cb1ca8ad3a": "Reason code",
+  "05193fb67b53ba03": "Error code",
+  "4e0f4fa88f02fa28": "Why unresolved",
+  "80faa547528f1eb6": "Message delivered",
+  "6ba1c473785d3614": "Message not delivered",
+  "d5884c93f10c1b92": "Request failed",
+  "40b993218c3009c0": "Delivery unknown · do not resend",
+  "e440ea0418c346fb": "Outcome unknown · do not resend",
+  "9388e1d7f0489e21": "Awaiting confirmation",
+  "ea1c3b5816408e59": "Dispatch recorded · delivery unconfirmed",
+  "3e6d4f17a996f32a": "A creation receipt for this request is malformed or does not match it",
+  "08d5167356bdccf1": "Both the current and the legacy creation records exist for this request",
+  "f1eea15c75e7fb37": "A thread exists for this request, but no accepted creation is recorded",
+  "85555ae5442074df": "The created thread belongs to a different project than the request named",
+  "113901818c14991b": "An initial message was recorded, but no accepted creation is recorded",
+  "8edd46cd148d1d61": "A creation was rejected, yet a thread or message was recorded",
+  "2193016c8b710321": "The receiver's evidence conflicts",
+  "e01bdf15f0b36049": "The receiver still holds a live launch claim for this request",
+  "5b2a7818eb173262": "The receiver could not finish reading its creation records",
+  "6d08b384473328ba": "The receiver found no creation receipt or thread, and cannot prove none exists",
+  "0a45bfd7a57848bf": "This request has no idempotency key, so no creation record can be matched to it",
+  "fde7f73bb5e753d2": "The receiver's creation records contradict each other",
+  "d7218de7223446fa": "The receiver has no stored dispatch result to settle this from",
+  "03eedc22c627bf08": "The receiver could not read the message receipt",
+  "956cea9bff594778": "A receipt exists for this message but names a different thread or command",
+  "5edd7765adeb780a": "The message receipt has a status the receiver does not recognize",
+  "380e6cd9e8862a53": "The handler failed after it may have had an effect",
+  "dfd63dd4b922ae8e": "Current receipts no longer agree with the outcome the receiver stored",
   "f5416717675d12c3": "Linked",
   "6400c965bb754d65": "The checkout or its Git index is missing or empty.",
   "a278a22c72d94280": "The checkout has uncommitted changes.",
@@ -22939,6 +23048,15 @@
   "3d44b859dc2f10b9": "Threshold (MiB/s)",
   "cb4dfe3ab9ca0bc0": "Check installed provider CLIs for newer available versions. Model catalogs come with the installed build, so this does not download model catalog updates.",
   "5d3ebd4294343103": "Refresh provider availability, versions, and auth state. Model catalogs come with the installed build.",
+  "0637c5c7790d4260": [
+    "The settings file on ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " cannot be used"
+  ],
+  "6e3c06abba891abf": "Settings changes are not saved until the file is fixed.",
   "8545499f6f537764": "Reset Workstream routing to default",
   "1f95094b3f8c339e": "Saved in this browser profile only. Presets keep thread title brightness. Card size applies to thread cards only.",
   "572643d588a26fbf": ["Reset ", ["label"]],
@@ -23093,6 +23211,221 @@
   "06cd944b2a06c3e7": "The drop position may not have been saved. Refresh before retrying.",
   "14be7655fad5a9c3": ["Completed ", ["completed"], " of ", ["count"], " thread moves"],
   "ac00aa69a55fc1d7": "Check the Workstream and try again for any remaining threads.",
+  "cb2cc87e93c18be9": ["Worktree publish request on ", ["label"]],
+  "ec891c52b26cbcda": [["pending"], " worktree publish requests on ", ["label"]],
+  "7033c340791ba4df": "A linked environment requested branch or WIP snapshot publication.",
+  "00bbcdb7db385c41": "Review in Requests",
+  "80ea86f17b57ebcd": "Could not load worktree publish requests.",
+  "1db135a597911013": ["Worktree publish requests on ", ["label"]],
+  "10a6b8ad31cb65da": "Could not reclaim branch ownership.",
+  "e9295133fa37e235": "pending",
+  "e8f4a6fa6c3b2d21": "Could not inspect worktree.",
+  "f1c72d42ffb1abdf": "Could not complete publish decision.",
+  "772b52f7859d8d43": "None provided",
+  "0b4c0398e7e561e9": "detached",
+  "33f26ea7b031bbfb": "none",
+  "5d612e85f6962cde": "unconfigured",
+  "5525ef414405768b": "WIP snapshot",
+  "5df12d126faa7a18": "branch",
+  "999791f328f2f047": "Optional deny reason",
+  "00c71abf84da2176": "Worktree publish requests",
+  "94d952c13fc5c0f3": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " awaiting approval"
+  ],
+  "f2351985256d641d": "Active branch handovers",
+  "cca1ad123171f47c": "Ready to reclaim",
+  "6c00b644d33993d9": [
+    "Held by ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "ed6e733e19dadda4": [
+    "Handoff SHA:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "18e870a995aa81ca": [
+    "Release SHA:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f08dabed3515d902": "Reclaim & fast-forward",
+  "9e44e143b6b8e3ff": "Reclaim ownership",
+  "d0336569c0f2b480": "Takeover",
+  "01b216e751886bce": "Snapshot",
+  "6a4f6f25c534c5b9": [
+    "Reason (peer-supplied, unverified): ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2181fa21643b894a": [
+    "Requesting thread (reported):",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "929157cf3115c872": "Inspecting…",
+  "aba88fce1469bfdc": "Refresh preflight",
+  "33752985df905b3b": "Worktree state changed since preflight. Review the updated manifest below before approving.",
+  "7e24f0151890f1a7": "Running deterministic Git preflight…",
+  "e8d2a345feec5ed0": [
+    "Project:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f2aba2a9b2bcf10b": [
+    "Branch:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f3d4e5131a7a78d5": [
+    "HEAD:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f8053712060e6e3f": [
+    "Remote:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6b5a2c162b917b90": [
+    "Unpushed commits:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "69ee61a02687aab9": [
+    "Ignored files:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "(never pushed)"
+  ],
+  "91f82ac12ed07429": [
+    "Remote visibility is ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ". Pushing a WIP snapshot publishes unpushed commits plus selected changes to this remote audience and cannot be recalled."
+  ],
+  "a88ea5b1b98c0588": "Blockers:",
+  "bf76a33c9058046f": "Sensitive content detected:",
+  "02ad4409d5f286b1": [
+    "Active work on this checkout (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "). Takeover is blocked until idle:"
+  ],
+  "eca313000587358e": "Unpushed commits:",
+  "c71e206b48024c8b": [
+    "Staged tracked files (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "):"
+  ],
+  "a1ccfb9b966a8760": [
+    "Unstaged tracked files (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "):"
+  ],
+  "318f96e2349c93bc": "Safe untracked files (excluded by default; opt in for WIP snapshot):",
+  "506ef2730deb9528": "requested",
+  "9d62b3c5fe4017ad": [
+    "Excluded / protected files (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", never selectable):"
+  ],
+  "b3fe90704e786df8": [
+    "Published (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")",
+    " · ",
+    "Ownership: ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "92b5cbb8564e505f": "Hand over branch",
+  "5a379f2abcd39102": "Push branch",
+  "42c08a589cdef260": "Push WIP snapshot",
+  "63fb6d22b55dc49d": [
+    "Deny reason: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "8954b15bd2a97116": [
+    "Failure: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "4d586f7693204e2c": "Deny all publish requests",
+  "dd74249251ee1f86": "Ask owner for approval (recommended)",
+  "931d27fe5ef30f49": "Auto-publish clean branches (non-default, no secrets)",
+  "ae80140d73dbef35": "Auto-publish clean + tracked WIP (private remotes only)",
+  "7c26e6674ee37fa2": "Could not load worktree publish policy.",
+  "b38c06896a45838f": "Could not update auto-publish setting.",
+  "20e9b2d9e0583bde": "Could not update link publish policy.",
+  "f90cb740783faaff": "Allow automatic worktree publishing",
+  "ff0e811ee4e76484": ["Worktree publish policy for ", ["label"]],
+  "3bc70aa3a3459e47": "Inbound worktree publish requests",
+  "88e799abfb48e583": "Control how paired machines request branches or WIP snapshots from this environment. Requests default to owner approval; takeover always requires owner approval.",
+  "720d1e88cb6a1381": "Allow automatic worktree publishing",
+  "c3770bf78edfa4a0": "Keep OFF on personal laptops. Only enable on trusted worker peers where clean snapshots may push without an approval click.",
+  "aad47f4c1255cee9": "No active inbound peer links yet. New inbound links default to Ask owner.",
+  "840242c42b3a7626": "Excluded projects:",
+  "122087af46a952ea": "Reclaim",
   "79183ccad52902e4": "Entrada do terminal",
   "44d5235a44eca3e1": "Histórico de rolagem do terminal",
   "b10c32722fb81062": ["Slide ", ["number"]],

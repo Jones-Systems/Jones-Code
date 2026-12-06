@@ -1,3 +1,5 @@
+import * as SqlClient from "effect/sql/SqlClient";
+import { assertBranchNotFenced } from "../jones/worktreePublish/takeoverGuard.ts";
 import * as Arr from "effect/Array";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
@@ -930,6 +932,7 @@ export const make = Effect.gen(function* () {
   const pullRequests = yield* PullRequestService.PullRequestService;
   const threads = yield* ProjectionStore.ProjectionStoreV2;
   const projects = yield* ProjectStore.ProjectStoreV2;
+  const worktreePublishSql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const projectSettingsFor = Effect.fnUntraced(function* (input: {
     readonly cwd: string;
     readonly threadId?: ThreadId | undefined;
@@ -1037,6 +1040,7 @@ export const make = Effect.gen(function* () {
     branch: string | null,
     expectedBranch?: string,
   ) {
+    yield* assertBranchNotFenced(worktreePublishSql, cwd, branch);
     const result = yield* gitCore.pushCurrentBranch(cwd, branch, { expectedBranch });
     if (result.status === "pushed" && result.branch) {
       yield* shareBranchBase(cwd, result.branch);

@@ -146,6 +146,14 @@ import {
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
+  inactivePromptMessage,
+  judgePromptPause,
+  resolvePromptInactivityTimeoutMillis,
+  resolveSilentActiveWorkCapMillis,
+  type PromptPauseReason,
+  type SilentActiveWork,
+} from "../jones/promptInactivity.ts";
+import {
   t3AcpPromptWithInstructions,
   type T3AcpInstructionState,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -820,6 +828,7 @@ export interface AcpAdapterV2Flavor {
   /**
    * Fails a dispatched prompt after this long with no update for its session while no
    * agent request, tool or subagent is open, and replaces the agent before the next turn.
+   * Unset takes the shared default, so no flavor leaves a silent prompt open indefinitely.
    */
   readonly promptInactivityTimeout?: Duration.Input;
   /** Grok can retain task_already_running until process exit. */
@@ -2143,6 +2152,8 @@ interface ActiveAcpTurn {
   lastProgressAt: number;
   inactivityWatchdog: Fiber.Fiber<void> | undefined;
   inactivityOutcomeCheck: AcpPromptOutcomeCheck | undefined;
+  /** The current stretch of silence while a tool or subagent holds the watchdog re-armed. */
+  inactivitySilentWork: SilentActiveWork | undefined;
   /** The outcome check of the turn's first prompt, which later prompt-steers build on. */
   turnOutcomeCheck: AcpPromptOutcomeCheck | undefined;
   /** Per-turn steer boundary classifier supplied by `flavor.promptSteerBoundary`. */
@@ -3689,22 +3700,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         } = { openSessionConfigured: false, pending: null };
 
         const nativeLogging = options.nativeLogging?.(input.threadId);
-        const promptInactivityTimeoutMillis =
-          flavor.promptInactivityTimeout === undefined
-            ? undefined
-            : Duration.toMillis(flavor.promptInactivityTimeout);
+        const promptInactivityTimeoutMillis = resolvePromptInactivityTimeoutMillis(
+          flavor.promptInactivityTimeout,
+        );
+        const silentActiveWorkCapMillis = resolveSilentActiveWorkCapMillis(
+          promptInactivityTimeoutMillis,
+        );
         // Each runtime owns its unanswered agent requests, so a dead process's leftovers
         // and late callbacks never reach its replacement.
         let openAgentRequests = new Set<string>();
         const notePromptProgress =
           /* Provider events include streaming deltas; avoid a span for each update. */
           Effect.fnUntraced(function* (notification?: EffectAcpSchema.SessionNotification) {
-            if (
-              promptInactivityTimeoutMillis === undefined &&
-              flavor.postSettleCommandHold === undefined
-            ) {
-              return;
-            }
             if (
               notification !== undefined &&
               !ACP_PROMPT_ACTIVITY_UPDATES.has(notification.update.sessionUpdate)
@@ -3893,14 +3900,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             clientInfo: { name: "t3-code", version: "0.0.0" },
             onTermination: (error) =>
               Effect.sync(() => agentRequests.clear()).pipe(Effect.andThen(onTermination(error))),
-            ...(promptInactivityTimeoutMillis === undefined
-              ? {}
-              : {
-                  onIncomingRequest: (requestId: string) =>
-                    Effect.sync(() => {
-                      agentRequests.add(requestId);
-                    }),
-                }),
+            onIncomingRequest: (requestId: string) =>
+              Effect.sync(() => {
+                agentRequests.add(requestId);
+              }),
             onUndecodableNotification: noteUndecodableNotification,
             onOutgoingResponseFailure: (requestId, error) =>
               Ref.modify(nativeResponseAcknowledgements, (current) => {
@@ -10976,17 +10979,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         const promptInactivityPaused = Effect.fn("AcpAdapterV2.promptInactivityPaused")(function* (
           context: ActiveAcpTurn,
-        ) {
-          if (openAgentRequests.size > 0) return true;
-          if ((yield* Ref.get(pendingRuntimeRequests)).size > 0) return true;
+        ): Effect.fn.Return<PromptPauseReason | undefined> {
+          // Requests and approvals wait on a person or the agent's own reply: never time out.
+          if (openAgentRequests.size > 0) return "awaiting_response";
+          if ((yield* Ref.get(pendingRuntimeRequests)).size > 0) return "awaiting_response";
           for (const tool of context.tools.values()) {
             const status = toolStatus(tool.status);
-            if (status === "pending" || status === "running" || status === "waiting") return true;
+            if (status === "pending" || status === "running" || status === "waiting")
+              return "active_work";
           }
           for (const subagent of context.subagents.values()) {
-            if (acpSubagentStatusBlocksTurnSettlement(subagent.task.status)) return true;
+            if (acpSubagentStatusBlocksTurnSettlement(subagent.task.status)) return "active_work";
           }
-          return false;
+          return undefined;
         });
 
         /**
@@ -10999,6 +11004,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           timeoutMillis: number,
           dispatched: Deferred.Deferred<void, never>,
         ) {
+          const silence: { activeWorkMillis: number | undefined } = { activeWorkMillis: undefined };
           const retired = yield* runRuntimeCallbackAtGeneration(
             generation,
             Effect.gen(function* () {
@@ -11012,9 +11018,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               if (yield* Deferred.isDone(context.promptWireSettled)) return "done" as const;
               const now = yield* Clock.currentTimeMillis;
               if (context.lastProgressAt + timeoutMillis > now) return "rearm" as const;
-              if (yield* promptInactivityPaused(context)) {
-                context.lastProgressAt = now;
-                return "rearm" as const;
+              const paused = yield* promptInactivityPaused(context);
+              if (paused !== undefined) {
+                const verdict = judgePromptPause({
+                  reason: paused,
+                  now,
+                  lastProgressAt: context.lastProgressAt,
+                  silentActiveWork: context.inactivitySilentWork,
+                  capMillis: silentActiveWorkCapMillis,
+                });
+                if (!verdict.retire) {
+                  context.inactivitySilentWork = verdict.silentActiveWork;
+                  context.lastProgressAt = now;
+                  return "rearm" as const;
+                }
+                silence.activeWorkMillis = verdict.silentMillis;
               }
               context.inactivityWatchdog = undefined;
               openAgentRequests.clear();
@@ -11041,14 +11059,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* finalizeTurn(context, "completed");
                 return "retired" as const;
               }
-              const minutes = Math.max(1, Math.round(timeoutMillis / 60_000));
               yield* finalizeTurn(
                 context,
                 "failed",
                 recorded?.failure ??
                   makeProviderFailure({
                     class: "provider_error",
-                    message: `${flavor.runtimeHarness ?? driver} sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so T3 Code stopped the turn and restarted the agent. Send a message to continue.`,
+                    message: inactivePromptMessage({
+                      harness: flavor.runtimeHarness ?? driver,
+                      timeoutMillis,
+                      silentActiveWorkMillis: silence.activeWorkMillis,
+                    }),
                   }),
                 recorded === undefined
                   ? undefined
@@ -11065,6 +11086,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             providerSessionId: input.providerSessionId,
             providerTurnId: context.providerTurnId,
             timeoutMillis,
+            ...(silence.activeWorkMillis === undefined
+              ? {}
+              : { silentActiveWorkMillis: silence.activeWorkMillis }),
           });
           if (runtimeScope !== undefined) {
             yield* Scope.close(runtimeScope, Exit.void).pipe(Effect.ignore);
@@ -11955,6 +11979,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               lastProgressAt: 0,
               inactivityWatchdog: undefined,
               inactivityOutcomeCheck: undefined,
+              inactivitySilentWork: undefined,
               turnOutcomeCheck: undefined,
               steerBoundary: flavor.promptSteerBoundary?.(),
               pendingPromptSteers: [],
@@ -12135,15 +12160,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               released: context.foregroundIdle,
             };
             context.promptSentAt = yield* Clock.currentTimeMillis;
-            if (promptInactivityTimeoutMillis !== undefined) {
-              context.inactivityOutcomeCheck = checkPromptOutcome;
-              context.inactivityWatchdog = yield* watchPromptInactivity(
-                context,
-                promptGeneration,
-                promptInactivityTimeoutMillis,
-                promptDispatched,
-              ).pipe(Effect.forkIn(sessionScope));
-            }
+            context.inactivityOutcomeCheck = checkPromptOutcome;
+            context.inactivityWatchdog = yield* watchPromptInactivity(
+              context,
+              promptGeneration,
+              promptInactivityTimeoutMillis,
+              promptDispatched,
+            ).pipe(Effect.forkIn(sessionScope));
             const compactSession = isCompactionMessage(turnInput.message)
               ? flavor.compactSession
               : undefined;
@@ -12324,21 +12347,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     context.promptWireSettled = yield* Deferred.make<void, never>();
                     context.promptDispatched = yield* Deferred.make<void, never>();
                   }
-                  if (promptInactivityTimeoutMillis !== undefined) {
-                    context.inactivityOutcomeCheck = checkPromptOutcome;
-                    const watchdog = context.inactivityWatchdog;
-                    // Replacing an unsettled prompt does not record provider progress.
-                    if (watchdog === undefined || previousPromptSettled) {
-                      if (watchdog !== undefined) {
-                        yield* Fiber.interrupt(watchdog).pipe(Effect.forkDetach, Effect.asVoid);
-                      }
-                      context.inactivityWatchdog = yield* watchPromptInactivity(
-                        context,
-                        generation,
-                        promptInactivityTimeoutMillis,
-                        context.promptDispatched,
-                      ).pipe(Effect.forkIn(sessionScope));
+                  context.inactivityOutcomeCheck = checkPromptOutcome;
+                  const watchdog = context.inactivityWatchdog;
+                  // Replacing an unsettled prompt does not record provider progress.
+                  if (watchdog === undefined || previousPromptSettled) {
+                    if (watchdog !== undefined) {
+                      yield* Fiber.interrupt(watchdog).pipe(Effect.forkDetach, Effect.asVoid);
                     }
+                    context.inactivityWatchdog = yield* watchPromptInactivity(
+                      context,
+                      generation,
+                      promptInactivityTimeoutMillis,
+                      context.promptDispatched,
+                    ).pipe(Effect.forkIn(sessionScope));
                   }
                   const releasedForSteer = context.foregroundIdle;
                   // Once the open prompt has settled, the steer goes out as a plain prompt.

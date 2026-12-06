@@ -181,6 +181,7 @@ import * as Keybindings from "./keybindings.ts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSettings from "./serverSettings.ts";
+import type { SettingsChange } from "./jones/settingsHealth/SettingsFileHealth.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as EventStore from "./orchestration-v2/EventStore.ts";
 import * as ThreadManagement from "./orchestration-v2/ThreadManagementService.ts";
@@ -221,25 +222,32 @@ import * as AgentMcpServers from "./mcp/AgentMcpServers.ts";
 import * as BuiltInDrivers from "./sourceControl/builtInDrivers.ts";
 import { ThreadWorktreeRestore } from "./workspace/restoreMissingWorktree.ts";
 
-const makeConfigDiscoveryRpc = Effect.fn(function* (discoveries: {
-  readonly editors: ReturnType<
-    ExternalLauncher.ExternalLauncher["Service"]["resolveAvailableEditors"]
-  >;
-  readonly targets: ReturnType<RemoteOpenTargets.RemoteOpenTargets["Service"]["resolveTargets"]>;
-  readonly endpoints: ReturnType<DirectEndpoints.DirectEndpoints["Service"]["resolve"]>;
-  readonly available: ReturnType<DirectEndpoints.DirectEndpoints["Service"]["resolveAvailable"]>;
-  // Settled reads wait for an in-flight refresh instead of probing again; default to the read.
-  readonly settledEditors?: ReturnType<
-    ExternalLauncher.ExternalLauncher["Service"]["resolveSettledAvailableEditors"]
-  >;
-  readonly settledTargets?: ReturnType<
-    RemoteOpenTargets.RemoteOpenTargets["Service"]["resolveSettledTargets"]
-  >;
-}) {
+const makeConfigDiscoveryRpc = Effect.fn(function* (
+  discoveries: {
+    readonly editors: ReturnType<
+      ExternalLauncher.ExternalLauncher["Service"]["resolveAvailableEditors"]
+    >;
+    readonly targets: ReturnType<RemoteOpenTargets.RemoteOpenTargets["Service"]["resolveTargets"]>;
+    readonly endpoints: ReturnType<DirectEndpoints.DirectEndpoints["Service"]["resolve"]>;
+    readonly available: ReturnType<DirectEndpoints.DirectEndpoints["Service"]["resolveAvailable"]>;
+    // Settled reads wait for an in-flight refresh instead of probing again; default to the read.
+    readonly settledEditors?: ReturnType<
+      ExternalLauncher.ExternalLauncher["Service"]["resolveSettledAvailableEditors"]
+    >;
+    readonly settledTargets?: ReturnType<
+      RemoteOpenTargets.RemoteOpenTargets["Service"]["resolveSettledTargets"]
+    >;
+  },
+  // Jones: a settings service to serve the config instead of the test's own.
+  settings?: ServerSettings.ServerSettingsService["Service"],
+) {
   const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
   const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
   const services = Layer.mergeAll(
     layerUnusedConfigRpcServices,
+    settings === undefined
+      ? Layer.empty
+      : Layer.succeed(ServerSettings.ServerSettingsService, settings),
     Layer.mock(ExternalLauncher.ExternalLauncher)({
       resolveAvailableEditors: () => discoveries.editors,
       resolveSettledAvailableEditors: () => discoveries.settledEditors ?? discoveries.editors,
@@ -2042,6 +2050,10 @@ it.effect.each([
           ...settings,
           streamChanges: Stream.unwrap(settingsChanges),
           subscribeChanges: settingsChanges,
+          // Jones: the handler subscribes through the paired accessor; signal on it as well.
+          subscribeChangesWithIssues: settingsChanges.pipe(
+            Effect.map(Stream.map((settings) => ({ settings, issues: [] }))),
+          ),
         }),
       );
       const server = yield* RpcServer.makeNoSerialization(
@@ -4552,6 +4564,44 @@ it.live("still refuses the config snapshot when settings.json was never readable
   }).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
 );
 
+// Jones: the issues ride with the settings they were published with. A subscriber that read
+// the file's health when it got to the update would send a later revision's.
+it.effect("sends a settings update with the issues it was published with", () =>
+  Effect.gen(function* () {
+    const real = yield* ServerSettings.ServerSettingsService;
+    const published = yield* PubSub.unbounded<SettingsChange>();
+    const rpc = yield* makeConfigDiscoveryRpc(immediateDiscoveries, {
+      ...real,
+      // The file reads healthy by the time the update is sent.
+      issues: Effect.succeed([]),
+      subscribeChangesWithIssues: PubSub.subscribe(published).pipe(
+        Effect.map((subscription) => Stream.fromSubscription(subscription)),
+      ),
+    });
+    const settingsUpdates = Stream.fromQueue(rpc.responses).pipe(
+      Stream.filter((event) => event.type === "settingsUpdated"),
+    );
+    assert.equal((yield* Queue.take(rpc.responses)).type, "snapshot");
+    yield* rpc.acknowledge;
+
+    const issue = {
+      kind: "settings.malformed",
+      message: "Settings file /x/settings.json is not valid JSON.",
+    } as const;
+    const settings = yield* real.getSettings;
+    yield* PubSub.publish(published, { settings, issues: [issue] });
+    yield* PubSub.publish(published, { settings, issues: [] });
+
+    const [broken, repaired] = Array.from(
+      yield* settingsUpdates.pipe(Stream.take(2), Stream.runCollect),
+    );
+    assert.deepEqual(broken?.type === "settingsUpdated" && broken.payload.settingsIssues, [issue]);
+    // An empty list is what clears an issue on the client.
+    assert.deepEqual(repaired?.type === "settingsUpdated" && repaired.payload.settingsIssues, []);
+    yield* rpc.interrupt;
+  }).pipe(Effect.provide(layerConfigDiscoveryTest), Effect.scoped),
+);
+
 it.effect(
   "preserves settings during discovery and keybindings during snapshot ACK at the config RPC boundary",
   () =>
@@ -4643,6 +4693,10 @@ it.effect(
             : { getSettingsForClients: observeSettingsRead(settings.getSettingsForClients) }),
           streamChanges: Stream.unwrap(settingsChanges),
           subscribeChanges: settingsChanges,
+          // Jones: the handler subscribes through the paired accessor; signal on it as well.
+          subscribeChangesWithIssues: settingsChanges.pipe(
+            Effect.map(Stream.map((settings) => ({ settings, issues: [] }))),
+          ),
         }),
       );
       const server = yield* RpcServer.makeNoSerialization(

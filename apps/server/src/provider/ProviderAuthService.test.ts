@@ -13,6 +13,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -23,6 +24,10 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
+import {
+  matchesProviderSessionCredentials,
+  type CredentialBinding,
+} from "../jones/provider/providerSessionClosures.ts";
 import * as ProviderAuthService from "./ProviderAuthService.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 
@@ -122,6 +127,7 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
     enabled?: boolean;
     threads?: ReadonlyArray<OrchestrationV2ThreadShell>;
     sessions?: ReadonlyMap<ThreadId, ReadonlyArray<OrchestrationV2ProviderSession>>;
+    capturedBindings?: ReadonlyMap<ProviderSessionId, CredentialBinding | null>;
     shellError?: boolean;
     stopError?: boolean;
     logoutError?: ProviderSetupError;
@@ -236,6 +242,23 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
         ]
       : []),
   ];
+  const credentialOwners = new Map(
+    [...sessions.values()].flat().map((session) => {
+      const binding = input.capturedBindings?.get(session.id);
+      return [
+        session.id,
+        binding === null
+          ? undefined
+          : {
+              instanceId: session.providerInstanceId,
+              credentialBinding:
+                binding ??
+                instances.find((instance) => instance.instanceId === session.providerInstanceId)
+                  ?.auth?.credentialBinding,
+            },
+      ] as const;
+    }),
+  );
   const service = yield* ProviderAuthService.makeProviderAuthService.pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -275,9 +298,15 @@ const makeHarness = Effect.fn("ProviderAuthService.test.makeHarness")(function* 
             }),
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
-          release: ({ providerSessionId, reason }) =>
+          release: ({ providerSessionId, reason, credentialOwner }) =>
             Effect.gen(function* () {
               assert.isTrue(gateClosed);
+              const owner = credentialOwners.get(providerSessionId);
+              if (
+                credentialOwner !== undefined &&
+                (owner === undefined || !matchesProviderSessionCredentials(owner, credentialOwner))
+              )
+                return;
               actions.push(`stop:${providerSessionId}`);
               yield* input.beforeStop ?? Effect.void;
               if (input.stopError) {
@@ -621,3 +650,49 @@ describe("ProviderAuthService", () => {
     }),
   );
 });
+
+it.effect.each(["selection", "drain"] as const)(
+  "preserves replacement peer sessions when credentials change during session %s",
+  (phase) =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const proceed = yield* Deferred.make<void>();
+      const block = Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Deferred.await(proceed)),
+      );
+      const replacementBinding = { owner: "provider", key: "replacement-credentials" } as const;
+      const harness = yield* makeHarness({
+        sharedCredentials: true,
+        capturedBindings: new Map<ProviderSessionId, CredentialBinding | null>([
+          [ProviderSessionId.make("peer-replacement"), replacementBinding],
+          [ProviderSessionId.make("peer-persisted"), null],
+        ]),
+        ...sessionThreads([
+          makeSession("target-draining"),
+          makeSession("peer-replacement", "ready", otherInstanceId),
+          makeSession("peer-persisted", "running", otherInstanceId),
+        ]),
+        ...(phase === "selection" ? { beforeListSessions: block } : { beforeStop: block }),
+      });
+      const logout = yield* harness.service.logout({ instanceId }).pipe(Effect.forkChild);
+      yield* Deferred.await(entered);
+      harness.replaceInstance(
+        makeInstance({
+          instanceId: otherInstanceId,
+          enabled: true,
+          auth: {
+            ...harness.auth,
+            credentialBinding: replacementBinding,
+            invalidate: Effect.die("The replacement peer's credentials must not be invalidated."),
+          },
+        }),
+      );
+      yield* Deferred.succeed(proceed, undefined);
+      yield* Fiber.join(logout);
+      assert.isTrue(harness.sessions.has(ThreadId.make("peer-replacement")));
+      assert.notInclude(harness.actions, "stop:peer-replacement");
+      assert.notInclude(harness.actions, "stop:peer-persisted");
+      assert.isFalse(harness.sessions.has(ThreadId.make("target-draining")));
+      assert.include(harness.actions, "native-logout");
+    }),
+);

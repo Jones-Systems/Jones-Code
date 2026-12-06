@@ -51,7 +51,10 @@ import {
   type StagedQualifiedRuntime,
 } from "./jones/cloud/qualifiedRuntime.ts";
 
-import { withStoppedServerOwnership } from "./jones/cloud/stoppedServerOwnership.ts";
+import {
+  StateDirOwnedError,
+  withStoppedServerOwnership,
+} from "./jones/cloud/stoppedServerOwnership.ts";
 import {
   assertQualifiedTrialBinding,
   readJonesStartupGateProtocol,
@@ -60,14 +63,20 @@ import {
 import {
   QUALIFIED_STARTUP_STATE_FILES,
   copyQualifiedBackupFile,
+  discardQualifiedSnapshotStaging,
   readQualifiedBackupReceipt,
   preflightQualifiedBackup,
   removeQualifiedRecoveryPayload,
   retainQualifiedAdvancedState,
+  retainQualifiedAdvancedStateThroughCleanup,
   restoreQualifiedBackupFile,
   writeQualifiedBackupReceipt,
   type QualifiedBackupAdapter,
 } from "./jones/cloud/qualifiedBackup.ts";
+import {
+  assessInterruptedQualifiedTrial,
+  attestQualifiedTrialEnded,
+} from "./jones/cloud/qualifiedTrialEvidence.ts";
 
 import {
   decodeServicePreflightResult,
@@ -162,6 +171,8 @@ const LOCK_ATTEMPTS = 240;
 // Match contracts' SERVER_EXIT_CODE_STATE_DIR_OWNED without depending on Effect.
 const STATE_DIR_OWNED_EXIT_CODE = 78;
 const STATE_DIR_OWNER_POLL_MS = 30_000;
+// Reason recorded when an Install's trial child was refused by another server's ownership.
+const STATE_DIR_OWNED_REASON = "state-dir-owned";
 // The server abandons a launcher exchange after 30 seconds (serviceLauncherClient).
 // Past this fence, measured from message receipt, a qualified Install is not
 // accepted and a qualified pointer is not committed. The margin covers the
@@ -190,41 +201,49 @@ const runtimePaths = (baseDir: string, version: string) => {
 
 class QualifiedCandidatePreflightError extends Error {}
 
+const runRuntimeServicePreflight = (
+  entryPath: string,
+  databasePath: string,
+  environment: Readonly<NodeJS.ProcessEnv> = process.env,
+): Promise<{ readonly code: number; readonly stdout: string }> => {
+  const env = { ...environment };
+  delete env[SERVICE_LAUNCHER_CONTEXT_ENV];
+  return new Promise((resolve, reject) => {
+    NodeChildProcess.execFile(
+      entryPath,
+      [
+        "__service-preflight",
+        "--database-path",
+        databasePath,
+        "--launcher-protocol",
+        String(SERVICE_LAUNCHER_PROTOCOL),
+      ],
+      { env, timeout: 30_000, maxBuffer: 64 * 1024, encoding: "utf8" },
+      (error, stdout) => {
+        if (
+          error !== null &&
+          (typeof error.code !== "number" ||
+            error.killed ||
+            (error.signal !== null && error.signal !== undefined))
+        ) {
+          reject(error);
+          return;
+        }
+        resolve({ code: error === null ? 0 : Number(error.code), stdout });
+      },
+    );
+  });
+};
+
 const preflightQualifiedCandidate = async (
   staged: StagedQualifiedRuntime,
 ): Promise<MigrationPlan | undefined> => {
-  const env = { ...process.env };
-  delete env[SERVICE_LAUNCHER_CONTEXT_ENV];
   const entryPath = NodePath.join(await stagedRuntimeDirectory(staged), "t3");
-  const result = await new Promise<{ readonly code: number | null; readonly stdout: string }>(
-    (resolve, reject) => {
-      NodeChildProcess.execFile(
-        entryPath,
-        [
-          "__service-preflight",
-          "--database-path",
-          staged.binding.dbPath,
-          "--launcher-protocol",
-          String(SERVICE_LAUNCHER_PROTOCOL),
-        ],
-        { env, timeout: 30_000, maxBuffer: 64 * 1024, encoding: "utf8" },
-        (error, stdout) => {
-          if (
-            error !== null &&
-            (typeof error.code !== "number" ||
-              error.killed ||
-              (error.signal !== null && error.signal !== undefined))
-          ) {
-            reject(
-              new Error("startup-gate-unavailable: Could not preflight the qualified candidate.", {
-                cause: error,
-              }),
-            );
-            return;
-          }
-          resolve({ code: error === null ? 0 : Number(error.code), stdout });
-        },
-      );
+  const result = await runRuntimeServicePreflight(entryPath, staged.binding.dbPath).catch(
+    (cause: unknown) => {
+      throw new Error("startup-gate-unavailable: Could not preflight the qualified candidate.", {
+        cause,
+      });
     },
   );
   const reason = qualifiedServicePreflightFailure({
@@ -238,6 +257,9 @@ const preflightQualifiedCandidate = async (
   const preflight = decodeServicePreflightResult(JSON.parse(result.stdout.trim()) as unknown);
   return preflight?.status === "ready" ? preflight.migrationPlan : undefined;
 };
+
+const isInterveningWriterHold = (update: ServiceUpdateRecord | undefined): boolean =>
+  update?.status === "failed" && update.reason === "intervening-writer";
 
 const runtimeSpawnArguments = (paths: ReturnType<typeof runtimePaths>) => ({
   command: paths.entryPath,
@@ -1529,6 +1551,7 @@ interface LauncherRecoveryIO {
   readonly ownership: typeof withStoppedServerOwnership;
   readonly failedOutcome: typeof writeFailedUpdateOperation;
   readonly cleanup: typeof cleanupTerminalDatabaseBackup;
+  readonly discardStaging: typeof discardQualifiedSnapshotStaging;
   readonly settle: typeof publishUpdateOperationSettlement;
   readonly cause: typeof writeUpdateOperationCause;
   readonly writeState: typeof writeServiceState;
@@ -1635,6 +1658,7 @@ export class Launcher {
       ownership: withStoppedServerOwnership,
       failedOutcome: writeFailedUpdateOperation,
       cleanup: cleanupTerminalDatabaseBackup,
+      discardStaging: discardQualifiedSnapshotStaging,
       settle: publishUpdateOperationSettlement,
       cause: writeUpdateOperationCause,
       writeState: writeServiceState,
@@ -1816,11 +1840,13 @@ export class Launcher {
     this.#done = true;
     this.#stopping = true;
     this.#clearTimer();
-    const child = this.#child?.process;
+    const managed = this.#child;
+    const child = managed?.process;
     this.#child = null;
     try {
       if (child !== undefined) {
         await this.#terminate(child);
+        await this.#attestTrialEnded(managed);
         await this.#retractCapability(child);
       }
     } catch (cause) {
@@ -1830,6 +1856,29 @@ export class Launcher {
       return;
     }
     this.#completion.reject(error);
+  }
+
+  /**
+   * The launcher is the last party to see the trial child stop. Record the state it left so a
+   * restart can tell it from state another writer changed. Best effort: failure only makes the
+   * restart treat the state as unproven.
+   */
+  async #attestTrialEnded(managed: ManagedChild | null): Promise<void> {
+    const update = this.#state.update;
+    if (
+      managed?.role !== "trial" ||
+      update?.status !== "pending" ||
+      update.phase !== "trial-ready" ||
+      update.qualified === undefined
+    )
+      return;
+    try {
+      await attestQualifiedTrialEnded(this.#baseDir, update.id, update.dbPath);
+    } catch {
+      this.#log(
+        "[service-launcher] Could not record the state the update trial left; restart recovery will keep whatever it replaces.\n",
+      );
+    }
   }
 
   async #retractCapability(child: NodeChildProcess.ChildProcess): Promise<void> {
@@ -1862,10 +1911,12 @@ export class Launcher {
       this.#stopping = true;
       // An exit-78 transition queued before this one may have started the owner poll.
       this.#clearTimer();
-      const child = this.#child?.process;
+      const managed = this.#child;
+      const child = managed?.process;
       this.#child = null;
       if (child !== undefined) {
         await this.#terminate(child, signal);
+        await this.#attestTrialEnded(managed);
         await this.#retractCapability(child);
       }
       this.#done = true;
@@ -2001,6 +2052,11 @@ export class Launcher {
       );
     }
     const update = this.#state.update;
+    if (isInterveningWriterHold(update)) {
+      // Keep the current launcher in the service unit so later restarts recheck the live state.
+      await this.#startChild(this.#state.activeVersion, "active", update);
+      return;
+    }
     if (update?.status !== "pending") {
       if (update !== undefined && update.qualified === undefined) {
         await discardDatabaseBackup(this.#baseDir, update.id).catch(() => undefined);
@@ -2019,7 +2075,8 @@ export class Launcher {
           this.#finishWithoutTrial(update, "launcher-restarted", false),
         );
         await this.#startChild(this.#state.activeVersion, "active", this.#state.update);
-      } else await this.#returnToPrevious(update, "rolled-back", "launcher-restarted");
+      } else
+        await this.#returnToPrevious(update, "rolled-back", "launcher-restarted", undefined, true);
       return;
     }
     if (update.phase === "accepted") {
@@ -2153,6 +2210,8 @@ export class Launcher {
     }
     await this.#selectState(next);
     await this.#retainDigestTimings(next.update);
+    if (reason === "launcher-restarted" && pending.phase === "accepted")
+      await this.#discardPretrialStaging(pending);
     await cleanupTerminalDatabaseBackup(
       this.#baseDir,
       pending,
@@ -2193,6 +2252,26 @@ export class Launcher {
     }
   }
 
+  /**
+   * A restart during snapshot preparation leaves `<update>.staging`. It only holds copies of live
+   * state, never live state itself, and this update can no longer use it, so settlement discards
+   * it. Holding settlement for it would fail identically on every service-manager restart and
+   * keep the previous server from starting; a leftover that cannot be removed is reported and left.
+   */
+  async #discardPretrialStaging(pending: PendingServiceUpdate): Promise<void> {
+    if (pending.qualified === undefined) return;
+    try {
+      if ((await this.#recoveryIO.discardStaging(this.#baseDir, pending.id)) === "discarded")
+        this.#log(
+          "[service-launcher] Discarded the incomplete snapshot copy an interrupted Install left behind; live state was not touched.\n",
+        );
+    } catch (cause) {
+      this.#log(
+        `[service-launcher] An incomplete snapshot copy from an interrupted Install could not be removed${recoveryCleanupCategory(cause)}; it is left in place and settlement continues.\n`,
+      );
+    }
+  }
+
   async #evaluateFailedSettlement(update: ServiceUpdateRecord) {
     const active = await readQualifiedRuntimeReceipt(
       this.#baseDir,
@@ -2213,16 +2292,7 @@ export class Launcher {
     basis: "launcher-recorded" | "legacy-reconciled",
   ) {
     const digests = await this.#recoveryIO.failedOutcome(this.#baseDir, pending);
-    const staging = await NodeFSP.lstat(
-      `${databaseBackupDir(this.#baseDir, pending.id)}.staging`,
-    ).catch((cause: NodeJS.ErrnoException) => {
-      if (cause.code === "ENOENT") return undefined;
-      throw cause;
-    });
-    if (staging !== undefined)
-      throw new Error(
-        "recovery-cleanup: snapshot staging has unknown prior effects; settlement held.",
-      );
+    await this.#discardPretrialStaging(pending);
     const payloadExisted = await pathExists(databaseBackupDir(this.#baseDir, pending.id));
     await this.#recoveryIO.cleanup(this.#baseDir, pending, "failed-before-trial", true);
     const cause = await readUpdateOperationCause(this.#baseDir, pending.id);
@@ -2314,6 +2384,24 @@ export class Launcher {
     const bootLog = this.#bootLog;
     const appendStdout = this.#output === undefined && (bootLog !== undefined || isRegularFile(1));
     const appendStderr = this.#output === undefined && (bootLog !== undefined || isRegularFile(2));
+    if (isInterveningWriterHold(update)) {
+      const blocker = await this.#heldRecoveryBlocker(version, paths.entryPath);
+      if (this.#stopRequested) return;
+      if (blocker?.kind === "owned") {
+        // Another server holds the home, so the readback cannot run. That is not a verdict on
+        // compatibility: wait for the owner to leave, then check again before serving.
+        this.#releaseServing();
+        this.#log(
+          "[service-launcher] Another T3 Code server owns this T3 home. Qualified recovery checks compatibility once it stops.\n",
+        );
+        this.#pollStateDirOwner();
+        return;
+      }
+      if (blocker !== undefined) {
+        this.#idleWithRecoveryHeld(blocker.reason);
+        return;
+      }
+    }
     const child = NodeChildProcess.spawn(spawnArguments.command, spawnArguments.args, {
       env: {
         ...this.#environment,
@@ -3322,20 +3410,34 @@ export class Launcher {
     throw new Error(`Active child exited unexpectedly (${String(code ?? signal ?? "unknown")}).`);
   }
 
-  // Qualified refusal retains its backup and operation evidence; ordinary refusal
-  // can discard its unused trial backup before polling for the external owner to leave.
+  /**
+   * Another server owns the home. Every retained record waits for it, then resumes the selected
+   * version; `#startChild` still gates an `intervening-writer` hold on its compatibility readback.
+   * A qualified refusal keeps its snapshot as a failed attempt.
+   */
   async #idleWhileStateDirOwned(): Promise<void> {
     this.#clearTimer();
     const pending = this.#state.update;
-    const qualifiedOwner = this.#state.update?.qualified !== undefined;
     if (pending?.status === "pending") {
       if (pending.qualified !== undefined) {
+        // The trial child exited before taking the state, so the previous server owns it again
+        // once the other server leaves. Reconcile settles this failure; it is never rolled back.
         await this.#selectState({
           ...this.#state,
           activeVersion: pending.fromVersion,
-          update: terminalUpdate({ pending, status: "failed", reason: "state-dir-owned" }),
+          update: terminalUpdate({ pending, status: "failed", reason: STATE_DIR_OWNED_REASON }),
         });
         await this.#retainDigestTimings(this.#state.update);
+        await this.#recordPretrialCause(
+          pending,
+          "ownership",
+          Object.assign(
+            new Error("state-dir-owned: Another server held this home at trial start."),
+            {
+              code: STATE_DIR_OWNED_REASON,
+            },
+          ),
+        );
       } else {
         const discarded = await discardDatabaseBackup(this.#baseDir, pending.id).then(
           () => true,
@@ -3346,24 +3448,20 @@ export class Launcher {
           activeVersion: pending.fromVersion,
           update: discarded
             ? { ...pending, phase: "accepted" }
-            : terminalUpdate({ pending, status: "failed", reason: "state-dir-owned" }),
+            : terminalUpdate({ pending, status: "failed", reason: STATE_DIR_OWNED_REASON }),
         };
         await this.#selectState(next);
         if (!discarded) await this.#repointServiceUnit(next.activeVersion);
       }
     }
     this.#releaseServing();
-    if (qualifiedOwner) {
-      // A foreign writer invalidates the qualified pair's recovery assumptions; only explicit recovery may retry it.
-      this.#timer = setInterval(() => {}, 2_147_483_647);
-      this.#log(
-        "[service-launcher] Another T3 Code server owns this T3 home. Qualified recovery remains held.\n",
-      );
-      return;
-    }
     this.#log(
       "[service-launcher] Another T3 Code server owns this T3 home. This service starts again once it stops.\n",
     );
+    this.#pollStateDirOwner();
+  }
+
+  #pollStateDirOwner(): void {
     this.#stateDirFreeProbes = 0;
     // The interval also keeps Node alive: signal listeners alone do not.
     this.#timer = setInterval(
@@ -3392,11 +3490,101 @@ export class Launcher {
     else await this.#startChild(this.#state.activeVersion, "active", update);
   }
 
+  /**
+   * Under stopped-server ownership, decides whether restart recovery may replace the live state.
+   * State the trial child left is replaced as usual. State that changed since is another writer's:
+   * it is returned as a description and nothing is touched. State nobody attested is replaced but
+   * kept, because the trial may not be the only thing that wrote it.
+   */
+  async #guardInterruptedRollback(pending: PendingServiceUpdate): Promise<string | undefined> {
+    // An earlier attempt already decided and began moving files; finish it as it was decided.
+    if (await databaseRestorePending(this.#baseDir, pending)) return undefined;
+    const assessment = await assessInterruptedQualifiedTrial(
+      this.#baseDir,
+      pending.id,
+      pending.dbPath,
+    );
+    if (assessment.kind === "unchanged") return undefined;
+    if (assessment.kind === "changed") return assessment.changed.join(", ");
+    const backupDir = databaseBackupDir(this.#baseDir, pending.id);
+    await retainQualifiedAdvancedStateThroughCleanup(backupDir, pending.id);
+    this.#log(
+      `[service-launcher] Nothing recorded who last wrote the live state after the update trial. Rollback keeps what it replaces in ${NodePath.join(backupDir, "advanced-state")} and cleanup will not remove it.\n`,
+    );
+    return undefined;
+  }
+
+  /** Why a held restart may not serve yet: another server owns the home, or the readback refused. */
+  async #heldRecoveryBlocker(
+    version: string,
+    executable: string,
+  ): Promise<
+    { readonly kind: "owned" } | { readonly kind: "blocked"; readonly reason: string } | undefined
+  > {
+    const blocked = (reason: string) => ({ kind: "blocked" as const, reason });
+    try {
+      return await withStoppedServerOwnership(this.#baseDir, async () => {
+        const { code, stdout } = await runRuntimeServicePreflight(
+          executable,
+          configuredDatabasePathForBaseDir(this.#baseDir),
+          { ...this.#environment, T3CODE_HOME: this.#baseDir },
+        );
+        const result = decodeServicePreflightResult(JSON.parse(stdout.trim()) as unknown);
+        if (result?.version === version) {
+          if (result.status === "blocked") return blocked(result.reason);
+          if (code === 0 && result.migrationPlan !== undefined) return undefined;
+        }
+        return blocked(
+          `t3@${version} did not confirm compatibility with the live migration ledgers.`,
+        );
+      });
+    } catch (cause) {
+      if (cause instanceof StateDirOwnedError) return { kind: "owned" };
+      return blocked(
+        `Could not verify t3@${version} against the live database. Stop any other server for this home before retrying.`,
+      );
+    }
+  }
+
+  #idleWithRecoveryHeld(reason: string): void {
+    this.#releaseServing();
+    // Keep the launcher alive for the service manager and leave the recovery decision durable.
+    this.#timer = setInterval(() => {}, 2_147_483_647);
+    this.#log(`[service-launcher] Qualified recovery remains held. ${reason}\n`);
+  }
+
+  /**
+   * Another writer changed the state after the trial ended, so the pre-update snapshot is older than
+   * the live state. Publish that truthfully and leave both on disk; do not start a server on state
+   * this launcher cannot attribute, and do not exit into a restart loop.
+   */
+  async #holdChangedState(pending: PendingServiceUpdate, changed: string): Promise<void> {
+    const backupDir = databaseBackupDir(this.#baseDir, pending.id);
+    this.#log(
+      `[service-launcher] The live state changed after the update trial ended (${changed}). Nothing was restored or removed; the pre-update snapshot is retained in ${backupDir}.\n`,
+    );
+    const next: ServiceState = {
+      ...this.#state,
+      activeVersion: pending.fromVersion,
+      update: terminalUpdate({ pending, status: "failed", reason: "intervening-writer" }),
+    };
+    await this.#selectState(next, this.#recoveryIO.writeState);
+    await this.#retainDigestTimings(next.update);
+    this.#idleWithRecoveryHeld(
+      "Restart the service to check whether the previous runtime can start on the live database.",
+    );
+  }
+
+  /**
+   * `interrupted` marks recovery after a launcher restart, which did not watch the trial end and so
+   * cannot assume the live state is the trial's to discard.
+   */
   async #returnToPrevious(
     pending: PendingServiceUpdate,
     status: "rolled-back" | "failed",
     reason: string,
     child?: ManagedChild,
+    interrupted = false,
   ): Promise<void> {
     const refusal =
       pending.qualified === undefined
@@ -3408,10 +3596,19 @@ export class Launcher {
       await this.#terminate(child.process);
       await this.#retractCapability(child.process);
     }
-    if (await this.#deferForDiskSpace(() => this.#returnToPrevious(pending, status, reason)))
+    if (
+      await this.#deferForDiskSpace(() =>
+        this.#returnToPrevious(pending, status, reason, undefined, interrupted),
+      )
+    )
       return;
+    const guarded: { changed: string | undefined } = { changed: undefined };
     const restore = () =>
       this.#withCurrentSelection(async () => {
+        if (interrupted && pending.qualified !== undefined) {
+          guarded.changed = await this.#guardInterruptedRollback(pending);
+          if (guarded.changed !== undefined) return;
+        }
         await restoreDatabaseBackup(this.#baseDir, pending);
         const outcome = terminalUpdate({ pending, status, reason });
         const next: ServiceState = {
@@ -3432,6 +3629,10 @@ export class Launcher {
       });
     if (pending.qualified !== undefined) await withStoppedServerOwnership(this.#baseDir, restore);
     else await restore();
+    if (guarded.changed !== undefined) {
+      await this.#holdChangedState(pending, guarded.changed);
+      return;
+    }
     try {
       await this.#startChild(this.#state.activeVersion, "active", this.#state.update);
     } finally {

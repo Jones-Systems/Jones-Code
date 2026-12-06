@@ -4,6 +4,19 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "provider-recovery-deadlines",
+      "tests": [
+        "apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts",
+        "packages/provider-opencode/src/server/OpenCodeServerOwner.test.ts",
+        "packages/provider-opencode/src/server/jones/reconnectDeadline.test.ts",
+        "packages/provider-opencode/src/server/jones/retirementKeys.test.ts",
+        "packages/provider-opencode/src/server/jones/serverRetirementFence.test.ts",
+        "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
+        "packages/provider-cursor/src/server/adapter.test.ts"
+      ],
+      "scope": "OpenCode v2 preserves slow owned-server recovery and quarantines timed-out processes through the existing process owner while cleanup and exit confirmation are pending. The owner lock is never held while a process's cleanup runs or its exit is awaited, including a failed startup attempt's, which the runtime hands to the owner's detached retirement instead of closing inline; locked-database retries wait for that retirement off the lock. Clearing the active process, fencing replacements and forking its cleanup form one uninterruptible step on every path. A retired process settles only once its scope has closed and its exit signal has resolved, even when the cleanup failed; a failed cleanup with no exit signal keeps fencing. Fence keys cover the provider instance, shared by its OpenCode 1 and 2 servers, and each OpenCode data, state and config directory, shared across instances. Owner shutdown starts no new process and waits, within the same bound, for its retired processes to settle; past the bound it logs the unconfirmed cleanup, and the fence still keeps a rebuilt owner from starting beside that process until it settles. Cursor bounds send acknowledgements, run silence and callback drain during teardown while allowing quiet foreground tools. Once session close returns, no further delta, startup phase or run result reaches that run's callbacks, even after a callback that blocked uninterruptibly resumes. The owner, fence and process runner harnesses exercise stalled process and failed-start finalization through the production runtime, failed termination, unconfirmed cleanup, shared-directory and cross-generation fencing, borrower interruption at every step of dead-process replacement, and blocked NDJSON callback delivery during shutdown."
+    },
+    {
       "id": "codex-model-observability",
       "tests": [
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
@@ -125,6 +138,23 @@
       "scope": "Linked Stop confirms the captured provider attempt and its known shell work. Cursor closes shell admission and drains callbacks before reporting its roster. Shared adapter and ingestion changes carry that proof into the existing writer transaction. The writer stores the proof and verified superseded terminals in Jones-owned rows keyed by attempt and provider thread. Late owned shells join the same writer transaction as their roster. After a witnessed exit, the captured session can record the exact attempt's sealed empty roster. Session release retains unresolved captured shells. The writer rejects app-local terminals for superseded attempts. The accepted SEND prompt identifies the attempt that owns linked Stop, and task parent nodes preserve the original descendants across same-run steering restarts. Launch claims and queued completion wakes use the same attempt attribution. Run finalization preserves the live Cursor roster inside the writer transaction. Accepted failover continuations use retained message and run attribution in Stop and start admission after event pruning. A cancelled in-place SEND leaves the predecessor's start and waits intact and public Stop still reaches its live turn. Named SEND settlement uses a negotiated, receipt-bound selector and a captured reply item. Shared fixtures exercise Stop ingress, historical ingestion, effect claims and session release."
     },
     {
+      "id": "provider-sign-out-isolation",
+      "tests": [
+        "apps/server/src/jones/provider/providerSessionClosures.test.ts",
+        "apps/server/src/jones/provider/providerSignOutIsolation.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
+        "apps/server/src/provider/AntigravityAuth.test.ts",
+        "apps/server/src/provider/CodexChatGptAuth.test.ts",
+        "apps/server/src/provider/ProviderAuthService.test.ts",
+        "packages/provider-acp-registry/src/server/auth.test.ts",
+        "packages/provider-core/src/server/jones/credentialAccessScope.test.ts",
+        "packages/provider-core/src/server/providerAuthFlow.test.ts",
+        "packages/provider-cursor/src/jones/credentialSignOut.test.ts",
+        "packages/provider-cursor/src/server/auth.test.ts"
+      ],
+      "scope": "Provider credential changes serialize by instance and shared credential binding. The registry captures the binding with the selected adapter before MCP preparation. Live release and retirement use that captured binding and preserve an older session when its instance is rebound. Parent shutdown and explicit release use the same joinable close, and a failed close remains in the ledger and blocks credential revocation. Every sign-out controller, including Antigravity and Cursor, stops owned sessions, then waits within its deadline for matching startups and teardown before native sign-out, including idle releases already recorded as stopped and failed opens still draining. A credential-scoped release joins a close that a concurrent release owns. Credential-access child scopes have one joinable close, so a failed startup teardown also fails the session scope close and stays in the ledger. Shared manager tests exercise interrupted release, registry rebinding during MCP setup and sign-out on a rebound peer. Cleanup beyond the deadline fences the instance and original binding across controller rebuilds."
+    },
+    {
       "id": "source-handoff-custody",
       "tests": [
         "apps/server/src/jones/provider/codex/SourceHandoffCustody.test.ts",
@@ -173,6 +203,14 @@
       "id": "thread-title-drag",
       "tests": ["apps/web/src/jones/threadTitleDrag/threadTitleDrag.browser.test.tsx"],
       "scope": "The shared web and desktop chat header starts a single-thread pointer drag. It uses the existing composer drop event and sidebar placement operations, with a card preview and insertion indicator in the sidebar. The shared header, sidebar, context preview and CSS changes connect the existing renderer entry points without duplicating menu, composer or order logic."
+    },
+    {
+      "id": "thread-sidebar-focus",
+      "tests": [
+        "apps/web/src/jones/threadSidebarFocus/threadSidebarFocus.browser.test.tsx",
+        "apps/web/src/components/chat/ChatHeader.browser.test.tsx"
+      ],
+      "scope": "Left-clicking the thread title in the shared web and desktop chat header opens the sidebar, clears sidebar search, expands any hidden/collapsed/windowed workstream group or snoozed shelf containing the thread, smoothly scrolls the thread row to the center of the sidebar, and applies a brief focus highlight matching workstream sidebar focus. Right-clicking the header and left-clicking the adjacent chevron button preserve the thread actions menu, and double-clicking and dragging the title preserve inline rename and drag-and-drop. The shared ChatHeader.browser.test.tsx double-click rename assertions target the title button while preserving the menu button assertion."
     },
     {
       "id": "device-presentation",
@@ -1312,6 +1350,11 @@
       "scope": "Captured current-runtime Stop owns durable observation, adapter execution, queued-start fences and saved client correlation. Its acceptance settles exact first starts with zero claims or a writer-ordered predispatch witness. Warm prepared releases require the accepted release, original producer generation and persisted root scope. Exact fenced queued runs settle or retain a queue hold. Queue actions revalidate their affected inputs and Stop fences before committing events and effects. Delegated follow-up finalization reads the run and nested work together. The worker keeps the existing retirement and cancellation barriers after executor entry. Completed stopped-binding proof selects a fresh logical session for a subsequent send. Background coverage remains partial."
     },
     {
+      "id": "pi-prompt-acknowledgments",
+      "tests": ["packages/provider-pi/src/server/adapter.test.ts"],
+      "scope": "Pi's shared adapter passes live native events and idle probe results to the Jones tracker and schedules the follow-up probes it asks for. Each user message Pi reads is matched first to acknowledged offers it still owes, then to unacknowledged offers by text and queue order, so one steer's read never credits another. An unacknowledged turn completes only after Pi read every offer and stayed idle through a grace period. Each offer has a 30-second window from its send, restarted when a dialog resolves or a run settles, and a watchdog starts reconciliation when no native event does. An expired window or exhausted state probes fail the turn once. Ordinary settlement retires pending offers, and an offer Pi never read also retires its process so its input hook cannot start work in a later turn. Stop settles only after its queue clear and abort are answered. A plain abort keeps its late-ACK start barrier for up to 30 seconds from the interrupt, with a fresh window after an interactive dialog closes. ACKs within the window let the next turn use the warm process. Expiration fails the barrier and retires the process so the thread can reopen. Retired offers are never resent. The existing adapter suite retains its interrupted-turn late-ACK cases and registers the Jones regression cases against its fake Pi process."
+    },
+    {
       "id": "provider-recovery-delivery",
       "tests": [
         "apps/server/src/orchestration-v2/EffectWorker.test.ts",
@@ -1446,6 +1489,7 @@
         "apps/server/src/jones/cloud/launcherPointer.test.ts",
         "apps/server/src/jones/cloud/serviceLog.test.ts",
         "apps/server/src/jones/hostService/HostService.test.ts",
+        "apps/server/src/jones/hostService/runtimeProcessIdentity.test.ts",
         "apps/server/src/jones/hostService/cli.test.ts",
         "apps/server/src/jones/hostService/artifactVerification.test.ts",
         "apps/server/src/jones/hostService/HostServiceConfig.test.ts",
@@ -1459,7 +1503,7 @@
         "apps/server/src/jones/hostService/systemBootService.test.ts",
         "apps/server/src/jones/hostService/releasePolicy.test.ts"
       ],
-      "scope": "Host-owned Jones service identity and stable loopback configuration, verified local runtime staging, guarded persistent Tailscale pairing/removal, read-only host status, and bounded system-service native adoption through the fixed root-owned controller. Clients retain the existing direct transport and reconnect owner; live host rollout requires separate verification. The existing launcher lease also owns bounded Linux and macOS boot-log writes while the native manager retains its append descriptors."
+      "scope": "Host-owned Jones service identity and stable loopback configuration, verified local runtime staging, guarded persistent Tailscale pairing/removal, read-only host status, and bounded system-service native adoption through the fixed root-owned controller. Clients retain the existing direct transport and reconnect owner; live host rollout requires separate verification. The existing launcher lease also owns bounded Linux and macOS boot-log writes while the native manager retains its append descriptors. On Linux and macOS the server records its exact OS start identity in its runtime record, and host status and setup compare it verbatim. Older records are compared with a bounded process start-time probe and count as live only when the process provably started before the record. Reused PIDs are stale; unavailable or ambiguous evidence is reported as unknown."
     },
     {
       "id": "preview-companion-host",
@@ -1815,6 +1859,7 @@
         "scripts/jones/updates/packaged-picker-smoke.test.ts",
         "apps/server/src/jones/cloud/qualifiedArchive.test.ts",
         "apps/server/src/jones/cloud/qualifiedStartup.test.ts",
+        "apps/server/src/jones/cloud/qualifiedTrialEvidence.test.ts",
         "apps/server/src/jones/cloud/servicePreflightResult.test.ts",
         "apps/server/src/jones/updates/capabilityReceipt.test.ts",
         "apps/server/src/jones/updates/configComposition.test.ts",
@@ -1826,7 +1871,7 @@
         "apps/server/src/jones/updates/trialStartup.test.ts",
         "scripts/jones/updates/interrupted-staging-fixture.node-test.mjs"
       ],
-      "scope": "The standalone launcher shares the server lifetime SQLite ownership lock before snapshot and restore, releases it before spawning, and retains captured-child exit and commit uncertainty barriers. Current-attempt recovery payload and transient advanced state are removed after a durable terminal result; the directory, resume guard and timing receipts remain compatible with existing candidates. Cleanup failure preserves the durable result and remaining files. Captured process transport remains shared with the system adoption worker. Desktop cold custody retains captured candidate and backend process handles, preserves one packaged private runtime instance, and holds incomplete closure and replacement admission. Configuration and Manager integration cases remain in upstream test files because they exercise real configuration, scoped process lifetime, descriptor consumers, and two-instance admission; packaged boot tests cover the shared runtime artifact. DesktopBackendManager remains a shared hook registered by preview-companion-host. These source checks do not qualify production cold admission, native identity, installation, or activation; those paths remain held. Owned extraction scratch uses the Electron-aware raw bundle filesystem; cleanup diagnostics preserve successful durable staging and primary failures. Native Electron ASAR coverage complements plain Node lifecycle tests. Connections independently labels installed and candidate sources relative to the same verified laptop receipt; equality and exact-pair ancestry order commits rather than artifact display suffixes, with unknown/stale comparisons kept explicit. The read-scoped fixed-repository relation endpoint is additive, binds full commit pairs, bounds GitHub lookup lifetime/cache/concurrency, and degrades to an unknown ordering on old servers or lookup failure; no install action is used to establish ancestry. Desktop manual preparation uses explicitly withdrawable claims, with helper-locked withdrawal proof before retry; legacy uncertain claims remain held. Successful activation releases only its owned recovery reserves. Failed Mac app attempts are reclaimed only after owned mount and copier exit proof; uncertain attempts block allocation. Darwin preparation cancellation has independent bounded detach cleanup. The hosted Mac artifact job exercises the packaged desktop worker separately from the server worker; it does not qualify automatic activation, signing trust or the held supervisor cancellation behavior. Every full runtime digest emits bounded process-local timing evidence without changing its hash or integrity decision. A read-only benchmark reports idle and synthetic-load throughput; these measurements do not consolidate or skip verification. The headless fleet rehearsal drives the real desktop coordinator and plan store, the shared client runner and three loopback follower HTTP stacks behind fault proxies with synthetic native boundaries; it does not exercise native launchers, packaged apps or live state."
+      "scope": "The standalone launcher shares the server lifetime SQLite ownership lock before snapshot and restore, releases it before spawning, and retains captured-child exit and commit uncertainty barriers. Current-attempt recovery payload and transient advanced state are removed after a durable terminal result; the directory, resume guard and timing receipts remain compatible with existing candidates. Cleanup failure preserves the durable result and remaining files. Captured process transport remains shared with the system adoption worker. Desktop cold custody retains captured candidate and backend process handles, preserves one packaged private runtime instance, and holds incomplete closure and replacement admission. Configuration and Manager integration cases remain in upstream test files because they exercise real configuration, scoped process lifetime, descriptor consumers, and two-instance admission; packaged boot tests cover the shared runtime artifact. DesktopBackendManager remains a shared hook registered by preview-companion-host. These source checks do not qualify production cold admission, native identity, installation, or activation; those paths remain held. Owned extraction scratch uses the Electron-aware raw bundle filesystem; cleanup diagnostics preserve successful durable staging and primary failures. Native Electron ASAR coverage complements plain Node lifecycle tests. Connections independently labels installed and candidate sources relative to the same verified laptop receipt; equality and exact-pair ancestry order commits rather than artifact display suffixes, with unknown/stale comparisons kept explicit. The read-scoped fixed-repository relation endpoint is additive, binds full commit pairs, bounds GitHub lookup lifetime/cache/concurrency, and degrades to an unknown ordering on old servers or lookup failure; no install action is used to establish ancestry. Desktop manual preparation uses explicitly withdrawable claims, with helper-locked withdrawal proof before retry; legacy uncertain claims remain held. Successful activation releases only its owned recovery reserves. Failed Mac app attempts are reclaimed only after owned mount and copier exit proof; uncertain attempts block allocation. Darwin preparation cancellation has independent bounded detach cleanup. The hosted Mac artifact job exercises the packaged desktop worker separately from the server worker; it does not qualify automatic activation, signing trust or the held supervisor cancellation behavior. Every full runtime digest emits bounded process-local timing evidence without changing its hash or integrity decision. A read-only benchmark reports idle and synthetic-load throughput; these measurements do not consolidate or skip verification. The headless fleet rehearsal drives the real desktop coordinator and plan store, the shared client runner and three loopback follower HTTP stacks behind fault proxies with synthetic native boundaries; it does not exercise native launchers, packaged apps or live state. Restart recovery of an interrupted trial-ready update restores the pre-update snapshot only over state the launcher recorded as the trial child left it; state changed by another writer, such as the desktop app, is left in place with an explicit intervening-writer outcome, and unproven state is moved aside and kept through every later cleanup. Restart settlement of an interrupted snapshot copy discards its incomplete staging directory instead of holding on it. A server that another server's ownership refuses (exit 78) never parks the launcher whatever update record is retained: it polls for the owner to leave and resumes the selected version, repeating the read-only compatibility check first for an intervening-writer hold. An Install's trial child refused that way is recorded as a failed `state-dir-owned` attempt that keeps its snapshot, and Reconcile settles it as no effect only when no trial, retained-state, trial-end or restore marker sits beside it."
     },
     {
       "id": "server-shard-weights",
@@ -1869,7 +1914,12 @@
         "apps/server/src/serverRuntimeStartup.autoPull.test.ts",
         "apps/server/src/cli/pair.test.ts"
       ],
-      "scope": "Startup console and structured logs withhold pairing credentials and token-bearing URLs unconditionally while preserving browser launch and explicit pair commands. Synthetic logging and existing runtime integration fixtures prove both paths."
+      "scope": "Foreground and service startup advertise the listening address and explicit pair command without issuing a pairing credential. Startup console and structured logs withhold pairing credentials and token-bearing URLs while preserving browser launch. The shared CLI edit updates serve help, and existing startup tests retain foreground and service coverage."
+    },
+    {
+      "id": "pairing-exchange",
+      "tests": ["apps/server/src/jones/pairingExchange.test.ts"],
+      "scope": "One-time grant consumption commits with browser session or access token issuance and applicable Connect trust writes. The accepted shared auth integration retains existing grant checks, session methods, and Connect revocation serialization. Grant and session changes publish after commit. Session replacement uses the shared session store so WebSocket revocation readers observe committed rows. Jones integration tests cover reader visibility, rollback, retry, expiry, revocation, and concurrent exchange."
     },
     {
       "id": "launcher-commit-diagnostics",
@@ -2235,6 +2285,9 @@
         "apps/server/src/jones/remoteAdmission/ReviewProjection.test.ts",
         "apps/server/src/jones/remoteAdmission/evaluationDiagnostic.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/LaunchRecovery.test.ts",
+        "apps/server/src/jones/remoteAdmissionIntegration/DispatchOutcome.test.ts",
+        "apps/server/src/jones/remoteAdmissionIntegration/EvidenceReader.test.ts",
+        "apps/server/src/jones/remoteAdmissionIntegration/RequestStatusResolution.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/PeerProtocol.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/protocolTools.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/RecoveryStore.test.ts",
@@ -4167,7 +4220,16 @@
         "apps/server/src/jones/provider/codex/CodexUndecodableLifecycle.replay.test.ts",
         "packages/effect-codex-app-server/src/client.test.ts"
       ],
-      "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does."
+      "scope": "A Codex turn/completed or error notification that a newer Codex sends in a shape the generated schema rejects is recovered instead of dropped, so the active turn still settles. Recovery keeps the thread, turn, status, retry decision, error message and native error code, drops unreadable items and fields, and fails an unknown turn status with codex_event_undecodable. The upstream client gains an optional recovery hook whose generic test stays in its package; the adapter's existing turn matching and terminal idempotency decide what the recovered notification does. A reshaped item/completed is recovered the same way: the item id, type, text or command result and completion fields this build can read are kept, an unreadable status becomes failed, an unreadable completion time becomes the receive time, and an unknown item type or a missing required field is still dropped. The recovered notification must pass the strict schema before the adapter sees it."
+    },
+    {
+      "id": "codex-turn-silence",
+      "tests": [
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.test.ts",
+        "apps/server/src/jones/provider/codex/CodexTurnSilence.replay.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts"
+      ],
+      "scope": "A Codex turn that app-server acknowledged and then went completely quiet no longer keeps its thread busy forever. When the native thread sends no frame for 10 minutes, including frames this build cannot decode, the turn fails with codex_turn_silent and the actionable message to send the message again or restart Codex, and a best-effort turn/interrupt asks Codex to stop it. Every frame on the thread restarts the window. The window is held, never spent, while a server request waits on an approval or user answer, while a tool, command or unknown item is open, while a provider retry owns the turn's deadline, and while Stop is in progress; it restarts when the hold ends. A turn queued behind another on the thread is watched from its acknowledgement, and a subagent turn is not watched. The guard lives in a Jones module; the upstream adapter only feeds it frames, wraps server-request handlers and arms it when a root turn registers. The upstream adapter test that asserted an hour of silence left a turn open now expects the failed turn."
     },
     {
       "id": "claude-limit-notice",
@@ -4177,6 +4239,29 @@
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
       ],
       "scope": "A Claude 429 whose result is Claude Code's own limit sentence, such as \"You've hit your Fable limit · resets 9am (America/New_York)\", keeps that sentence as the failure message instead of the generic rate-limit text, adds that other Claude models may still be available when the limit names a model, and resolves the stated wall-clock reset in its IANA zone to the next such instant. That reset is used only when no structured rate-limit window reported one, so usage-limit recovery can arm; an unreadable reset, or one that passed within the last 15 minutes, stays unknown. Known window names never get the model hedge. The client still hides the provider's own sentence for window-named limits, now including dated resets, but keeps a model-named sentence visible because the recovery notice does not name the model. The adapter case stays in the upstream adapter test because it needs the adapter harness."
+    },
+    {
+      "id": "claude-silence-and-auth-readiness",
+      "tests": [
+        "apps/server/src/jones/provider/claudeSilenceWatch.test.ts",
+        "apps/server/src/jones/provider/claudeAuthReadiness.test.ts",
+        "apps/server/src/jones/provider/claudeAuthReadiness.status.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/provider/ProviderRegistry.test.ts"
+      ],
+      "scope": "A Claude turn that goes quiet before it makes progress is failed instead of left running. The prompt offer is inside the same ten-minute budget as the silence that follows it, so an offer that never returns fails the turn cleanly. A prompt echoed back as a root user frame, an ordinary status frame, and hook, init or queued frames no longer end the watch: only real progress (assistant or stream output, a tool result, a result, a compaction, an API retry, a started forked task) does. A request going out starts a fresh ten-minute budget, but one stretch with no progress ends at thirty minutes however many requests or routine frames restart the budget, and a new stretch begins only after real progress. Separately, a turn that ends on a definitive Claude authentication failure (the CLI's authentication_failed label with no API status or a 401, not 403, 429, 529, a network failure or an ordinary turn error) moves the instance from Ready to an unauthenticated error carrying the same sign-in guidance, and republishes the snapshot once in the background. The failure ends when a turn completes with a real model answer, when a probe finds the account signed out or signed in as a different account, or when the instance is rebuilt. Settings Refresh requests a fresh credential check and restores readiness after a same-account re-login. Background probes retain the failure, as does a refresh that cannot observe the account. A new authentication failure can invalidate readiness again. The integration cases stay in the upstream adapter and registry tests because they need those harnesses."
+    },
+    {
+      "id": "provider-refresh-probes-hardening",
+      "tests": [
+        "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
+        "apps/server/src/jones/provider/claudeUsageProbe.test.ts",
+        "apps/server/src/jones/provider/claudeUsageProbe.full.test.ts",
+        "apps/server/src/jones/provider/providerRegistryRefreshInterrupt.test.ts",
+        "packages/provider-core/src/server/jones/usageIdentityFence.test.ts",
+        "packages/provider-opencode/src/server/versionProbe.test.ts"
+      ],
+      "scope": "A provider refresh that is interrupted between claiming the shared full-refresh lane and forking its worker no longer strands every later refresh: the claim and the fork happen together, so the lane is always owned by a worker that settles it. Automatic account routing keeps every verified observation that finished before its 45 s deadline and chooses among them, but only accepts an account whose allowance is verified eligible; otherwise it reports that verification is unavailable instead of discarding finished work or guessing. A late Claude usage probe cannot replace a newer verified snapshot: each snapshot carries an identity epoch, and a probe that began before the account identity changed is dropped unless it names every identity field the current account knows. Full provider checks also drop results when a concurrent usage refresh advances the identity epoch. An accepted Claude snapshot commits its staged capabilities cache, model routes and usage-bucket names. Failed refreshes retain OAuth usage only while the authenticated usage scope matches. Reset credits require a nonempty matching organization before and after the read. The OpenCode `--version` probe requires exit code 0 and reads stdout and stderr through the shared version parser, so a failing wrapper's version text is not trusted. The ProviderRegistry interruption case runs against a stepped scheduler that advances one fiber operation at a time."
     },
     {
       "id": "claude-start-refusal",
@@ -4189,13 +4274,22 @@
       "scope": "A Claude turn start that the adapter proves offered no prompt (the failure came before the turn attached) and whose cause clears within seconds, such as a continued session still busy with a background task, a query that ended before the turn, or a rejected live model, settings or permission-mode change, is started once more in the same attempt after a 2 s delay, with no new dispatch or command. A guarded task continuation never retries a refusal that would need a new Claude process. A stop request, a stopped attempt or a failed admission check during the delay prevents the retry. For a session busy with background work the main improvement is the truthful message; the single retry only helps when that work finishes within the delay. Named start refusals, and a Claude session that cannot start a new process until the previous one is confirmed stopped, show truthful messages instead of the generic retry text."
     },
     {
+      "id": "cloudlink-connector-readiness",
+      "tests": ["apps/server/src/cloud/ManagedEndpointRuntime.test.ts"],
+      "scope": "CloudLink readiness supervision bounds metrics discovery and each probe, counts persistent failures toward restart, and clears the count on healthy readiness. The existing connector supervisor replaces the unhealthy child. The shared runtime test reuses its child-process and HTTP fixture to prove the replacement."
+    },
+    {
       "id": "desktop-backend-supervision",
       "tests": [
+        "apps/desktop/src/jones/backendSupervision/backendPort.test.ts",
+        "apps/desktop/src/backend/DesktopBackendConfiguration.test.ts",
+        "apps/server/src/jones/desktopServe/desktopServe.test.ts",
+        "apps/desktop/src/app/DesktopApp.test.ts",
         "apps/desktop/src/jones/backendSupervision/backendSupervision.test.ts",
         "apps/desktop/src/backend/DesktopBackendManager.test.ts",
         "apps/desktop/src/app/DesktopStartupRecovery.test.ts"
       ],
-      "scope": "The desktop no longer leaves a stuck local backend unattended. A readiness timeout is reported; a backend that wrote no output and had no migration activity for the whole expired window is treated as hung, and only its own child is stopped and restarted through the existing backoff. A backend that keeps logging, or just finished migrating, is never stopped for readiness. Once the restart count reaches the existing three-attempt threshold, the timeout is reported again and the run is kept. A migration with no start, step or finish for 15 minutes is reported but never stopped. The restart count resets only after a run stays ready for 60 seconds, or on an explicit start after a stop, so a backend that crashes soon after each readiness backs off and reaches the startup-failure report instead of reloading the main window every half second. The recovery window shows and copies the latest failure, reloading only when the reason changes. The policy lives in a Jones module; the upstream manager applies its decisions, the recovery window keeps the latest report, and the pool comment is corrected."
+      "scope": "The desktop no longer leaves a stuck local backend unattended. A readiness timeout is reported; a backend that wrote no output and had no migration activity for the whole expired window is treated as hung, and only its own child is stopped and restarted through the existing backoff. A backend that keeps logging, or just finished migrating, is never stopped for readiness. Once the restart count reaches the existing three-attempt threshold, the timeout is reported again and the run is kept. A migration with no start, step or finish for 15 minutes is reported but never stopped. The restart count resets only after a run stays ready for 60 seconds, or on an explicit start after a stop, so a backend that crashes soon after each readiness backs off and reaches the startup-failure report instead of reloading the main window every half second. The recovery window shows and copies the latest failure, reloading only when the reason changes. The policy lives in Jones modules. The desktop probes its existing automatic port before each primary launch and republishes exposure after a collision. The main renderer reloads when a replacement is ready on a different automatic port. The shared manager test uses its existing child-process harness to cover a bind race and the fixed-port failure. WSL 2 also reads the distro's listening ports; WSL 1 shares the Windows sockets that the scan already probes. Desktop Tailscale Serve signs a pending ownership receipt before each CLI write and narrows it once the route moves. A confirmed conflict clears the receipt. Release removes only its own root handler, keeps the receipt until that handler is gone, and a later start with Serve off finishes a failed removal."
     },
     {
       "id": "desktop-local-session",
@@ -4224,10 +4318,13 @@
       "id": "settings-file-health",
       "tests": [
         "apps/server/src/jones/settingsHealth/SettingsFileHealth.test.ts",
+        "apps/server/src/jones/settingsHealth/ProviderContinuity.test.ts",
         "packages/contracts/src/jones/settingsHealth.test.ts",
-        "packages/client-runtime/src/jones/settingsFileIssues.test.ts"
+        "packages/client-runtime/src/jones/settingsFileIssues.test.ts",
+        "apps/web/src/jones/settings/SettingsFileHealthNotice.browser.test.tsx",
+        "apps/mobile/src/jones/settings/SettingsFileHealthNotice.test.tsx"
       ],
-      "scope": "A settings.json the server cannot use is reported instead of silently replaced by safe defaults. A file that does not parse, or that the settings schema rejects, adds a settings.malformed config issue naming the path and failure class; a file that exists but cannot be read (EACCES, EISDIR, not a file that vanished mid-replace) adds settings.unreadable with its errno code. Issues ride the config snapshot and an optional settingsIssues field on settingsUpdated; the file watcher clears them once the file is fixed, and a read that finds a previously unreadable file readable again publishes the change itself. A save refused over the file names the reason (invalid JSON, settings format, or unreadable), still leaves the file untouched, and sends clients no parse or schema detail, which can quote the file. While the file is unreadable, a new config snapshot carries the last settings this process loaded together with the issue; when the file has been unreadable since the server started, the snapshot still fails as before and never falls back to defaults. The untrusted-defaults fallback for a malformed file is unchanged. Clients do not render the issue yet."
+      "scope": "A settings.json the server cannot use is reported instead of silently replaced by safe defaults. A file that does not parse, or that the settings schema rejects, adds a settings.malformed config issue naming the path and failure class; a file that exists but cannot be read (EACCES, EISDIR, not a file that vanished mid-replace) adds settings.unreadable with its errno code. Issues ride the config snapshot and an optional settingsIssues field on settingsUpdated; the file watcher clears them once the file is fixed, and a read that finds a previously unreadable file readable again publishes the change itself. A save refused over the file names the reason (invalid JSON, settings format, or unreadable), still leaves the file untouched, and sends clients no parse or schema detail, which can quote the file. While the file is unreadable, a new config snapshot carries the last settings this process loaded together with the issue; when the file has been unreadable since the server started, the snapshot still fails as before and never falls back to defaults. While the file cannot be used, the settings service keeps the last trusted provider configuration (provider instances, secret providers and per-project provider instances), so a live custom account stays registered instead of being reconciled away; every other setting keeps its restrictive fallback, and with nothing trusted yet (a cold start on a broken file) the fallback is unchanged. A valid file that removes an account still removes it. The end of an unreadable state is published once, whether a read or the watcher finds it, and the settings stream publishes each settings snapshot together with the issues of the same revision, so a client never pairs new settings with old issues. The web Providers settings and the mobile Server Controls pages show the issue for the environment that reported it and clear it when that environment reports none; a settings update without the optional field leaves it as it was. Watcher tests drive the debounce and reload through controlled directory watches and the test clock instead of real OS events."
     },
     {
       "id": "upstream-pointer-remedies",
@@ -4386,6 +4483,34 @@
         "apps/web/src/jones/workstreams/sendAndAdvance.test.ts",
         "apps/web/src/jones/sidebarAppearance/boardAppearanceRestore.browser.test.tsx",
         "apps/desktop/src/jones/sshRunner.test.ts"
+      ]
+    },
+    {
+      "id": "acp-retry-mcp-shutdown",
+      "tests": [
+        "packages/provider-acp/src/jones/promptInactivity.test.ts",
+        "apps/server/src/jones/provider/StalledRetryEscalation.test.ts",
+        "apps/server/src/jones/mcp/AcpMcpBridgeShutdown.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts"
+      ],
+      "scope": "Every ACP flavor now bounds a silent prompt: a flavor that sets no inactivity timeout takes a 30 minute default, and a flavor's own value, such as Antigravity's 15 minutes, is kept. While a tool or subagent is marked running the quiet window still re-arms, but only for 4 hours with no update from the agent at all; any progress starts the count again, and a wait on an approval or other agent request is never capped. The shared stalled-retry backstop in the provider session manager no longer ends with its one stop request: when the stop fails or times out, or is acknowledged but no terminal event follows within 30 seconds, the provider session is released with a failure so the thread settles and the next turn gets a fresh session, while a stop that ends the turn promptly settles as before. The ACP MCP stdio bridge gives in-flight requests 5 seconds to finish after stdin closes and then aborts them, and the terminal-fallback session DELETE in acp-mcp-call is aborted after 5 seconds, so a stalled server cannot hold either process open. The policy and bounds live in Jones modules; the adapter, session manager and bridge call them, and their existing tests carry the integration cases."
+    },
+    {
+      "id": "mcp-active-call-deadlines",
+      "tests": [
+        "packages/provider-acp/src/jones/mcpActiveCall.test.ts",
+        "packages/provider-acp/src/jones/mcpOverAcpActiveCall.test.ts",
+        "apps/server/src/jones/mcp/AcpMcpActiveCall.test.ts"
+      ],
+      "scope": "The ACP MCP stdio bridge, the acp-mcp-call terminal fallback and MCP-over-ACP now bound and finish the calls they forward. A stalled initialize or other protocol message fails after 60 seconds, aborting its fetch and releasing the calls queued behind it instead of holding them forever; a tool call has its own 65 minute deadline, which outlasts the longest server-side wait (request_secret waits up to an hour), so legitimate long calls such as delegate_task wait and t3_thread_wait are never cut short. A reply is delivered as soon as the response carrying the matching JSON-RPC id arrives, even when the server keeps its SSE stream open, and the stream is closed then; server requests that reuse the id are not mistaken for the reply. A tool call that times out or is stopped reports that whether it ran is unknown and that it was not retried, and is never resent. The deadline, reply matching and wording live in one Jones module; the three call sites hand it their message and response stream. Cases that need the upstream bridge harness stay in the existing bridge tests."
+    },
+    {
+      "id": "worktree-publish",
+      "scope": "Cross-environment worktree publish requests: deterministic owner Git preflight, fast-forward clean branch push, non-destructive two-tree WIP snapshot push to a transfer ref with secret/ignore/untracked safeguards, snapshot vs takeover split-brain custody fence and reclaim, per-link publish policies, requester MCP tools, and Requests approval UI.",
+      "tests": [
+        "apps/server/src/jones/worktreePublish/WorktreePublish.test.ts",
+        "apps/web/src/jones/worktreePublish/WorktreePublishSection.browser.test.tsx"
       ]
     }
   ]

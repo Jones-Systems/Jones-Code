@@ -195,6 +195,14 @@
       "types": "./src/server/jones/AppIdentity.ts",
       "import": "./src/server/jones/AppIdentity.ts"
     },
+    "./server/jones/credentialAccessScope": {
+      "types": "./src/server/jones/credentialAccessScope.ts",
+      "import": "./src/server/jones/credentialAccessScope.ts"
+    },
+    "./server/jones/providerSignOutDeadline": {
+      "types": "./src/server/jones/providerSignOutDeadline.ts",
+      "import": "./src/server/jones/providerSignOutDeadline.ts"
+    },
     "./server/jones/GoalContinuityContext": {
       "types": "./src/server/jones/GoalContinuityContext.ts",
       "import": "./src/server/jones/GoalContinuityContext.ts"

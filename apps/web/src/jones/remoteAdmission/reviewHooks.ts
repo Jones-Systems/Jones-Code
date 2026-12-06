@@ -1,6 +1,9 @@
 import { useEffect, useState, useSyncExternalStore, type FocusEvent } from "react";
 import type { EnvironmentId } from "@t3tools/contracts";
-import type { ReviewState } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
+import {
+  refreshPinnedRows,
+  type ReviewState,
+} from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import { retainedReviewControllerFor, useReviewController } from "./reviewRuntime";
 
 const noSubscription = () => () => {};
@@ -26,12 +29,18 @@ export function useReview(receiver: EnvironmentId) {
   return { ...state, controller };
 }
 
-export function useFrozenRows<T>(rows: readonly T[], key: (item: T) => string) {
+export function useFrozenRows<T>(
+  rows: readonly T[],
+  key: (item: T) => string,
+  options?: { readonly refresh?: boolean },
+) {
   const [pointer, setPointer] = useState(false);
   const [focus, setFocus] = useState(false);
   const [pinned, setPinned] = useState<readonly T[]>([]);
   const frozen = pointer || focus;
-  const shown = frozen ? pinned : rows;
+  // Opt-in live refresh keeps membership and order pinned while updating still-live rows; callers
+  // that pin structural positions (like grouped lists) keep exact pinned snapshots by default.
+  const shown = frozen ? (options?.refresh ? refreshPinnedRows(pinned, rows, key) : pinned) : rows;
   return {
     rows: shown,
     frozen,

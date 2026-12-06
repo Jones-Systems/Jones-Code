@@ -1034,6 +1034,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     threadContentEvidence: Schema.optional(ThreadContentEvidenceCapability),
     workspaceInspectionVersion: Schema.optionalKey(Schema.String),
     workspaceFetchVersion: Schema.optionalKey(Schema.String),
+    worktreePublishVersion: Schema.optionalKey(Schema.String),
     remoteTaskObservationVersion: Schema.optional(Schema.String),
     remoteTaskNamedSettlementVersion: Schema.optional(Schema.String),
     remoteTaskSendSettlementVersion: Schema.optional(Schema.String),
