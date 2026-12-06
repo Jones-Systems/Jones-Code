@@ -1405,7 +1405,12 @@ export function rendererSteps(origin, sourceSha, runId) {
   );
   control("commit-install");
   wait("committed");
-  steps.push({ action: "wait", text: "Downloading…" });
+  // Plain-English copy: the follower row reads "Downloading" (no ellipsis).
+  steps.push({ action: "wait", text: "Downloading" });
+  planCheck(
+    "The released VPS row, not another surface, shows the plain-English download status",
+    `document.querySelector('[data-install-status] [data-device-card="VPS"] [data-row-status]')?.textContent?.trim() === 'Downloading'`,
+  );
   planCheck(
     "Only the selected host starts after the receipt-bound Laptop gate",
     `s.installPlan.current.laptop.gate?.transactionId === 'fixture-native-commit' && s.calls.filter(c => c.action === 'fixture-host-operationStart').length === 1 && s.installPlan.current.devices[0].operations.at(-1).receipt.phase === 'running' && !s.installPlan.view.complete`,
@@ -1419,14 +1424,28 @@ export function rendererSteps(origin, sourceSha, runId) {
   );
   control("host-VPS-held");
   steps.push({ action: "wait", text: "Stop not confirmed" });
-  capture("plan-held-outcome", ["Install status", "Stop not confirmed", "unreaped"]);
+  // The primary view keeps receipt codes such as "unreaped" out; the row says "Needs review" in
+  // plain English and the held receipt still binds the exact operation.
+  planCheck(
+    "A held Stop receipt reads as plain-English review, bound to the exact held operation",
+    `(() => { const card = document.querySelector('[data-install-status] [data-device-card="VPS"]'); const op = s.installPlan.current.devices[0].operations.at(-1); return card?.querySelector('[data-row-status]')?.textContent?.trim() === 'Needs review' && card?.querySelector('[data-row-text]')?.textContent?.trim() === 'Stop not confirmed' && op.receipt.phase === 'held' && op.receipt.code === 'unreaped' && !s.installPlan.view.complete; })()`,
+  );
+  capture(
+    "plan-held-outcome",
+    ["Install status", "Needs review", "Stop not confirmed"],
+    ["unreaped"],
+  );
   control("host-VPS-stopped");
-  steps.push({ action: "wait", text: "Stopped · nothing installed" });
+  steps.push({ action: "wait", text: "Nothing installed" });
+  planCheck(
+    "The settled Stop row reads Stopped with nothing installed",
+    `(() => { const card = document.querySelector('[data-install-status] [data-device-card="VPS"]'); return card?.querySelector('[data-row-status]')?.textContent?.trim() === 'Stopped' && card?.querySelector('[data-row-text]')?.textContent?.trim() === 'Nothing installed'; })()`,
+  );
   planCheck(
     "Only the exact settled Stop receipt enables header Done",
     `s.installPlan.view.complete && s.installPlan.current.devices[0].operations.at(-1).receipt.phase === 'stopped' && document.querySelector('[data-install-done-slot]').getAttribute('aria-hidden') === 'false'`,
   );
-  capture("plan-completed-footer", ["Install status", "Stopped · nothing installed", "Done"]);
+  capture("plan-completed-footer", ["Install status", "Stopped", "Nothing installed", "Done"]);
   panelButton("Done with update plan");
   planCheck(
     "Plan Done retains history and hides the completed panel",
@@ -1444,7 +1463,7 @@ export function rendererSteps(origin, sourceSha, runId) {
         [...panel.querySelectorAll('button')].every(b => b === done || !/^(Edit|Download|Install|Stop|Done)/.test(b.textContent.trim()));
     })()`,
   );
-  capture("plan-readonly-history", ["Last update", "Stopped · nothing installed"]);
+  capture("plan-readonly-history", ["Last update", "Stopped", "Nothing installed"]);
 
   begin("available", "client-notices");
   wait("available");

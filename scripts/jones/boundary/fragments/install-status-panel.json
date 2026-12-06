@@ -41,6 +41,8 @@
     "apps/web/src/jones/installStatus/Elapsed.tsx",
     "apps/web/src/jones/installStatus/InstallPlanController.tsx",
     "apps/web/src/jones/installStatus/InstallStatusPanel.browser.test.tsx",
+    "apps/web/src/jones/installStatus/InstallStatusPanel.rehearsal.browser.test.tsx",
+    "apps/web/src/jones/installStatus/fleetRehearsalCommand.ts",
     "apps/web/src/jones/installStatus/InstallStatusPanel.tsx",
     "apps/web/src/jones/installStatus/InstallStatusPage.tsx",
     "apps/web/src/jones/installStatus/InstallStatusSidebar.tsx",
@@ -174,6 +176,10 @@
     {
       "from": "apps/web/src/components/sidebar/useUpdateEverything.ts",
       "to": "apps/web/src/jones/installStatus/bulkUpdates.ts"
+    },
+    {
+      "from": "apps/web/vite.config.ts",
+      "to": "apps/web/src/jones/installStatus/fleetRehearsalCommand.ts"
     }
   ]
 }

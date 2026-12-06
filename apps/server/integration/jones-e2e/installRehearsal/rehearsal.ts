@@ -114,7 +114,9 @@ export async function startFleet(
       endpoints.push({ host, proxy, client: followerClient(proxy.url) });
     }
   } catch (cause) {
-    for (const e of endpoints) await Promise.all([e.proxy.close(), e.host.close()]);
+    // Proxies first, so no request is in flight when a host quiesces its writers and goes.
+    await Promise.all(endpoints.map((e) => e.proxy.close()));
+    await Promise.all(endpoints.map((e) => e.host.close()));
     await laptop.close();
     throw cause;
   }
@@ -337,7 +339,9 @@ export async function startFleet(
         0,
       ),
     close: async () => {
-      for (const e of endpoints) await Promise.all([e.proxy.close(), e.host.close()]);
+      // Proxies first, so no request is in flight when a host quiesces its writers and goes.
+      await Promise.all(endpoints.map((e) => e.proxy.close()));
+      await Promise.all(endpoints.map((e) => e.host.close()));
       await laptop.close();
     },
   };

@@ -26,6 +26,7 @@ on:
       - apps/web/src/components/sidebar/SidebarUpdatePill.tsx
       - apps/server/src/jones/updates/**
       - apps/server/src/jones/fleetUpdates/**
+      - apps/server/integration/jones-e2e/installRehearsal/**
       - apps/server/src/jones/cloud/qualified*.ts
       - apps/server/src/jones/cloud/stoppedServerOwnership*
       - apps/server/src/jones/cloud/capturedProcess*
@@ -266,6 +267,7 @@ jobs:
             'apps/web/src/components/sidebar/SidebarUpdatePill.tsx'
             'apps/server/src/jones/updates/**'
             'apps/server/src/jones/fleetUpdates/**'
+            'apps/server/integration/jones-e2e/installRehearsal/**'
             'apps/server/src/jones/cloud/qualified*.ts'
             'apps/server/src/jones/cloud/stoppedServerOwnership*'
             'apps/server/src/jones/cloud/capturedProcess*'

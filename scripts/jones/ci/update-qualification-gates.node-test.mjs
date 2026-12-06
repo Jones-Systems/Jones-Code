@@ -71,6 +71,12 @@ NodeTest.test("each listed install and update area selects update qualification"
     "apps/desktop/src/jones/updates/jonesNativeHelperSource.ts",
     "apps/desktop/src/jones/installPlan/coordinator.ts",
     "scripts/jones/updates/stage-laptop-manual-install.ts",
+    "scripts/jones/updates/rehearse-install.ts",
+    "scripts/jones/updates/rehearse-install.test.ts",
+    "apps/web/src/jones/installStatus/fleetRehearsalCommand.ts",
+    "apps/web/src/jones/installStatus/InstallStatusPanel.rehearsal.browser.test.tsx",
+    "apps/server/integration/jones-e2e/installRehearsal/fleet.ts",
+    "apps/server/integration/jones-e2e/installRehearsal/fleetRehearsal.integration.test.ts",
   ];
   for (const file of files) {
     NodeAssert.ok(NodeFS.existsSync(NodePath.join(ROOT, file)), `${file} exists`);

@@ -151,7 +151,8 @@ export async function makePreparationHome(
     dbPath: NodePath.join(userdata, "statev2.sqlite"),
     cacheRoot: NodePath.join(base, "runtime", "jones-actions"),
     tools,
-    remove: () => NodeFSP.rm(root, { recursive: true, force: true }),
+    remove: () =>
+      NodeFSP.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }),
   };
 }
 
