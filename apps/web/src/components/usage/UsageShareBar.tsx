@@ -55,15 +55,19 @@ export function UsageShareBar({
         ))}
       </div>
       <ul aria-label={label} className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-        {visible.map((segment) => (
-          <li key={m(segment.label)} className="flex items-center gap-1.5">
+        {legend.map((segment) => (
+          <li key={m(segment.label)} className="flex items-center gap-1.5 whitespace-nowrap">
             <span
               aria-hidden
               className="size-2 rounded-xs"
               style={{ backgroundColor: segment.color }}
             />
             <span className="text-muted-foreground">{m(segment.label)}</span>{" "}
-            <span className="text-foreground tabular-nums">{format(segment.value)}</span>
+            <span className="text-foreground tabular-nums">
+              {segment.value === 0
+                ? (segment.zeroLabel ?? format(segment.value))
+                : format(segment.value)}
+            </span>
             <span className="sr-only">
               , {formatPercent(segment.value / total, undefined, locale)}
             </span>

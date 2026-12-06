@@ -1,23 +1,31 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ORCHESTRATION_V2_WS_METHODS, RunId, ThreadId, WS_METHODS } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  RunId,
+  ThreadId,
+  T3_PROJECT_FILE_NAME,
+  WS_METHODS,
+  type HostStatusSnapshot,
+  type ProjectReadFileInput,
+  IssueTrackerKind,
+  EnvironmentId,
+} from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
   compileResolvedKeybindingsConfig,
   mergeWithDefaultKeybindings,
 } from "@t3tools/shared/keybindings";
 import type * as Context from "effect/Context";
-import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
-import "~/index.css";
 import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
-import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
+import { DraftId, composerTargetKey, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -37,8 +45,32 @@ import {
   rejectPendingCommand,
   threadWithHistory,
   type FakeDriver,
+  threadWithQuestion,
+  hasPendingAssetUrl,
+  answerAssetUrls,
 } from "../../test/fakeEnvironment";
-import { act, render } from "../../test/render";
+import { act, render, fakeTimers } from "../../test/render";
+import type { IssueRef, ThreadIssueLink, IssueDetail } from "@t3tools/contracts";
+import stylesheet from "~/index.css?inline";
+import { useRightPanelStore } from "~/rightPanelStore";
+import { environmentContextRecord } from "~/lib/composerContextRecords";
+import { usePromptStashStore } from "~/promptStashStore";
+import { useDiffPanelStore } from "~/diffPanelStore";
+import { selectThreadDiffPanelSelection } from "~/diffPanelStore";
+import { startWorkspaceFocus } from "~/lib/workspaceFocus";
+
+async function chatViewport(width = 1400, height = 900) {
+  const previous = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(width, height);
+  return { [Symbol.asyncDispose]: () => page.viewport(previous.width, previous.height) };
+}
+
+const rightPanelKeybindings = mergeWithDefaultKeybindings(
+  compileResolvedKeybindingsConfig([
+    { key: "ctrl+shift+y", command: "rightPanel.new", when: "rightPanelOpen && !terminalFocus" },
+    { key: "ctrl+shift+y", command: "rightPanel.toggle", when: "!rightPanelOpen" },
+  ]),
+);
 
 const PNG = Uint8Array.from(
   atob(
@@ -117,6 +149,334 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
+it("opens a linked Linear issue from an inactive thread's sidebar badge", async () => {
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const first = threadWithHistory("issue-first", 1);
+  const linked = threadWithHistory("issue-linked", 1);
+  const issueRef = {
+    projectId: PROJECT_ID,
+    tracker: IssueTrackerKind.make("linear"),
+    host: "linear.app",
+    scope: "WEB",
+    key: "WEB-123",
+  } satisfies IssueRef;
+  const issue: ThreadIssueLink = {
+    ...issueRef,
+    url: "https://linear.app/example/issue/WEB-123/add-keyboard-support",
+    source: "manual",
+    linkedAt: "2026-01-01T00:00:00.000Z",
+    displayKey: "#123",
+    title: "Add keyboard support",
+  };
+  const completed = {
+    ...issue,
+    key: "WEB-124",
+    displayKey: "WEB-124",
+    url: "https://linear.app/example/issue/WEB-124/keep-tabs-visible",
+    title: "Keep tabs visible",
+  };
+  const grouped = threadWithHistory("issue-grouped", 1);
+  // The fake primary connection retains its first server configuration across this file.
+  using _environment = installFakeEnvironment(
+    [
+      first,
+      {
+        ...linked,
+        issues: [issue],
+        pullRequests: [
+          {
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number: 124,
+            url: "https://github.com/pingdotgg/t3code/pull/124",
+            source: "manual",
+            linkedAt: "2026-01-01T00:00:00.000Z",
+            snapshot: null,
+            stack: null,
+          },
+        ],
+      },
+      { ...grouped, issues: [completed, issue] },
+    ],
+    { keybindings: rightPanelKeybindings },
+  );
+  const liveTitle = "Add keyboard shortcuts to the sidebar";
+  using _detail = answerRpc(WS_METHODS.issuesDetail, (input: IssueRef) => {
+    const isCompleted = input.key === completed.key;
+    expect(input).toEqual({ ...issueRef, key: isCompleted ? completed.key : issue.key });
+    return Effect.succeed({
+      ...(isCompleted ? completed : issue),
+      title: isCompleted ? completed.title : liveTitle,
+      author: { login: "sam", name: null, avatarUrl: null },
+      state: isCompleted
+        ? { category: "closed", closeReason: "completed", name: "Done" }
+        : { category: "open", name: "Open" },
+      createdAt: issue.linkedAt,
+      updatedAt: issue.linkedAt,
+      closedAt: null,
+      assignees: isCompleted
+        ? []
+        : ["Alex Chen", "Jules Park", "Maya Ito", "Kit Ross"].map((name) => ({
+            login: name.split(" ")[0]!.toLowerCase(),
+            name,
+            avatarUrl: null,
+          })),
+      labels: [],
+      commentCount: 3,
+      projectTitle: "render",
+      writable: false,
+      capabilities: {
+        create: false,
+        edit: false,
+        comment: false,
+        labels: false,
+        assignees: false,
+        reactions: false,
+        templates: false,
+        linkedPullRequests: !isCompleted,
+        events: false,
+        search: false,
+      },
+      viewerPermissions: {
+        setState: false,
+        comment: false,
+        edit: false,
+        labels: false,
+        assignees: false,
+      },
+      states: [],
+      viewer: null,
+      body: isCompleted
+        ? ""
+        : Array.from({ length: 40 }, (_, index) => `Reproduction step ${index + 1}`).join("\n\n"),
+      comments: [],
+      commentsCursor: null,
+      events: [],
+      linkedPullRequests: isCompleted
+        ? []
+        : [
+            {
+              repository: "pingdotgg/t3code",
+              number: 124,
+              url: "https://github.com/pingdotgg/t3code/pull/124",
+              title: "Fix keyboard shortcuts",
+              state: "open",
+              isDraft: false,
+              closesIssue: false,
+            },
+          ],
+    } satisfies IssueDetail);
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const badge = page.getByRole("button", {
+    name: `Issue ${issue.displayKey}: ${issue.title}, Open`,
+  });
+  await expect.element(badge).toBeVisible();
+  expect(badge.element().querySelector("span")).toHaveClass(/text-emerald-600/);
+  expect(badge.element()).toHaveTextContent("123");
+  expect(badge.element()).not.toHaveTextContent("#");
+  const prBadge = page.getByRole("link", { name: "PR #124, status pending" });
+  await expect.element(prBadge).toHaveTextContent("124");
+  for (const control of [badge, prBadge]) {
+    expect(control.element().querySelector("span")).toHaveClass(
+      "contents",
+      "text-xs",
+      "tabular-nums",
+    );
+  }
+  const groupedBadge = page.getByRole("button", { name: "2 linked issues" });
+  // A bare count would read as the issue number of a single linked issue.
+  await expect.element(groupedBadge).toHaveTextContent("+2");
+  await vi.waitFor(() =>
+    expect(groupedBadge.element().querySelector("span")).toHaveClass(/text-emerald-600/),
+  );
+  await userEvent.hover(badge);
+  const issueName = `Issue ${issue.displayKey}: ${liveTitle}`;
+  const previewLink = page.getByRole("link", { name: issueName });
+  await userEvent.hover(previewLink.getByText("sam", { exact: true }));
+  await expect.element(previewLink).toBeVisible();
+  const contextMenu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+  await act(() => previewLink.element().dispatchEvent(contextMenu));
+  expect(contextMenu.defaultPrevented).toBe(false);
+  await userEvent.click(badge);
+  const issueRow = page
+    .getByRole("region", { name: "Linked issues" })
+    .getByRole("link", { name: issueName });
+  await expect.element(issueRow.getByRole("img", { name: "Open" })).toBeVisible();
+  await expect
+    .element(
+      issueRow.getByRole("img", {
+        name: "Assignees: Alex Chen, Jules Park, Maya Ito, and Kit Ross",
+      }),
+    )
+    .toBeVisible();
+  await issueRow.getByRole("img", { name: /^Assignees:/ }).hover();
+  await expect
+    .element(page.getByText("Assignees: Alex Chen, Jules Park, Maya Ito, and Kit Ross"))
+    .toBeVisible();
+  await expect.element(issueRow.getByRole("img", { name: "3 comments" })).toBeVisible();
+  await expect.element(issueRow.getByRole("img", { name: "Linear" })).toBeVisible();
+  await expect.element(issueRow.getByText(issue.scope, { exact: true })).toBeVisible();
+  await userEvent.click(issueRow);
+  expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${linked.id}`);
+  await expect.element(page.getByRole("heading", { name: liveTitle })).toBeVisible();
+  const linkedPr = page.getByRole("button", { name: /Fix keyboard shortcuts/ });
+  const issueScroller = () =>
+    linkedPr.element().closest<HTMLElement>("[data-pull-request-summary-scroll]")!;
+  const prRow = await linkedPr.findElement();
+  await expect.element(page.getByText("Reproduction step 40", { exact: true })).toBeVisible();
+  prRow.scrollIntoView({ block: "center" });
+  const issueScrollTop = issueScroller().scrollTop;
+  expect(issueScrollTop).toBeGreaterThan(0);
+  await userEvent.click(linkedPr);
+  await expect.element(linkedPr).not.toBeInTheDocument();
+  await userEvent.click(page.getByRole("button", { name: issue.key, exact: true }));
+  await vi.waitFor(() => expect(issueScroller().scrollTop).toBe(issueScrollTop));
+  await act(() => useRightPanelStore.getState().close(scopeThreadRef(ENVIRONMENT_ID, linked.id)));
+  await expect
+    .element(
+      page.getByRole("region", { name: "Thread details" }).getByRole("link", {
+        name: issueName,
+        exact: true,
+      }),
+    )
+    .toBeVisible();
+});
+
+it("a machine chip stashed in one thread restores with its machine in another", async () => {
+  await using _viewport = await chatViewport();
+  const other = threadWithHistory("thread-stash-restore", 1);
+  const asking = threadWithQuestion("thread-stash-question", "Which file should change?");
+  // The shared shell connection keeps its first configuration between mounts.
+  using _environment = installFakeEnvironment([other, asking], {
+    keybindings: rightPanelKeybindings,
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-stash-machine");
+  const machine = environmentContextRecord(EnvironmentId.make("environment-build"), "Build box");
+  const drafts = useComposerDraftStore.getState();
+  drafts.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+    threadId: ThreadId.make("thread-stash-machine"),
+  });
+  drafts.setPrompt(draftId, "Deploy on ");
+  drafts.addEnvironmentContexts(draftId, [machine]);
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const editor = page.getByTestId("composer-editor");
+  const pressStashShortcut = async () => {
+    await userEvent.click(editor);
+    await userEvent.keyboard("{ControlOrMeta>}s{/ControlOrMeta}");
+  };
+  await vi.waitFor(() => expect(editor.element().textContent).toContain("Deploy on"));
+  // A draft can't stash until the shell snapshot lists its project.
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  await pressStashShortcut();
+  await vi.waitFor(() => expect(usePromptStashStore.getState().entries).toHaveLength(1));
+
+  // An answer carries no machines, so an open question refuses the restore and keeps the entry.
+  await router.navigate({ to: `/${ENVIRONMENT_ID}/${asking.id}` });
+  await expect.element(page.getByText("Which file should change?")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: /^Stashed prompts/ }));
+  await userEvent.click(page.getByRole("button", { name: /^Restore stashed prompt/ }));
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain("Stashed machines can't go in an answer"),
+  );
+  expect(usePromptStashStore.getState().entries).toHaveLength(1);
+
+  await router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+  await expect.element(page.getByText("Answer 0 for thread-stash-restore.")).toBeVisible();
+  await pressStashShortcut();
+
+  await vi.waitFor(() => expect(editor.element().textContent).toContain("Deploy on"));
+  expect(
+    useComposerDraftStore.getState().getComposerDraft(scopeThreadRef(ENVIRONMENT_ID, other.id))
+      ?.environmentContexts,
+  ).toEqual([machine]);
+  expect(
+    useComposerDraftStore.getState().getComposerDraft(draftId)?.environmentContexts ?? [],
+  ).toEqual([]);
+});
+
+it("a question that opens while a stashed file is checked keeps a machine stash", async () => {
+  await using _viewport = await chatViewport();
+  const thread = threadWithHistory("thread-stash-late-question", 1);
+  const asking = threadWithQuestion("thread-stash-late-question", "Which file should change?");
+  const [request] = asking.runtimeRequests ?? [];
+  const question = asking.items.at(-1);
+  if (!request || !question) throw new Error("threadWithQuestion has no question");
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  using _stash = {
+    [Symbol.dispose]: () => usePromptStashStore.getState().takeEntry("stash-late-question"),
+  };
+  usePromptStashStore.getState().stashEntry({
+    id: "stash-late-question",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    prompt: "Deploy on ",
+    attachments: [],
+    files: [
+      {
+        id: "file-notes",
+        name: "notes.txt",
+        mimeType: "text/plain",
+        sizeBytes: 5,
+        attachmentId: "attachment-notes",
+        environmentId: ENVIRONMENT_ID,
+      },
+    ],
+    droppedImageNames: [],
+    records: [environmentContextRecord(EnvironmentId.make("environment-build"), "Build box")],
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText("Answer 0 for thread-stash-late-question.")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: /^Stashed prompts/ }));
+  await userEvent.click(page.getByRole("button", { name: /^Restore stashed prompt/ }));
+
+  // The question opens while the restore still waits on the server's file check.
+  await vi.waitFor(() => expect(hasPendingAssetUrl()).toBe(true));
+  await emitThreadEvent(thread.id, { type: "turn-item.updated", payload: question });
+  await emitThreadEvent(thread.id, { type: "runtime-request.updated", payload: request });
+  await expect.element(page.getByText("Which file should change?")).toBeVisible();
+  await answerAssetUrls();
+
+  await vi.waitFor(() =>
+    expect(document.body.textContent).toContain("Stashed machines can't go in an answer"),
+  );
+  expect(usePromptStashStore.getState().entries).toHaveLength(1);
+});
+
 it("a new draft does not load its reserved thread before the server lists it", async () => {
   await using _viewport = await chatViewport();
   using _environment = installFakeEnvironment([]);
@@ -148,95 +508,72 @@ it("a new draft does not load its reserved thread before the server lists it", a
   expect(threadRequests).toEqual([]);
 });
 
-it.each(["image only", "text with an image"] as const)(
-  "a failed first send (%s) keeps the new draft and lets the user copy any failed message text",
-  async (kind) => {
-    using _environment = installFakeEnvironment([]);
-    __setClientSettingsForTests({
-      ...DEFAULT_CLIENT_SETTINGS,
-      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+it("an interrupted image-only first send of a new thread says it may not have been sent", async () => {
+  await using _viewport = await chatViewport();
+  using _environment = installFakeEnvironment([]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const draftId = DraftId.make("draft-image-only-interrupted");
+  const threadId = ThreadId.make("thread-image-only-interrupted");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId,
+      envMode: "local",
+      environmentSelection: "manual",
     });
-    const slug = kind.replaceAll(" ", "-");
-    const draftId = DraftId.make(`draft-${slug}-refused`);
-    useComposerDraftStore
-      .getState()
-      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
-        threadId: ThreadId.make(`thread-${slug}-refused`),
-      });
-    // A refusal fails at once; an interrupted launch would wait for a reconnect and be resent.
-    using launch = holdRpc(
-      ORCHESTRATION_V2_WS_METHODS.launchThread,
-      Effect.fail(new LaunchRefused()),
-    );
-    const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
-    await router.load();
-    await using _app = await render(<AppRoot router={router} />, {
-      // AppRoot brings its own router.
-      router: false,
-    });
-    using _uploads = acceptAttachmentUploads();
-    const editor = page.getByTestId("composer-editor");
-    await expect.element(editor).toBeVisible();
-    // The send needs the project, which arrives with the shell snapshot.
-    await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
+  using _projectDefaults = noProjectWorkspaceDefault();
+  using delivery = deferFakeSends();
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  using _uploads = acceptAttachmentUploads();
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(editor).toBeVisible();
+  // The send needs the project, which arrives with the shell snapshot.
+  await expect.element(page.getByText("render", { exact: true }).first()).toBeVisible();
 
-    // Each case starts blank, so the pasted image sits beside the text rather than inline.
-    expect(editor.element().textContent).toBe("");
-    await userEvent.click(editor);
-    const clipboardData = new DataTransfer();
-    clipboardData.items.add(new File([PNG], "shot.png", { type: "image/png" }));
-    editor
-      .element()
-      .dispatchEvent(
-        new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
-      );
-    await expect.element(page.getByRole("img", { name: "shot.png" })).toBeVisible();
-    if (kind === "text with an image") await insertText("Describe this");
-    await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
-    await userEvent.keyboard("next draft");
-    await expect.element(editor).toHaveTextContent("next draft");
-    launch.release();
+  await userEvent.click(editor);
+  const clipboardData = new DataTransfer();
+  clipboardData.items.add(new File([PNG], "shot.png", { type: "image/png" }));
+  editor
+    .element()
+    .dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole("button", { name: "Preview shot.png" })).toBeEnabled();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(delivery.requests).toHaveLength(1));
+  const original = delivery.requests[0]!;
+  expect(original.method).toBe(ORCHESTRATION_V2_WS_METHODS.launchThread);
+  expect(original.payload).toMatchObject({
+    threadId,
+    initialMessage: { attachments: [expect.objectContaining({ type: "image", id: "upload-1" })] },
+  });
+  await insertText("next draft");
+  await expect.element(editor).toHaveTextContent("next draft");
+  await act(() => original.loseAcknowledgement());
 
-    await expect.element(page.getByText("Message not sent")).toBeVisible();
-    await expect.element(editor).toHaveTextContent("next draft");
-    if (kind === "image only") {
-      // With no text there is nothing to copy.
-      expect(page.getByText("Copy message", { exact: true }).query()).toBeNull();
-      return;
-    }
-
-    const copied = new DataTransfer();
-    using _copyText = vi
-      .spyOn(navigator.clipboard, "writeText")
-      .mockImplementation(async (text) => {
-        copied.setData("text/plain", text);
-      });
-    using _copy = vi.spyOn(navigator.clipboard, "write").mockImplementation(async (items) => {
-      for (const item of items) {
-        for (const type of item.types) {
-          const blob = await item.getType(type);
-          if (type.startsWith("image/")) copied.items.add(new File([blob], "shot.png", { type }));
-          else copied.setData(type, await blob.text());
-        }
-      }
-    });
-    await page.getByRole("button", { name: "Copy message", exact: true }).click();
-    await vi.waitFor(() => expect(copied.getData("text/plain")).toContain("Describe this"));
-    await editor.click();
-    await act(() =>
-      editor
-        .element()
-        .dispatchEvent(
-          new ClipboardEvent("paste", { clipboardData: copied, bubbles: true, cancelable: true }),
-        ),
-    );
-    expect(editor.element().textContent).toContain("Describe this");
-    await vi.waitFor(() =>
-      expect(page.getByRole("img", { name: "shot.png" }).elements()).toHaveLength(1),
-    );
-  },
-);
+  const waiting = page.getByText("Waiting for confirmation", { exact: true });
+  await expect.element(page.getByText("Message may not have been sent")).toBeVisible();
+  await expect.element(waiting).toBeVisible();
+  await expect.element(editor).toHaveTextContent("next draft");
+  // With no text there is nothing to copy.
+  expect(page.getByText("Copy message", { exact: true }).query()).toBeNull();
+  expect(delivery.requests).toHaveLength(1);
+  await page.getByRole("button", { name: "Retry sending this message" }).click();
+  await vi.waitFor(() => expect(delivery.requests).toHaveLength(2));
+  const retry = delivery.requests[1]!;
+  expect(retry.method).toBe(original.method);
+  expect(retry.payload).toEqual(original.payload);
+  await act(() => retry.loseAcknowledgement());
+  await expect.element(waiting).toBeVisible();
+  await page.getByRole("button", { name: "Dismiss unsent message" }).click();
+  await expect.element(editor).toHaveTextContent("next draft");
+});
 
 it.each(["new", "existing"] as const)(
   "Enter while an image compresses shows a cancellable banner, cancels on edit or Esc, and still sends after leaving a %s thread",
@@ -405,6 +742,97 @@ it("a file picked after the phone composer collapses still attaches", async () =
   await expect.element(page.getByRole("img", { name: "picked.png" })).toBeVisible();
 });
 
+it("opens the thread actions menu for an older settled thread the shell leaves out", async () => {
+  await using _viewport = await chatViewport();
+  const thread = { ...threadWithHistory("older-settled", 1), olderSettled: true as const };
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText("older-settled: question 0")).toBeVisible();
+
+  await page.getByRole("button", { name: `Thread actions for ${thread.title}` }).click();
+  // Without a bound the poll runs to the test deadline and reports a bare timeout.
+  await expect
+    .element(page.getByRole("menuitem", { name: "Rename thread" }), { timeout: 5_000 })
+    .toBeVisible();
+});
+
+it("retains each thread's diff selection when returning from another thread or Settings", async () => {
+  await using _viewport = await chatViewport();
+  const a = threadWithHistory("diff-selection-a", 1);
+  const b = threadWithHistory("diff-selection-b", 1);
+  using _environment = installFakeEnvironment([a, b]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const aRef = scopeThreadRef(ENVIRONMENT_ID, a.id);
+  const bRef = scopeThreadRef(ENVIRONMENT_ID, b.id);
+  useRightPanelStore.getState().open(aRef, "diff");
+  useRightPanelStore.getState().open(bRef, "diff");
+  useDiffPanelStore.getState().selectBranchBaseRef(bRef, "origin/release");
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${a.id}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText(`Answer 0 for ${a.id}.`)).toBeVisible();
+  await act(() => useDiffPanelStore.getState().selectGitScope(aRef, "unstaged"));
+
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: b.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${b.id}.`)).toBeVisible();
+  expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, bRef)).toEqual({
+    kind: "branch",
+    baseRef: "origin/release",
+  });
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: a.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${a.id}.`)).toBeVisible();
+  expect(selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, aRef)).toEqual({
+    kind: "unstaged",
+  });
+
+  await act(() => useDiffPanelStore.getState().selectTurn(aRef, a.runs[0]!.id));
+  await act(() => router.navigate({ to: "/settings/general" }));
+  await expect
+    .element(page.getByRole("heading", { name: "Time format", exact: true }))
+    .toBeVisible();
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: a.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${a.id}.`)).toBeVisible();
+  expect(
+    selectThreadDiffPanelSelection(useDiffPanelStore.getState().byThreadKey, aRef),
+  ).toMatchObject({
+    kind: "turn",
+    turnId: a.runs[0]!.id,
+  });
+});
+
 it("a stashed prompt ending in a file chip restores with the chip", async () => {
   await using _viewport = await chatViewport();
   using _environment = installFakeEnvironment([]);
@@ -508,6 +936,50 @@ it("Enter on an empty prompt resumes an interrupted thread", async () => {
   );
 });
 
+it("opening a thread or returning to the window on a touch tablet does not focus the composer", async () => {
+  await using _viewport = await chatViewport(1194, 834);
+  const realMatchMedia = window.matchMedia.bind(window);
+  using _touch = vi
+    .spyOn(window, "matchMedia")
+    .mockImplementation((query) => realMatchMedia(query === "(pointer: coarse)" ? "all" : query));
+  const first = threadWithHistory("thread-29469-a", 1);
+  const second = threadWithHistory("thread-29469-b", 1);
+  using _environment = installFakeEnvironment([first, second]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const composer = page.getByTestId("composer-editor");
+  await expect.element(page.getByText(`Answer 0 for ${first.id}.`)).toBeVisible();
+
+  // Fake frames hold the next thread entry's focus frame until the test advances it.
+  using _timers = fakeTimers();
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: second.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${second.id}.`)).toBeVisible();
+  vi.advanceTimersToNextFrame();
+  // Focusing the editor raises the on-screen keyboard, which shrinks the page on iPadOS.
+  expect(document.activeElement).not.toBe(composer.element());
+
+  // ChatView waits two frames after window focus before refocusing the composer.
+  window.dispatchEvent(new FocusEvent("focus"));
+  vi.advanceTimersToNextFrame();
+  vi.advanceTimersToNextFrame();
+  expect(document.activeElement).not.toBe(composer.element());
+});
+
 it("a mounted thread view lets go of the thread structures it has replaced", async () => {
   await using _viewport = await chatViewport();
   // Items are shared with the fixture, so a reopen's snapshot also carries the earlier updates.
@@ -563,6 +1035,156 @@ it("a mounted thread view lets go of the thread structures it has replaced", asy
       .flatMap((structure, round) => (structure.deref() ? [round] : []));
     expect(kept).toEqual([]);
   });
+});
+
+it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel", async () => {
+  await using _viewport = await chatViewport(1280, 800);
+  const thread = threadWithHistory("thread-panel-shortcut", 1);
+  using _environment = installFakeEnvironment([thread], {
+    keybindings: rightPanelKeybindings,
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const composer = page.getByTestId("composer-editor");
+  const toggle = page.getByRole("button", { name: "Toggle right panel", exact: true });
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect
+    .poll(() =>
+      appAtomRegistry
+        .get(primaryServerKeybindingsAtom)
+        .some(({ command, shortcut }) => command === "rightPanel.new" && shortcut.key === "y"),
+    )
+    .toBe(true);
+  await composer.click();
+  const pressShortcut = () => userEvent.keyboard("{Control>}{Shift>}y{/Shift}{/Control}");
+  await pressShortcut();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: /^Files/ }).click();
+  await composer.click();
+  await pressShortcut();
+  await expect.element(page.getByRole("menuitem", { name: /Files/ })).toBeVisible();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+});
+
+it("compresses host readings before they reach the chat toolbar", async () => {
+  const wideViewportWidth = 1920;
+  await using _viewport = await chatViewport(wideViewportWidth, 900);
+  const thread = {
+    ...threadWithHistory("host-status-clearance", 1),
+    title: "Review host status while resizing the conversation header",
+  };
+  using _environment = installFakeEnvironment([thread], { keybindings: rightPanelKeybindings });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  const environmentFetch = globalThis.fetch;
+  using _hostStatus = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
+    if (url.origin !== window.location.origin || url.pathname !== "/api/host-status") {
+      return environmentFetch(input, init);
+    }
+    return Response.json({
+      hosts: (["vps", "test", "mini", "home"] as const).map((id) => ({
+        id,
+        status: "available",
+        cpuUsagePercent: 38,
+        logicalCpuCount: 8,
+        occupiedMemoryBytes: 18 * 1024 ** 3,
+        availableMemoryBytes: 46 * 1024 ** 3,
+        totalMemoryBytes: 64 * 1024 ** 3,
+        swapIoBytesPerSecond: Math.round(2.4 * 1024 ** 2),
+        sampledAt: new Date().toISOString(),
+      })),
+    } satisfies HostStatusSnapshot);
+  });
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  const readings = page.getByRole("group", { name: "Host status" });
+  const laptop = readings.getByRole("img", { name: /^Laptop: CPU 38%/ });
+  const rightPanel = page.getByRole("button", { name: "Toggle right panel", exact: true });
+  await expect.element(laptop).toHaveTextContent("Laptop · 38% · 2.4 MB/s");
+  const toolbar = rightPanel.element().closest("[data-workspace-titlebar-controls]")!;
+  const readingsRight = () => readings.element().getBoundingClientRect().right;
+  const clearance = () => toolbar.getBoundingClientRect().left - readingsRight();
+  await expect.poll(clearance).toBeGreaterThanOrEqual(7.5);
+
+  const pillRow = () => laptop.element().parentElement!.getBoundingClientRect();
+  const wideRow = pillRow();
+  const toolbarInset = window.innerWidth - toolbar.getBoundingClientRect().left;
+  await page.viewport(Math.floor(wideRow.right + toolbarInset - 24), 900);
+  await expect.poll(() => pillRow().width).toBeLessThan(wideRow.width);
+  await expect.poll(clearance).toBeGreaterThanOrEqual(7.5);
+  expect(pillRow().right).toBeLessThanOrEqual(readingsRight() + 0.5);
+  expect(readings.element().querySelectorAll('[role="img"]')).toHaveLength(4);
+
+  await page.viewport(wideViewportWidth, 900);
+  await expect.poll(() => pillRow().width).toBe(wideRow.width);
+  await expect.element(laptop).toHaveTextContent("Laptop · 38% · 2.4 MB/s");
+});
+
+it("selecting a side-chat tab focuses that side chat's composer", async () => {
+  await using _viewport = await chatViewport();
+  const parent = threadWithHistory("focus-parent", 1);
+  // The shell loaded by the file's first test stays; a family read serves side chats added later.
+  const sideChat = (name: string) => ({
+    ...threadWithHistory(name, 1),
+    sideChatOf: parent.id,
+    olderSettled: true as const,
+  });
+  const side = sideChat("focus-side");
+  const otherSide = sideChat("focus-other-side");
+  using _environment = installFakeEnvironment([parent, side, otherSide]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const parentRef = scopeThreadRef(ENVIRONMENT_ID, parent.id);
+  useRightPanelStore.getState().openThread(parentRef, otherSide.id);
+  useRightPanelStore.getState().openThread(parentRef, side.id);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${parent.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  using _focus = { [Symbol.dispose]: startWorkspaceFocus(router) };
+  const mainEditor = screen.getByRole("textbox", { name: `Message ${parent.title}`, exact: true });
+  const sideEditor = screen.getByRole("textbox", { name: `Message ${side.title}`, exact: true });
+  await expect.element(sideEditor).toBeVisible();
+  await userEvent.click(mainEditor);
+  await userEvent.keyboard("main draft");
+
+  await userEvent.click(screen.getByRole("button", { name: otherSide.title, exact: true }));
+  const otherEditor = screen.getByRole("textbox", {
+    name: `Message ${otherSide.title}`,
+    exact: true,
+  });
+  await expect.element(otherEditor).toHaveFocus();
+  await userEvent.keyboard("other draft");
+  await expect.element(otherEditor).toHaveTextContent("other draft");
+
+  await userEvent.click(screen.getByRole("button", { name: side.title, exact: true }));
+  await expect.element(sideEditor).toHaveFocus();
+  await expect.element(mainEditor).toHaveTextContent("main draft");
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {
@@ -680,4 +1302,54 @@ it("/side sends the draft's attachments and context, and keeps them when it does
       "/side what is this?",
     ]),
   );
+});
+
+it("the alternate steer shortcut sends the first queued message from an empty composer", async () => {
+  await using _viewport = await chatViewport();
+  const history = threadWithHistory("steer-first-queued", 3);
+  const [active, first, second] = history.runs;
+  const thread = {
+    ...history,
+    runs: [
+      { ...active!, status: "starting" as const, startedAt: null, completedAt: null },
+      ...[first!, second!].map((run) => ({
+        ...run,
+        status: "queued" as const,
+        startedAt: null,
+        completedAt: null,
+      })),
+    ],
+    items: history.items.filter((item) => item.type === "user_message"),
+  };
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    followUpBehavior: "queue",
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect
+    .element(page.getByRole("button", { name: "Steer", exact: true }).first())
+    .toBeEnabled();
+  await page.getByTestId("composer-editor").click();
+  await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
+
+  await vi.waitFor(() => {
+    expect(
+      dispatchedCommands().filter((command) => command.type === "queued-message.promote-to-steer"),
+    ).toEqual([
+      expect.objectContaining({
+        threadId: thread.id,
+        queuedRunId: first!.id,
+        targetRunId: active!.id,
+      }),
+    ]);
+  });
 });

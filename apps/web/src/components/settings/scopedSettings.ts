@@ -364,24 +364,61 @@ export function planScopedSettingsPatch(
       : isProjectScope
         ? unscopableKeys.length > 0
           ? []
-          : projectOverrideWrites(scope, environments, (current, settings, projectId) => {
-              // Override entries store whole objects; complete partial patches from each target's effective
-              // value.
-              const effective = resolveProjectSettings(settings, projectId).settings;
-              const next: Record<string, unknown> = { ...current };
-              for (const [key, value] of Object.entries<unknown>(serverPatch)) {
-                if (key === "worktreeCleanup" && serverPatch.worktreeCleanup != null) {
+          : projectOverrideWrites(
+              scope,
+              environments,
+              (current, settings, projectId, environment) => {
+                // Object-valued keys arrive as partial patches (the writing style
+                // rows send one field); an override entry stores the whole value,
+                // so complete the patch from the target's effective value.
+                const effective = resolveProjectSettings(settings, projectId).settings;
+                const destinationPatch = resolvePatch({
+                  environmentId: environment.environmentId,
+                  label: environment.label,
+                  settings: effective,
+                  projectId,
+                });
+                if (destinationPatch === null) return null;
+                const next: Record<string, unknown> = { ...current };
+                for (const [key, value] of Object.entries<unknown>(destinationPatch)) {
+                  if (key === "worktreeCleanup" && destinationPatch.worktreeCleanup != null) {
+                    next[key] =
+                      destinationPatch.worktreeCleanup.mode === "custom"
+                        ? {
+                            mode: "custom",
+                            rules: {
+                              ...resolveWorktreeCleanup(settings, projectId),
+                              ...destinationPatch.worktreeCleanup.rules,
+                            },
+                          }
+                        : { mode: "off" };
+                    continue;
+                  }
+                  // A picker's "Inherit" sends null; for keys whose override
+                  // cannot store null that means remove the override.
+                  if (
+                    value === null &&
+                    !isNullableProjectSettingsOverride(key as ProjectScopedServerSettingKey)
+                  ) {
+                    delete next[key];
+                    continue;
+                  }
+                  const base: unknown = effective[key as keyof ServerSettings];
+                  // A new model must not inherit the previous model's options.
+                  if (
+                    isPlainObject(value) &&
+                    isPlainObject(base) &&
+                    (key === "defaultModelSelection" ||
+                      key === "sourceControlWriterModelSelection" ||
+                      key === "reviewGuideModelSelection" ||
+                      key === "textGenerationModelSelection") &&
+                    (value.instanceId !== undefined || value.model !== undefined)
+                  ) {
+                    next[key] = { instanceId: base.instanceId, model: base.model, ...value };
+                    continue;
+                  }
                   next[key] =
-                    serverPatch.worktreeCleanup.mode === "custom"
-                      ? {
-                          mode: "custom",
-                          rules: {
-                            ...resolveWorktreeCleanup(settings, projectId),
-                            ...serverPatch.worktreeCleanup.rules,
-                          },
-                        }
-                      : { mode: "off" };
-                  continue;
+                    isPlainObject(value) && isPlainObject(base) ? { ...base, ...value } : value;
                 }
                 return next as ProjectSettingsOverrides;
               },
@@ -439,15 +476,14 @@ export function planScopedSettingsPatch(
         : unscopableKeys.length > 0
           ? m(msg("This setting is environment-wide and cannot be overridden by a project."))
           : isProjectScope
-            ? m(
-                msg(
-                  "Connect the selected checkouts, or update their environments, to save a project override.",
-                ),
-              )
-            : scope.kind === "environment"
-              ? m(msg`Connect ${{ environment: scope.label }} to save this setting.`)
-              : m(msg("Connect an environment to save this setting."));
-  return { clientPatch, hasClientWrite, serverWrites, unavailableReason };
+            ? "Connect the selected checkouts, or update their environments, to save a project override."
+            : `Connect ${scope.kind === "environment" ? scope.label : "an environment"} to save this setting.`;
+  return {
+    clientPatch,
+    hasClientWrite,
+    serverWrites: refusals.length > 0 ? [] : serverWrites,
+    unavailableReason: refusals.length > 0 ? refusals.join("\n") : unavailableReason,
+  };
 }
 
 export function planScopedSettingsClear(

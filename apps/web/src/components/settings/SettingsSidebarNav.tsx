@@ -68,7 +68,7 @@ import {
 } from "./settingsSearch";
 import {
   useAvailableSettingsSearchItems,
-  useHasMcpGatewayEnvironment,
+  useHasMcpToolsEnvironment,
   useHasSecretProvidersEnvironment,
 } from "./useAvailableSettingsSearchItems";
 import { handleSettingsSectionKeyDown } from "./settingsSectionNavigation";
@@ -161,7 +161,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const searchableItems = useAvailableSettingsSearchItems();
   const navGroups = settingsNavGroups(
     useHasSecretProvidersEnvironment(),
-    useHasMcpGatewayEnvironment(),
+    useHasMcpToolsEnvironment(),
   );
   const results = searchSettings(query, searchableItems, m);
   const isSearching = query.trim().length > 0;
@@ -399,7 +399,13 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
                         }
                         description={
                           <span className="truncate text-2xs text-sidebar-muted-foreground/75">
-                            {m(SETTINGS_SECTION_LABELS[item.to])}
+                            {[
+                              settingsSectionCategoryLabel(item.to),
+                              SETTINGS_SECTION_LABELS[item.to],
+                            ]
+                              .filter((label) => label !== undefined)
+                              .map((label) => m(label))
+                              .join(" / ")}
                           </span>
                         }
                       />

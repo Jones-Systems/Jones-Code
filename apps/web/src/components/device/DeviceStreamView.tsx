@@ -528,8 +528,14 @@ export function DeviceStreamView(props: {
               name={props.deviceName ?? gt`Device`}
               description={props.deviceDescription ?? ""}
               stage="stream"
-              message={status === "error" ? (detail ?? gt`Stream failed.`) : gt`Connecting video…`}
-              error={status === "error"}
+              message={
+                route?.phase === "denied"
+                  ? (route.reason ?? "Device access needs attention.")
+                  : status === "error"
+                    ? (detail ?? "Stream failed.")
+                    : "Connecting video…"
+              }
+              error={status === "error" || route?.phase === "denied"}
             >
               {status === "error" || route?.phase === "denied" ? (
                 <Button size="sm" variant="outline" onClick={retryAccess}>

@@ -236,8 +236,8 @@ export function ReviewPage({
     }
     if (parts.length > 0) return `${parts.join(" · ")}.`;
     return verb === "Approved"
-      ? gt("No eligible requests to approve.")
-      : gt("No eligible requests to deny.");
+      ? gt`No eligible requests to approve.`
+      : gt`No eligible requests to deny.`;
   };
   const runBulkDecision = async (
     targets: readonly Item[],
@@ -261,7 +261,7 @@ export function ReviewPage({
     setSelectedKeys(new Set());
     setSelectionAnchorKey(null);
     if (result.matched === 0) {
-      setBulkStatus(gt("No held requests older than {ageLabel}.", { ageLabel }));
+      setBulkStatus(gt`No held requests older than ${{ ageLabel }}.`);
     } else {
       setBulkStatus(formatBulkSummary("Denied", result, ` older than ${ageLabel}`));
     }

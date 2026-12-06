@@ -165,49 +165,32 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
         ) : null
       }
       control={
-        selection ? (
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-            <ProviderModelPicker
-              environmentId={representative?.environmentId ?? null}
-              activeInstanceId={selection.instanceId}
-              model={selection.model}
-              lockedProvider={null}
-              instanceEntries={entries}
-              modelOptionsByInstance={modelOptions}
-              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-              {...(mixedModel
-                ? {
-                    triggerLabel: automaticModel
-                      ? gt`Automatic (mixed)`
-                      : gt({ context: "values differ across targets" })`Mixed`,
-                  }
-                : {})}
-              getModelDisabledReason={modelDisabledReason}
-              onOpenProviderSetup={(instanceId) => {
-                if (representative)
-                  void navigate({
-                    to: "/settings/providers",
-                    search: { environmentId: representative.environmentId, instanceId },
-                  });
-              }}
-              onInstanceModelChange={(instanceId, model) =>
-                setModel(pickModelSelection(mixedModel ? null : selection, instanceId, model))
-              }
-            />
-            {!mixedModel && !presentation.providerNote && !effortDisabledReason && activeEntry ? (
-              <TraitsPicker
-                provider={activeEntry.driverKind}
-                models={activeEntry.models}
-                model={selection.model}
-                modelOptions={selection.options ?? []}
-                allowPromptInjectedEffort={false}
-                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                onModelOptionsChange={(options) =>
-                  setModel(createModelSelection(selection.instanceId, selection.model, options))
-                }
-              />
-            ) : null}
-          </div>
+        selection && entries.length > 0 ? (
+          <DefaultModelPicker
+            key={JSON.stringify([
+              search.project,
+              search.machine,
+              search.checkout,
+              representative?.environmentId,
+            ])}
+            environmentId={representative?.environmentId ?? null}
+            selection={selection}
+            instanceEntries={entries}
+            modelOptionsByInstance={modelOptions}
+            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+            {...(mixedModel
+              ? { triggerLabel: automaticModel ? "Automatic (mixed)" : "Mixed" }
+              : {})}
+            getModelDisabledReason={modelDisabledReason}
+            onOpenProviderSetup={(instanceId) => {
+              if (representative)
+                void navigate({
+                  to: "/settings/providers",
+                  search: { environmentId: representative.environmentId, instanceId },
+                });
+            }}
+            onSave={setModel}
+          />
         ) : (
           <span className="text-sm text-muted-foreground">
             {mixedModel

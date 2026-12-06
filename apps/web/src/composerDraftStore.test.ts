@@ -34,6 +34,7 @@ import {
   type ProviderOptionSelection,
   type ScopedThreadRef,
   type ServerProvider,
+  DEFAULT_MODEL,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
@@ -65,6 +66,7 @@ import {
   clearComposerDraftsEnvironment,
   beginBackgroundDraftSubmissionByRef,
   clearBackgroundDraftSubmissionByRef,
+  deriveEffectiveComposerModelState,
   markPromotedDraftThreadByRef,
   resolveDraftPromotionNavigationTarget,
   restoreFailedDraftThread,
@@ -1192,6 +1194,7 @@ describe("composerDraftStore draft promotion", () => {
     );
   });
 });
+const CODEX_SECONDARY_INSTANCE = ProviderInstanceId.make("codex_secondary");
 
 describe("composerDraftStore modelSelection", () => {
   const threadId = ThreadId.make("thread-model-options");
@@ -1219,6 +1222,54 @@ describe("composerDraftStore modelSelection", () => {
     expect(draftFor(threadId, TEST_ENVIRONMENT_ID)).toEqual(before);
     h.setStatus("live");
     expect(draftFor(threadId, TEST_ENVIRONMENT_ID)).toBeUndefined();
+  });
+
+  it("inherits reasoning effort after switching models while preserving speed options", () => {
+    const store = useComposerDraftStore.getState();
+    store.setModelSelection(
+      threadRef,
+      modelSelection(CODEX_DRIVER, "old-model", {
+        reasoningEffort: "low",
+        fastMode: true,
+        serviceTier: "priority",
+      }),
+    );
+    store.setModelSelection(threadRef, modelSelection(CODEX_DRIVER, "new-model"));
+
+    expect(
+      draftFor(threadId, TEST_ENVIRONMENT_ID)?.modelSelectionByProvider[CODEX_INSTANCE],
+    ).toEqual(
+      modelSelection(CODEX_DRIVER, "new-model", { fastMode: true, serviceTier: "priority" }),
+    );
+  });
+
+  it("keeps same-model reasoning effort when a model-only selection is repeated", () => {
+    const store = useComposerDraftStore.getState();
+    const selection = modelSelection(CODEX_DRIVER, "current-model", { reasoningEffort: "low" });
+    store.setModelSelection(threadRef, selection);
+    store.setModelSelection(threadRef, modelSelection(CODEX_DRIVER, "current-model"));
+    expect(
+      draftFor(threadId, TEST_ENVIRONMENT_ID)?.modelSelectionByProvider[CODEX_INSTANCE],
+    ).toEqual(selection);
+  });
+
+  it("does not restore old thread effort into an optionless draft selection", () => {
+    const state = deriveEffectiveComposerModelState({
+      draft: {
+        activeProvider: CODEX_INSTANCE,
+        modelSelectionByProvider: {
+          [CODEX_INSTANCE]: modelSelection(CODEX_DRIVER, "new-model"),
+        },
+      },
+      threadStarted: false,
+      providers: [],
+      selectedProvider: CODEX_DRIVER,
+      selectedInstanceId: CODEX_INSTANCE,
+      threadModelSelection: modelSelection(CODEX_DRIVER, "old-model", { reasoningEffort: "low" }),
+      projectModelSelection: modelSelection(CODEX_DRIVER, "new-model", { reasoningEffort: "high" }),
+      settings: DEFAULT_UNIFIED_SETTINGS,
+    });
+    expect(state.modelOptions).toBeNull();
   });
 
   it.each(["consecutive model", "consecutive options", "returning model"] as const)(
@@ -1316,6 +1367,54 @@ describe("composerDraftStore modelSelection", () => {
     });
     expect(effective.selectedModel).toBe(remoteModel);
     expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.modelSelectionByProvider).toEqual({});
+  });
+
+  it("retains an unavailable provider pick through differing durable model updates", () => {
+    const store = useComposerDraftStore.getState();
+    const pick = createModelSelection(CODEX_SECONDARY_INSTANCE, "gpt-5.5", [
+      { id: "reasoningEffort", value: "high" },
+      { id: "fastMode", value: true },
+    ]);
+    // A remembered primary pick is the visible fallback while the secondary is unavailable.
+    const primary = modelSelection(CODEX_DRIVER, DEFAULT_MODEL);
+    store.setModelSelection(threadRef, primary);
+    store.setModelSelection(threadRef, pick, { explicit: true });
+    const before = draftFor(threadId, TEST_ENVIRONMENT_ID);
+    const h = modelReconciliationHarness(TEST_ENVIRONMENT_ID, threadId);
+    h.update({ modelSelection: primary });
+    const fallback = deriveEffectiveComposerModelState({
+      threadStarted: false,
+      draft: before,
+      providers: [],
+      selectedProvider: CODEX_DRIVER,
+      selectedInstanceId: CODEX_INSTANCE,
+      threadModelSelection: h.model(),
+      projectModelSelection: null,
+      settings: DEFAULT_UNIFIED_SETTINGS,
+    });
+    expect(fallback.selectedModel).toBe(h.model().model);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)).toEqual(before);
+
+    for (const modelSelection of [
+      { ...pick, instanceId: CODEX_INSTANCE },
+      { ...pick, model: "gpt-5.4" },
+      { ...pick, options: [{ id: "reasoningEffort", value: "high" }] },
+      {
+        ...pick,
+        options: [
+          { id: "reasoningEffort", value: "low" },
+          { id: "fastMode", value: true },
+        ],
+      },
+    ]) {
+      h.update({ modelSelection });
+      expect(draftFor(threadId, TEST_ENVIRONMENT_ID)).toEqual(before);
+    }
+    h.update({ modelSelection: { ...pick, options: pick.options!.toReversed() } });
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)).toEqual(before);
+    acknowledgeComposerSelection(threadRef, before);
+    h.update({ modelSelection: { ...pick, options: pick.options!.toReversed() } });
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)).toBeUndefined();
   });
 
   it("replaces only the targeted provider options on the current model selection", () => {
@@ -1482,6 +1581,21 @@ describe("composerDraftStore per-model sticky options", () => {
 describe("composerDraftStore sticky composer settings", () => {
   beforeEach(() => {
     resetComposerDraftStore();
+  });
+
+  it("inherits sticky reasoning effort after switching models while preserving speed options", () => {
+    const store = useComposerDraftStore.getState();
+    store.setStickyModelSelection(
+      modelSelection(CODEX_DRIVER, "old-model", {
+        reasoningEffort: "low",
+        fastMode: false,
+        serviceTier: "priority",
+      }),
+    );
+    store.setStickyModelSelection(modelSelection(CODEX_DRIVER, "new-model"));
+    expect(useComposerDraftStore.getState().stickyModelSelectionByProvider[CODEX_INSTANCE]).toEqual(
+      modelSelection(CODEX_DRIVER, "new-model", { fastMode: false, serviceTier: "priority" }),
+    );
   });
 
   it("applies sticky activeProvider to new drafts", () => {
@@ -1738,6 +1852,7 @@ describe("composerDraftStore attachment references", () => {
 describe("composerDraftStore checkout pull request", () => {
   const projectId = ProjectId.make("project-checkout");
   const projectRef = scopeProjectRef(TEST_ENVIRONMENT_ID, projectId);
+  const otherProjectRef = scopeProjectRef(TEST_ENVIRONMENT_ID, ProjectId.make("project-other"));
   const threadId = ThreadId.make("thread-checkout");
   const draftId = DraftId.make("draft-checkout");
   const url = "https://github.com/acme/widgets/pull/42";
@@ -1788,5 +1903,95 @@ describe("composerDraftStore checkout pull request", () => {
     liveBranchSync("main");
 
     expect(toLink()).toBeNull();
+  });
+  it("is dropped when cleared or when the draft moves to another project", () => {
+    store().setProjectDraftThreadId(projectRef, draftId, {
+      threadId,
+      branch: checkout.branch,
+      checkoutPullRequest: checkout,
+    });
+    store().setDraftThreadContext(draftId, { checkoutPullRequest: null });
+    expect(store().getDraftSession(draftId)?.checkoutPullRequest).toBeUndefined();
+
+    store().setDraftThreadContext(draftId, {
+      checkoutPullRequest: checkout,
+      worktreeRepositories: ["/work/api"],
+    });
+    // An unrelated change keeps the repository choice; an empty choice is still a choice.
+    store().setDraftThreadContext(draftId, { envMode: "worktree" });
+    expect(store().getDraftSession(draftId)?.worktreeRepositories).toEqual(["/work/api"]);
+    store().setDraftThreadContext(draftId, { worktreeRepositories: [] });
+    expect(store().getDraftSession(draftId)?.worktreeRepositories).toEqual([]);
+    store().setDraftThreadContext(draftId, { worktreeRepositories: ["/work/api"] });
+    store().setNewThreadWorkstream(draftId, "workstream-checkout");
+
+    store().setDraftThreadContext(draftId, { projectRef: otherProjectRef });
+    expect(store().getDraftSession(draftId)?.checkoutPullRequest).toBeUndefined();
+    expect(store().getDraftSession(draftId)?.worktreeRepositories).toBeUndefined();
+    expect(store().getDraftSession(draftId)?.newThreadWorkstreamId).toBe("workstream-checkout");
+  });
+
+  it("persists the pull request and still restores drafts saved without one", async () => {
+    vi.useFakeTimers();
+    try {
+      await useComposerDraftStore.persist.clearStorage();
+      const legacyDraftId = DraftId.make("draft-before-checkout-links");
+      const storage = useComposerDraftStore.persist.getOptions().storage;
+      expect(storage).toBeDefined();
+      const persistedDraftThread = (id: ThreadId) => ({
+        threadId: id,
+        environmentId: TEST_ENVIRONMENT_ID,
+        projectId,
+        logicalProjectKey: scopedProjectKey(projectRef),
+        createdAt: "2026-08-01T00:00:00.000Z",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: checkout.branch,
+        worktreePath: null,
+        envMode: "local",
+        startFromOrigin: false,
+        promotedTo: null,
+      });
+      storage?.setItem(COMPOSER_DRAFT_STORAGE_KEY, {
+        version: 9,
+        state: {
+          draftsByThreadKey: {},
+          draftThreadsByThreadKey: {
+            [draftId]: {
+              ...persistedDraftThread(threadId),
+              checkoutPullRequest: checkout,
+              worktreeRepositories: ["/work/api"],
+              newThreadWorkstreamId: "workstream-checkout",
+              workspaceExplicit: true,
+            },
+            [legacyDraftId]: persistedDraftThread(ThreadId.make("thread-legacy")),
+          },
+          logicalProjectDraftThreadKeyByLogicalProjectKey: {
+            [scopedProjectKey(projectRef)]: draftId,
+          },
+        },
+      } as never);
+      await vi.advanceTimersByTimeAsync(300);
+
+      await useComposerDraftStore.persist.rehydrate();
+
+      expect(toLink()).toBe(url);
+      expect(store().getDraftSession(draftId)).toMatchObject({
+        worktreeRepositories: ["/work/api"],
+        newThreadWorkstreamId: "workstream-checkout",
+        workspaceExplicit: true,
+      });
+      const legacy = store().getDraftSession(legacyDraftId);
+      expect(legacy).toMatchObject({ branch: checkout.branch });
+      expect(checkoutPullRequestUrlToLink(legacy)).toBeNull();
+      expect(
+        partializeComposerDraftStoreState(store()).draftThreadsByThreadKey[draftId],
+      ).toMatchObject({ checkoutPullRequest: checkout, worktreeRepositories: ["/work/api"] });
+      expect(legacy).not.toHaveProperty("worktreeRepositories");
+    } finally {
+      await useComposerDraftStore.persist.clearStorage();
+      vi.useRealTimers();
+      resetComposerDraftStore();
+    }
   });
 });

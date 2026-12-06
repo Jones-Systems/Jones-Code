@@ -125,6 +125,20 @@ const CATALOG_FAILURE = {
     msg`Could not load the local connection catalog: ${{ cause }}`,
   save: ({ cause }: { cause: string }) =>
     msg`Could not save the local connection catalog: ${{ cause }}`,
+  "read snapshot from": ({ cause }: { cause: string }) =>
+    msg`Could not read the local connection catalog snapshot: ${{ cause }}`,
+  "open compatibility hints": ({ cause }: { cause: string }) =>
+    msg`Could not open the connection compatibility hint store: ${{ cause }}`,
+  "read compatibility hints": ({ cause }: { cause: string }) =>
+    msg`Could not read connection compatibility hints: ${{ cause }}`,
+  "read compatibility hints from": ({ cause }: { cause: string }) =>
+    msg`Could not read connection compatibility hints from desktop storage: ${{ cause }}`,
+  "save compatibility hints in": ({ cause }: { cause: string }) =>
+    msg`Could not save connection compatibility hints in desktop storage: ${{ cause }}`,
+  "write compatibility hints": ({ cause }: { cause: string }) =>
+    msg`Could not write connection compatibility hints: ${{ cause }}`,
+  "validate compatibility hint": ({ cause }: { cause: string }) =>
+    msg`Could not validate the connection compatibility hint: ${{ cause }}`,
   "save pull request routing permissions in": ({ cause }: { cause: string }) =>
     msg`Could not save pull request routing permissions in the local connection catalog: ${{ cause }}`,
 };
@@ -140,6 +154,10 @@ const PERSISTENCE_FAILURE = {
   "list-targets": ({ cause }: { cause: string }) => msg`Could not list targets: ${{ cause }}`,
   "list-disabled-targets": ({ cause }: { cause: string }) =>
     msg`Could not list disabled targets: ${{ cause }}`,
+  "list-compatibility-hints": ({ cause }: { cause: string }) =>
+    msg`Could not list compatibility hints: ${{ cause }}`,
+  "set-compatibility-hint": ({ cause }: { cause: string }) =>
+    msg`Could not save a compatibility hint: ${{ cause }}`,
   "register-connection": ({ cause }: { cause: string }) =>
     msg`Could not register connection: ${{ cause }}`,
   "set-connection-routes": ({ cause }: { cause: string }) =>

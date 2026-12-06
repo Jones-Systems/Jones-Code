@@ -4,13 +4,15 @@ import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
 import { AsyncResult } from "effect/reactivity";
 import { type ReactElement } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { userEvent, page } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 import "../index.css";
 
 import { filesystemEnvironment } from "../state/filesystem";
 import { useRightPanelStore } from "../rightPanelStore";
+import { MarkdownFindContext } from "./chat/markdownFindContext";
+import { useThreadFindHighlights } from "./chat/threadFindHighlights";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
 
@@ -157,6 +159,7 @@ import {
   chatMarkdownClipboardPayload,
   serializeRenderedMarkdownFragment,
 } from "../markdown-clipboard";
+import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
 
 function setup() {
   using resources = new DisposableStack();
@@ -195,6 +198,29 @@ function buttonsLabelled(container: HTMLElement, label: string) {
 
 const USER_MESSAGE = { userMessage: true };
 
+function observeCodeTokenization(
+  highlighter: Awaited<ReturnType<typeof getSyntaxHighlighterPromise>>,
+) {
+  const tokenize = vi.fn<(code: string) => void>();
+  const codeToTokens = highlighter.codeToTokens.bind(highlighter);
+  vi.spyOn(highlighter, "codeToTokens").mockImplementation((code, options) => {
+    // Empty input supplies theme metadata for the streaming renderer, not source tokens.
+    if (code !== "") tokenize(code);
+    return codeToTokens(code, options);
+  });
+  const createStreamTokenizer = highlighter.createStreamTokenizer.bind(highlighter);
+  vi.spyOn(highlighter, "createStreamTokenizer").mockImplementation((options) => {
+    const tokenizer = createStreamTokenizer(options);
+    const enqueue = tokenizer.enqueue.bind(tokenizer);
+    vi.spyOn(tokenizer, "enqueue").mockImplementation((chunk) => {
+      if (chunk !== "") tokenize(chunk);
+      return enqueue(chunk);
+    });
+    return tokenizer;
+  });
+  return tokenize;
+}
+
 it("loads a host image through the page's own route when there is no environment", async () => {
   using _fixture = setup();
   const pixel =
@@ -209,6 +235,40 @@ it("loads a host image through the page's own route when there is no environment
   expect(new Set(hostImageUrl.mock.calls.map(([path]) => path))).toEqual(
     new Set(["/work/my shot.png"]),
   );
+});
+
+it("reuses finished blocks and does not replay a streaming reply's fade when it remounts", async () => {
+  using _fixture = setup();
+  const isFading = (element: Element) =>
+    element.getAnimations().some((animation) => animation instanceof CSSTransition);
+  const message = (
+    <ChatMarkdown
+      cwd="/tmp/project"
+      text={"Finished block\n\nStill growing"}
+      isStreaming
+      streamingId="remounted-reply"
+    />
+  );
+  {
+    await using first = await render(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={"Finished block\n\n"}
+        isStreaming
+        streamingId="remounted-reply"
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(isFading(first.getByText("Finished block").element())).toBe(true),
+    );
+    await first.rerender(message);
+    await vi.waitFor(() => expect(isFading(first.getByText("Still growing").element())).toBe(true));
+  }
+  await using screen = await render(message);
+  await expect
+    .element(screen.getByText("Still growing"))
+    .toHaveStyle({ opacity: "1", transitionDuration: "0s" });
+  expect(parsedSources.filter((source) => source.includes("Finished block"))).toHaveLength(1);
 });
 
 it("reuses the parse of a remounted message that has stable extensions", async () => {
@@ -231,11 +291,130 @@ it("reuses the parse of a remounted message that has stable extensions", async (
   expect(parses()).toBe(2);
 });
 
+describe("ChatMarkdown shell identity", () => {
+  it("visibly disables a destination block when a callback consumer lacks native message identity", async () => {
+    using _fixture = setup();
+    const callback = vi.fn();
+    await using screen = await renderText("```jones-shell environment=mini label=Mini\npwd\n```", {
+      threadRef: { environmentId: EnvironmentId.make("source"), threadId: ThreadId.make("thread") },
+      onRunShellCommand: callback,
+    });
+    const { container } = screen;
+    expect(container.textContent).toContain("no stable identity");
+    const button = container.querySelector<HTMLButtonElement>('button[aria-label^="Run on"]')!;
+    expect(button.disabled).toBe(true);
+    await act(async () => button.click());
+    expect(callback).not.toHaveBeenCalled();
+  });
+});
+
+describe("ChatMarkdown bare anchor placeholders", () => {
+  it.each(["<A>", "<a>", "<a >", "<a/>", "<A/>", "<a />"])(
+    "preserves unmatched %s without linking later blocks",
+    async (token) => {
+      using _fixture = setup();
+      await using screen = await renderText(
+        `- **"From ${token}"** appears in the header.\n\n- **Tests:** cover inheritance.\n\nThe deferred move continues on B.\n\nSee <a href="https://example.com">the link</a>.`,
+      );
+      const { container } = screen;
+      expect(container.querySelector("strong")?.textContent).toBe(`"From ${token}"`);
+      expect(linkTexts(container)).toEqual(["the link"]);
+      expect(container.querySelectorAll("li")).toHaveLength(2);
+      expect([...container.querySelectorAll("p")].map((p) => p.textContent)).toContain(
+        "The deferred move continues on B.",
+      );
+    },
+  );
+
+  it.each(["</a>  ", "<div>more</div>\n</a>"])(
+    "preserves a paired anchor closing in the raw block %s",
+    async (closing) => {
+      using _fixture = setup();
+      await using screen = await renderText(`See <a>label\n\n${closing}\n\nfinish`);
+      const { container } = screen;
+      expect(container.querySelector("p")?.textContent).toBe("See label");
+    },
+  );
+
+  it("preserves a paired anchor after comment-looking raw text", async () => {
+    using _fixture = setup();
+    await using screen = await renderText("See <a>label<script><!-- </script> --></a>");
+    const { container } = screen;
+    expect(container.querySelector("p")?.textContent).toBe("See label -->");
+  });
+
+  it.each(["<!-- </a> -->", '<div title="</a>">more</div>', '<script>"</a>"</script>'])(
+    "ignores apparent closing anchors inside %s",
+    async (html) => {
+      using _fixture = setup();
+      await using screen = await renderText(`Before <A>.\n\n${html}\n\nAfter.`);
+      const { container } = screen;
+      expect(container.querySelector("p")?.textContent).toBe("Before <A>.");
+      expect(container.querySelectorAll("a")).toHaveLength(0);
+    },
+  );
+
+  it("preserves paired HTML anchors, details, markdown links, and inline code", async () => {
+    using _fixture = setup();
+    await using screen = await renderText(
+      'Bare <a>label</a>, <a id="section"></a>, `<A>`, and [docs](https://example.com).\n\n<details><summary>More</summary>Details</details>',
+    );
+    const { container } = screen;
+    expect(linkTexts(container)).toEqual(["label", "", "docs"]);
+    expect(container.querySelector("code")?.textContent).toBe("<A>");
+    expect(container.querySelector("[data-markdown-details]")?.textContent).toContain("More");
+  });
+});
+
+describe("ChatMarkdown context references", () => {
+  it("renders text and image references through the chip renderer, with readable fallback", async () => {
+    using _fixture = setup();
+    const text =
+      "See [Terminal output](t3-context://v1/terminal/term-1) and ![Error image](t3-context://v1/image/img-1).";
+    await using screen = await render(
+      <ChatMarkdown
+        cwd={undefined}
+        text={text}
+        renderContextReference={({ kind, label }) => (
+          <button>
+            {kind}: {label}
+          </button>
+        )}
+      />,
+    );
+    const { container, rerender } = screen;
+    expect([...container.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      "terminal: Terminal output",
+      "image: Error image",
+    ]);
+    expect(container.querySelectorAll("img, a")).toHaveLength(0);
+    await rerender(<ChatMarkdown cwd={undefined} text={text} />);
+    expect(container.textContent).toBe("See Terminal output and Error image.");
+    expect(container.querySelectorAll("img, a, button")).toHaveLength(0);
+  });
+
+  it("reads formatted context labels through nested markup instead of the context id", async () => {
+    using _fixture = setup();
+    const seen: Array<string> = [];
+    await using _screen = await render(
+      <ChatMarkdown
+        cwd={undefined}
+        text="See [**Bold** `code`](t3-context://v1/terminal/term-1)."
+        renderContextReference={({ kind, label }) => {
+          seen.push(`${kind}: ${label}`);
+          return <button>{label}</button>;
+        }}
+      />,
+    );
+    expect(new Set(seen)).toEqual(new Set(["terminal: Bold code"]));
+  });
+});
+
 describe("Markdown fence previews", () => {
   it.each(["markdown"])(
     "switches a %s fence between source and rendered Markdown",
     async (language) => {
-      setup();
+      using _fixture = setup();
       const source = "# Release notes\n\nThis is **ready**.";
       const text = [`\`\`\`${language}`, source, "```"].join("\n");
       const message = (isStreaming: boolean) => (
@@ -246,6 +425,25 @@ describe("Markdown fence previews", () => {
           previewMarkdownFences
         />
       );
+
+      await using screen = await render(message(true));
+      const showPreview = screen.getByRole("button", { name: "Show rendered markdown" });
+      const heading = screen.getByRole("heading", { name: "Release notes" });
+      await expect.element(showPreview).not.toBeInTheDocument();
+
+      await screen.rerender(message(false));
+      await expect.element(heading).not.toBeInTheDocument();
+      await showPreview.click();
+      await expect.element(heading).toBeVisible();
+      expect(screen.container.querySelector("strong")?.textContent).toBe("ready");
+
+      using write = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined);
+      await screen.getByRole("button", { name: "Copy code" }).click();
+      expect(write).toHaveBeenCalledWith(source);
+
+      await screen.getByRole("button", { name: "Show markdown source" }).click();
+      await expect.element(heading).not.toBeInTheDocument();
+      await expect.element(showPreview).toBeVisible();
     },
   );
 });
@@ -273,7 +471,7 @@ describe("ChatMarkdown favicon privacy", () => {
 
 describe("ChatMarkdown details", () => {
   it("opens collapsed details by click, and by keyboard without losing focus", async () => {
-    setup();
+    using _fixture = setup();
     await using screen = await render(
       <ChatMarkdown
         cwd="/tmp/project"
@@ -490,7 +688,7 @@ describe("ChatMarkdown workspace file opens", () => {
   };
 
   it("opens a path from markdown rendered in another checkout under that checkout", async () => {
-    setup();
+    using _fixture = setup();
     const scratchThread = { ...threadRef, threadId: ThreadId.make("scratch-thread") };
     threadWorktrees.set(scratchThread.threadId, "/scratch/thread");
     filesystemMetadata.mockResolvedValue(AsyncResult.success({ entries: [{ kind: "file" }] }));
@@ -511,9 +709,146 @@ describe("ChatMarkdown workspace file opens", () => {
   });
 });
 
+describe("ChatMarkdown skill chips", () => {
+  it("shows the skill's details and opens its instructions", async () => {
+    using _fixture = setup();
+    const threadRef = {
+      environmentId: EnvironmentId.make("workspace"),
+      threadId: ThreadId.make("thread"),
+    };
+    await using screen = await renderText("Run $review now", {
+      threadRef,
+      skills: [
+        {
+          name: "review",
+          displayName: "Review",
+          description: "Reviews the current branch.",
+          path: "/skills/review/SKILL.md",
+          enabled: true,
+        },
+      ],
+    });
+    using openFile = vi
+      .spyOn(useRightPanelStore.getState(), "openFile")
+      .mockImplementation(() => {});
+
+    await userEvent.click(screen.getByRole("button", { name: "Skill Review. Show details" }));
+    await expect.element(page.getByText("Reviews the current branch.")).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "View instructions" }));
+
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(threadRef, "/skills/review/SKILL.md");
+    await expect.element(page.getByText("Reviews the current branch.")).not.toBeInTheDocument();
+  });
+
+  it("names a mentioned model as its provider does, without a thread", async () => {
+    using _fixture = setup();
+    await using screen = await renderText("Ask (model:codex/gpt-6.1), not model:openai/gpt-4o.", {
+      environmentId: EnvironmentId.make("models"),
+    });
+
+    await expect
+      .element(screen.getByRole("button", { name: "Model GPT-6.1. Show details" }))
+      .toBeVisible();
+    expect(buttonsLabelled(screen.container, "Model gpt-4o. Show details")).toEqual([]);
+    expect(screen.container.textContent).toBe("Ask (GPT-6.1), not model:openai/gpt-4o.");
+  });
+});
+
+describe("ChatMarkdown headings", () => {
+  it("keeps user-content in authored fragments distinct from the sanitizer prefix", async () => {
+    using _fixture = setup();
+    await using screen = await renderText(
+      "[Open deployment](#deployment)\n\n" +
+        "[Open user content deployment](#user-content-deployment)\n\n" +
+        "## Deployment\n\n## User Content Deployment",
+    );
+    const [deployment, userContentDeployment] = screen.container.querySelectorAll("h2");
+    using scrollDeployment = vi.spyOn(deployment!, "scrollIntoView");
+    using scrollUserContentDeployment = vi.spyOn(userContentDeployment!, "scrollIntoView");
+
+    await userEvent.click(screen.getByRole("link", { name: "Open deployment" }));
+    await userEvent.click(screen.getByRole("link", { name: "Open user content deployment" }));
+
+    expect(scrollDeployment).toHaveBeenCalledExactlyOnceWith({ block: "start" });
+    expect(scrollUserContentDeployment).toHaveBeenCalledExactlyOnceWith({ block: "start" });
+  });
+
+  it("keeps insight streaming, reference links, and heading anchors in one message", async () => {
+    using _fixture = setup();
+    const rule = "─".repeat(20);
+    const text = `## Setup\n\nBefore [source][src].\n\n★ Insight ${rule}\nA **streaming** note.`;
+    const message = (text: string, isStreaming: boolean) => (
+      <ChatMarkdown
+        cwd={undefined}
+        text={text}
+        renderInsights
+        lineBreaks
+        isStreaming={isStreaming}
+      />
+    );
+    await using screen = await render(message(text, true));
+    await expect.element(screen.getByRole("note")).toHaveTextContent("Insight A streaming note.");
+    await screen.rerender(
+      message(
+        `${text}\n${rule}\n\n## Setup\n\nAfter [source][src].\n\n[src]:\n  https://example.com`,
+        false,
+      ),
+    );
+    await expect.element(screen.getByRole("note")).toHaveTextContent("Insight A streaming note.");
+    expect([...screen.container.querySelectorAll("h2")].map((heading) => heading.id)).toEqual([
+      "user-content-setup",
+      "user-content-setup-1",
+    ]);
+    expect(
+      [...screen.container.querySelectorAll("a")].filter(
+        (link) => link.href === "https://example.com/",
+      ),
+    ).toHaveLength(2);
+    await expect.element(screen.getByRole("note")).not.toHaveTextContent("After");
+  });
+
+  it("exposes headings below the host heading without changing their tags", async () => {
+    using _fixture = setup();
+    await using screen = await renderText("# Top\n\n## Section\n\n###### Fine print", {
+      headingLevelOffset: 3,
+    });
+    const { container } = screen;
+    expect(
+      [...container.querySelectorAll("h1, h2, h6")].map((heading) => [
+        heading.tagName,
+        heading.getAttribute("aria-level"),
+      ]),
+    ).toEqual([
+      ["H1", "4"],
+      ["H2", "5"],
+      ["H6", "6"],
+    ]);
+    await using flatScreen = await renderText("# Top");
+    const { container: flat } = flatScreen;
+    expect(flat.querySelector("h1")?.hasAttribute("aria-level")).toBe(false);
+  });
+
+  it("never gives two headings the same id, even when a suffix matches another heading", async () => {
+    using _fixture = setup();
+    await using screen = await renderText(
+      '## Setup\n\n## Setup\n\n## Setup-1\n\n<h2 id="install-1">Pinned</h2>\n\n## Install\n\n## Install',
+      { parseRawHtml: true },
+    );
+    const { container } = screen;
+    expect([...container.querySelectorAll("h2")].map((heading) => heading.id)).toEqual([
+      "user-content-setup",
+      "user-content-setup-1",
+      "user-content-setup-1-1",
+      "user-content-install-1",
+      "user-content-install",
+      "user-content-install-2",
+    ]);
+  });
+});
+
 describe("ChatMarkdown model mentions", () => {
   it("renders a model mention in a table cell as a chip, as in a paragraph", async () => {
-    setup();
+    using _fixture = setup();
     await using screen = await renderText(
       "Use model:codex/gpt-6.1 here.\n\n| Delegate | Score |\n| --- | --- |\n| model:codex/gpt-6.1 | 9.5/10 |",
       { environmentId: EnvironmentId.make("models") },
@@ -565,7 +900,7 @@ describe("ChatMarkdown inline code selection", () => {
   });
 
   it("selects the whole line on triple-click beside a desktop-draggable inline-code file chip", async () => {
-    setup();
+    using _fixture = setup();
     // Desktop on macOS and Windows makes local file chips draggable for native file drags.
     nativeFileDrag.enabled = true;
     filesystemMetadata.mockResolvedValue(AsyncResult.success({ entries: [{ kind: "file" }] }));
@@ -758,7 +1093,7 @@ describe("ChatMarkdown copy", () => {
       text,
       cells,
     }) => {
-      setup();
+      using _fixture = setup();
       await using screen = await renderText(source);
       const cellNode = (shown: string) => {
         const cell = [...screen.container.querySelectorAll("th, td, p")].find(
@@ -883,31 +1218,36 @@ describe("ChatMarkdown Windows file links", () => {
   });
 });
 
-describe("ChatMarkdown copy of line breaks", () => {
-  it.each([{ text: "first line\nsecond line", user: true }])(
-    "copies each line break once: $text",
-    async ({ text, user }) => {
-      setup();
-      await using screen = await renderText(
-        text,
-        user
-          ? {
-              className: "user-message-markdown",
-              lineBreaks: true,
-              parseRawHtml: false,
-              extensions: { userMessage: true, leadingWhitespace: true },
-            }
-          : undefined,
-      );
-      const range = document.createRange();
-      range.selectNodeContents(screen.container);
-      const selection = window.getSelection()!;
-      selection.removeAllRanges();
-      selection.addRange(range);
+describe("ChatMarkdown skill chips", () => {
+  it("updates digit-leading skill labels when discovered skills change", async () => {
+    using _fixture = setup();
+    const text = "Use $2spec with a $20k budget.";
+    await using screen = await render(<ChatMarkdown cwd="/tmp/project" text={text} />);
+    const { container, rerender } = screen;
+    expect(container.textContent).not.toContain("2Spec");
 
-      expect(chatMarkdownClipboardPayload(selection)?.text).toBe("first line\nsecond line");
-    },
-  );
+    await rerender(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={text}
+        skills={[
+          { name: "2spec", displayName: "2Spec", path: "/synthetic/2spec/SKILL.md", enabled: true },
+          {
+            name: "20k",
+            displayName: "MoneySkill",
+            path: "/synthetic/20k/SKILL.md",
+            enabled: true,
+          },
+        ]}
+      />,
+    );
+    expect(container.textContent).toContain("2Spec");
+    expect(container.textContent).toContain("$20k budget");
+    expect(container.textContent).not.toContain("MoneySkill");
+
+    await rerender(<ChatMarkdown cwd="/tmp/project" text={text} skills={[]} />);
+    expect(container.textContent).not.toContain("2Spec");
+  });
 });
 
 describe("ChatMarkdown file citations", () => {
@@ -1293,6 +1633,33 @@ describe("ChatMarkdown thread find", () => {
       expect(
         segments.reduce((sum, segment) => sum + countThreadSearchOccurrences(segment, query), 0),
       ).toBe(count);
+    },
+  );
+});
+
+describe("ChatMarkdown copy of line breaks", () => {
+  it.each([{ text: "first line\nsecond line", user: true }])(
+    "copies each line break once: $text",
+    async ({ text, user }) => {
+      using _fixture = setup();
+      await using screen = await renderText(
+        text,
+        user
+          ? {
+              className: "user-message-markdown",
+              lineBreaks: true,
+              parseRawHtml: false,
+              extensions: { userMessage: true, leadingWhitespace: true },
+            }
+          : undefined,
+      );
+      const range = document.createRange();
+      range.selectNodeContents(screen.container);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+
+      expect(chatMarkdownClipboardPayload(selection)?.text).toBe("first line\nsecond line");
     },
   );
 });

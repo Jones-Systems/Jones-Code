@@ -151,7 +151,7 @@ export function RoutingDiagnostics({
             </p>
           ) : null}
           {data.unavailable.length > 0 ? (
-            <ul className="m-0 list-none space-y-1 p-0" aria-label={gt("Not shown")}>
+            <ul className="m-0 list-none space-y-1 p-0" aria-label={gt`Not shown`}>
               {/* A repeated token adds nothing and would repeat a key, so each shows once. */}
               {[...new Set(data.unavailable)].map((token) => (
                 <li key={token} className="wrap-anywhere">

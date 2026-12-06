@@ -40,7 +40,7 @@ const EXTRA_PAGE_NETWORK_EVENTS: ReadonlySet<string> = new Set([
 ]);
 const EXTRA_PAGE_RUNTIME_EVENTS: ReadonlySet<string> = new Set(["Runtime.consoleAPICalled"]);
 
-interface CdpCommand {
+export interface CdpCommand {
   readonly id: number;
   readonly method: string;
   readonly params?: Record<string, unknown>;
@@ -344,6 +344,21 @@ export function createCdpRelayConnection(
         return;
       }
       if (!isCommand(command)) return;
+      const routeKind =
+        command.sessionId === undefined || sessions.get(command.sessionId) === "browser"
+          ? "browser"
+          : "page";
+      const decision = policy?.(command, routeKind);
+      if (decision?.type === "deny") {
+        send({
+          id: command.id,
+          error: { code: -32000, message: decision.message },
+          ...(command.sessionId === undefined ? {} : { sessionId: command.sessionId }),
+        });
+        return;
+      }
+      const checked =
+        decision?.type === "rewrite" ? { ...command, params: decision.params } : command;
       const initializesPage =
         !initialized &&
         initialization === undefined &&
@@ -354,10 +369,10 @@ export function createCdpRelayConnection(
           releaseInitialization = resolve;
         });
       const run = () =>
-        command.sessionId === undefined || sessions.get(command.sessionId) === "browser"
-          ? browserCommand(command)
+        routeKind === "browser"
+          ? browserCommand(checked)
           : pageCommand(
-              command,
+              checked,
               initializesPage
                 ? () => {
                     if (!closed) initialEvents = [];

@@ -643,29 +643,29 @@ function InstallStatusPlan({
       : (gateIssue?.title ?? view.summary);
   // The page banner names the plan, so a closed plan's date moves from its summary to its title.
   const bannerTitle = view.preview
-    ? gt("Available update")
+    ? gt`Available update`
     : view.archived
       ? lastUpdateLabel(plan.dismissedAt ?? plan.supersededAt ?? plan.createdAt).replace(
           /^Last update/,
-          gt("Update"),
+          gt`Update`,
         )
-      : gt("Current update");
+      : gt`Current update`;
   const bannerSummary = view.archived && plan.cancelled !== true ? undefined : summary;
   const laptopRunning = {
     version: snapshot.native.laptop.activeVersion ?? snapshot.desktop?.currentVersion,
     source: snapshot.native.laptop.activeSource ?? snapshot.desktop?.jones?.installedSource?.sha,
   };
   const laptopDetails: TechnicalDetail[] = [
-    { label: gt("Environment ID"), value: laptopId },
+    { label: gt`Environment ID`, value: laptopId },
     ...(laptopOperation === undefined
       ? []
-      : [{ label: gt("Operation ID"), value: laptopOperation.operationId }]),
+      : [{ label: gt`Operation ID`, value: laptopOperation.operationId }]),
     ...(laptopOperation?.result?.code === undefined
       ? []
-      : [{ label: gt("Status code"), value: laptopOperation.result.code }]),
+      : [{ label: gt`Status code`, value: laptopOperation.result.code }]),
     ...buildDetails(laptopRunning, plan.target, gt),
     {
-      label: gt("Last heard"),
+      label: gt`Last heard`,
       value: formatHeard(Date.parse(snapshot.native.laptop.observedAt), gt),
       copy: false,
     },
@@ -739,7 +739,7 @@ function InstallStatusPlan({
     <Button
       variant={page ? "default" : "ghost"}
       size={page ? "sm" : "micro"}
-      aria-label={gt("Done with update plan")}
+      aria-label={gt`Done with update plan`}
       disabled={pending.has("dismiss")}
       onClick={() => void perform("dismiss", () => finishPlan(plan.planId, plan.revision, binding))}
     >
@@ -797,7 +797,7 @@ function InstallStatusPlan({
         ];
   return (
     <section
-      aria-label={gt("Install status")}
+      aria-label={gt`Install status`}
       data-install-status
       data-install-layout={layout}
       data-plan-id={plan.planId}
@@ -869,7 +869,7 @@ function InstallStatusPlan({
                 {plan.target.version}
               </span>
               <TechnicalDetails
-                label={gt("Technical details for the target build")}
+                label={gt`Technical details for the target build`}
                 details={buildDetails({}, plan.target, gt)}
               />
             </p>
@@ -907,7 +907,7 @@ function InstallStatusPlan({
                     <Button
                       variant="ghost-muted"
                       size="icon-micro"
-                      aria-label={gt("Open Install status full view")}
+                      aria-label={gt`Open Install status full view`}
                       data-install-expand
                       onClick={onExpand}
                     />
@@ -1058,12 +1058,12 @@ function InstallStatusPlan({
                   disabled={editing}
                   onClick={returnToOverview}
                   aria-expanded
-                  aria-label={gt("Laptop update details")}
+                  aria-label={gt`Laptop update details`}
                 >
                   <T>Laptop</T>
                 </button>
                 <TechnicalDetails
-                  label={gt("Technical details for Laptop")}
+                  label={gt`Technical details for Laptop`}
                   details={laptopDetails}
                 />
                 <StatusBadge tone={laptopSummary.tone} className="ml-auto" data-row-status="">
@@ -1295,9 +1295,9 @@ function InstallStatusPlan({
               const included = selected.has(environmentId) && !(editing && choice.recoveryHeld);
               const rowSummary: StatusSummary = editing
                 ? included
-                  ? { tone: "info", headline: gt("Included") }
+                  ? { tone: "info", headline: gt`Included` }
                   : // The reason shows below the row, linked to the checkbox.
-                    { tone: "neutral", headline: gt("Not in plan") }
+                    { tone: "neutral", headline: gt`Not in plan` }
                 : summaries.get(environmentId)!;
               const timer =
                 !editing && !silent && row?.attemptText === undefined && row?.progress?.active
@@ -1432,32 +1432,32 @@ function InstallStatusPlan({
               const checkboxDisabled =
                 choice.locked || (!included && choice.selection === undefined);
               const shownSummary: StatusSummary = focusedAttempt
-                ? { tone: "warning", headline: gt("Needs review"), detail: gt("Recovery pending") }
+                ? { tone: "warning", headline: gt`Needs review`, detail: gt`Recovery pending` }
                 : rowSummary;
               const deviceDetails: TechnicalDetail[] = [
-                { label: gt("Device"), value: choice.fullLabel },
-                { label: gt("Environment ID"), value: environmentId },
+                { label: gt`Device`, value: choice.fullLabel },
+                { label: gt`Environment ID`, value: environmentId },
                 ...(operationId === undefined
                   ? []
-                  : [{ label: gt("Operation ID"), value: operationId }]),
+                  : [{ label: gt`Operation ID`, value: operationId }]),
                 ...(receipt?.code === undefined
                   ? []
-                  : [{ label: gt("Status code"), value: receipt.code }]),
+                  : [{ label: gt`Status code`, value: receipt.code }]),
                 {
-                  label: gt("Plan membership"),
+                  label: gt`Plan membership`,
                   value:
                     member === undefined
-                      ? gt("Not in this plan")
+                      ? gt`Not in this plan`
                       : member.membership === "removed"
                         ? member.operations.length === 0
-                          ? gt("Removed before starting")
-                          : gt("Removed", { $context: "plan membership" })
-                        : gt("Selected", { $context: "plan membership" }),
+                          ? gt`Removed before starting`
+                          : gt({ context: "plan membership" })`Removed`
+                        : gt({ context: "plan membership" })`Selected`,
                   copy: false,
                 },
                 ...(row === undefined
                   ? []
-                  : [{ label: gt("Plan step"), value: row.phase, copy: false }]),
+                  : [{ label: gt`Plan step`, value: row.phase, copy: false }]),
                 ...buildDetails(
                   {
                     version: device?.observation.state?.currentVersion,
@@ -1470,7 +1470,7 @@ function InstallStatusPlan({
                   ? []
                   : [
                       {
-                        label: gt("Last heard"),
+                        label: gt`Last heard`,
                         value: formatHeard(choice.heardAt, gt),
                         copy: false,
                       },
@@ -1479,11 +1479,11 @@ function InstallStatusPlan({
               const includeCheckbox = editing ? (
                 <UnavailableAction
                   reason={checkboxDisabled ? choice.reason : undefined}
-                  label={gt("Include {label}", { label })}
+                  label={gt`Include ${{ label }}`}
                   descriptionId={`${descriptionId}-${environmentId}`}
                 >
                   <Checkbox
-                    aria-label={gt("Include {label}", { label })}
+                    aria-label={gt`Include ${{ label }}`}
                     checked={included}
                     disabled={checkboxDisabled}
                     aria-describedby={
@@ -1567,7 +1567,7 @@ function InstallStatusPlan({
                       (view.archived && operationId !== undefined)
                     ? "Check update outcome"
                     : "Refresh now";
-              const voidLabel = setupUnconfirmed ? gt("Void old setup") : gt("Void old request");
+              const voidLabel = setupUnconfirmed ? gt`Void old setup` : gt`Void old request`;
               if (open)
                 return (
                   <li
@@ -1584,7 +1584,7 @@ function InstallStatusPlan({
                         type="button"
                         className={cn(detailNameClass, !included && "text-muted-foreground")}
                         disabled={pending.has("edit")}
-                        aria-label={gt("{label} update details", { label })}
+                        aria-label={gt`${{ label }} update details`}
                         aria-expanded
                         data-held={(focusedAttempt ? attemptHeld : held) || undefined}
                         onClick={() => {
@@ -1595,7 +1595,7 @@ function InstallStatusPlan({
                         {label}
                       </button>
                       <TechnicalDetails
-                        label={gt("Technical details for {label}", { label })}
+                        label={gt`Technical details for ${{ label }}`}
                         details={deviceDetails}
                       />
                       {statusBadge}
@@ -1639,11 +1639,10 @@ function InstallStatusPlan({
                               <option key={item.operationId} value={item.operationId}>
                                 {messages(
                                   item.step === "directive"
-                                    ? msg("Setup · {operationId}")
+                                    ? msg`Setup · ${{ operationId: item.operationId }}`
                                     : item.step === "download"
-                                      ? msg("Download · {operationId}")
-                                      : msg("Install · {operationId}"),
-                                  { operationId: item.operationId },
+                                      ? msg`Download · ${{ operationId: item.operationId }}`
+                                      : msg`Install · ${{ operationId: item.operationId }}`,
                                 )}
                               </option>
                             ))}
@@ -1677,9 +1676,7 @@ function InstallStatusPlan({
                           <p className="text-foreground">
                             {setupUnconfirmed
                               ? view.archived
-                                ? gt(
-                                    "Check whether this old setup ever ran, or void it so a delayed copy can never apply later.",
-                                  )
+                                ? gt`Check whether this old setup ever ran, or void it so a delayed copy can never apply later.`
                                 : "The host has yet to confirm its update setup. The plan is still at setup for this device."
                               : receipt?.code === "cleanup-unconfirmed"
                                 ? "Inspect cleanup to check whether the disk image from this attempt is still attached."
@@ -1721,8 +1718,8 @@ function InstallStatusPlan({
                         {operation?.directiveFence === undefined ? null : (
                           <p>
                             {operation.directiveFence.outcome === "fenced"
-                              ? gt("The old setup is void. The device will never apply it.")
-                              : gt("The host confirmed that a later setup replaced the old one.")}
+                              ? gt`The old setup is void. The device will never apply it.`
+                              : gt`The host confirmed that a later setup replaced the old one.`}
                           </p>
                         )}
                         {cleanup !== null ? (
@@ -1744,7 +1741,7 @@ function InstallStatusPlan({
                           {inspectKey !== null && cleanupTarget !== undefined && canInspect ? (
                             <UnavailableAction
                               reason={cleanupReason}
-                              label={gt("Inspect cleanup")}
+                              label={gt`Inspect cleanup`}
                               descriptionId={`${recoveryDescription}-cleanup`}
                             >
                               <Button
@@ -1780,7 +1777,7 @@ function InstallStatusPlan({
                           cleanup?.inspection.recoveryToken !== undefined ? (
                             <UnavailableAction
                               reason={cleanupReason}
-                              label={gt("Recover cleanup")}
+                              label={gt`Recover cleanup`}
                               descriptionId={`${recoveryDescription}-cleanup`}
                             >
                               <Button
@@ -1861,7 +1858,7 @@ function InstallStatusPlan({
                           {stopAvailable && operationId !== undefined ? (
                             <UnavailableAction
                               reason={stopReason}
-                              label={gt("Stop download on {label}", { label })}
+                              label={gt`Stop download on ${{ label }}`}
                               descriptionId={`${recoveryDescription}-stop`}
                             >
                               <Button
@@ -1941,8 +1938,8 @@ function InstallStatusPlan({
                                 {pending.has(`${environmentId}:abandon`)
                                   ? "Abandoning update…"
                                   : abandonTarget.resume
-                                    ? gt("Resume abandonment")
-                                    : gt("Abandon update")}
+                                    ? gt`Resume abandonment`
+                                    : gt`Abandon update`}
                               </Button>
                             </UnavailableAction>
                           ) : null}
@@ -2019,7 +2016,7 @@ function InstallStatusPlan({
                             disabled={pending.has("edit")}
                           />
                         }
-                        aria-label={gt("{label} update details", { label })}
+                        aria-label={gt`${{ label }} update details`}
                         aria-expanded={false}
                         data-held={(focusedAttempt ? attemptHeld : held) || undefined}
                         onClick={() => {
@@ -2148,7 +2145,7 @@ function HistoryNavigation({
       aria-label="Update plan history"
     >
       {page ? (
-        <nav aria-label={gt("Update plans")} className="flex flex-wrap items-center gap-1">
+        <nav aria-label={gt`Update plans`} className="flex flex-wrap items-center gap-1">
           {hasCurrent ? (
             <ViewTab
               label={currentLabel}
@@ -2159,10 +2156,10 @@ function HistoryNavigation({
           ) : null}
           {last !== null ? (
             <ViewTab
-              label={gt("Last update")}
+              label={gt`Last update`}
               selected={lastShown && showLast}
               page
-              badge={last.cancelled === true ? gt("Canceled") : undefined}
+              badge={last.cancelled === true ? gt`Canceled` : undefined}
               onClick={() => select(last.planId)}
             />
           ) : null}
@@ -2226,12 +2223,12 @@ function HistoryNavigation({
                   </span>
                   <span className="block">
                     {pending.length === 0
-                      ? gt("nothing pending")
-                      : gt("needs review on {devices}", { devices: pending.join(", ") })}
+                      ? gt`nothing pending`
+                      : gt`needs review on ${{ devices: pending.join(", ") }}`}
                   </span>
                 </span>
                 <StatusBadge tone={pending.length === 0 ? "success" : "warning"}>
-                  {pending.length === 0 ? gt("Settled") : gt("Needs review")}
+                  {pending.length === 0 ? gt`Settled` : gt`Needs review`}
                 </StatusBadge>
               </button>
             );
@@ -2264,18 +2261,15 @@ function HistoryNavigation({
                     </T>
                   </span>
                   <TechnicalDetails
-                    label={gt("Technical details for the {label} {action} request", {
-                      label,
-                      action: entry.command.action,
-                    })}
+                    label={gt`Technical details for the ${{ label }} ${{ action: entry.command.action }} request`}
                     details={[
-                      { label: gt("Operation ID"), value: entry.operationId ?? id },
-                      { label: gt("Command ID"), value: id },
-                      { label: gt("Environment ID"), value: entry.command.environmentId },
-                      { label: gt("Target source"), value: entry.command.targetSource },
+                      { label: gt`Operation ID`, value: entry.operationId ?? id },
+                      { label: gt`Command ID`, value: id },
+                      { label: gt`Environment ID`, value: entry.command.environmentId },
+                      { label: gt`Target source`, value: entry.command.targetSource },
                       ...(entry.code === undefined
                         ? []
-                        : [{ label: gt("Status code"), value: entry.code }]),
+                        : [{ label: gt`Status code`, value: entry.code }]),
                     ]}
                   />
                 </p>
@@ -2373,12 +2367,10 @@ function buildDetails(
   return [
     ...(running.version === undefined
       ? []
-      : [{ label: gt("Running build"), value: running.version }]),
-    ...(running.source === undefined
-      ? []
-      : [{ label: gt("Running source"), value: running.source }]),
-    { label: gt("Target build"), value: target.version },
-    { label: gt("Target source"), value: target.sourceSha },
+      : [{ label: gt`Running build`, value: running.version }]),
+    ...(running.source === undefined ? [] : [{ label: gt`Running source`, value: running.source }]),
+    { label: gt`Target build`, value: target.version },
+    { label: gt`Target source`, value: target.sourceSha },
   ];
 }
 
@@ -2392,7 +2384,7 @@ function formatHeard(at: number, gt: ReturnType<typeof useGT>) {
         minute: "2-digit",
         second: "2-digit",
       }).format(new Date(at))
-    : gt("Unknown", { $context: "time last heard" });
+    : gt({ context: "time last heard" })`Unknown`;
 }
 
 /** The second line of a row, or a detail card's primary status: plain context and its timer. */
@@ -2513,45 +2505,39 @@ function RecoveryHelp({
     ...(setupCheck
       ? [
           {
-            title: gt("Check setup status"),
-            text: gt("asks the device whether that old setup ever ran. It changes nothing."),
+            title: gt`Check setup status`,
+            text: gt`asks the device whether that old setup ever ran. It changes nothing.`,
           },
         ]
       : []),
     ...(outcomeCheck
       ? [
           {
-            title: gt("Check update outcome"),
-            text: gt("reads what the device recorded for this attempt. It changes nothing."),
+            title: gt`Check update outcome`,
+            text: gt`reads what the device recorded for this attempt. It changes nothing.`,
           },
         ]
       : []),
     ...(voidAction === "setup"
       ? [
           {
-            title: gt("Void old setup"),
-            text: gt(
-              "tells the device to reject that old, unconfirmed setup, or confirms it already moved past it. That settles this attempt so it no longer blocks new updates.",
-            ),
+            title: gt`Void old setup`,
+            text: gt`tells the device to reject that old, unconfirmed setup, or confirms it already moved past it. That settles this attempt so it no longer blocks new updates.`,
           },
         ]
       : voidAction === "request"
         ? [
             {
-              title: gt("Void old request"),
-              text: gt(
-                "tells the device never to start that old request, or returns what it already recorded. That settles this attempt so it no longer blocks new updates.",
-              ),
+              title: gt`Void old request`,
+              text: gt`tells the device never to start that old request, or returns what it already recorded. That settles this attempt so it no longer blocks new updates.`,
             },
           ]
         : []),
     ...(cleanup
       ? [
           {
-            title: gt("Inspect cleanup"),
-            text: gt(
-              "looks for a leftover disk image from this attempt. Recover cleanup releases the hold only after inspection proves it is safe.",
-            ),
+            title: gt`Inspect cleanup`,
+            text: gt`looks for a leftover disk image from this attempt. Recover cleanup releases the hold only after inspection proves it is safe.`,
           },
         ]
       : []),

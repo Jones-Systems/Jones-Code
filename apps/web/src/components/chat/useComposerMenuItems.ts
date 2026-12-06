@@ -36,7 +36,11 @@ import {
 } from "@t3tools/client-runtime/providerSkills";
 import { searchProviderSkills } from "../../providerSkillSearch";
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
-import { useEnvironmentIdentities, useEnvironmentMachines } from "~/state/environments";
+import {
+  useConnectedEnvironmentIds,
+  useEnvironmentIdentities,
+  useEnvironmentMachines,
+} from "~/state/environments";
 import { offersLinkedEnvironmentsAtom } from "~/state/peerLinks";
 import {
   pullRequestEnvironment,
@@ -128,8 +132,15 @@ export function useComposerMenuItems({
   const isPathTrigger = composerTriggerKind === "path";
   const environmentThreadShells = useVisibleThreadShells(isPathTrigger);
   const projects = useProjects();
-  // Mounts older settled threads matching the mention, here and on linked machines, which shells
-  // may leave out.
+  // The client can capture context from the environments it can browse.
+  const environmentIdentities = useEnvironmentIdentities();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const referenceEnvironments = new Map([
+    ...linkedEnvironments,
+    ...environmentIdentities
+      .filter((identity) => connectedEnvironmentIds.includes(identity.environmentId))
+      .map((identity) => [identity.environmentId, identity.label] as const),
+  ]);
   useThreadSearch(
     isPathTrigger ? [...new Set([environmentId, ...connectedEnvironmentIds])] : [],
     pathTriggerQuery,

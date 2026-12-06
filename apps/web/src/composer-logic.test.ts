@@ -15,7 +15,6 @@ import {
   detectComposerTrigger,
   expandCollapsedComposerCursor,
 } from "./composer-logic";
-import { carryDisplacedCustomAnswerIntoPrompt } from "./pendingUserInput";
 import { formatTerminalContextReference } from "./lib/terminalContext";
 
 const terminalReference = formatTerminalContextReference({

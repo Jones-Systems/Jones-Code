@@ -1,0 +1,29 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "owner-ui-choices",
+  "jonesOwnedPaths": [
+    "apps/web/src/jones/navigation/navigationEntries.ts",
+    "apps/web/src/jones/navigation/navigationEntries.test.ts",
+    "apps/web/src/jones/settings/mcpToolsAvailability.ts",
+    "apps/web/src/jones/settings/mcpToolsAvailability.test.ts",
+    "apps/web/src/jones/workstreams/sendAndAdvance.ts",
+    "apps/web/src/jones/workstreams/sendAndAdvance.test.ts",
+    "apps/desktop/src/jones/sshRunner.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/workstreams/sendAndAdvance.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/SettingsPanels.tsx",
+      "to": "apps/web/src/jones/sidebarAppearance/boardAppearanceRestore.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/useAvailableSettingsSearchItems.ts",
+      "to": "apps/web/src/jones/settings/mcpToolsAvailability.ts"
+    }
+  ]
+}

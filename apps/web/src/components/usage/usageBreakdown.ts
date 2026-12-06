@@ -97,7 +97,12 @@ export function tokenTypeSegments(
       color: TYPE_COLORS.input,
     },
     { label: msg("Cache read"), value: tokens.cachedInputTokens, color: TYPE_COLORS.cacheRead },
-    { label: msg("Cache write"), value: tokens.cacheCreationTokens, color: TYPE_COLORS.cacheWrite },
+    {
+      label: msg("Cache write"),
+      value: tokens.cacheCreationTokens,
+      color: TYPE_COLORS.cacheWrite,
+      zeroLabel: "0 reported",
+    },
     { label: msg("Output"), value: tokens.outputTokens, color: TYPE_COLORS.output },
   ];
 }

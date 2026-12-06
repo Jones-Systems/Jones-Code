@@ -117,8 +117,8 @@ function CustomSnoozeDialog({ subject }: { subject: Request["subject"] }) {
             </DialogTitle>
             <DialogDescription>
               {subject === "workstream"
-                ? gt("Choose when this Workstream returns to your sidebar.")
-                : gt("Choose when snoozed threads return to your inbox.")}
+                ? gt`Choose when this Workstream returns to your sidebar.`
+                : gt`Choose when snoozed threads return to your inbox.`}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>

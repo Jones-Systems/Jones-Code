@@ -2,7 +2,7 @@ import { EnvironmentId, ThreadId, type OrchestrationV2ThreadShell } from "@t3too
 import * as Cause from "effect/Cause";
 import { expect, it, vi } from "vite-plus/test";
 
-import { render, type Screen } from "../../../test/render";
+import { render, type Screen, act } from "../../../test/render";
 
 const { read, toast } = vi.hoisted(() => ({
   read: vi.fn<(input: unknown) => Promise<unknown>>(),
@@ -95,4 +95,26 @@ it("opens a remote parent this client has not loaded", async () => {
   await parentRow(screen).click();
   await vi.waitFor(() => expect(screen.router?.state.location.pathname).toBe(parentPath));
   expect(toast).not.toHaveBeenCalled();
+});
+const deleted = { _tag: "Success", value: {} };
+
+it("leaves the user where they went when the parent read answers late", async () => {
+  let answerLate!: (reply: unknown) => void;
+  const late = new Promise((resolve) => {
+    answerLate = resolve;
+  });
+  await using screen = await renderChild(late, deleted);
+  await parentRow(screen).click();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  await screen.router?.navigate({ to: "/new" });
+  await act(async () => {
+    answerLate(live);
+    await late;
+  });
+  expect(toast).not.toHaveBeenCalled();
+  expect(screen.router?.latestLocation.pathname).toBe("/new");
+  await parentRow(screen).click();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledOnce());
+  expect(screen.router?.latestLocation.pathname).toBe("/new");
 });

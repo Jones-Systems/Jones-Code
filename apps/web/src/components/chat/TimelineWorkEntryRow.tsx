@@ -526,12 +526,10 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     showWarningIndicator || showDestructiveRowStyle
       ? undefined
       : (workEntry.toolIcon ?? workEntry.toolSource?.icon ?? serverIcon);
+  const questionDefinitions = item?.type === "user_input_request" ? item.questions : undefined;
   const answerPreview =
     workEntry.questionAnswer && hasQuestionAnswer(workEntry.questionAnswer)
-      ? getQuestionAnswerPreview(
-          workEntry.questionAnswer,
-          userInputRequestQuestions(workEntry.structuredPayload),
-        )
+      ? getQuestionAnswerPreview(workEntry.questionAnswer, questionDefinitions)
       : null;
   const viewedImagePath = workEntryViewedImagePath(workEntry);
   const payload = workEntry.structuredPayload;
@@ -811,10 +809,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
         </WorkLogDetails>
       ) : null}
       {expanded && workEntry.questionAnswer ? (
-        <QuestionAnswerHistory
-          answer={workEntry.questionAnswer}
-          questions={userInputRequestQuestions(workEntry.structuredPayload)}
-        />
+        <QuestionAnswerHistory answer={workEntry.questionAnswer} questions={questionDefinitions} />
       ) : null}
       {expanded && isReasoning ? <ReasoningTraceContent entries={[workEntry]} /> : null}
       {expanded &&
@@ -885,7 +880,7 @@ function QuestionAnswerHistory({
       ].map((questionId) => {
         const answerText = getQuestionAnswerText(
           answer.answers[questionId],
-          questions?.find((question) => question.id === questionId),
+          optionsByQuestionId?.get(questionId),
         );
         return (
           <div key={questionId} className="space-y-1">

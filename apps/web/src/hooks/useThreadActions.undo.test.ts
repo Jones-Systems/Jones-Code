@@ -275,6 +275,31 @@ describe("delete navigation", () => {
 });
 
 describe("settle and snooze Undo", () => {
+  it("uses local Undo when the restore capability is cached while offline", async () => {
+    exactSettle.supported = true;
+    await useThreadActions().settleThread(target);
+    expect(commands.settle).toHaveBeenCalledExactlyOnceWith({
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId },
+    });
+    await currentUndo()();
+    expect(commands.unsettle).toHaveBeenCalledOnce();
+    expect(exactSettle.restore).not.toHaveBeenCalled();
+  });
+
+  it("uses the accepted command identity when online", async () => {
+    exactSettle.connected = true;
+    exactSettle.supported = true;
+    await useThreadActions().settleThread(target);
+    const commandId = commands.settle.mock.calls[0]?.[0].input.commandId;
+    expect(commandId).toEqual(expect.any(String));
+    await currentUndo()();
+    expect(exactSettle.restore).toHaveBeenCalledExactlyOnceWith(target, commandId, {
+      settleWasNoop: false,
+    });
+    expect(commands.unsettle).not.toHaveBeenCalled();
+  });
+
   it("re-pins and re-snoozes a thread that settling had cleared", async () => {
     const snoozedUntil = "2030-01-01T09:00:00.000Z";
     threadShell.pinnedAt = "2026-01-01T00:00:00.000Z";

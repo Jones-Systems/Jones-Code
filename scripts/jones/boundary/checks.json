@@ -6808,6 +6808,22 @@
         "vp run --filter @t3tools/contracts --filter @t3tools/client-runtime --filter t3 --filter @t3tools/web --filter @t3tools/mobile --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-owner-ui-choices",
+      "tests": [
+        "apps/web/src/jones/navigation/navigationEntries.test.ts",
+        "apps/web/src/jones/settings/mcpToolsAvailability.test.ts",
+        "apps/web/src/jones/workstreams/sendAndAdvance.test.ts",
+        "apps/web/src/jones/sidebarAppearance/boardAppearanceRestore.browser.test.tsx",
+        "apps/desktop/src/jones/sshRunner.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/navigation/navigationEntries.test.ts apps/web/src/jones/settings/mcpToolsAvailability.test.ts apps/web/src/jones/workstreams/sendAndAdvance.test.ts apps/desktop/src/jones/sshRunner.test.ts --maxWorkers=1 --no-file-parallelism",
+        "cd apps/web && vp test run --project browser src/jones/sidebarAppearance/boardAppearanceRestore.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }

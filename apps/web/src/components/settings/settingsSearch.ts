@@ -10,7 +10,7 @@ import {
 } from "@t3tools/client-runtime/source-control-clients";
 import { DEFAULT_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import * as Schema from "effect/Schema";
-import { mFallback, msg, useMessages, type Msg } from "gt-react";
+import { mFallback, msg, useMessages, type Msg, decodeMsg } from "gt-react";
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import type { MessageResolver } from "../../i18n/messages";
@@ -65,8 +65,8 @@ export interface SettingsSearchItem {
   readonly windowsOnly?: boolean;
   readonly releaseChannelOnly?: boolean;
   readonly secretProvidersOnly?: boolean;
-  /** Shown only where the Labs MCP gateway is on. */
-  readonly mcpGatewayOnly?: boolean;
+  /** Shown only where some environment can manage MCP servers, whether or not the Labs MCP gateway is on. */
+  readonly mcpToolsOnly?: boolean;
   readonly cloudOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
@@ -99,7 +99,7 @@ export interface SettingsSearchAvailability {
   readonly hasTextGeneratorsEnvironment?: boolean;
   readonly hasPrimaryEnvironment?: boolean;
   readonly hasSecretProvidersEnvironment?: boolean;
-  readonly hasMcpGatewayEnvironment?: boolean;
+  readonly hasMcpToolsEnvironment?: boolean;
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
@@ -203,14 +203,15 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
 
 /**
  * Sidebar groups. Secrets shows only when some environment's server enables secret providers, and
- * Tools only when some environment has the Labs MCP gateway on.
+ * Tools only when some environment's server config is known: MCP server management does not
+ * need the Labs MCP gateway, which only governs T3-held sign-ins.
  */
 export function settingsNavGroups(
   hasSecretProvidersEnvironment: boolean,
-  hasMcpGatewayEnvironment: boolean,
+  hasMcpToolsEnvironment: boolean,
 ) {
   return NAV_GROUPS_BY_AVAILABILITY[
-    `${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpGatewayEnvironment ? 1 : 0}`
+    `${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpToolsEnvironment ? 1 : 0}`
   ]!;
 }
 
@@ -568,7 +569,11 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "navigation-entries",
     title: msg("Navigation entries"),
     to: "/settings/general",
-    searchTerms: [msg("hide show sidebar tabs pull requests issues usage")],
+    searchTerms: [
+      msg(
+        "hide show sidebar tabs pull requests issues usage prompts requests conversation library",
+      ),
+    ],
   },
   {
     id: "project-order",
@@ -1260,7 +1265,7 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("MCP servers"),
     to: "/settings/tools",
     scope: "environment",
-    mcpGatewayOnly: true,
+    mcpToolsOnly: true,
     // One entry: Found in your agents is hidden from connections that can't add servers.
     searchTerms: [
       msg("tools mcp server add edit remove sign in sign out oauth gateway connector token revoke"),
@@ -1855,7 +1860,7 @@ export function filterAvailableSettingsSearchItems(
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
-      (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true),
+      (!item.mcpToolsOnly || availability.hasMcpToolsEnvironment === true),
   );
 }
 
@@ -1892,7 +1897,6 @@ export function searchSettings(
   return settingsForThisPlatform(items)
     .flatMap((item, index) => {
       const title = normalizeSearchText(mFallback(item.title));
-      // The title as displayed, so search also works in the active language.
       const displayedTitle = normalizeSearchText(translate(item.title));
       const category = settingsSectionCategoryLabel(item.to);
       const sectionLabels = new Set([
@@ -1902,8 +1906,14 @@ export function searchSettings(
       const fields = [
         title,
         displayedTitle,
-        normalizeSearchText(translate(SETTINGS_SECTION_LABELS[item.to])),
-        normalizeSearchText(displayedNavLabel),
+        ...[...sectionLabels].flatMap((label) => {
+          const translated = translate(label);
+          const source = normalizeSearchText(decodeMsg(label));
+          return translated === label ? [source] : [source, normalizeSearchText(translated)];
+        }),
+        ...(category
+          ? [normalizeSearchText(category), normalizeSearchText(translate(category))]
+          : []),
         ...(item.searchTerms ?? []).map(normalizeSearchText),
         ...(item.searchTerms ?? []).map((term) => normalizeSearchText(translate(term))),
       ];

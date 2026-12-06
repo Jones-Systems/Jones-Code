@@ -204,6 +204,7 @@ export function AttachmentFilePreview(props: {
   const [attaching, setAttaching] = useState(false);
   const [localUrl, setLocalUrl] = useState<{ file: Blob; url: string } | null>(null);
   const [remoteUrl, setRemoteUrl] = useState<string | null>(null);
+  const [authorizedRevision, setAuthorizedRevision] = useState(0);
   const [renderedPreferred, setRendered] = useState(true);
   const rendered = renderedPreferred && props.sourceOnly !== true;
   const [revision, setRevision] = useState(0);
@@ -430,6 +431,7 @@ export function AttachmentFilePreview(props: {
       src={url}
       title={props.name}
       pdf={kind === "pdf"}
+      onRetry={() => setRevision((value) => value + 1)}
       isLocalFile={isLocalFile}
       htmlRender={props.htmlRender === true}
       threadRef={props.threadRef}

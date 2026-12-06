@@ -39,6 +39,7 @@ import * as Schema from "effect/Schema";
 import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
+import { useBoardAppearanceRestore } from "../../jones/sidebarAppearance/boardAppearanceRestore";
 import { ProviderUpdateChecksDescription } from "../../jones/settings/ProviderUpdateCopy";
 import { DesktopBackgroundPreparationRow } from "../../jones/updates/DesktopBackgroundPreparation";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
@@ -300,8 +301,8 @@ export function AboutVersionSection() {
           toastManager.add(
             stackedThreadToast({
               type: "error",
-              title: gt`Could not install update`,
-              description: actionError,
+              title: "Could not install update",
+              description: message,
             }),
           );
         })
@@ -370,10 +371,11 @@ export function AboutVersionSection() {
   const buttonLabel =
     actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt`Check for Updates`;
   const description =
-    action === "download" || action === "install"
-      ? gt`Update available.`
-      : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
-        gt`Current version of the application.`);
+    getJonesDesktopUpdateBlockedMessage(updateState, action) ??
+    (action === "download" || action === "install"
+      ? "Update available."
+      : (getDesktopUpdateDisabledReason(updateState, updatesDenial) ??
+        "Current version of the application."));
 
   return (
     <>
@@ -561,7 +563,11 @@ export function AboutVersionSection() {
 
 export function useSettingsRestore(onRestored?: () => void) {
   const gt = useGT();
+  const messages = useMessages();
+  const projectOrder = useUiStateStore((state) => state.projectOrder);
+  const environmentOrder = useUiStateStore((state) => state.environmentOrder);
   const [hiddenNavigationEntries, setHiddenNavigationEntries] = useHiddenNavigationEntries();
+  const boardAppearance = useBoardAppearanceRestore();
   const {
     theme,
     setTheme,
@@ -582,6 +588,7 @@ export function useSettingsRestore(onRestored?: () => void) {
 
   const changedSettingLabels = [
     ...(hiddenNavigationEntries.length > 0 ? [gt`Navigation entries`] : []),
+    ...(boardAppearance.dirty ? [gt`Thread board appearance`] : []),
     ...(theme !== "system" ? [gt`Theme`] : []),
     ...(!followSystem ? [gt`Follow system`] : []),
     ...(themeHalves !== null ? [gt`Theme mix`] : []),
@@ -622,8 +629,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarProjectGroupingMode !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode
       ? [gt`Project Grouping`]
       : []),
-    ...(settings.sidebarProjectSortOrder !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder
-      ? [gt`Project order`]
+    ...(settings.sidebarProjectSortOrder !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder ||
+    projectOrder.length > 0
+      ? ["Project order"]
       : []),
     ...(environmentOrder.length > 0 ? ["Environment order"] : []),
     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
@@ -878,6 +886,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       enableAgentBrowserAccess: DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess,
     });
     setHiddenNavigationEntries([]);
+    boardAppearance.restore();
     onRestored?.();
   };
 
@@ -1009,40 +1018,16 @@ export function GeneralSettingsPanel() {
           }
         />
         <SettingsRow
-          {...setting("project-order")}
-          description={<T>Order of projects in the sidebar project picker and command palette.</T>}
-          resetAction={
-            settings.sidebarProjectSortOrder !==
-            DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset project order to default`}
-                onClick={() =>
-                  updateSettings({
-                    sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
-                  })
-                }
-              />
-            ) : null
-          }
+          title="Project and environment order"
+          description="Arrange projects and environments in the sidebar."
           control={
             <Button
               render={<Link to="/settings/jones-code" hash="project-order" />}
               size="sm"
               variant="outline"
             >
-              <SelectTrigger size="sm" className="w-full sm:w-44" aria-label={gt`Project order`}>
-                <SelectValue>
-                  {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[settings.sidebarProjectSortOrder])}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectPopup align="end" alignItemWithTrigger={false}>
-                {SidebarProjectSortOrder.literals.map((sortOrder) => (
-                  <SelectItem hideIndicator key={sortOrder} value={sortOrder}>
-                    {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[sortOrder])}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
+              Manage order
+            </Button>
           }
         />
         <SettingsRow
@@ -2439,7 +2424,7 @@ export function MaintenanceSettingsPanel() {
           serverScoped
           settingKeys={["enableProviderUpdateChecks"]}
           {...setting("provider-update-checks")}
-          description={gt`Check installed provider CLIs for newer available versions and fetch model catalog updates. When off, new models may not appear.`}
+          description={<ProviderUpdateChecksDescription />}
           resetAction={
             settings.enableProviderUpdateChecks !==
             DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks ? (

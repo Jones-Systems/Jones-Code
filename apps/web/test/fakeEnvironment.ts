@@ -3,16 +3,19 @@
 // stay pending so nothing retries on timers. Everything above the wire is the app's own.
 import {
   AuthStandardClientScopes,
+  type AssetCreateUrlResult,
   OrchestrationDispatchCommandError,
   EnvironmentId,
   EventId,
   ExecutionEnvironmentDescriptor,
   MessageId,
+  NodeId,
   OrchestrationV2DispatchCommandError,
   ORCHESTRATION_PROTOCOL_VERSION,
   ORCHESTRATION_V2_WS_METHODS,
   ProjectId,
   ProviderInstanceId,
+  RuntimeRequestId,
   RunId,
   ServerConfig,
   ThreadId,
@@ -117,7 +120,7 @@ const decodeServerConfig = Schema.decodeUnknownSync(ServerConfig);
 const makeServerConfig = (
   providers: ReadonlyArray<unknown>,
   supportsIssues = false,
-  settings: Record<string, unknown> = {},
+  settings: unknown = {},
   scratchWorkspaceRoot?: string,
 ): ServerConfig => ({
   ...decodeServerConfig({
@@ -296,6 +299,47 @@ export function threadWithHistory(
   return { id, title: `Thread ${name}`, modelSelection, runs, items };
 }
 
+/** A one-turn thread whose agent waits on an answer to one question. */
+export function threadWithQuestion(name: string, question: string): FakeThread {
+  const thread = threadWithHistory(name, 1);
+  const requestId = RuntimeRequestId.make(`${name}-request`);
+  return {
+    ...thread,
+    items: [
+      ...thread.items,
+      {
+        ...base(thread.id, RunId.make(`${name}-run-0`), `${name}-question`, 2),
+        type: "user_input_request",
+        requestId,
+        responseMode: "message",
+        questions: [
+          {
+            id: "choice",
+            header: "Choice",
+            question,
+            required: true,
+            allowCustomAnswer: false,
+            options: [{ label: "Continue", value: "continue", description: "Resume work" }],
+          },
+        ],
+      },
+    ],
+    runtimeRequests: [
+      {
+        id: requestId,
+        nodeId: NodeId.make(`${name}-node`),
+        providerTurnId: null,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "pending",
+        responseCapability: { type: "message" },
+        createdAt: AT,
+        resolvedAt: null,
+      },
+    ],
+  };
+}
+
 const parentOf = (thread: FakeThread) => thread.sideChatOf ?? thread.providerSubagentOf;
 
 function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
@@ -426,20 +470,9 @@ let pendingDispatches: Array<{
   readonly command: OrchestrationV2Command;
   readonly reply: Deferred.Deferred<never, OrchestrationV2DispatchCommandError>;
 }> = [];
+let pendingAssetUrls: Array<Deferred.Deferred<AssetCreateUrlResult>> = [];
 let sequence = 1;
-const configSnapshot = () => ({
-  version: 1 as const,
-  type: "snapshot" as const,
-  config: serverConfig(),
-});
-let configSubscriber: Queue.Queue<ReturnType<typeof configSnapshot>> | null = null;
-const subscribeConfig = () =>
-  subscribe([configSnapshot()], (queue) => {
-    configSubscriber = queue;
-    return () => {
-      if (configSubscriber === queue) configSubscriber = null;
-    };
-  });
+
 let vcsStatusSubscriber: Queue.Queue<VcsStatusStreamEvent> | null = null;
 
 const subscribe = <A>(first: ReadonlyArray<A>, register?: (queue: Queue.Queue<A>) => () => void) =>
@@ -501,6 +534,13 @@ const handlers: Record<string, (input: never) => unknown> = {
       const thread = threads.find((thread) => thread.id === input.threadId);
       if (!thread) throw new Error("Unknown synthetic thread");
       return projectionOf(thread);
+    }),
+  // Held like any other unanswered call, until `answerAssetUrls`.
+  [WS_METHODS.assetsCreateUrl]: () =>
+    Effect.suspend(() => {
+      const reply = Deferred.makeUnsafe<AssetCreateUrlResult>();
+      pendingAssetUrls.push(reply);
+      return Deferred.await(reply);
     }),
   [WS_METHODS.subscribeTerminalMetadata]: () =>
     subscribe<TerminalMetadataStreamEvent>([{ type: "snapshot", terminals: [] }], (queue) => {
@@ -566,7 +606,7 @@ const handlers: Record<string, (input: never) => unknown> = {
         if (vcsStatusSubscriber === queue) vcsStatusSubscriber = null;
       };
     }),
-  [WS_METHODS.subscribeServerConfig]: subscribeConfig,
+  [WS_METHODS.subscribeServerConfig]: subscribeServerConfig,
 };
 
 // Unanswered calls stay pending, like a server that has not replied yet.
@@ -582,7 +622,7 @@ const client = new Proxy(handlers, {
 const session: EnvironmentConnectionLease["session"] = {
   client: client as unknown as WsRpcProtocolClient,
   initialConfig: Effect.sync(serverConfig),
-  subscribeServerConfig: subscribeConfig,
+  subscribeServerConfig,
   ready: Effect.void,
   probe: Effect.void,
   inboundFrames: Effect.succeed(0),
@@ -635,22 +675,26 @@ function secondarySession(fixture: SecondaryFixture): EnvironmentConnectionLease
 export const fakeDriver = {
   connect: (
     entry: ConnectionCatalogEntry,
-  ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> =>
+  ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> => {
+    const secondary =
+      secondaryFixture?.environmentId === entry.target.environmentId ? secondaryFixture : undefined;
+    const leased = secondary ? secondarySession(secondary) : session;
     // Like the real driver, a connection is not up until its session is ready.
-    session.ready.pipe(
+    return leased.ready.pipe(
       Effect.as({
         prepared: {
-          environmentId: ENVIRONMENT_ID,
-          label: descriptor.label,
+          environmentId: secondary?.environmentId ?? ENVIRONMENT_ID,
+          label: secondary?.label ?? descriptor.label,
           httpBaseUrl: window.location.origin,
           socketUrl: window.location.origin.replace(/^http/, "ws"),
           httpAuthorization: null,
           target: entry.target,
         },
-        session,
+        session: leased,
         refusedRouteIds: [],
       }),
-    ),
+    );
+  },
   preflight: () => Effect.succeed(true),
   checkHost: () => Effect.succeed<RouteCheck>("unchecked"),
 };
@@ -680,8 +724,12 @@ export function installFakeEnvironment(
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
-    readonly settings?: Record<string, unknown>;
+    readonly settings?: unknown;
     readonly scratchWorkspaceRoot?: string;
+    readonly activeThreadReorder?: boolean;
+    readonly guardedActiveThreadReorder?: boolean;
+    readonly secondary?: SecondaryFixture;
+    readonly pinnedThreadReorder?: boolean;
   },
 ): Disposable {
   threads = fixtures;
@@ -695,8 +743,25 @@ export function installFakeEnvironment(
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
-  if (configSubscriber !== null) {
-    Effect.runSync(Queue.offer(configSubscriber, configSnapshot()));
+  if (options?.activeThreadReorder || options?.pinnedThreadReorder) {
+    baseServerConfig = {
+      ...baseServerConfig,
+      environment: {
+        ...baseServerConfig.environment,
+        capabilities: {
+          ...baseServerConfig.environment.capabilities,
+          ...(options.activeThreadReorder ? { threadActiveReorder: true } : {}),
+          ...(options.guardedActiveThreadReorder
+            ? { threadActiveReorderExpectedPosition: true }
+            : {}),
+          ...(options.pinnedThreadReorder ? { threadPinning: true, threadPinReorder: true } : {}),
+        },
+      },
+    };
+  }
+  // A live config subscription follows the fixture being reinstalled.
+  for (const queue of configSubscribers) {
+    Effect.runSync(Queue.offer(queue, { version: 1, type: "snapshot", config: serverConfig() }));
   }
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;
@@ -739,6 +804,7 @@ export function installFakeEnvironment(
       projects = [project];
       holdCommand = () => false;
       pendingDispatches = [];
+      pendingAssetUrls = [];
     },
   };
 }
@@ -778,6 +844,21 @@ export async function rejectPendingCommand(message: string): Promise<void> {
       }),
     ),
   );
+}
+
+export function hasPendingAssetUrl(): boolean {
+  return pendingAssetUrls.length > 0;
+}
+
+/** Answers every held asset URL request, as a server that still has the file. */
+export async function answerAssetUrls(): Promise<void> {
+  const replies = pendingAssetUrls;
+  pendingAssetUrls = [];
+  for (const reply of replies) {
+    await Effect.runPromise(
+      Deferred.succeed(reply, { relativeUrl: "/api/assets/fake", expiresAt: 4_102_444_800_000 }),
+    );
+  }
 }
 
 /** Commands the app dispatched to the environment, oldest first. */

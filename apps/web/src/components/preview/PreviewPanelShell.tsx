@@ -235,7 +235,7 @@ function PreviewPanelShellFrame(
           enabled={open}
           data-find-default
           className={cn(
-            "flex h-full min-h-0 min-w-0 flex-col",
+            "relative flex h-full min-h-0 min-w-0 flex-col",
             collapsible && !maximized && "shrink-0 [--resizable-width:inherit]",
           )}
           style={

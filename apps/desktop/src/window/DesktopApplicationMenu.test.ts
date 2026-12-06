@@ -231,13 +231,11 @@ const pressPasteAsText = (
 };
 
 describe("DesktopApplicationMenu", () => {
-  it.effect.each(["linux"] as const)(
-    "leaves the %s accelerator to Chromium instead of injecting a paste",
-    (platform) =>
-      Effect.gen(function* () {
-        const selectedAction = yield* Deferred.make<string>();
-        const applicationMenuTemplate =
-          yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
+  it.effect("keeps display branding in the macOS application menu", () =>
+    Effect.gen(function* () {
+      const selectedAction = yield* Deferred.make<string>();
+      const applicationMenuTemplate =
+        yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
 
       yield* configureMenu(selectedAction, applicationMenuTemplate, {
         platform: "darwin",

@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   NodeId,
+  ProviderSessionId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   RuntimeRequestId,
   ThreadId,

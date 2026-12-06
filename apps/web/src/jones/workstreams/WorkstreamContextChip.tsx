@@ -59,7 +59,7 @@ export function WorkstreamContextChip(props: {
                 }}
               />
             }
-            aria-label={gt("Workstream, {name}", { name })}
+            aria-label={gt`Workstream, ${{ name }}`}
             data-markdown-copy={props.copyMarkdown}
             data-workstream-chip-id={props.record.workstreamId}
             className="font-semibold no-underline"
@@ -75,7 +75,7 @@ export function WorkstreamContextChip(props: {
         }
       />
       <TooltipPopup side="top">
-        {workstream ? gt("Focus workstream in sidebar") : gt("Workstream no longer available")}
+        {workstream ? gt`Focus workstream in sidebar` : gt`Workstream no longer available`}
       </TooltipPopup>
     </Tooltip>
   );

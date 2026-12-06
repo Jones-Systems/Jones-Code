@@ -21,11 +21,7 @@ import type { SetStateAction } from "react";
 import { applyClaudePromptEffortPrefix, resolvePromptInjectedEffort } from "@t3tools/shared/model";
 import { getProviderModelCapabilities } from "../providerModels";
 import { sanitizeThreadErrorMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import type {
-  EnvironmentThread,
-  EnvironmentThreadShell,
-  ThreadStructure,
-} from "@t3tools/client-runtime/state/shell";
+import type { EnvironmentThread, ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -1702,12 +1698,12 @@ const LIVE_RUN_STATUSES = new Set(["queued", "preparing", "starting", "running"]
  */
 export function deriveThreadPendingBackgroundTasks(
   projection: ThreadStructure | null,
-  shell: Pick<EnvironmentThreadShell, "pendingBackgroundTasks" | "runtime"> | null = null,
+  shell?: Parameters<typeof deriveDependencyBannerTasks>[0]["shell"],
+  freshness?: Pick<
+    Parameters<typeof deriveDependencyBannerTasks>[0],
+    "detailAppliedSequence" | "shellSnapshotSequence"
+  >,
 ) {
-  // The shell tracks work outside the history window but suppresses the roster during a live run.
-  if (shell !== null && shell.runtime?.activeRunId == null && shell.runtime?.status !== "queued") {
-    return shell.pendingBackgroundTasks;
-  }
   if (projection === null) return [];
   const sessionError =
     projection.providerSessions.findLast(
@@ -1724,7 +1720,7 @@ export function deriveThreadPendingBackgroundTasks(
   const latestRun =
     usageLimitRunPresentedAsLatest(projection.runs, projection.turnItems, sessionError) ??
     latestUnheldRun(projection.runs.filter((run) => !liveRunIds.has(run.id)));
-  return derivePendingBackgroundWork({
+  const tasks = derivePendingBackgroundWork({
     latestRun,
     providerThreads: projection.providerThreads.map((thread) => ({
       ...thread,
@@ -1740,6 +1736,19 @@ export function deriveThreadPendingBackgroundTasks(
     runs: projection.runs,
     pullRequests: projection.thread.pullRequests,
   });
+  const taskIds = new Set(tasks.map((task) => task.taskId));
+  return [
+    ...tasks,
+    ...deriveDependencyBannerTasks({
+      threadId: projection.thread.id,
+      shell,
+      ...freshness,
+      latestRun: null,
+      hasActiveRun: latestRun === null && liveRunIds.size > 0,
+      providerThreads: [],
+      turnItems: projection.turnItems,
+    }).filter((task) => !taskIds.has(task.taskId)),
+  ];
 }
 
 /**

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { ManagedPolicyLimits } from "@t3tools/contracts";
+import type { DesktopBridge, ManagedPolicyLimits } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { ManagedPolicyFileError } from "@t3tools/shared/managedPolicyFile";
 import * as FileSystem from "effect/FileSystem";
@@ -31,6 +31,9 @@ vi.mock("electron", () => ({
   webUtils: {},
 }));
 
+vi.mock("@clerk/electron/preload", () => ({ exposeClerkBridge: vi.fn() }));
+
+import * as DesktopAppIdentity from "../../app/DesktopAppIdentity.ts";
 import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as DesktopBackendConfiguration from "../../backend/DesktopBackendConfiguration.ts";
 import * as DesktopBackendManager from "../../backend/DesktopBackendManager.ts";
@@ -48,6 +51,7 @@ import {
   getLocalEnvironmentBootstraps,
   installRelayTelemetryEnabled,
   pickFolder,
+  getPreviewAutomationRuntimeIdentity,
   probeRemoteEditors,
   readMedia,
   showContextMenu,
@@ -403,6 +407,49 @@ describe("readMedia", () => {
   );
 });
 
+describe("showContextMenu", () => {
+  it.effect("places thread assignment after editing roles in the native Writing Tools menu", () =>
+    Effect.gen(function* () {
+      const frame = {} as Electron.WebFrameMain;
+      const window = {
+        id: 1,
+        webContents: { id: 2, mainFrame: frame, getZoomFactor: () => 1 },
+      } as Electron.BrowserWindow;
+      const popup = vi.fn((options: Electron.PopupOptions) => options.callback?.());
+      buildFromTemplate.mockReturnValueOnce({ popup });
+
+      yield* showContextMenu
+        .handler(
+          {
+            items: [{ id: "assign-thread", label: "Assign thread" }],
+            position: { x: 10, y: 20 },
+            source: "mouse",
+            textSelection: true,
+          },
+          { sender: window.webContents, senderFrame: frame },
+        )
+        .pipe(
+          Effect.provide(
+            Layer.merge(
+              Layer.mock(ElectronWindow.ElectronWindow)({
+                focusedMainOrFirst: Effect.succeedSome(window),
+              }),
+              ElectronMenu.layer.pipe(Layer.provide(Layer.succeed(HostProcess.Platform, "darwin"))),
+            ),
+          ),
+        );
+
+      const template = buildFromTemplate.mock.lastCall?.[0] ?? [];
+      assert.deepEqual(
+        template.map((item) => item.role ?? item.label ?? item.type),
+        ["cut", "copy", "paste", "selectAll", "separator", "Assign thread"],
+      );
+      assert.strictEqual(template[1]?.enabled, true);
+      assert.strictEqual(popup.mock.lastCall?.[0].frame, frame);
+    }),
+  );
+});
+
 describe("syncHtmlFullscreen", () => {
   const fullscreenWindow = (fullscreen: boolean, { animatedExit = false } = {}) => {
     let current = fullscreen;
@@ -493,3 +540,82 @@ it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
       assert.include(editors, "webstorm");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+describe("getPreviewAutomationRuntimeIdentity", () => {
+  const descriptor = {
+    schemaVersion: 1,
+    runtimeKind: "electron",
+    runtimeInstanceId: "synthetic-runtime",
+    appVersion: "1.2.3",
+    buildCommit: "a".repeat(40),
+  } as const;
+
+  it.effect("returns the service descriptor through the registered async IPC method", () =>
+    Effect.gen(function* () {
+      let listener: DesktopIpc.DesktopIpcHandleListener | undefined;
+      const ipc = DesktopIpc.make(
+        {
+          removeHandler: vi.fn(),
+          removeAllListeners: vi.fn(),
+          on: vi.fn(),
+          handle: (channel, registered) => {
+            assert.equal(channel, IpcChannels.GET_PREVIEW_AUTOMATION_RUNTIME_IDENTITY_CHANNEL);
+            listener = registered;
+          },
+        },
+        // The fixture invokes the listener as this trusted renderer.
+        (event) => Effect.succeed(event.sender.id === 1),
+      );
+      yield* ipc.handle(getPreviewAutomationRuntimeIdentity);
+      assert.deepEqual(
+        yield* Effect.promise(async () => listener!({ sender: { id: 1 } }, undefined)),
+        descriptor,
+      );
+      const invalidPayload = yield* Effect.exit(
+        getPreviewAutomationRuntimeIdentity.handler("unexpected"),
+      );
+      assert.equal(invalidPayload._tag, "Failure");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mock(DesktopAppIdentity.DesktopAppIdentity)({
+          previewAutomationRuntimeIdentity: Effect.succeed(descriptor),
+        }),
+      ),
+    ),
+  );
+
+  it.effect("rejects a descriptor that violates the IPC result schema", () =>
+    getPreviewAutomationRuntimeIdentity.handler(undefined).pipe(
+      Effect.provide(
+        Layer.mock(DesktopAppIdentity.DesktopAppIdentity)({
+          previewAutomationRuntimeIdentity: Effect.succeed({
+            ...descriptor,
+            schemaVersion: 2,
+          } as unknown as typeof descriptor),
+        }),
+      ),
+      Effect.exit,
+      Effect.tap((exit) => Effect.sync(() => assert.equal(exit._tag, "Failure"))),
+    ),
+  );
+
+  it("exposes an async preload getter using the identity channel", async () => {
+    vi.stubGlobal("window", { addEventListener: vi.fn() });
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { fullscreenElement: null }));
+    try {
+      await import("../../preload.ts");
+      const bridge = exposeInMainWorld.mock.calls.find(
+        ([name]) => name === "desktopBridge",
+      )?.[1] as DesktopBridge;
+      assert.equal(bridge.installPlan, undefined);
+      invoke.mockResolvedValueOnce(descriptor);
+      assert.deepEqual(await bridge.getPreviewAutomationRuntimeIdentity!(), descriptor);
+      assert.deepEqual(invoke.mock.calls.at(-1), [
+        IpcChannels.GET_PREVIEW_AUTOMATION_RUNTIME_IDENTITY_CHANNEL,
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

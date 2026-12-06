@@ -613,10 +613,8 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
               createdAt,
             },
           });
-    if (result._tag === "Failure") {
-      setOptimisticUserMessages((messages) =>
-        messages.filter((message) => message.id !== messageId),
-      );
+    if (result._tag === "Failure" && !accepted) {
+      pendingSends.failBeforeDispatch(environmentId, threadId, messageId);
       // ChatView stays mounted across threads, so this state may now be another thread's send.
       if (currentRouteThreadKeyRef.current === routeThreadKey) resetLocalDispatch();
       if (!isAtomCommandInterrupted(result)) {

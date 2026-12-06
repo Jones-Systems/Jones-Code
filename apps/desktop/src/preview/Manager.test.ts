@@ -32,6 +32,8 @@ import * as DesktopBrowserHost from "./DesktopBrowserHost.ts";
 import * as PreviewManager from "./Manager.ts";
 import * as PreviewPasskeys from "./Passkeys.ts";
 import { monitorThrottleLease } from "../jones/threadMonitor/throttle.ts";
+import { app } from "electron";
+import { shell } from "electron";
 
 describe("previewWindowOpenAction", () => {
   const details = (overrides: {
@@ -580,6 +582,111 @@ describe("PreviewManager", () => {
     createFromPath.mockClear();
     webviewSend.mockClear();
   });
+
+  effectIt.effect.each([false, true])(
+    "preserves simultaneous same-name downloads with an existing destination: %s",
+    (existing) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-download-test-" });
+        const downloads = `${dir}/downloads`;
+        yield* fs.makeDirectory(downloads);
+        using _downloads = vi.spyOn(app, "getPath").mockReturnValue(downloads);
+        if (existing) yield* fs.writeFileString(`${downloads}/report.txt`, "existing download");
+        const sources = [`${dir}/first`, `${dir}/second`];
+        yield* fs.writeFileString(sources[0]!, "first download");
+        yield* fs.writeFileString(sources[1]!, "second download");
+        const checked = yield* Deferred.make<void>();
+        const finished = makeChangeSignal();
+        let probes = 0;
+        let completions = 0;
+        using _reveal = vi.spyOn(shell, "showItemInFolder").mockImplementation(() => {
+          completions += 1;
+          finished.notify();
+        });
+        const raceTarget = `${downloads}/${existing ? "report (1).txt" : "report.txt"}`;
+        const exists = (target: string) =>
+          Effect.gen(function* () {
+            const found = yield* fs.exists(target);
+            if (target === raceTarget) {
+              if (++probes === 2) yield* Deferred.succeed(checked, undefined);
+              yield* Deferred.await(checked);
+            }
+            return found;
+          });
+        const manager = yield* PreviewManager.make.pipe(
+          Effect.provideService(FileSystem.FileSystem, { ...fs, exists }),
+          Effect.provide(
+            Layer.mergeAll(
+              layerEnvironment,
+              layerBrowserSession,
+              Layer.mock(DesktopBrowserHost.DesktopBrowserHost)({
+                attach: () => {},
+                detach: () => {},
+                setShown: () => {},
+                setCaptureDrawn: () => {},
+                loadFailed: () => {},
+                humanStartedDownload: () => true,
+                agentLedPage: () => false,
+                placeDownload: () => true,
+                replaceCompanionAssignments: () => {},
+                isCompanionAssigned: () => false,
+                isCompanionOwned: () => false,
+                registerCompanionGuest: () => {},
+                isCompanionGuest: () => false,
+              }),
+              Layer.mock(PreviewPasskeys.PreviewPasskeys)({
+                bridgeEnabled: false,
+                installSessionHandlers: () => {},
+                attachGuest: () => () => {},
+              }),
+              Layer.mock(DesktopRendererHistory.DesktopRendererHistory)({}),
+              Layer.succeed(HostProcess.Platform, "linux"),
+            ),
+          ),
+        );
+        yield* manager.getBrowserSession("downloads");
+        const listener = previewSession.on.mock.calls[0]![1] as (
+          event: unknown,
+          item: {
+            once: (event: string, done: (event: unknown, state: string) => void) => void;
+            getFilename: () => string;
+            getSavePath: () => string;
+          },
+          source: unknown,
+        ) => void;
+        for (const source of sources) {
+          listener(
+            {},
+            {
+              once: (_event, done) => done({}, "completed"),
+              getFilename: () => "report.txt",
+              getSavePath: () => source,
+            },
+            {},
+          );
+        }
+        yield* finished.until(() => completions === 2);
+        const names = yield* fs.readDirectory(downloads);
+        expect(names.toSorted()).toEqual(
+          existing
+            ? ["report (1).txt", "report (2).txt", "report.txt"]
+            : ["report (1).txt", "report.txt"],
+        );
+        const contents = yield* Effect.forEach(names, (name) =>
+          fs.readFileString(`${downloads}/${name}`),
+        );
+        expect(contents.toSorted()).toEqual(
+          (existing
+            ? ["existing download", "first download", "second download"]
+            : ["first download", "second download"]
+          ).toSorted(),
+        );
+        if (existing) {
+          expect(yield* fs.readFileString(`${downloads}/report.txt`)).toBe("existing download");
+        }
+      }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
 
   effectIt.effect.each([
     ["linux", "ctrl+alt+[", "[", "BracketLeft", false],
@@ -1237,6 +1344,37 @@ describe("PreviewManager", () => {
     ),
   );
 
+  effectIt.effect("does not publish a control session detached during initialization", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        const guest = makeAttachingGuest(49);
+        let signalStarted = () => {};
+        const started = new Promise<void>((resolve) => {
+          signalStarted = resolve;
+        });
+        let releaseInitialization = () => {};
+        const initialization = new Promise<void>((resolve) => {
+          releaseInitialization = resolve;
+        });
+        guest.sendCommand.mockImplementationOnce(() => {
+          signalStarted();
+          return initialization;
+        });
+        const preparing = yield* manager.prepareWebview(guest.wc).pipe(Effect.forkChild);
+        yield* Effect.promise(() => started);
+        guest.chromiumDetach();
+        releaseInitialization();
+        yield* Fiber.join(preparing);
+
+        expect(guest.detach).not.toHaveBeenCalled();
+        expect(guest.wc.debugger.off).toHaveBeenCalledWith("message", expect.any(Function));
+        expect(guest.wc.debugger.off).toHaveBeenCalledWith("detach", expect.any(Function));
+        yield* manager.prepareWebview(guest.wc);
+        expect(guest.attach).toHaveBeenCalledTimes(2);
+      }),
+    ),
+  );
+
   effectIt.effect("captures final pixels after warmup fails and paint readiness settles", () =>
     withManager((manager) =>
       Effect.gen(function* () {
@@ -1404,6 +1542,51 @@ describe("PreviewManager", () => {
         yield* manager.stopRecording("tab_capture_throttling_2");
         expect(setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
         expect(secondWebContents.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
+      }),
+    ),
+  );
+
+  effectIt.effect("preview capture cannot release a visible monitor throttle lease", () =>
+    withManager((manager) =>
+      Effect.gen(function* () {
+        let throttled = true;
+        const publisher = {
+          getBackgroundThrottling: () => throttled,
+          setBackgroundThrottling: vi.fn((enabled: boolean) => {
+            throttled = enabled;
+          }),
+        };
+        const lease = monitorThrottleLease(publisher);
+        yield* Effect.acquireRelease(
+          Effect.sync(() => lease),
+          (owned) => Effect.sync(() => owned.dispose()),
+        );
+        lease.visible(true);
+        const host = makeTestHostWebContents();
+        const guest = makeTestPreviewWebContents(
+          vi.fn(async () => ({
+            toJPEG: () => Buffer.from("monitor-capture-frame"),
+            getSize: () => ({ width: 1280, height: 720 }),
+          })),
+          41,
+          host,
+        );
+        fromId.mockImplementation((id) => (id === 41 ? guest : null));
+        yield* manager.createTab("tab_monitor_lease");
+        yield* manager.registerWebview("tab_monitor_lease", 41);
+        yield* manager.setMainWindow({
+          isDestroyed: () => false,
+          once: vi.fn(),
+          webContents: publisher,
+        } as never);
+        yield* manager.startRecording("tab_monitor_lease");
+        host.displayMediaHandler()?.({ frame: host.mainFrame }, () => {});
+        expect(throttled).toBe(false);
+        yield* manager.stopRecording("tab_monitor_lease");
+        expect(throttled).toBe(false);
+        lease.visible(false);
+        expect(throttled).toBe(true);
+        expect(guest.setBackgroundThrottling.mock.calls).toEqual([[false], [true]]);
       }),
     ),
   );

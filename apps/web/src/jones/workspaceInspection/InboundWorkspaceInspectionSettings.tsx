@@ -56,7 +56,7 @@ export function InboundWorkspaceInspectionSettings({
   if (grants.error) {
     return (
       <p className="px-4 py-2 text-xs text-muted-foreground">
-        {gt("Could not load inbound worktree access.")}
+        {gt`Could not load inbound worktree access.`}
       </p>
     );
   }
@@ -65,11 +65,9 @@ export function InboundWorkspaceInspectionSettings({
   return (
     <section className="space-y-3 border-t border-border px-4 py-3">
       <div>
-        <h3 className="text-sm font-medium">{gt("Inbound worktree access")}</h3>
+        <h3 className="text-sm font-medium">{gt`Inbound worktree access`}</h3>
         <p className="text-xs text-muted-foreground">
-          {gt(
-            "Let agents on a paired machine inspect source files, Git changes, and untracked edits for threads on this environment.",
-          )}
+          {gt`Let agents on a paired machine inspect source files, Git changes, and untracked edits for threads on this environment.`}
         </p>
       </div>
       {grants.data.grants.map((grant) => (
@@ -134,7 +132,7 @@ function InboundGrantRow({
       refresh();
     }
   };
-  const allowLabel = gt("Allow reading thread worktrees (read-only)");
+  const allowLabel = gt`Allow reading thread worktrees (read-only)`;
   return (
     <div className="space-y-2 rounded-md border border-border px-3 py-2">
       <p id={label} className="text-sm font-medium">
@@ -154,7 +152,7 @@ function InboundGrantRow({
       {projects.length > 0 ? (
         <details className="text-xs">
           <summary className="cursor-pointer text-muted-foreground">
-            {gt("Excluded projects")}
+            {gt`Excluded projects`}
           </summary>
           <ul className="mt-2 space-y-2">
             {projects.map((project) => {
@@ -186,7 +184,7 @@ function InboundGrantRow({
       ) : null}
       {failed ? (
         <p role="alert" className="text-xs text-destructive">
-          {gt("Could not save worktree access.")}
+          {gt`Could not save worktree access.`}
         </p>
       ) : null}
     </div>

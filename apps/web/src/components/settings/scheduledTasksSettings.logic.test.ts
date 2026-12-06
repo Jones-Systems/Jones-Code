@@ -16,6 +16,9 @@ import {
   matchesScheduledTaskScope,
   scheduleFromDraft,
   taskToDraft,
+  worktreeStrategyFromDraft,
+  workspaceStrategyFromDraft,
+  changeDraftProject,
 } from "./scheduledTasksSettings.logic";
 
 const laptopId = EnvironmentId.make("laptop");
@@ -117,6 +120,65 @@ const legacyTask: ScheduledTask = {
   runCount: 0,
 };
 
+describe("editing scheduled task branch settings", () => {
+  it.each([true, false])(
+    "preserves an automatic base with origin preference %s when saving",
+    (startFromOrigin) => {
+      const draft = taskToDraft({
+        ...legacyTask,
+        workspaceStrategy: { type: "worktree", startFromOrigin },
+      });
+      expect(draft.baseRef).toBe("");
+      expect(worktreeStrategyFromDraft(draft)).toEqual({ type: "worktree", startFromOrigin });
+    },
+  );
+
+  it("preserves and trims an explicitly selected base when saving", () => {
+    const draft = taskToDraft({
+      ...legacyTask,
+      workspaceStrategy: { type: "worktree", baseRef: "upstream/release", startFromOrigin: true },
+    });
+    expect(worktreeStrategyFromDraft({ ...draft, baseRef: ` ${draft.baseRef} ` })).toEqual({
+      type: "worktree",
+      baseRef: "upstream/release",
+      startFromOrigin: true,
+    });
+  });
+
+  it("keeps an omitted origin flag on the local base branch", () => {
+    const draft = taskToDraft(legacyTask);
+    expect(draft.baseRef).toBe("release");
+    expect(draft.startFromOrigin).toBe(false);
+  });
+
+  it.each<ScheduledTask["workspaceStrategy"]>([
+    { type: "root" },
+    { type: "existing_worktree", worktreePath: "/checkouts/current" },
+  ])("uses the automatic base when changing $type to a new worktree", (workspaceStrategy) => {
+    const draft = taskToDraft({ ...legacyTask, workspaceStrategy });
+    expect(draft.baseRef).toBe("");
+    expect(workspaceStrategyFromDraft({ ...draft, workspaceMode: "worktree" })).toEqual({
+      type: "worktree",
+      startFromOrigin: true,
+    });
+  });
+
+  it("clears the old project's base branch and checkout when the project changes", () => {
+    const worktree = taskToDraft(legacyTask);
+    expect(changeDraftProject(worktree, legacyTask.projectId)).toBe(worktree);
+    expect(changeDraftProject(worktree, "other")).toMatchObject({
+      projectId: "other",
+      workspaceMode: "worktree",
+      baseRef: "",
+    });
+    const checkout = taskToDraft({
+      ...legacyTask,
+      workspaceStrategy: { type: "existing_worktree", worktreePath: "/work/project" },
+    });
+    expect(changeDraftProject(checkout, "other").existingWorktreePath).toBe("");
+  });
+});
+
 describe("fixed-time scheduled tasks", () => {
   it("keeps a fixed run time and rejects a cleared one", () => {
     const draft = taskToDraft({
@@ -214,5 +276,19 @@ describe("webhook scheduled tasks", () => {
         filters: [{ id: "f1", path: "body.action", op: "in", value: " , " }],
       }),
     ).toBeNull();
+  });
+});
+
+describe("scheduled project allocation inheritance", () => {
+  it.each<ScheduledTask["workspaceStrategy"]>([
+    { type: "auto" },
+    { type: "auto", baseRef: "release", branch: "work/automation" },
+    { type: "worktree", baseRef: "release", startFromOrigin: true },
+    { type: "existing_worktree", worktreePath: "/checkouts/explicit" },
+    { type: "root" },
+  ])("round-trips stored $type without converting explicit choices", (workspaceStrategy) => {
+    const draft = taskToDraft({ ...legacyTask, workspaceStrategy });
+    expect(draft.workspaceMode).toBe(workspaceStrategy.type);
+    expect(workspaceStrategyFromDraft(draft)).toEqual(workspaceStrategy);
   });
 });

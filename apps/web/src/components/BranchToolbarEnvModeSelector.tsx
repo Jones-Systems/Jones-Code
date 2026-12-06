@@ -124,37 +124,39 @@ export const BranchToolbarEnvModeSelector = memo(function BranchToolbarEnvModeSe
       }}
       items={envModeItems}
     >
-      <SharedTooltipTrigger
-        render={
-          <ComposerSelectControl
-            size="xs"
-            className="min-w-0 shrink"
-            aria-label={gt`Workspace`}
-            data-composer-shortcut="composer.workspace"
-            data-composer-context-control
-            onMouseDownCapture={stopContextMenuMouseDown}
-          />
-        }
-        label={
-          <>
-            {effectiveEnvMode === "worktree"
-              ? resolveEnvModeLabel("worktree", m)
-              : resolveCurrentWorkspaceLabel(activeWorktreePath, m)}
-            {shortcutLabel ? ` · ${shortcutLabel}` : null}
-          </>
-        }
-      >
-        {effectiveEnvMode === "worktree" ? (
-          <FolderGit2Icon className="size-3" />
-        ) : activeWorktreePath ? (
-          <FolderGitIcon className="size-3" />
-        ) : (
-          <FolderIcon className="size-3" />
-        )}
-        <ComposerContextLabel>
-          <SelectValue />
-        </ComposerContextLabel>
-      </SharedTooltipTrigger>
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <ComposerSelectControl
+              size="xs"
+              className="min-w-0 shrink"
+              aria-label="Workspace"
+              data-composer-shortcut="composer.workspace"
+              data-composer-context-control
+              onMouseDownCapture={stopContextMenuMouseDown}
+            />
+          }
+        >
+          {effectiveEnvMode === "worktree" ? (
+            <FolderGit2Icon className="size-3" />
+          ) : activeWorktreePath ? (
+            <FolderGitIcon className="size-3" />
+          ) : (
+            <FolderIcon className="size-3" />
+          )}
+          <ComposerContextLabel>
+            <SelectValue />
+          </ComposerContextLabel>
+        </TooltipTrigger>
+        <TooltipPopup>
+          {effectiveEnvMode === "auto"
+            ? "Start a conversation; attach a worktree before writing."
+            : effectiveEnvMode === "worktree"
+              ? resolveEnvModeLabel("worktree")
+              : resolveCurrentWorkspaceLabel(activeWorktreePath)}
+          {shortcutLabel ? ` · ${shortcutLabel}` : null}
+        </TooltipPopup>
+      </Tooltip>
       <SelectPopup
         alignItemWithTrigger={false}
         {...composerFloatingLayerProps}

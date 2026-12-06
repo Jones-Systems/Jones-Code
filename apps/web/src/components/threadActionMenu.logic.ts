@@ -194,9 +194,9 @@ export function buildThreadActionMenuItems(
     state.environmentAccessStatus !== "granted"
       ? [
           {
-            id: "new-thread-on-branch" as const,
-            label: resolve(msg`New thread on ${{ branch: state.branch }}`),
-            icon: "message-square-plus",
+            id: "environment-access-status" as const,
+            label: accessLabels[state.environmentAccessStatus],
+            disabled: true,
           },
         ]
       : []),

@@ -1,10 +1,12 @@
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import { useLocation } from "@tanstack/react-router";
 import { act, render } from "../../../test/render";
 import { SidebarProvider } from "../ui/sidebar";
 import { SettingsBreadcrumb } from "./SettingsBreadcrumb";
 import { SettingsSidebarNav } from "./SettingsSidebarNav";
-import { type SettingsSearchItem } from "./settingsSearch";
+import { settingsNavGroups, SETTINGS_NAV_LABELS, type SettingsSearchItem } from "./settingsSearch";
+import { m } from "../../i18n/messages";
 
 const THEME_ITEM: SettingsSearchItem = { id: "theme", title: "Theme", to: "/settings/appearance" };
 const settingsSearch = vi.hoisted((): { items: ReadonlyArray<SettingsSearchItem> } => ({
@@ -15,10 +17,19 @@ function setup(items: ReadonlyArray<SettingsSearchItem> = [THEME_ITEM]) {
   settingsSearch.items = items;
 }
 
+function renderNav() {
+  return render(
+    <SidebarProvider defaultOpen>
+      <SettingsSidebarNav pathname="/settings/general" />
+    </SidebarProvider>,
+    { router: "/settings/general" },
+  );
+}
+
 vi.mock("./useAvailableSettingsSearchItems", () => ({
   useAvailableSettingsSearchItems: () => settingsSearch.items,
   useHasSecretProvidersEnvironment: () => false,
-  useHasMcpGatewayEnvironment: () => false,
+  useHasMcpToolsEnvironment: () => false,
 }));
 vi.mock("../chat/GlobalVoiceInputIndicator", () => ({ GlobalVoiceInputIndicator: () => null }));
 
@@ -53,4 +64,74 @@ it("ignores composing keys in the search", async () => {
   await vi.waitFor(() =>
     expect(screen.router?.state.location.pathname).toBe("/settings/appearance"),
   );
+});
+it("moves Tab through every settings section", async () => {
+  await page.viewport(1280, 800);
+  await using _screen = await renderNav();
+  await userEvent.click(page.getByRole("combobox", { name: "Search settings" }));
+
+  const sections = settingsNavGroups(false)
+    .flatMap((group) => group.paths)
+    .map((to) => m(SETTINGS_NAV_LABELS[to]));
+  const tabbed: string[] = [];
+  for (let step = 0; step < sections.length; step += 1) {
+    await userEvent.tab();
+    const section = document.activeElement?.closest("[data-settings-section]");
+    if (!section) break;
+    tabbed.push(section.textContent ?? "");
+  }
+  expect(tabbed).toEqual(sections);
+});
+
+it("opens Jones Code Appearance and marks only that page as current", async () => {
+  function SettingsNavigation() {
+    const pathname = useLocation({ select: (location) => location.pathname });
+    return (
+      <SidebarProvider defaultOpen>
+        <SettingsSidebarNav pathname={pathname} />
+        <SettingsBreadcrumb pathname={pathname} />
+      </SidebarProvider>
+    );
+  }
+  await page.viewport(1280, 800);
+  await using screen = await render(<SettingsNavigation />, { router: "/settings/jones-code" });
+  const category = screen.getByRole("group", { name: "Jones Code" });
+  const appearance = category.getByRole("button", { name: "Appearance", exact: true });
+  const workflows = category.getByRole("button", { name: "Workflows", exact: true });
+  await expect.element(workflows).toHaveAttribute("aria-current", "page");
+  await appearance.click();
+  await expect.element(appearance).toHaveAttribute("aria-current", "page");
+  await expect.element(workflows).not.toHaveAttribute("aria-current");
+  expect(screen.router?.state.location.pathname).toBe("/settings/jones-code/appearance");
+  const breadcrumb = screen.getByRole("navigation", { name: "Settings breadcrumb" });
+  expect(breadcrumb.element().textContent).toBe("Settings/Jones Code/Appearance");
+});
+
+it.each([1280, 390])("names each group by a heading outside it at %ipx wide", async (width) => {
+  await page.viewport(width, 800);
+  await using _screen = await renderNav();
+
+  for (const name of ["Agents", "Code", "Connections", "Jones Code"]) {
+    const heading = page.getByRole("heading", { name, level: 3 });
+    await expect.element(heading).toBeInTheDocument();
+    const group = page.getByRole("group", { name }).element();
+    expect(group.getAttribute("aria-labelledby")).toBe(heading.element().id);
+    expect(group.contains(heading.element()), `the ${name} heading is inside its group`).toBe(
+      false,
+    );
+  }
+  const nav = page.getByRole("navigation", { name: "Settings sections" }).element();
+  const groups = new Set(
+    [...nav.querySelectorAll("[data-settings-section]")].map((section) =>
+      section.closest('[role="group"]'),
+    ),
+  );
+  expect(groups.has(null)).toBe(false);
+  expect(groups.size).toBe(settingsNavGroups(false).length);
+  for (const group of groups) {
+    const first = group?.querySelector("[data-settings-section]")?.textContent;
+    const heading = document.getElementById(group?.getAttribute("aria-labelledby") ?? "");
+    expect(heading?.tagName, `the group starting at ${first} has no heading`).toBe("H3");
+  }
+  expect(page.getByRole("tree").query()).toBeNull();
 });

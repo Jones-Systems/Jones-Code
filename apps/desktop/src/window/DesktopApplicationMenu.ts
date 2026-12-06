@@ -309,6 +309,14 @@ export const make = Effect.gen(function* () {
           { role: "delete", label: m(msg({ context: "Edit menu item" })`Delete`) },
           { type: "separator" },
           { role: "selectAll", label: m(msg({ context: "Edit menu item" })`Select All`) },
+          { type: "separator" },
+          {
+            label: "Find in Panel…",
+            accelerator: "CmdOrCtrl+F",
+            click: () => {
+              runMenuEffect("find-in-panel", dispatchMenuAction("find-in-panel"));
+            },
+          },
           ...(environment.platform === "darwin"
             ? [
                 { type: "separator" as const },

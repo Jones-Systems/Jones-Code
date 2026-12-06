@@ -1,4 +1,5 @@
-import { T, Var, msg, useGT, useMessages, type Msg } from "gt-react";
+import { ProviderAccountGlyph } from "../../jones/composer/ProviderShortcutIcon";
+import { SubagentEnvironmentBadge } from "../../jones/remoteAgentLineage/SubagentEnvironmentBadge";
 import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import { subagentAccountDisplayName } from "../../jones/subagents/accountDisplayName";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
@@ -72,7 +73,7 @@ import { TimelineSystemDivider } from "./TimelineSystemDivider";
 import { subagentResumedSince } from "./V2LifecycleRow.logic";
 import { Button, InlineButton } from "../ui/button";
 import { T3Wordmark } from "../T3Wordmark";
-import { useGT, T, Var, msg, useMessages } from "gt-react";
+import { useGT, T, Var, msg, useMessages, type Msg } from "gt-react";
 
 export type { HandoffTimelineRun } from "@t3tools/client-runtime/handoff";
 

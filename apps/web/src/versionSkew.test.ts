@@ -6,7 +6,14 @@ const branding = vi.hoisted(() => ({
   APP_BUILD_STARTED_AT: undefined,
 }));
 vi.mock("./branding", () => branding);
-import { manualServerUpdateCommand, resolveVersionMismatch } from "./versionSkew";
+
+import { APP_VERSION } from "./branding";
+import {
+  manualServerUpdateCommand,
+  resolveServerConfigClientUpdateNotice,
+  resolveVersionMismatch,
+} from "./versionSkew";
+import { EnvironmentId } from "@t3tools/contracts";
 
 const MISMATCH_HINT =
   "Version mismatch. Try syncing the client and server to the same T3 Code version.";

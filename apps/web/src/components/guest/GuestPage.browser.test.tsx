@@ -12,6 +12,8 @@ import {
   type GuestShareView,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
+  GuestMessageId,
+  EventId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
@@ -188,6 +190,36 @@ function visit(path: string): Disposable {
     [Symbol.dispose]: () => window.history.replaceState(window.history.state, "", previous),
   };
 }
+/** One of the owner's thread events, numbered after the snapshot. */
+const threadEvent = (
+  sequence: number,
+  event:
+    | { readonly type: "turn-item.updated"; readonly payload: OrchestrationV2TurnItem }
+    | { readonly type: "run.updated"; readonly payload: OrchestrationV2Run },
+): GuestStreamEvent => {
+  const common = {
+    id: EventId.make(`event-${sequence}`),
+    threadId,
+    providerInstanceId: fixture.thread.providerInstanceId,
+    occurredAt: finished,
+  };
+  return {
+    type: "thread",
+    item: {
+      kind: "event",
+      sequence,
+      event:
+        event.type === "run.updated"
+          ? { ...common, type: "run.updated", runId: event.payload.id, payload: event.payload }
+          : {
+              ...common,
+              type: "turn-item.updated",
+              driver: ProviderDriverKind.make("codex"),
+              payload: event.payload,
+            },
+    },
+  };
+};
 
 describe("GuestPage", () => {
   it("shows the shared thread in the real timeline without opening an environment connection", async () => {
@@ -353,5 +385,123 @@ describe("GuestPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "Load earlier turns" }));
     await expect.element(screen.getByText("Original user request")).toBeInTheDocument();
     expect(cursors).toEqual(["cursor-2", "cursor-1"]);
+  });
+
+  it("follows the end as replies stream, and shows the guest's own message even after they scrolled up", async () => {
+    using _page = visit(`/guest?share=${SHARE_ID}`);
+    using _session = vi
+      .spyOn(window, "fetch")
+      .mockImplementation(async () => new Response(null, { status: 204 }));
+    const sources: Array<EventTarget> = [];
+    // Enough turns that the thread overflows the page.
+    const longItems = Array.from({ length: 12 }, (_, index) =>
+      reply(
+        `reply-${index}`,
+        index,
+        `Reply ${index}\n\n${"A long paragraph about the change. ".repeat(20)}`,
+      ),
+    );
+    using _stream = vi
+      .spyOn(window, "EventSource")
+      .mockImplementation(
+        fakeEventSource(opening([run("run-1", 1, "running")], longItems), sources) as never,
+      );
+    const send = (event: GuestStreamEvent) =>
+      sources.at(-1)!.dispatchEvent(new MessageEvent("message", { data: encodeEvent(event) }));
+    const container = document.createElement("div");
+    container.style.cssText = "height: 600px; width: 900px; display: flex; flex-direction: column;";
+    await using screen = await render(<GuestPage />, { container });
+    const scroller = () =>
+      screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    const expectAtEnd = (rendered: () => Element | null) =>
+      vi.waitFor(() => {
+        const content = rendered();
+        expect(content).toBeInTheDocument();
+        const node = scroller();
+        const viewport = node.getBoundingClientRect();
+        const row = content?.closest("[data-timeline-row-id]") ?? content;
+        const contentBottom = row!.getBoundingClientRect().bottom;
+        expect(contentBottom).toBeGreaterThan(viewport.top);
+        expect(contentBottom - viewport.bottom).toBeLessThan(2);
+        expect(node.scrollHeight - node.scrollTop - node.clientHeight).toBeLessThan(2);
+      });
+    await expectAtEnd(() => screen.getByText("Reply 11", { exact: true }).query());
+
+    // A new reply streams in at the end.
+    send(
+      threadEvent(2, {
+        type: "turn-item.updated",
+        payload: {
+          ...reply(
+            "reply-new",
+            20,
+            `Newest reply\n\n${"More words as the agent writes. ".repeat(30)}`,
+          ),
+          streaming: true,
+        },
+      }),
+    );
+    await expectAtEnd(() => screen.getByText("Newest reply", { exact: true }).query());
+
+    // The guest reads back a little, then sends: their message comes into view anyway, as the
+    // owner's own send does.
+    const node = scroller();
+    node.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
+    node.scrollTop = node.scrollTop - 400;
+    node.dispatchEvent(new Event("scroll"));
+    await expect.element(screen.getByRole("button", { name: /scroll to/i })).toBeVisible();
+
+    // The guest sends; their message waits at the end for the owner.
+    const waiting = {
+      id: GuestMessageId.make("guest-1"),
+      text: "Can you also check the logout flow?",
+      status: "pending" as const,
+      submittedAt: "2026-10-23T10:01:00.000Z",
+    };
+    await userEvent.type(screen.getByRole("textbox", { name: "Message" }), waiting.text);
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    send({ type: "view", view: { ...view, messages: [waiting] } });
+    await expectAtEnd(() => screen.getByText(waiting.text, { exact: true }).query());
+
+    // The owner sends it: the run ends, the message becomes a row, and a new run's reply grows.
+    const sent = { ...waiting, status: "sent" as const };
+    send(threadEvent(3, { type: "run.updated", payload: run("run-1", 1, "completed") }));
+    send({ type: "view", view: { ...view, messages: [sent] } });
+    send(threadEvent(4, { type: "run.updated", payload: run("run-2", 2, "running") }));
+    send(
+      threadEvent(5, {
+        type: "turn-item.updated",
+        payload: {
+          ...itemBase("guest-row", 30, "run-2"),
+          type: "user_message",
+          createdBy: "user",
+          creationSource: "web",
+          messageId: MessageId.make("guest-row"),
+          inputIntent: "turn_start",
+          text: `Message from guest Sam, sent by the owner: ${sent.text}`,
+          attachments: [],
+          context: {
+            version: 1,
+            guest: { guestMessageId: sent.id, name: "Sam", text: sent.text },
+            records: [],
+          },
+        },
+      }),
+    );
+    await expectAtEnd(() => scroller().querySelector('[data-message-id="guest-row"]'));
+    for (const [index, words] of [10, 40, 120].entries()) {
+      const paragraph = "Checking the logout flow now. ".repeat(words);
+      send(
+        threadEvent(6 + index, {
+          type: "turn-item.updated",
+          payload: {
+            ...reply("logout-reply", 31, `Logout reply\n\n${paragraph}`, "run-2"),
+            streaming: true,
+          },
+        }),
+      );
+      await expectAtEnd(() => screen.getByText(paragraph.trimEnd(), { exact: true }).query());
+      await expect.element(screen.getByText("Logout reply")).toBeInTheDocument();
+    }
   });
 });

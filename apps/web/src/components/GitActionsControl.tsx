@@ -1,8 +1,4 @@
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { sourceControlInstallHintText } from "@t3tools/client-runtime/contract-labels";
-import { msg, T, useGT, useMessages, Var, select } from "gt-react";
-import { m, type MessageResolver } from "../i18n/messages";
-import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
+import { showScopedGitActionResult } from "../jones/requestEconomy/gitActionResultToast";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
@@ -141,7 +137,7 @@ import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 import { ChangeBreakdownGrid } from "./pullRequest/ChangeBreakdownGrid";
 import { useOpenLink } from "~/browser/useOpenLink";
 import { type MessageResolver, m } from "../i18n/messages";
-import { msg, useMessages, useGT, T, Var } from "gt-react";
+import { msg, select, useMessages, useGT, T, Var } from "gt-react";
 import { sourceControlInstallHintText } from "@t3tools/client-runtime/contract-labels";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";

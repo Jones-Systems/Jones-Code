@@ -59,15 +59,6 @@ export function UsageModelDialog({
   const presentation = PROVIDER_PRESENTATION[model.provider];
   const costUnknown = isModelCostUnknown(model);
   const hitRate = cacheHitRate(model);
-  const perMillion = costPerMillionTokens(model);
-  const stats = [
-    { label: gt`Cost`, value: costUnknown ? gt`Unpriced` : formatUsd(model.costUsd, locale) },
-    { label: gt`Tokens`, value: formatTokens(model.totalTokens) },
-    perMillion === null ? null : { label: gt`Per 1M tokens`, value: formatUsd(perMillion, locale) },
-    hitRate === null
-      ? null
-      : { label: gt`Cache hit`, value: formatPercent(hitRate, undefined, locale) },
-  ].filter((stat) => stat !== null);
 
   return (
     <Dialog
@@ -101,7 +92,7 @@ export function UsageModelDialog({
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <dt className="text-xs text-muted-foreground">Cache hit</dt>
                   <dd className="text-2xl font-semibold text-foreground">
-                    {formatPercent(hitRate)}
+                    {formatPercent(hitRate, undefined, locale)}
                   </dd>
                 </div>
               </dl>

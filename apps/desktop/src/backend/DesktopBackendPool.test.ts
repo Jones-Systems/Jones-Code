@@ -1,4 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
+import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "@t3tools/shared/jones/shutdownBudget";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -29,6 +30,7 @@ import * as DesktopWslEnvironment from "../wsl/DesktopWslEnvironment.ts";
 import * as DesktopBackendConfiguration from "./DesktopBackendConfiguration.ts";
 import * as DesktopBackendPool from "./DesktopBackendPool.ts";
 import type { DesktopBackendStartConfig } from "./DesktopBackendManager.ts";
+import * as Fiber from "effect/Fiber";
 
 // The recovery worker has its own tests; it must never receive these synthetic PIDs.
 vi.mock("./DesktopBackendRecoveryProcess.ts", () => ({
@@ -375,6 +377,67 @@ describe("DesktopBackendPool", () => {
           assert.deepEqual(fixture.removed, [markerPath]);
         }).pipe(Effect.provide(fixture.layer));
       }),
+  );
+
+  it.effect("unregister during pool quit does not interrupt sibling stops", () =>
+    Effect.gen(function* () {
+      const backend = yield* makeFakeBackendProcess();
+      yield* Effect.gen(function* () {
+        const pool = yield* DesktopBackendPool.DesktopBackendPool;
+        const id = DesktopBackendPool.BackendInstanceId("wsl:Ubuntu");
+        const ready = yield* Deferred.make<void>();
+        const siblingStarted = yield* Deferred.make<void>();
+        const finishSibling = yield* Deferred.make<void>();
+        let siblingCompleted = false;
+        const instance = yield* pool.register({
+          id,
+          label: Effect.succeed("WSL (Ubuntu)"),
+          configResolve: Effect.succeed(runningConfig),
+          onReady: () => Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
+        });
+        yield* instance.start;
+        yield* backend.started;
+        yield* Deferred.await(ready);
+        const stopTimeout = Duration.seconds(5);
+        const terminateGrace = Duration.millis(SERVER_CHILD_SHUTDOWN_GRACE_MS);
+        const quitFiber = yield* Effect.all(
+          [
+            instance.stop({ timeout: stopTimeout }),
+            Deferred.succeed(siblingStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(finishSibling)),
+              Effect.andThen(
+                Effect.sync(() => {
+                  siblingCompleted = true;
+                }),
+              ),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        ).pipe(Effect.forkChild);
+        yield* Deferred.await(siblingStarted);
+        assert.equal(yield* Queue.take(backend.signals), "SIGTERM");
+        const unregisterFiber = yield* pool.unregister(id).pipe(Effect.forkChild);
+        yield* TestClock.adjust(stopTimeout);
+        assert.isTrue(Option.isNone(yield* Queue.poll(backend.signals)));
+        assert.isUndefined(quitFiber.pollUnsafe());
+        assert.isUndefined(unregisterFiber.pollUnsafe());
+
+        yield* TestClock.adjust(Duration.subtract(terminateGrace, stopTimeout));
+        assert.equal(yield* Queue.take(backend.signals), "SIGKILL");
+        assert.isUndefined(quitFiber.pollUnsafe());
+        assert.isUndefined(unregisterFiber.pollUnsafe());
+        assert.isTrue(yield* backend.isRunning);
+        yield* TestClock.adjust(backend.killWait);
+        yield* Fiber.join(unregisterFiber);
+        yield* Deferred.succeed(finishSibling, undefined);
+        yield* Fiber.join(quitFiber);
+
+        assert.isTrue(siblingCompleted);
+        assert.isFalse(yield* backend.isRunning);
+        assert.isTrue(Option.isNone((yield* instance.snapshot).activePid));
+        assert.isTrue(Option.isNone(yield* pool.get(id)));
+      }).pipe(Effect.provide(layerPool(Ref.makeUnsafe("Windows"), { backend })));
+    }),
   );
 
   it.effect("unregister stops the registered instance", () =>

@@ -1070,9 +1070,6 @@ export class GhosttyTerminalCore {
     this.ensureActive();
     const selectionSize = this.runtime.layout("GhosttySelection").size;
     const selection = this.runtime.alloc(selectionSize);
-    const formatterSlot = this.runtime.allocOpaque();
-    const written = this.runtime.alloc(USIZE_BYTES);
-    let formatter = 0;
     try {
       if (
         this.runtime.call(
@@ -1084,6 +1081,37 @@ export class GhosttyTerminalCore {
       ) {
         return "";
       }
+      return this.formatSelection(selection, unwrap);
+    } finally {
+      this.runtime.free(selection, selectionSize);
+    }
+  }
+
+  /** Every screen row, scrollback included, without moving the user's selection. */
+  getText(): string {
+    this.ensureActive();
+    const layout = this.runtime.layout("GhosttySelection");
+    const selection = this.runtime.alloc(layout.size);
+    try {
+      this.runtime.setField(selection, "GhosttySelection", "size", layout.size);
+      if (
+        this.runtime.call("ghostty_terminal_select_all", this.terminal, selection) !==
+        GHOSTTY_SUCCESS
+      ) {
+        return "";
+      }
+      return this.formatSelection(selection, true);
+    } finally {
+      this.runtime.free(selection, layout.size);
+    }
+  }
+
+  private formatSelection(selection: number, unwrap: boolean): string {
+    this.ensureActive();
+    const formatterSlot = this.runtime.allocOpaque();
+    const written = this.runtime.alloc(USIZE_BYTES);
+    let formatter = 0;
+    try {
       this.assertSuccess(
         "ghostty_formatter_terminal_new",
         this.runtime.call("ghostty_formatter_terminal_new", 0, formatterSlot, this.terminal),
@@ -1101,7 +1129,6 @@ export class GhosttyTerminalCore {
       if (formatter !== 0) this.runtime.call("ghostty_formatter_free", formatter);
       this.runtime.free(written, USIZE_BYTES);
       this.runtime.freeOpaque(formatterSlot);
-      this.runtime.free(selection, selectionSize);
     }
   }
 

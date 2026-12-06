@@ -1,31 +1,25 @@
-import {
-  NAVIGATION_ENTRY_LABELS,
-  OPTIONAL_NAVIGATION_ENTRIES,
-} from "@t3tools/client-runtime/navigation-entries";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { ChartNoAxesColumnIcon, ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon } from "lucide-react";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
-import { IssueGlyph } from "../issue/issuePresentation";
-import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
+import {
+  JONES_NAVIGATION_ENTRY_ICONS,
+  JONES_NAVIGATION_ENTRY_LABELS,
+  JONES_SIDEBAR_NAVIGATION_ENTRIES,
+} from "../../jones/navigation/navigationEntries";
 import { Button } from "../ui/button";
 import { Menu, MenuCheckboxItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 
-const NAVIGATION_ENTRY_ICONS = {
-  pullRequests: PullRequestGlyph.pullRequest,
-  issues: IssueGlyph.issue,
-  usage: ChartNoAxesColumnIcon,
-} as const;
+// Jones: the entries are the destinations the Jones sidebar renders (see jones/navigation).
+const NAVIGATION_ENTRIES = JONES_SIDEBAR_NAVIGATION_ENTRIES;
 
 export function SidebarNavigationSettings() {
   const gt = useGT();
   const m = useMessages();
   const setting = useSearchableSetting();
   const [hidden, setHidden] = useHiddenNavigationEntries();
-  const visibleCount = OPTIONAL_NAVIGATION_ENTRIES.filter(
-    (entry) => !hidden.includes(entry),
-  ).length;
+  const visibleCount = NAVIGATION_ENTRIES.filter((entry) => !hidden.includes(entry)).length;
   return (
     <SettingsRow
       {...setting("navigation-entries")}
@@ -52,19 +46,19 @@ export function SidebarNavigationSettings() {
                 variant="outline"
                 size="sm"
                 className="w-full justify-between sm:w-44"
-                aria-label={gt`Navigation entries: ${{ enabled: visibleCount }} of ${{ total: OPTIONAL_NAVIGATION_ENTRIES.length }} on`}
+                aria-label={gt`Navigation entries: ${{ enabled: visibleCount }} of ${{ total: NAVIGATION_ENTRIES.length }} on`}
               />
             }
           >
             <T>
-              <Var>{visibleCount}</Var> of <Var>{OPTIONAL_NAVIGATION_ENTRIES.length}</Var> on
+              <Var>{visibleCount}</Var> of <Var>{NAVIGATION_ENTRIES.length}</Var> on
             </T>
             <ChevronDownIcon aria-hidden />
           </MenuTrigger>
           <MenuPopup align="end">
-            {OPTIONAL_NAVIGATION_ENTRIES.map((entry) => {
-              const Icon = NAVIGATION_ENTRY_ICONS[entry];
-              const label = m(NAVIGATION_ENTRY_LABELS[entry]);
+            {NAVIGATION_ENTRIES.map((entry) => {
+              const Icon = JONES_NAVIGATION_ENTRY_ICONS[entry];
+              const label = m(JONES_NAVIGATION_ENTRY_LABELS[entry]);
               return (
                 <MenuCheckboxItem
                   key={entry}

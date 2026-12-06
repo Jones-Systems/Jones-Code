@@ -222,12 +222,17 @@ function ScopeMenu({
   const allChoices = allOption ? [allOption, ...options] : options;
   if (options.length > 6) {
     const needle = query.trim().normalize("NFD").toLowerCase();
-    const filteredItems = choices.filter((option) =>
+    const matchesOption = (option: ScopeOption) =>
       `${option.label} ${option.secondary ?? ""} ${option.value}`
         .normalize("NFD")
         .toLowerCase()
-        .includes(needle),
-    );
+        .includes(needle);
+    const filteredActive = activeChoices.filter(matchesOption);
+    const filteredArchived = archivedOptions.filter(matchesOption);
+    const archivedExpanded = showArchived || selectedIsArchived || needle.length > 0;
+    const visibleChoices = archivedExpanded
+      ? [...filteredActive, ...filteredArchived]
+      : filteredActive;
     return (
       <Combobox
         items={allChoices}
@@ -285,8 +290,8 @@ function ScopeMenu({
                 )}
                 <span>
                   {archivedExpanded
-                    ? gt("Hide hidden projects ({count})", { count: archivedOptions.length })
-                    : gt("Hidden projects ({count})", { count: archivedOptions.length })}
+                    ? gt`Hide hidden projects (${{ count: archivedOptions.length }})`
+                    : gt`Hidden projects (${{ count: archivedOptions.length }})`}
                 </span>
               </button>
             </div>
@@ -342,8 +347,8 @@ function ScopeMenu({
                 )}
                 <span>
                   {archivedExpanded
-                    ? gt("Hide hidden projects ({count})", { count: archivedOptions.length })
-                    : gt("Hidden projects ({count})", { count: archivedOptions.length })}
+                    ? gt`Hide hidden projects (${{ count: archivedOptions.length }})`
+                    : gt`Hidden projects (${{ count: archivedOptions.length }})`}
                 </span>
               </button>
             </div>

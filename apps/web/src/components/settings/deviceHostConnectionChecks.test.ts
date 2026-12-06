@@ -5,6 +5,7 @@ import {
   checkDeviceHostConnections,
   parseDeviceHostDraft,
   type DeviceHostCheck,
+  deviceHostConnectionKey,
 } from "./deviceHostConnectionChecks";
 
 const host = { kind: "ssh" as const, id: "mac", label: "Mac mini", target: "user@mac" };
@@ -52,6 +53,18 @@ describe("device host connection checks", () => {
       { status: "failed", error: "SSH key rejected" },
       { status: "failed", error: "Environment disconnected" },
     ]);
+  });
+  it("normalizes and validates the optional laptop SSH target without changing VPS connection checks", () => {
+    expect(parseDeviceHostDraft({ ...host, directSshTarget: " mini " })).toEqual(
+      Option.some({ ...host, directSshTarget: "mini" }),
+    );
+    expect(parseDeviceHostDraft({ ...host, directSshTarget: " " })).toEqual(Option.some(host));
+    for (const directSshTarget of ["-invalid", "mini host"]) {
+      expect(parseDeviceHostDraft({ ...host, directSshTarget })._tag).toBe("None");
+    }
+    expect(deviceHostConnectionKey({ ...host, directSshTarget: "mini" })).toBe(
+      deviceHostConnectionKey(host),
+    );
   });
   it("validates SSH targets and normalizes optional identity files through the host contract", () => {
     for (const target of ["-invalid", "user@bad host", "  "]) {
