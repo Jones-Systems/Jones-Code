@@ -4,6 +4,19 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "provider-recovery-deadlines",
+      "tests": [
+        "apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts",
+        "packages/provider-opencode/src/server/OpenCodeServerOwner.test.ts",
+        "packages/provider-opencode/src/server/jones/reconnectDeadline.test.ts",
+        "packages/provider-opencode/src/server/jones/retirementKeys.test.ts",
+        "packages/provider-opencode/src/server/jones/serverRetirementFence.test.ts",
+        "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
+        "packages/provider-cursor/src/server/adapter.test.ts"
+      ],
+      "scope": "OpenCode v2 preserves slow owned-server recovery and quarantines timed-out processes through the existing process owner while cleanup and exit confirmation are pending. The owner lock is never held while a process's cleanup runs or its exit is awaited, including a failed startup attempt's, which the runtime hands to the owner's detached retirement instead of closing inline; locked-database retries wait for that retirement off the lock. Clearing the active process, fencing replacements and forking its cleanup form one uninterruptible step on every path. A retired process settles only once its scope has closed and its exit signal has resolved, even when the cleanup failed; a failed cleanup with no exit signal keeps fencing. Fence keys cover the provider instance, shared by its OpenCode 1 and 2 servers, and each OpenCode data, state and config directory, shared across instances. Owner shutdown starts no new process and waits, within the same bound, for its retired processes to settle; past the bound it logs the unconfirmed cleanup, and the fence still keeps a rebuilt owner from starting beside that process until it settles. Cursor bounds send acknowledgements, run silence and callback drain during teardown while allowing quiet foreground tools. Once session close returns, no further delta, startup phase or run result reaches that run's callbacks, even after a callback that blocked uninterruptibly resumes. The owner, fence and process runner harnesses exercise stalled process and failed-start finalization through the production runtime, failed termination, unconfirmed cleanup, shared-directory and cross-generation fencing, borrower interruption at every step of dead-process replacement, and blocked NDJSON callback delivery during shutdown."
+    },
+    {
       "id": "codex-model-observability",
       "tests": [
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",

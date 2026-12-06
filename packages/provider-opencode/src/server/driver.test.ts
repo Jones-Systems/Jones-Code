@@ -69,6 +69,13 @@ it("only probes a locally configured OpenCode server's installed CLI", () => {
   assert.isFalse(isLocalOpenCodeServerUrl("file:///tmp/opencode"));
 });
 
+// A fake server process that exits once its scope's cleanup stops it.
+const exitOnClose = Effect.gen(function* () {
+  const exited = yield* Deferred.make<number>();
+  yield* Effect.addFinalizer(() => Deferred.succeed(exited, 0));
+  return Deferred.await(exited);
+});
+
 const serverStarts: Array<string> = [];
 const reachedServer = (operation: string) =>
   Effect.sync(() => serverStarts.push(operation)).pipe(
@@ -255,7 +262,7 @@ const makeIdlingOpenCode2Instance = Effect.gen(function* () {
           url,
           version,
           isRunning: Effect.sync(() => server.running),
-          exitCode: Effect.never,
+          exitCode: yield* exitOnClose,
         };
       }),
   };
@@ -581,7 +588,12 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
             Effect.gen(function* () {
               const url = "http://127.0.0.1:4096";
               const version = verify ? yield* verify(url) : "2.2.5";
-              return { url, version, isRunning: Effect.succeed(true), exitCode: Effect.never };
+              return {
+                url,
+                version,
+                isRunning: Effect.succeed(true),
+                exitCode: yield* exitOnClose,
+              };
             }),
         }),
       );
@@ -1356,7 +1368,12 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
             serverStarts += 1;
             const url = "http://127.0.0.1:4096";
             const version = verify ? yield* verify(url) : "2.0.18";
-            return { url, version, isRunning: Effect.succeed(true), exitCode: Effect.never };
+            return {
+              url,
+              version,
+              isRunning: Effect.succeed(true),
+              exitCode: yield* exitOnClose,
+            };
           }),
       };
       const instance = yield* OpenCodeDriver.create({
@@ -1491,7 +1508,12 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           Effect.gen(function* () {
             const url = "http://127.0.0.1:4096";
             const version = verify ? yield* verify(url) : "2.0.18";
-            return { url, version, isRunning: Effect.succeed(true), exitCode: Effect.never };
+            return {
+              url,
+              version,
+              isRunning: Effect.succeed(true),
+              exitCode: yield* exitOnClose,
+            };
           }),
       };
       const instance = yield* OpenCodeDriver.create({
@@ -1897,11 +1919,13 @@ const openCode1Providers = (directory: string) => {
 const openCode1Runtime = {
   runOpenCodeCommand: () => Effect.succeed({ stdout: "1.18.18\n", stderr: "", code: 0 }),
   startOpenCodeServerProcess: () =>
-    Effect.succeed({
-      url: "http://127.0.0.1:4096",
-      version: "1.18.18",
-      isRunning: Effect.succeed(true),
-      exitCode: Effect.never,
+    Effect.gen(function* () {
+      return {
+        url: "http://127.0.0.1:4096",
+        version: "1.18.18",
+        isRunning: Effect.succeed(true),
+        exitCode: yield* exitOnClose,
+      };
     }),
   createOpenCodeSdkClient: ({ directory }: { readonly directory: string }) => ({
     provider: {

@@ -1,0 +1,45 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "provider-recovery-deadlines",
+  "jonesOwnedPaths": [
+    "packages/provider-cursor/src/jones/cursorWorkerDeadlines.ts",
+    "packages/provider-opencode/src/server/jones/reconnectDeadline.ts",
+    "packages/provider-opencode/src/server/jones/reconnectDeadline.test.ts",
+    "packages/provider-opencode/src/server/jones/retirementKeys.ts",
+    "packages/provider-opencode/src/server/jones/retirementKeys.test.ts",
+    "packages/provider-opencode/src/server/jones/serverRetirementFence.ts",
+    "packages/provider-opencode/src/server/jones/serverRetirementFence.test.ts"
+  ],
+  "hookPaths": ["packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.ts",
+      "to": "packages/provider-cursor/src/jones/cursorWorkerDeadlines.ts"
+    },
+    {
+      "from": "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
+      "to": "packages/provider-cursor/src/jones/cursorWorkerDeadlines.ts"
+    },
+    {
+      "from": "packages/provider-cursor/src/server/adapter.ts",
+      "to": "packages/provider-cursor/src/jones/cursorWorkerDeadlines.ts"
+    },
+    {
+      "from": "packages/provider-cursor/src/server/adapter.test.ts",
+      "to": "packages/provider-cursor/src/jones/cursorWorkerDeadlines.ts"
+    },
+    {
+      "from": "packages/provider-opencode/src/server/v2/adapter.ts",
+      "to": "packages/provider-opencode/src/server/jones/reconnectDeadline.ts"
+    },
+    {
+      "from": "packages/provider-opencode/src/server/OpenCodeServerOwner.ts",
+      "to": "packages/provider-opencode/src/server/jones/serverRetirementFence.ts"
+    },
+    {
+      "from": "packages/provider-opencode/src/server/driver.ts",
+      "to": "packages/provider-opencode/src/server/jones/retirementKeys.ts"
+    }
+  ]
+}

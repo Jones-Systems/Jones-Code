@@ -104,6 +104,14 @@ export interface OpenCodeServerProcess {
   readonly exitCode: Effect.Effect<number, never>;
 }
 
+/** A failed startup attempt whose cleanup the caller took over; see `retireFailedAttempt`. */
+export interface FailedOpenCodeServerAttempt {
+  /** Still open. It is a child of the caller's scope, so closing that one also closes it. */
+  readonly scope: Scope.Closeable;
+  /** Resolves once the process the attempt spawned has exited; absent when it spawned none. */
+  readonly exit: Effect.Effect<number> | undefined;
+}
+
 export interface OpenCodeServerConnection {
   readonly ownedProcess?: OpenCodeCreationPolicy.OpenCodeOwnedProcess;
   readonly url: string;
@@ -347,6 +355,12 @@ export class OpenCodeRuntime extends Context.Service<
       readonly hostname?: string;
       readonly timeoutMs?: number;
       readonly verify?: (url: string) => Effect.Effect<string, OpenCodeRuntimeError>;
+      /**
+       * Receives a failed attempt instead of the runtime closing its scope before returning, so a
+       * caller holding a lock can clean it up elsewhere. The runtime then makes no further
+       * attempt: retrying, after that cleanup settles, is the caller's.
+       */
+      readonly retireFailedAttempt?: (attempt: FailedOpenCodeServerAttempt) => Effect.Effect<void>;
     }) => Effect.Effect<OpenCodeServerProcess, OpenCodeRuntimeError, Scope.Scope>;
     readonly connectToOpenCodeServer: (input: {
       readonly binaryPath: string;
@@ -610,9 +624,11 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
       throwOnError: true,
     });
 
-  const startServerAttempt: OpenCodeRuntime["Service"]["startOpenCodeServerProcess"] = Effect.fn(
-    "OpenCodeRuntime.startServerAttempt",
-  )(function* (input) {
+  const startServerAttempt = Effect.fn("OpenCodeRuntime.startServerAttempt")(function* (
+    input: Parameters<OpenCodeRuntime["Service"]["startOpenCodeServerProcess"]>[0],
+    // Records the spawned process's exit signal, for a caller that retires a failed attempt.
+    spawned: { exit?: Effect.Effect<number> },
+  ) {
     const runtimeScope = yield* Scope.Scope;
 
     const hostname = input.hostname ?? DEFAULT_HOSTNAME;
@@ -687,6 +703,11 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
             }),
         ),
       );
+
+    spawned.exit = child.exitCode.pipe(
+      Effect.map(Number),
+      Effect.orElseSucceed(() => 0),
+    );
 
     // Signals the server's own group and force-kills only what outlives the grace,
     // so a group that exits promptly does not hold up the scope that closes it.
@@ -841,15 +862,24 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
   const startOpenCodeServerProcess: OpenCodeRuntime["Service"]["startOpenCodeServerProcess"] =
     Effect.fn("OpenCodeRuntime.startOpenCodeServerProcess")(function* (input) {
       const ownerScope = yield* Scope.Scope;
+      const retireFailedAttempt = input.retireFailedAttempt;
       const attempt = Effect.gen(function* () {
         const attemptScope = yield* Scope.fork(ownerScope);
-        return yield* startServerAttempt(input).pipe(
+        const spawned: { exit?: Effect.Effect<number> } = {};
+        return yield* startServerAttempt(input, spawned).pipe(
           Effect.provideService(Scope.Scope, attemptScope),
           Effect.onExit((exit) =>
-            Exit.isFailure(exit) ? Scope.close(attemptScope, exit) : Effect.void,
+            Exit.isSuccess(exit)
+              ? Effect.void
+              : retireFailedAttempt === undefined
+                ? Scope.close(attemptScope, exit)
+                : retireFailedAttempt({ scope: attemptScope, exit: spawned.exit }),
           ),
         );
       });
+      if (retireFailedAttempt !== undefined) {
+        return yield* attempt;
+      }
       // Shared opencode.db locks are transient; retry those, not configuration/executable errors.
       return yield* attempt.pipe(
         Effect.retry({

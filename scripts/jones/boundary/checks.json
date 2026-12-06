@@ -2,6 +2,23 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "jones-provider-recovery-deadlines",
+      "tests": [
+        "apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts",
+        "packages/provider-opencode/src/server/OpenCodeServerOwner.test.ts",
+        "packages/provider-opencode/src/server/jones/reconnectDeadline.test.ts",
+        "packages/provider-opencode/src/server/jones/retirementKeys.test.ts",
+        "packages/provider-opencode/src/server/jones/serverRetirementFence.test.ts",
+        "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
+        "packages/provider-cursor/src/server/adapter.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/orchestration-v2/Adapters/OpenCode2AdapterV2.test.ts packages/provider-opencode/src/server/OpenCodeServerOwner.test.ts packages/provider-opencode/src/server/jones/reconnectDeadline.test.ts packages/provider-opencode/src/server/jones/retirementKeys.test.ts packages/provider-opencode/src/server/jones/serverRetirementFence.test.ts packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts packages/provider-cursor/src/server/adapter.test.ts",
+        "vp run --filter @t3tools/provider-opencode --filter @t3tools/provider-cursor --concurrency-limit 1 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-codex-model-observability",
       "tests": [
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",

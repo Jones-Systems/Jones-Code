@@ -1,4 +1,8 @@
 import * as OpenCodeCreationPolicy from "../jones/OpenCodeCreationPolicy.ts";
+import {
+  isOpenCodeReconnectDeadlineError,
+  withOwnedReconnectDeadline,
+} from "../jones/reconnectDeadline.ts";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
 import * as Context from "effect/Context";
 import * as Path from "effect/Path";
@@ -61,6 +65,7 @@ import * as Fiber from "effect/Fiber";
 import * as P from "effect/Predicate";
 import * as FileSystem from "effect/FileSystem";
 import * as Queue from "effect/Queue";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
@@ -4111,7 +4116,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         const next = yield* borrow.pipe(Effect.provideService(Scope.Scope, scope));
         const nextAdoption = yield* adopt(next);
         const events = next.events.pipe(Effect.provideService(Scope.Scope, scope));
-        return { next, nextAdoption, stream: yield* whileAlive(next.processExit, events) };
+        return {
+          next,
+          nextAdoption,
+          stream: yield* next.processExit === undefined
+            ? events
+            : withOwnedReconnectDeadline(whileAlive(next.processExit, events), next.retire),
+        };
       }).pipe(Effect.onError(() => Scope.close(scope, Exit.void)));
       const previous = currentScope;
       if (next !== connection) eventProducer.retire();
@@ -4130,7 +4141,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       };
       currentScope = scope;
       yield* Scope.close(previous, Exit.void);
-      yield* Effect.gen(function* () {
+      const recover = Effect.gen(function* () {
         // A restarted server forgot T3's MCP servers; the next turn adds them again.
         // The gap may have started a pending prompt unseen, so none may set a later wake's boundary.
         for (const state of threads.values()) {
@@ -4150,8 +4161,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         for (const state of threads.values()) {
           yield* recoverShells(state).pipe(Effect.ignore({ log: true }));
         }
-        // An owned process's exit, rather than a read deadline, bounds recovery; the bounded retry
-        // below then borrows a restarted server. HTTP waits stay outside the event lock so Stop can still settle.
+        // HTTP waits stay outside the event lock so Stop can still settle.
         yield* lock.withPermit(
           Effect.gen(function* () {
             if (adoption !== undefined) {
@@ -4168,15 +4178,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           ? reconcile().pipe(Effect.timeout(RECONCILE_TIMEOUT))
           : whileAlive(exited, reconcile());
       }).pipe(Effect.provideService(OpenCode2EventProducerContext, producer.origin));
+      // A process can remain alive while its recovery reads stop answering.
+      yield* next.processExit === undefined
+        ? recover
+        : withOwnedReconnectDeadline(recover, next.retire);
       return { stream, producer };
     }).pipe(
-      // Borrows and process exits stay bounded; only a live owned process is waited on above.
       Effect.retry({
         times: RECONNECT_ATTEMPTS - 1,
         schedule: Schedule.spaced(RECONNECT_DELAY),
-        ...(connection.processExit === undefined
-          ? {}
-          : { while: (error: unknown) => !isPermanentRecoveryError(error) }),
+        while: (error: unknown) =>
+          !isOpenCodeReconnectDeadlineError(error) &&
+          (connection.processExit === undefined || !isPermanentRecoveryError(error)),
       }),
     );
 
@@ -4225,19 +4238,22 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                   cause,
                 ).pipe(Effect.annotateLogs({ errorTag: causeErrorTag(cause) })),
               ),
-              Effect.option,
+              Effect.result,
               Effect.ensuring(setStartupPhase(undefined)),
             );
-            if (next._tag === "None") {
-              return yield* lock.withPermit(
-                failAll("The OpenCode event stream was lost and could not reconnect."),
-              );
+            if (Result.isFailure(next)) {
+              const message = isOpenCodeReconnectDeadlineError(next.failure)
+                ? next.failure.message
+                : "The OpenCode event stream was lost and could not reconnect.";
+              return yield* lock
+                .withPermit(failAll(message))
+                .pipe(Effect.ensuring(Scope.close(currentScope, Exit.void)));
             }
             streamFailure = undefined;
             const done = reconnected;
             reconnected = yield* Deferred.make<void>();
             yield* Deferred.succeed(done, undefined);
-            return yield* follow(next.value.stream, next.value.producer);
+            return yield* follow(next.success.stream, next.success.producer);
           }),
         ),
       );

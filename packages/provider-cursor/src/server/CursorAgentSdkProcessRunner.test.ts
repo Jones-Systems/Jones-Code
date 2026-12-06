@@ -9,7 +9,10 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Scope from "effect/Scope";
+import * as TestClock from "effect/testing/TestClock";
 
+import { CursorWorkerTimeout } from "../jones/cursorWorkerDeadlines.ts";
 import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorAgentSdkProcessRunner from "./CursorAgentSdkProcessRunner.ts";
 import { scrubCursorWorkerEnvironment } from "./CursorAgentSdkWorker.ts";
@@ -27,6 +30,7 @@ const readline = require("node:readline");
 const rawWrite = process.stdout.write.bind(process.stdout);
 const send = (msg) => rawWrite(JSON.stringify(msg) + "\\n");
 const mode = process.env.FAKE_WORKER_MODE || "ok";
+const quietTool = { callId: "quiet-shell", modelCallId: "model-1", toolCall: { type: "shell", args: { command: "quiet command" } } };
 const sendRunCompletion = (sendId, result) => {
   if (mode !== "missing-native-result") {
     const nativeResult = mode === "different-native-run" ? { ...result, id: "another-run" } : result;
@@ -62,8 +66,17 @@ rl.on("line", (line) => {
     return;
   }
   if (req.type === "send") {
-    if (mode === "hang-send") {
+    if (mode === "hang-send" || (mode === "peer-timeout" && req.message === "stall")) {
       send({ type: "protocolLog", providerSessionId: "provider-session-worker-test", event: { direction: "incoming", stage: "decoded", payload: { type: "run.started", runId: "pending", agentId: "agent-worker-1" } } });
+      return;
+    }
+    if (mode === "quiet-tool") {
+      send({ type: "delta", sendId: req.id, update: { type: "tool-call-started", ...quietTool } });
+      send({ type: "response", id: req.id, ok: true, result: { runId: "run-worker-1", agentId: "agent-worker-1" } });
+      return;
+    }
+    if (mode === "silent-run") {
+      send({ type: "response", id: req.id, ok: true, result: { runId: "run-worker-1", agentId: "agent-worker-1" } });
       return;
     }
     if (mode === "crash-mid-run") {
@@ -113,6 +126,12 @@ rl.on("line", (line) => {
     return;
   }
   if (req.type === "steer") {
+    if (mode === "silent-run") {
+      send({ type: "delta", sendId: req.sendId, update: { type: "text-delta", text: "progress" } });
+    }
+    if (mode === "quiet-tool" && req.text === "finish tool") {
+      send({ type: "delta", sendId: req.sendId, update: { type: "tool-call-completed", ...quietTool } });
+    }
     send({ type: "response", id: req.id, ok: true, result: "complete_delivered" });
     return;
   }
@@ -292,6 +311,327 @@ describe("CursorAgentSdkProcessRunner", () => {
     yield* fs.writeFileString(scriptPath, FAKE_WORKER_SCRIPT);
     return scriptPath;
   });
+
+  it.effect("bounds a live worker's missing send reply and starts a replacement worker", () =>
+    Effect.gen(function* () {
+      const scriptPath = yield* writeFakeWorker;
+      const executable = yield* HostProcess.ExecutablePath;
+      const received = yield* Deferred.make<void>();
+      let launches = 0;
+      const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+        resolveLaunch: Effect.sync(() => ({
+          command: executable,
+          args: [scriptPath],
+          env: { FAKE_WORKER_MODE: ++launches === 1 ? "hang-send" : "ok" },
+        })),
+        protocolLoggerFor: () => (event) =>
+          event.payload.type === "run.started"
+            ? Deferred.succeed(received, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+      });
+      const session = yield* runner.open(openInput);
+      const sending = yield* Effect.forkChild(session.send({ message: "hello" }));
+      yield* Deferred.await(received);
+      yield* TestClock.adjust("59 seconds");
+      assert.isUndefined(sending.pollUnsafe());
+      assert.isTrue(session.isAlive?.());
+      yield* TestClock.adjust("1 second");
+
+      const error = yield* Fiber.join(sending).pipe(Effect.flip);
+      assert.equal(error.method, "run.start");
+      assert.instanceOf(error.cause, CursorWorkerTimeout);
+      assert.match(CursorAgentSdk.cursorSdkFailureMessage(error), /did not acknowledge/);
+      assert.isFalse(session.isAlive?.());
+      yield* session.close;
+
+      const replacement = yield* runner.open(openInput);
+      const run = yield* replacement.send({ message: "new request" });
+      assert.equal((yield* run.wait).status, "finished");
+      assert.equal(launches, 2);
+      yield* replacement.close;
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([false, true])(
+    "bounds a silent acknowledged send with run progress %s",
+    (withProgress) =>
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        const progress = yield* Deferred.make<void>();
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({
+            command: executable,
+            args: [scriptPath],
+            env: { FAKE_WORKER_MODE: "silent-run" },
+          }),
+          protocolLoggerFor: () => undefined,
+        });
+        const session = yield* runner.open(openInput);
+        const run = yield* session.send({
+          message: "hello",
+          onDelta: () => Deferred.succeed(progress, undefined).pipe(Effect.asVoid),
+        });
+        const waiting = yield* Effect.forkChild(run.wait);
+        yield* TestClock.adjust("9 minutes");
+        assert.isUndefined(waiting.pollUnsafe());
+        if (withProgress) {
+          yield* run.steer!("keep going");
+          yield* Deferred.await(progress);
+        }
+        yield* TestClock.adjust("1 minute");
+        if (withProgress) {
+          assert.isUndefined(waiting.pollUnsafe());
+          assert.isTrue(session.isAlive?.());
+          yield* TestClock.adjust("9 minutes");
+        }
+
+        const error = yield* Fiber.join(waiting).pipe(Effect.flip);
+        assert.equal(error.method, "run.wait");
+        assert.instanceOf(error.cause, CursorWorkerTimeout);
+        assert.match(
+          CursorAgentSdk.cursorSdkFailureMessage(error),
+          /stopped reporting run progress/,
+        );
+        assert.isFalse(session.isAlive?.());
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(run.nativeWait)));
+        yield* session.close;
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("drains a peer's received terminal frames after a stalled send kills the worker", () =>
+    Effect.gen(function* () {
+      const scriptPath = yield* writeFakeWorker;
+      const executable = yield* HostProcess.ExecutablePath;
+      const sendStalled = yield* Deferred.make<void>();
+      const deltaStarted = yield* Deferred.make<void>();
+      const releaseDelta = yield* Deferred.make<void>();
+      const delivered: string[] = [];
+      const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+        resolveLaunch: Effect.succeed({
+          command: executable,
+          args: [scriptPath],
+          env: { FAKE_WORKER_MODE: "peer-timeout" },
+        }),
+        protocolLoggerFor: () => (event) =>
+          event.payload.type === "run.started" && event.payload.runId === "pending"
+            ? Deferred.succeed(sendStalled, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+      });
+      const peer = yield* runner.open(openInput);
+      const stalled = yield* runner.open(openInput);
+      const run = yield* peer.send({
+        message: "finish",
+        onDelta: (update) =>
+          Effect.gen(function* () {
+            if (update.type !== "text-delta") return;
+            if (update.text === "early-") {
+              yield* Deferred.succeed(deltaStarted, undefined);
+              yield* Deferred.await(releaseDelta);
+            }
+            delivered.push(update.text);
+          }),
+      });
+      yield* Deferred.await(deltaStarted);
+      const nativeResult = yield* run.nativeWait;
+      assert.equal(nativeResult.status, "finished");
+      const waiting = yield* Effect.forkChild(run.wait);
+      const sending = yield* Effect.forkChild(stalled.send({ message: "stall" }));
+      // Its worker frame follows both of the peer's terminal frames on stdout.
+      yield* Deferred.await(sendStalled);
+      yield* TestClock.adjust("60 seconds");
+      assert.instanceOf((yield* Fiber.join(sending).pipe(Effect.flip)).cause, CursorWorkerTimeout);
+      assert.isFalse(peer.isAlive?.());
+      assert.isUndefined(waiting.pollUnsafe());
+
+      yield* Deferred.succeed(releaseDelta, undefined);
+      assert.deepEqual(yield* Fiber.join(waiting), nativeResult);
+      assert.deepEqual(delivered, ["early-", "late"]);
+      yield* peer.close;
+      yield* stalled.close;
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each(["session", "runner"] as const)(
+    "settles a received terminal run with a blocked delta when the %s closes",
+    (closeTarget) =>
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        const scope = yield* Scope.Scope;
+        const runnerScope = yield* Scope.fork(scope);
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({ command: executable, args: [scriptPath] }),
+          protocolLoggerFor: () => undefined,
+        }).pipe(Effect.provideService(Scope.Scope, runnerScope));
+        const session = yield* runner.open(openInput);
+        const peer = closeTarget === "session" ? yield* runner.open(openInput) : undefined;
+        const deltaStarted = yield* Deferred.make<void>();
+        const releaseDelta = yield* Deferred.make<void>();
+        const deltaInterrupted = yield* Deferred.make<void>();
+        const delivered: string[] = [];
+        const run = yield* session.send({
+          message: "finish",
+          onDelta: (update) =>
+            Effect.gen(function* () {
+              if (update.type !== "text-delta") return;
+              if (update.text === "early-") {
+                yield* Deferred.succeed(deltaStarted, undefined);
+                yield* Deferred.await(releaseDelta).pipe(
+                  Effect.onInterrupt(() => Deferred.succeed(deltaInterrupted, undefined)),
+                );
+              }
+              delivered.push(update.text);
+            }),
+        });
+        yield* Deferred.await(deltaStarted);
+        // The message reply follows both terminal frames on stdout.
+        yield* session.listMessages;
+        const nativeResult = yield* run.nativeWait;
+        const waiting = yield* Effect.forkChild(run.wait);
+        const closing = yield* Effect.forkChild(
+          closeTarget === "session" ? session.close : Scope.close(runnerScope, Exit.void),
+          { startImmediately: true },
+        );
+        if (peer === undefined) {
+          yield* session.ended!;
+        } else {
+          // The peer's reply follows the worker's close-session acknowledgement.
+          yield* peer.listMessages;
+        }
+        yield* TestClock.adjust("1 second");
+        assert.isDefined(waiting.pollUnsafe());
+        const error = yield* Fiber.join(waiting).pipe(Effect.flip);
+        assert.match(CursorAgentSdk.cursorSdkFailureMessage(error), /callbacks did not finish/);
+        yield* Fiber.join(closing);
+        assert.isFalse(session.isAlive?.());
+        assert.deepEqual(yield* run.nativeWait, nativeResult);
+
+        yield* Deferred.await(deltaInterrupted);
+        yield* Deferred.succeed(releaseDelta, undefined);
+        assert.deepEqual(delivered, []);
+        assert.equal(yield* Effect.flip(run.wait), error);
+        if (peer !== undefined) {
+          assert.isTrue(peer.isAlive?.());
+          yield* peer.close;
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each(["delta callback", "protocol log"] as const)(
+    "delivers nothing after session.close returns while a %s stays blocked uninterruptibly",
+    (blockedIn) =>
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        const blocked = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const resumed = yield* Deferred.make<void>();
+        let sessionClosed = false;
+        const afterClose: string[] = [];
+        const block = Deferred.succeed(blocked, undefined).pipe(
+          Effect.andThen(Deferred.await(release)),
+          Effect.andThen(Deferred.succeed(resumed, undefined)),
+          Effect.uninterruptible,
+        );
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({ command: executable, args: [scriptPath] }),
+          protocolLoggerFor: () => (event) =>
+            Effect.gen(function* () {
+              const { payload } = event;
+              if (payload.type !== "interaction.update" && payload.type !== "run.completed") return;
+              if (sessionClosed) afterClose.push(`log:${payload.type}`);
+              if (
+                blockedIn === "protocol log" &&
+                payload.type === "interaction.update" &&
+                payload.update.type === "text-delta" &&
+                payload.update.text === "late"
+              ) {
+                yield* block;
+              }
+            }),
+        });
+        const session = yield* runner.open(openInput);
+        const peer = yield* runner.open(openInput);
+        const run = yield* session.send({
+          message: "finish",
+          onDelta: (update) =>
+            Effect.gen(function* () {
+              if (update.type !== "text-delta") return;
+              if (sessionClosed) afterClose.push(`delta:${update.text}`);
+              if (blockedIn === "delta callback" && update.text === "early-") yield* block;
+            }),
+        });
+        yield* Deferred.await(blocked);
+        // The message reply follows both terminal frames on stdout.
+        yield* session.listMessages;
+        const waiting = yield* Effect.forkChild(run.wait);
+        const closing = yield* Effect.forkChild(session.close, { startImmediately: true });
+        // The peer's reply follows the worker's close-session acknowledgement.
+        yield* peer.listMessages;
+        yield* TestClock.adjust("1 second");
+        yield* Fiber.join(closing);
+        sessionClosed = true;
+
+        yield* Deferred.succeed(release, undefined);
+        yield* Deferred.await(resumed);
+        for (let turn = 0; turn < 20; turn += 1) yield* Effect.yieldNow;
+        assert.deepEqual(afterClose, []);
+        assert.match(
+          CursorAgentSdk.cursorSdkFailureMessage(yield* Fiber.join(waiting).pipe(Effect.flip)),
+          /callbacks did not finish/,
+        );
+        assert.isTrue(peer.isAlive?.());
+        yield* peer.close;
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect.each([true, false])(
+    "honors the quiet tool allowance when the tool returns: %s",
+    (toolReturns) =>
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({
+            command: executable,
+            args: [scriptPath],
+            env: { FAKE_WORKER_MODE: "quiet-tool" },
+          }),
+          protocolLoggerFor: () => undefined,
+        });
+        const toolCompleted = yield* Deferred.make<void>();
+        const session = yield* runner.open(openInput);
+        const run = yield* session.send({
+          message: "run quiet tool",
+          onDelta: (update) =>
+            update.type === "tool-call-completed"
+              ? Deferred.succeed(toolCompleted, undefined).pipe(Effect.asVoid)
+              : Effect.void,
+        });
+        const waiting = yield* Effect.forkChild(run.wait);
+        yield* TestClock.adjust("9 minutes");
+        assert.equal(yield* run.steer!("keep going"), "complete_delivered");
+        yield* TestClock.adjust("3 minutes");
+        assert.isUndefined(waiting.pollUnsafe());
+        assert.isTrue(session.isAlive?.());
+        if (toolReturns) {
+          yield* run.steer!("finish tool");
+          yield* Deferred.await(toolCompleted);
+          yield* TestClock.adjust("9 minutes");
+          assert.isUndefined(waiting.pollUnsafe());
+          yield* TestClock.adjust("1 minute");
+        } else {
+          yield* TestClock.adjust("3 minutes");
+        }
+        assert.instanceOf(
+          (yield* Fiber.join(waiting).pipe(Effect.flip)).cause,
+          CursorWorkerTimeout,
+        );
+        assert.isFalse(session.isAlive?.());
+        yield* session.close;
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 
   it.live(
     "runs a full session out of process with ordered deltas, scope hooks, and clean shutdown",
