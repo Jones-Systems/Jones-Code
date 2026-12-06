@@ -8,6 +8,7 @@ import {
   isValidDesktopReadinessProof,
 } from "@t3tools/shared/desktopReadinessProof";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Net from "@t3tools/shared/Net";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -24,6 +25,7 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import serverPackageJson from "../../../server/package.json" with { type: "json" };
 
+import { refreshBackendPort } from "../jones/backendSupervision/backendPort.ts";
 import { currentJonesDesktopOwner } from "../jones/updates/jonesNativeStartup.ts";
 import { resolveJonesColdBackendPermit } from "../jones/updates/jonesColdBackendCustody.ts";
 
@@ -534,15 +536,15 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       readonly cliPath: Option.Option<string>;
       readonly shellEnvironmentPrepared: boolean;
       readonly desktopAppUpdate: boolean;
+      readonly backendExposure: DesktopServerExposure.DesktopServerExposureBackendConfig;
     },
   ): Effect.fn.Return<
     DesktopBackendManager.DesktopBackendStartConfig,
     never,
-    DesktopEnvironment.DesktopEnvironment | DesktopServerExposure.DesktopServerExposure
+    DesktopEnvironment.DesktopEnvironment
   > {
     const environment = yield* DesktopEnvironment.DesktopEnvironment;
-    const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
-    const backendExposure = yield* serverExposure.backendConfig;
+    const { backendExposure } = input;
 
     const jonesDesktopOwner = currentJonesDesktopOwner();
     const bootstrap = {
@@ -790,6 +792,11 @@ export const make = Effect.gen(function* () {
   const shellEnvironment = yield* DesktopShellEnvironment.DesktopShellEnvironment;
   const fileSystem = yield* FileSystem.FileSystem;
   const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
+  const net = yield* Net.NetService;
+  const resolveBackendExposure = refreshBackendPort(
+    environment.configuredBackendPort,
+    serverExposure,
+  ).pipe(Effect.provideService(Net.NetService, net));
   const wslEnvironment = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const wslServerTree = yield* DesktopWslServerTree.DesktopWslServerTree;
   const settings = yield* DesktopAppSettings.DesktopAppSettings;
@@ -853,10 +860,10 @@ export const make = Effect.gen(function* () {
   });
 
   const buildWslPrimaryConfig = Effect.gen(function* () {
-    const backendExposure = yield* serverExposure.backendConfig;
     const persistedSettings = yield* settings.get;
     const shared = yield* sharedInputs;
     yield* wslEnvironment.preWarm(persistedSettings.wslDistro);
+    const backendExposure = yield* resolveBackendExposure;
     return yield* resolveWslStartConfig({
       ...shared,
       port: backendExposure.port,
@@ -887,10 +894,8 @@ export const make = Effect.gen(function* () {
       cliPath,
       shellEnvironmentPrepared,
       desktopAppUpdate: yield* Ref.get(desktopState.canInstallUpdates),
-    }).pipe(
-      Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
-      Effect.provideService(DesktopServerExposure.DesktopServerExposure, serverExposure),
-    );
+      backendExposure: yield* resolveBackendExposure,
+    }).pipe(Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment));
   });
 
   // Resolve on each restart so toggling wsl-only takes effect without recreating the pool.

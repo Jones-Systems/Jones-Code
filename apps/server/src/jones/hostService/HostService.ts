@@ -28,6 +28,7 @@ import { jonesBootServiceLayer, reconcileServiceAt } from "../../cli/service.ts"
 import * as ProcessRunner from "../../processRunner.ts";
 import { isProcessAlive, PersistedServerRuntimeState } from "../../serverRuntimeState.ts";
 import * as HostServiceConfig from "./HostServiceConfig.ts";
+import { readRuntimeProcessIdentity } from "./runtimeProcessIdentity.ts";
 import * as HostAdoption from "./adoption.ts";
 import * as SystemAdoption from "./systemAdoption.ts";
 import { JONES_BOOT_SERVICE_IDENTITY } from "./identity.ts";
@@ -176,6 +177,7 @@ const make = Effect.gen(function* () {
   const arch = yield* HostProcess.Architecture;
   const uid = yield* HostProcess.UserId;
   const alive = yield* ProcessAlive;
+  const env = yield* HostProcess.Environment;
   const home = yield* Config.String("HOME").pipe(Config.withDefault(""));
   const context = yield* Effect.context<
     FileSystem.FileSystem | Path.Path | ProcessRunner.ProcessRunner | HttpClient.HttpClient
@@ -243,10 +245,12 @@ const make = Effect.gen(function* () {
       const text = yield* readOptional(path.join(baseDir, stateDir, "server-runtime.json"));
       if (Option.isNone(text)) continue;
       const state = yield* decodeRuntimeState(text.value);
-      if (alive(state.pid)) return { state: Option.some(state), stopped: false };
+      const identity = yield* readRuntimeProcessIdentity({ state, alive, platform, env, runner });
+      if (identity === "live") return state;
+      if (identity === "unknown") return identity;
       stopped = true;
     }
-    return { state: Option.none<PersistedServerRuntimeState>(), stopped };
+    return stopped ? ("stopped" as const) : ("missing" as const);
   });
   const descriptor = (baseUrl: string) =>
     client
@@ -326,12 +330,12 @@ const make = Effect.gen(function* () {
         return await runPromise(
           Effect.gen(function* () {
             const observed = yield* readRuntime(expected.baseDir);
-            if (Option.isNone(observed.state))
+            if (typeof observed === "string")
               return yield* new HostServiceError({
                 operation: "adopt-readback",
                 reason: "New service-managed runtime has not produced readback.",
               });
-            const state = observed.state.value;
+            const state = observed;
             const environment = yield* descriptor(`http://127.0.0.1:${state.port}`);
             if (Option.isNone(environment))
               return yield* new HostServiceError({
@@ -527,9 +531,8 @@ const make = Effect.gen(function* () {
             ? Option.none<JonesRuntimeProvenance>()
             : yield* provenance(input.baseDir, activeVersion).pipe(Effect.option);
         const runtimeResult = yield* readRuntime(input.baseDir).pipe(Effect.option);
-        const runtimeState = Option.isSome(runtimeResult)
-          ? Option.getOrUndefined(runtimeResult.value.state)
-          : undefined;
+        const runtime = Option.getOrElse(runtimeResult, () => "unknown" as const);
+        const runtimeState = typeof runtime === "string" ? undefined : runtime;
         const localDescriptor =
           runtimeState === undefined
             ? Option.none<ExecutionEnvironmentDescriptor>()
@@ -634,14 +637,10 @@ const make = Effect.gen(function* () {
             ),
           ),
           runtime:
-            runtimeState === undefined
-              ? Option.isSome(runtimeResult)
-                ? runtimeResult.value.stopped
-                  ? "stopped"
-                  : "missing"
-                : "unknown"
+            typeof runtime === "string"
+              ? runtime
               : {
-                  ...runtimeState,
+                  ...runtime,
                   ...(Option.isSome(localDescriptor)
                     ? { environmentId: localDescriptor.value.environmentId }
                     : {}),
@@ -706,7 +705,13 @@ const make = Effect.gen(function* () {
           });
         }
         const live = yield* readRuntime(input.baseDir);
-        const liveState = Option.getOrUndefined(live.state);
+        if (live === "unknown") {
+          return yield* new HostServiceError({
+            operation: "setup",
+            reason: "The recorded server process is alive but its ownership is unverified.",
+          });
+        }
+        const liveState = typeof live === "string" ? undefined : live;
         if (liveState !== undefined && (liveState.serviceManaged !== true || !before.installed)) {
           return yield* new HostServiceError({
             operation: "setup",

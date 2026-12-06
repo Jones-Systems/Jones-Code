@@ -6,6 +6,18 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/desktop/src/app/DesktopApp.ts",
+      "to": "apps/desktop/src/jones/backendSupervision/backendPort.ts"
+    },
+    {
+      "from": "apps/desktop/src/backend/DesktopBackendConfiguration.ts",
+      "to": "apps/desktop/src/jones/backendSupervision/backendPort.ts"
+    },
+    {
+      "from": "apps/desktop/src/backend/DesktopBackendManager.test.ts",
+      "to": "apps/desktop/src/jones/backendSupervision/backendPort.ts"
+    },
+    {
       "from": "apps/desktop/src/backend/DesktopBackendManager.ts",
       "to": "apps/desktop/src/jones/backendSupervision/backendSupervision.ts"
     }
