@@ -4068,10 +4068,31 @@ release_recovery_reserve(reserves)
 RECOVERY_HEADROOM = plan['headroomBytesPerVolume']
 space.f_bavail = plan['requiredBytes'] - 1
 try: storage_preflight(expected, staged, tx)
-except RuntimeError as error: assert 'Insufficient free space' in str(error)
+except RuntimeError as error:
+    assert 'Insufficient free space' in str(error)
+    assert 'live database 22 bytes, candidate app 9 bytes' in str(error)
+    assert 'free at least 1 bytes. Installation held.' in str(error)
 else: raise AssertionError('Low space was accepted because cloning might work')
+budget = storage_budget(expected, staged, tx)
+assert budget['liveDatabaseBytes'] == 22 and budget['candidateBytes'] == 9
+assert budget['cloneRequiredBytes'] == 9 + RECOVERY_HEADROOM < budget['copyRequiredBytes']
+assert 'not the full-copy fallback' in budget['warning']
 space.f_bavail += 1
-storage_preflight(expected, staged, tx)
+assert 'warning' not in storage_preflight(expected, staged, tx)
+space.f_bavail = 1 << 50
+assert 'warning' not in storage_budget(expected, staged, tx)
+def volume(available, copy=100, clone=50):
+    return {'role': 'candidate', 'availableBytes': available, 'copyRequiredBytes': copy, 'cloneRequiredBytes': clone}
+tight_floor = 2 * 1000 + RECOVERY_HEADROOM
+tight = storage_capacity_warning([(1, volume(tight_floor - 1))], 1000, 1)
+assert 'Free space is tight on the candidate volume' in tight and 'twice the candidate app' in tight
+assert storage_capacity_warning([(1, volume(tight_floor))], 1000, 1) is None
+assert storage_capacity_warning([(2, volume(tight_floor - 1))], 1000, 1) is None
+clone_only = storage_capacity_warning([(1, volume(60))], 10, 1)
+assert 'covers clone-required recovery' in clone_only and 'If cloning is unavailable' in clone_only
+assert 'A clone can grow' in storage_capacity_warning([(1, volume(60))], 10, 1, True)
+below = storage_capacity_warning([(1, volume(40))], 10, 1)
+assert below.startswith('Not enough free space on the candidate volume') and 'Free at least' in below
 original_stat = pathlib.Path.stat
 def other_volume(path, *args, **kwargs):
     info = original_stat(path, *args, **kwargs)
