@@ -39,6 +39,10 @@ const CATALOG_ERROR_MESSAGES = {
     msg`Could not delete the local connection catalog: ${{ cause }}`,
   migrate: ({ cause }: { cause: string }) =>
     msg`Could not migrate the local connection catalog: ${{ cause }}`,
+  readHints: ({ cause }: { cause: string }) =>
+    msg`Could not read historical connection compatibility hints: ${{ cause }}`,
+  saveHints: ({ cause }: { cause: string }) =>
+    msg`Could not save historical connection compatibility hints: ${{ cause }}`,
 };
 
 function catalogError(operation: keyof typeof CATALOG_ERROR_MESSAGES, cause: unknown) {

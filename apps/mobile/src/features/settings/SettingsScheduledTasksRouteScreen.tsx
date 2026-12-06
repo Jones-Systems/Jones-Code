@@ -1064,16 +1064,18 @@ function TaskForm({
           <SelectRow
             label={gt`Run in`}
             value={
-              draft.workspace === "worktree"
-                ? gt`New worktree`
-                : draft.workspace === "root"
-                  ? gt`Project checkout`
-                  : gt`Specific checkout`
+              draft.workspace === "auto"
+                ? gt`Project allocation setting`
+                : draft.workspace === "worktree"
+                  ? gt`New worktree`
+                  : draft.workspace === "root"
+                    ? gt`Project checkout`
+                    : gt`Specific checkout`
             }
             actions={[
               {
                 id: "auto",
-                title: "Use project allocation setting",
+                title: gt`Use project allocation setting`,
                 state: draft.workspace === "auto" ? "on" : undefined,
               },
               {

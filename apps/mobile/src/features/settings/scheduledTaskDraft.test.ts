@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import {
   changeDraftProject,
+  createDraft,
   editDraft,
   scheduledTaskDefaultModel,
   hasScheduledTaskDraftChanges,
@@ -214,6 +215,123 @@ describe("scheduled-task form save and reopen", () => {
       const saved = decodeUnknownSyncScheduledTaskUpsertInput(
         scheduledTaskUpsertInputFromDraft(draft, currentSchedule),
       );
+
+      expect(saved.schedule).toEqual({
+        type: "webhook",
+        signature: currentSignature,
+        maxDeliveryAgeMinutes: 45,
+        dedupe: {},
+      });
+      expect(saved.workspaceStrategy).toEqual({ type: "worktree", startFromOrigin });
+      expect(saved.workspaceStrategy).not.toHaveProperty("baseRef");
+      expect(draft.schedule.signature).toEqual(staleSignature);
+      const reopened = editDraft(decodeUnknownSyncScheduledTask({ ...task, ...saved }));
+      expect(reopened.schedule.signature).toEqual(currentSignature);
+      expect(reopened.baseRef).toBe("");
+      expect(reopened.startFromOrigin).toBe(startFromOrigin);
+    },
+  );
+
+  it("records whether an edit changed the saved launch selection before applying defaults", () => {
+    const draft = editDraft(legacyTask);
+    const titleOnly = scheduledTaskUpsertInputFromDraft({ ...draft, title: "Renamed" });
+    expect(titleOnly?.modelSelectionChanged).toBe(false);
+
+    const withChangedOptions = scheduledTaskUpsertInputFromDraft({
+      ...draft,
+      modelSelection: { ...legacyTask.modelSelection, options: [{ id: "effort", value: "high" }] },
+    });
+    expect(withChangedOptions?.modelSelectionChanged).toBe(true);
+  });
+
+  it.each([true, false])("keeps automatic base omitted with origin %s", (startFromOrigin) => {
+    const task: ScheduledTask = {
+      ...legacyTask,
+      workspaceStrategy: { type: "worktree", startFromOrigin },
+    };
+    const draft = editDraft(task);
+    const saved = decodeUnknownSyncScheduledTaskUpsertInput(
+      scheduledTaskUpsertInputFromDraft(draft),
+    );
+    expect(saved.workspaceStrategy).toEqual({ type: "worktree", startFromOrigin });
+    expect(saved.workspaceStrategy).not.toHaveProperty("baseRef");
+    expect(saved).toMatchObject({
+      id: task.id,
+      requireExisting: true,
+      title: task.title,
+      prompt: task.prompt,
+      projectId: task.projectId,
+      modelSelection: task.modelSelection,
+      modelSelectionChanged: false,
+      schedule: task.schedule,
+      enabled: task.enabled,
+      threadId: task.threadId,
+      runtimeMode: task.runtimeMode,
+      interactionMode: task.interactionMode,
+      creationSource: task.creationSource,
+    });
+    const reopened = editDraft(decodeUnknownSyncScheduledTask({ ...task, ...saved }));
+    expect(reopened.baseRef).toBe("");
+    expect(reopened.startFromOrigin).toBe(startFromOrigin);
+    expect(hasScheduledTaskDraftChanges(draft, reopened)).toBe(false);
+  });
+
+  it.each([true, false])("trims an explicit base without changing origin %s", (startFromOrigin) => {
+    const draft = { ...editDraft(legacyTask), baseRef: " release/stable ", startFromOrigin };
+    const saved = decodeUnknownSyncScheduledTaskUpsertInput(
+      scheduledTaskUpsertInputFromDraft(draft),
+    );
+    expect(saved.workspaceStrategy).toEqual({
+      type: "worktree",
+      baseRef: "release/stable",
+      startFromOrigin,
+    });
+    const reopened = editDraft(decodeUnknownSyncScheduledTask({ ...legacyTask, ...saved }));
+    expect(reopened.baseRef).toBe("release/stable");
+    expect(reopened.startFromOrigin).toBe(startFromOrigin);
+    expect(reopened.prompt).toBe(legacyTask.prompt);
+    expect(reopened.modelSelection).toEqual(legacyTask.modelSelection);
+  });
+});
+
+const decodeUnknownSyncScheduledTask = Schema.decodeUnknownSync(ScheduledTask);
+
+const decodeUnknownSyncScheduledTaskUpsertInput =
+  Schema.decodeUnknownSync(ScheduledTaskUpsertInput);
+describe("scheduled fresh project allocation inheritance", () => {
+  it("authors new fresh tasks with auto and preserves it on save/reopen", () => {
+    const draft = {
+      ...createDraft(legacyTask.projectId, legacyTask.modelSelection),
+      title: "Fresh",
+      prompt: "Inspect source",
+    };
+    const input = scheduledTaskUpsertInputFromDraft(draft);
+    expect(input?.threadId).toBeNull();
+    expect(input?.workspaceStrategy).toEqual({ type: "auto" });
+    const reopened = editDraft({ ...legacyTask, workspaceStrategy: { type: "auto" } });
+    expect(reopened.workspace).toBe("auto");
+    expect(scheduledTaskUpsertInputFromDraft(reopened)?.workspaceStrategy).toEqual({
+      type: "auto",
+    });
+    expect(
+      hasScheduledTaskDraftChanges(
+        reopened,
+        editDraft({ ...legacyTask, workspaceStrategy: { type: "auto" } }),
+      ),
+    ).toBe(false);
+  });
+
+  it.each<ScheduledTask["workspaceStrategy"]>([
+    { type: "auto", baseRef: "release", branch: "work/automation" },
+    { type: "worktree", baseRef: "release", startFromOrigin: true },
+    { type: "existing_worktree", worktreePath: "/checkouts/explicit" },
+    { type: "root" },
+  ])("preserves the stored $type allocation choice", (workspaceStrategy) => {
+    const draft = editDraft({ ...legacyTask, workspaceStrategy });
+    const saved = scheduledTaskUpsertInputFromDraft(draft);
+    expect(saved?.workspaceStrategy).toEqual(workspaceStrategy);
+    expect(saved?.requireExisting).toBe(true);
+  });
 
   it("clears the old project's base branch and checkout when the project changes", () => {
     const other = ProjectId.make("other");

@@ -155,8 +155,8 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
         ? gt`Update ${{ environment: environment.environmentLabel }}?`
         : gt`Update environment?`,
       capabilities.serverSelfUpdate === "desktop-managed"
-        ? gt`Install ${{ product: "T3 Code" }} ${{ version: targetVersion }}. The desktop app will close and relaunch. Running threads may be interrupted.`
-        : gt`Install ${{ product: "T3 Code" }} ${{ version: targetVersion }}. The server will restart and reconnect. Running threads may be interrupted.`,
+        ? gt`Install ${{ product: "T3 Code" }} ${{ version: buildDescription(targetVersion) }}. The desktop app will close and relaunch. Running threads may be interrupted.`
+        : gt`Install ${{ product: "T3 Code" }} ${{ version: buildDescription(targetVersion) }}. The server will restart and reconnect. Running threads may be interrupted.`,
       [
         { text: gt`Cancel`, style: "cancel" },
         {
@@ -222,7 +222,13 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   }
 
   return (
-    <SettingsScreen title={environment?.environmentLabel ?? gt`Environment`}>
+    <SettingsScreen
+      title={deviceDisplayLabel(
+        environment?.environmentLabel ?? gt`Environment`,
+        config?.environment.platform.machine,
+        config?.settings.deviceDisplayName,
+      )}
+    >
       <ScreenScrollView
         contentInsetAdjustmentBehavior="automatic"
         className="flex-1"
@@ -236,6 +242,9 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
         ) : (
           <>
             <SettingsSection title={gt`Connection`}>
+              <Text className="text-xs text-foreground-muted">
+                {gt`Original: ${{ label: environment.environmentLabel }} · ${{ environmentId }}. Connection Label below is saved only on this client; the shared device display name is managed in web or desktop Connections settings.`}
+              </Text>
               <ConnectionEnvironmentRow
                 environment={environment}
                 expanded={connectionExpanded}
@@ -313,7 +322,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     {checkedRelease && !updatesDenial ? (
                       <Text className="text-sm text-foreground-muted">
                         {checkedRelease.targetVersion
-                          ? gt`Version ${{ version: checkedRelease.targetVersion }} is available.`
+                          ? gt`Version ${{ version: buildDescription(checkedRelease.targetVersion) }} is available.`
                           : gt`You are up to date.`}
                       </Text>
                     ) : null}
@@ -356,13 +365,14 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                   supportsEnvironmentUpdate(config.environment.capabilities) ? (
                     <SettingsActionRow
                       icon="arrow.up.circle"
-                      label={gt`Update to ${{ version: checkedRelease.targetVersion }}`}
+                      label={gt`Update to ${{ version: buildDescription(checkedRelease.targetVersion) }}`}
                       disabled={disabled}
                       loading={pending === "server" || running}
                       onPress={requestServerUpdate}
                     />
                   ) : null}
                 </SettingsSection>
+                <JonesUpdateControls environmentId={environmentId} allowed={!disabled} />
                 <SettingsSection title={gt`Providers`}>
                   <SettingsActionRow
                     icon="arrow.clockwise"

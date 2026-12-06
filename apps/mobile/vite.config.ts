@@ -8,6 +8,7 @@ import "vite-plus/test/config";
 const reactTests = [
   "src/features/browser/LocalPreviewRouteScreen.test.tsx",
   "src/features/threads/ThreadGuestShareSheet.test.tsx",
+  "src/features/threads/PendingUserInputCard.test.tsx",
   "src/features/threads/useSubmitAfterNativeImages.test.tsx",
   "src/features/workstreams/Controls.operations.test.tsx",
   "src/jones/threadVisits/RoutedThreadMetadata.test.tsx",
@@ -57,6 +58,7 @@ const reactTests = [
   "src/native/createV5StackNavigator.ios.test.tsx",
   "src/native/useRetryingImageSource.test.tsx",
   "src/state/queries.debounce.test.tsx",
+  "src/state/use-selected-thread-requests.test.tsx",
   "src/state/use-vcs-action-state.test.tsx",
   "src/features/terminal/useTerminalExitNavigation.test.tsx",
   "src/features/threads/use-composer-command-menu.select.test.tsx",
