@@ -51,6 +51,7 @@ import {
   useServerConfigs,
   useQuietThreadShells,
   readEnvironmentServerConfigLoaded,
+  readEnvironmentSupportsSettlement,
 } from "../state/entities";
 import {
   useEnvironmentIdentities,
@@ -440,6 +441,8 @@ describe("sidebar render isolation", () => {
       ]),
     );
     vi.mocked(readEnvironmentServerConfigLoaded).mockReturnValue(true);
+    // The settle action reads the capability from the app registry, which these mocks do not feed.
+    vi.mocked(readEnvironmentSupportsSettlement).mockReturnValue(true);
     vi.mocked(useOrchestrationCommand).mockReturnValue(settle);
     vi.mocked(readThreadShell).mockImplementation((ref) =>
       ref.threadId === settledThread.id && settle.mock.calls.length > 0
@@ -452,6 +455,7 @@ describe("sidebar render isolation", () => {
       vi.mocked(useQuietThreadShells).mockReset();
       vi.mocked(useServerConfigs).mockReset();
       vi.mocked(readEnvironmentServerConfigLoaded).mockReset();
+      vi.mocked(readEnvironmentSupportsSettlement).mockReset();
       vi.mocked(useOrchestrationCommand).mockReset();
       vi.mocked(readThreadShell).mockReset();
     });

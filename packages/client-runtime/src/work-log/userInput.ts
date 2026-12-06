@@ -34,12 +34,17 @@ type AnswerOptionSource =
   | ReadonlyArray<QuestionOptionLabelSource>
   | { readonly options?: ReadonlyArray<QuestionOptionLabelSource> | undefined };
 
+// `in` leaves the optional-options object in both branches; the array test separates the two.
+const isOptionList = (
+  source: AnswerOptionSource,
+): source is ReadonlyArray<QuestionOptionLabelSource> => Array.isArray(source);
+
 function labelForOptionValue(
   value: string,
   source: AnswerOptionSource | undefined,
 ): string | undefined {
   if (!source) return undefined;
-  const options = "options" in source ? source.options : source;
+  const options = isOptionList(source) ? source : source.options;
   // Options with an explicit value were submitted as that value, not their label.
   return options?.find((option) => option.value === value)?.label || undefined;
 }

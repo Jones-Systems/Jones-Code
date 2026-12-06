@@ -135,12 +135,14 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(second.id)));
   console.log(
     "SHORTCUT-DIAGNOSTIC-AFTER-FIRST",
-    JSON.stringify(
-      [...document.querySelectorAll("[data-sidebar-row]")].map(
+    JSON.stringify({
+      rows: [...document.querySelectorAll("[data-sidebar-row]")].map(
         (row) =>
           `${row.getAttribute("data-sidebar-row")}${row.getAttribute("aria-current") ? "*" : ""}`,
       ),
-    ),
+      sidebar: document.querySelector('[aria-label="Threads"]')?.textContent?.slice(0, 600),
+      storage: Object.keys(localStorage).filter((key) => key.startsWith("jones:")),
+    }),
   );
   await userEvent.click(composer);
   await userEvent.keyboard("{Control>}e{/Control}");

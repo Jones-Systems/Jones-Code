@@ -592,13 +592,13 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     {
       platform: "linux",
       arch: "arm64",
-      nativePackages: ["@ff-labs/fff-bin-linux-arm64-gnu", "@ff-labs/fff-bin-linux-arm64-musl"],
+      nativePackages: ["@ff-labs/fff-bin-linux-arm64-gnu"],
       architectures: { os: ["linux"], cpu: ["arm64"], libc: ["glibc"] },
     },
     {
       platform: "linux",
       arch: "x64",
-      nativePackages: ["@ff-labs/fff-bin-linux-x64-gnu", "@ff-labs/fff-bin-linux-x64-musl"],
+      nativePackages: ["@ff-labs/fff-bin-linux-x64-gnu"],
       architectures: { os: ["linux"], cpu: ["x64"], libc: ["glibc"] },
     },
   ] as const)("pins committed merged desktop dependencies for $platform $arch", (target) =>
@@ -633,12 +633,12 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       }
       assert.notProperty(planned.dependencies, "effect");
       assert.equal(
-        input.workspace.patchedDependencies?.["effect@4.1.6"],
-        "patches/effect@4.1.6.patch",
+        input.workspace.patchedDependencies?.["effect@4.2.0"],
+        "patches/effect@4.2.0.patch",
       );
       assert.match(
         input.lockfile,
-        /'@cursor\/sdk@1\.5\.2': 36e758640184e5aa00b8137b56133d3578478681a0d0c4c7f855daa3305bee0a\b/,
+        /'@cursor\/sdk@1\.5\.5': 8f0b707e929b029cdbc274cd2c9a8f9893780c7860f76ebb247d62a6fc065161\b/,
       );
       const overrides = resolveCatalogDependencies(
         input.workspace.overrides ?? {},

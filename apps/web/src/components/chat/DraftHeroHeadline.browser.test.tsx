@@ -20,6 +20,7 @@ import {
   PROJECT_ID,
   answerRpc,
   installFakeEnvironment,
+  requestedMethods,
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
 import { render } from "../../../test/render";
@@ -77,6 +78,14 @@ it("starting without a project moves focus to the newly mounted No project trigg
 
   const startScratchButton = page.getByRole("button", { name: "or start without a project" });
   await expect.element(startScratchButton).toBeVisible();
+  const seen: string[] = [];
+  for (const type of ["keydown", "keyup", "click"] as const) {
+    window.addEventListener(type, (event) =>
+      seen.push(
+        `${type}:${event instanceof KeyboardEvent ? event.key : ""}:${event.defaultPrevented ? "prevented" : "open"}:${(event.target as HTMLElement | null)?.tagName ?? "?"}`,
+      ),
+    );
+  }
   startScratchButton.element().focus();
   await userEvent.keyboard("{Enter}");
 
@@ -90,6 +99,9 @@ it("starting without a project moves focus to the newly mounted No project trigg
         JSON.stringify({
           pathname: router.history.location.pathname,
           ensureScratchCalls,
+          seen,
+          focused: document.activeElement?.outerHTML.slice(0, 200) ?? null,
+          rpcMethods: [...new Set(requestedMethods)],
           projects: readProjects().map((project) => `${project.id}:${project.workspaceRoot}`),
           sessions: Object.entries(useComposerDraftStore.getState().draftThreadsByThreadKey).map(
             ([key, session]) => ({
