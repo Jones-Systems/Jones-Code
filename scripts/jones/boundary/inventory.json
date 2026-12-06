@@ -2984,6 +2984,7 @@
     "scripts/jones/serverParallelism/calibration.mjs": "jones-owned",
     "scripts/jones/serverParallelism/calibration.node-test.mjs": "jones-owned",
     "scripts/jones/serverParallelism/qualify.mjs": "jones-owned",
+    "scripts/jones/serverParallelism/seaAssets.ts": "jones-owned",
     "scripts/jones/serverParallelism/snapshot.mjs": "jones-owned",
     "scripts/jones/serverParallelism/snapshotDecision.mjs": "jones-owned",
     "scripts/jones/serverParallelism/snapshotDecision.node-test.mjs": "jones-owned",

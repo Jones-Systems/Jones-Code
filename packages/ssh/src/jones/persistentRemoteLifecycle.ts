@@ -15,7 +15,9 @@ export const PERSISTENT_REMOTE_ADOPTION_SCRIPT = `      # Attaching to the home'
 // Runs after adoption and launch-identity transfer. Requires REMOTE_PID,
 // REMOTE_PORT, REMOTE_MANAGED, ADOPTED_PID, FOREIGN_LAUNCHER, wait_ready() and
 // managed_server_running(). The enclosing launch script replaces the reuse
-// timeout. A cleared record continues to the update and home-owner waits.
+// timeout. A cleared record continues to the update and home-owner waits. A
+// recorded external port is reused only through the adopted runtime record:
+// probing the port alone could answer for another OS account's server.
 export const PERSISTENT_REMOTE_REUSE_SCRIPT = `# A client attaches to the host owner; readiness failure never grants replacement.
 # A changed runner takes effect at the next launch, never by stopping a server.
 if [ "$REMOTE_MANAGED" = "external" ]; then
@@ -23,12 +25,12 @@ if [ "$REMOTE_MANAGED" = "external" ]; then
   # momentary stall or exit and launch a second server beside it.
   if [ -n "$ADOPTED_PID" ]; then
     :
-  elif [ -n "$REMOTE_PORT" ] && wait_ready "@@T3_REUSE_READY_TIMEOUT_MS@@"; then
-    :
   elif managed_server_running "$REMOTE_PID"; then
     printf 'Remote T3 server is already running with PID %s but is not ready. Inspect it on the host before retrying.\\n' "$REMOTE_PID" >&2
     exit 1
   else
+    # Only a live runtime record, adopted above, shows this account's server still owns the
+    # recorded port. Once that server is gone, another OS account can listen there.
     REMOTE_PID=""
     REMOTE_PORT=""
     REMOTE_MANAGED=""

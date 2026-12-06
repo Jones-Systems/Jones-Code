@@ -54,6 +54,8 @@ import {
 } from "./models.ts";
 import { commandDisplayText } from "../work-log/commandLabel.ts";
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
+import { hasThreadProviderActivity } from "../jones/threadActivityLabel.ts";
+import { isProviderLimitNotice } from "../jones/providerLimitNotice.ts";
 import { mFallback, msg, plural, part, type Msg } from "gt-i18n";
 import { markedTextEnglish } from "../errors/translatable.ts";
 import type { M } from "gt-i18n";

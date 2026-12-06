@@ -19,9 +19,9 @@ import {
   serverBundlePackProfile,
 } from "../../../scripts/jones/direct-producers/server-pack-profile.ts";
 import { DEVELOPMENT_ICON_OVERRIDES } from "../../../scripts/lib/brand-assets.ts";
-import { cliAssets } from "../../../scripts/lib/cli-assets.ts";
 import { findEsmImportsOfExternalPackages } from "../../../scripts/lib/cli-executable-imports.ts";
 import { injectLinuxArm64Sea } from "../../../scripts/lib/linux-arm64-sea.ts";
+import { seaAssets } from "../../../scripts/jones/serverParallelism/seaAssets.ts";
 import rootPackageJson from "../../../package.json" with { type: "json" };
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -243,14 +243,13 @@ const buildExeCmd = Command.make(
               );
 
             yield* pack("bundle", false);
-            const cliMainPath = path.join(cliAssetDir, "binMain.mjs");
             yield* pack("compute", false);
-            const computeAssetPath = path.join(cliAssetDir, "compute", "serverComputeWorker.mjs");
             yield* pack(linuxArm64 ? "bootstrap" : "1", true);
 
             // Executables reject non-builtin imports even when bundling succeeds; inspect the emitted graph.
             const bootstrapPath = path.join(serverDir, "dist-exe/bin.mjs");
-            for (const bundlePath of [bootstrapPath, cliMainPath, computeAssetPath]) {
+            const embeddedModulePaths = Object.values(seaAssets(cliAssetDir));
+            for (const bundlePath of [bootstrapPath, ...embeddedModulePaths]) {
               const specifiers = findEsmImportsOfExternalPackages(
                 yield* fs.readFileString(bundlePath),
               );
@@ -270,8 +269,7 @@ const buildExeCmd = Command.make(
             if (linuxArm64) {
               yield* injectLinuxArm64Sea({
                 bundlePath: bootstrapPath,
-                cliAssetPath: cliMainPath,
-                computeAssetPath,
+                cliAssetDir,
                 outputPath: path.join(serverDir, "dist-exe/t3"),
                 nodeVersion: rootPackageJson.engines.node,
                 verbose: config.verbose,
@@ -281,40 +279,6 @@ const buildExeCmd = Command.make(
               "[cli] Built dist-exe/t3 (expects client/, resource-monitor/, and the runtime-external node_modules beside it; scripts/build-cli-archive.ts assembles that tree)",
             );
           }),
-        );
-
-      yield* pack("bundle");
-      yield* pack(linuxArm64 ? "bootstrap" : "1");
-
-      // Executables reject non-builtin imports even when bundling succeeds; inspect the emitted graph.
-      const bootstrapPath = path.join(serverDir, "dist-exe/bin.mjs");
-      const cliModulePaths = Object.values(cliAssets(cliAssetDir));
-      for (const bundlePath of [bootstrapPath, ...cliModulePaths]) {
-        const specifiers = findEsmImportsOfExternalPackages(yield* fs.readFileString(bundlePath));
-        if (specifiers.length > 0) {
-          return yield* new ServerCliExecutableImportError({ bundlePath, specifiers });
-        }
-      }
-      // The service launcher's memory win depends on the CLI staying out of the bootstrap.
-      const bootstrapBytes = (yield* fs.stat(bootstrapPath)).size;
-      if (bootstrapBytes > 1024 * 1024) {
-        return yield* new ServerCliBootstrapTooLargeError({
-          bootstrapPath,
-          bytes: Number(bootstrapBytes),
-        });
-      }
-      // TEMPORARY one-time Node fix. Remove when fixed: https://github.com/nodejs/node/issues/67048
-      if (linuxArm64) {
-        yield* injectLinuxArm64Sea({
-          bundlePath: bootstrapPath,
-          cliAssetDir,
-          outputPath: path.join(serverDir, "dist-exe/t3"),
-          nodeVersion: rootPackageJson.engines.node,
-          verbose: config.verbose,
-        });
-      }
-      yield* Effect.log(
-        "[cli] Built dist-exe/t3 (expects client/, resource-monitor/, and the runtime-external node_modules beside it; scripts/build-cli-archive.ts assembles that tree)",
       );
     }),
 ).pipe(

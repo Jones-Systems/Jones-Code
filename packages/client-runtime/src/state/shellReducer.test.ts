@@ -226,4 +226,16 @@ describe("applyShellStreamEvents", () => {
     expect(applyShellStreamEvents(seed, [remove(3, a), update(4, b)])).toBe(seed);
     expect(applyShellStreamEvents(seed, [])).toBe(seed);
   });
+  it("does not advance the cursor for an unknown future event", () => {
+    const events = [
+      { kind: "future.event", sequence: 99 } as never,
+      update(1, { ...a, title: "Changed" }),
+    ];
+    expect(applyShellStreamEvents(v2ShellSnapshot, events)).toEqual(
+      events.reduce<OrchestrationV2ShellSnapshot>(
+        (snapshot, event) => applyShellStreamEvent(snapshot, event),
+        v2ShellSnapshot,
+      ),
+    );
+  });
 });

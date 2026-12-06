@@ -1,3 +1,4 @@
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -6,6 +7,7 @@ import {
   retainedTerminalHistory,
   skipTerminalSnapshotContinuation,
   TERMINAL_WRITE_MAX_LENGTH,
+  TerminalWriteInput,
   terminalSequenceStateAfter,
 } from "./terminal.ts";
 
@@ -46,6 +48,10 @@ describe("retainedTerminalHistory", () => {
     expect(retainedTerminalHistory("\u001b]0;title\u001b\\READY", 10)).toBe("READY");
   });
 });
+
+function decodeSync<S extends Schema.Top>(schema: S, input: unknown): Schema.Schema.Type<S> {
+  return Schema.decodeUnknownSync(schema as never)(input) as Schema.Schema.Type<S>;
+}
 
 describe("optional project-script write observation", () => {
   const ordinary = { threadId: "thread", terminalId: "terminal", data: " build\r" };

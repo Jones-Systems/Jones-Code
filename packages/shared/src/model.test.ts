@@ -7,13 +7,13 @@ import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
   createModelCapabilities,
   createModelSelection,
+  getConfiguredReasoningEffort,
   getProviderOptionDescriptors,
   readCustomModelEntries,
   modelSelectionsEqual,
   pickModelSelection,
   withImplicitFastModeDefault,
 } from "./model.ts";
-import { DEFAULT_VARIANT_CHOICE_ID } from "./model.ts";
 
 const codexCaps: ModelCapabilities = createModelCapabilities({
   optionDescriptors: [

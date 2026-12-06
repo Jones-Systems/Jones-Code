@@ -18,7 +18,6 @@ import { presentThreadShell } from "./models.ts";
 import { PrimaryConnectionTarget } from "../connection/model.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import { v2Now, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
-import { presentThreadShell } from "./models.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
 import { isThreadWorking } from "./threadInbox.ts";
 import { filterVisibleThreadListThreads } from "./threadList.ts";
@@ -837,6 +836,32 @@ describe("v2 thread shell lists", () => {
   });
 });
 
+it("retains optional server-selected runtime identity without activating replayed generations", () => {
+  const identity = {
+    runtimeGeneration: "historical-native-process",
+    evidenceRevision: 4,
+    requested: {
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerDriver: ProviderDriverKind.make("codex"),
+      model: "requested",
+      serviceTier: null,
+    },
+    observed: {
+      backend: { status: "unknown" as const },
+      model: { status: "observed" as const, value: "native", sourceEvent: "codex.thread/open" },
+      account: { status: "unavailable" as const, reason: "Not reported." },
+      serviceTier: { status: "unavailable" as const, reason: "Not reported." },
+    },
+  };
+  const presented = presentThreadShell(environmentId, {
+    ...v2ThreadShell,
+    runtimeIdentity: identity,
+  });
+  expect(presented.runtimeIdentity).toEqual(identity);
+  expect(presented.modelSelection).toEqual(v2ThreadShell.modelSelection);
+  expect(presentThreadShell(environmentId, v2ThreadShell)).not.toHaveProperty("runtimeIdentity");
+});
+
 describe("filterVisibleThreadListThreads", () => {
   it("lists a moved thread once, where it continues", () => {
     const here = EnvironmentId.make("environment-here");
@@ -883,9 +908,6 @@ describe("filterVisibleThreadListThreads", () => {
       "thread-left",
     ]);
   });
-  expect(presented.runtimeIdentity).toEqual(identity);
-  expect(presented.modelSelection).toEqual(v2ThreadShell.modelSelection);
-  expect(presentThreadShell(environmentId, v2ThreadShell)).not.toHaveProperty("runtimeIdentity");
 });
 
 describe("runningSubagentCount", () => {

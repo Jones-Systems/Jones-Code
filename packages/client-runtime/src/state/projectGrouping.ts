@@ -10,6 +10,7 @@ import type { ClientSettings } from "@t3tools/contracts/settings";
 
 import type { EnvironmentProject } from "./models.ts";
 import { normalizeProjectPathForComparison, preferredPathSeparator } from "./projects.ts";
+import { sharedSavedProjectTitle } from "../jones/projectGroupTitle.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
@@ -285,17 +286,20 @@ function singleGroupRenameTitle(
     Pick<EnvironmentProject, "title" | "hasCustomTitle" | "repositoryIdentity" | "workspaceRoot">
   >,
 ): string | null {
-  // A rename reaches only the checkouts that exist at that moment; one added later, on any
-  // environment, still has its folder title. A renamed subfolder doesn't name the repository.
+  // A later checkout keeps its folder title. A renamed subfolder names only its own group.
+  const groupMembers = members.filter((member) => !isSubfolderOfRepositoryGroup(groupKey, member));
   const renamedTitles = uniqueNonEmptyValues(
-    members
-      .filter(
-        (member) =>
-          member.hasCustomTitle === true && !isSubfolderOfRepositoryGroup(groupKey, member),
-      )
-      .map((member) => member.title),
+    groupMembers.filter((member) => member.hasCustomTitle === true).map((member) => member.title),
   );
-  return renamedTitles.length === 1 ? renamedTitles[0]! : null;
+  const renamedTitle = renamedTitles[0];
+  // A peer that reports no rename flag must agree with the rename before it names the group.
+  return renamedTitles.length === 1 &&
+    renamedTitle !== undefined &&
+    groupMembers.every(
+      (member) => member.hasCustomTitle !== undefined || member.title.trim() === renamedTitle,
+    )
+    ? renamedTitle
+    : null;
 }
 
 export function deriveProjectGroupLabel(input: {

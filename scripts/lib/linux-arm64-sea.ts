@@ -9,7 +9,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { cliAssets } from "./cli-assets.ts";
+import { seaAssets } from "../jones/serverParallelism/seaAssets.ts";
 
 class LinuxArm64SeaError extends Schema.TaggedError<LinuxArm64SeaError>()("LinuxArm64SeaError", {
   message: Schema.String,
@@ -54,7 +54,7 @@ export const injectLinuxArm64Sea = Effect.fn("LinuxArm64Sea.inject")(function* (
     configPath,
     yield* encodeJson({
       main: input.bundlePath,
-      assets: cliAssets(input.cliAssetDir),
+      assets: seaAssets(input.cliAssetDir),
       output: blobPath,
       mainFormat: "module",
       disableExperimentalSEAWarning: true,

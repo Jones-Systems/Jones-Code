@@ -351,6 +351,12 @@ interface SubscriptionOptions<TTag extends EnvironmentSubscriptionRpcTag> {
   readonly onComplete?: (session: RpcSession) => Effect.Effect<void, never, never>;
   readonly retryExpectedFailureAfter?: Duration.Input;
   readonly resubscribe?: Stream.Stream<unknown, never, never>;
+  /**
+   * If the stream ends, fails in transport, or is interrupted or dies on the server while
+   * its session is still current, resubscribe on that session after this delay (doubling
+   * to 30 seconds; see `jones/sync/sessionResubscribe.ts`). Without it, the stream waits.
+   */
+  readonly resubscribeWhileSessionCurrent?: Duration.Input;
   /** Start subscribing while the socket is synchronizing initial config, before `session` publishes. */
   readonly includeOpeningSession?: boolean;
 }
@@ -377,6 +383,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
     Effect.gen(function* () {
       const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
       const observer = yield* EnvironmentRpcSubscriptionObserver;
+      let subscriptionEpoch = 0;
       const openingSession =
         options?.includeOpeningSession === true ? supervisor.openingSession : undefined;
       const readSession = () =>
@@ -385,6 +392,12 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
           : SubscriptionRef.get(supervisor.session).pipe(
               Effect.filterOrElse(Option.isSome, () => SubscriptionRef.get(openingSession)),
             );
+      const currentSessionUnsafe = () => {
+        const current = SubscriptionRef.getUnsafe(supervisor.session);
+        return Option.isSome(current) || openingSession === undefined
+          ? current
+          : SubscriptionRef.getUnsafe(openingSession);
+      };
       const sessionChanges =
         openingSession === undefined
           ? SubscriptionRef.changes(supervisor.session)
@@ -424,8 +437,7 @@ function subscribeDynamicMapped<TTag extends EnvironmentSubscriptionRpcTag, A>(
                       method: tag,
                       environmentId: supervisor.target.environmentId,
                       delay: options.resubscribeWhileSessionCurrent,
-                      isSessionCurrent: () =>
-                        Option.getOrNull(SubscriptionRef.getUnsafe(supervisor.session)) === session,
+                      isSessionCurrent: () => Option.getOrNull(currentSessionUnsafe()) === session,
                     });
               // Not reset by a first value: a stream can emit before every chunk failure.
               let streamFailureRetries = 0;
@@ -643,7 +655,10 @@ export function subscribeDynamicWithSession<TTag extends EnvironmentSubscription
  */
 export function subscribeDynamicWithInput<TTag extends EnvironmentSubscriptionRpcTag>(
   tag: TTag,
-  makeInput: (session: RpcSession) => Effect.Effect<EnvironmentRpcInput<TTag>>,
+  makeInput: (
+    session: RpcSession,
+    producer: SubscriptionProducer,
+  ) => Effect.Effect<EnvironmentRpcInput<TTag>>,
   options?: SubscriptionOptions<TTag>,
 ): Stream.Stream<
   readonly [input: EnvironmentRpcInput<TTag>, value: EnvironmentRpcStreamValue<TTag>],

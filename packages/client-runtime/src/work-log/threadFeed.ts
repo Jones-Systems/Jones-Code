@@ -1,4 +1,6 @@
 import type { ThreadPendingApproval, ThreadPendingUserInput } from "../state/threadRequests.ts";
+import { threadActivityLabel } from "../jones/threadActivityLabel.ts";
+import { isWorkModeSentinelMessage } from "@t3tools/shared/jones/workMode";
 import { linkRequestTargetName } from "../linkRequest.ts";
 import {
   selectRetainedTurnFoldAssistantIds,
@@ -1599,6 +1601,7 @@ function latestRunsEqual(left: ThreadFeedLatestRun | null, right: ThreadFeedLate
       left.startedAt === right.startedAt &&
       left.completedAt === right.completedAt &&
       left.turnEnded === right.turnEnded &&
+      left.providerActivityStarted === right.providerActivityStarted &&
       // The English label stands for its message, which is a new object on every derivation.
       left.providerStartingLabel === right.providerStartingLabel &&
       left.providerStarting?.driver === right.providerStarting?.driver)

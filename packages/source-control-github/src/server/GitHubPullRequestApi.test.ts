@@ -20,6 +20,7 @@ import * as GitHubQuota from "./GitHubQuota.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
+import * as GitHubPullRequestProvider from "./GitHubPullRequestProvider.ts";
 import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
@@ -3146,5 +3147,176 @@ layer("GitHubPullRequestApi.layer", (it) => {
       assert.strictEqual(mockedExecute.mock.calls.length, 3);
       expect(varsAt(2)["_0_pullRequestId"]).toEqual("PR_25");
     }),
+  );
+  it.effect("keeps the pull request being ticked through, not the one looked up first", () =>
+    Effect.gen(function* () {
+      const HOT = 9_000;
+      const lookupsOf = new Map<number, number>();
+      mockedExecute.mockImplementation((input) => {
+        if (input.kind !== "graphql" || input.operationName !== NODE_ID_QUERY) {
+          return Effect.succeed(output("{}"));
+        }
+        const number = Number(input.variables?.["number"]);
+        lookupsOf.set(number, (lookupsOf.get(number) ?? 0) + 1);
+        return Effect.succeed(
+          output(encodeJson({ data: { repository: { pullRequest: { id: `PR_${number}` } } } })),
+        );
+      });
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const tick = (number: number) =>
+        cli.setPullRequestFilesViewed({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          number,
+          files: [{ path: "src/a.ts", viewed: true }],
+        });
+
+      yield* tick(HOT);
+      for (let filled = 0; filled < GitHubPullRequestApi.NODE_ID_CACHE_CAPACITY; filled += 1) {
+        yield* tick(HOT + 1 + filled);
+        yield* tick(HOT);
+      }
+
+      assert.strictEqual(lookupsOf.get(HOT), 1);
+    }),
+  );
+
+  it.effect(
+    "preserves observation metadata and rereads it despite unchanged conditional validators",
+    () =>
+      Effect.gen(function* () {
+        const sha = "a".repeat(40);
+        mockedExecute.mockImplementation((call) => {
+          if (call.kind === "graphql")
+            return Effect.die("conditional checks must use the supplied read");
+          if (call.ifNoneMatch) return Effect.succeed(output("", false, false, {}, 304));
+          const body = call.path.includes("/pulls/")
+            ? { head: { sha, repo: { id: 1 } }, base: { repo: { id: 1 } } }
+            : {};
+          return Effect.succeed(output(encodeJson(body), false, false, { etag: '"unchanged"' }));
+        });
+        const api = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        let reads = 0;
+        const read = Effect.sync(() => ({
+          state: "open" as const,
+          checks: [],
+          headSha: sha,
+          workflowApprovalsRequired: 0,
+          jonesCheckObservation: {
+            headSha: sha,
+            enumerationComplete: ++reads > 1,
+            workflowState: reads > 1 ? ("complete" as const) : ("unknown" as const),
+            requiredSetKnown: false,
+            requiredState: "unknown" as const,
+            requiredChecks: [],
+          },
+        }));
+        const revalidate = api.revalidateChecks(pullRequestInput, read).pipe(
+          Effect.provideService(GitHubRequestPolicy.PinnedGitHubCredential, {
+            host: "github.com",
+            token: Redacted.make("credential"),
+            credentialFingerprint: "observation-metadata",
+          }),
+        );
+        const first = yield* revalidate;
+        expect(first.jonesCheckObservation?.enumerationComplete).toBe(false);
+        const second = yield* revalidate;
+        expect(second.jonesCheckObservation?.enumerationComplete).toBe(true);
+        expect(second.jonesCheckObservation?.headSha).toBe(sha);
+        expect(reads).toBe(2);
+      }),
+  );
+
+  it.effect(
+    "composes fresh REST observation into provider detail when GraphQL has no check rollup",
+    () =>
+      Effect.gen(function* () {
+        const queuedRun = {
+          id: 1,
+          workflow_id: 2,
+          check_suite_id: 2,
+          run_number: 1,
+          run_attempt: 1,
+          head_sha: "abc123",
+          head_branch: "feature",
+          path: ".github/workflows/ci.yml",
+          name: "queued workflow",
+          html_url: "https://github.com/acme/web/actions/runs/1",
+          event: "pull_request",
+          status: "queued",
+          conclusion: null,
+        };
+        mockedExecute.mockImplementation((call) => {
+          if (call.kind === "graphql") {
+            const body =
+              call.operationName === "PullRequestHeads"
+                ? heads([7], false)
+                : coreResponse({ headRepositoryOwner: { __typename: "User", login: "acme" } });
+            return Effect.succeed(output(encodeJson(body)));
+          }
+          const body = call.path.includes("/pulls/")
+            ? {
+                head: { sha: "abc123", ref: "feature" },
+                base: { ref: "main", repo: { full_name: "acme/web" } },
+              }
+            : call.path.includes("/check-runs")
+              ? {
+                  total_count: 1,
+                  check_runs: [
+                    {
+                      id: 1,
+                      name: "failed-rest-check",
+                      head_sha: "abc123",
+                      status: "completed",
+                      conclusion: "failure",
+                      details_url: null,
+                      check_suite: { id: 1 },
+                      app: null,
+                    },
+                  ],
+                }
+              : call.path.includes("/statuses")
+                ? []
+                : call.path.includes("status=action_required")
+                  ? { total_count: 0, workflow_runs: [] }
+                  : {
+                      total_count: 2,
+                      workflow_runs: [
+                        queuedRun,
+                        {
+                          ...queuedRun,
+                          id: 2,
+                          run_number: 2,
+                          check_suite_id: 3,
+                          status: "completed",
+                          conclusion: "success",
+                        },
+                      ],
+                    };
+          return Effect.succeed(output(encodeJson(body)));
+        });
+        const provider = yield* GitHubPullRequestProvider.make;
+        const detail = yield* provider.getChangeRequest(pullRequestInput);
+        expect(detail.checks).toMatchObject([
+          { name: "failed-rest-check", status: "failure" },
+          { name: queuedRun.name, status: "pending", url: queuedRun.html_url },
+        ]);
+        expect(detail.jonesCheckObservation).toMatchObject({
+          headSha: "abc123",
+          enumerationComplete: true,
+          workflowState: "complete",
+          requiredSetKnown: false,
+        });
+        expect(detail.workflowApprovalsRequired).toBe(0);
+        expect(restCallsTo("/check-runs")).toHaveLength(1);
+        const workflowReads = restCallsTo("/actions/runs");
+        expect(
+          workflowReads.filter(({ path }) => path.includes("status=action_required")),
+        ).toHaveLength(1);
+        expect(
+          workflowReads.filter(({ path }) => !path.includes("status=action_required")),
+        ).toHaveLength(1);
+      }),
   );
 });

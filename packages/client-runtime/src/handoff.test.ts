@@ -96,4 +96,22 @@ describe("model switch change", () => {
       resolveModelSwitchChange({ from: selection("gpt"), to: selection("mini") }, providers),
     ).toEqual({ modelChanged: true, effort: null });
   });
+
+  it("does not infer historical effort from the catalog when a turn inherited its default", () => {
+    const explicit = selection("gpt", { thought_level: "high" });
+    const inherited = selection("mini", { serviceTier: "fast" });
+    for (const [from, to] of [
+      [explicit, inherited],
+      [inherited, explicit],
+    ] as const) {
+      expect(resolveModelSwitchChange({ from, to }, providers)).toEqual({
+        modelChanged: true,
+        effort: null,
+      });
+    }
+    expect(
+      resolveModelSwitchChange({ from: selection("gpt"), to: explicit }, providers),
+    ).toBeNull();
+  });
+
 });

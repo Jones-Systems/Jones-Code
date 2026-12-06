@@ -9,7 +9,13 @@ import {
 import * as Result from "effect/Result";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
-import { FetchHttpClient, HttpClientError, type HttpMethod } from "effect/http";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientError,
+  HttpClientRequest,
+  type HttpMethod,
+} from "effect/http";
 
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import type { PreparedConnection, PreparedHttpAuthorization } from "../connection/model.ts";
@@ -233,8 +239,14 @@ const executeEnvironmentRequest = Effect.fnUntraced(function* <
 
   let httpBaseUrl = input.prepared.httpBaseUrl;
   let requestInFlight = false;
-  const requestUrlFor = (baseUrl: string) =>
-    input.url(makeEnvironmentHttpApiUrlBuilder(baseUrl)[input.group]);
+  const extraQueryParameter = input.extraQueryParameter;
+  const requestUrlFor = (baseUrl: string) => {
+    const requestUrl = input.url(makeEnvironmentHttpApiUrlBuilder(baseUrl)[input.group]);
+    if (extraQueryParameter === undefined) return requestUrl;
+    const url = new URL(requestUrl);
+    url.searchParams.set(...extraQueryParameter);
+    return url.toString();
+  };
   return yield* Effect.gen(function* () {
     let rejectedAccessToken: string | undefined;
     for (;;) {

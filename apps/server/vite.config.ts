@@ -18,7 +18,7 @@ import packageJson from "./package.json" with { type: "json" };
 import { WeightedShardSequencer } from "./src/testUtils/weightedShardSequencer.ts";
 
 // NSIS install time tracks file count, not bytes.
-import { cliAssets } from "../../scripts/lib/cli-assets.ts";
+import { seaAssets } from "../../scripts/jones/serverParallelism/seaAssets.ts";
 import {
   isExternalCliDependency,
   shouldBundleCliDependency,
@@ -136,9 +136,10 @@ export default mergeConfig(
             ? cliAssetDir
             : serverBundlePackProfile.outDir,
       sourcemap: !packExecutable,
-      clean: true,
+      clean: serverBundlePackProfile.clean,
       // The SEA main can only resolve built-ins; bin.ts serves the CLI's chunks from SEA assets.
-      ...(packBootstrap ? { outputOptions: { codeSplitting: false } } : {}),
+      // The compute worker is its own SEA asset, so it stays one file without chunks.
+      ...(packBootstrap || packCompute ? { outputOptions: { codeSplitting: false } } : {}),
       ...(packMode === "1"
         ? {
             exe: {
@@ -150,7 +151,7 @@ export default mergeConfig(
                 useCodeCache: false,
                 // The bootstrap loads the embedded CLI with require(esm).
                 execArgv: ["--require-module"],
-                assets: cliAssets(cliAssetDir),
+                assets: seaAssets(cliAssetDir),
               },
             },
           }

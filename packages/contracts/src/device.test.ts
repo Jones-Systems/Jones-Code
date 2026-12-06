@@ -1,6 +1,12 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Schema } from "effect";
-import { DeviceServiceState, EasDeviceHostConfig, SimlockDeviceHostConfig } from "./device.ts";
+import {
+  DeviceServiceState,
+  EasDeviceHostConfig,
+  SimlockDeviceHostConfig,
+  SshDeviceHostConfig,
+} from "./device.ts";
+import { DeviceDirectAccess } from "./jones/deviceMedia.ts";
 import { secretSettingsFields } from "./settings.ts";
 const encodeState = Schema.encodeSync(DeviceServiceState);
 const decodeState = Schema.decodeUnknownSync(DeviceServiceState);
@@ -48,4 +54,39 @@ describe("device state for clients from before Expo hosts", () => {
     expect(decodeOlderState(wire).hosts.map((host) => host.id)).toEqual(["local"]);
     expect(decodeState(wire).hosts).toEqual(state.hosts);
   });
+});
+
+const decodeDirectAccess = Schema.decodeUnknownSync(DeviceDirectAccess);
+
+it("accepts an optional desktop SSH target and rejects option or whitespace injection", () => {
+  const parse = Schema.decodeUnknownSync(SshDeviceHostConfig);
+  expect(
+    parse({ id: "mini", label: "Mini", target: "server-mini" }).directSshTarget,
+  ).toBeUndefined();
+  expect(
+    parse({ id: "mini", label: "Mini", target: "server-mini", directSshTarget: "laptop-mini" })
+      .directSshTarget,
+  ).toBe("laptop-mini");
+  for (const directSshTarget of [
+    "-oProxyCommand=command",
+    "mini command",
+    "mini\ncommand",
+    "user@mini",
+    "mini:22",
+    "[::1]",
+    "m".repeat(256),
+  ])
+    expect(() =>
+      parse({ id: "mini", label: "Mini", target: "server-mini", directSshTarget }),
+    ).toThrow();
+  expect(() =>
+    decodeDirectAccess({
+      target: "mini",
+      gatewayPort: 65536,
+      owner: "owner",
+      generation: "gen",
+      grant: "grant",
+      expiresAt: 1,
+    }),
+  ).toThrow();
 });

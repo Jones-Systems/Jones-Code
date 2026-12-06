@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   matchComposerEnvironmentItems,
   matchComposerProjectItems,
-  matchComposerThreadItems,
+  matchUpstreamComposerThreadItems as matchComposerThreadItems,
   type ComposerProjectCandidate,
   type ComposerThreadCandidate,
 } from "./composerThreadItems.ts";

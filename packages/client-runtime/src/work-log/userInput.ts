@@ -29,15 +29,25 @@ export function userInputRequestQuestions(
   return item?.type === "user_input_request" ? item.questions : undefined;
 }
 
-export function getQuestionAnswerText(
-  value: unknown,
-  question?: Pick<AnsweredQuestion, "options">,
-): string {
+/** A question, or its options as callers hand them over. */
+type AnswerOptionSource =
+  | ReadonlyArray<QuestionOptionLabelSource>
+  | { readonly options?: ReadonlyArray<QuestionOptionLabelSource> | undefined };
+
+function labelForOptionValue(
+  value: string,
+  source: AnswerOptionSource | undefined,
+): string | undefined {
+  if (!source) return undefined;
+  const options = "options" in source ? source.options : source;
+  // Options with an explicit value were submitted as that value, not their label.
+  return options?.find((option) => option.value === value)?.label || undefined;
+}
+
+export function getQuestionAnswerText(value: unknown, question?: AnswerOptionSource): string {
+  // Answers holding context chips are stored in provider form.
   if (typeof value === "string") {
-    // Options with an explicit value were submitted as that value, not their label.
-    const option = question?.options.find((candidate) => candidate.value === value);
-    // Answers holding context chips are stored in provider form.
-    return option ? option.label : composerContextProviderTextForDisplay(value);
+    return labelForOptionValue(value, question) ?? composerContextProviderTextForDisplay(value);
   }
   if (Array.isArray(value)) {
     return value
@@ -58,7 +68,7 @@ export function getQuestionTextPreview(answer: UserInputAttachmentAnswerPayload)
 
 export function getQuestionAnswerPreview(
   answer: UserInputAttachmentAnswerPayload,
-  questions?: ReadonlyArray<AnsweredQuestion>,
+  questions?: ReadonlyArray<QuestionLabelSource>,
 ): string {
   const answers = Object.entries(answer.answers)
     .map(([questionId, value]) =>

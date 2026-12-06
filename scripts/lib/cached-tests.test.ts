@@ -6,9 +6,31 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
-import { readRunSummary } from "./cached-tests.ts";
+import {
+  cachedTestEnv,
+  cachedTestReportPath,
+  cachedTestTaskName,
+  cachedTestTasks,
+  readRunSummary,
+} from "./cached-tests.ts";
 
 describe("cachedTestTasks", () => {
+  it("passes the checkout scratch to cached tasks and keys their results on it", () => {
+    // Cached tasks run in a clean environment; an undeclared variable never reaches Vitest.
+    expect(cachedTestEnv).toContain("JONES_CHECKOUT_TEST_SCRATCH");
+    const tasks = cachedTestTasks(
+      JSON.stringify({
+        run: "r",
+        files: ["src/a.test.ts", "src/fresh.test.ts"],
+        groupSize: 1,
+        uncached: ["src/fresh.test.ts"],
+      }),
+    );
+    const cached = tasks[cachedTestTaskName(["src/a.test.ts"])]!.cache;
+    expect(cached === false ? [] : cached.env).toContain("JONES_CHECKOUT_TEST_SCRATCH");
+    expect(tasks[cachedTestTaskName(["src/fresh.test.ts"])]!.cache).toBe(false);
+  });
+
   it("reuses individual results, invalidates filesystem inputs, and never caches failures", async () => {
     const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cached-tests-"));
     const root = NodePath.resolve(import.meta.dirname, "../..");

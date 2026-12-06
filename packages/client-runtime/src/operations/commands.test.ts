@@ -309,6 +309,40 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
+  it.effect.each([true, false])(
+    "negotiates expected active position with the server (%s)",
+    (supported) =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          guardedActiveReorder: supported,
+        });
+        const input = {
+          threadId: v2ThreadId,
+          commandId: CommandId.make("guarded-reorder"),
+          orderKey: "g",
+        };
+        const expectedPosition = { orderKey: null, anchorEpochMs: 123 } as const;
+        const result = yield* reorderActiveThread({ ...input, expectedPosition }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.exit,
+        );
+        if (supported) {
+          expect(Exit.isSuccess(result)).toBe(true);
+          expect(commands).toEqual([{ type: "thread.active.reorder", ...input, expectedPosition }]);
+        } else {
+          expect(Exit.isFailure(result)).toBe(true);
+          expect(commands).toEqual([]);
+          yield* reorderActiveThread(input).pipe(
+            Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          );
+          expect(commands).toEqual([{ type: "thread.active.reorder", ...input }]);
+        }
+      }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect("resolves run ordinal zero to the persisted thread-start checkpoint", () =>
     Effect.gen(function* () {
       const scopeId = CheckpointScopeId.make("checkpoint-scope-root");

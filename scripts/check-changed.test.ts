@@ -169,6 +169,8 @@ function launcherFixture() {
     }),
   );
   write("packages/example/package.json", JSON.stringify({ name: "example" }));
+  write("packages/other/package.json", JSON.stringify({ name: "other" }));
+  write("scripts/package.json", JSON.stringify({ name: "@t3tools/scripts" }));
   write("packages/web/package.json", JSON.stringify({ name: "@t3tools/web" }));
   const source = "packages/example/space & (draft) %PATH% ! 研究.ts";
   write(source, "export const value = 1;\n");
@@ -294,6 +296,23 @@ it("checks changed source paths through the Windows launcher", () => {
   expect(calls.some(({ args }) => args[0] === "install")).toBe(false);
   expect(result.stdout).toContain("fixture stdout: lint");
   expect(result.stdout).toContain("fixture stderr: lint");
+});
+
+it("uses full CI qualification and runs only directly runnable Node suites serially", () => {
+  using project = launcherFixture();
+  const ciTest = "scripts/jones/ci/selection.node-test.cjs";
+  project.write(ciTest, "");
+  project.write("scripts/jones/native-enrollment/sea-fixture.node-test.mjs", "");
+  const result = project.run();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const commands = project.calls().map(({ args }) => args);
+  expect(
+    commands.filter(([command, executable]) => command === "exec" && executable === "node"),
+  ).toEqual([["exec", "node", "--test", "--test-concurrency=1", ciTest]]);
+  expect(commands.some(([command]) => command === "test")).toBe(false);
+  const typecheck = commands.find((args) => args[0] === "run" && args.at(-1) === "typecheck");
+  expect(typecheck).toEqual(expect.arrayContaining(["example", "other", "@t3tools/scripts"]));
+  expect(result.stdout).toContain("CI runs every job: this change");
 });
 
 it.each(["lint"])("reports a failing %s step with its output", (step) => {

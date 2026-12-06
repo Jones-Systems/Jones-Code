@@ -124,7 +124,8 @@ type SupervisorSignal =
   | {
       readonly _tag: "BetterRouteAvailable";
       readonly observation: BetterRouteObservation;
-    };
+    }
+  | { readonly _tag: "HostOriginRouteAvailable"; readonly routeId: string };
 
 // What a connected lease reacts to: a queued signal, or its own check finding
 // a request that the socket never answered.
@@ -664,44 +665,6 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     );
   });
 
-  const checkBetterRoutes = Effect.fnUntraced(function* (lease: ConnectedLease) {
-    const latest = yield* Ref.get(currentEntry);
-    const current = yield* routeIndex(lease);
-    if (current <= 0) return;
-    const now = yield* Clock.monotonicTimeNanos;
-    const cooldowns = yield* Ref.get(routeCooldowns);
-    const silent = yield* Ref.get(silentRoutes);
-    const better = connectionRoutes(latest)
-      .slice(0, current)
-      .filter((route) => {
-        const id = connectionRouteId(route.target);
-        return (cooldowns.get(id) ?? 0n) <= now && (silent.routes.get(id)?.until ?? 0n) <= now;
-      });
-    const results = yield* Effect.forEach(
-      better,
-      (route: ConnectionRoute) => driver.preflight(latest, route),
-      { concurrency: "unbounded" },
-    );
-    yield* Ref.update(silentRoutes, (previous) => {
-      if (previous.generation !== silent.generation) return previous;
-      const routes = new Map(previous.routes);
-      for (const [position, route] of better.entries()) {
-        const id = connectionRouteId(route.target);
-        if (results[position] !== "silent") routes.delete(id);
-        else routes.set(id, backOffSilentRoute(previous.routes.get(id), now));
-      }
-      return { generation: previous.generation, routes };
-    });
-    if (!(yield* isLiveLease(lease))) return;
-    yield* recordRefusedRoutes(lease, better, results);
-    const index = results.indexOf("ready");
-    if (index === -1) return;
-    yield* signal({
-      _tag: "BetterRouteAvailable",
-      routeId: connectionRouteId(better[index]!.target),
-    });
-  });
-
   const checkHttpOriginForLease = Effect.fnUntraced(function* (lease: ConnectedLease) {
     if (lease.prepared.target._tag === "PrimaryConnectionTarget") return;
     if (!(yield* isLiveLease(lease))) return;
@@ -770,7 +733,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     const readyRouteId = yield* pickReadyRouteId();
     if (readyRouteId === undefined) return;
     yield* signal({
-      _tag: "BetterRouteAvailable",
+      _tag: "HostOriginRouteAvailable",
       routeId: readyRouteId,
     });
   });
@@ -794,14 +757,20 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       ),
     );
 
-  const clearLease = Effect.all(
-    [
-      Ref.set(activeLease, Option.none()),
-      setLease(session, Option.none()),
-      setLease(openingSession, Option.none()),
-      setLease(prepared, Option.none()),
-    ],
-    { discard: true },
+  const clearLease = Effect.sync(() => {
+    currentLease = undefined;
+  }).pipe(
+    Effect.andThen(
+      Effect.all(
+        [
+          Ref.set(activeLease, Option.none()),
+          setLease(session, Option.none()),
+          setLease(openingSession, Option.none()),
+          setLease(prepared, Option.none()),
+        ],
+        { discard: true },
+      ),
+    ),
   );
 
   // These and `reportProgress` are untraced: they run per event inside the attempt's span, and
@@ -1069,6 +1038,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           break;
         case "ConnectRequested":
         case "BetterRouteAvailable":
+        case "HostOriginRouteAvailable":
           break;
         case "Wakeup":
           // An attempt that ran into a long suspension is likely stuck.
@@ -1095,11 +1065,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       return "end" as const;
     }
     if (next._tag === "BetterRouteAvailable") {
+      return (yield* recoveryFor(lease).consume(next.observation, lease))
+        ? ("reset" as const)
+        : undefined;
+    }
+    // The active origin stopped answering, so any usable ready route replaces it, not only a better one.
+    if (next._tag === "HostOriginRouteAvailable") {
       const stillUsable = usableRoutes(yield* Ref.get(currentEntry)).some(
         (route) => connectionRouteId(route.target) === next.routeId,
       );
       if (!stillUsable) return undefined;
-      yield* Ref.set(preferredRouteId, Option.some(next.routeId));
+      preferredRouteId = Option.some(next.routeId);
       return "reset" as const;
     }
     // Only a session over T3 Connect holds the old account's credential.
@@ -1164,6 +1140,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       case "ConnectRequested":
       case "DisconnectRequested":
       case "BetterRouteAvailable":
+      case "HostOriginRouteAvailable":
         return undefined;
     }
   };
@@ -1429,7 +1406,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     pendingRetry: Option.Option<PendingRetryTrace>,
     ignoreOffline: boolean,
   ) {
-    const switchingTo = yield* Ref.get(preferredRouteId);
+    const switchingTo = preferredRouteId;
     const pending = replacement;
     const seamless = replacementReady;
     if (pending !== undefined) {
@@ -1661,6 +1638,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
             case "NetworkChanged":
               return false;
             case "BetterRouteAvailable":
+            case "HostOriginRouteAvailable":
               break;
           }
         }
@@ -1670,7 +1648,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
 
   const waitForSignal = dropReplacement.pipe(
     Effect.andThen(Queue.take(signals)),
-    Effect.repeat({ while: (next) => next._tag === "BetterRouteAvailable" }),
+    Effect.repeat({
+      while: (next) =>
+        next._tag === "BetterRouteAvailable" || next._tag === "HostOriginRouteAvailable",
+    }),
     Effect.map(
       (next) => next._tag === "Wakeup" && ConnectionWakeups.resetsRetryBackoff(next.reason),
     ),
