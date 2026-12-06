@@ -136,41 +136,39 @@ export const makeClaudeFullCapabilitiesProbe = Effect.fn("makeClaudeFullCapabili
         ? yield* input.prepareModelRoutes(verified.capabilities.models ?? [])
         : Effect.void;
       const expiresAt = (yield* Clock.currentTimeMillis) + CACHE_TTL_MS;
-      if (
-        (yield* input.usageAccess) !== allowed ||
-        (selected && !(yield* stillSignedInTo(selected.account, input))) ||
-        (yield* Ref.get(cache)).generation !== generation
-      )
-        return undefined;
+      // Checked here and again under the provider's commit lock, so a sign-in change, revoked
+      // usage access or invalidation before publication discards the snapshot with its writes.
+      // The organization is read before access is checked: access revoked mid-read still counts.
+      const accept = Effect.gen(function* () {
+        if (selected && !(yield* stillSignedInTo(selected.account, input))) return false;
+        return (
+          (yield* input.usageAccess) === allowed &&
+          (yield* Ref.get(cache)).generation === generation
+        );
+      });
+      if (!(yield* accept)) return undefined;
 
       const recordNames = names === undefined ? Effect.void : input.recordLimitNames(names);
-      const onCommit = Ref.modify(cache, (state) => {
-        if (state.generation !== generation) return [false, state] as const;
+      // Runs only once the snapshot is accepted, so routes and names follow what was published.
+      // An invalidation after acceptance still keeps this probe out of the cache.
+      const onCommit = Ref.update(cache, (state) => {
+        if (state.generation !== generation) return state;
         if (verified) {
-          return [
-            true,
-            {
-              generation,
-              lastGood: verified,
-              ...(verified.capabilities.usage === undefined
-                ? {}
-                : { fresh: { ...verified, expiresAt } }),
-            },
-          ] as const;
+          return {
+            generation,
+            lastGood: verified,
+            ...(verified.capabilities.usage === undefined
+              ? {}
+              : { fresh: { ...verified, expiresAt } }),
+          };
         }
-        return [
-          true,
-          forceFresh || missed || snapshot.auth.status === "unauthenticated"
-            ? { generation }
-            : state,
-        ] as const;
-      }).pipe(
-        Effect.flatMap((accepted) =>
-          accepted ? recordModels.pipe(Effect.andThen(recordNames)) : Effect.void,
-        ),
-      );
+        return forceFresh || missed || snapshot.auth.status === "unauthenticated"
+          ? { generation }
+          : state;
+      }).pipe(Effect.andThen(recordModels), Effect.andThen(recordNames));
       return {
         snapshot,
+        accept,
         onCommit,
         usageScope:
           selected && snapshot.auth.status === "authenticated"

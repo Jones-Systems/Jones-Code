@@ -111,14 +111,36 @@ export const checkClaudeUsageLimits = Effect.fnUntraced(function* <E>(
   const probed = yield* input.probeCapabilities.pipe(Effect.result);
   if ((yield* input.usageAccess) !== allowed) return undefined;
   if (probed._tag === "Failure") {
+    const usageLimits = makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
+    if (!allowSavedOAuth) {
+      return { usageLimits, usageScope: null, onCommit: invalidateSavedWorkspace };
+    }
+    const previousWorkspace = current?.auth.workspaceId;
+    if (
+      organizationBefore === undefined ||
+      previousWorkspace === undefined ||
+      organizationBefore === previousWorkspace
+    ) {
+      return { usageLimits };
+    }
+    // The failed probe names no account, but the saved sign-in is in another organization now, so
+    // the previous organization's workspace, limits and reset credits must not carry over. That
+    // holds only if the organization stayed put during the probe and access was not revoked.
+    const observed = { usesSavedOAuth: true, workspaceId: organizationBefore };
+    if (!(yield* stillSignedInTo(observed, input)) || (yield* input.usageAccess) !== allowed) {
+      return undefined;
+    }
     return {
-      usageLimits: makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" }),
-      ...(allowSavedOAuth ? {} : { usageScope: null, onCommit: invalidateSavedWorkspace }),
+      usageLimits,
+      auth: { workspaceId: organizationBefore },
+      usageScope: null,
+      onCommit: input.discardAccountCaches,
     };
   }
   const capabilities = probed.success;
   const account = probeAccount(capabilities, organizationBefore, allowSavedOAuth);
-  if (!(yield* stillSignedInTo(account, input))) {
+  // Access revoked while the organization was read must not publish the saved workspace.
+  if (!(yield* stillSignedInTo(account, input)) || (yield* input.usageAccess) !== allowed) {
     return undefined;
   }
   const { workspaceId } = account;

@@ -79,7 +79,16 @@ interface ProbeCommit {
   readonly usageScope?: string | null;
 }
 
-type FullProbeResult = ServerProvider | (ProbeCommit & { readonly snapshot: ServerProvider });
+type FullProbeResult =
+  | ServerProvider
+  | (ProbeCommit & {
+      readonly snapshot: ServerProvider;
+      /**
+       * Rechecked under the commit lock, before the snapshot replaces the current one. False
+       * discards the probe: its snapshot is not published and `onCommit` does not run.
+       */
+      readonly accept?: Effect.Effect<boolean>;
+    });
 
 interface UsageProbe extends ProbeCommit {
   readonly usageLimits: ServerProvider["usageLimits"];
@@ -286,7 +295,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
         return snapshot;
       }
     }
-    const committed = yield* Ref.modify(snapshotStateRef, (state) => {
+    const replaceSnapshot = Ref.modify(snapshotStateRef, (state) => {
       // The usage lane can verify a new account while this check runs its I/O.
       if (
         state.identityEpoch !== beforeProbe.identityEpoch ||
@@ -354,7 +363,10 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           identityEpoch: nextIdentityEpoch(state.identityEpoch, state.snapshot, snapshot),
         },
       ] as const;
-    }).pipe(
+    });
+    const committed = yield* (probe.accept ?? Effect.succeed(true)).pipe(
+      // The probe's own recheck runs first, so a probe it rejects leaves no trace.
+      Effect.flatMap((accepted) => (accepted ? replaceSnapshot : Effect.succeed(null))),
       Effect.tap((accepted) =>
         accepted
           ? (probe.onCommit ?? Effect.void).pipe(

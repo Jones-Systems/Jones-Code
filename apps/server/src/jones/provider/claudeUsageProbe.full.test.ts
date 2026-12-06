@@ -5,6 +5,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
@@ -34,6 +35,7 @@ import {
   claudeUsageResponseToLimits,
   makeClaudeScopedLimitNames,
 } from "../../provider/claudeUsageLimits.ts";
+import { checkClaudeUsageLimits } from "./claudeUsageProbe.ts";
 import { makeClaudeFullCapabilitiesProbe } from "./claudeUsageProbe.full.ts";
 
 const layerTest = Layer.mergeAll(
@@ -95,6 +97,8 @@ const fixture = (account: "a" | "b"): ClaudeCapabilitiesProbe => ({
 const makeScenario = Effect.fnUntraced(function* (
   input: {
     readonly pauseAt?: "capabilities" | "credits";
+    /** Pauses the organization read with this 1-based number while it is in flight. */
+    readonly pauseAtOrganizationRead?: number;
     readonly apiKeySource?: string;
     readonly tokenSource?: string;
     readonly environmentToken?: boolean;
@@ -105,6 +109,7 @@ const makeScenario = Effect.fnUntraced(function* (
   const home = yield* HostProcess.HomeDirectory;
   const settings = yield* decodeClaudeSettings({ homePath: home });
   const organization = yield* Ref.make<string | undefined>("org-a");
+  const usageAccess = yield* Ref.make(input.usageAccess ?? true);
   const accountOverride = yield* Ref.make<"a" | "b" | undefined>(undefined);
   const organizationReads = yield* Ref.make(0);
   const creditReads = yield* Ref.make(0);
@@ -130,13 +135,16 @@ const makeScenario = Effect.fnUntraced(function* (
   const began = yield* Deferred.make<void>();
   const resume = yield* Deferred.make<void>();
   const pause = Deferred.succeed(began, undefined).pipe(Effect.andThen(Deferred.await(resume)));
-  const full = yield* makeClaudeFullCapabilitiesProbe({
-    cacheKey: "synthetic",
-    usageAccess: Effect.succeed(input.usageAccess ?? true),
+  const identity = {
+    usageAccess: Ref.get(usageAccess),
     oauthTokenOverridesSavedSignIn: input.environmentToken ?? false,
-    readOrganizationId: Ref.update(organizationReads, (count) => count + 1).pipe(
-      Effect.andThen(Ref.get(organization)),
-    ),
+    // Like the driver, the saved sign-in is read only while usage access is allowed.
+    readOrganizationId: Effect.gen(function* () {
+      if (!(yield* Ref.get(usageAccess))) return undefined;
+      const read = yield* Ref.updateAndGet(organizationReads, (count) => count + 1);
+      if (read === input.pauseAtOrganizationRead) yield* pause;
+      return yield* Ref.get(organization);
+    }),
     readResetCredits: () =>
       Ref.getAndUpdate(creditReads, (count) => count + 1).pipe(
         Effect.flatMap((count) =>
@@ -144,6 +152,10 @@ const makeScenario = Effect.fnUntraced(function* (
         ),
         Effect.as(input.creditsAvailable === false ? undefined : resetCredits),
       ),
+  };
+  const full = yield* makeClaudeFullCapabilitiesProbe({
+    ...identity,
+    cacheKey: "synthetic",
     probeCapabilities: Effect.gen(function* () {
       const count = yield* Ref.getAndUpdate(probes, (count) => count + 1);
       const account =
@@ -171,13 +183,22 @@ const makeScenario = Effect.fnUntraced(function* (
         staged.resetCredits,
       ).pipe(Effect.map(stamp)),
     );
+  // Applies a probe the way the managed provider does: rechecked, then committed.
   const refresh = probe().pipe(
-    Effect.tap((result) => result?.onCommit ?? Effect.void),
+    Effect.flatMap((result) =>
+      result === undefined
+        ? Effect.undefined
+        : result.accept.pipe(
+            Effect.flatMap((accepted) =>
+              accepted ? result.onCommit.pipe(Effect.as(result.snapshot)) : Effect.undefined,
+            ),
+          ),
+    ),
     Effect.ensuring(routes.settle),
-    Effect.map((result) => result?.snapshot),
   );
   return {
     organization,
+    usageAccess,
     accountOverride,
     organizationReads,
     creditReads,
@@ -186,11 +207,61 @@ const makeScenario = Effect.fnUntraced(function* (
     scopedLimitNames,
     began,
     resume,
+    identity,
     probe,
     refresh,
+    invalidate: full.invalidate,
+    discardAccountCaches: full.discardAccountCaches,
     settleRoutes: routes.settle,
   };
 });
+
+/** A managed provider showing `initial`, whose only checks are the ones a test starts. */
+const makeProvider = (input: {
+  readonly initial: ServerProvider;
+  readonly checkProvider?: Parameters<typeof makeManagedServerProvider>[0]["checkProvider"];
+  readonly checkUsageLimits?: Parameters<typeof makeManagedServerProvider>[0]["checkUsageLimits"];
+}) =>
+  makeManagedServerProvider({
+    resolveMaintenance: () =>
+      Effect.succeed({
+        provider: input.initial.driver,
+        packageName: "@anthropic-ai/claude-code",
+        update: null,
+      }),
+    getSettings: Effect.void,
+    streamSettings: Stream.empty,
+    haveSettingsChanged: () => false,
+    initialSnapshot: () => Effect.succeed(input.initial),
+    checkProvider: input.checkProvider ?? Effect.undefined,
+    ...(input.checkUsageLimits ? { checkUsageLimits: input.checkUsageLimits } : {}),
+    refreshOnInterval: false,
+  }).pipe(
+    Effect.provideService(
+      ProviderHost.ProviderHost,
+      ProviderHost.ProviderHost.of({
+        compatibility: () => Effect.undefined,
+        paths: {
+          cwd: ".",
+          baseDir: ".",
+          stateDir: ".",
+          providerStatusCacheDir: ".",
+          attachmentsDir: ".",
+        },
+        settings: {
+          get: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+          withSnapshot: (use) => use(DEFAULT_SERVER_SETTINGS),
+          changes: Stream.empty,
+          subscribe: Effect.succeed(Stream.empty),
+        },
+        shouldRunBackgroundWork: () => Effect.succeed(false),
+        // The first check waits for server startup, which never finishes here.
+        awaitServerReady: Effect.never,
+        resolveAttachmentPath: () => null,
+        credentials: () => Effect.die("unused"),
+      }),
+    ),
+  );
 
 describe("Claude full provider refresh", () => {
   it.effect.each([
@@ -294,17 +365,8 @@ describe("Claude full provider refresh", () => {
           response: b.usage,
           checkedAt: measuredAt,
         });
-        const provider = yield* makeManagedServerProvider({
-          resolveMaintenance: () =>
-            Effect.succeed({
-              provider: first.snapshot.driver,
-              packageName: "@anthropic-ai/claude-code",
-              update: null,
-            }),
-          getSettings: Effect.void,
-          streamSettings: Stream.empty,
-          haveSettingsChanged: () => false,
-          initialSnapshot: () => Effect.succeed(first.snapshot),
+        const provider = yield* makeProvider({
+          initial: first.snapshot,
           checkProvider: Effect.gen(function* () {
             yield* Effect.addFinalizer(() => test.settleRoutes);
             const result = yield* test
@@ -319,32 +381,7 @@ describe("Claude full provider refresh", () => {
             usageLimits: limits,
             onCommit: Ref.set(test.scopedLimitNames, names),
           }),
-          refreshOnInterval: false,
-        }).pipe(
-          Effect.provideService(
-            ProviderHost.ProviderHost,
-            ProviderHost.ProviderHost.of({
-              compatibility: () => Effect.undefined,
-              paths: {
-                cwd: ".",
-                baseDir: ".",
-                stateDir: ".",
-                providerStatusCacheDir: ".",
-                attachmentsDir: ".",
-              },
-              settings: {
-                get: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-                withSnapshot: (use) => use(DEFAULT_SERVER_SETTINGS),
-                changes: Stream.empty,
-                subscribe: Effect.succeed(Stream.empty),
-              },
-              shouldRunBackgroundWork: () => Effect.succeed(false),
-              awaitServerReady: Effect.never,
-              resolveAttachmentPath: () => null,
-              credentials: () => Effect.die("unused"),
-            }),
-          ),
-        );
+        });
         const stale = yield* provider.refresh.pipe(Effect.forkChild);
         yield* Deferred.await(staged);
         yield* provider.refreshUsage!;
@@ -364,5 +401,108 @@ describe("Claude full provider refresh", () => {
         assert.strictEqual(yield* test.routedModel, "model-b");
         assert.strictEqual((yield* Ref.get(test.scopedLimitNames)).overageIncluded, "limit-b");
       }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    { change: "cache invalidation" },
+    { change: "usage access revocation" },
+    { change: "sign-in switch" },
+  ] as const)("publishes nothing a staged full check verified before a $change", ({ change }) =>
+    Effect.gen(function* () {
+      const test = yield* makeScenario();
+      const probeServices = yield* Effect.context<Effect.Services<ReturnType<typeof test.probe>>>();
+      const first = yield* test.refresh;
+      assert.isDefined(first);
+      assert.deepStrictEqual(first.usageLimits?.resetCredits, resetCredits);
+      assert.strictEqual(yield* test.routedModel, "model-a");
+      const staged = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const provider = yield* makeProvider({
+        initial: first,
+        checkProvider: Effect.gen(function* () {
+          yield* Effect.addFinalizer(() => test.settleRoutes);
+          const result = yield* test.probe().pipe(Effect.provideContext(probeServices));
+          yield* Deferred.succeed(staged, undefined);
+          yield* Deferred.await(resume);
+          return result;
+        }),
+      });
+
+      // Account b signs in and is verified; the check waits to commit.
+      yield* Ref.set(test.organization, "org-b");
+      const refresh = yield* provider.refresh.pipe(Effect.forkChild);
+      yield* Deferred.await(staged);
+      if (change === "cache invalidation") yield* test.invalidate;
+      if (change === "usage access revocation") yield* Ref.set(test.usageAccess, false);
+      if (change === "sign-in switch") yield* Ref.set(test.organization, "org-c");
+      yield* Deferred.succeed(resume, undefined);
+
+      assert.strictEqual(yield* Fiber.join(refresh), first);
+      assert.strictEqual(yield* provider.getSnapshot, first);
+      assert.strictEqual(yield* test.routedModel, "model-a");
+      assert.strictEqual((yield* Ref.get(test.scopedLimitNames)).overageIncluded, "limit-a");
+      // Nor was b cached: with b signed in again, the next check probes instead of reusing it.
+      yield* Ref.set(test.usageAccess, true);
+      yield* Ref.set(test.organization, "org-b");
+      const probes = yield* Ref.get(test.probes);
+      yield* test.probe();
+      assert.strictEqual(yield* Ref.get(test.probes), probes + 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+  );
+
+  it.effect("publishes no saved sign-in when usage access is revoked during the last read", () =>
+    Effect.gen(function* () {
+      // Reads: before the probe, after it, around the reset credits, and the final recheck.
+      const test = yield* makeScenario({ pauseAtOrganizationRead: 5 });
+      const check = yield* test.probe().pipe(Effect.forkChild);
+      yield* Deferred.await(test.began);
+      assert.strictEqual(yield* Ref.get(test.creditReads), 1);
+      yield* Ref.set(test.usageAccess, false);
+      yield* Deferred.succeed(test.resume, undefined);
+
+      assert.isUndefined(yield* Fiber.join(check));
+      assert.strictEqual(yield* Ref.get(test.organizationReads), 5);
+      yield* test.settleRoutes;
+      assert.notStrictEqual(yield* test.routedModel, "model-a");
+      assert.isUndefined((yield* Ref.get(test.scopedLimitNames)).overageIncluded);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("drops the previous organization when a failed usage probe sees another one", () =>
+    Effect.gen(function* () {
+      const test = yield* makeScenario();
+      const first = yield* test.refresh;
+      assert.isDefined(first);
+      assert.strictEqual(first.auth.workspaceId, "org-a");
+      assert.deepStrictEqual(first.usageLimits?.resetCredits, resetCredits);
+      assert.isNotEmpty(first.usageLimits?.windows ?? []);
+      let readCurrentSnapshot: Effect.Effect<ServerProvider | undefined> = Effect.undefined;
+      const provider = yield* makeProvider({
+        initial: first,
+        checkUsageLimits: checkClaudeUsageLimits({
+          ...test.identity,
+          enabled: true,
+          readCurrentSnapshot: Effect.suspend(() => readCurrentSnapshot),
+          probeCapabilities: Effect.fail("offline"),
+          recordLimitNames: (names) => Ref.set(test.scopedLimitNames, names),
+          discardAccountCaches: test.discardAccountCaches,
+        }),
+      });
+      readCurrentSnapshot = provider.getSnapshot;
+
+      yield* Ref.set(test.organization, "org-b");
+      yield* provider.refreshUsage!;
+      const published = yield* provider.getSnapshot;
+      assert.strictEqual(published.auth.workspaceId, "org-b");
+      assert.isUndefined(published.auth.email);
+      assert.strictEqual(published.usageLimits?.unavailable?.reason, "probeFailed");
+      assert.deepStrictEqual(published.usageLimits?.windows, []);
+      assert.isUndefined(published.usageLimits?.resetCredits);
+      // The cached capabilities described org-a, so they are gone even if org-a returns.
+      yield* Ref.set(test.organization, "org-a");
+      const probes = yield* Ref.get(test.probes);
+      yield* test.probe();
+      assert.strictEqual(yield* Ref.get(test.probes), probes + 1);
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 });
