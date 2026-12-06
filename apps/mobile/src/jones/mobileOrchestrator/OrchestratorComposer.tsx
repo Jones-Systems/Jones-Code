@@ -69,6 +69,7 @@ import {
   threadComposerErrorsAtom,
 } from "../../state/thread-composer-error";
 import { environmentThreadShells } from "../../state/threads";
+import { threadOutboxManager } from "../../state/thread-outbox";
 import {
   clearComposerDraft,
   composerDraftsLoadedAtom,
@@ -106,6 +107,7 @@ import {
   type OrchestratorDirectThreadParams,
 } from "./directThreadNavigation";
 import { dispatcherBlockReason, dispatcherWaitReason } from "./dispatcherAvailability";
+import { nextDispatcherPreamble } from "./dispatcherPreamble";
 import {
   orchestratorDraftKey,
   orchestratorOptionsKey,
@@ -363,22 +365,25 @@ export function OrchestratorComposer(props: {
   const queueMessage = async (key: string) => {
     if (!dispatcherRef) return;
     const snapshot = getComposerDraftSnapshot(key);
-    const draft = snapshot.text;
+    const draft = recoverOrchestratorDraft(snapshot.text);
     if (!draft.trim() && snapshot.attachments.length === 0) return;
 
+    await threadOutboxManager.load();
+    const preamble = await nextDispatcherPreamble(dispatcherRef);
     const metadata = makeQueuedMessageMetadata();
     const request = orchestratorRequest(
       draft,
       metadata.commandId,
       undefined,
       snapshot.orchestratorAnswerReply?.binding,
+      preamble,
     );
     if (request.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
       setFeedback(gt("This request is too long to send. Shorten it and try again."));
       return;
     }
     const messageId = MessageId.make(metadata.messageId);
-    await storeOrchestratorRequest(key, draft, {
+    await storeOrchestratorRequest(key, snapshot.text, {
       ...dispatcherRef,
       messageId,
       commandId: CommandId.make(metadata.commandId),

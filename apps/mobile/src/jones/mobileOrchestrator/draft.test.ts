@@ -1,6 +1,14 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { orchestratorRequest, readOrchestratorRequest, recoverOrchestratorDraft } from "./draft";
+import {
+  classifyOrchestratorPreamble,
+  orchestratorRequest,
+  readOrchestratorAnswerReply,
+  readOrchestratorRequest,
+  recoverOrchestratorAnswerReply,
+  recoverOrchestratorDraft,
+} from "./draft";
 
 const prefix =
   "Handle the following owner request as the Jones Code Orchestrator. \nJones mobile routing request v1: original-id\n";
@@ -46,9 +54,53 @@ describe("mobile dispatcher envelope", () => {
 
   it("reads already-queued envelopes without the answer protocol, including image-only requests", () => {
     const legacy = `${prefix}Verify the destination and permissions with Jones Code thread and Workstream tools.\n\n`;
+    expect(classifyOrchestratorPreamble(legacy)).toBe("full");
     expect(readOrchestratorRequest(legacy)).toEqual({ id: "original-id", text: "" });
     expect(recoverOrchestratorDraft(legacy + ownerText)).toBe(ownerText);
     expect(readOrchestratorRequest(`> ${legacy}${ownerText}`)).toBeNull();
+  });
+
+  const reply = {
+    environmentId: EnvironmentId.make("env"),
+    threadId: ThreadId.make("dispatcher"),
+    requestId: "previous-answer",
+    originTitle: "Dispatcher",
+    excerpt: "An excerpt\n\nwith paragraphs.",
+  };
+  it.each(["full", "short"] as const)(
+    "keeps reply metadata and verbatim text in the %s format",
+    (preamble) => {
+      const request = orchestratorRequest(ownerText, "original-id", undefined, reply, preamble);
+      expect(
+        request.startsWith(
+          `${prefix}Jones mobile answer reply v1: ${JSON.stringify(reply)}\nThe owner is following up`,
+        ),
+      ).toBe(true);
+      expect(request.slice(request.indexOf("\n\n"))).toBe(`\n\n${ownerText}`);
+      expect(classifyOrchestratorPreamble(request)).toBe(preamble);
+      expect(readOrchestratorAnswerReply(request)).toEqual(reply);
+      expect(readOrchestratorRequest(request)).toEqual({ id: "original-id", text: ownerText });
+      expect(request).toContain("## Jones mobile answer v1: original-id");
+    },
+  );
+
+  it.each(["original-id", "conflicting-id"])(
+    "recovers the owner text behind nested envelope %s",
+    (innerId) => {
+      const inner = orchestratorRequest(ownerText, innerId, undefined, reply, "short");
+      const outer = orchestratorRequest(inner, "original-id");
+      expect(recoverOrchestratorDraft(outer)).toBe(ownerText);
+      expect(readOrchestratorRequest(outer)).toEqual({ id: "original-id", text: ownerText });
+      expect(recoverOrchestratorAnswerReply(outer)).toEqual(reply);
+    },
+  );
+
+  it("leaves quoted markers and incomplete headers in ordinary text", () => {
+    const quoted = `Look for "Jones mobile routing request v1: quoted".\n\n> ${prefix}`;
+    expect(recoverOrchestratorDraft(quoted)).toBe(quoted);
+    expect(recoverOrchestratorDraft(prefix)).toBe(prefix);
+    expect(classifyOrchestratorPreamble(quoted)).toBeNull();
+    expect(classifyOrchestratorPreamble(prefix)).toBeNull();
   });
 
   it("preserves multiline formatting when extracting the sent message", () => {
