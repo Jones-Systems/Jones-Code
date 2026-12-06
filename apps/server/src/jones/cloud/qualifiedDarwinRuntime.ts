@@ -38,7 +38,7 @@ export interface DarwinStageResult {
 }
 const CLEANUP_TIMEOUT_MS = 30_000;
 const INVENTORY_LIMIT = 2 * 1024 * 1024;
-interface AttachmentImage {
+export interface AttachmentImage {
   readonly path: string;
   readonly entities: ReadonlyArray<{ readonly device: string; readonly mount?: string }>;
 }
@@ -88,6 +88,54 @@ function attachmentInventory(stdout: string): ReadonlyArray<AttachmentImage> {
       }),
     };
   });
+}
+
+/** The single whole device of `imagePath`'s attachment, when it is unambiguous. */
+function attachedWholeDevice(
+  images: ReadonlyArray<AttachmentImage>,
+  imagePath: string,
+): string | undefined {
+  const matches = images.filter((image) => image.path === imagePath);
+  if (matches.length !== 1) return undefined;
+  const devices = matches[0]!.entities.map((entity) => entity.device);
+  const whole = devices.filter((device) => /^\/dev\/disk[0-9]+$/.test(device));
+  if (
+    whole.length !== 1 ||
+    new Set(devices).size !== devices.length ||
+    devices.some((device) => device !== whole[0] && !device.startsWith(whole[0] + "s")) ||
+    images.some(
+      (other) =>
+        other !== matches[0] &&
+        other.entities.some(
+          (entity) => entity.device === whole[0] || entity.device.startsWith(whole[0] + "s"),
+        ),
+    )
+  )
+    return undefined;
+  return whole[0];
+}
+
+/**
+ * An earlier attachment of exactly this payload that no volume uses. A mounted, shared or
+ * ambiguous attachment is never reclaimed.
+ */
+export function orphanedAttachment(
+  images: ReadonlyArray<AttachmentImage>,
+  imagePath: string,
+  mountOwner: string,
+): string | undefined {
+  const device = attachedWholeDevice(images, imagePath);
+  const image = images.find((candidate) => candidate.path === imagePath);
+  if (
+    device === undefined ||
+    image === undefined ||
+    image.entities.some((entity) => entity.mount !== undefined) ||
+    images.some((other) =>
+      other.entities.some((entity) => entity.mount?.startsWith(mountOwner + NodePath.sep)),
+    )
+  )
+    return undefined;
+  return device;
 }
 
 const invalid = (message: string): never => {
@@ -206,6 +254,13 @@ export async function extractQualifiedDarwinRuntime(input: {
   readonly run: DarwinStageRunner;
   readonly signal?: AbortSignal;
   readonly beforeAttach?: () => Promise<void>;
+  /** Journals the attached image's whole device node when this build can identify it uniquely. */
+  readonly onAttached?: (device: string) => Promise<void>;
+  /**
+   * Detach an earlier, unmounted attachment of this exact payload before attaching again. The
+   * caller asserts no live preparation owns it; busy, mounted or unidentified attachments refuse.
+   */
+  readonly reclaimOrphanedAttachment?: boolean;
   readonly onCleanupProved?: () => Promise<void>;
 }): Promise<void> {
   if (
@@ -305,6 +360,32 @@ export async function extractQualifiedDarwinRuntime(input: {
       NodePerfHooks.performance.now() + DETACH_TIMEOUT_MS,
       input.signal,
     );
+    const orphan =
+      input.reclaimOrphanedAttachment === true
+        ? orphanedAttachment(before, imagePath, mountOwner)
+        : undefined;
+    if (orphan !== undefined) {
+      // A dead worker can leave the verified image attached without a volume. Detach only that
+      // device, without force, and require a fresh inventory to prove it is gone.
+      const deadline = NodePerfHooks.performance.now() + CLEANUP_TIMEOUT_MS;
+      await bounded(
+        (signal) => run("/usr/bin/hdiutil", ["detach", orphan], signal),
+        deadline,
+        input.signal,
+      ).catch(() => undefined);
+      before = await bounded(inventory, deadline, input.signal);
+      if (
+        before.some((image) =>
+          image.entities.some(
+            (entity) => entity.device === orphan || entity.device.startsWith(orphan + "s"),
+          ),
+        )
+      )
+        throw new QualifiedRuntimeBlockedError(
+          "busy",
+          "The candidate DMG's orphaned attachment remains after an ordinary detach; it was preserved.",
+        );
+    }
     if (
       before.some(
         (image) =>
@@ -331,6 +412,16 @@ export async function extractQualifiedDarwinRuntime(input: {
       mount,
       imagePath,
     ]);
+    if (input.onAttached !== undefined) {
+      stagingStep = "journal-device";
+      const attached = await bounded(
+        inventory,
+        NodePerfHooks.performance.now() + DETACH_TIMEOUT_MS,
+        input.signal,
+      );
+      const device = attachedWholeDevice(attached, imagePath);
+      if (device !== undefined) await input.onAttached(device);
+    }
     stagingStep = "inspect-mounted-app";
     const apps = (await NodeFSP.readdir(mount)).filter((name) => name.endsWith(".app"));
     if (apps.length !== 1) return invalid("The qualified DMG must contain exactly one app.");

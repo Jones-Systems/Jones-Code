@@ -20,7 +20,7 @@ import {
   planHasLaptopRecoveryDuty,
   validateOperationEvidence,
 } from "@t3tools/client-runtime/jones/install-plan/model";
-import { closedPlans, requiresV3Schema, retainedPlans, type PlanDocument } from "./store.ts";
+import { closedPlans, retainedPlans, type PlanDocument } from "./store.ts";
 
 const KiB = 1024;
 const ADMISSION_BYTES = JONES_INSTALL_PLAN_CLI_RESPONSE_BYTES - 256 * KiB;
@@ -31,31 +31,11 @@ const CLOSURE_BYTES = 32 * KiB;
 const bytes = (value: unknown) =>
   value === undefined ? 0 : Buffer.byteLength(JSON.stringify(value));
 
-export const documentRevision = (document: PlanDocument) =>
-  document.schema === 1 ? 0 : document.documentRevision;
-
-const asRecoveryDocument = (document: PlanDocument) =>
-  document.schema === 1
-    ? { ...document, schema: 2 as const, documentRevision: 0, older: [] }
-    : document;
-
-export function commitRevision(previous: PlanDocument, next: PlanDocument): PlanDocument {
-  if (next === previous) return previous;
-  const recovery = asRecoveryDocument(next);
-  // Older readers cannot preserve bound intent or proof of a durable legacy refusal.
-  const schema =
-    previous.schema === 3 || recovery.schema === 3 || requiresV3Schema(recovery) ? 3 : 2;
-  return { ...recovery, schema, documentRevision: documentRevision(previous) + 1 };
-}
-
-export function archiveCurrent(document: PlanDocument, closed: JonesInstallPlan): PlanDocument {
-  return {
-    ...asRecoveryDocument(document),
-    current: null,
-    last: closed,
-    older: closedPlans(document),
-  };
-}
+export {
+  archiveCurrent,
+  commitRevision,
+  documentRevision,
+} from "@t3tools/shared/jones/installPlanStore";
 
 export function replaceRetainedPlan(document: PlanDocument, plan: JonesInstallPlan): PlanDocument {
   if (document.current?.planId === plan.planId) return { ...document, current: plan };

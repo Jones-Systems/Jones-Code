@@ -230,6 +230,7 @@ export const T3_CLI_COMMANDS: ReadonlyArray<string> = [
   "t3 jones updates plan status",
   "t3 jones updates plan cancel",
   "t3 jones install",
+  "t3 jones install closeout",
   "t3 jones install doctor",
   "t3 jones host",
   "t3 jones host stage-runtime",

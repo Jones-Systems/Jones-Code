@@ -10,7 +10,7 @@ import {
   type JonesInstallPlanCommandReceipt,
 } from "@t3tools/contracts/jones/installPlan";
 import { startPlan } from "@t3tools/client-runtime/jones/install-plan/model";
-import { readPrivateJson } from "../storage/privateJsonStore.ts";
+import { readPrivateJson } from "@t3tools/shared/jones/privateJournal";
 import { admitPlanWork, archiveCurrent, commitRevision } from "./journal.ts";
 import { createInstallPlanStore, retainedPlans, type PlanSnapshot } from "./store.ts";
 

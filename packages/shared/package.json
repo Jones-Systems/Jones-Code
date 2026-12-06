@@ -711,6 +711,18 @@
       "types": "./src/jones/jonesActions.ts",
       "import": "./src/jones/jonesActions.ts"
     },
+    "./jones/privateJournal": {
+      "types": "./src/jones/privateJournal.ts",
+      "import": "./src/jones/privateJournal.ts"
+    },
+    "./jones/installPlanStore": {
+      "types": "./src/jones/installPlanStore.ts",
+      "import": "./src/jones/installPlanStore.ts"
+    },
+    "./jones/installPlanCloseout": {
+      "types": "./src/jones/installPlanCloseout.ts",
+      "import": "./src/jones/installPlanCloseout.ts"
+    },
     "./jones/privateUpdateDirectory": {
       "types": "./src/jones/privateUpdateDirectory.ts",
       "import": "./src/jones/privateUpdateDirectory.ts"

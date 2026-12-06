@@ -10,7 +10,6 @@
     "apps/desktop/src/jones/installPlan/journal.ts",
     "apps/desktop/src/jones/installPlan/store.test.ts",
     "apps/desktop/src/jones/installPlan/store.ts",
-    "apps/desktop/src/jones/storage/privateJsonStore.ts",
     "apps/desktop/src/jones/updates/jonesNativeRecovery.test.ts",
     "apps/desktop/src/jones/updates/recoveryPreflight.test.ts",
     "apps/desktop/src/jones/updates/recoveryPreflight.ts",
@@ -96,7 +95,12 @@
     "apps/server/src/jones/updates/preparation/responsivenessSource.ts",
     "apps/server/src/jones/updates/preparation/responsivenessSource.test.ts",
     "apps/server/src/jones/updates/preparation/cleanupDemand.ts",
-    "apps/server/src/jones/updates/preparation/cleanupDemand.test.ts"
+    "apps/server/src/jones/updates/preparation/cleanupDemand.test.ts",
+    "packages/shared/src/jones/installPlanCloseout.ts",
+    "packages/shared/src/jones/installPlanStore.ts",
+    "packages/shared/src/jones/privateJournal.ts",
+    "apps/server/src/jones/updates/installCloseoutCli.ts",
+    "apps/server/src/jones/updates/installCloseoutCli.test.ts"
   ],
   "hookPaths": ["apps/desktop/src/app/DesktopAppActivation.ts", "apps/server/src/cli/app.ts"],
   "tombstones": [],

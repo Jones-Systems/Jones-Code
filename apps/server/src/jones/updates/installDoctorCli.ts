@@ -15,6 +15,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { baseDirFlag } from "../../cli/config.ts";
 import { resolveBaseDir } from "../../os-jank.ts";
+import { installCloseoutCommand } from "./installCloseoutCli.ts";
 
 /**
  * Headless `t3 jones install doctor`: runs the desktop's own native helper
@@ -327,9 +328,10 @@ const doctor = Command.make("doctor", {
   ),
 );
 
+/** `t3 jones install …`: post-install inspection and maintenance without the desktop app. */
 export const installDoctorCommand = Command.make("install").pipe(
   Command.withDescription(
-    "Inspect and reconcile native install transactions without the desktop app.",
+    "Inspect, reconcile and close out the Laptop's Jones Code install without the desktop app.",
   ),
-  Command.withSubcommands([doctor]),
+  Command.withSubcommands([doctor, installCloseoutCommand]),
 );

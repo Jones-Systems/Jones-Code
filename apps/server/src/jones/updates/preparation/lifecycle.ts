@@ -23,6 +23,8 @@ type Effects = {
   readonly jobId: string;
   readonly pid: number;
   readonly phase: "transfer" | "native-effects" | "clean";
+  /** The whole DMG device node journaled after attach, when the producer identified it. */
+  readonly device?: string;
 };
 type PreparationRelease =
   | "released"
@@ -204,8 +206,16 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
         notStarted: () => launch("not-started"),
       };
     },
-    effects: (pid: number, phase: Effects["phase"]) =>
-      save(effectFile, { schema: 1, jobId, pid, phase }),
+    effects: (pid: number, phase: Effects["phase"], device?: string) =>
+      save(effectFile, {
+        schema: 1,
+        jobId,
+        pid,
+        phase,
+        ...(phase === "native-effects" && device !== undefined && /^\/dev\/disk[0-9]+$/.test(device)
+          ? { device }
+          : {}),
+      }),
     release: (
       gone: (worker: Identity) => boolean = (worker) =>
         absent(worker.pid) && absent(-worker.processGroup),

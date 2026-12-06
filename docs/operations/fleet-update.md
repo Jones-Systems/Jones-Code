@@ -32,6 +32,7 @@ decision for that host.
 Use this route when Install status cannot install the build. Do not drag a DMG
 over the app: the startup fence refuses an unadmitted build
 ([installed Mac desktop facts](./build-artifacts.md#installed-mac-desktop-facts)).
+This section is the canonical manual-install procedure; other pages link here.
 
 The staging script verifies the artifact. It writes the native helper from the
 artifact's own source commit and builds the hash-bound plan. It then prints the
@@ -39,31 +40,82 @@ helper's inspect and apply commands, but it never runs them. Pass the PID of the
 desktop main process and of each backend process. Both run the installed
 executable; a backend's command ends with `--bootstrap-fd 3`.
 
+Run the `t3` commands below as the account that runs Jones Code, with a CLI from
+the checkout that contains the target commit.
+
+1. **Preflight.** Run `t3 jones install doctor`. Continue only when it reports
+   no blocker: no held preparation or cleanup, no attached Jones-owned DMG, and
+   enough free space for the recovery reserve.
+2. **Stage.** Run the staging script from a checkout that contains the commit.
+   Use `--artifact-dir` for an artifact you have already downloaded.
+
+   ```sh
+   ps -axo pid,ppid,command | grep -F '/Applications/Jones Code.app/Contents/MacOS/Jones Code'
+   node scripts/jones/updates/stage-laptop-manual-install.ts \
+     --run-id RUN_ID --expect-source SOURCE_SHA --pid MAIN_PID --pid BACKEND_PID
+   ```
+
+   The plan defaults to `clone-required` recovery. On one APFS volume that
+   clones the database and settings instead of copying them. Pass
+   `--state-recovery clone-or-copy` only when state and the application are on
+   different volumes; it allows a full database copy and needs space for it
+   ([recovery space](../user/updating.md#recovery-space)).
+
+3. **Install.** Run the printed inspect command and continue only if it reports
+   `"status": "ready"`. Then run the printed apply command. It stops the
+   captured processes, keeps recovery material, swaps the app and relaunches
+   it. The plan binds the captured processes and the active install record. If
+   Jones Code restarts first, stage again. Wait for the backend: it answers
+   HTTP 503 `starting` while migrations run, which can take several minutes on
+   a large database. Do not relaunch it.
+4. **On failure, repair before retrying.** Run `t3 jones install doctor --fix`.
+   It applies only the proved, ordinary repairs and reports what still needs a
+   decision; a held receipt follows the settlement steps below. If Jones Code
+   refuses to start, see
+   [if Jones Code refuses to start](../user/updating.md#if-jones-code-refuses-to-start).
+5. **Close out.** Run `t3 jones install closeout` and continue only when it
+   exits 0. Paste its readback (`t3 jones install closeout --json`) into the
+   rollout record. Then remove the stage directory that the script printed.
+
+Closeout verifies the running build from the active install record and its
+launched manual receipt. When that build is newer than an open Install status
+plan's target, it archives the plan as closed after a manual install, keeping
+its history and any unresolved host work, and records the build so the Laptop
+can publish it to following hosts. The desktop app does the same when it starts
+or refreshes Install status, so **I installed manually**
+([clear an old plan](../user/updating.md#clear-an-old-plan-after-a-manual-install))
+is needed only when the running build is not newer than the plan target.
+Closeout shares the desktop app's journal lock, so it is safe while the app is
+running or closed, and a second run changes nothing.
+
+Its checklist fails on:
+
+- a running build without a matching launched manual receipt;
+- an open plan it could not reconcile, or a build it could not record;
+- unresolved recovery rows, listed with plan, host, step and operation ID;
+- a Jones-owned DMG still attached;
+- less than 10 GiB free in the Jones Code home.
+
+Staging manifests left under `runtime/jones-updates` are reported as warnings;
+the desktop app retires them.
+
+A row for a host directive that the host has already fenced or superseded
+settles only with that host's proof. Save the `directiveFence` object from the
+host's `fenced` or `superseded` fence response as a JSON file, then import it
+for the exact plan, environment and directive:
+
 ```sh
-ps -axo pid,ppid,command | grep -F '/Applications/Jones Code.app/Contents/MacOS/Jones Code'
-node scripts/jones/updates/stage-laptop-manual-install.ts \
-  --run-id RUN_ID --expect-source SOURCE_SHA --pid MAIN_PID --pid BACKEND_PID
+t3 jones install closeout --import-fence FENCE_JSON \
+  --plan-id PLAN_ID --environment-id ENVIRONMENT_ID --directive-id DIRECTIVE_ID
 ```
 
-Run the script from a checkout that contains the commit. Use `--artifact-dir`
-for an artifact you have already downloaded. The plan defaults to
-`clone-required` recovery, which suits an APFS Laptop.
-`--state-recovery clone-or-copy` allows a full database copy and needs space
-for it ([recovery space](../user/updating.md#recovery-space)).
+The import refuses any proof that does not repeat the plan's recorded directive
+request, any directive the Laptop never issued a fence for, and an `applied`
+outcome. A refused import writes nothing.
 
-1. Run the printed inspect command. Continue only if it reports
-   `"status": "ready"`.
-2. Run the printed apply command. It stops the captured processes, keeps
-   recovery material, swaps the app and relaunches it. The plan binds the captured
-   processes and the active install record. If Jones Code restarts first, run the
-   script again.
-3. Wait for the backend to start. It answers HTTP 503 `starting` while
-   migrations run, which can take several minutes on a large database. Do not
-   relaunch it. If it refuses to start, see
-   [if Jones Code refuses to start](../user/updating.md#if-jones-code-refuses-to-start).
-4. Close any old plan with **I installed manually**
-   ([clear an old plan](../user/updating.md#clear-an-old-plan-after-a-manual-install)).
-   Then remove the stage directory that the script printed.
+After closeout passes, keep one verified, compatible rollback pair (the previous
+app and its state recovery) and any material that an unresolved recovery row
+still pins. Older pairs may be removed.
 
 If apply stops with a held receipt before it swaps the app, later manual
 installs and in-app updates refuse until the hold is settled. Keep the stage
@@ -97,11 +149,11 @@ following the published leader. Each install still shows its own review.
 
 Choose recovery by filesystem and launcher:
 
-| Host                                                       | Recovery choice                                                                                                                                                                                                                                                                            |
-| ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| APFS or another clone-capable filesystem, current launcher | `clone-required` (**Clone** in the review). It never falls back to a full copy; if a clone cannot be proved, the review offers only **Stop**.                                                                                                                                              |
-| ext4 or another filesystem without clones                  | `clone-or-copy`. The host makes a full copy of the database, so check free space against the database size first.                                                                                                                                                                          |
-| Launcher without recovery-policy support                   | Install without choosing a policy. Such a launcher rejects any explicit policy with `recovery-policy-unsupported`. Its own default still clones when it can and otherwise copies. Refresh the launcher ([persistent hosts](./persistent-hosts.md#update-and-recovery)) to gain the choice. |
+| Host                                                       | Recovery choice                                                                                                                                                                                                                                                                                                                                       |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| APFS or another clone-capable filesystem, current launcher | `clone-required` (**Clone** in the review). It never falls back to a full copy; if a clone cannot be proved, the review offers only **Stop**.                                                                                                                                                                                                         |
+| ext4 or another filesystem without clones                  | `clone-or-copy`. The host makes a full copy of the database, so check free space against the database size first.                                                                                                                                                                                                                                     |
+| Launcher without recovery-policy support                   | Install without choosing a policy. A reviewed `clone-or-copy` request runs with the launcher's own default, which clones when it can and otherwise copies, and its receipt says so. `clone-required` is refused with `recovery-unsupported`. Refresh the launcher ([persistent hosts](./persistent-hosts.md#update-and-recovery)) to gain the choice. |
 
 The `t3 jones updates` CLI reads status and receipts, and recovers stuck
 attempts ([inspect or recover from the command line](../user/updating.md#inspect-or-recover-from-the-command-line)).
@@ -134,8 +186,15 @@ and [`fleetUpdates/http.ts`](../../packages/contracts/src/jones/fleetUpdates/htt
   preparation is proved. Run `inspect-cleanup`. If it reports `eligible`, run
   `recover-cleanup` with the job ID from the same receipt. Keep the hold if it
   reports `unproved`.
-- **`recovery-policy-unsupported`** comes from a launcher that cannot bind a
-  recovery policy. Retry without a policy, or refresh the launcher first.
+- **`recovery-unsupported`** or **`recovery-policy-unsupported`** comes from a
+  host that cannot bind a strict `clone-required` recovery. Retry with
+  `clone-or-copy` or without a policy, or refresh the launcher first.
+- **A follower held by an older plan.** A host running a newer build than its
+  manual-review directive's target expires that hold by itself once ancestry
+  proves the order, no host work is active, and the Laptop has not reported a
+  newer build the host would install. It then waits for the Laptop's next
+  report instead of reporting `blocked`. An explicit request for an older build
+  is still refused: Jones Code does not downgrade.
 - **`follower-policy`** means the target is not the Laptop's published leader
   and no manual-review directive covers it. Select the host in a plan, or wait
   for the Laptop's report to reach the host.
