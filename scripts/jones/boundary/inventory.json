@@ -1493,6 +1493,7 @@
     "apps/server/src/provider/Drivers/CodexHomeLayout.ts": "accepted-shared",
     "apps/server/src/provider/Drivers/CodexManagedProvider.ts": "accepted-shared",
     "apps/server/src/provider/ProviderAuthService.test.ts": "jones-tests-in-upstream",
+    "scripts/jones/boundary/fragments/provider-sign-out-isolation.json": "jones-owned",
     "apps/server/src/provider/ProviderInstanceRegistry.test.ts": "jones-tests-in-upstream",
     "apps/server/src/provider/ProviderInstanceRegistry.ts": "accepted-shared",
     "apps/server/src/provider/ProviderInstanceRegistryHydration.ts": "accepted-shared",

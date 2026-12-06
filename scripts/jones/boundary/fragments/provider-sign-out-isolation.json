@@ -1,0 +1,21 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "provider-sign-out-isolation",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/provider/credentialChangeLanes.ts",
+    "apps/server/src/jones/provider/providerSignOutIsolation.test.ts",
+    "packages/provider-core/src/server/jones/providerSignOutDeadline.ts"
+  ],
+  "hookPaths": ["apps/server/src/provider/ProviderAuthService.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/provider/ProviderAuthService.ts",
+      "to": "apps/server/src/jones/provider/credentialChangeLanes.ts"
+    },
+    {
+      "from": "packages/provider-core/src/server/providerAuthFlow.ts",
+      "to": "packages/provider-core/src/server/jones/providerSignOutDeadline.ts"
+    }
+  ]
+}

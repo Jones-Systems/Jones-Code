@@ -126,6 +126,17 @@
       "scope": "Linked Stop confirms the captured provider attempt and its known shell work. Cursor closes shell admission and drains callbacks before reporting its roster. Shared adapter and ingestion changes carry that proof into the existing writer transaction. The writer stores the proof and verified superseded terminals in Jones-owned rows keyed by attempt and provider thread. Late owned shells join the same writer transaction as their roster. After a witnessed exit, the captured session can record the exact attempt's sealed empty roster. Session release retains unresolved captured shells. The writer rejects app-local terminals for superseded attempts. The accepted SEND prompt identifies the attempt that owns linked Stop, and task parent nodes preserve the original descendants across same-run steering restarts. Launch claims and queued completion wakes use the same attempt attribution. Run finalization preserves the live Cursor roster inside the writer transaction. Accepted failover continuations use retained message and run attribution in Stop and start admission after event pruning. A cancelled in-place SEND leaves the predecessor's start and waits intact and public Stop still reaches its live turn. Named SEND settlement uses a negotiated, receipt-bound selector and a captured reply item. Shared fixtures exercise Stop ingress, historical ingestion, effect claims and session release."
     },
     {
+      "id": "provider-sign-out-isolation",
+      "tests": [
+        "apps/server/src/jones/provider/providerSignOutIsolation.test.ts",
+        "apps/server/src/provider/CodexChatGptAuth.test.ts",
+        "apps/server/src/provider/ProviderAuthService.test.ts",
+        "packages/provider-acp-registry/src/server/auth.test.ts",
+        "packages/provider-core/src/server/providerAuthFlow.test.ts"
+      ],
+      "scope": "Provider credential changes serialize by instance and shared credential binding. The generic auth flow bounds sign-out and reports an unconfirmed outcome when cleanup is still running. The affected controller fences credential changes until the original cleanup settles. Integration tests exercise ordinary admission, unrelated providers and stuck auth fibers and session finalizers."
+    },
+    {
       "id": "source-handoff-custody",
       "tests": [
         "apps/server/src/jones/provider/codex/SourceHandoffCustody.test.ts",
