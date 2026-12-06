@@ -870,47 +870,59 @@ export const layer = Layer.effect(
       const inFlightRef = (yield* RetryProviderAuthOnRefresh)
         ? authRefreshAllInFlightRef
         : refreshAllInFlightRef;
-      const claimed = yield* Ref.modify(
-        inFlightRef,
-        (
-          inFlight,
-        ): readonly [
-          { readonly owner: boolean; readonly completion: RefreshAllCompletion },
-          Option.Option<RefreshAllCompletion>,
-        ] => {
-          if (Option.isSome(inFlight)) {
-            return [{ owner: false, completion: inFlight.value }, inFlight];
-          }
-          const completion = Deferred.makeUnsafe<void>();
-          return [{ owner: true, completion }, Option.some(completion)];
-        },
+      // Claim and fork together: an interrupt between them would leave a completion nobody
+      // settles, and every later refresh in this lane would wait on it until restart.
+      const claimed = yield* Effect.uninterruptibleMask((restore) =>
+        Ref.modify(
+          inFlightRef,
+          (
+            inFlight,
+          ): readonly [
+            { readonly owner: boolean; readonly completion: RefreshAllCompletion },
+            Option.Option<RefreshAllCompletion>,
+          ] => {
+            if (Option.isSome(inFlight)) {
+              return [{ owner: false, completion: inFlight.value }, inFlight];
+            }
+            const completion = Deferred.makeUnsafe<void>();
+            return [{ owner: true, completion }, Option.some(completion)];
+          },
+        ).pipe(
+          Effect.tap((claim) =>
+            claim.owner
+              ? // Detach shared passes so the first caller's interruption cannot cancel other
+                // callers' work. Syncing first keeps a refresh right after a rebuild from
+                // probing the replaced instance.
+                restore(
+                  manifestService.current.pipe(
+                    Effect.flatMap(({ updatedAt }) =>
+                      syncLiveSourcesAndContinue.pipe(
+                        Effect.andThen(Ref.get(liveSubsRef)),
+                        Effect.flatMap((instances) =>
+                          Effect.forEach(
+                            instances.values(),
+                            (instance) => refreshOneSource(instance),
+                            { concurrency: "unbounded", discard: true },
+                          ),
+                        ),
+                        Effect.andThen(Ref.get(providersRef)),
+                        Effect.tap(() => Ref.set(probedManifestUpdatedAt, updatedAt)),
+                      ),
+                    ),
+                    Effect.asVoid,
+                  ),
+                ).pipe(
+                  Effect.onExit((exit) =>
+                    Ref.set(inFlightRef, Option.none()).pipe(
+                      Effect.andThen(Deferred.done(claim.completion, exit)),
+                    ),
+                  ),
+                  Effect.forkDetach,
+                )
+              : Effect.void,
+          ),
+        ),
       );
-      if (claimed.owner) {
-        // Detach shared passes so the first caller's interruption cannot cancel other callers' work.
-        // Syncing first keeps a refresh right after a rebuild from probing the replaced instance.
-        yield* manifestService.current.pipe(
-          Effect.flatMap(({ updatedAt }) =>
-            syncLiveSourcesAndContinue.pipe(
-              Effect.andThen(Ref.get(liveSubsRef)),
-              Effect.flatMap((instances) =>
-                Effect.forEach(instances.values(), (instance) => refreshOneSource(instance), {
-                  concurrency: "unbounded",
-                  discard: true,
-                }),
-              ),
-              Effect.andThen(Ref.get(providersRef)),
-              Effect.tap(() => Ref.set(probedManifestUpdatedAt, updatedAt)),
-            ),
-          ),
-          Effect.asVoid,
-          Effect.onExit((exit) =>
-            Ref.set(inFlightRef, Option.none()).pipe(
-              Effect.andThen(Deferred.done(claimed.completion, exit)),
-            ),
-          ),
-          Effect.forkDetach,
-        );
-      }
       return yield* Deferred.await(claimed.completion).pipe(Effect.andThen(Ref.get(providersRef)));
     });
 
