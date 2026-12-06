@@ -98,7 +98,6 @@ export const makeProviderAuthService = Effect.gen(function* () {
   const stopSessions = Effect.fn("ProviderAuthService.stopSessions")(function* (
     instanceId: ProviderInstanceId,
     binding: ProviderAuthController["credentialBinding"],
-    awaitRetirement = false,
   ) {
     const failure = (detail: string) =>
       new ProviderSetupError({ instanceId, operation: "stopSessions", detail });
@@ -142,7 +141,6 @@ export const makeProviderAuthService = Effect.gen(function* () {
                       providerSessionId: session.id,
                       reason: "manual_shutdown",
                       detail: "Provider sign-in changed.",
-                      ...(awaitRetirement ? { awaitRetirement } : {}),
                     })
                     .pipe(Effect.tap(() => Effect.sync(() => released.add(session.id))));
                 }),
@@ -155,25 +153,6 @@ export const makeProviderAuthService = Effect.gen(function* () {
         ),
       { discard: true },
     );
-    if (awaitRetirement) {
-      // Recovery projections omit stopped sessions even when their original close is pending.
-      yield* Effect.forEach(
-        affectedIds,
-        (id) =>
-          Effect.gen(function* () {
-            if (id !== instanceId) {
-              const current = yield* registry.getInstance(id);
-              if (!sharesBinding(current?.auth?.credentialBinding)) return;
-            }
-            yield* providerSessions.closeInstance(id, { awaitRetirement });
-          }).pipe(
-            Effect.mapError(() =>
-              failure("Could not stop all sessions for this provider. Try again."),
-            ),
-          ),
-        { concurrency: "unbounded", discard: true },
-      );
-    }
     if (binding) {
       yield* Effect.forEach(
         (yield* registry.listInstances).filter(
@@ -191,7 +170,23 @@ export const makeProviderAuthService = Effect.gen(function* () {
   const signOut = (instanceId: ProviderInstanceId, auth: ProviderAuthController) => {
     const binding = auth.credentialBinding;
     return auth.logout(stopSessions(instanceId, binding), {
-      stopSessionsAndAwaitRetirement: stopSessions(instanceId, binding, true),
+      // Recovery projections omit stopped sessions, and the registry may have changed since
+      // a session opened. Sessions are matched by the instance and binding they started with.
+      awaitRetirement: providerSessions
+        .closeInstance(instanceId, {
+          awaitRetirement: true,
+          ...(binding === undefined ? {} : { credentialBinding: binding }),
+        })
+        .pipe(
+          Effect.mapError(
+            () =>
+              new ProviderSetupError({
+                instanceId,
+                operation: "stopSessions",
+                detail: "Could not stop all sessions for this provider. Try again.",
+              }),
+          ),
+        ),
       trackCleanup: (worker) => trackCleanup(instanceId, binding, worker),
     });
   };

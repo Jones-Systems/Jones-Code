@@ -941,6 +941,7 @@ function layerTest(input: {
   readonly eventStreamsEnded?: Queue.Queue<ProviderSessionId>;
   readonly releaseRecorded?: Deferred.Deferred<void>;
   readonly beforeReleaseRosterRead?: Effect.Effect<void>;
+  readonly instanceRegistryLayer?: Layer.Layer<ProviderInstanceRegistry.ProviderInstanceRegistry>;
   readonly pauseReleaseStatusWrite?: {
     readonly paused: Deferred.Deferred<void>;
     readonly resume: Deferred.Deferred<void>;
@@ -1158,6 +1159,7 @@ function layerTest(input: {
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
+          ...(input.instanceRegistryLayer === undefined ? [] : [input.instanceRegistryLayer]),
         ),
       ),
     ),
@@ -6325,42 +6327,83 @@ it.effect(
     }),
 );
 
-const makeSignOutTestService = Effect.fnUntraced(function* (logout: Effect.Effect<void>) {
-  const instanceId = modelSelection.instanceId;
+const makeTestProviderInstance = (
+  instanceId: ProviderInstanceId,
+  auth: ProviderAuthService.ProviderAuthController,
+) => ({
+  instanceId,
+  auth,
+  driverKind: CODEX_DRIVER,
+  enabled: true,
+  displayName: undefined,
+  continuationIdentity: { driverKind: CODEX_DRIVER, continuationKey: instanceId },
+  get snapshot(): never {
+    throw new Error("Sign-out does not refresh provider snapshots");
+  },
+  get orchestrationAdapter(): never {
+    throw new Error("Sign-out does not need an adapter");
+  },
+  get textGeneration(): never {
+    throw new Error("Sign-out does not need text generation");
+  },
+});
+
+/** One registry for the manager and auth service, so a test can rebind or remove a peer. */
+const makeSignOutRegistry = () => {
+  const instances = new Map<ProviderInstanceId, ReturnType<typeof makeTestProviderInstance>>();
+  return {
+    instances,
+    layer: Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+      getCatalogSource: (id) => instances.get(id),
+      getInstance: (id) => Effect.sync(() => instances.get(id)),
+      listInstances: Effect.sync(() => [...instances.values()]),
+    }),
+  };
+};
+
+const stubSignOutAuth = (
+  instanceId: ProviderInstanceId,
+  credentialBinding: NonNullable<ProviderAuthService.ProviderAuthController["credentialBinding"]>,
+): ProviderAuthService.ProviderAuthController => {
+  const state = {
+    instanceId,
+    phase: "idle" as const,
+    flowId: null,
+    authorizationUrl: null,
+    expiresAt: null,
+    message: null,
+  };
+  return {
+    credentialBinding,
+    start: () => Effect.die("A peer does not start sign-in here"),
+    logout: () => Effect.die("A peer does not sign out here"),
+    cancel: () => Effect.die("No cancellation expected"),
+    complete: () => Effect.die("No completion expected"),
+    subscribe: () => Stream.succeed(state),
+  };
+};
+
+const makeSignOutTestService = Effect.fnUntraced(function* (
+  logout: Effect.Effect<void>,
+  options: {
+    readonly registry?: ReturnType<typeof makeSignOutRegistry>;
+    readonly instanceId?: ProviderInstanceId;
+    readonly credentialBinding?: NonNullable<
+      ProviderAuthService.ProviderAuthController["credentialBinding"]
+    >;
+  } = {},
+) {
+  const instanceId = options.instanceId ?? modelSelection.instanceId;
+  const registry = options.registry ?? makeSignOutRegistry();
   const auth = yield* ProviderAuthFlow.make({
     instanceId,
-    credentialBinding: { owner: "provider", key: "test-codex" },
+    credentialBinding: options.credentialBinding ?? { owner: "provider", key: "test-codex" },
     methods: Effect.succeed([]),
     authenticate: () => Effect.void,
     logout,
   });
-  const instance = {
-    instanceId,
-    auth,
-    driverKind: CODEX_DRIVER,
-    enabled: true,
-    displayName: undefined,
-    continuationIdentity: { driverKind: CODEX_DRIVER, continuationKey: instanceId },
-    get snapshot(): never {
-      throw new Error("Sign-out does not refresh provider snapshots");
-    },
-    get orchestrationAdapter(): never {
-      throw new Error("Sign-out does not need an adapter");
-    },
-    get textGeneration(): never {
-      throw new Error("Sign-out does not need text generation");
-    },
-  };
-  const lookup = (id: ProviderInstanceId) => (id === instanceId ? instance : undefined);
-  return yield* ProviderAuthService.makeProviderAuthService.pipe(
-    Effect.provide(
-      Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
-        getCatalogSource: lookup,
-        getInstance: (id) => Effect.succeed(lookup(id)),
-        listInstances: Effect.succeed([instance]),
-      }),
-    ),
-  );
+  registry.instances.set(instanceId, makeTestProviderInstance(instanceId, auth));
+  return yield* ProviderAuthService.makeProviderAuthService.pipe(Effect.provide(registry.layer));
 }, Effect.provide(NodeCrypto.layer));
 
 it.effect("sign-out waits for an idle release that already recorded a stopped session", () =>
@@ -6484,6 +6527,171 @@ it.effect("sign-out can finish after a release is interrupted before scope close
                 : Effect.void,
             ),
           ),
+        }),
+      ),
+    );
+  }),
+);
+
+it.effect.each(["removed", "rebound"] as const)(
+  "sign-out waits for a shared-binding peer %s after its idle release recorded stopped",
+  (change) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const closing = yield* Deferred.make<void>();
+      const finishClose = yield* Deferred.make<void>();
+      const releaseRecorded = yield* Deferred.make<void>();
+      const logoutCalls = yield* Ref.make(0);
+      const registry = makeSignOutRegistry();
+      const binding = { owner: "provider", key: "test-shared" } as const;
+      // The session belongs to a peer that shares the signing-out instance's credentials.
+      const peer = modelSelection.instanceId;
+      registry.instances.set(peer, makeTestProviderInstance(peer, stubSignOutAuth(peer, binding)));
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make(`shared-peer-${change}-after-idle-release`);
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: peer,
+          threadId,
+        });
+        yield* sink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        yield* manager.open({
+          ...makeTestAdmission().input,
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* TestClock.adjust("1 second");
+        yield* Deferred.await(closing);
+        yield* TestClock.adjust("30 seconds");
+        yield* Deferred.await(releaseRecorded);
+        assert.equal(
+          (yield* projections.getThreadProjection(threadId)).providerSessions.at(-1)?.status,
+          "stopped",
+        );
+        assert.equal((yield* Ref.get(state)).closeCount, 0);
+
+        if (change === "removed") registry.instances.delete(peer);
+        else
+          registry.instances.set(
+            peer,
+            makeTestProviderInstance(
+              peer,
+              stubSignOutAuth(peer, { ...binding, key: "test-replacement" }),
+            ),
+          );
+        const auth = yield* makeSignOutTestService(
+          Ref.update(logoutCalls, (count) => count + 1),
+          {
+            registry,
+            instanceId: ProviderInstanceId.make("shared-sign-out"),
+            credentialBinding: binding,
+          },
+        );
+        const signOut = yield* auth
+          .logout({ instanceId: ProviderInstanceId.make("shared-sign-out") })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        yield* TestClock.adjust("74 seconds");
+        assert.isUndefined(signOut.pollUnsafe());
+        assert.equal(yield* Ref.get(logoutCalls), 0);
+        yield* Deferred.succeed(finishClose, undefined);
+        assert.equal((yield* Fiber.join(signOut)).phase, "idle");
+        assert.equal((yield* Ref.get(state)).closeCount, 1);
+        assert.equal(yield* Ref.get(logoutCalls), 1);
+      }).pipe(
+        Effect.ensuring(Deferred.succeed(finishClose, undefined)),
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1000,
+            hangSessionScopeClose: true,
+            scopeCloseReached: closing,
+            scopeCloseGate: finishClose,
+            releaseRecorded,
+            instanceRegistryLayer: registry.layer,
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect("sign-out waits for the native teardown of a failed session open", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    const teardownStarted = yield* Deferred.make<void>();
+    const finishTeardown = yield* Deferred.make<void>();
+    const nativeClosed = yield* Ref.make(false);
+    const logouts = yield* Ref.make<ReadonlyArray<boolean>>([]);
+    yield* Effect.gen(function* () {
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const auth = yield* makeSignOutTestService(
+        Ref.get(nativeClosed).pipe(
+          Effect.flatMap((closed) => Ref.update(logouts, (all) => [...all, closed])),
+        ),
+      );
+      const now = yield* DateTime.now;
+      const threadId = ThreadId.make("failed-open-native-teardown");
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* sink.write({
+        events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+      });
+      const open = yield* manager
+        .open({
+          ...makeTestAdmission().input,
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        })
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      // The failed startup is still tearing down its own native process.
+      yield* Deferred.await(teardownStarted);
+
+      const signOut = yield* auth
+        .logout({ instanceId: modelSelection.instanceId })
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      yield* TestClock.adjust("74 seconds");
+      assert.isUndefined(signOut.pollUnsafe());
+      assert.deepEqual(yield* Ref.get(logouts), []);
+
+      yield* Deferred.succeed(finishTeardown, undefined);
+      assert.isTrue(Exit.isFailure(yield* Fiber.join(open)));
+      assert.equal((yield* Fiber.join(signOut)).phase, "idle");
+      assert.deepEqual(yield* Ref.get(logouts), [true]);
+      assert.isFalse(yield* manager.isLive(providerSessionId));
+    }).pipe(
+      Effect.ensuring(Deferred.succeed(finishTeardown, undefined)),
+      Effect.provide(
+        layerTest({
+          state,
+          beforeOpen: () =>
+            Effect.gen(function* () {
+              // Like a credential-scoped startup: native resources live in a child scope
+              // that the failed open closes itself before the manager sees the failure.
+              const native = yield* Scope.make();
+              yield* Scope.addFinalizer(yield* Scope.Scope, Scope.close(native, Exit.void));
+              yield* Scope.addFinalizer(
+                native,
+                Deferred.succeed(teardownStarted, undefined).pipe(
+                  Effect.andThen(Deferred.await(finishTeardown)),
+                  Effect.andThen(Ref.set(nativeClosed, true)),
+                ),
+              );
+              yield* Scope.close(native, Exit.void);
+              return yield* Effect.die("native startup failed");
+            }),
         }),
       ),
     );

@@ -502,9 +502,11 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
           if (flow?.responseFiber) yield* Fiber.interrupt(flow.responseFiber);
           if (flow?.fiber) yield* Fiber.interrupt(flow.fiber);
           yield* checkDeadline.pipe(
-            Effect.andThen(cleanup?.stopSessionsAndAwaitRetirement ?? stopSessions),
+            Effect.andThen(stopSessions),
             Effect.ensuring(stopOwnedSessions),
           );
+          // Owned startups stop first, so this joins their native teardown instead of waiting it out.
+          if (cleanup) yield* checkDeadline.pipe(Effect.andThen(cleanup.awaitRetirement));
           yield* checkDeadline;
           const message = yield* options.logout;
           if (options.refreshMethodsAfterAuth) {

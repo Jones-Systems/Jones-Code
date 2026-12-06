@@ -135,7 +135,7 @@
         "packages/provider-acp-registry/src/server/auth.test.ts",
         "packages/provider-core/src/server/providerAuthFlow.test.ts"
       ],
-      "scope": "Provider credential changes serialize by instance and shared credential binding. Generic sign-out waits for the original session retirement within its deadline, including an idle release already recorded as stopped. The session manager integration harness also verifies that a release interrupted before scope close leaves a usable sign-out path. Cleanup that outlives the request keeps the instance and original credential binding fenced across controller rebuilds."
+      "scope": "Provider credential changes serialize by instance and shared credential binding. Each provider session scope registers one joinable close when it is created, before native startup, with the instance and credential binding resolved then. Every teardown path, including an unmanaged parent close, resolves that close only after the scope's finalizers have run. Generic sign-out stops owned sessions, then waits within its deadline for matching startups to settle and for every matching close, including an idle release already recorded as stopped, a peer removed or rebound since it opened, and a failed open still tearing down. The session manager integration harness also verifies that a release interrupted before scope close leaves a usable sign-out path. Cleanup that outlives the request keeps the instance and original credential binding fenced across controller rebuilds."
     },
     {
       "id": "source-handoff-custody",

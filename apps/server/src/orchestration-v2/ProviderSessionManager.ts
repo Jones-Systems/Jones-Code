@@ -1,5 +1,8 @@
 import * as RetirementAdmission from "../jones/providerRetirement/admissionWait.ts";
-import { makeProviderSessionClosures } from "../jones/provider/providerSessionClosures.ts";
+import {
+  makeProviderSessionClosures,
+  type CredentialBinding,
+} from "../jones/provider/providerSessionClosures.ts";
 import * as StalledRetryEscalation from "../jones/provider/StalledRetryEscalation.ts";
 import * as DutyRelease from "../jones/workspaceRetirement/DutyRelease.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
@@ -408,14 +411,17 @@ export interface ProviderSessionManagerV2Shape {
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   readonly closeInstance: (
     instanceId: ProviderInstanceId,
-    options?: { readonly awaitRetirement?: boolean },
+    options?: {
+      /** Joins every original close, matched by the owner captured before native startup. */
+      readonly awaitRetirement?: boolean;
+      /** Also retires sessions that captured this credential binding when they were opened. */
+      readonly credentialBinding?: CredentialBinding;
+    },
   ) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   readonly release: (input: {
     readonly providerSessionId: ProviderSessionId;
     readonly reason: ProviderSessionReleaseReason;
     readonly detail?: string;
-    /** The caller owns a deadline and must prove the original scope finished closing. */
-    readonly awaitRetirement?: boolean;
   }) => Effect.Effect<void, ProviderSessionManagerV2Error>;
   readonly detach: (input: {
     readonly providerSessionId: ProviderSessionId;
@@ -756,10 +762,7 @@ export const layerWithOptions = (
             }
           | undefined;
       };
-      const lifecycleOwners = new WeakMap<
-        Scope.Closeable,
-        { readonly instanceId: ProviderInstanceId; active: boolean }
-      >();
+      const lifecycleOwners = new WeakMap<Scope.Closeable, { active: boolean }>();
       // Jones: what each runtime of this process ever bound, for proving a lost writer absent.
       const writerPresence = makeWriterPresence();
       const originalThreadLoads = new WeakMap<
@@ -2375,7 +2378,7 @@ export const layerWithOptions = (
 
       // Scope close can wedge on a misbehaving adapter finalizer (e.g. a
       // provider process that never yields its message stream).
-      const scopeClosures = makeProviderSessionClosures(dutyRelease.retry);
+      const scopeClosures = yield* makeProviderSessionClosures(dutyRelease.retry);
       const closeManagedScope = (scope: Scope.Closeable) =>
         Effect.suspend(() => {
           const owner = lifecycleOwners.get(scope);
@@ -2391,21 +2394,14 @@ export const layerWithOptions = (
       const closeScopeWithin = Effect.fn("ProviderSessionManager.closeScopeWithin")(function* (
         scope: Scope.Closeable,
         annotations: { readonly providerSessionId?: ProviderSessionId; readonly reason: string },
-        awaitRetirement?: boolean,
       ) {
-        return yield* scopeClosures.closeWithin(
-          scope,
-          closeManagedScope(scope),
-          annotations,
-          awaitRetirement,
-        );
+        return yield* scopeClosures.closeWithin(scope, closeManagedScope(scope), annotations);
       });
 
       const releaseEntry = (input: {
         readonly providerSessionId: ProviderSessionId;
         readonly reason: ProviderSessionReleaseReason;
         readonly detail?: string;
-        readonly awaitRetirement?: boolean;
         readonly detachedThreadId?: ThreadId;
         readonly cancelIdleFiber?: boolean;
         readonly onlyIfIdleGeneration?: number;
@@ -2424,20 +2420,17 @@ export const layerWithOptions = (
           }),
           ([entry, releasedAt]) =>
             Effect.gen(function* () {
-              // A concurrent release can find a session or opening retirement in progress.
+              // Jones: a release that finds no live entry still waits, within the
+              // shared scope-close budget, for a pending session or opening retirement.
               if (Option.isNone(entry)) {
                 const pending =
                   retirements.find(input.providerSessionId, undefined, "session") ??
                   retirements.find(input.providerSessionId, undefined, "opening");
-                if (pending !== undefined) {
-                  if (input.awaitRetirement) {
-                    return yield* scopeClosures.awaitClosed(pending.scope);
-                  }
+                if (pending !== undefined)
                   yield* Deferred.await(pending.completion).pipe(
                     Effect.timeoutOption(PROVIDER_SCOPE_CLOSE_TIMEOUT_MS),
                     Effect.asVoid,
                   );
-                }
                 return;
               }
               return yield* Option.match(entry, {
@@ -2480,11 +2473,10 @@ export const layerWithOptions = (
                         input.reason === "runtime_error" && input.eventStreamCause !== undefined,
                       );
                     }
-                    const closeExit = yield* closeScopeWithin(
-                      entry.scope,
-                      { providerSessionId: input.providerSessionId, reason: input.reason },
-                      input.awaitRetirement,
-                    );
+                    const closeExit = yield* closeScopeWithin(entry.scope, {
+                      providerSessionId: input.providerSessionId,
+                      reason: input.reason,
+                    });
                     const records = {
                       entry,
                       reason: input.reason,
@@ -6293,8 +6285,10 @@ export const layerWithOptions = (
               );
             }),
           ),
-        open: (input) =>
-          sessionOpen
+        open: (input) => {
+          // Jones: a scope registered for sign-out starts closing if the open fails before going live.
+          const opening: { scope: Scope.Closeable | undefined } = { scope: undefined };
+          return sessionOpen
             .withLock(
               input.providerSessionId,
               Effect.gen(function* () {
@@ -6484,16 +6478,17 @@ export const layerWithOptions = (
                   }
                 });
                 const sessionScope = yield* Scope.fork(sessionScopes);
+                // Jones: owned before native startup, so sign-out can join every teardown of it.
+                opening.scope = sessionScope;
+                yield* scopeClosures.register(sessionScope, input.modelSelection.instanceId);
                 // Signal after the adapter's finalizers so the pump can ingest shutdown events.
                 const sessionClosed = yield* Deferred.make<void>();
                 yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
                 const runtimeOwner: {
                   runtime: ProviderAdapterV2SessionRuntime | undefined;
-                  readonly instanceId: ProviderInstanceId;
                   active: boolean;
                 } = {
                   runtime: undefined,
-                  instanceId: input.modelSelection.instanceId,
                   active: true,
                 };
                 lifecycleOwners.set(sessionScope, runtimeOwner);
@@ -6526,6 +6521,7 @@ export const layerWithOptions = (
                         input.modelSelection.instanceId,
                         beforeOpen.pipe(
                           Effect.andThen(agentScope.clear(input.threadId)),
+                          Effect.andThen(scopeClosures.beginStartup(sessionScope)),
                           Effect.andThen(
                             adapter.openSession({
                               threadId: input.threadId,
@@ -6680,7 +6676,16 @@ export const layerWithOptions = (
                       return updated;
                     }),
                   )
-                  .pipe(Effect.uninterruptible);
+                  .pipe(
+                    // Jones: live and listed together, so sign-out sees it as opening or live.
+                    Effect.andThen(scopeClosures.markLive(sessionScope)),
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        opening.scope = undefined;
+                      }),
+                    ),
+                    Effect.uninterruptible,
+                  );
                 yield* dropReservation;
                 yield* withActivityError(
                   input.providerSessionId,
@@ -6711,17 +6716,23 @@ export const layerWithOptions = (
                 yield* startEventPump(entry, sessionClosed);
                 yield* scheduleIdleRelease(input.providerSessionId);
                 return exposedRuntime;
-              }).pipe((effect) =>
-                withSessionInvocation(
-                  input.threadId,
-                  input.providerSessionId,
-                  effect,
-                  (cause) =>
-                    new ProviderSessionActivityError({
-                      providerSessionId: input.providerSessionId,
-                      cause,
-                    }),
+              }).pipe(
+                Effect.onError(() =>
+                  opening.scope === undefined
+                    ? Effect.void
+                    : scopeClosures.start(opening.scope, closeManagedScope(opening.scope)),
                 ),
+                (effect) =>
+                  withSessionInvocation(
+                    input.threadId,
+                    input.providerSessionId,
+                    effect,
+                    (cause) =>
+                      new ProviderSessionActivityError({
+                        providerSessionId: input.providerSessionId,
+                        cause,
+                      }),
+                  ),
               ),
             )
             .pipe((effect) =>
@@ -6746,7 +6757,8 @@ export const layerWithOptions = (
                       : cause,
                   ),
                 ),
-            ),
+            );
+        },
         isLive: (providerSessionId) =>
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
@@ -6824,34 +6836,37 @@ export const layerWithOptions = (
           ),
         closeInstance: Effect.fn("ProviderSessionManager.closeInstance")(
           function* (instanceId, options) {
-            const active = [...(yield* Ref.get(sessions)).values()].filter(
-              (entry) => entry.runtime.instanceId === instanceId,
-            );
-            const outcomes = yield* Effect.forEach(
-              active,
-              (entry) =>
-                releaseEntry({
-                  providerSessionId: entry.runtime.providerSessionId,
-                  onlyIfRuntime: entry.runtime,
-                  reason: "manual_shutdown",
-                  detail: `Provider instance ${instanceId} logged out.`,
-                  ...(options?.awaitRetirement ? { awaitRetirement: true } : {}),
-                }).pipe(Effect.exit),
-              { concurrency: "unbounded" },
-            );
-            const failure = outcomes.find(Exit.isFailure);
-            if (failure !== undefined && Exit.isFailure(failure)) {
-              return yield* Effect.failCause(failure.cause);
-            }
-            if (options?.awaitRetirement) {
-              yield* Effect.forEach(
-                retirements
-                  .pendingScopeClosures()
-                  .filter(({ scope }) => lifecycleOwners.get(scope)?.instanceId === instanceId),
-                ({ scope }) => scopeClosures.awaitClosed(scope),
-                { concurrency: "unbounded", discard: true },
+            const match = { instanceId, credentialBinding: options?.credentialBinding };
+            const releaseLive = Effect.gen(function* () {
+              const active = [...(yield* Ref.get(sessions)).values()].filter(
+                (entry) =>
+                  entry.runtime.instanceId === instanceId || scopeClosures.owns(entry.scope, match),
               );
-            }
+              const outcomes = yield* Effect.forEach(
+                active,
+                (entry) =>
+                  releaseEntry({
+                    providerSessionId: entry.runtime.providerSessionId,
+                    onlyIfRuntime: entry.runtime,
+                    reason: "manual_shutdown",
+                    detail: `Provider instance ${instanceId} logged out.`,
+                  }).pipe(Effect.exit),
+                { concurrency: "unbounded" },
+              );
+              const failure = outcomes.find(Exit.isFailure);
+              if (failure !== undefined && Exit.isFailure(failure)) {
+                return yield* Effect.failCause(failure.cause);
+              }
+            });
+            if (!options?.awaitRetirement) return yield* releaseLive;
+            // Jones: joins closes by the owner captured before native startup, not the live registry.
+            yield* scopeClosures.retire(match, releaseLive, (scope) =>
+              Ref.get(sessions).pipe(
+                Effect.map((current) =>
+                  [...current.values()].some((entry) => entry.scope === scope),
+                ),
+              ),
+            );
           },
           (effect, instanceId) =>
             effect.pipe(

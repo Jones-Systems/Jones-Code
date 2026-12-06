@@ -94,7 +94,6 @@ export function makeRetirementLedger() {
         complete,
         { discard: true },
       ),
-    pendingScopeClosures: () => [...pending].filter((record) => record.kind !== "transfer"),
     find: (providerSessionId: ProviderSessionId, threadId?: ThreadId, kind?: Retirement["kind"]) =>
       [...pending].find(
         (record) =>
