@@ -497,6 +497,11 @@
       "scope": "The advisory Linux pilot compares a cold and restored weighted shard with the required fresh run. Per-file Vite+ tasks can optionally declare their case reports as cache outputs. The existing upstream task fixture proves report replay, dependency invalidation and failure propagation. The Jones evidence adapter compares file and case identities, keeps transfer evidence fresh, and audits a hit without caching."
     },
     {
+      "id": "jones-update-qualification-gates",
+      "tests": ["scripts/jones/ci/update-qualification-gates.node-test.mjs"],
+      "scope": "Every Jones-owned module imported by the install and update entry points selects the update qualification workflow, its macOS gate and, for the renderer fixture's imports, its Preview gate. The test parses the three path gates from the workflow and walks Jones-owned imports, stopping at listed shared infrastructure. It runs in the required Test job."
+    },
+    {
       "id": "jones-pr-cache-capacity",
       "tests": ["scripts/jones/ci/pr-cache-capacity.node-test.mjs"],
       "scope": "A default-branch Actions workflow frees space below the included cache cap by evicting least recently used PR archives first. Policy tests cover paginated inventory, exact deletion IDs, shared archive protection, and refusal on incomplete evidence."
@@ -3219,6 +3224,7 @@
         "apps/desktop/src/jones/updates/backgroundPreparation.test.ts",
         "apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts",
         "apps/desktop/src/jones/updates/jonesNativePreparation.test.ts",
+        "apps/desktop/src/jones/updates/installStageTotality.test.ts",
         "apps/desktop/src/jones/updates/jonesNativeRecovery.test.ts",
         "apps/desktop/src/jones/updates/jonesPairedStateSource.test.ts",
         "apps/desktop/src/jones/updates/preloadInstall.test.ts",
@@ -3239,6 +3245,7 @@
         "apps/server/src/jones/updates/followerPolicy.test.ts",
         "apps/server/src/jones/updates/http.test.ts",
         "apps/server/src/jones/updates/installDoctorCli.test.ts",
+        "apps/server/src/jones/updates/installDoctorFindings.test.ts",
         "apps/server/src/jones/updates/installRecoveryCli.test.ts",
         "apps/server/src/jones/updates/operations/cleanupReview.test.ts",
         "apps/server/src/jones/updates/operations/ledger.test.ts",
