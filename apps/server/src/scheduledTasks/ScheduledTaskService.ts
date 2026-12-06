@@ -1015,12 +1015,9 @@ export const layer = Layer.effect(
         ),
     );
 
-    // The update fence refused a timed dispatch and recorded nothing. Undo markRunning exactly:
-    // no run happened, so next_run_at and run_count stay and the next scan retries the same
-    // occurrence. A failed write falls through to releaseStuckRun, which ends the run instead.
-    //
-    // markRunning also clears the pending outcome of the previous run; put it back so a restart
-    // can still resume that watch.
+    // Undo markRunning when the update fence refuses a timed dispatch: keep next_run_at/run_count
+    // so the next scan retries, and restore the previous run's pending outcome for restart recovery.
+    // A failed write falls through to releaseStuckRun.
     interface PendingOutcomeColumns {
       readonly pending_outcome_thread_id: string | null;
       readonly pending_outcome_message_id: string | null;

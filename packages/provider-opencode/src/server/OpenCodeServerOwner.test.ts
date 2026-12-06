@@ -642,6 +642,7 @@ const makeSyntheticProductionRuntime = Effect.gen(function* () {
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(40_000 + index),
         exitCode: Deferred.await(exited),
+        exitStatus: Deferred.await(exited).pipe(Effect.map((code) => ({ _tag: "Exited" as const, code }))),
         isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
         kill: () =>
           stall.pipe(
