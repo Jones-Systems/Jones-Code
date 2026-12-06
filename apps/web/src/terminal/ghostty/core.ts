@@ -1093,7 +1093,6 @@ export class GhosttyTerminalCore {
     const layout = this.runtime.layout("GhosttySelection");
     const selection = this.runtime.alloc(layout.size);
     try {
-      this.runtime.setField(selection, "GhosttySelection", "size", layout.size);
       if (
         this.runtime.call("ghostty_terminal_select_all", this.terminal, selection) !==
         GHOSTTY_SUCCESS

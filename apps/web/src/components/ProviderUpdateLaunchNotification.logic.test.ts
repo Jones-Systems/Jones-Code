@@ -783,7 +783,7 @@ describe("provider update launch notification logic", () => {
     expect(view).toMatchObject({
       key: "unchanged:cursor:2026-04-23T10:00:00.000Z:still old",
       tone: "warning",
-      title: "Cursor update could not be verified",
+      title: "Grok Build update could not be verified",
       dismissible: true,
     });
   });
