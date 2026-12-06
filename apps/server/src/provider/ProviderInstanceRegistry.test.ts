@@ -1,11 +1,3 @@
-import type { GrokSettings } from "@t3tools/provider-grok/settings";
-import type { CursorSettings } from "@t3tools/provider-cursor/settings";
-import * as AntigravityInstallation from "./AntigravityInstallation.ts";
-import { CursorDriver, type CursorDriverEnv } from "@t3tools/provider-cursor/server";
-import { GrokDriver, type GrokDriverEnv } from "@t3tools/provider-grok/server";
-import { OpenCodeDriver, type OpenCodeDriverEnv } from "@t3tools/provider-opencode/server";
-import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
-import * as OpenCodeServerLedger from "@t3tools/provider-opencode/server/OpenCodeServerLedger";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as CodexInstallation from "./CodexInstallation.ts";
 import * as CodexManagedTokenBroker from "./CodexManagedTokenBroker.ts";
@@ -44,10 +36,8 @@ import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientResponse } from "effect/http";
-
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
-import * as ProcessAttribution from "../jones/resourceTelemetry/ProcessAttribution.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ClaudeDriver, type ClaudeDriverEnv } from "./Drivers/ClaudeDriver.ts";
 import { CodexDriver, type CodexDriverEnv } from "./Drivers/CodexDriver.ts";
@@ -63,6 +53,14 @@ import * as ProviderHostLive from "./ProviderHostLive.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import type { AnyProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
+import type { CursorSettings } from "@t3tools/provider-cursor/settings";
+import * as AntigravityInstallation from "./AntigravityInstallation.ts";
+import { CursorDriver, type CursorDriverEnv } from "@t3tools/provider-cursor/server";
+import { OpenCodeDriver, type OpenCodeDriverEnv } from "@t3tools/provider-opencode/server";
+import * as OpenCodeRuntime from "@t3tools/provider-opencode/server/OpenCodeRuntime";
+import * as OpenCodeServerLedger from "@t3tools/provider-opencode/server/OpenCodeServerLedger";
+import { OpenCodeSettings } from "@t3tools/provider-opencode/settings";
+import * as ProcessAttribution from "../jones/resourceTelemetry/ProcessAttribution.ts";
 import {
   makeSourceHandoffFixture,
   recorded,
@@ -74,13 +72,6 @@ const makeOpenCodeConfig = (overrides: Partial<OpenCodeSettings>): OpenCodeSetti
   binaryPath: "opencode",
   serverUrl: "",
   serverPassword: "",
-  customModels: [],
-  ...overrides,
-});
-
-const makeGrokConfig = (overrides: Partial<GrokSettings>): GrokSettings => ({
-  enabled: false,
-  binaryPath: "grok",
   customModels: [],
   ...overrides,
 });
@@ -369,6 +360,73 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         expect(yield* registry.getInstance(instanceId)).toBe(instance);
         yield* PubSub.take(changes);
         expect(yield* instance!.snapshot.getSnapshot).toMatchObject(presentation);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each(["disabled", "removed"] as const)(
+    "revokes the exact %s source before an earlier instance's scope closes",
+    (outcome) =>
+      Effect.gen(function* () {
+        const slow = ProviderInstanceId.make("earlier-slow");
+        const source = ProviderInstanceId.make("later-source");
+        const closingEarlier = yield* Deferred.make<void>();
+        const releaseEarlier = yield* Deferred.make<void>();
+        const gates = new Map<ProviderInstanceId, () => boolean>();
+        const atTransport = yield* Deferred.make<void>();
+        const releaseTransport = yield* Deferred.make<void>();
+        let sourceClosed = false;
+        const driver: typeof CodexDriver = {
+          ...CodexDriver,
+          create: (input) =>
+            Effect.gen(function* () {
+              gates.set(input.instanceId, input.isRegistered!);
+              yield* Effect.addFinalizer(() =>
+                input.instanceId === slow
+                  ? Deferred.succeed(closingEarlier, undefined).pipe(
+                      Effect.andThen(Deferred.await(releaseEarlier)),
+                    )
+                  : Effect.sync(() => {
+                      sourceClosed = true;
+                    }),
+              );
+              return yield* CodexDriver.create(input);
+            }),
+        };
+        const entry = {
+          driver: CodexDriver.driverKind,
+          config: makeCodexConfig({ enabled: true }),
+        };
+        const { mutator, registry } = yield* makeProviderInstanceRegistry({
+          drivers: [driver],
+          configMap: { [slow]: entry, [source]: entry },
+        });
+        const current = gates.get(source)!;
+        const positive = yield* makeSourceHandoffFixture({ isCurrent: current });
+        positive.completed();
+        expect(yield* positive.custody.author(turn, recorded)).not.toBeNull();
+        expect(positive.requests).toHaveLength(1);
+        const pending = yield* makeSourceHandoffFixture({
+          isCurrent: current,
+          transportBarrier: Deferred.succeed(atTransport, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseTransport)),
+          ),
+        });
+        pending.completed();
+        const dispatch = yield* pending.custody.author(turn, recorded).pipe(Effect.forkChild);
+        yield* Deferred.await(atTransport);
+        const reconcile = yield* mutator
+          .reconcile(outcome === "disabled" ? { [source]: { ...entry, enabled: false } } : {})
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(closingEarlier);
+        expect(sourceClosed).toBe(false);
+        expect(yield* registry.getInstance(source)).toBeUndefined();
+        yield* Deferred.succeed(releaseTransport, undefined);
+        expect(yield* Fiber.join(dispatch)).toBeNull();
+        expect(pending.requests).toEqual([]);
+        yield* Deferred.succeed(releaseEarlier, undefined);
+        yield* Fiber.join(reconcile);
+        expect(current()).toBe(false);
+        if (outcome === "disabled") expect(gates.get(source)!()).toBe(true);
       }).pipe(Effect.provide(layerTest)),
   );
 
@@ -1123,13 +1181,11 @@ describe("ProviderInstanceRegistry — all drivers slice", () => {
       const codexId = ProviderInstanceId.make("codex_default");
       const claudeId = ProviderInstanceId.make("claude_default");
       const cursorId = ProviderInstanceId.make("cursor_default");
-      const grokId = ProviderInstanceId.make("grok_default");
       const openCodeId = ProviderInstanceId.make("opencode_default");
 
       const codexDriverKind = ProviderDriverKind.make("codex");
       const claudeDriverKind = ProviderDriverKind.make("claudeAgent");
       const cursorDriverKind = ProviderDriverKind.make("cursor");
-      const grokDriverKind = ProviderDriverKind.make("grok");
       const openCodeDriverKind = ProviderDriverKind.make("opencode");
 
       const configMap: ProviderInstanceConfigMap = {
@@ -1154,12 +1210,6 @@ describe("ProviderInstanceRegistry — all drivers slice", () => {
           enabled: false,
           config: makeCursorConfig({}),
         },
-        [grokId]: {
-          driver: grokDriverKind,
-          displayName: "Grok",
-          enabled: false,
-          config: makeGrokConfig({}),
-        },
         [openCodeId]: {
           driver: openCodeDriverKind,
           displayName: "OpenCode",
@@ -1169,9 +1219,9 @@ describe("ProviderInstanceRegistry — all drivers slice", () => {
       };
 
       const { registry } = yield* makeProviderInstanceRegistry<
-        CodexDriverEnv | ClaudeDriverEnv | CursorDriverEnv | GrokDriverEnv | OpenCodeDriverEnv
+        CodexDriverEnv | ClaudeDriverEnv | CursorDriverEnv | OpenCodeDriverEnv
       >({
-        drivers: [CodexDriver, ClaudeDriver, CursorDriver, GrokDriver, OpenCodeDriver],
+        drivers: [CodexDriver, ClaudeDriver, CursorDriver, OpenCodeDriver],
         configMap,
       });
 
@@ -1179,32 +1229,28 @@ describe("ProviderInstanceRegistry — all drivers slice", () => {
       expect(unavailable).toEqual([]);
 
       const instances = yield* registry.listInstances;
-      expect(instances).toHaveLength(5);
+      expect(instances).toHaveLength(4);
       expect(instances.map((instance) => instance.instanceId).toSorted()).toEqual(
-        [codexId, claudeId, cursorId, grokId, openCodeId].toSorted(),
+        [codexId, claudeId, cursorId, openCodeId].toSorted(),
       );
 
       const codex = yield* registry.getInstance(codexId);
       const claude = yield* registry.getInstance(claudeId);
       const cursor = yield* registry.getInstance(cursorId);
-      const grok = yield* registry.getInstance(grokId);
       const openCode = yield* registry.getInstance(openCodeId);
       expect(codex?.driverKind).toBe(codexDriverKind);
       expect(claude?.driverKind).toBe(claudeDriverKind);
       expect(cursor?.driverKind).toBe(cursorDriverKind);
-      expect(grok?.driverKind).toBe(grokDriverKind);
       expect(openCode?.driverKind).toBe(openCodeDriverKind);
       expect(codex?.displayName).toBe("Codex");
       expect(claude?.displayName).toBe("Claude");
       expect(cursor?.displayName).toBe("Cursor");
-      expect(grok?.displayName).toBe("Grok");
       expect(openCode?.displayName).toBe("OpenCode");
 
       const adapters = [
         codex!.orchestrationAdapter,
         claude!.orchestrationAdapter,
         cursor!.orchestrationAdapter,
-        grok!.orchestrationAdapter,
         openCode!.orchestrationAdapter,
       ];
       expect(new Set(adapters).size).toBe(adapters.length);
@@ -1212,7 +1258,6 @@ describe("ProviderInstanceRegistry — all drivers slice", () => {
         codex!.textGeneration,
         claude!.textGeneration,
         cursor!.textGeneration,
-        grok!.textGeneration,
         openCode!.textGeneration,
       ];
       expect(new Set(textGenerations).size).toBe(textGenerations.length);
@@ -1220,7 +1265,6 @@ describe("ProviderInstanceRegistry — all drivers slice", () => {
         codex!.snapshot,
         claude!.snapshot,
         cursor!.snapshot,
-        grok!.snapshot,
         openCode!.snapshot,
       ];
       expect(new Set(snapshots).size).toBe(snapshots.length);
@@ -1248,12 +1292,6 @@ describe("ProviderInstanceRegistry — all drivers slice", () => {
       expect(cursorSnapshot.continuation?.groupKey).toBe(
         `${cursorDriverKind}:instance:${cursorId}`,
       );
-
-      const grokSnapshot = yield* grok!.snapshot.getSnapshot;
-      expect(grokSnapshot.instanceId).toBe(grokId);
-      expect(grokSnapshot.driver).toBe(grokDriverKind);
-      expect(grokSnapshot.enabled).toBe(false);
-      expect(grokSnapshot.continuation?.groupKey).toBe(`${grokDriverKind}:instance:${grokId}`);
 
       const openCodeSnapshot = yield* openCode!.snapshot.getSnapshot;
       expect(openCodeSnapshot.instanceId).toBe(openCodeId);

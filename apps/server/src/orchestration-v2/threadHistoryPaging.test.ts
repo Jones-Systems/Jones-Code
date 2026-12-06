@@ -11,20 +11,7 @@ import {
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 
-import {
-  buildBoundedThreadProjection,
-  deferWorkHistoryRows,
-  boundedTimelineEncodedBytes,
-  computeLatestLocalTurnOrdinal,
-  createThreadHistoryPageBudget,
-  decodeThreadHistoryCursor,
-  OLDER_THREAD_HISTORY_PAGE_POLICY,
-  projectedRowBoundedSnapshotEncodedBytes,
-  projectedRowEncodedBytes,
-  selectHistoryPageFromCursor,
-  selectRecentTimelineWindow,
-  THREAD_HISTORY_PAGE_POLICY,
-} from "./threadHistoryPaging.ts";
+import { buildBoundedThreadProjection, deferWorkHistoryRows, boundedTimelineEncodedBytes, computeLatestLocalTurnOrdinal, createThreadHistoryPageBudget, decodeThreadHistoryCursor, OLDER_THREAD_HISTORY_PAGE_POLICY, projectedRowBoundedSnapshotEncodedBytes, projectedRowEncodedBytes, selectHistoryPageFromCursor, selectRecentTimelineWindow, THREAD_HISTORY_PAGE_POLICY, encodeThreadHistoryCursor, selectDeferredWorkPage } from "./threadHistoryPaging.ts";
 import { projectThreadProjectionForWire } from "./WireProjection.ts";
 
 const NOW = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");
@@ -422,6 +409,98 @@ describe("threadHistoryPaging", () => {
     expect(measured).toHaveLength(testCase.measured);
     expect(page.hasMoreHistory).toBe(true);
     expect(decodeThreadHistoryCursor(page.nextCursor!).si).toBe(page.items[0]?.sourceItemId);
+  });
+
+  it("shares one page budget between the timeline selection and the Jones SQL pager", () => {
+    const policy = { maxUserTurns: 2, maxItems: 3, maxTurnItems: 5, maxEncodedBytes: 100 };
+    const row = (encodedBytes: number, userTurn = false) => ({
+      userTurn,
+      turnStart: userTurn,
+      encodedBytes,
+    });
+
+    // The first row is always admitted, so an oversized row cannot deadlock paging.
+    const oversized = createThreadHistoryPageBudget(policy, false);
+    expect(oversized.accept(row(1_000))).toBe(true);
+    expect(oversized.canAccept()).toBe(true);
+    expect(oversized.accept(row(1))).toBe(false);
+    expect(oversized.keep()).toBe(1);
+
+    // Without a user turn, `maxItems` bounds the page.
+    const plain = createThreadHistoryPageBudget(policy, false);
+    for (let index = 0; index < 3; index += 1) expect(plain.accept(row(1))).toBe(true);
+    expect(plain.canAccept()).toBe(false);
+    expect(plain.accept(row(1))).toBe(false);
+    expect(plain.keep()).toBe(3);
+
+    // With a user turn, `maxTurnItems` bounds the scan; a window that has not
+    // reached the turn start keeps only `maxItems` rows.
+    const turn = createThreadHistoryPageBudget(policy, true);
+    for (let index = 0; index < 4; index += 1) expect(turn.accept(row(1))).toBe(true);
+    expect(turn.keep()).toBe(3);
+    expect(turn.accept(row(1, true))).toBe(true);
+    expect(turn.canAccept()).toBe(false);
+    expect(turn.keep()).toBe(5);
+
+    // `maxUserTurns` stops the scan once that many user turns are selected.
+    const turns = createThreadHistoryPageBudget(policy, true);
+    expect(turns.accept(row(1, true))).toBe(true);
+    expect(turns.accept(row(1, true))).toBe(true);
+    expect(turns.canAccept()).toBe(false);
+    expect(turns.accept(row(1))).toBe(false);
+    expect(turns.keep()).toBe(2);
+  });
+
+  it("recovers identity-miss cursors when position is past a shrunken timeline", () => {
+    const items = Array.from({ length: 5 }, (_, index) => makeRow(index));
+    const cursor = encodeThreadHistoryCursor({
+      snapshotSequence: 3,
+      sourceThreadId: THREAD,
+      sourceItemId: TurnItemId.make("item-deleted-long-ago"),
+      position: 40,
+    });
+    const page = selectHistoryPageFromCursor({
+      items,
+      cursor,
+      snapshotSequence: 3,
+      policy: { maxItems: 2, maxEncodedBytes: 10_000_000 },
+    });
+    expect(page.items.map((row) => row.sourceItemId)).toEqual(["item-3", "item-4"]);
+    expect(page.hasMoreHistory).toBe(true);
+    expect(page.nextCursor).not.toBeNull();
+    const sparse = [makeRow(0), makeRow(10), makeRow(20)];
+    const middle = selectHistoryPageFromCursor({
+      items: sparse,
+      cursor: encodeThreadHistoryCursor({
+        snapshotSequence: 3,
+        sourceThreadId: THREAD,
+        sourceItemId: "item-hidden",
+        position: 15,
+      }),
+      snapshotSequence: 3,
+    });
+    expect(middle.items.map((row) => row.sourceItemId)).toEqual(["item-0", "item-10"]);
+    const work = Array.from({ length: 80 }, (_, index) => {
+      const row = makeRow(index);
+      return { ...row, item: { ...row.item, runId: RUN, ordinal: index + 100 } };
+    });
+    const tail = work[75]!;
+    const deferred = selectDeferredWorkPage({
+      items: work.filter((row) => row !== tail).map((row, position) => ({ ...row, position })),
+      cursor: encodeThreadHistoryCursor({
+        snapshotSequence: 3,
+        sourceThreadId: THREAD,
+        sourceItemId: tail.sourceItemId,
+        position: tail.item.ordinal,
+        inclusive: true,
+      }),
+      throughEntryId: work[0]!.sourceItemId,
+      snapshotSequence: 3,
+    });
+    expect(deferred.items.map((row) => row.sourceItemId)).toEqual(
+      work.slice(0, 75).map((row) => row.sourceItemId),
+    );
+    expect(deferred.nextCursor).toBeNull();
   });
 
   it("keeps cursor resolution stable when newer items append", () => {

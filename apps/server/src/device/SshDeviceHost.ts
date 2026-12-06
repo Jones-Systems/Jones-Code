@@ -371,173 +371,89 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
     activated = true;
     const scope = yield* Scope.make();
     connectionScope = scope;
-    const child = yield* spawner
-      .spawn(
-        ChildProcess.make(
-          ssh,
-          [
-            ...baseSshArgs(targetFor(config), { batchMode: "yes" }),
-            ...identityArgs(config),
-            "-o",
-            "ExitOnForwardFailure=yes",
-            // A user's config could clear the -L forwards, which ssh would then never bind
-            // while still running the command that prints the marker.
-            "-o",
-            "ClearAllForwardings=no",
-            // Multiplexed clients exit after handing forwards to the master; own this connection.
-            "-o",
-            "ControlMaster=no",
-            "-o",
-            "ControlPath=none",
-            "-o",
-            "ControlPersist=no",
-            "-o",
-            "ServerAliveInterval=10",
-            "-o",
-            "ServerAliveCountMax=3",
-            "-T",
-            "-L",
-            `127.0.0.1:${hubPort}:127.0.0.1:${remote.hubPort}`,
-            ...(remote.daemonPort === undefined
-              ? []
-              : ["-L", `127.0.0.1:${daemonPort}:127.0.0.1:${remote.daemonPort}`]),
-            config.target,
-            // The server holds the only write end of this stdin, so when it exits for any
-            // reason the remote `cat` sees EOF and ssh exits once its forwarded connections
-            // close, instead of being orphaned.
-            "sh",
-            "-c",
-            quoteRemoteArg(`echo ${FORWARDS_HELD}; exec cat >/dev/null`),
-          ],
-          { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+    const generation = yield* random.uuidV4().pipe(Effect.orDie);
+    let active = true;
+    yield* registerDirectRetirement({
+      scope,
+      direct,
+      retire: provide(bootstrap(config, owner, "stop-direct", generation)),
+      deactivate: () => {
+        active = false;
+      },
+      onFailure: (cause) => {
+        retirementFailure = new DeviceHost.DeviceHostError({
+          hostId: config.id,
+          step: "retiring direct gateway",
+          cause,
+        });
+      },
+    });
+    return yield* Effect.gen(function* () {
+      const result = yield* provide(
+        bootstrap(
+          config,
+          owner,
+          wantsAgent ? "agent-start" : "start",
+          direct ? generation : undefined,
         ),
-      )
-      .pipe(
-        Effect.provideService(Scope.Scope, scope),
+      );
+      yield* onStatus("starting");
+      const remote = yield* decodeStarted(result.stdout.trim()).pipe(
         Effect.mapError(
           (cause) =>
-            new DeviceHost.DeviceHostError({ hostId: config.id, step: "forwarding ports", cause }),
+            new DeviceHost.DeviceHostError({
+              hostId: config.id,
+              step: "reading host endpoints",
+              cause,
+            }),
         ),
       );
-    let stderr = "";
-    yield* child.stderr.pipe(
-      Stream.decodeText(),
-      Stream.runForEach((chunk) =>
-        Effect.sync(() => {
-          stderr = (stderr + chunk).slice(-2000);
-        }),
-      ),
-      Effect.forkIn(scope),
-    );
-    // The reserved ports were free only for a moment, and another OS account may listen on one
-    // now. OpenSSH binds every -L listener before it starts the remote command, and with
-    // ExitOnForwardFailure it exits instead when one cannot bind. So nothing, not even a
-    // readiness probe, reaches the ports until the remote command reports in.
-    const forwardsHeld = yield* child.stdout.pipe(
-      Stream.decodeText(),
-      Stream.splitLines,
-      Stream.filter((line) => line === FORWARDS_HELD),
-      Stream.runHead,
-      Effect.timeoutOption("15 seconds"),
-      Effect.map(Option.flatten),
-      Effect.orElseSucceed(Option.none),
-    );
-    if (Option.isNone(forwardsHeld)) {
-      return yield* new DeviceHost.DeviceHostError({
-        hostId: config.id,
-        step: "forwarding ports",
-        cause: new Error(stderr || "SSH did not confirm its forwarded ports."),
-      });
-    }
-    const forwardLost = () =>
-      new DeviceHost.DeviceHostError({
-        hostId: config.id,
-        step: "waiting for SSH forward",
-        cause: new Error(stderr || "SSH exited and released its forwarded ports."),
-      });
-    const hubOrigin = `http://127.0.0.1:${hubPort}`;
-    const next = {
-      nodePath: remote.nodePath,
-      // The forward and the remote hub both require the hub's token.
-      hub: { origin: hubOrigin, token: remote.hubToken },
-      devices: makeDeviceHubOperations({
-        hostId: config.id,
-        origin: hubOrigin,
-        token: remote.hubToken,
-        http,
-        run,
-        // Keep probing negative reports so tooling installed after connecting is still found.
-        platformAvailable: (platform) =>
-          Effect.suspend(() =>
-            summary.platforms.some((p) => p.platform === platform && p.available)
-              ? Effect.succeed(true)
-              : platformAvailability(platform).pipe(
-                  Effect.map((availability) => availability.available),
-                ),
-          ),
-      }),
-      ...(remote.daemonPort !== undefined &&
-      remote.token !== undefined &&
-      remote.entryPath !== undefined
-        ? {
-            agentDevice: {
-              baseUrl: `http://127.0.0.1:${daemonPort}`,
-              token: remote.token,
-              entryPath: remote.entryPath,
-            },
-          }
-        : {}),
-      helpers: remote.helpers,
-      run,
-    };
-    for (const [baseUrl, route] of [
-      [next.hub.origin, "/readyz"],
-      ...(next.agentDevice ? [[next.agentDevice.baseUrl, "/health"]] : []),
-    ]) {
-      yield* waitForHttpReady({
-        baseUrl: baseUrl!,
-        path: route!,
-        timeoutMs: 15000,
-        makeError: () =>
-          new DeviceHost.DeviceHostError({
-            hostId: config.id,
-            step: "waiting for SSH forward",
-            cause: new Error(stderr || "Forwarded endpoint did not answer."),
-          }),
-      }).pipe(
-        Effect.provideService(HttpClient.HttpClient, http),
-        Effect.raceFirst(
-          child.exitCode.pipe(Effect.ignore, Effect.andThen(Effect.fail(forwardLost()))),
-        ),
-      );
-    }
-    // The marker vouches for the ports only while ssh holds them. Once it exits, whoever binds
-    // them next would receive the tokens that onReady and later requests send.
-    if (!(yield* child.isRunning.pipe(Effect.orElseSucceed(() => false)))) {
-      return yield* forwardLost();
-    }
-    if (next.agentDevice) yield* onReady({ ...next, agentDevice: next.agentDevice });
-    ready = next.agentDevice
-      ? { ...next, releaseAgentSession: releaseAgentDeviceSession(http, next.agentDevice) }
-      : next;
-    yield* onStatus("ready");
-    // Reconnect also repairs helpers that died while SSH itself stayed connected.
-    // A loaded host can miss a probe or two while still working, and reconnecting
-    // then drops the forward in use, so only consecutive misses count.
-    const unhealthy = Effect.gen(function* () {
-      let misses = 0;
-      while (true) {
-        yield* Effect.sleep("10 seconds");
-        const alive = yield* http.get(`${next.hub.origin}/readyz`).pipe(
-          Effect.timeout("5 seconds"),
-          Effect.map((r) => r.status === 200),
-          Effect.orElseSucceed(() => false),
-        );
-        const daemonAlive = next.agentDevice
-          ? yield* http.get(`${next.agentDevice!.baseUrl}/health`).pipe(
-              Effect.timeout("5 seconds"),
-              Effect.map((r) => r.status === 200),
-              Effect.orElseSucceed(() => false),
+      summary = {
+        ...summary,
+        platforms: remote.platforms,
+        tools: remote.tools,
+        hubInstalled: true,
+        agentDeviceInstalled: wantsAgent || summary.agentDeviceInstalled,
+      };
+      const reserve = (step: string) =>
+        net
+          .reserveLoopbackPort("127.0.0.1")
+          .pipe(
+            Effect.mapError(
+              (cause) => new DeviceHost.DeviceHostError({ hostId: config.id, step, cause }),
+            ),
+          );
+      const hubPort = yield* reserve("reserving hub port");
+      const daemonPort =
+        remote.daemonPort === undefined ? undefined : yield* reserve("reserving daemon port");
+      if (direct && (!currentEndpoint || remote.directMedia?.generation !== generation))
+        return yield* new DeviceHost.DeviceHostError({
+          hostId: config.id,
+          step: "reading direct gateway endpoints",
+          cause: new Error("Missing direct gateway descriptor or readiness callback."),
+        });
+      const endpoint =
+        direct && remote.directMedia && config.directSshTarget
+          ? {
+              target: config.directSshTarget,
+              gatewayPort: remote.directMedia.gatewayPort,
+              owner,
+              generation,
+            }
+          : undefined;
+      const gatewayProbePort = endpoint ? yield* reserve("reserving gateway port") : undefined;
+      const admission =
+        endpoint && currentEndpoint
+          ? yield* openDirectAdmission({
+              hostId: config.id,
+              owner,
+              generation,
+              gatewayPort: endpoint.gatewayPort,
+              currentEndpoint,
+              isActive: () => active && !stopped && connectionScope === scope,
+            }).pipe(
+              Effect.provideService(DeviceDirectGrants, grants),
+              Effect.provideService(Scope.Scope, scope),
             )
           : undefined;
       const child = yield* spawner
@@ -555,6 +471,10 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
               "ControlPersist=no",
               "-o",
               "ExitOnForwardFailure=yes",
+              // A user's config could clear the -L forwards, which ssh would then never bind
+              // while still running the command that prints the marker.
+              "-o",
+              "ClearAllForwardings=no",
               "-o",
               "ServerAliveInterval=10",
               "-o",
@@ -578,9 +498,9 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
               // and ssh exits once its forwarded connections close.
               "sh",
               "-c",
-              quoteRemoteArg("exec cat >/dev/null"),
+              quoteRemoteArg(`echo ${FORWARDS_HELD}; exec cat >/dev/null`),
             ],
-            { stdin: "pipe", stdout: "ignore", stderr: "pipe" },
+            { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
           ),
         )
         .pipe(
@@ -604,6 +524,32 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
         ),
         Effect.forkIn(scope),
       );
+      // The reserved ports were free only for a moment, and another OS account may listen on one
+      // now. OpenSSH binds every -L listener before it starts the remote command, and with
+      // ExitOnForwardFailure it exits instead when one cannot bind. So nothing, not even a
+      // readiness probe, reaches the ports until the remote command reports in.
+      const forwardsHeld = yield* child.stdout.pipe(
+        Stream.decodeText(),
+        Stream.splitLines,
+        Stream.filter((line) => line === FORWARDS_HELD),
+        Stream.runHead,
+        Effect.timeoutOption("15 seconds"),
+        Effect.map(Option.flatten),
+        Effect.orElseSucceed(Option.none),
+      );
+      if (Option.isNone(forwardsHeld)) {
+        return yield* new DeviceHost.DeviceHostError({
+          hostId: config.id,
+          step: "forwarding ports",
+          cause: new Error(stderr || "SSH did not confirm its forwarded ports."),
+        });
+      }
+      const forwardLost = () =>
+        new DeviceHost.DeviceHostError({
+          hostId: config.id,
+          step: "waiting for SSH forward",
+          cause: new Error(stderr || "SSH exited and released its forwarded ports."),
+        });
       const hubOrigin = `http://127.0.0.1:${hubPort}`;
       const next = {
         nodePath: remote.nodePath,
@@ -662,7 +608,17 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
               step: "waiting for SSH forward",
               cause: new Error(stderr || "Forwarded endpoint did not answer."),
             }),
-        }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+          Effect.raceFirst(
+            child.exitCode.pipe(Effect.ignore, Effect.andThen(Effect.fail(forwardLost()))),
+          ),
+        );
+      // The marker vouches for the ports only while ssh holds them. Once it exits, whoever binds
+      // them next would receive the tokens that onReady and later requests send.
+      if (!(yield* child.isRunning.pipe(Effect.orElseSucceed(() => false)))) {
+        return yield* forwardLost();
+      }
       if (!(yield* gatewayHealth))
         return yield* new DeviceHost.DeviceHostError({
           hostId: config.id,

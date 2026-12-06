@@ -469,19 +469,21 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           if (slot !== null) {
             const scheduledAt = missed ? DateTime.formatIso(slot) : due;
             // The key is the time it was due, so a crash before the next line starts no second run.
-            const started = yield* start(
-              definition.name,
-              { scheduledAt },
-              { idempotencyKey: `trigger:${id}:${scheduledAt}` },
-            ).pipe(
-              Effect.as(true),
-              Effect.catch((error) =>
-                Effect.as(
-                  Effect.logWarning("A scheduled workflow run did not start", {
-                    trigger: id,
-                    error,
-                  }),
-                  false,
+            const started = yield* admission.run(
+              start(
+                definition.name,
+                { scheduledAt },
+                { idempotencyKey: `trigger:${id}:${scheduledAt}` },
+              ).pipe(
+                Effect.as(true),
+                Effect.catch((error) =>
+                  Effect.as(
+                    Effect.logWarning("A scheduled workflow run did not start", {
+                      trigger: id,
+                      error,
+                    }),
+                    false,
+                  ),
                 ),
               ),
             );
@@ -559,79 +561,56 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         const last = lookedAt.get(id);
         const at = DateTime.toEpochMillis(now);
         if (last !== undefined && at - last < Duration.toMillis(LOOK_EVERY)) continue;
-        lookedAt.set(id, at);
         const sinceMillis = millisOf(since) ?? at;
-        const found =
-          trigger.kind === "issues"
-            ? forge.issues.list({
-                project: trigger.project,
-                // Closed ones too: an item can open and close between two looks.
-                state: "all",
-                sort: "created",
-                limit: LOOK_AT_MOST,
-                labels: trigger.labels,
-                query: trigger.query,
-              })
-            : pullRequestsUpdatedSince(trigger, sinceMillis);
-        yield* found.pipe(
-          Effect.flatMap(
-            Effect.fnUntraced(function* (entries: ReadonlyArray<Issue | PullRequest>) {
-              // From the mark on, not after it: two items can share a moment. As times, since a
-              // host writes them in its own format and the mark is ours.
-              const fresh = entries
-                .flatMap((entry) => {
-                  const created = millisOf(entry.createdAt);
-                  return created === undefined || created < sinceMillis ? [] : [{ entry, created }];
-                })
-                .toSorted((a, b) => a.created - b.created);
-              if (
-                trigger.kind === "issues" &&
-                entries.length >= LOOK_AT_MOST &&
-                fresh.length === entries.length
-              ) {
-                yield* Effect.logWarning(
-                  "More new items than one look reads; older ones among them start no run",
-                  { trigger: id, read: entries.length },
-                );
-              }
-              for (const { entry, created } of fresh) {
-                // The key is the address, so an issue seen twice is still one run. One the
-                // workflow turns down is passed over, so it does not hold back the ones after it.
-                const key = `trigger:${id}:${entry.url}`;
-                if (!turnedDown.has(key) && !(yield* store.runSeen(definition.name, key))) {
-                  yield* start(definition.name, entry, { idempotencyKey: key }).pipe(
-                    // What started the run is the first thing it touched.
-                    Effect.flatMap(({ runId }) =>
-                      noteFor(
-                        store,
-                        runId,
-                        null,
-                        "tracker" in entry
-                          ? issueReference(entry, entry)
-                          : pullRequestReferenceOf(entry, entry),
-                      ),
-                    ),
-                    Effect.catchTags({
-                      WorkflowInputError: (error) =>
-                        Effect.andThen(
-                          Effect.sync(() => turnedDown.add(key)),
-                          Effect.logWarning("A workflow turned down an item it was started on", {
-                            trigger: id,
-                            item: entry.url,
-                            error,
-                          }),
-                        ),
-                    }),
+        const found: Effect.Effect<
+          ReadonlyArray<Issue | PullRequest>,
+          WorkflowForgeError
+        > = trigger.kind === "issues"
+          ? forge.issues.list({
+              project: trigger.project,
+              // Closed ones too: an item can open and close between two looks.
+              state: "all",
+              sort: "created",
+              limit: LOOK_AT_MOST,
+              labels: trigger.labels,
+              query: trigger.query,
+            })
+          : pullRequestsUpdatedSince(trigger, sinceMillis);
+        yield* admission
+          .run(
+            Effect.andThen(
+              Effect.sync(() => lookedAt.set(id, at)),
+              found,
+            ),
+          )
+          .pipe(
+            Effect.flatMap(
+              Effect.fnUntraced(function* (entries: ReadonlyArray<Issue | PullRequest>) {
+                // From the mark on, not after it: two items can share a moment. As times, since a
+                // host writes them in its own format and the mark is ours.
+                const fresh = entries
+                  .flatMap((entry) => {
+                    const created = millisOf(entry.createdAt);
+                    return created === undefined || created < sinceMillis
+                      ? []
+                      : [{ entry, created }];
+                  })
+                  .toSorted((a, b) => a.created - b.created);
+                if (
+                  trigger.kind === "issues" &&
+                  entries.length >= LOOK_AT_MOST &&
+                  fresh.length === entries.length
+                ) {
+                  yield* Effect.logWarning(
+                    "More new items than one look reads; older ones among them start no run",
+                    { trigger: id, read: entries.length },
                   );
                 }
                 for (const { entry, created } of fresh) {
                   // The key is the address, so an issue seen twice is still one run. One the
                   // workflow turns down is passed over, so it does not hold back the ones after it.
                   const key = `trigger:${id}:${entry.url}`;
-                  if (
-                    !turnedDown.has(key) &&
-                    (yield* store.runByKey(definition.name, key)) === undefined
-                  ) {
+                  if (!turnedDown.has(key) && !(yield* store.runSeen(definition.name, key))) {
                     yield* admission
                       .run(start(definition.name, entry, { idempotencyKey: key }))
                       .pipe(
@@ -742,40 +721,39 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }),
   );
   const hookStarts = new Map<string, ReadonlyArray<number>>();
-  const deliver: Workflows["Service"]["deliver"] = Effect.fn("Workflows.deliver")(
-    function* (delivery) {
-      const hook = hooks.find((candidate) => candidate.hookId === delivery.hookId);
-      // A wrong token reads the same as an unknown hook, so the URL does not say which exist.
-      const known =
-        hook !== undefined &&
-        (yield* constantTimeEquals(delivery.token, hook.token).pipe(
-          Effect.provideService(Digest.Digest, digest),
-          Effect.orElseSucceed(() => false),
-        ));
-      if (!known) return Option.none();
-      const authored = yield* Effect.try({
-        try: () => hook.trigger.key?.(delivery.request),
-        catch: (error) =>
-          new WorkflowInputError({
-            problem: `The key of hook ${hook.name} could not be read from the request: ${text(error)}`,
-          }),
-      });
-      // A sender's own delivery id is kept on its retry, so the retry is the same run.
-      const sent = DELIVERY_HEADERS.find((header) => delivery.request.headers[header]);
-      const key =
-        authored ??
-        (sent === undefined ? undefined : `${sent}:${delivery.request.headers[sent]}`) ??
-        delivery.deliveryId ??
-        (yield* random.uuidV4());
-      const idempotencyKey = `hook:${hook.hookId}:${key}`;
-      // A retry of a run that exists starts nothing, so it takes none of the minute.
-      if (!(yield* store.runSeen(hook.workflow, idempotencyKey))) {
-        const now = DateTime.toEpochMillis(yield* DateTime.now);
-        const recent = (hookStarts.get(hook.hookId) ?? []).filter((at) => now - at < 60_000);
-        if (recent.length >= HOOK_RUNS_PER_MINUTE) {
-          return yield* new WorkflowHookBusyError({ hook: hook.name });
-        }
-        hookStarts.set(hook.hookId, [...recent, now]);
+  const deliver: Workflows["Service"]["deliver"] = Effect.fn("Workflows.deliver")(function* (
+    delivery,
+  ) {
+    const hook = hooks.find((candidate) => candidate.hookId === delivery.hookId);
+    // A wrong token reads the same as an unknown hook, so the URL does not say which exist.
+    const known =
+      hook !== undefined &&
+      (yield* constantTimeEquals(delivery.token, hook.token).pipe(
+        Effect.provideService(Digest.Digest, digest),
+        Effect.orElseSucceed(() => false),
+      ));
+    if (!known) return Option.none();
+    const authored = yield* Effect.try({
+      try: () => hook.trigger.key?.(delivery.request),
+      catch: (error) =>
+        new WorkflowInputError({
+          problem: `The key of hook ${hook.name} could not be read from the request: ${text(error)}`,
+        }),
+    });
+    // A sender's own delivery id is kept on its retry, so the retry is the same run.
+    const sent = DELIVERY_HEADERS.find((header) => delivery.request.headers[header]);
+    const key =
+      authored ??
+      (sent === undefined ? undefined : `${sent}:${delivery.request.headers[sent]}`) ??
+      delivery.deliveryId ??
+      (yield* random.uuidV4());
+    const idempotencyKey = `hook:${hook.hookId}:${key}`;
+    // A retry of a run that exists starts nothing, so it takes none of the minute.
+    if (!(yield* store.runSeen(hook.workflow, idempotencyKey))) {
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const recent = (hookStarts.get(hook.hookId) ?? []).filter((at) => now - at < 60_000);
+      if (recent.length >= HOOK_RUNS_PER_MINUTE) {
+        return yield* new WorkflowHookBusyError({ hook: hook.name });
       }
       hookStarts.set(hook.hookId, [...recent, now]);
     }
@@ -885,10 +863,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     if (definition?.onEnd === undefined || ending.has(row.run_id)) return;
     const onEnd = definition.onEnd;
     ending.add(row.run_id);
-    yield* Effect.gen(function* () {
-      // A step still running would race the cleanup: a machine deleted before it is made.
-      yield* link.inFlight.settled(row.run_id);
-      // The body may have run its own `onEnd` just as the run was cancelled: once is enough.
+    const cleanup = Effect.gen(function* () {
+      // A linked turn may still be working. Its unconfirmed stop is recorded before cleanup.
+      if (yield* store.hasUnconfirmedStop(row.run_id)) return;
+      // The body may have finished its own onEnd just as the run was cancelled.
       const steps = yield* store.steps(row.run_id);
       if (
         steps.some((step) => step.name === END_STEP && step.status === "completed") ||
@@ -897,8 +875,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         return;
       }
       yield* store.stepStarted(row.run_id, END_STEP, "step");
-      const payloadCodec = Schema.toCodecJson(definition.payload);
-      const decode = Schema.decodeEffect(payloadCodec);
+      const decode = Schema.decodeEffect(Schema.toCodecJson(definition.payload));
       yield* decode(row.input_json === null ? null : WorkflowStore.jsonValue(row.input_json)).pipe(
         Effect.flatMap((input) =>
           withoutRoutineSpans(
@@ -918,7 +895,16 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
             store.stepEnded(row.run_id, END_STEP, "failed", text(Cause.squash(cause))),
         }),
       );
-    }).pipe(Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))));
+    });
+    // Wait for the run's active step outside admission. A refused cleanup is still owed and
+    // the next sweep can try it without spending one of the cleanup's failure attempts.
+    yield* link.inFlight
+      .settled(row.run_id)
+      .pipe(
+        Effect.andThen(admission.run(cleanup)),
+        Effect.catchTags({ UpdateAdmissionRefused: () => Effect.void }),
+        Effect.ensuring(Effect.sync(() => ending.delete(row.run_id))),
+      );
   });
 
   const prune = Effect.fn("WorkflowEngine.prune")(function* (at: DateTime.Utc) {
@@ -1388,17 +1374,27 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       threads,
       ({ name, turn }) =>
         Effect.gen(function* () {
-          const result = yield* stopTurn(turn, { once: true }).pipe(
-            Effect.result,
-            Effect.timeoutOption(STOP_TIMEOUT),
+          const result = yield* admission.run(
+            stopTurn({ ...turn, workflowRunId: runId }, { once: true }).pipe(
+              Effect.result,
+              Effect.timeoutOption(STOP_TIMEOUT),
+            ),
           );
           if (Option.isNone(result)) return false;
           if (Result.isSuccess(result.value)) return true;
-          if (!result.value.failure.final) return false;
+          const failure = result.value.failure;
+          if (failure._tag === "WorkflowAgentMutationUncertain") {
+            // The stop may or may not have landed. The step is closed and the cleanup is held back.
+            yield* store.stepEnded(runId, name, "failed", text(failure), {
+              unconfirmedLinkedStop: true,
+            });
+            return true;
+          }
+          if (!failure.final) return false;
           yield* Effect.logWarning("Workflow agent stop refused", {
             runId,
             step: name,
-            error: result.value.failure,
+            error: failure,
           });
           return true;
         }),
@@ -1413,7 +1409,6 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   });
 
   // Initial cancellation and retry sweeps must not both stop the same turn.
-  const cancelling = new Set<string>();
   const recovery = yield* Semaphore.make(1);
   const recoverCancels = recovery.withPermit(
     Effect.flatMap(store.cancelsCutShort(END_STEP), (rows) =>
@@ -1421,7 +1416,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         rows,
         (row) =>
           Effect.gen(function* () {
-            if (row.ended_at === null || cancelling.has(row.run_id)) return;
+            if (row.ended_at === null || cancelling.has(row.run_id) || ending.has(row.run_id)) {
+              return;
+            }
             const engine = byTag.get(row.engine_tag);
             if (engine !== undefined) yield* withEngine(engine.interrupt(row.run_id));
             yield* stopSteps(row.run_id);
@@ -1429,6 +1426,9 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         { discard: true, concurrency: STOP_CONCURRENCY },
       ),
     ),
+  ).pipe(
+    // A stop an update refused is still owed: the next pass tries it again.
+    Effect.catchTags({ UpdateAdmissionRefused: () => Effect.void }),
   );
   const cancelRun = Effect.fn("WorkflowEngine.cancelRun")(function* (
     row: WorkflowStore.RunRow,
@@ -1452,8 +1452,15 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
           return true;
         }),
       );
-      if (endedNow && stopNow) yield* stopSteps(runId);
-      return endedNow;
+      // The cancel is already recorded. A stop an update refused is kept for the retry sweep.
+      const stopped =
+        endedNow && stopNow
+          ? yield* stopSteps(runId).pipe(
+              Effect.as(true),
+              Effect.catchTags({ UpdateAdmissionRefused: () => Effect.succeed(false) }),
+            )
+          : true;
+      return endedNow && stopped;
     }).pipe(Effect.ensuring(Effect.sync(() => cancelling.delete(runId))));
     if (!cancelled || !stopNow) return;
     // What this run invoked was part of it.

@@ -153,9 +153,15 @@ const make = Effect.gen(function* () {
     findContaining,
     list: listRows(undefined).pipe(Effect.mapError(failed)),
     put,
-    remove: Effect.fn("TaskFolderStore.remove")(function* (root) {
-      yield* sql`DELETE FROM task_folders WHERE root = ${root}`.pipe(Effect.mapError(failed));
-    }, writing),
+    remove: Effect.fn("TaskFolderStore.remove")(
+      (root) =>
+        teardownReceipts.forget(
+          root,
+          sql`DELETE FROM task_folders WHERE root = ${root}`.pipe(Effect.asVoid),
+        ),
+      writing,
+    ),
+    teardownReceipts,
   });
 });
 

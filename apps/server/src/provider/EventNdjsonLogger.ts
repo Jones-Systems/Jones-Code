@@ -389,7 +389,7 @@ export function boundProviderEventForLogging(event: unknown): unknown {
   return summarizeProviderEvent(event);
 }
 
-const writeBatchedMessages = Effect.fnUntraced(function* (
+export const writeBatchedMessages = Effect.fnUntraced(function* (
   sink: AsyncFileSink,
   records: ReadonlyArray<PendingRecord>,
   maxBytes: number,

@@ -223,6 +223,14 @@ import {
   taskPrompt,
 } from "./delegatedTaskModes.ts";
 import {
+  checkAutoAccountRuntimeCeiling,
+  existingAccountRoutingWorkspaceRequired,
+  localAccountRoutingRequired,
+  makeMcpAutoAccountSelector,
+  type CapabilitiesResult,
+  type DelegateTaskInput,
+} from "../jones/mcp/accountRouting.ts";
+import {
   assertTargetWithinLimits,
   isLiveCallerShell,
   readableDelegatedTaskId,
@@ -265,7 +273,7 @@ const THREAD_READ_ITEM_ATTACHMENT_MAX_BYTES = THREAD_READ_RESULT_MAX_BYTES / 4;
 const titleGraphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function promptTitle(prompt: string): string {
-  const line = prompt.split(/[\r\n\u2028\u2029]/, 1)[0]?.trim() ?? "";
+  const line = firstLineTitle(prompt) ?? "";
   if (line.length <= 80) return line;
   // Cut between grapheme clusters so a flag or joined emoji is never left half drawn.
   let title = "";
@@ -2076,17 +2084,15 @@ const make = Effect.gen(function* () {
       input.target?.options,
       optionCatalogModel,
     );
-    if (input.skipAgentModeRefusal !== true) {
-      yield* refuseAgentModePick({
-        callerRuntimeMode: input.parent.thread.runtimeMode,
-        picked: requestedOptions,
-        descriptors: descriptors ?? [],
-        held:
-          instanceId === input.parent.thread.modelSelection.instanceId
-            ? input.parent.thread.modelSelection.options
-            : undefined,
-      });
-    }
+    yield* refuseAgentModePick({
+      callerRuntimeMode: input.parent.thread.runtimeMode,
+      picked: requestedOptions,
+      descriptors: descriptors ?? [],
+      held:
+        instanceId === input.parent.thread.modelSelection.instanceId
+          ? input.parent.thread.modelSelection.options
+          : undefined,
+    });
 
     const inheritsOptions =
       input.inheritOptions !== false &&
@@ -3622,94 +3628,6 @@ const make = Effect.gen(function* () {
         parentThreadId: scope.thread.threadId,
         clientRequestId: scope.registryIssued ? input.clientRequestId : undefined,
       });
-      const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
-      const target = yield* resolveTargetRechecking({
-        parent,
-        target: input.target,
-        providers,
-        cwd: yield* parentWorkspaceCwd(parent),
-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
-      });
-      const runtimeMode = yield* resolveRuntimeMode(
-        parent.thread.runtimeMode,
-        input.runtimeMode,
-        target,
-      );
-      const interactionMode = yield* resolveInteractionMode(
-        parent.thread.interactionMode,
-        input.interactionMode,
-      );
-      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
-      if (
-        input.isolation === "worktree" &&
-        !isRetryOfAcceptedDelegation &&
-        (yield* threadLaunch.isNonGitProject(parent.thread.projectId))
-      ) {
-        const repositories = yield* threadLaunch
-          .childWorktreeRepositories({
-            projectId: parent.thread.projectId,
-            parentWorktreePath: parent.thread.worktreePath,
-          })
-          .pipe(
-            Effect.mapError((error) =>
-              failure(
-                "invalid_request",
-                `${error.detail} Use isolation "shared" to work in the parent's folder.`,
-              ),
-            ),
-          );
-        // A plain project folder has no commit of its own: each repository starts from the
-        // parent's branch where it has it, and `HEAD` leaves it on its default branch.
-        workspaceStrategy = {
-          type: "worktree",
-          baseRef: parent.thread.branch ?? "HEAD",
-          ...(repositories === undefined ? {} : { repositories }),
-        };
-      } else if (input.isolation === "worktree" && !isRetryOfAcceptedDelegation) {
-        const project = yield* requireProject(parent.thread.projectId);
-        const base = yield* gitDriver
-          .resolveCommit({
-            cwd: parent.thread.worktreePath ?? project.workspaceRoot,
-            revision: "HEAD",
-          })
-          .pipe(
-            Effect.mapError(() =>
-              failure("invalid_request", "Unable to resolve the parent checkout commit."),
-            ),
-          );
-        // Launch preparation creates the worktree from the project root, so a
-        // parent checkout in another repository (such as a Git folder inside
-        // Scratch) would hand it a commit it cannot find.
-        if (parent.thread.worktreePath !== null) {
-          yield* gitDriver
-            .resolveCommit({ cwd: project.workspaceRoot, revision: base.commitSha })
-            .pipe(
-              Effect.mapError(() =>
-                failure(
-                  "invalid_request",
-                  `Isolation "worktree" creates the child checkout in project "${project.title}" (${project.workspaceRoot}), which does not contain the parent checkout's commit. Use isolation "shared" to work in the parent's checkout.`,
-                ),
-              ),
-            );
-        }
-        // Other repositories in the project can only match a branch name, so name the
-        // parent's branch when it still points at the parent's commit.
-        const branch = parent.thread.branch;
-        const branchAtBase =
-          branch !== null &&
-          (yield* gitDriver
-            .resolveCommit({ cwd: project.workspaceRoot, revision: `refs/heads/${branch}` })
-            .pipe(
-              Effect.map((resolved) => resolved.commitSha === base.commitSha),
-              Effect.orElseSucceed(() => false),
-            ));
-        workspaceStrategy = {
-          type: "worktree",
-          baseRef: branchAtBase ? branch : base.commitSha,
-          startFromOrigin: false,
-        };
-      }
       const parentNodeId = parentRun.rootNodeId;
       const prepareDispatch = Effect.fn("OrchestratorMcpService.prepareDelegateDispatch")(
         function* () {
@@ -3808,8 +3726,26 @@ const make = Effect.gen(function* () {
                     )
                 : null;
             if (recorded === null && (yield* threadLaunch.isNonGitProject(project.id))) {
-              // A plain project folder leaves each repository on its default branch.
-              workspaceStrategy = { type: "worktree", baseRef: "HEAD" };
+              const repositories = yield* threadLaunch
+                .childWorktreeRepositories({
+                  projectId: parent.thread.projectId,
+                  parentWorktreePath: parent.thread.worktreePath,
+                })
+                .pipe(
+                  Effect.mapError((error) =>
+                    failure(
+                      "invalid_request",
+                      `${error.detail} Use isolation "shared" to work in the parent's folder.`,
+                    ),
+                  ),
+                );
+              // A plain project folder has no commit of its own: each repository starts from the
+              // parent's branch where it has it, and `HEAD` leaves it on its default branch.
+              workspaceStrategy = {
+                type: "worktree",
+                baseRef: parent.thread.branch ?? "HEAD",
+                ...(repositories === undefined ? {} : { repositories }),
+              };
             } else {
               const base =
                 recorded === null
@@ -4753,17 +4689,19 @@ const make = Effect.gen(function* () {
         .toSorted((left, right) => right.ordinal - left.ordinal)
         .slice(0, runLimit)
         .map((run) => threadRun(target, run));
-      const { items, start } = timelineItemsWithinBudget(
-        {
-          thread,
-          recentRuns,
-          nextPosition: null,
-          hasMore: false,
-          earlierPosition: null,
-          note: THREAD_READ_TRUNCATED_NOTE,
-        },
-        timeline.items.map((row) => ({
-          row,
+      let items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>;
+      let start: number;
+      const rows = timeline.items.map((row) => ({ row, messagesByThreadId, cancellations }));
+      if (input.contentEvidence !== undefined) {
+        const rendered = rows.map((row) =>
+          timelineItem({ ...row, maxChars: Number.MAX_SAFE_INTEGER }),
+        );
+        const offset = input.itemId === undefined ? 0 : (input.textOffset ?? 0);
+        const admission = admitThreadEvidencePage({
+          items: rendered.map((item) => ({
+            ...item,
+            text: item.text === null ? null : item.text.slice(offset),
+          })),
           maxChars,
           newestFirst,
           budgetBytes: Math.max(
@@ -4776,6 +4714,7 @@ const make = Effect.gen(function* () {
                 nextPosition: null,
                 hasMore: false,
                 earlierPosition: null,
+                note: THREAD_READ_TRUNCATED_NOTE,
               }),
           ),
         });
@@ -4792,7 +4731,14 @@ const make = Effect.gen(function* () {
         items = prepared.success;
       } else {
         const ordinaryPage = timelineItemsWithinBudget(
-          { thread, recentRuns, nextPosition: null, hasMore: false, earlierPosition: null },
+          {
+            thread,
+            recentRuns,
+            nextPosition: null,
+            hasMore: false,
+            earlierPosition: null,
+            note: THREAD_READ_TRUNCATED_NOTE,
+          },
           rows.map((row) => ({
             ...row,
             maxChars,
@@ -5287,7 +5233,9 @@ const make = Effect.gen(function* () {
             reason,
           });
           // A retry with the same clientRequestId repeats only the stops that failed.
+          // Use the original Stop's acceptance when a retry repeats the fan-out.
           yield* threadManagement.stopDelegatedTasks({
+            acceptedStop: true,
             threadId: input.threadId,
             commandId,
             reason,

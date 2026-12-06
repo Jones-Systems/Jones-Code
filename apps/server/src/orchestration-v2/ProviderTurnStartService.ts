@@ -1,4 +1,65 @@
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
+import { isWriterRetirementWaitExpired } from "../jones/providerRetirement/admissionWait.ts";
+import { withStartFailureDiagnostic } from "../jones/provider/startFailureDiagnostics.ts";
+import { retryPrePromptStartRefusalOnce } from "../jones/provider/prePromptStartRetry.ts";
+import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
+import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as PlannedUpdateContinuity from "../jones/updates/PlannedUpdateContinuityService.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderSwitchService from "./ProviderSwitchService.ts";
+import {
+  CurrentEffectClaim,
+  EffectClaimLost,
+  findEffectClaimLost,
+  guardClaim,
+} from "../jones/workspaceLifecycle/ActiveEffectClaim.ts";
+import { WorkspaceLifecycle as WorkspaceLifecycleService } from "../jones/workspaceLifecycle/WorkspaceLifecycle.ts";
+import { withOperation } from "../jones/workspaceLifecycle/NativeOperation.ts";
+import * as WorkspaceLifecycle from "../jones/workspaceLifecycle/NativeBoundary.ts";
+import { findProviderControlOutcomeUnknown } from "@t3tools/provider-core/server/jones/providerControlOutcome";
+import { appFailureCodeFromCause } from "../jones/orchestration/appFailureReason.ts";
+import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
+import * as PreSessionFailure from "../jones/workspaceRecreation/PreSessionFailure.ts";
+import * as CheckoutRecreation from "../jones/workspaceRecreation/Runtime.ts";
+import * as CheckoutRecovery from "../jones/workspaceRecreation/Recovery.ts";
+import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
+import { buildUserInputRequestRecord } from "../jones/orchestration/userInputRequestRecord.ts";
+import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
+import * as TaskContinuationStore from "../jones/taskContinuation/TaskContinuationStore.ts";
+import { requirementFor, loadedSessionMatches } from "../jones/taskContinuation/guard.ts";
+import {
+  ExecutionSessionRevalidationError,
+  ExecutionSessionRevalidationUnavailableError,
+  prepareExecutionSession,
+} from "../jones/threadConfiguration/prepareExecutionSession.ts";
+import { isWorkModeKeepWarm, workModeProviderPrompt } from "../jones/provider/workModePrompt.ts";
+import { continuationPrompt } from "../jones/updates/continuationPrompt.ts";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import * as NativeProvider from "../jones/nativeCreation/NativeCreationProviderGuard.ts";
+import type { NativeCreationWholeOperationEvidence } from "../jones/nativeCreation/NativeCreationExecutionTypes.ts";
+import * as StartRefusals from "../jones/startRefusal/Store.ts";
+import * as RestartPreparation from "../jones/orchestration/RestartPreparation.ts";
+import * as StartAdmission from "../jones/provider/StartAdmission.ts";
+import { RequiredNativeSession } from "../jones/taskContinuation/requiredNativeSession.ts";
+import * as GoalContinuity from "../jones/goals/continuity/GoalContinuity.ts";
+import {
+  continuityAdmissionRefusal,
+  continuityRecoveryCapability,
+} from "../jones/goals/continuity/admission.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ControlAdmission from "../jones/orchestration/ControlAdmission.ts";
+import { nativeConversationMustBePreserved } from "../jones/goals/preserveGoalConversation.ts";
+import { startFailureCauseMessage } from "../jones/provider/startFailureMessage.ts";
+import {
+  CodexPendingStartStop,
+  CodexQueuedStartStop,
+} from "../jones/provider/codex/CodexLateStartRecovery.ts";
+import {
+  CodexInlineHistoryStart,
+  codexUnconfirmedStoppedRuns,
+  makeCodexHistoryDeliveryPersistence,
+  promptWasNotApplied,
+} from "../jones/provider/codex/HistoryDeliveryOutcome.ts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import {
   modelSelectionsEqual,
@@ -1571,13 +1632,29 @@ export const layer: Layer.Layer<
             itemProviderThreadId: providerThread.id,
             item: {
               type: "error",
-              title: failed.title,
-              failure: makeProviderFailure({
-                cause: failed.error,
-                message: failed.message ?? startFailureMessage(failed.error),
-                class: "provider_error",
-                code: failed.code,
-              }),
+              title:
+                unavailable !== undefined
+                  ? "Provider start could not verify its run state"
+                  : changed
+                    ? "Provider selection changed before opening"
+                    : failed.title,
+              failure:
+                unavailable !== undefined
+                  ? makeProviderFailure({
+                      class: "unknown",
+                      code: appFailureCodeFromCause(unavailable),
+                      retryable: true,
+                      message: unavailable.message,
+                    })
+                  : withStartFailureDiagnostic(
+                      makeProviderFailure({
+                        cause: failed.error,
+                        message: failed.message ?? startFailureMessage(failed.error),
+                        class: "provider_error",
+                        code: failed.code,
+                      }),
+                      failed.error,
+                    ),
             },
           });
           if (terminalStartFailure(failed.error)) return yield* Effect.fail(failed.error);
@@ -2139,40 +2216,49 @@ export const layer: Layer.Layer<
       }
       if (recreateResult.success !== undefined)
         yield* worktreeRestore.markSetupPending(recreateResult.success.worktreePath);
+      // A native-creation start never runs a setup before its provider use.
       const recreated =
-        recreateResult.success ?? (yield* worktreeRestore.pendingSetup(projection.thread));
+        recreateResult.success ??
+        (input.nativeCreationGuard === undefined
+          ? yield* worktreeRestore.pendingSetup(projection.thread)
+          : undefined);
       if (recreated !== undefined) {
         const { project, worktreePath } = recreated;
         // Opening the setup terminal takes its own workspace lease.
         return {
           worktreeSetup: Effect.gen(function* () {
-            const setupResult = yield* Effect.result(
-              worktreeRestore.runSetupOnce(
+            yield* assertAdmission(providerThread);
+            yield* captureProvenance({
+              threadId: input.threadId,
+              reason: "recreate",
+              createdBy: "system",
+              runId,
+            });
+            const setup = Effect.gen(function* () {
+              const script = yield* setupScripts.runForThread({
+                threadId: projection.thread.id,
+                projectId: project.id,
+                projectCwd: project.workspaceRoot,
                 worktreePath,
-                Effect.gen(function* () {
-                  const setup = yield* setupScripts.runForThread({
-                    threadId: projection.thread.id,
-                    projectId: project.id,
-                    projectCwd: project.workspaceRoot,
-                    worktreePath,
-                    project,
-                    observeCompletion: {},
-                  });
-                  if (setup.status === "started" && setup.completion) {
-                    if (setup.async) {
-                      yield* setup.completion.pipe(Effect.forkDetach);
-                    } else {
-                      const { exitCode } = yield* setup.completion;
-                      if (exitCode !== 0)
-                        return yield* new WorktreeSetupScriptFailedError({
-                          worktreePath,
-                          exitCode,
-                        });
-                    }
-                  }
-                  yield* worktreeRestore.setupDone(worktreePath);
+                project,
+                observeCompletion: {},
+              });
+              if (script.status === "started" && script.completion) {
+                if (script.async) {
+                  yield* script.completion.pipe(Effect.forkDetach);
+                } else {
+                  const { exitCode } = yield* script.completion;
+                  if (exitCode !== 0)
+                    return yield* new WorktreeSetupScriptFailedError({ worktreePath, exitCode });
+                }
+              }
+              yield* worktreeRestore.setupDone(worktreePath);
+            });
+            const setupResult = yield* guardClaim(
+              Effect.result(
+                worktreeRestore.runSetupOnce(worktreePath, setup, {
+                  recreated: recreateResult.success !== undefined,
                 }),
-                { recreated: recreateResult.success !== undefined },
               ),
             );
             if (setupResult._tag === "Failure") {
@@ -2585,25 +2671,45 @@ export const layer: Layer.Layer<
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
       const sessionResult = yield* Effect.result(
-        providerSessions.open({
-          threadId: projection.thread.id,
-          providerSessionId,
-          modelSelection: run.modelSelection,
-          runtimePolicy: resolvedRuntimePolicy,
-          expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
-          ...(existingSessionProjection === undefined
-            ? {}
-            : { resumeFromSession: existingSessionProjection }),
-          ...(providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread
-            ? {}
-            : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
-          ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
-            ? {}
-            : {
-                initialProviderItemIdentityVersion:
-                  providerThread.nativeMetadata.itemIdentityVersion,
-              }),
-        }),
+        keepWarm && !plannedWorkResume
+          ? providerSessions.get(providerSessionId).pipe(
+              Effect.flatMap((live) =>
+                Option.isSome(live) && providerThread.nativeThreadRef !== null
+                  ? Effect.succeed(live.value)
+                  : Effect.fail(
+                      new ProviderSessionManager.ProviderSessionOpenError({
+                        instanceId: run.providerInstanceId,
+                        providerSessionId,
+                        cause: "Keep-warm requires the existing live provider conversation.",
+                      }),
+                    ),
+              ),
+            )
+          : providerSessions.open({
+              threadId: projection.thread.id,
+              providerSessionId,
+              revalidateStartAdmission: admitOpen(),
+              expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
+              ...(capturedAdmission.nativeCreationGuard === undefined
+                ? {}
+                : {
+                    nativeCreationGuard: capturedAdmission.nativeCreationGuard,
+                  }),
+              modelSelection: run.modelSelection,
+              runtimePolicy: resolvedRuntimePolicy,
+              ...(existingSessionProjection === undefined
+                ? {}
+                : { resumeFromSession: existingSessionProjection }),
+              ...(providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread
+                ? {}
+                : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
+              ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+                ? {}
+                : {
+                    initialProviderItemIdentityVersion:
+                      providerThread.nativeMetadata.itemIdentityVersion,
+                  }),
+            }),
       );
       if (sessionResult._tag === "Failure") {
         const failure = sessionResult.failure;
@@ -2612,7 +2718,14 @@ export const layer: Layer.Layer<
           isProviderAdapterOpenSessionError(failure.cause) &&
           failure.cause.requiresSignIn === true;
         const workspaceMissing = failure._tag === "ProviderWorkspaceMissingError";
-        if (input.willRetry === true && !requiresSignIn && !workspaceMissing) return yield* failure;
+        if (
+          input.willRetry === true &&
+          !requiresSignIn &&
+          !workspaceMissing &&
+          findSteerFailure(failure) === undefined &&
+          !terminalStartFailure(failure)
+        )
+          return yield* failure;
         yield* settleStartFailure({
           signal: "provider-session-open-failure",
           title: "Provider session failed to open",
@@ -3287,6 +3400,7 @@ export const layer: Layer.Layer<
                   ...(sourceProviderTurn === undefined
                     ? {}
                     : { providerTurnId: sourceProviderTurn.id }),
+                  ...(sourceMessage === undefined ? {} : { message: sourceMessage }),
                 })
                 .pipe(
                   Effect.provideService(ProviderSessionManager.CurrentForkRecording, {
@@ -3298,14 +3412,6 @@ export const layer: Layer.Layer<
                     },
                   }),
                 ),
-                targetThreadId: projection.thread.id,
-                modelSelection: run.modelSelection,
-                runtimePolicy: resolvedRuntimePolicy,
-                ...(sourceProviderTurn === undefined
-                  ? {}
-                  : { providerTurnId: sourceProviderTurn.id }),
-                ...(sourceMessage === undefined ? {} : { message: sourceMessage }),
-              }),
             );
             if (forked._tag === "Success") {
               yield* validateForkLoad(forked.success, false);

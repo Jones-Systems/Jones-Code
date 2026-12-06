@@ -50,6 +50,7 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import * as PullRequestsHandlers from "./handlers.ts";
 import { PullRequestsToolkit } from "./tools.ts";
+import { listThreadPullRequests } from "./handlers.ts";
 
 const PROJECT_ID = ProjectId.make("project-1");
 const THREAD_ID = ThreadId.make("thread-1");
@@ -619,6 +620,144 @@ describe("pull request toolkit handlers", () => {
   );
 });
 
+describe("listThreadPullRequests", () => {
+  it("preserves the seven-layer native order when a newly appended top refreshes stale snapshots", () => {
+    const numbers = [507, 508, 510, 512, 513, 514, 516];
+    const stored = [507, 510, 512, 513, 514, 516, 508];
+    const stack = {
+      kind: "native" as const,
+      id: "stack-509",
+      number: 509,
+      url: "https://github.com/Jones-Systems/Jones-Code/stack/509",
+      base: "main",
+      layers: numbers.map((number) => ({
+        number,
+        headBranch: `layer-${number}`,
+        state: "open" as const,
+      })),
+    };
+    const result = listThreadPullRequests({
+      pullRequests: stored.map((number) =>
+        makeLink(number, {
+          repository: "Jones-Systems/Jones-Code",
+          url: `https://github.com/Jones-Systems/Jones-Code/pull/${number}`,
+          source: "stack",
+          // PR 508 was linked last; the list pages by link time independently of stack position.
+          ...(number === 508 ? { linkedAt: "2026-08-11T00:00:00.000Z" } : {}),
+          // Only the appended top has the latest authoritative membership.
+          stack: number === 516 ? stack : { ...stack, layers: stack.layers.slice(0, -1) },
+        }),
+      ),
+    });
+    expect(result.chains).toEqual([{ kind: "native", numbers }]);
+    expect(result.pullRequests.map((entry) => entry.number)).toEqual(stored);
+    for (const [index, number] of numbers.entries()) {
+      expect(result.pullRequests.find((entry) => entry.number === number)?.stack).toEqual({
+        kind: "native",
+        position: index + 1,
+        size: numbers.length,
+      });
+    }
+  });
+
+  it("reports a native stack position for each member", () => {
+    const stack = {
+      kind: "native" as const,
+      id: "stack-1",
+      number: 1,
+      url: "https://github.com/t3tools/t3code/stack/1",
+      base: "main",
+      layers: [
+        { number: 1, headBranch: "a", state: "open" as const },
+        { number: 2, headBranch: "b", state: "open" as const },
+      ],
+    };
+    const result = listThreadPullRequests({
+      pullRequests: [
+        makeLink(2, { stack, source: "stack" }),
+        makeLink(1, { stack, source: "created" }),
+      ],
+    });
+    expect(result.pullRequests.map((entry) => [entry.number, entry.stack])).toEqual([
+      [1, { kind: "native", position: 1, size: 2 }],
+      [2, { kind: "native", position: 2, size: 2 }],
+    ]);
+    expect(result.chains).toEqual([{ kind: "native", numbers: [1, 2] }]);
+  });
+
+  it("gives pull requests built on the same one the same position", () => {
+    const result = listThreadPullRequests({
+      pullRequests: [
+        makeLink(1, { headBranch: "feat-a", baseBranch: "main" }),
+        makeLink(2, { headBranch: "feat-b", baseBranch: "feat-a" }),
+        makeLink(3, { headBranch: "feat-c", baseBranch: "feat-a" }),
+      ],
+    });
+    expect(result.pullRequests.map((entry) => [entry.number, entry.stack])).toEqual([
+      [1, { kind: "derived", position: 1, size: 3 }],
+      [2, { kind: "derived", position: 2, size: 3 }],
+      [3, { kind: "derived", position: 2, size: 3 }],
+    ]);
+    expect(result.chains).toEqual([{ kind: "derived", numbers: [1, 2, 3] }]);
+  });
+
+  it("pages a large list once through, with each page's stacks whole", () => {
+    const thread = {
+      pullRequests: [
+        makeLink(1, { headBranch: "feat-a" }),
+        ...Array.from({ length: 118 }, (_, index) => makeLink(index + 2)),
+        makeLink(120, { headBranch: "feat-z", baseBranch: "feat-a" }),
+      ],
+    };
+    const pages = [listThreadPullRequests(thread)];
+    for (let next = pages[0]!.nextCursor; next !== null; next = pages.at(-1)!.nextCursor) {
+      pages.push(listThreadPullRequests(thread, next));
+    }
+    expect(pages.map((page) => page.pullRequests.length)).toEqual([50, 50, 20]);
+    expect(pages.flatMap((page) => page.pullRequests.map((entry) => entry.number))).toEqual(
+      Array.from({ length: 120 }, (_, index) => index + 1),
+    );
+    const stack = { kind: "derived", numbers: [1, 120] };
+    expect(pages.map((page) => page.chains.length)).toEqual([50, 50, 20]);
+    expect(pages.map((page) => page.chains.filter((chain) => chain.numbers.length > 1))).toEqual([
+      [stack],
+      [],
+      [stack],
+    ]);
+
+    // Unlinking the first page must not shift the cursor past PRs not yet seen.
+    const remaining = { pullRequests: thread.pullRequests.slice(50) };
+    expect(
+      listThreadPullRequests(remaining, pages[0]!.nextCursor!).pullRequests.map(
+        (entry) => entry.number,
+      ),
+    ).toEqual(Array.from({ length: 50 }, (_, index) => index + 51));
+  });
+
+  it("filters by state before paging, counting a PR with no known state as open", () => {
+    const merged = (number: number) => {
+      const link = makeLink(number, { headBranch: `feat-${number}` });
+      return { ...link, snapshot: { ...link.snapshot!, state: "merged" as const } };
+    };
+    const thread = {
+      pullRequests: [
+        ...Array.from({ length: 50 }, (_, index) => merged(index + 1)),
+        ...Array.from({ length: 10 }, (_, index) => makeLink(index + 51)),
+      ],
+    };
+    const open = listThreadPullRequests(thread, undefined, ["open"]);
+    expect(open.pullRequests.map((entry) => entry.number)).toEqual(
+      Array.from({ length: 10 }, (_, index) => index + 51),
+    );
+    expect(open.nextCursor).toBeNull();
+    expect(listThreadPullRequests(thread, undefined, ["merged"]).nextCursor).toBeNull();
+    const unfiltered = listThreadPullRequests(thread);
+    expect(unfiltered.pullRequests).toHaveLength(50);
+    expect(unfiltered.nextCursor).not.toBeNull();
+    expect(listThreadPullRequests(thread, undefined, [])).toEqual(unfiltered);
+  });
+});
+
 describe("pull request guide tools", () => {
   it.effect(
     "writes guides through the project whose checkout is each pull request's repository",
@@ -793,6 +932,175 @@ describe("source control tools", () => {
       expect(commentsOnly.conversation?.truncated).toBe(false);
       const threadsOnly = yield* harness.call("pull_request_read", { include: ["threads"] });
       expect(threadsOnly.conversation?.truncated).toBe(true);
+    }),
+  );
+
+  it.effect("reads the detail through the thread's checkout", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: branchThread,
+        pullRequests: { activity: () => Effect.succeed(activity) },
+        git: {
+          pullRequestDetail: ({ cwd }) =>
+            Effect.succeed({ ...detail, headSha: cwd === "/workspace/worktree" ? "def456" : "" }),
+        },
+      });
+      expect((yield* harness.call("pull_request_read", {})).headSha).toBe("def456");
+    }),
+  );
+
+  it.effect("reads and lists PRs for a read-only linked caller without a local caller thread", () =>
+    Effect.gen(function* () {
+      const project = makeProject();
+      const scope: McpInvocationContext.McpInvocationScope = {
+        ...invocation(["pull-requests"]),
+        thread: undefined,
+        requestNamespace: "client:linked-reader",
+        client: {
+          sessionId: "linked-reader",
+          label: "Peer",
+          access: "read-only",
+          linked: true,
+        },
+      };
+      const lookups: Array<[string, string | undefined]> = [];
+      const listed: Array<Parameters<PullRequestService.PullRequestService["Service"]["list"]>[0]> =
+        [];
+      const details: Array<Parameters<GitManager.GitManager["Service"]["pullRequestDetail"]>[0]> =
+        [];
+      const harness = yield* makeHarness({
+        scope,
+        thread: branchThread,
+        pullRequests: {
+          addressedRepository: (repository, host) =>
+            Effect.sync(() => {
+              lookups.push([repository, host]);
+              return repository === "t3tools/t3code" &&
+                (host === undefined || host === "github.com")
+                ? { project, host: "github.com" }
+                : undefined;
+            }),
+          activity: () =>
+            Effect.succeed({
+              ...activity,
+              commentCount: 1,
+              comments: [
+                {
+                  id: "comment",
+                  kind: "issue-comment",
+                  author: null,
+                  body: "A PR comment",
+                  createdAt: "2026-11-01T00:00:00Z",
+                  url: null,
+                  path: null,
+                  reviewState: null,
+                },
+              ],
+            }),
+          diff: () =>
+            Effect.succeed({ patch: "+const value = 1;", truncated: false, nextCursor: null }),
+          list: (input) =>
+            Effect.sync((): PullRequestListResult => {
+              listed.push(input);
+              return {
+                viewers: {},
+                providers: [],
+                entries: [
+                  {
+                    host: "github.com",
+                    repository: "t3tools/t3code",
+                    projectId: PROJECT_ID,
+                    projectTitle: project.title,
+                    provider: SourceControlProviderKind.make("github"),
+                    number: 42,
+                    title: detail.title,
+                    url: "https://github.com/t3tools/t3code/pull/42",
+                    author: null,
+                    headBranch: detail.headBranch,
+                    baseBranch: detail.baseBranch,
+                    state: "open",
+                    isDraft: false,
+                    mergeability: detail.mergeability,
+                    additions: detail.additions,
+                    deletions: detail.deletions,
+                    createdAt: "2026-11-01T00:00:00Z",
+                    updatedAt: "2026-11-01T00:00:00Z",
+                    viewerReviewRequested: false,
+                    labels: [],
+                  },
+                ],
+                errors: [],
+                truncated: false,
+                nextCursors: {},
+              };
+            }),
+        },
+        git: {
+          pullRequestDetail: (input) =>
+            Effect.sync(() => {
+              details.push(input);
+              return detail;
+            }),
+        },
+      });
+      const result = yield* harness.call("pull_request_read", {
+        environmentId: scope.environmentId,
+        repository: "t3tools/t3code",
+        number: 42,
+        include: ["body", "checks", "threads", "comments", "diff"],
+      });
+      expect(result).toMatchObject({
+        host: "github.com",
+        number: 42,
+        body: detail.body,
+        checkRuns: detail.checks,
+        conversation: {
+          reviewThreads: [{ id: "open-thread" }],
+          comments: [{ id: "comment", body: "A PR comment" }],
+        },
+        diff: { patch: "+const value = 1;" },
+      });
+      expect(yield* harness.call("pull_request_read", { threadId: THREAD_ID })).toMatchObject({
+        number: 42,
+      });
+      expect(details.map(({ cwd }) => cwd)).toEqual(["/workspace/project", "/workspace/worktree"]);
+
+      expect(
+        yield* harness.call("pull_request_list", {
+          environmentId: scope.environmentId,
+          repository: "t3tools/t3code",
+          host: "github.com",
+        }),
+      ).toMatchObject({ pullRequests: [{ number: 42 }] });
+      expect(yield* harness.call("pull_request_list", { threadId: THREAD_ID })).toMatchObject({
+        pullRequests: [{ number: 42 }],
+      });
+      expect(listed).toMatchObject([
+        { projectId: PROJECT_ID, repository: "t3tools/t3code", host: "github.com" },
+        { projectId: PROJECT_ID },
+      ]);
+
+      const missing = yield* harness
+        .call("pull_request_read", {
+          repository: "t3tools/t3code",
+          number: 42,
+          host: "unknown.example",
+        })
+        .pipe(Effect.flip);
+      expect(missing._tag).toBe("PullRequestProjectNotFoundError");
+      const denied = yield* harness
+        .call("pull_request_list", { repository: "t3tools/t3code" }, [])
+        .pipe(Effect.flip);
+      expect(denied._tag).toBe("McpCapabilityUnavailableError");
+      expect(lookups).toEqual([
+        ["t3tools/t3code", undefined],
+        ["t3tools/t3code", "github.com"],
+        ["t3tools/t3code", "unknown.example"],
+      ]);
+      const write = yield* harness
+        .call("pull_request_respond", { body: "No write" })
+        .pipe(Effect.flip);
+      expect(write).toMatchObject({ code: "capability_denied" });
     }),
   );
 

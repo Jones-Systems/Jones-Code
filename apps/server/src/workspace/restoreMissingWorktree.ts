@@ -541,7 +541,8 @@ export const makePrepareTerminalLaunch = Effect.fn(
     ) {
       return { input, recover: TerminalCwdRecovery.defaultValue() };
     }
-    const recover = (error: TerminalCwdNotFoundError) =>
+    // The terminal holds the worktree's workspace lease while it restores, so this takes none.
+    const restore = (error: TerminalCwdNotFoundError) =>
       worktreeRestore.restoreLeased(thread).pipe(
         Effect.catch((cause) =>
           Effect.logWarning("failed to recreate missing worktree", {

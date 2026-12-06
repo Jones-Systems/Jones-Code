@@ -134,6 +134,23 @@ const layerTest = McpHttpServer.layerPreviewToolkit.pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-test-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
+const layerPullRequestsTest = McpHttpServer.layerPullRequestsToolkit.pipe(
+  Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+  Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
+  Layer.provide(
+    Layer.mergeAll(
+      Layer.mock(ProjectService.ProjectService)({}),
+      Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
+      Layer.mock(PullRequestService.PullRequestService)({}),
+      Layer.mock(Orchestrator.OrchestratorV2)(unusedCorePorts),
+      Layer.mock(ProjectionStore.ProjectionStoreV2)({}),
+      Layer.mock(GitManager.GitManager)({}),
+      ServerSettings.layerTest(),
+      NodeServices.layer,
+      NodeCrypto.layer,
+    ),
+  ),
+);
 
 const snapshotResult = {
   url: "http://example.test/",
@@ -597,6 +614,91 @@ it.effect(
       ]);
     }).pipe(Effect.provide(layerRecordingTools(calls)));
   },
+);
+
+it.effect.each(["limit", "runLimit", "maxCharsPerItem"])(
+  "still rejects a t3_thread_read %s below its minimum",
+  (field) => {
+    const calls: Array<unknown> = [];
+    return Effect.gen(function* () {
+      // Zero is a different request than one item, so it fails rather than answering another question.
+      const rejected = yield* callTool("t3_thread_read", {
+        threadId: "thread-below-minimum",
+        [field]: 0,
+      }).pipe(Effect.flip);
+
+      expect(String(rejected)).toContain("greater than or equal to 1");
+      expect(calls).toEqual([]);
+    }).pipe(Effect.provide(layerRecordingTools(calls)));
+  },
+);
+
+const clampedListLimits = [
+  { tool: "t3_thread_list", input: { allProjects: true }, maximum: 100 },
+  { tool: "t3_project_list", input: {}, maximum: 100 },
+  { tool: "t3_queue", input: { action: "list" }, maximum: 100 },
+  { tool: "t3_preview_list", input: {}, maximum: 50 },
+];
+
+it.effect.each(clampedListLimits)(
+  "clamps a $tool limit above its maximum instead of rejecting the call",
+  ({ tool, input, maximum }) => {
+    const calls: Array<unknown> = [];
+    return Effect.gen(function* () {
+      yield* callTool(tool, { ...input, limit: maximum * 2 });
+      yield* callTool(tool, { ...input, limit: 7 });
+
+      expect(calls).toEqual([
+        { ...input, limit: maximum },
+        { ...input, limit: 7 },
+      ]);
+    }).pipe(Effect.provide(layerRecordingTools(calls)));
+  },
+);
+
+it("preserves Jones child ownership and independent review routing", () => {
+  const description = OrchestratorToolkit.tools.delegate_task.description ?? "";
+  expect(description).toContain("T3-owned child agent/subagent of THIS thread");
+  expect(description).toContain("without copying parent conversation history");
+  expect(description).toContain("own provider session and backing thread");
+  expect(description).toContain(
+    "For every independent T3 delegated review round, call delegate_task again",
+  );
+  expect(description).toContain("childThreadId is backing storage, not the target");
+  expect(description).toContain("another delegated review round through t3_thread_send");
+  expect(description).toContain("end the turn instead of polling or spawning watchers");
+});
+
+it.effect(
+  "registers the pull request toolkit and surfaces a missing capability as a tool error",
+  () =>
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      const names = server.tools.map(({ tool }) => tool.name);
+      expect(names).toEqual(
+        expect.arrayContaining([
+          "link_pull_request",
+          "unlink_pull_request",
+          "list_thread_pull_requests",
+        ]),
+      );
+      const linkTool = server.tools.find(({ tool }) => tool.name === "link_pull_request");
+      expect(linkTool?.tool.annotations?.idempotentHint).toBe(true);
+      expect(linkTool?.tool.annotations?.openWorldHint).toBe(false);
+      expect(linkTool?.tool.description).toContain("Link a PR to this thread");
+      expect(linkTool?.tool.description).toContain("settles the thread on merge");
+
+      const denied = yield* server
+        .callTool({ name: "list_thread_pull_requests", arguments: {} })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(denied.isError).toBe(true);
+      expect(denied.content).toEqual([
+        { type: "text", text: "MCP credential does not grant the pull-requests capability." },
+      ]);
+    }).pipe(Effect.provide(layerPullRequestsTest)),
 );
 
 it.effect("bounds large ARIA trees without dropping every server locator", () =>
@@ -1678,7 +1780,7 @@ it.effect(
               }),
               Layer.mock(GitManager.GitManager)({}),
               Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
-              Layer.mock(Orchestrator.OrchestratorV2)({}),
+              Layer.mock(Orchestrator.OrchestratorV2)(unusedCorePorts),
               Layer.mock(ProjectionStore.ProjectionStoreV2)({
                 getThreadShell: (threadId) =>
                   Effect.succeed({
@@ -1795,7 +1897,7 @@ it.effect("admits an MCP request while the thread's forge lookup has not answere
             }),
             Layer.mock(GitManager.GitManager)({}),
             Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
-            Layer.mock(Orchestrator.OrchestratorV2)({}),
+            Layer.mock(Orchestrator.OrchestratorV2)(unusedCorePorts),
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThreadShell: () =>
                 Effect.succeed({ projectId: ProjectId.make("project-1") } as never),

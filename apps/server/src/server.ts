@@ -1069,7 +1069,7 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerStaticAndDevRoute,
     Ws.layer,
     speechStreamRouteLayer,
-  ),
+  ).pipe(Layer.provide(WorkstreamFleet.workerLayer)),
   McpGatewayHttp.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -1082,7 +1082,8 @@ const layerMakeRoutes = Layer.mergeAll(
       ),
     ),
   ),
-  McpHttpServer.layer.pipe(
+  JonesHttp.remoteAdmissionResumeLayer.pipe(
+    Layer.provideMerge(McpHttpServer.layer),
     Layer.provide(ProviderAdapterRegistry.layerFromProviderInstanceRegistry),
     Layer.provide(McpOAuth.layerMcpClientAuthenticator),
     Layer.provide(ProjectionStoreV2.layer),
@@ -1637,6 +1638,9 @@ const layerMakeServer = Layer.unwrap(
       ),
       Layer.provideMerge(AgentMcpServers.layer),
       Layer.provideMerge(McpServerIcons.layer),
+      Layer.provide(layerUpdateAdmission),
+      Layer.provide(Layer.succeed(ServerOwnership.ServerOwnershipLifetime, ownership.lifetime)),
+      Layer.provide(DependencyChanges.layer),
       Layer.provideMerge(
         McpSessionRegistry.layer.pipe(
           Layer.provide(ServerEnvironment.layer.pipe(Layer.provide(ServerSecretStore.layer))),

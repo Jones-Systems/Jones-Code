@@ -1,26 +1,25 @@
 import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { assert, it } from "@effect/vitest";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { assert, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
-import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as TestClock from "effect/testing/TestClock";
-
 import WorkflowAgentJournalMigration from "../jones/persistence/Migrations/167_JonesWorkflowAgentJournal.ts";
-import * as PeerLinks from "../peer/PeerLinks.ts";
-import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
-import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { settleTurn } from "./workflowAgent.ts";
@@ -214,6 +213,19 @@ const page = (
   hasMore,
   nextPosition: items.at(-1)?.position ?? null,
 });
+const readReply = (...pages: ReadonlyArray<unknown>) => {
+  const there = peer({
+    t3_thread_launch: [launched],
+    t3_thread_wait: [{ ...waited, timedOut: false }],
+    t3_thread_read: [run("completed"), ...pages],
+  });
+  return Effect.gen(function* () {
+    const result = yield* launchAndRead().pipe(Effect.provide(there.layer));
+    assert.isTrue(there.calls.every((call) => call.expectedGeneration === "generation-1"));
+    return { result, reads: there.calls.slice(3).map((call) => call.arguments) };
+  });
+};
+const messageRead = { threadId: "thread-1", view: "messages", limit: 100 };
 
 it.effect("starts a thread there by the project's folder, with the step's key as the request", () =>
   Effect.gen(function* () {
@@ -697,6 +709,79 @@ it.effect("waits in pieces, rides out a dropped route, and returns the output an
     assert.equal(there.calls.filter((call) => call.tool === "t3_thread_wait").length, 3);
     assert.isTrue(there.calls.every((call) => call.expectedGeneration === "generation-1"));
   }),
+);
+
+it.effect("returns the whole last reply from an older page of a linked thread", () =>
+  Effect.gen(function* () {
+    const later = {
+      ...assistant(4, "turn-1", "Latest "),
+      textTruncated: true,
+      nextTextOffset: 7,
+    };
+    const { result, reads } = yield* readReply(
+      page([assistant(9, "turn-3", "newest turn")], 9),
+      page([assistant(6, "turn-2", "another turn")], 6, true),
+      page([assistant(3, "turn-1", "earlier draft"), later], 3, true),
+      page([{ ...later, text: "complete reply", textTruncated: false }]),
+    );
+    assert.deepStrictEqual(result, {
+      ending: "completed",
+      detail: "",
+      reply: "Latest complete reply",
+    });
+    assert.deepStrictEqual(reads, [
+      messageRead,
+      { ...messageRead, beforePosition: 9 },
+      { ...messageRead, beforePosition: 6 },
+      { threadId: "thread-1", itemId: "item-4", textOffset: 7, maxCharsPerItem: 50_000 },
+    ]);
+  }),
+);
+
+it.effect("keeps the latest matching reply when paging a legacy peer forward", () =>
+  Effect.gen(function* () {
+    for (const earlierPosition of [undefined, null]) {
+      const { result, reads } = yield* readReply(
+        page([assistant(2, "turn-1", "draft")], earlierPosition, true),
+        page([assistant(4, "turn-1", "final")], earlierPosition, true),
+        page([assistant(6, "turn-2", "other turn")], earlierPosition),
+      );
+      assert.strictEqual(result.reply, "final");
+      assert.deepStrictEqual(reads, [
+        messageRead,
+        { ...messageRead, afterPosition: 2 },
+        { ...messageRead, afterPosition: 4 },
+      ]);
+    }
+  }),
+);
+
+it.effect("keeps the reply when a legacy peer's forward cursor stops advancing", () =>
+  Effect.gen(function* () {
+    for (const position of [2, 1]) {
+      const { result, reads } = yield* readReply(
+        page([assistant(2, "turn-1", "Done.")], undefined, true),
+        page([assistant(position, "turn-2", "other turn")], undefined, true),
+      );
+      assert.strictEqual(result.reply, "Done.");
+      assert.deepStrictEqual(reads, [messageRead, { ...messageRead, afterPosition: 2 }]);
+    }
+  }),
+);
+
+it.effect(
+  "returns an empty reply when older pages are exhausted or their cursor stops advancing",
+  () =>
+    Effect.gen(function* () {
+      for (const earlierPosition of [null, 3, 4]) {
+        const { result, reads } = yield* readReply(
+          page([assistant(3, "turn-2", "other turn")], 3),
+          page([assistant(1, "turn-0", "another turn")], earlierPosition, true),
+        );
+        assert.deepStrictEqual(result, { ending: "completed", detail: "", reply: "" });
+        assert.deepStrictEqual(reads, [messageRead, { ...messageRead, beforePosition: 3 }]);
+      }
+    }),
 );
 
 it.effect("a restarted turn there gives the result of the turn that continued it", () =>

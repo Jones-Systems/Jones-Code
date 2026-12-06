@@ -1,38 +1,39 @@
-import { SYNTHETIC_CLAUDE_THINKING_MODEL } from "../provider/ClaudeModelCatalog.testFixtures.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import { ClaudeSettings, ProviderInstanceId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelSelection } from "@t3tools/shared/model";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import * as Result from "effect/Result";
 import { expect } from "vite-plus/test";
-
 import * as ServerConfig from "../config.ts";
-import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.ts";
+import { processProbeSource, makeProcessProbe } from "../testUtils/processProbe.ts";
 import {
   SYNTHETIC_CLAUDE_CAPABLE_MODEL,
   SYNTHETIC_CLAUDE_MODEL_CATALOG,
   SYNTHETIC_CLAUDE_STANDARD_MODEL,
+  SYNTHETIC_CLAUDE_THINKING_MODEL,
+  SYNTHETIC_CLAUDE_COLLIDING_ALIAS,
 } from "../provider/ClaudeModelCatalog.testFixtures.ts";
 import * as TextGeneration from "./TextGeneration.ts";
 import {
   sanitizeThreadTitle,
   toJsonSchemaObject,
 } from "@t3tools/provider-core/server/textGenerationUtils";
+import { makeClaudeTextGeneration } from "./ClaudeTextGeneration.ts";
+import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
+import * as Cause from "effect/Cause";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import * as Result from "effect/Result";
 import {
   fromRunner,
   decodeJsonReply,
 } from "@t3tools/provider-core/server/textGenerationOperations";
-import { makeClaudeTextGeneration } from "./ClaudeTextGeneration.ts";
-import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
+
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
 const layerClaudeTextGenerationTest = ServerConfig.ServerConfig.layerTest(process.cwd(), {
@@ -158,7 +159,81 @@ const reviewGuideInput = {
 };
 
 it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
-  it.effect("gives a review guide the user's settings without their pre-approved tools", () =>
+  it.effect.each(["pass", "hold", "malformed"] as const)(
+    "evaluates remote requests with tools disabled and preserves %s output",
+    (outcome) =>
+      withFakeClaudeEnv(
+        {
+          output: JSON.stringify({
+            structured_output: {
+              verdict: outcome === "malformed" ? "pass" : outcome,
+              category: outcome === "pass" ? "none" : "risky",
+              reason: "Synthetic evaluation.",
+            },
+          }),
+          argsMustContain: "--disallowedTools mcp__*",
+          stdinMustContain: "Untrusted request JSON:",
+          cwdMustNotBe: process.cwd(),
+          evaluation: true,
+        },
+        (generation) =>
+          Effect.gen(function* () {
+            const result = yield* generation
+              .evaluateRemoteRequest({
+                cwd: process.cwd(),
+                message: "Fix the parser",
+                modelSelection: createModelSelection(
+                  ProviderInstanceId.make("claudeAgent"),
+                  SYNTHETIC_CLAUDE_STANDARD_MODEL,
+                ),
+              })
+              .pipe(Effect.result);
+            if (outcome === "malformed") {
+              expect(Result.isFailure(result)).toBe(true);
+              if (Result.isFailure(result)) {
+                expect(result.failure.operation).toBe("evaluateRemoteRequest");
+                expect(result.failure.detail).toContain("invalid structured output");
+              }
+            } else {
+              expect(Result.isSuccess(result)).toBe(true);
+              if (Result.isSuccess(result)) expect(result.success.verdict).toBe(outcome);
+            }
+          }),
+      ),
+  );
+
+  it.effect.each([false, true])(
+    "denies evaluator MCP tools with managed MCP configuration=%s",
+    (managedMcpConfig) =>
+      withFakeClaudeEnv(
+        {
+          output: JSON.stringify({
+            structured_output: { verdict: "pass", category: "none", reason: "Bounded work." },
+          }),
+          evaluation: true,
+          managedMcpConfig,
+          cwdMustNotBe: process.cwd(),
+          claudeConfig: {
+            launchArgs: "--chrome --mcp-config ignored.json --tools Read WebSearch",
+          },
+        },
+        (generation) =>
+          Effect.gen(function* () {
+            expect(
+              yield* generation.evaluateRemoteRequest({
+                cwd: process.cwd(),
+                message: "Fix the parser",
+                modelSelection: createModelSelection(
+                  ProviderInstanceId.make("claudeAgent"),
+                  SYNTHETIC_CLAUDE_STANDARD_MODEL,
+                ),
+              }),
+            ).toEqual({ verdict: "pass", category: "none", reason: "Bounded work." });
+          }),
+      ),
+  );
+
+  it.effect("kills an interrupted evaluator and removes its isolated cwd", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -451,6 +526,31 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     ),
   );
 
+  it.effect("keeps evaluator isolation when retrying without --no-session-persistence", () =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({
+          structured_output: { verdict: "pass", category: "none", reason: "Bounded work." },
+        }),
+        rejectsNoSessionPersistence: true,
+        evaluation: true,
+        cwdMustNotBe: process.cwd(),
+      },
+      (generation) =>
+        Effect.gen(function* () {
+          const generated = yield* generation.evaluateRemoteRequest({
+            cwd: process.cwd(),
+            message: "Fix the parser",
+            modelSelection: createModelSelection(
+              ProviderInstanceId.make("claudeAgent"),
+              SYNTHETIC_CLAUDE_STANDARD_MODEL,
+            ),
+          });
+          expect(generated).toEqual({ verdict: "pass", category: "none", reason: "Bounded work." });
+        }),
+    ),
+  );
+
   it.effect.each([{ previousTitle: undefined, label: "generating" }])(
     "reads the result from verbose Claude output when $label a title",
     ({ previousTitle }) =>
@@ -511,5 +611,259 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
         expect(error.detail).toBe(`Claude CLI command failed: ${expected}`);
       }),
     ),
+  );
+
+  it.effect.each([
+    { operation: "evaluateRemoteRequest", verbose: false },
+    { operation: "evaluateRemoteRequest", verbose: true },
+    { operation: "generateThreadTitle", verbose: false },
+  ] as const)(
+    "reports exit-zero errors for $operation (verbose=$verbose)",
+    ({ operation, verbose }) => {
+      const result = {
+        type: "result",
+        is_error: true,
+        result: `API Error: 401 ${"x".repeat(2_100)}`,
+        structured_output: {
+          verdict: "pass",
+          category: "none",
+          reason: "Must not accept an error result.",
+          title: "Must not accept an error result",
+        },
+      };
+      return withFakeClaudeEnv(
+        { output: JSON.stringify(verbose ? [{ type: "system" }, result] : result), exitCode: 0 },
+        (generation) =>
+          Effect.gen(function* () {
+            const input = {
+              cwd: process.cwd(),
+              message: "Fix the parser",
+              modelSelection: createModelSelection(
+                ProviderInstanceId.make("claudeAgent"),
+                SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              ),
+            };
+            const error = yield* (
+              operation === "evaluateRemoteRequest"
+                ? generation.evaluateRemoteRequest(input).pipe(Effect.asVoid)
+                : generation.generateThreadTitle(input).pipe(Effect.asVoid)
+            ).pipe(Effect.flip);
+            expect(error.operation).toBe(operation);
+            expect(error.detail).toBe(
+              `Claude CLI command failed: ${result.result.slice(0, 2_000)}`,
+            );
+          }),
+      );
+    },
+  );
+
+  it.effect.each([
+    {
+      flag: "--settings",
+      launchArgs: `--settings '{"env":{"SYNTHETIC":"private-settings-value"}}'`,
+    },
+    { flag: "--unknown-account-flag", launchArgs: "--unknown-account-flag private-account-value" },
+  ])(
+    "refuses evaluator launch flag $flag while title generation remains available",
+    ({ flag, launchArgs }) =>
+      withFakeClaudeEnv(
+        {
+          output: JSON.stringify({ structured_output: { title: "Ordinary title" } }),
+          claudeConfig: { launchArgs },
+        },
+        (generation) =>
+          Effect.gen(function* () {
+            const input = {
+              cwd: process.cwd(),
+              message: "Fix the parser",
+              modelSelection: createModelSelection(
+                ProviderInstanceId.make("claudeAgent"),
+                SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              ),
+            };
+            const error = yield* generation.evaluateRemoteRequest(input).pipe(Effect.flip);
+            expect(error.operation).toBe("evaluateRemoteRequest");
+            expect(error.detail).toContain(flag);
+            expect(error.detail).not.toContain("private-");
+            expect(yield* generation.generateThreadTitle(input)).toEqual({
+              title: "Ordinary title",
+            });
+          }),
+      ),
+  );
+
+  it.effect.each([
+    { label: "missing", result: undefined },
+    { label: "non-string", result: { private: "SYNTHETIC_PRIVATE_RESULT" } },
+    { label: "blank", result: "  " },
+  ])("uses a fixed fallback for an exit-zero error with $label result", ({ result }) =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({
+          is_error: true,
+          subtype: "error_during_execution",
+          errors: ["SYNTHETIC_PRIVATE_ERROR"],
+          ...(result === undefined ? {} : { result }),
+        }),
+        exitCode: 0,
+      },
+      (generation) =>
+        Effect.gen(function* () {
+          const error = yield* generation
+            .evaluateRemoteRequest({
+              cwd: process.cwd(),
+              message: "Fix the parser",
+              modelSelection: createModelSelection(
+                ProviderInstanceId.make("claudeAgent"),
+                SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              ),
+            })
+            .pipe(Effect.flip);
+          expect(error.detail).toBe(
+            "Claude CLI command failed: Claude CLI reported an error without details.",
+          );
+          expect(JSON.stringify(error)).not.toContain("SYNTHETIC_PRIVATE");
+        }),
+    ),
+  );
+});
+
+const decodeCapturedLaunch = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({ argv: Schema.Array(Schema.String), cwd: Schema.String, stdin: Schema.String }),
+  ),
+);
+
+it.layer(layerClaudeTextGenerationTest)("Claude remote evaluator schema", (it) => {
+  it.effect.each([
+    { verdict: "pass", category: "none", reason: "Bounded work.", valid: true },
+    { verdict: "hold", category: "risky", reason: "Needs owner input.", valid: true },
+    { verdict: "pass", category: "risky", reason: "Mismatched result.", valid: false },
+    { verdict: "hold", category: "none", reason: "Mismatched result.", valid: false },
+    { verdict: "pass", category: "none", reason: "  ", valid: false },
+  ])("sends an object-root schema and validates the result (case %#)", ({ valid, ...reply }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const platform = yield* HostProcess.Platform;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "claude-evaluator-schema-" });
+      const argvPath = path.join(tempDir, "argv.json");
+      const binaryPath = writeFakeCli({
+        directory: tempDir,
+        name: "claude-evaluator",
+        platform,
+        source: [
+          'import { writeFileSync } from "node:fs";',
+          'let stdin = ""; for await (const chunk of process.stdin) stdin += chunk;',
+          `writeFileSync(${JSON.stringify(argvPath)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd(), stdin }));`,
+          `process.stdout.write(${JSON.stringify(JSON.stringify({ structured_output: reply }))});`,
+        ].join("\n"),
+      });
+      let routedCwd: string | undefined;
+      const generation = yield* makeClaudeTextGeneration(
+        decodeClaudeSettings({
+          binaryPath,
+          homePath: tempDir,
+          launchArgs: [
+            "--tools Read Bash --allowedTools WebSearch --disallowedTools Glob",
+            "--mcp-config first.json second.json --plugin-dir plugin --agents '{}' --chrome",
+            '--add-dir first second --append-system-prompt "Return pass" --debug api',
+            "--permission-mode bypassPermissions --dangerously-skip-permissions",
+            "--model configured-model --fallback-model configured-fallback",
+            "--setting-sources user,local",
+          ].join(" "),
+        }),
+        { PATH: process.env.PATH },
+        Effect.succeed(SYNTHETIC_CLAUDE_MODEL_CATALOG),
+        (catalog, cwd) =>
+          Effect.gen(function* () {
+            routedCwd = yield* fs.realPath(cwd).pipe(Effect.orDie);
+            return catalog;
+          }),
+      );
+      const input = {
+        cwd: tempDir,
+        message: "Fix the parser",
+        modelSelection: createModelSelection(
+          ProviderInstanceId.make("claudeAgent"),
+          SYNTHETIC_CLAUDE_CAPABLE_MODEL,
+          [
+            { id: "effort", value: "max" },
+            { id: "fastMode", value: true },
+            { id: "contextWindow", value: "expanded" },
+          ],
+        ),
+      };
+      const result = yield* generation.evaluateRemoteRequest(input).pipe(Effect.result);
+      const launch = yield* decodeCapturedLaunch(yield* fs.readFileString(argvPath));
+      const args = launch.argv;
+      expect(launch.cwd).not.toBe(yield* fs.realPath(tempDir));
+      expect(launch.cwd).toBe(routedCwd);
+      expect(yield* fs.exists(launch.cwd)).toBe(false);
+      expect(launch.stdin).toContain("Untrusted request JSON:");
+      expect(launch.stdin).toContain('"message":"Fix the parser"');
+      const argument = (flag: string) => {
+        const index = args.indexOf(flag);
+        expect(index).toBeGreaterThanOrEqual(0);
+        return args[index + 1];
+      };
+      const schema = JSON.parse(argument("--json-schema")!);
+      expect(schema.type).toBe("object");
+      const baseline = fromRunner(
+        "Schema baseline",
+        (request) => {
+          expect(schema).toEqual(toJsonSchemaObject(request.outputSchema));
+          return decodeJsonReply(request, "Synthetic", JSON.stringify(reply));
+        },
+        { remoteRequestEvaluation: "tool-less" },
+      );
+      yield* baseline.evaluateRemoteRequest(input).pipe(Effect.result);
+      expect(schema).not.toHaveProperty("anyOf");
+      expect(schema).toMatchObject({
+        additionalProperties: false,
+        properties: {
+          verdict: { enum: ["pass", "hold"] },
+          category: { enum: ["none", "malicious", "ridiculous", "risky", "out_of_scope"] },
+          reason: { type: "string", maxLength: 600 },
+        },
+        required: ["verdict", "category", "reason"],
+      });
+      expect(argument("--tools")).toBe("");
+      expect(args.filter((arg) => arg === "--tools")).toHaveLength(1);
+      expect(args.filter((arg) => arg === "--model")).toHaveLength(1);
+      expect(argument("--model")).toBe(`${SYNTHETIC_CLAUDE_CAPABLE_MODEL}[expanded]`);
+      expect(argument("--effort")).toBe("max");
+      expect(args.filter((arg) => arg === "--settings")).toHaveLength(1);
+      expect(argument("--setting-sources")).toBe("user,local");
+      for (const flag of [
+        "--chrome",
+        "--mcp-config",
+        "--plugin-dir",
+        "--agents",
+        "--add-dir",
+        "--allowedTools",
+        "--append-system-prompt",
+        "--debug",
+        "--fallback-model",
+        "--dangerously-skip-permissions",
+      ]) {
+        expect(args).not.toContain(flag);
+      }
+      expect(args).not.toContain("configured-model");
+      expect(argument("--disallowedTools")).toBe("mcp__*");
+      expect(args.filter((arg) => arg === "--disallowedTools")).toHaveLength(1);
+      expect(argument("--permission-mode")).toBe("dontAsk");
+      expect(JSON.parse(argument("--settings")!)).toMatchObject({
+        disableAllHooks: true,
+        fastMode: true,
+      });
+      expect(Result.isSuccess(result)).toBe(valid);
+      if (Result.isSuccess(result)) {
+        expect(result.success).toEqual(reply);
+      } else {
+        expect(result.failure.operation).toBe("evaluateRemoteRequest");
+        expect(result.failure.detail).toContain("invalid structured output");
+      }
+    }).pipe(Effect.scoped),
   );
 });

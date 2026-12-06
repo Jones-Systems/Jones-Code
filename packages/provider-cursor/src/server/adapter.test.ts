@@ -42,7 +42,16 @@ import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { readProviderEventOrigin } from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
+import {
+  confirmProviderControlTerminalIngested,
+  findProviderControlOutcomeUnknown,
+} from "@t3tools/provider-core/server/jones/providerControlOutcome";
+import {
+  T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
+  T3_CODE_ORCHESTRATION_INSTRUCTIONS,
+  T3_CODE_ORCHESTRATION_SECTIONS,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
   cursorMcpServers,
   cursorRuntimeAgentPolicy,
@@ -53,6 +62,8 @@ import * as CursorAgentSdk from "./CursorAgentSdk.ts";
 import * as CursorSdk from "./CursorSdk.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import { loadCursorSdk } from "./sdk.ts";
+import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 
 // The SDK reads CURSOR_BACKEND_URL once when it loads, before any test body runs.
 const cursorBackendUrl = await vi.hoisted(async () => {
@@ -65,6 +76,19 @@ const cursorBackendUrl = await vi.hoisted(async () => {
   process.env.CURSOR_BACKEND_URL = url;
   return url;
 });
+
+const { Agent, ConfigurationError } = loadCursorSdk();
+
+// Projection fixtures own no native process. Their physical exit is independent of
+// callback failures; Jones composition tests gate and fail native exit separately.
+const fixtureNativeExit = (runId: string) =>
+  Effect.succeed({
+    id: runId,
+    requestId: "synthetic-native-exit",
+    status: "finished" as const,
+    model: { id: "composer-2.5" },
+    durationMs: 1,
+  });
 
 describe("CursorAdapterV2", () => {
   it.effect("publishes the observed Cursor agent on the reserved provider row", () =>
@@ -2453,6 +2477,228 @@ describe("CursorAdapterV2", () => {
     ),
   );
 
+  it.effect("projects subagent directory trees Cursor serialized without empty lists", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-task-ls-" });
+      const instanceId = ProviderInstanceId.make("cursor");
+      const threadId = ThreadId.make("cursor-task-ls-thread");
+      const modelSelection = { instanceId, model: "composer-2.5" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspace,
+      });
+      // The SDK serializes subagent steps with protobuf toJson(), which omits empty repeated fields.
+      const conversationSteps = [
+        {
+          toolCall: {
+            toolCallId: "tool:ls",
+            lsToolCall: {
+              args: { path: workspace },
+              result: {
+                success: {
+                  directoryTreeRoot: {
+                    absPath: workspace,
+                    childrenWereProcessed: true,
+                    childrenDirs: [
+                      {
+                        absPath: path.join(workspace, "src"),
+                        childrenFiles: [{ name: "index.ts" }],
+                        childrenWereProcessed: true,
+                        numFiles: 1,
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+        {
+          toolCall: {
+            toolCallId: "tool:lints",
+            readLintsToolCall: { args: {}, result: { success: {} } },
+          },
+        },
+        {
+          toolCall: {
+            toolCallId: "tool:lints-clean-file",
+            readLintsToolCall: {
+              args: {},
+              result: { success: { fileDiagnostics: [{ path: "src/clean.ts" }] } },
+            },
+          },
+        },
+        {
+          toolCall: {
+            toolCallId: "tool:mcp",
+            mcpToolCall: {
+              args: { providerIdentifier: "docs", toolName: "lookup", args: { query: "ls" } },
+              result: { success: {} },
+            },
+          },
+        },
+      ];
+      const adapter = yield* makeCursorAdapterV2({
+        instanceId,
+        environment: { HOME: workspace },
+      }).pipe(
+        Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+          assertComplete: Effect.void,
+          open: () =>
+            Effect.succeed({
+              agentId: "native-cursor-task-ls",
+              listMessages: Effect.succeed([]),
+              close: Effect.void,
+              send: (input) =>
+                Effect.gen(function* () {
+                  const args = {
+                    description: "Explore",
+                    prompt: "List the workspace.",
+                    subagentType: { kind: "unspecified" as const },
+                    agentId: "cursor-task-agent",
+                    mode: "unspecified" as const,
+                  };
+                  yield* input.onDelta!({
+                    type: "tool-call-started",
+                    modelCallId: "model-call",
+                    callId: "task-call",
+                    toolCall: { type: "task", args },
+                  });
+                  yield* input.onDelta!({
+                    type: "tool-call-completed",
+                    modelCallId: "model-call",
+                    callId: "task-call",
+                    toolCall: {
+                      type: "task",
+                      args,
+                      result: {
+                        status: "success",
+                        value: {
+                          conversationSteps,
+                          isBackground: false,
+                          backgroundReason: "unspecified",
+                        },
+                      },
+                    },
+                  });
+                  return {
+                    agentId: "native-cursor-task-ls",
+                    runId: "native-cursor-run",
+                    nativeWait: fixtureNativeExit("native-cursor-run"),
+                    wait: Effect.succeed({
+                      id: "native-cursor-run",
+                      requestId: "native-request",
+                      status: "finished" as const,
+                      model: { id: "composer-2.5" },
+                      durationMs: 1,
+                    }),
+                    cancel: Effect.void,
+                  };
+                }).pipe(Effect.orDie),
+            }),
+        }),
+        Effect.provide(TestProviderHost.layer({ cwd: workspace })),
+      );
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("cursor-task-ls-session"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      yield* runtime.startTurn({
+        threadId,
+        providerThread,
+        modelSelection,
+        runtimePolicy,
+        runId: RunId.make("cursor-task-ls-run"),
+        runOrdinal: 1,
+        providerTurnOrdinal: 1,
+        attemptId: RunAttemptId.make("cursor-task-ls-attempt"),
+        rootNodeId: NodeId.make("cursor-task-ls-root"),
+        appThread: {
+          id: threadId,
+          projectId: ProjectId.make("cursor-task-ls-project"),
+          createdBy: "user",
+          creationSource: "web",
+          title: "Cursor subagent ls",
+          providerInstanceId: instanceId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: providerThread.id,
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          lastVisitedAt: null,
+          deletedAt: null,
+        },
+        message: {
+          messageId: MessageId.make("cursor-task-ls-message"),
+          createdBy: "user",
+          creationSource: "web",
+          text: "List the workspace with a subagent.",
+          attachments: [],
+        },
+      });
+      const events = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+      );
+      const terminal = events.find((event) => event.type === "turn.terminal");
+      assert.equal(terminal?.status, "completed");
+      const childThreadId = events.findLast((event) => event.type === "subagent.updated")?.subagent
+        .childThreadId;
+      assert.isDefined(childThreadId);
+      assert.deepEqual(
+        events.flatMap((event): ReadonlyArray<unknown> => {
+          if (event.type !== "turn_item.updated" || event.turnItem.threadId !== childThreadId) {
+            return [];
+          }
+          const item = event.turnItem;
+          return item.type === "file_search"
+            ? [{ status: item.status, pattern: item.pattern, results: item.results ?? [] }]
+            : item.type === "dynamic_tool"
+              ? [{ status: item.status, toolName: item.toolName, output: item.output }]
+              : [];
+        }),
+        [
+          {
+            status: "completed",
+            pattern: workspace,
+            results: [{ fileName: path.join(workspace, "src", "index.ts") }],
+          },
+          { status: "completed", pattern: "", results: [] },
+          { status: "completed", pattern: "", results: [] },
+          {
+            status: "completed",
+            toolName: "mcp__docs__lookup",
+            output: { content: [], isError: false },
+          },
+        ],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+      ),
+    ),
+  );
+
   it.effect("streams Cursor Task updates into the child thread before the task completes", () =>
     Effect.gen(function* () {
       const read = { type: "read" as const, args: { path: "package.json" } };
@@ -3254,7 +3500,299 @@ describe("CursorAdapterV2", () => {
       ),
   );
 
-  it.live("loads ancestor Cursor rules and excludes symlinks to unrelated files", () =>
+  it.effect("names a custom model Cursor's account catalog rejects", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-model-" });
+      const instanceId = ProviderInstanceId.make("cursor");
+      const threadId = ThreadId.make("cursor-custom-model-thread");
+      const catalogModel = { instanceId, model: "composer-2.5" };
+      const customModel = { instanceId, model: "deepseek/deepseek-v4.1-flash" };
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: workspace,
+      });
+      // The SDK checks every create, resume, and send model against the account catalog.
+      const checkModel = (method: string, model: { readonly id: string } | undefined) =>
+        model === undefined || model.id === "composer-2.5"
+          ? Effect.void
+          : Effect.fail(
+              new CursorAgentSdk.CursorAgentSdkRunnerError({
+                method,
+                cause: new ConfigurationError(
+                  `Cannot use this model: ${model.id}. Available models: default, composer-2.5. Use Cursor.models.list() to discover valid selections.`,
+                  { isRetryable: false },
+                ),
+              }),
+            );
+      const adapter = yield* makeCursorAdapterV2({
+        instanceId,
+        environment: { HOME: workspace },
+      }).pipe(
+        Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+          assertComplete: Effect.void,
+          open: (input) =>
+            checkModel(`agent.${input.operation}`, input.options.model).pipe(
+              Effect.as({
+                agentId: "native-cursor-custom-model",
+                listMessages: Effect.succeed([]),
+                close: Effect.void,
+                send: (sendInput) =>
+                  checkModel("run.start", sendInput.options?.model).pipe(
+                    Effect.andThen(Effect.die("unexpected Cursor run")),
+                  ),
+              }),
+            ),
+        }),
+        Effect.provide(TestProviderHost.layer({ cwd: workspace })),
+      );
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("cursor-custom-model-session"),
+        modelSelection: catalogModel,
+        runtimePolicy,
+      });
+      const expected =
+        'Cursor cannot run the model "deepseek/deepseek-v4.1-flash". Cursor only runs models from your Cursor account. Choose one of those, or use OpenCode for OpenRouter and other API-key models.';
+
+      const createFailure = yield* runtime
+        .ensureThread({ threadId, modelSelection: customModel, runtimePolicy })
+        .pipe(Effect.flip);
+      assert.equal(makeProviderFailure({ cause: createFailure }).message, expected);
+
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection: catalogModel,
+        runtimePolicy,
+      });
+      const now = yield* DateTime.now;
+      const sendFailure = yield* runtime
+        .startTurn({
+          threadId,
+          providerThread,
+          modelSelection: customModel,
+          runtimePolicy,
+          runId: RunId.make("cursor-custom-model-run"),
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: RunAttemptId.make("cursor-custom-model-attempt"),
+          rootNodeId: NodeId.make("cursor-custom-model-root"),
+          appThread: {
+            id: threadId,
+            projectId: ProjectId.make("cursor-custom-model-project"),
+            createdBy: "user",
+            creationSource: "web",
+            title: "Cursor custom model",
+            providerInstanceId: instanceId,
+            modelSelection: customModel,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: providerThread.id,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          message: {
+            messageId: MessageId.make("cursor-custom-model-message"),
+            createdBy: "user",
+            creationSource: "web",
+            text: "Hello.",
+            attachments: [],
+          },
+        })
+        .pipe(Effect.flip);
+      assert.equal(makeProviderFailure({ cause: sendFailure }).message, expected);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+      ),
+    ),
+  );
+
+  it.effect.each(["created", "resumed"] as const)(
+    "names a custom model Cursor's account catalog rejects (%s agent)",
+    (history) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-model-" });
+        const instanceId = ProviderInstanceId.make("cursor");
+        const threadId = ThreadId.make("cursor-custom-model-thread");
+        const catalogModel = { instanceId, model: "composer-2.5" };
+        const customModel = { instanceId, model: "deepseek/deepseek-v4.1-flash" };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: workspace,
+        });
+        const opens: Array<"create" | "resume"> = [];
+        let sends = 0;
+        let closes = 0;
+        // The SDK checks every create, resume, and send model against the account catalog.
+        const checkModel = (
+          method: string,
+          model: { readonly id: string } | undefined,
+        ): Effect.Effect<void, CursorAgentSdk.CursorAgentSdkRunnerError> =>
+          model === undefined || model.id === "composer-2.5"
+            ? Effect.void
+            : Effect.fail(
+                new CursorAgentSdk.CursorAgentSdkRunnerError({
+                  method,
+                  cause: new ConfigurationError(
+                    `Cannot use this model: ${model.id}. Available models: default, composer-2.5. Use Cursor.models.list() to discover valid selections.`,
+                    { isRetryable: false },
+                  ),
+                }),
+              );
+        const adapter = yield* makeCursorAdapterV2({
+          instanceId,
+          environment: { HOME: workspace },
+        }).pipe(
+          Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+            assertComplete: Effect.void,
+            open: (input) =>
+              checkModel(`agent.${input.operation}`, input.options.model).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    opens.push(input.operation);
+                  }),
+                ),
+                Effect.as({
+                  agentId: "native-cursor-custom-model",
+                  listMessages: Effect.succeed([]),
+                  close: Effect.sync(() => {
+                    closes++;
+                  }),
+                  send: (sendInput) =>
+                    Effect.sync(() => {
+                      sends++;
+                    }).pipe(
+                      Effect.andThen(checkModel("run.start", sendInput.options?.model)),
+                      Effect.andThen(Effect.die("unexpected Cursor run")),
+                    ),
+                }),
+              ),
+          }),
+          Effect.provide(TestProviderHost.layer({ cwd: workspace })),
+        );
+        let runtimeScope = yield* Scope.make();
+        yield* Effect.addFinalizer(() =>
+          Scope.close(runtimeScope, Exit.void).pipe(
+            Effect.exit,
+            Effect.flatMap((exit) =>
+              Effect.sync(() => {
+                assert.equal(closes, history === "created" ? 1 : 2);
+                if (history === "created") {
+                  assert.isTrue(Exit.isSuccess(exit));
+                } else {
+                  assert.isTrue(Exit.isFailure(exit));
+                  if (Exit.isFailure(exit)) {
+                    const unknown = findProviderControlOutcomeUnknown(exit.cause);
+                    assert.isDefined(unknown);
+                    assert.equal(unknown?.operation, "retire");
+                    assert.equal(unknown?.nativeThreadId, "native-cursor-custom-model");
+                  }
+                }
+              }),
+            ),
+          ),
+        );
+        const sessionInput = {
+          threadId,
+          providerSessionId: ProviderSessionId.make("cursor-custom-model-session"),
+          modelSelection: catalogModel,
+          runtimePolicy,
+        };
+        let runtime = yield* adapter
+          .openSession(sessionInput)
+          .pipe(Effect.provideService(Scope.Scope, runtimeScope));
+        const expected =
+          'Cursor cannot run the model "deepseek/deepseek-v4.1-flash". Cursor only runs models from your Cursor account. Choose one of those, or use OpenCode for OpenRouter and other API-key models.';
+
+        const createFailure = yield* runtime
+          .ensureThread({ threadId, modelSelection: customModel, runtimePolicy })
+          .pipe(Effect.flip);
+        assert.equal(makeProviderFailure({ cause: createFailure }).message, expected);
+
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection: catalogModel,
+          runtimePolicy,
+        });
+        if (history === "resumed") {
+          yield* Scope.close(runtimeScope, Exit.void);
+          assert.equal(closes, 1);
+          runtimeScope = yield* Scope.make();
+          runtime = yield* adapter
+            .openSession(sessionInput)
+            .pipe(Effect.provideService(Scope.Scope, runtimeScope));
+          yield* runtime.resumeThread({ providerThread });
+        }
+        const now = yield* DateTime.now;
+        const sendFailure = yield* runtime
+          .startTurn({
+            threadId,
+            providerThread,
+            modelSelection: customModel,
+            runtimePolicy,
+            runId: RunId.make("cursor-custom-model-run"),
+            runOrdinal: 1,
+            providerTurnOrdinal: 1,
+            attemptId: RunAttemptId.make("cursor-custom-model-attempt"),
+            rootNodeId: NodeId.make("cursor-custom-model-root"),
+            appThread: {
+              id: threadId,
+              projectId: ProjectId.make("cursor-custom-model-project"),
+              createdBy: "user",
+              creationSource: "web",
+              title: "Cursor custom model",
+              providerInstanceId: instanceId,
+              modelSelection: customModel,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: providerThread.id,
+              lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+              forkedFrom: null,
+              createdAt: now,
+              updatedAt: now,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+            message: {
+              messageId: MessageId.make("cursor-custom-model-message"),
+              createdBy: "user",
+              creationSource: "web",
+              text: "Hello.",
+              attachments: [],
+            },
+          })
+          .pipe(Effect.flip);
+        assert.equal(makeProviderFailure({ cause: sendFailure }).message, expected);
+        assert.equal(sends, 1);
+        assert.deepEqual(opens, history === "created" ? ["create"] : ["create", "resume"]);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+        ),
+      ),
+  );
+
+  it.live("honors the user's Cursor CLI attribution preferences", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;

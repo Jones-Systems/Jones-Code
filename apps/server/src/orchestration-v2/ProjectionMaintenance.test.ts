@@ -1,36 +1,35 @@
 import { assert, it } from "@effect/vitest";
 import {
-  CommandId,
   EventId,
   MessageId,
   NodeId,
   PlanId,
-  RunId,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   ThreadId,
   TurnItemId,
+  CommandId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
-import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as Statement from "effect/sql/Statement";
-
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
 import * as LegacyStorage from "../jones/legacyBootstrap/Storage.ts";
 import { legacyBootstrapCreateCommandId } from "./LegacyBootstrap.ts";
 import { RecordedAppThreadJson, RecordedRunJson } from "./RecordedTypes.ts";
@@ -39,6 +38,7 @@ const decodeRecordedThread = Schema.decodeEffect(RecordedAppThreadJson);
 const decodeRecordedRun = Schema.decodeEffect(RecordedRunJson);
 const encodeRecordedThreadRow = Schema.encodeEffect(Schema.fromJsonString(RecordedAppThreadJson));
 const encodeRecordedRunRow = Schema.encodeEffect(Schema.fromJsonString(RecordedRunJson));
+
 const database = SqlitePersistence.layerMemory;
 const eventStoreProvided = EventStore.layer.pipe(Layer.provideMerge(database));
 const projectionStoreProvided = ProjectionStore.layer.pipe(
@@ -345,13 +345,32 @@ it.effect("keeps the anchor a retained stream head borrows from", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-function messageUpdated(threadId: ThreadId, now: DateTime.Utc, text: string) {
-  return {
-    id: EventId.make(`event:purge:${threadId}:message`),
-    type: "message.updated",
-    threadId,
-    occurredAt: now,
-    payload: {
+// Receiving-era rows: private values inline in the ledger and projection, accepted receipts,
+// and no Jones sidecar yet, because no ordinary write touched the run before rebuild.
+const writeHistoricalLegacyRows = Effect.fn("ProjectionMaintenanceTest.historicalLegacyRows")(
+  function* (key: string, options: { readonly anchored: boolean }) {
+    const sink = yield* EventSink.EventSinkV2;
+    const sql = yield* SqlClient.SqlClient;
+    const timestamp = "2026-10-05T00:00:00.000Z";
+    const threadId = ThreadId.make(`${key}:T`);
+    const runId = RunId.make(`${key}:R`);
+    const projectId = ProjectId.make(`${key}:P`);
+    const releaseCommandId = CommandId.make(`${key}:C`);
+    const createCommandId = legacyBootstrapCreateCommandId(threadId, releaseCommandId);
+    const policy = {
+      version: 1 as const,
+      createCommandId,
+      birthCommandId: CommandId.make(`${createCommandId}:initial-message`),
+      releaseCommandId,
+      projectId,
+      threadId,
+      messageId: MessageId.make(`${key}:M`),
+      payloadHash: `${key}-payload`,
+      ownsNewThread: true,
+      runId,
+    };
+    const { runId: _claimRunId, ...claimPolicy } = policy;
+    const thread = yield* decodeRecordedThread({
       createdBy: "user",
       creationSource: "web",
       id: threadId,
@@ -489,29 +508,14 @@ it.effect("rebuild retains historical inline legacy values that were never prese
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("an interrupted purge leaves a stream that still decodes", () =>
+it.effect("rebuild refuses unanchored inline legacy values and leaves the rows in place", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-    const eventStore = yield* EventStore.EventStoreV2;
-    const sink = yield* EventSink.EventSinkV2;
-    const now = yield* DateTime.now;
-    const thread = makeThread(ThreadId.make("thread:purge-interrupted"), now);
-    yield* sink.write({ events: [{ ...threadCreated(thread, now), id: EventId.make("event:i") }] });
-    yield* sink.write({ events: subagentEvents(thread.id, now, 0, "anchor") });
-    yield* deleteThread(thread, now);
-    // A late update borrows the anchor's prompt and becomes the stream head.
-    yield* sink.write({ events: subagentEvents(thread.id, now, 0, "borrower") });
+    yield* writeHistoricalLegacyRows("rebuild-unanchored", { anchored: false });
+    assert.equal(yield* inlinePrivateRows, 2);
 
-    const failAfterEvents: Statement.Transformer = (statement) =>
-      statement.compile()[0].includes("DELETE FROM orchestration_v2_effect_outbox")
-        ? Effect.die("interrupted")
-        : Effect.succeed(statement);
-    const exit = yield* maintenance
-      .purgeDeletedThread(thread.id)
-      .pipe(Effect.provideService(Statement.CurrentTransformer, failAfterEvents), Effect.exit);
-    assert.isTrue(exit._tag === "Failure");
-
-    const stream = yield* eventStore.read({ threadId: thread.id }).pipe(Stream.runCollect);
-    assert.equal(Array.from(stream).at(-1)?.event.type, "thread.deleted");
+    assert.isTrue(Exit.isFailure(yield* maintenance.rebuild.pipe(Effect.exit)));
+    assert.equal(yield* inlinePrivateRows, 2);
+    assert.equal(yield* legacySidecarRows, 0);
   }).pipe(Effect.provide(layerTest)),
 );

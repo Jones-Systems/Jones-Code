@@ -345,6 +345,127 @@ const makeOpenCodeRuntimeHarness = Effect.fn("makeOpenCodeRuntimeHarness")(funct
 });
 
 describe("OpenCodeAdapterV2", () => {
+  it.effect.each(["prompt", "compact"] as const)(
+    "rechecks recovered checkout after outgoing %s diagnostics",
+    (operation) =>
+      Effect.gen(function* () {
+        const sessionId = "ses_checkout_changed";
+        const nativeEvents = asyncEventStream();
+        const calls: Array<string> = [];
+        let checkoutChanged = false;
+        const harness = yield* makeOpenCodeRuntimeHarness(
+          sessionId,
+          sessionId,
+          {
+            event: { subscribe: async () => ({ stream: nativeEvents.stream }) },
+            session: {
+              create: async () => ({ data: { id: sessionId, time: { created: 1, updated: 1 } } }),
+              get: async () => ({ data: { id: sessionId, time: { created: 1, updated: 1 } } }),
+              messages: async () => ({ data: [] }),
+              children: async () => ({ data: [] }),
+              promptAsync: async () => {
+                calls.push("prompt");
+                return { data: true };
+              },
+              summarize: async () => {
+                calls.push("compact");
+                return { data: true };
+              },
+            },
+          },
+          {},
+          {
+            nativeEventLogger: {
+              filePath: "/tmp/opencode-checkout-replay.ndjson",
+              write: (entry) =>
+                Effect.sync(() => {
+                  const method =
+                    operation === "prompt" ? "session.promptAsync" : "session.summarize";
+                  if (encodeUnknownJson(entry).includes(`"method":"${method}"`)) {
+                    checkoutChanged = true;
+                  }
+                }),
+              close: () => Effect.void,
+            },
+            revalidateStartAdmission: Effect.suspend(() =>
+              checkoutChanged
+                ? Effect.fail(
+                    new ProviderAdapter.ProviderAdapterProtocolError({
+                      driver: OPENCODE_PROVIDER,
+                      detail: "The checkout no longer matches the original start",
+                    }),
+                  )
+                : Effect.void,
+            ),
+          },
+        );
+        const terminal = yield* harness.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.runHead,
+          Effect.forkScoped({ startImmediately: true }),
+        );
+        const result = yield* harness
+          .startTurn(operation === "compact" ? "/compact" : undefined)
+          .pipe(Effect.exit);
+        assert.isTrue(checkoutChanged);
+        assert.isTrue(Exit.isFailure(result));
+        assert.isEmpty(calls);
+        const ended = Option.getOrThrow(yield* Fiber.join(terminal));
+        assert.include(ended, {
+          status: "failed",
+          evidenceKind: "local_failure",
+        });
+        if (operation === "prompt") {
+          assert.include(ended, { promptDropped: true });
+          assert.include(ended.providerTurn, { status: "failed", promptDropped: true });
+        }
+      }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
+  it.effect("cleans abandoned native descendants before registering their root thread", () =>
+    Effect.gen(function* () {
+      const aborted: string[] = [];
+      const harness = yield* makeOpenCodeRuntimeHarness("abandoned-root", "ses_other", {
+        event: { subscribe: async () => ({ stream: asyncEventStream().stream }) },
+        session: {
+          create: async () => ({ data: { id: "ses_other", time: { created: 1, updated: 1 } } }),
+          children: async (input: { sessionID: string }) => ({
+            data: input.sessionID === "ses_abandoned" ? [{ id: "ses_abandoned_child" }] : [],
+          }),
+          abort: async (input: { sessionID: string }) => {
+            aborted.push(input.sessionID);
+            return { data: true };
+          },
+        },
+      });
+      yield* harness.runtime.interruptTurn({
+        providerThread: {
+          ...harness.providerThread,
+          nativeThreadRef: {
+            driver: OPENCODE_PROVIDER,
+            nativeId: "ses_abandoned",
+            strength: "strong",
+          },
+        },
+        providerTurnId: ProviderTurnId.make("provider-turn:abandoned"),
+        requestRuntimeRestart: true,
+      });
+      assert.deepEqual(aborted, ["ses_abandoned_child"]);
+      // The same runtime session remains usable for another registered thread.
+      assert.isTrue(
+        Exit.isSuccess(
+          yield* harness.runtime
+            .interruptTurn({
+              providerThread: harness.providerThread,
+              providerTurnId: ProviderTurnId.make("provider-turn:none"),
+              requestRuntimeRestart: true,
+            })
+            .pipe(Effect.exit),
+        ),
+      );
+    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+  );
+
   it.effect.each([
     ["empty", "prompt"],
     ["unsupported", "command"],
@@ -4946,4 +5067,137 @@ it.live.each([true, false])("opens an authenticated OpenCode session (external=%
       McpProviderSessions.layer,
     ]),
   ),
+);
+it.effect(
+  "revoked qualified adoption refuses create and resume before any native SDK request",
+  () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("opencode-revoked-adoption");
+      const threadId = ThreadId.make("thread-opencode-revoked-adoption");
+      const providerSessionId = ProviderSessionId.make("session-opencode-revoked-adoption");
+      const modelSelection = { instanceId, model: "default" };
+      const policy = runtimePolicy("full-access", { cwd: "/workspace" });
+      let authorized = true;
+      const requests: string[] = [];
+      const nativeEvents = asyncEventStream();
+      const client = {
+        event: {
+          subscribe: async (_input: unknown, options: { signal?: AbortSignal }) => {
+            options.signal?.addEventListener("abort", () => nativeEvents.close(), { once: true });
+            return { stream: nativeEvents.stream };
+          },
+        },
+        session: {
+          create: async () => {
+            requests.push("create");
+            throw new Error("Unexpected create");
+          },
+          get: async () => {
+            requests.push("get");
+            throw new Error("Unexpected resume");
+          },
+        },
+      } as unknown as OpencodeClient;
+      const authority: OpenCodeCreationPolicy.OpenCodeQualifiedAuthority = {
+        creationHooks: {
+          reserveGeneration: Effect.die(
+            "The existing synthetic physical owner must not reserve again",
+          ),
+          authorize: () => Effect.die("The existing synthetic physical owner must not start again"),
+          abandonGeneration: () => Effect.die("The live physical parent must not be abandoned"),
+        },
+        authorizeAdoption: () => Effect.succeed(Effect.sync(() => authorized)),
+        authorizeConsumption: () => Effect.void,
+      };
+      const lifecycle: ProviderAdapter.ProviderRuntimeLifecycle = {
+        admit: () => Effect.void,
+        reserve: () => Effect.succeed("synthetic-session-adoption-generation"),
+        abandon: () => Effect.void,
+        bind: ({ providerThread }) => Effect.succeed(providerThread),
+        invalidate: () => Effect.void,
+      };
+      const unused = () => Effect.die("Unexpected runtime operation");
+      const runtime: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
+        startOpenCodeServerProcess: unused,
+        connectToOpenCodeServer: () =>
+          Effect.succeed({
+            url: "http://test.invalid",
+            version: "synthetic",
+            external: false,
+            exitCode: null,
+            ownedProcess: {
+              incarnation: Object.freeze({
+                directory: "/workspace",
+                pid: 123,
+                url: "http://test.invalid",
+                runtimeGeneration: "synthetic-physical-generation",
+              }),
+              isCurrent: Effect.succeed(true),
+            },
+          }),
+        createOpenCodeSdkClient: () => client,
+        runOpenCodeCommand: unused,
+        loadOpenCodeInventory: unused,
+        loadOpenCodeSkills: unused,
+      };
+      const adapter = yield* makeOpenCodeAdapterV2({
+        instanceId,
+        authority,
+        settings: OPEN_CODE_TEST_SETTINGS,
+        environment: {},
+      }).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime));
+      const session = yield* adapter.openSession({
+        threadId,
+        providerSessionId,
+        modelSelection,
+        runtimePolicy: policy,
+        runtimeLifecycle: lifecycle,
+      });
+      authorized = false;
+      const create = yield* session
+        .ensureThread({ threadId, modelSelection, runtimePolicy: policy })
+        .pipe(Effect.flip);
+      assert.equal(create._tag, "ProviderAdapterEnsureThreadError");
+      if (!OpenCodeRuntime.isOpenCodeRuntimeError(create.cause))
+        return yield* Effect.die("Expected adoption currentness refusal");
+      assert.equal(create.cause.operation, "adoptServer");
+      const now = yield* DateTime.now;
+      const providerThread: OrchestrationV2ProviderThread = {
+        id: ProviderThreadId.make("provider-thread-opencode-revoked-adoption"),
+        driver: OPENCODE_PROVIDER,
+        providerInstanceId: instanceId,
+        providerSessionId,
+        appThreadId: threadId,
+        ownerNodeId: null,
+        nativeThreadRef: {
+          driver: OPENCODE_PROVIDER,
+          nativeId: "synthetic-native",
+          strength: "strong",
+        },
+        nativeConversationHeadRef: null,
+        status: "idle",
+        firstRunOrdinal: 1,
+        lastRunOrdinal: 1,
+        handoffIds: [],
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const resume = yield* session.resumeThread({ providerThread }).pipe(Effect.flip);
+      assert.equal(resume._tag, "ProviderAdapterResumeThreadError");
+      if (!OpenCodeRuntime.isOpenCodeRuntimeError(resume.cause))
+        return yield* Effect.die("Expected adoption currentness refusal");
+      assert.equal(resume.cause.operation, "adoptServer");
+      assert.deepEqual(requests, []);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          TestProviderHost.layer({ cwd: "/workspace" }).pipe(Layer.provide(NodeServices.layer)),
+          NodeServices.layer,
+        ),
+      ),
+      Effect.scoped,
+    ),
 );

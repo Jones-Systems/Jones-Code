@@ -80,6 +80,7 @@ export interface TaskFolderPlan {
   readonly trackedRepositories: ReadonlyArray<string>;
   /** The project's own `worktreeLayout.create` makes the checkouts, whichever were selected. */
   readonly laysOutFolder: boolean;
+  readonly realTrackedRepositories: ReadonlyMap<string, string>;
 }
 
 /**
@@ -795,9 +796,9 @@ const make = Effect.gen(function* () {
     const tracked = classified.filter(
       (folder) => folder.git && !folder.submodule && folder.path !== projectRoot,
     );
-    const layout = yield* worktreeLayout(projectRoot);
     // A project that lays its own thread folder out gets one even with nothing else to check out.
     // An explicit choice still goes through the checks below, so it is refused, not dropped.
+    const layout = yield* worktreeLayout(projectRoot);
     if (tracked.length === 0 && (input.repositories ?? []).length === 0 && layout === null)
       return null;
     // A repository on another Windows drive has no place in the folder; only choosing it fails.
@@ -848,6 +849,14 @@ const make = Effect.gen(function* () {
       }
       repositories = yield* withCommits([...selected.values()]);
     }
+    const realTrackedRepositories = new Map(
+      yield* Effect.forEach(reachable, (folder) =>
+        fileSystem.realPath(folder.path).pipe(
+          Effect.map((resolved) => [folder.path, resolved] as const),
+          Effect.mapError(fail("plan", "Could not verify a tracked repository")),
+        ),
+      ),
+    );
     return {
       projectId: project.projectId,
       projectRoot,
@@ -860,6 +869,7 @@ const make = Effect.gen(function* () {
       repositories: repositories.map(({ name, path: folderPath }) => ({ name, path: folderPath })),
       trackedRepositories: reachable.map((folder) => folder.path),
       laysOutFolder: layout?.create !== undefined,
+      realTrackedRepositories,
     };
   });
 
@@ -2155,86 +2165,6 @@ const make = Effect.gen(function* () {
         ),
       ),
     );
-    let repositories = taskFolder.repositories;
-    if (cloned.length > 0) {
-      const project = yield* readProject("create", taskFolder.projectId);
-      const explicit = new Set(
-        project.trackedFolders
-          .filter((folder) => !folder.discovered)
-          .map((folder) => path.resolve(folder.path)),
-      );
-      const stale = cloned.filter(
-        (repository) => !explicit.has(path.resolve(repository.repositoryPath)),
-      );
-      if (stale.length > 0) {
-        repositories = repositories.filter((repository) => !stale.includes(repository));
-        yield* store.put({ ...taskFolder, repositories });
-      }
-    }
-    const present = yield* Effect.forEach(
-      [taskFolder.projectPath, ...repositories.map((entry) => entry.worktreePath)],
-      exists,
-    );
-    const layout = present.includes(false)
-      ? yield* layoutCommand(taskFolder, "create", projectCommands)
-      : null;
-    if (layout !== null && "refusal" in layout) {
-      yield* Effect.logInfo("Restoring plain checkouts in place of the project's worktree layout", {
-        root: taskFolder.root,
-        reason: layout.refusal,
-      });
-    } else if (layout !== null) {
-      yield* fileSystem
-        .makeDirectory(taskFolder.root, { recursive: true })
-        .pipe(Effect.mapError(restoreFailed));
-      yield* runLayoutCommand(
-        "create",
-        layout.command,
-        taskFolder,
-        branch,
-        undefined,
-        repositories.map((repository) => repository.repositoryPath),
-      ).pipe(Effect.ignoreCause({ log: true }));
-    }
-    const recreateMissing = Effect.fnUntraced(function* (checkout: TaskFolderCheckout) {
-      if (yield* isRepository(checkout.worktreePath)) {
-        // Another checkout in its place is not the thread's: resuming there would work on it.
-        if ((yield* linkedGitDir(checkout)) !== null) return;
-        return yield* new TaskFolderCheckoutBlockedError({
-          worktreePath: checkout.worktreePath,
-          folder: isWithinRoot(path, checkout.worktreePath, taskFolder.projectPath)
-            ? path.relative(taskFolder.projectPath, checkout.worktreePath)
-            : checkout.worktreePath,
-        });
-      }
-      // A parent it cannot make fails `recreate` too, which reports the checkout it was for.
-      yield* fileSystem
-        .makeDirectory(path.dirname(checkout.worktreePath), { recursive: true })
-        .pipe(Effect.ignore);
-      yield* recreate(checkout);
-    });
-    if (taskFolder.projectIsWorktree) {
-      yield* recreateMissing({
-        worktreePath: taskFolder.projectPath,
-        repositoryPath: taskFolder.projectRoot,
-      });
-    } else if (!(yield* exists(taskFolder.projectPath))) {
-      const project = yield* readProject("create", taskFolder.projectId);
-      const tracked = yield* Effect.filter(
-        (yield* trackedFolders(project)).map((folder) => path.resolve(folder.path)),
-        isRepository,
-      );
-      // A recorded repository the project no longer tracks still gets its worktree, never a link.
-      yield* linkFolder(taskFolder.projectRoot, taskFolder.projectPath, [
-        ...tracked,
-        ...repositories.map((repository) => repository.repositoryPath),
-      ]).pipe(Effect.mapError(restoreFailed));
-    }
-    for (const repository of repositories.toSorted(
-      (left, right) => depth(left.worktreePath) - depth(right.worktreePath),
-    )) {
-      yield* recreateMissing(repository);
-    }
   });
   const assertReady: TaskFolders["Service"]["assertReady"] = (input) =>
     verifyReady(input, false).pipe(

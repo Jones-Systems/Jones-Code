@@ -13,7 +13,6 @@ import {
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-
 import {
   knownProviderFailureMessage,
   makeProviderFailure,
@@ -150,6 +149,21 @@ it("tells the user to sign in only when an ACP agent answers auth_required", () 
     "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
   );
   assert.isUndefined(knownProviderFailureMessage(sessionOpenFailure(-32603)));
+});
+
+it("explains an Auto allowance refusal without exposing the Claude diagnostic", () => {
+  const failure = makeProviderFailure({
+    cause: {
+      _tag: "ProviderAdapterTurnStartError",
+      cause: {
+        _tag: "ClaudeAgentSdkQueryRunnerError",
+        method: "verifyAutoAllowance",
+        cause: "Private usage response",
+      },
+    },
+  });
+  assert.include(failure.message, "Check the subscription's extra usage setting, then retry.");
+  assert.notInclude(failure.message, "Private usage response");
 });
 
 it("surfaces Codex managed requirements rejections for simple and compound policy variants", () => {

@@ -2560,6 +2560,9 @@ function shellFromState(input: {
     (input.state.pendingBackgroundTasks?.some((task) => task.kind === "subagent") ?? false)
       ? { runningSubagentCount: input.state.runningSubagentCount }
       : {}),
+    ...(input.state.runtimeIdentity === undefined
+      ? {}
+      : { runtimeIdentity: input.state.runtimeIdentity }),
     providerInstanceHistory: input.state.providerInstanceHistory,
     goal: input.state.goal,
     itemCount: input.state.itemCount,
@@ -4775,6 +4778,7 @@ export const layer = Layer.effect(
             WHERE ${threadColumn(filter?.attemptIds)} = ${threadId}
               ${filter?.attemptIds === undefined ? sql`` : sql`AND attempt_id IN (SELECT value FROM json_each(${encodeIdList(filter.attemptIds)}))`}
               ${filter?.stopRunIds === undefined || selectedRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(selectedRunIds)}))`}
+              ${filter?.attemptRunIds === undefined ? sql`` : sql`AND run_id IN (SELECT value FROM json_each(${encodeIdList(filter.attemptRunIds)}))`}
               ${inRecentRuns("run_id")}
             ORDER BY run_id ASC, attempt_ordinal ASC
           `
@@ -8684,24 +8688,47 @@ export const layer = Layer.effect(
                 interruptRequests: Effect.succeed(indexed),
               };
             });
-            const {
-              indexed,
-              selection,
-              prefix: windowPrefix,
-              olderUserTurn,
-              interruptRequests,
-            } = window ?? (yield* whole);
-            const { page } = selection;
-            const policy =
-              workMode === "work" ? OLDER_THREAD_HISTORY_PAGE_POLICY : selection.policy;
-            const end = (page.items.at(-1)?.canonicalPosition ?? -1) + 1;
-            const hasUserTurns =
-              conversationOnly === true &&
-              (indexed.some(
-                (row) => row.canonicalPosition < end && isThreadHistoryUserTurn(row.item),
-              ) ||
-                (yield* olderUserTurn));
-            const encodeSources = (rows: ReadonlyArray<IndexedTimelineRow>) =>
+            const { page, policy, hasUserTurns, interruptRequests, indexed, windowPrefix } =
+              direct === null
+                ? yield* Effect.gen(function* () {
+                    const {
+                      indexed,
+                      selection,
+                      prefix: windowPrefix,
+                      olderUserTurn,
+                      interruptRequests,
+                    } = window ?? (yield* whole);
+                    const end = (selection.page.items.at(-1)?.canonicalPosition ?? -1) + 1;
+                    return {
+                      page: selection.page,
+                      policy:
+                        workMode === "work"
+                          ? OLDER_THREAD_HISTORY_PAGE_POLICY
+                          : selection.policy,
+                      hasUserTurns:
+                        conversationOnly === true &&
+                        (indexed.some(
+                          (row) => row.canonicalPosition < end && isThreadHistoryUserTurn(row.item),
+                        ) ||
+                          (yield* olderUserTurn)),
+                      interruptRequests,
+                      indexed,
+                      windowPrefix,
+                    };
+                  })
+                : {
+                    page: direct.page,
+                    policy: directPolicy,
+                    hasUserTurns: conversationOnly === true && direct.hasUserTurns,
+                    interruptRequests: Effect.succeed([]),
+                    indexed: [] as ReadonlyArray<IndexedTimelineRow>,
+                    windowPrefix: undefined as ThreadHistoryPrefix | undefined,
+                  };
+            const encodeSources = (
+              rows: ReadonlyArray<
+                Pick<TimelineIndexRow, "synthetic" | "sourceThreadId" | "sourceItemId">
+              >,
+            ) =>
               encodeTimelineSources(
                 rows.flatMap((row) =>
                   row.synthetic ? [] : [{ threadId: row.sourceThreadId, id: row.sourceItemId }],
@@ -8733,13 +8760,13 @@ export const layer = Layer.effect(
               // step per row costs more than decoding it.
               return yield* Effect.try({
                 try: () =>
-                  rows.map((row) => {
+                  rows.map((row, position) => {
                     const payload = byIdentity.get(`${row.sourceThreadId}:${row.sourceItemId}`);
                     if (row.synthetic === undefined && payload === undefined)
                       throw new ProjectionStoreReadError({ threadId });
                     const item = row.synthetic ?? decodeTurnItemPayloadSync(payload);
                     return {
-                      position: row.canonicalPosition,
+                      position: row.canonicalPosition ?? position,
                       visibility: row.visibility,
                       sourceThreadId: row.sourceThreadId,
                       sourceItemId: row.sourceItemId,
@@ -8817,7 +8844,7 @@ export const layer = Layer.effect(
               }
             }
             const pass2Prefix: ThreadHistoryPrefix | undefined =
-              workMode === "work"
+              workMode === "work" || direct !== null
                 ? undefined
                 : {
                     hasUserTurn:
@@ -10423,6 +10450,7 @@ export const layer = Layer.effect(
         const pendingBackgroundTasks = [
           ...derivePendingBackgroundWork({
             latestRun: latestRunForBackground,
+            dependencies: input.dependenciesByThreadId.get(thread.id),
             providerThreads,
             turnItems: pendingTurnItems,
             activeProviderThreadId: thread.activeProviderThreadId,
@@ -10478,6 +10506,7 @@ export const layer = Layer.effect(
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           pendingBackgroundTasks,
           runningSubagentCount,
+          runtimeIdentity: runtimeIdentityForShell(thread, providerThreads),
           providerInstanceHistory: providerInstanceHistoryForShell({
             threadId: thread.id,
             providerThreads: providerThreadsByThreadId.get(thread.id) ?? [],
@@ -10679,7 +10708,8 @@ export const layer = Layer.effect(
 
     const getAgentAwarenessSnapshot = Effect.fn("ProjectionStore.getAgentAwarenessSnapshot")(
       function* (threadId?: ThreadId) {
-        const { threadRows, providerThreadRows, pendingTurnItemRows } = yield* sql.withTransaction(
+        const { threadRows, providerThreadRows, pendingTurnItemRows, dependencyRows } =
+          yield* sql.withTransaction(
           Effect.gen(function* () {
             const threadRows = yield* selectShellThreadRows(
               threadId,
@@ -10699,7 +10729,8 @@ export const layer = Layer.effect(
                         : [],
                     ),
                   );
-            return { threadRows, providerThreadRows, pendingTurnItemRows };
+            const dependencyRows = yield* resultDependencies.dependencies(threadId);
+            return { threadRows, providerThreadRows, pendingTurnItemRows, dependencyRows };
           }),
         );
         const { providerThreadsByThreadId, pendingTurnItemsByThreadId } =

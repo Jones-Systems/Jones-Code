@@ -41,6 +41,7 @@ import {
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
@@ -234,7 +235,10 @@ const makeTestRelay = Effect.fnUntraced(function* (
       threadId === undefined
         ? Effect.suspend(() => {
             catchUp.activitySnapshotReads += 1;
-            return { threads: options.catchUpThreads ?? [] };
+            return (
+              options.readSnapshot?.() ??
+              Effect.succeed({ snapshotSequence: 1, threads: options.catchUpThreads ?? [] })
+            );
           })
         : Effect.sync(() => shellReads.push(threadId)).pipe(
             Effect.andThen(options.readShell?.(threadId) ?? Ref.get(currentShell)),
@@ -263,6 +267,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getThreadRecords: () => Effect.die("unused record read"),
     getWorkspaceMoveBlocker: unused,
     hasUnsettledCheckpointCapture: unused,
+    getLegacyBootstrapRecords: () => Effect.die("unused legacy bootstrap record read"),
     getThreadProjection: unused,
     getCheckpointContext: unused,
     getThreadSnapshot: unused,

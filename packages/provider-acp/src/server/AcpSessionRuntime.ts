@@ -1484,7 +1484,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   ): Effect.Effect<A, EffectAcpErrors.AcpError> =>
     logRequest({ method, payload, status: "started" }).pipe(
       Effect.flatMap(() =>
-        (options.onStderr ? Effect.raceFirst(effect, Deferred.await(stderrFailure)) : effect).pipe(
+        Effect.raceFirst(
+          options.onStderr ? Effect.raceFirst(effect, Deferred.await(stderrFailure)) : effect,
+          Deferred.await(terminationFailure),
+        ).pipe(
           // Termination closes the runtime scope, and the RPC client interrupts pending requests
           // when that close beats its delivery of the termination error.
           Effect.catchCauseIf(Cause.hasInterruptsOnly, (cause) =>

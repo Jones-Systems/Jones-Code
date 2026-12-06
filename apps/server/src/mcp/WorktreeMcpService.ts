@@ -269,6 +269,11 @@ export const make = Effect.gen(function* () {
     yield* TaskFolders.requireSomeRepository(taskPlan).pipe(
       Effect.mapError((error) => failure("invalid_request", error.detail)),
     );
+    if (taskPlan !== null && input.continuationPrompt !== undefined)
+      return yield* failure(
+        "operation_failed",
+        "Task folder handoff with a continuation requires a durable receipt for the whole workspace and its setup.",
+      );
     const projectIsRepository = taskPlan === null || taskPlan.projectIsRepository;
     const localStatus = yield* gitWorkflow
       .localStatus({ cwd: projectCwd })
@@ -535,7 +540,9 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach);
 
         let setupScript: WorktreeMcpSetupScriptStatus = { status: "skipped" };
-        const setupPermission = input.runSetupScript === false ? null : yield* projectCommandsNow;
+        // The saved setup script is the project's code too: below Full access it waits for a person.
+        const setupPermission =
+          input.runSetupScript === false ? null : yield* projectCommandsForCurrentThread;
         if (setupPermission === "permitted") {
           setupScript = yield* setupScriptRunner
             .runForThread({

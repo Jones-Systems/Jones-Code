@@ -115,28 +115,19 @@ describe("Pi orchestration prompt section", () => {
   });
 });
 
-describe("Pi image media types", () => {
-  it("relabels a mislabelled image already in history before each model call", async () => {
-    const handlers = (await loadHooks()) as Map<
-      string,
-      (event: {
-        messages: ReadonlyArray<unknown>;
-      }) => { messages: ReadonlyArray<unknown> } | undefined
-    >;
-    const png = "iVBORw0KGgoAAAANSUhEUg==";
-    const jpeg = "/9j/4AAQSkZJRg==";
-    const history = [
-      {
-        role: "user",
-        content: [
-          { type: "text", text: "What colours are in this image?" },
-          { type: "image", data: png, mimeType: "image/jpeg" },
-          { type: "image", data: jpeg, mimeType: "image/jpeg" },
-        ],
-      },
-      { role: "assistant", content: [{ type: "text", text: "Provider error" }] },
-      { role: "user", content: [{ type: "text", text: "Say hi." }] },
-    ];
+describe("Pi app identity", () => {
+  it("uses the native section channel for identity and orchestration together", async () => {
+    const bridge = await loadMcpBridge();
+    const hook = bridge.handlers.get("before_agent_start")!;
+    const sections: Record<string, string> = {};
+    const result = await hook(
+      { systemPrompt: "base", systemPromptOptions: { sections } },
+      { ui: { notify: assert.fail } },
+    );
+    assert.isUndefined(result);
+    assert.include(sections.t3_code_app_identity!, "App identity and build source are unavailable");
+    assert.include(sections.t3_code_orchestration!, "orchestrator_capabilities");
+  });
 
   it("injects unknown identity without MCP guidance when no bridge is attached", async () => {
     const handlers = await loadHooks();

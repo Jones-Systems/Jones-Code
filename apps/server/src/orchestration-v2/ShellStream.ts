@@ -211,6 +211,7 @@ type ShellTrimRow = Pick<
  * store's index, so a snapshot read only for the rows it sends trims the same way.
  */
 interface ShellTrimFacts {
+  readonly retainedThreadIds: ReadonlySet<string>;
   readonly subagentThreadIds: Set<string>;
   /** Only the store's index knows these; shells alone leave it empty. */
   readonly remoteTaskParentIds: ReadonlySet<string>;
@@ -265,6 +266,7 @@ function shellTrimFacts(
     }
   }
   return {
+    retainedThreadIds,
     subagentThreadIds,
     remoteTaskParentIds,
     nestedSubagentAncestorIds,
@@ -309,11 +311,15 @@ function hiddenChildAncestorIds(
 
 function omitIdleSubagentShellsWith(
   threads: ReadonlyArray<OrchestrationV2ThreadShell>,
-  facts: Pick<ShellTrimFacts, "remoteTaskParentIds">,
+  facts: Pick<ShellTrimFacts, "remoteTaskParentIds" | "retainedThreadIds">,
 ): ReadonlyArray<OrchestrationV2ThreadShell> {
   const kept = subagentChainIds(
     threads,
-    (thread) => isLiveSubagentShell(thread) || facts.remoteTaskParentIds.has(thread.id),
+    (thread) =>
+      isLiveSubagentShell(thread) ||
+      hasPendingGuestMessages(thread) ||
+      facts.remoteTaskParentIds.has(thread.id) ||
+      facts.retainedThreadIds.has(thread.id),
   );
   return threads.filter(
     (thread) => thread.lineage.relationshipToParent !== "subagent" || kept.has(thread.id),
@@ -332,6 +338,7 @@ function omitOlderSettledShellsWith(
     | "olderSettledCounts"
     | "remoteTaskParentIds"
     | "nestedSubagentAncestorIds"
+    | "retainedThreadIds"
   >,
 ): {
   readonly threads: ReadonlyArray<OrchestrationV2ThreadShell>;
@@ -349,7 +356,8 @@ function omitOlderSettledShellsWith(
       hasPendingGuestMessages(thread) ||
       ancestorIds.has(thread.id) ||
       facts.nestedSubagentAncestorIds.has(thread.id) ||
-      facts.remoteTaskParentIds.has(thread.id),
+      facts.remoteTaskParentIds.has(thread.id) ||
+      facts.retainedThreadIds.has(thread.id),
   );
   return {
     threads,
@@ -433,10 +441,14 @@ function shellSubscriberThreadIds(
   index: ReadonlyArray<ActiveShellIndexEntry>,
   options: ShellSubscriberOptions,
 ): ReadonlyArray<ThreadId> {
-  const facts = shellTrimFacts(index);
+  const facts = shellTrimFacts(index, options.retainedThreadIds);
   const keptSubagentIds = subagentChainIds(
     index,
-    (entry) => !options.omitIdleSubagents || entry.mayBeLive || entry.hasRemoteTasks,
+    (entry) =>
+      !options.omitIdleSubagents ||
+      entry.mayBeLive ||
+      entry.hasRemoteTasks ||
+      facts.retainedThreadIds.has(entry.id),
   );
   const ancestorIds = hiddenChildAncestorIds(
     index.filter((entry) => keptSubagentIds.has(entry.id) || entry.lineage.sideChat === true),
@@ -455,7 +467,8 @@ function shellSubscriberThreadIds(
           entry.mayBeLive ||
           entry.hasRemoteTasks ||
           ancestorIds.has(entry.id) ||
-          facts.nestedSubagentAncestorIds.has(entry.id)
+          facts.nestedSubagentAncestorIds.has(entry.id) ||
+          facts.retainedThreadIds.has(entry.id)
         ? [entry.id]
         : [],
   );
@@ -624,7 +637,8 @@ const ACKNOWLEDGED_THREAD_EVENTS: ReadonlySet<string> = new Set<
 export function isSubagentTranscriptEvent(event: OrchestrationV2StoredEvent["event"]): boolean {
   switch (event.type) {
     case "turn-item.updated":
-      return !turnItemCanChangeUserWait(event.payload);
+      // A secret request reaches the shell even from a subagent.
+      return !turnItemCanChangeUserWait(event.payload) && event.payload.type !== "secret_request";
     case "node.updated":
     case "provider-turn.updated":
     case "message.updated":

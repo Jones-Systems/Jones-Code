@@ -15,6 +15,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServiceProtection from "./serviceProtection.ts";
+import * as FileSystem from "effect/FileSystem";
 
 const temporaryDirectory = () =>
   NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-service-protection-"));
@@ -215,3 +216,133 @@ it.effect("lowers no score before the manager default is in place, and undoes in
     Effect.provide(NodeServices.layer),
   );
 });
+
+it.effect("counts memory.min as protection and names the first cgroup that grants none", () => {
+  const root = temporaryDirectory();
+  const controlGroup = [
+    "user.slice",
+    "user-1000.slice",
+    "user@1000.service",
+    "app.slice",
+    "t3code.service",
+  ];
+  const write = (depth: number, file: string, value: string) => {
+    const directory = NodePath.join(root, ...controlGroup.slice(0, depth));
+    NodeFS.mkdirSync(directory, { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(directory, file), `${value}\n`);
+  };
+  write(1, "memory.low", "0");
+  write(1, "memory.min", "805306368");
+  write(2, "memory.low", "2147483648");
+  write(3, "memory.low", "2147483648");
+  write(4, "memory.low", "0");
+  write(4, "memory.min", "0");
+  write(5, "memory.low", "1610612736");
+  return Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const read = ServiceProtection.readProtection(
+      "/home/theo/.config/systemd/user",
+      "t3code.service",
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        readFileString: (path, encoding) =>
+          fs.readFileString(path.replace("/sys/fs/cgroup", root), encoding),
+      }),
+    );
+    expect((yield* read)?.unprotected).toBe("app.slice");
+    write(4, "memory.low", "1610612736");
+    expect((yield* read)?.unprotected).toBeUndefined();
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true }))),
+    Effect.provideService(
+      ProcessRunner.ProcessRunner,
+      runner(`ControlGroup=/${controlGroup.join("/")}\nMainPID=0\n`),
+    ),
+    Effect.provide(NodeServices.layer),
+  );
+});
+
+it.effect("follows the installed service's unit file instead of the upstream name", () => {
+  const home = temporaryDirectory();
+  const userUnitDir = NodePath.join(home, ".config", "systemd", "user");
+  const calls: Array<ReadonlyArray<string>> = [];
+  return Effect.gen(function* () {
+    const plan = ServiceProtection.protectionPlan({
+      uid: 1000,
+      userUnitDir,
+      unitFile: "jones-code.service",
+      remoteAccessUnits: [],
+      systemUnitDir: NodePath.join(home, "system"),
+    });
+    expect(plan.user.map(({ unit }) => unit)).toEqual([
+      "app.slice",
+      "init.scope",
+      "jones-code.service",
+    ]);
+    expect(plan.user.some(({ path }) => path.includes("t3code.service"))).toBe(false);
+
+    const dropIn = NodePath.join(userUnitDir, "jones-code.service.d", "90-t3code-protect.conf");
+    NodeFS.mkdirSync(NodePath.dirname(dropIn), { recursive: true });
+    NodeFS.writeFileSync(dropIn, "[Service]\nOOMScoreAdjust=-900\n");
+    const state = yield* ServiceProtection.readProtection(userUnitDir, "jones-code.service");
+    expect(state?.setByProtect).toBe(true);
+    expect(calls.map((args) => args[1])).toEqual(["show"]);
+    expect(calls[0]).toContain("jones-code.service");
+    expect(calls[0]).not.toContain("t3code.service");
+  }).pipe(
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(home, { recursive: true, force: true }))),
+    Effect.provideService(
+      ProcessRunner.ProcessRunner,
+      ProcessRunner.ProcessRunner.of({
+        run: (input) =>
+          Effect.sync(() => {
+            calls.push(input.args);
+            return {
+              stdout: "ControlGroup=/app.slice/jones-code.service\nMainPID=0\n",
+              stderr: "",
+              code: ChildProcessSpawner.ExitCode(0),
+              timedOut: false,
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              stdoutInvalidUtf8: false,
+              stderrInvalidUtf8: false,
+            };
+          }),
+      }),
+    ),
+    Effect.provide(NodeServices.layer),
+  );
+});
+
+it.effect(
+  "tells a kernel without the memory controller apart from a cgroup that grants none",
+  () => {
+    const root = temporaryDirectory();
+    NodeFS.mkdirSync(NodePath.join(root, "user.slice"), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(root, "cgroup.controllers"), "cpuset cpu io pids\n");
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const state = yield* ServiceProtection.readProtection(
+        "/home/theo/.config/systemd/user",
+        "t3code.service",
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          readFileString: (path, encoding) =>
+            fs.readFileString(path.replace("/sys/fs/cgroup", root), encoding),
+        }),
+      );
+      expect(state).toMatchObject({ memoryControllerAvailable: false });
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true }))),
+      Effect.provideService(
+        ProcessRunner.ProcessRunner,
+        runner(
+          "ControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice/t3code.service\nMainPID=0\n",
+        ),
+      ),
+      Effect.provide(NodeServices.layer),
+    );
+  },
+);

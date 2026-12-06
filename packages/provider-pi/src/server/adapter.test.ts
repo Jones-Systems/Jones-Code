@@ -3921,6 +3921,12 @@ describe("PiAdapterV2", () => {
         assert.equal(terminal.providerTurn?.status, "completed");
         assert.isNotNull(terminal.providerTurn?.completedAt);
       }
+      if (terminal.type === "turn.terminal") {
+        assert.equal(terminal.evidenceKind, "provider_result");
+        assert.equal(terminal.providerTurn?.id, terminal.providerTurnId);
+        assert.equal(terminal.providerTurn?.status, "completed");
+        assert.isNotNull(terminal.providerTurn?.completedAt);
+      }
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 

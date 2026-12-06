@@ -418,6 +418,118 @@ describe("CursorAgentSdkProcessRunner", () => {
   );
 
   it.live(
+    "preserves an already-received runDone when the worker exits while onDelta is running",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const scriptPath = yield* writeFakeWorker;
+          const executable = yield* HostProcess.ExecutablePath;
+          const workerTerminated = yield* Deferred.make<void>();
+
+          const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+            resolveLaunch: Effect.succeed({
+              command: executable,
+              args: [scriptPath],
+              env: { FAKE_WORKER_MODE: "exit-after-done" },
+            }),
+            protocolLoggerFor: () => undefined,
+            onWorkerTerminated: () => {
+              Deferred.doneUnsafe(workerTerminated, Exit.void);
+            },
+          });
+
+          const session = yield* runner.open(openInput);
+          const deltaStarted = yield* Deferred.make<void>();
+          const releaseDelta = yield* Deferred.make<void>();
+          const run = yield* session.send({
+            message: "hi",
+            onDelta: (update) =>
+              Effect.gen(function* () {
+                if ((update as { readonly text?: string }).text === "early-") {
+                  yield* Deferred.succeed(deltaStarted, undefined);
+                  yield* Deferred.await(releaseDelta);
+                }
+              }),
+          });
+          yield* Deferred.await(deltaStarted);
+          yield* Deferred.await(workerTerminated);
+          // The callback is still blocked, but the exact run's native result has already arrived.
+          const nativeResult = yield* run.nativeWait;
+          assert.equal(nativeResult.id, run.runId);
+          assert.equal(nativeResult.status, "finished");
+          const waiting = yield* Effect.forkChild(run.wait);
+          assert.isUndefined(waiting.pollUnsafe());
+          yield* Deferred.succeed(releaseDelta, undefined);
+          const result = yield* Fiber.join(waiting);
+          assert.equal(result.status, "finished");
+          assert.equal(result.result, "early-late");
+          assert.deepEqual(result, nativeResult);
+          yield* session.close;
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live.each([
+    ["missing-native-result", "native run result is missing"],
+    ["different-native-run", "returned a different run"],
+  ] as const)("rejects %s after draining the completed run", ([mode, reason]) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({
+            command: executable,
+            args: [scriptPath],
+            env: { FAKE_WORKER_MODE: mode },
+          }),
+          protocolLoggerFor: () => undefined,
+        });
+        const session = yield* runner.open(openInput);
+        const run = yield* session.send({ message: "hi" });
+        assert.equal((yield* run.wait).status, "finished");
+        const error = yield* Effect.flip(run.nativeWait);
+        assert.include(CursorAgentSdk.cursorSdkFailureMessage(error), reason);
+        yield* session.close;
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("cancels a started run when send is interrupted before handing it off", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const scriptPath = yield* writeFakeWorker;
+        const executable = yield* HostProcess.ExecutablePath;
+        const startedLogged = yield* Deferred.make<void>();
+        const cancelled = yield* Deferred.make<void>();
+
+        const runner = yield* CursorAgentSdkProcessRunner.makeCursorAgentSdkProcessRunner({
+          resolveLaunch: Effect.succeed({
+            command: executable,
+            args: [scriptPath],
+            env: { FAKE_WORKER_MODE: "cancel" },
+          }),
+          protocolLoggerFor: () => (event) => {
+            if (event.payload.type === "run.started") {
+              return Deferred.succeed(startedLogged, undefined).pipe(Effect.andThen(Effect.never));
+            }
+            if (event.payload.type === "run.cancel" && event.direction === "incoming") {
+              return Deferred.succeed(cancelled, undefined).pipe(Effect.asVoid);
+            }
+            return Effect.void;
+          },
+        });
+        const session = yield* runner.open(openInput);
+        const sending = yield* Effect.forkChild(session.send({ message: "hi" }));
+        yield* Deferred.await(startedLogged);
+        yield* Fiber.interrupt(sending);
+        yield* Deferred.await(cancelled);
+        yield* session.close;
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
     "closes the session when send is interrupted after transmission before acknowledgment",
     () =>
       Effect.scoped(

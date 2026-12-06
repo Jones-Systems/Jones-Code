@@ -214,7 +214,31 @@ it.effect("falls back to the native provider thread when every recorded session 
   ),
 );
 
-it.effect.each(["stopped"] as const)(
+it.effect("rejects incompatible Codex account continuation after its session detaches", () =>
+  Effect.gen(function* () {
+    const service = yield* ProviderSwitch.ProviderSwitchServiceV2;
+    const result = yield* service
+      .plan({
+        projection: { ...deadNativeThreadProjection("stopped"), providerSessions: [] },
+        targetModelSelection: {
+          instanceId: ProviderInstanceId.make("codex_other"),
+          model: "gpt-5.2-codex",
+        },
+      })
+      .pipe(Effect.flip);
+    assert.instanceOf(result, ProviderSwitch.ProviderSwitchPlanError);
+    assert.nestedPropertyVal(result, "cause.cause", incompatibleConversationMessage);
+  }).pipe(
+    Effect.provide(
+      layerTest({
+        [currentInstanceId]: { continuationKey: "codex:account:primary" },
+        codex_other: { continuationKey: "codex:account:other" },
+      }),
+    ),
+  ),
+);
+
+it.effect.each(["stopped", "error"] as const)(
   "applies a model change on next turn when a %s session negotiated model switching",
   (deadStatus) =>
     Effect.gen(function* () {

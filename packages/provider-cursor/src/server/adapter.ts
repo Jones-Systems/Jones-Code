@@ -3140,55 +3140,12 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               );
         };
 
-        const openAgent = Effect.fnUntraced(function* (openInput: {
-          readonly operation: "create" | "resume";
-          readonly threadId: ThreadId;
-          readonly modelSelection: ModelSelection;
-          readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
-          readonly agentId?: string;
-          readonly storeCwd?: string | undefined;
-          readonly reportLaunch?: boolean;
-        }) {
-          const existing = yield* Ref.get(liveAgent);
-          const cwd = openInput.runtimePolicy.cwd ?? process.cwd();
-          const storeCwd =
-            openInput.storeCwd ??
-            (openInput.operation === "resume"
-              ? existing !== null && existing.nativeThreadId === openInput.agentId
-                ? existing.storeCwd
-                : input.resumeFromSession?.cwd
-              : undefined) ??
-            cwd;
-          if (
-            existing !== null &&
-            openInput.operation === "resume" &&
-            existing.nativeThreadId === openInput.agentId &&
-            existing.session.isAlive?.() !== false
-          ) {
-            return existing;
-          }
-          if (existing !== null) {
-            yield* existing.session.close.pipe(Effect.ignore);
-            yield* Ref.set(liveAgent, null);
-          }
-          const options = makeCursorAgentOptions({
-            ...(apiKey === undefined ? {} : { apiKey }),
-            modelSelection: openInput.modelSelection,
-            models: adapterOptions.getModels?.() ?? [],
-            sdkModels: adapterOptions.getSdkModels?.() ?? [],
-            runtimePolicy: openInput.runtimePolicy,
-            platform,
-            threadId: openInput.threadId,
-          });
-          if (
-            platform === "win32" &&
-            openInput.runtimePolicy.sandboxPolicy === undefined &&
-            openInput.runtimePolicy.runtimeMode !== "full-access" &&
-            options.local?.sandboxOptions?.enabled === false &&
-            !(yield* Ref.getAndSet(warnedUnsupportedSandbox, true))
-          ) {
-            yield* Effect.logWarning(
-              "Grok Build cannot sandbox the filesystem on Windows; this thread runs without filesystem isolation.",
+        const retireAgent = Effect.fn("CursorAdapterV2.retireAgent")(
+          function* (agent: CursorLiveAgent, cancel = false) {
+            const inheritedDeadline = yield* ProviderControlDeadline;
+            const deadline = Math.min(
+              (yield* Clock.currentTimeMillis) + 10_000,
+              inheritedDeadline ?? Infinity,
             );
             if (agent.retirement === undefined) {
               const captured = agent.lastTurn;
@@ -3413,7 +3370,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               !(yield* Ref.getAndSet(warnedUnsupportedSandbox, true))
             ) {
               yield* Effect.logWarning(
-                "Cursor cannot sandbox the filesystem on Windows; this thread runs without filesystem isolation.",
+                "Grok Build cannot sandbox the filesystem on Windows; this thread runs without filesystem isolation.",
               );
             }
             if (openInput.reportLaunch === true) yield* emitStartupPhase("launch");

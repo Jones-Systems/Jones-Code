@@ -169,8 +169,44 @@ it.effect.each([false])(
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("keeps the expiry the peer answers with, so a used link outlives its first 30 days", () =>
+it.effect("keeps a link healthy when the peer refuses a call", () =>
   Effect.scoped(
+    Effect.gen(function* () {
+      const handlers = McpToolAccess.toLayer(toolkit, {
+        probe: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
+        hold: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
+        refuse: McpToolAccess.reads(() => Effect.fail(refusal)),
+      });
+      const box = descriptorOf("environment-box", "Box");
+      const b = yield* servePeer(box, McpHttpServer.toolkitRegistration(toolkit, handlers));
+      const context = yield* Layer.build(
+        layerLinkingEnvironment(descriptorOf("environment-a", "A")),
+      );
+      const links = Context.get(context, PeerLinks.PeerLinks);
+      const client = Context.get(context, PeerMcpClient.PeerMcpClient);
+      yield* linkTo(links, b);
+      const { generation } = yield* links.resolve(box.environmentId);
+      yield* links.recordOutcome(box.environmentId, generation, { error: "earlier outage" });
+      const refused = yield* client
+        .call({
+          environmentId: box.environmentId,
+          tool: "refuse",
+          arguments: {},
+          limits: { runtimeMode: "full-access", interactionMode: "default" },
+          success: Result,
+        })
+        .pipe(Effect.flip);
+      // The agent hears the peer's own refusal; the link answered, so it is not failing.
+      expect(refused).toMatchObject({ code: refusal.code, message: refusal.message });
+      const link = yield* links.get(box.environmentId);
+      expect(link._tag === "Some" ? link.value.lastError : "missing").toBeNull();
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "does not replay a possibly delivered call after 404 and renews only for a subsequent request",
+  () =>
     Effect.gen(function* () {
       const sessionHeaders: Array<string | undefined> = [];
       const statuses = [200, 202, 404, 200, 202, 200, 200, 200];

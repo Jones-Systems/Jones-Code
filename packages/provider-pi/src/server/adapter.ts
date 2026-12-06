@@ -5,6 +5,7 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { readToolOutputImage } from "@t3tools/shared/toolOutput";
 import { viewedImagePreviewPath } from "@t3tools/shared/mediaPreview";
+import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import * as Predicate from "effect/Predicate";
 import {
   ProviderDriverKind,

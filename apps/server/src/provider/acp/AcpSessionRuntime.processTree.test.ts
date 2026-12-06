@@ -126,6 +126,163 @@ function makeFixtureLease(
 }
 
 describe("terminatePosixOwnedProcessTree", () => {
+  it("parses unified cgroup paths and escaped cgroup2 mountinfo", () => {
+    expect(AcpSessionRuntime.parseUnifiedCgroupPath("0::/user.slice/app.scope\n")).toBe(
+      "/user.slice/app.scope",
+    );
+    expect(AcpSessionRuntime.parseUnifiedCgroupPath("0::/one\n0::/two\n")).toBeUndefined();
+    expect(AcpSessionRuntime.isSafeCgroupPath("/user.slice/app.scope")).toBe(true);
+    expect(AcpSessionRuntime.isSafeCgroupPath("/user.slice/../escape")).toBe(false);
+    expect(AcpSessionRuntime.isSafeCgroupPath("/user.slice/app.scope (deleted)")).toBe(false);
+    expect(
+      AcpSessionRuntime.parseCgroup2Mounts(
+        "42 31 0:37 /user.slice /sys/fs/cgroup/user\\040mount rw - cgroup2 cgroup2 rw\n",
+      )[0],
+    ).toEqual({ mountPoint: "/sys/fs/cgroup/user mount", root: "/user.slice" });
+    expect(
+      AcpSessionRuntime.parseCgroup2Mounts("42 31 0:37 / /sys/fs/cgroup rw - tmpfs tmpfs rw\n")[0],
+    ).toBeUndefined();
+    expect(
+      AcpSessionRuntime.parseCgroup2Mounts(
+        "41 31 0:36 /other /sys/fs/cgroup/other rw - cgroup2 cgroup2 rw\n" +
+          "42 31 0:37 /user.slice /sys/fs/cgroup/user rw - cgroup2 cgroup2 rw\n",
+      ),
+    ).toHaveLength(2);
+  });
+
+  it.live("sweeps empty t3-acp sibling leases owned by dead pids only", () =>
+    Effect.sync(() => {
+      const scratchRoot = NodePath.join(process.cwd(), "tmp");
+      NodeFS.mkdirSync(scratchRoot, { recursive: true });
+      const parent = NodeFS.mkdtempSync(NodePath.join(scratchRoot, "acp-cgroup-stale-siblings-"));
+      // Unlike cgroupfs, temp directories cannot rmdir with control files; inject populated/remove.
+      const populatedByPath = new Map<string, "0" | "1">();
+      const writeSibling = (name: string, populated: "0" | "1" | null) => {
+        const path = NodePath.join(parent, name);
+        NodeFS.mkdirSync(path);
+        if (populated !== null) populatedByPath.set(path, populated);
+        return path;
+      };
+      const deadPid = 2_147_483_646;
+      const liveForeignPid = 2_147_483_645;
+      const staleEmpty = writeSibling(`t3-acp-${deadPid}-aaaa`, "0");
+      const currentPidSibling = writeSibling(`t3-acp-${process.pid}-bbbb`, "0");
+      const liveForeignSibling = writeSibling(`t3-acp-${liveForeignPid}-cccc`, "0");
+      const stalePopulated = writeSibling(`t3-acp-${deadPid}-dddd`, "1");
+      const unrelated = writeSibling("other-lease", "0");
+      const isProcessAlive = (pid: number) => pid === process.pid || pid === liveForeignPid;
+      try {
+        AcpSessionRuntime.sweepStaleLinuxCgroupSiblings(parent, {
+          isProcessAlive,
+          readPopulated: (path) => populatedByPath.get(path),
+          remove: (path) => {
+            populatedByPath.delete(path);
+            NodeFS.rmdirSync(path);
+          },
+        });
+        expect(NodeFS.existsSync(staleEmpty)).toBe(false);
+        expect(NodeFS.existsSync(currentPidSibling)).toBe(true);
+        expect(NodeFS.existsSync(liveForeignSibling)).toBe(true);
+        expect(NodeFS.existsSync(stalePopulated)).toBe(true);
+        expect(NodeFS.existsSync(unrelated)).toBe(true);
+        writeSibling(`t3-acp-${deadPid}-eeee`, null);
+        AcpSessionRuntime.sweepStaleLinuxCgroupSiblings(parent, {
+          isProcessAlive,
+          readPopulated: (path) => populatedByPath.get(path),
+          remove: (path) => {
+            populatedByPath.delete(path);
+            NodeFS.rmdirSync(path);
+          },
+        });
+        expect(NodeFS.existsSync(NodePath.join(parent, `t3-acp-${deadPid}-eeee`))).toBe(true);
+        expect(NodeFS.existsSync(currentPidSibling)).toBe(true);
+      } finally {
+        NodeFS.rmSync(parent, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  it.live("preserves exact argv and strips wrapper-only environment before exec", () =>
+    Effect.gen(function* () {
+      if ((yield* HostProcess.Platform) !== "linux") return;
+      const scratchRoot = NodePath.join(process.cwd(), "tmp");
+      NodeFS.mkdirSync(scratchRoot, { recursive: true });
+      const scratch = yield* Effect.acquireRelease(
+        Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(scratchRoot, "acp-cgroup-wrapper-"))),
+        (path) => Effect.sync(() => NodeFS.rmSync(path, { recursive: true, force: true })),
+      );
+      const lease = makeFixtureLease(scratch);
+      const linkedNode = NodePath.join(scratch, "T3 Code AppImage 'quoted'");
+      const bareGrok = NodePath.join(scratch, "grok");
+      const relativeBin = NodePath.join(scratch, "relative-bin");
+      const directoryBin = NodePath.join(scratch, "directory-bin");
+      const validBin = NodePath.join(scratch, "valid-bin");
+      const outputPath = NodePath.join(scratch, "argv.json");
+      NodeFS.mkdirSync(relativeBin);
+      NodeFS.mkdirSync(NodePath.join(directoryBin, "grok"), { recursive: true });
+      NodeFS.mkdirSync(validBin);
+      NodeFS.symlinkSync(process.execPath, linkedNode);
+      NodeFS.symlinkSync(process.execPath, bareGrok);
+      NodeFS.symlinkSync(process.execPath, NodePath.join(relativeBin, "grok"));
+      NodeFS.symlinkSync(process.execPath, NodePath.join(validBin, "grok"));
+      expect(
+        AcpSessionRuntime.resolveLinuxCgroupTargetCommand("grok", scratch, { PATH: scratch }),
+      ).toBe(bareGrok);
+      expect(AcpSessionRuntime.resolveLinuxCgroupTargetCommand("grok", scratch, { PATH: "" })).toBe(
+        bareGrok,
+      );
+      // Undefined PATH searches /usr/bin:/bin; the bareGrok fixture lives only in cwd.
+      expect(
+        AcpSessionRuntime.resolveLinuxCgroupTargetCommand("grok", scratch, { PATH: undefined }),
+      ).toBeUndefined();
+      expect(
+        AcpSessionRuntime.resolveLinuxCgroupTargetCommand("sh", scratch, { PATH: undefined }),
+      ).toBeDefined();
+      expect(
+        AcpSessionRuntime.resolveLinuxCgroupTargetCommand("grok", scratch, {
+          PATH: "relative-bin",
+        }),
+      ).toBe(NodePath.join(relativeBin, "grok"));
+      expect(
+        AcpSessionRuntime.resolveLinuxCgroupTargetCommand("grok", scratch, {
+          PATH: `directory-bin${NodePath.delimiter}valid-bin`,
+        }),
+      ).toBe(NodePath.join(validBin, "grok"));
+      const target = [
+        'const fs = require("node:fs");',
+        "fs.writeFileSync(process.argv[1], JSON.stringify({",
+        "  args: process.argv.slice(2),",
+        "  electron: process.env.ELECTRON_RUN_AS_NODE,",
+        "  wrapper: process.env.T3_ACP_CGROUP_WRAPPER,",
+        "}));",
+      ].join("\n");
+      const wrapped = AcpSessionRuntime.wrapCommandForLinuxCgroup(lease, linkedNode, [
+        "-e",
+        target,
+        outputPath,
+        "space value",
+        "single'quote",
+        'double"quote',
+      ]);
+      try {
+        const result = NodeChildProcess.spawnSync(wrapped.command, wrapped.args, {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            ELECTRON_RUN_AS_NODE: "1",
+            T3_ACP_CGROUP_WRAPPER: "1",
+          },
+        });
+        expect(result.status, result.stderr).toBe(0);
+        expect(NodeFS.readFileSync(outputPath, "utf8")).toBe(
+          '{"args":["space value","single\'quote","double\\"quote"]}',
+        );
+      } finally {
+        yield* AcpSessionRuntime.terminateLinuxCgroupLease(lease).pipe(Effect.ignore);
+      }
+    }).pipe(Effect.scoped),
+  );
+
   it("contains a packaged-runtime command without requiring cgroup delegation", () => {
     if (HostProcess.Platform.defaultValue() !== "linux") return;
     const scratchRoot = NodePath.join(process.cwd(), "tmp");
@@ -438,6 +595,179 @@ describe("terminatePosixOwnedProcessTree", () => {
     });
     expect(migrated.signals).toEqual([]);
   });
+
+  it.live("keeps ownership across a fork-before-exec executable transition", () =>
+    Effect.gen(function* () {
+      const beforeExec = { ...identity(110, 100, 110, 110), executable: "/provider/fork" };
+      const fixture = makeController({
+        processes: [server(), identity(100, process.pid, 100, 100), beforeExec],
+      });
+      const frontier = new Map<number, AcpSessionRuntime.AcpOwnedPosixProcess>();
+      const childQueues = new Map<number, Array<number>>();
+      const ledger = new Map<string, AcpSessionRuntime.AcpOwnedPosixProcess>();
+      const root: AcpSessionRuntime.AcpPosixOwnershipRoot = { value: undefined };
+      AcpSessionRuntime.observePosixOwnershipLedger({
+        childQueues,
+        controller: fixture.controller,
+        frontier,
+        ledger,
+        root,
+        rootPid: 100,
+      });
+      fixture.processes.set(110, { ...beforeExec, executable: "/usr/bin/bash" });
+      AcpSessionRuntime.observePosixOwnershipLedger({
+        childQueues,
+        controller: fixture.controller,
+        frontier,
+        ledger,
+        root,
+        rootPid: 100,
+      });
+
+      expect([...ledger.values()].find((process) => process.pid === 110)?.executable).toBe(
+        "/usr/bin/bash",
+      );
+      yield* AcpSessionRuntime.terminatePosixOwnedProcessTree({
+        controller: fixture.controller,
+        grace: 0,
+        ledger,
+        rootPid: 100,
+      });
+      expect(fixture.signals).toContain("process:110:SIGTERM");
+      expect(fixture.processes.has(110)).toBe(false);
+    }),
+  );
+
+  it("never adopts a replacement PID after initial root capture failed", () => {
+    const fixture = makeController({ processes: [server()] });
+    const frontier = new Map<number, AcpSessionRuntime.AcpOwnedPosixProcess>();
+    const childQueues = new Map<number, Array<number>>();
+    const ledger = new Map<string, AcpSessionRuntime.AcpOwnedPosixProcess>();
+    const root: AcpSessionRuntime.AcpPosixOwnershipRoot = { value: undefined };
+    const capture = () => {
+      try {
+        AcpSessionRuntime.observePosixOwnershipLedger({
+          childQueues,
+          controller: fixture.controller,
+          frontier,
+          ledger,
+          root,
+          rootPid: 100,
+        });
+        return undefined;
+      } catch (error) {
+        return error;
+      }
+    };
+    expect(capture()).toMatchObject({
+      detail: "ACP process 100 exited before its ownership ledger was captured",
+    });
+    fixture.processes.set(100, identity(100, process.pid, 100, 100, "reused"));
+    expect(capture()).toMatchObject({
+      detail: "ACP process 100 exited before its ownership ledger was captured",
+    });
+    expect(ledger.size).toBe(0);
+  });
+
+  it.live("rotates more than 64 live parents without scanning retained tombstones", () =>
+    Effect.gen(function* () {
+      // Use a different synthetic parent group; the fixture shares the runner's real group, which cleanup skips.
+      const rootPid = 100;
+      const parentPidBase = process.pid < 500_000 ? 500_000 : 1_000;
+      const parents = Array.from({ length: 130 }, (_, index) =>
+        identity(parentPidBase + index, 100, parentPidBase + index, parentPidBase + index),
+      );
+      let childListReads = 0;
+      let identityCalls = 0;
+      let snapshotCalls = 0;
+      const fixture = makeController({
+        processes: [server(), identity(rootPid, process.pid, rootPid, rootPid)],
+      });
+      const controller: AcpSessionRuntime.AcpPosixProcessTreeController = {
+        ...fixture.controller,
+        childPidsOf: (pid) => {
+          childListReads += 1;
+          return fixture.controller.childPidsOf(pid);
+        },
+        identity: (pid) => {
+          identityCalls += 1;
+          return fixture.controller.identity(pid);
+        },
+        snapshot: () => {
+          snapshotCalls += 1;
+          return fixture.controller.snapshot();
+        },
+      };
+      const frontier = new Map<number, AcpSessionRuntime.AcpOwnedPosixProcess>();
+      const childQueues = new Map<number, Array<number>>();
+      const ledger = new Map<string, AcpSessionRuntime.AcpOwnedPosixProcess>();
+      const root: AcpSessionRuntime.AcpPosixOwnershipRoot = { value: undefined };
+      for (let index = 0; index < 5_000; index += 1) {
+        const pid = process.pid + 100_000 + index;
+        const tombstone = identity(pid, 1, pid, pid);
+        ledger.set(`${tombstone.pid}:${tombstone.startTime}`, {
+          ...tombstone,
+          parentExecutable: undefined,
+          parentStartTime: "",
+        });
+      }
+      AcpSessionRuntime.observePosixOwnershipLedger({
+        childQueues,
+        controller,
+        frontier,
+        ledger,
+        root,
+        rootPid,
+      });
+      for (const parent of parents) {
+        fixture.processes.set(parent.pid, parent);
+        fixture.processes.set(
+          parent.pid + 10_000,
+          identity(parent.pid + 10_000, parent.pid, parent.pgid, parent.sid),
+        );
+      }
+      expect(fixture.processes.get(process.pid)).toEqual(server());
+      let passes = 0;
+      while (
+        !parents.every((parent) =>
+          [...ledger.values()].some((owned) => owned.pid === parent.pid + 10_000),
+        ) &&
+        passes < 40
+      ) {
+        childListReads = 0;
+        identityCalls = 0;
+        AcpSessionRuntime.observePosixOwnershipLedger({
+          childQueues,
+          controller,
+          frontier,
+          ledger,
+          maxProcesses: 64,
+          root,
+          rootPid,
+        });
+        expect(identityCalls + childListReads).toBeLessThanOrEqual(64);
+        passes += 1;
+      }
+
+      const missing = parents.filter(
+        (parent) => ![...ledger.values()].some((owned) => owned.pid === parent.pid + 10_000),
+      );
+      expect(missing, `missing after ${passes} passes`).toEqual([]);
+      expect(passes).toBeGreaterThan(2);
+      yield* AcpSessionRuntime.terminatePosixOwnedProcessTree({
+        controller,
+        grace: 0,
+        ledger,
+        rootPid,
+      });
+      expect(snapshotCalls).toBe(10);
+      expect(fixture.processes.size).toBe(1);
+      expect(fixture.processes.get(process.pid)).toEqual(server());
+      expect(fixture.signals.some((signal) => signal.startsWith(`process:${process.pid}:`))).toBe(
+        false,
+      );
+    }),
+  );
 
   it.live("terminates nested owned groups bottom-up and catches a TERM fork race", () =>
     Effect.gen(function* () {

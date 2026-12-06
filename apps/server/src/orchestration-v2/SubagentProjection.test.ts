@@ -13,21 +13,32 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   ThreadId,
+  CommandId,
+  EnvironmentId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-
 import {
   delegatedTaskProgress,
   subagentResultForRun,
   makeSubagentConversationArtifacts,
+  makeSubagentChildThread,
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProjectionStore from "./ProjectionStore.ts";
 
 const parentThreadId = ThreadId.make("thread:subagent-snoozed-parent");
+
+const childThreadId = ThreadId.make("thread:subagent-awake-child");
 const parentProviderInstanceId = ProviderInstanceId.make("codex");
+
+const childProviderInstanceId = ProviderInstanceId.make("claude");
 const parentModelSelection = {
   instanceId: parentProviderInstanceId,
   model: "gpt-5.4",
+} satisfies ModelSelection;
+
+const childModelSelection = {
+  instanceId: childProviderInstanceId,
+  model: "claude-opus-4-1",
 } satisfies ModelSelection;
 const parentCreatedAt = DateTime.makeUnsafe("2026-07-24T09:00:00.000Z");
 const snoozedAt = DateTime.makeUnsafe("2026-07-24T09:05:00.000Z");
@@ -67,6 +78,58 @@ function makeParentThread(): OrchestrationV2AppThread {
     historyOrigin: "v1_import",
   };
 }
+
+it("resets a subagent child's snooze, title job and remote delegation but keeps its workspace and tools", () => {
+  const parentThread: OrchestrationV2AppThread = {
+    ...makeParentThread(),
+    titleRegeneration: { requestId: CommandId.make("command:parent-title"), startedAt: snoozedAt },
+    toolOverrides: { mcpServers: { github: true } },
+    delegatedFrom: {
+      environmentId: EnvironmentId.make("linked-environment"),
+      threadId: ThreadId.make("linked-parent"),
+      title: "Linked parent",
+    },
+  };
+  const childProviderThreadId = ProviderThreadId.make("provider-thread:subagent-awake-child");
+  const parentNodeId = NodeId.make("node:subagent-parent");
+  const childThread = makeSubagentChildThread({
+    parentThread,
+    childThreadId,
+    parentNodeId,
+    activeProviderThreadId: childProviderThreadId,
+    providerInstanceId: childProviderInstanceId,
+    modelSelection: childModelSelection,
+    title: "Awake child",
+    now: childCreatedAt,
+    createdBy: "agent",
+    creationSource: "provider",
+  });
+
+  assert.isFalse(childThread.threadMessagesBlocked);
+  assert.isNull(childThread.snoozedUntil);
+  assert.isNull(childThread.snoozedAt);
+  assert.isNull(childThread.titleRegeneration);
+  assert.isUndefined(childThread.delegatedFrom);
+  assert.equal(childThread.projectId, parentThread.projectId);
+  assert.equal(childThread.runtimeMode, parentThread.runtimeMode);
+  assert.equal(childThread.interactionMode, parentThread.interactionMode);
+  assert.equal(childThread.branch, parentThread.branch);
+  assert.equal(childThread.worktreePath, parentThread.worktreePath);
+  assert.deepEqual(childThread.toolOverrides, parentThread.toolOverrides);
+  assert.equal(childThread.providerInstanceId, childProviderInstanceId);
+  assert.deepEqual(childThread.modelSelection, childModelSelection);
+  assert.equal(childThread.activeProviderThreadId, childProviderThreadId);
+  assert.isUndefined(childThread.historyOrigin);
+  assert.deepEqual(childThread.lineage, {
+    parentThreadId,
+    relationshipToParent: "subagent",
+    rootThreadId: parentThreadId,
+  });
+  assert.deepEqual(childThread.forkedFrom, {
+    type: "node",
+    nodeId: parentNodeId,
+  });
+});
 
 function taskFixture() {
   const projection = ProjectionStore.emptyProjection({

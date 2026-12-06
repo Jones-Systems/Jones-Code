@@ -1,35 +1,41 @@
+import { WriterRetirementPendingError } from "../jones/providerRetirement/admissionWait.ts";
+import { WriterRetirementError } from "../jones/providerRetirement/RetirementLedger.ts";
+import { RuntimeUseError } from "../jones/cleanup/RuntimeUseProtocol.ts";
+import * as StartRefusals from "../jones/startRefusal/Store.ts";
+import * as RestartPreparation from "../jones/orchestration/RestartPreparation.ts";
+import * as StartAdmission from "../jones/provider/StartAdmission.ts";
+import {
+  CodexPendingStartStop,
+  CodexQueuedStartStop,
+} from "../jones/provider/codex/CodexLateStartRecovery.ts";
+import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as PlannedUpdateContinuity from "../jones/updates/PlannedUpdateContinuityService.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ProviderSwitchService from "./ProviderSwitchService.ts";
+import { WORK_MODE_SENTINEL } from "@t3tools/shared/jones/workMode";
+import {
+  registerReaderAdmissionStartTests,
+  type ReaderAdmissionHarnessInput,
+} from "../jones/goals/continuity/readerAdmissionStart.testkit.ts";
+import * as ContinuityAdmissionTestkit from "../jones/goals/continuity/admission.testkit.ts";
+import * as SupersededTerminalTrace from "../jones/orchestration/SupersededTerminalTrace.ts";
+import * as ControlAdmission from "../jones/orchestration/ControlAdmission.ts";
+import { registerPreSessionFailureTests } from "../jones/workspaceRecreation/PreSessionFailure.testkit.ts";
+import { bindRecreatedCheckout } from "../jones/workspaceRecreation/BindingCommit.ts";
+import { git as nativeGit } from "../jones/workspaceRetirement/Filesystem.ts";
+import {
+  acquireNativeFixture,
+  releaseNativeFixture,
+} from "../jones/workspaceRecreation/Native.testkit.ts";
+import {
+  binding as checkoutBinding,
+  incarnation as checkoutIncarnation,
+} from "../jones/workspaceRetirement/OutputAttestation.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
-import {
-  CheckpointScopeId,
-  CommandId,
-  ContextHandoffId,
-  ContextTransferId,
-  EventId,
-  GitCommandError,
-  MessageId,
-  NodeId,
-  ProviderSessionId,
-  ProviderThreadId,
-  ProviderTurnId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderSetupError,
-  type Project,
-  RunAttemptId,
-  RunId,
-  RuntimeRequestId,
-  ThreadId,
-  ProjectId,
-  WORKSPACE_MISSING_ERROR_CODE,
-  missingWorkspaceMessage,
-  type OrchestrationV2Checkpoint,
-  type OrchestrationV2ThreadProjection,
-  type OrchestrationV2TurnItem,
-  OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+import { CheckpointScopeId, CommandId, ContextHandoffId, ContextTransferId, EventId, GitCommandError, MessageId, NodeId, ProviderSessionId, ProviderThreadId, ProviderTurnId, ProviderDriverKind, ProviderInstanceId, ProviderSetupError, type Project, RunAttemptId, RunId, RuntimeRequestId, ThreadId, ProjectId, WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage, type OrchestrationV2Checkpoint, type OrchestrationV2ThreadProjection, type OrchestrationV2TurnItem, OrchestrationV2DomainEvent, TurnItemId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -86,6 +92,12 @@ import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
 import { ScheduledTaskId } from "@t3tools/contracts";
+import * as CheckpointService from "./CheckpointService.ts";
+import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
+import * as Stream from "effect/Stream";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
 const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
 // Layer.mock answers a missing member with a defect. An own `undefined` key keeps an
@@ -116,7 +128,7 @@ const layerWorktreeLocation = (
       worktreesDir,
       stateDir: "/tmp/provider-turn-start-state",
     } as ServerConfig.ServerConfig["Service"]),
-    ServerSettings.layerTest(),
+    ServerSettings.layerTest(settings),
   );
 
 // Jones exact checkout recreation runs through the real Git driver and native fixture; the
@@ -201,6 +213,12 @@ function startWithMissingWorktree(
     [`${managedWorktreesDir}/project`]: `${managedWorktreesDir}/project`,
   },
   createWorktreeFailure?: GitCommandError,
+  native?: RecreationFixtureBinding & { readonly fileSystem: FileSystem.FileSystem },
+  recovery?: {
+    readonly branch: string | null;
+    readonly failedRestore?: boolean;
+    readonly replay?: boolean;
+  },
 ) {
   const threadId = ThreadId.make("thread_provider_turn_start_projection_failure");
   const runId = RunId.make("run_provider_turn_start_projection_failure");
@@ -302,14 +320,13 @@ function startWithMissingWorktree(
   );
   const startRootRun = vi.fn(() => Effect.void);
   const pruneWorktrees = vi.fn(() => Effect.void);
-  let worktreeExists = false;
-  const createWorktree = vi.fn(() =>
-    createWorktreeFailure === undefined
-      ? Effect.sync(() => {
-          worktreeExists = true;
-          return {} as never;
-        })
-      : Effect.fail(createWorktreeFailure),
+  const createWorktree = vi.fn<GitWorkflow.GitWorkflowService["Service"]["createWorktree"]>(
+    (input) =>
+      recovery?.replay === true
+        ? Effect.promise(() =>
+            nativeGit(input.cwd, ["worktree", "add", "--", input.path!, input.refName]),
+          ).pipe(Effect.as({} as never))
+        : Effect.succeed({} as never),
   );
   const listLocalBranchNames = vi.fn(() => Effect.succeed(["feature/restore"]));
   const recreateCheckout = vi.fn<RecreateCheckout>();
@@ -326,6 +343,7 @@ function startWithMissingWorktree(
           setupDone: () => Effect.void,
           runSetupOnce: (_worktreePath, setup) => setup,
         }),
+        layerNoTaskFolders,
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({}),
         Layer.mock(EventSink.EventSinkV2)({
           supersededTerminalTrace: SupersededTerminalTrace.make(),
@@ -347,7 +365,12 @@ function startWithMissingWorktree(
         IdAllocator.layer,
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
         FileSystem.layerNoop({
-          exists: () => Effect.succeed(worktreeExists),
+          // A native fixture reports the real checkout; the logical rows keep every path missing.
+          exists: (target: string) =>
+            native === undefined ? Effect.succeed(false) : native.fileSystem.exists(target),
+          readDirectory: (target: string) =>
+            native === undefined ? Effect.succeed([]) : native.fileSystem.readDirectory(target),
+          ...(native === undefined ? {} : { lstat: native.fileSystem.lstat }),
           realPath: (target: string) => {
             const resolved = realPaths[normalize(target)];
             return resolved === undefined
@@ -362,8 +385,7 @@ function startWithMissingWorktree(
               : Effect.succeed(resolved);
           },
         }),
-        layerWorktreeLocation(),
-        layerNoTaskFolders,
+        layerWorktreeLocation(native?.worktreesDir),
         Layer.mock(GitWorkflow.GitWorkflowService)({
           pruneWorktrees,
           createWorktree,
@@ -469,16 +491,19 @@ function startWithMissingWorktree(
     Layer.provide(NodeCrypto.layer),
   );
 
-  const start = Effect.gen(function* () {
-    return yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2)
-      .start({ threadId, runId, willRetry: true })
-      .pipe(Effect.flip);
-  }).pipe(Effect.provide(layer), Effect.runPromise);
+  const run = Effect.gen(function* () {
+    return yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({
+      threadId,
+      runId,
+      willRetry: recovery === undefined || recovery.replay === true,
+    });
+  }).pipe(Effect.provide(layer));
   const startOnce = Effect.gen(function* () {
     return yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({ threadId, runId });
   }).pipe(Effect.provide(layer), Effect.runPromiseExit);
   return {
-    start,
+    start: run.pipe(Effect.flip),
+    run,
     startOnce,
     pruneWorktrees,
     createWorktree,
@@ -1939,7 +1964,25 @@ function makeLocalCommandHarness(
       projection.runs.find((candidate) => candidate.id === id),
     ),
   );
-  const recreatedBeforeDispatch = { pending: input.recreatedBeforeDispatch === true };
+  let admissionOpen = true;
+  const revalidateAdmission = Effect.suspend(() =>
+    admissionOpen
+      ? Effect.void
+      : Effect.fail(
+          new ProviderAdapter.ProviderRuntimeBindingError({
+            driver: providerThread.driver,
+            detail: "Original Stop receipt withdrew this start.",
+          }),
+        ),
+  );
+  const recreateCheckout = vi.fn<RecreateCheckout>();
+  const recreationLayer = observedRecreationLayer(input.recreation, recreateCheckout);
+  const project = {
+    id: projection.thread.projectId,
+    workspaceRoot:
+      input.recreation?.projectRoot ?? input.workspaceRoot ?? "/tmp/native-account-project",
+  } as Project;
+  let setupPending = input.recreatedBeforeDispatch === true;
   const markSetupPending = vi.fn(() => Effect.void);
   const setupDone = vi.fn<ThreadWorktreeRestore["Service"]["setupDone"]>(() => Effect.void);
   const layer = ProviderTurnStart.layer.pipe(
@@ -1992,7 +2035,7 @@ function makeLocalCommandHarness(
           runSetupOnce: (_worktreePath, setup) => setup,
           pendingSetup: () =>
             Effect.sync(() => {
-              if (!setupPending || id !== threadId || input.worktreePath === undefined) return;
+              if (!setupPending || input.worktreePath === undefined) return;
               setupPending = false;
               return { project, worktreePath: input.worktreePath };
             }),
@@ -2729,6 +2772,444 @@ effectIt.effect(
   },
 );
 
+effectIt.effect("retries a failed settlement past the start budget until it is persisted", () => {
+  const harness = makeLocalCommandHarness({ text: "Continue", missingProviderSession: true });
+  harness.writeIfRunCurrent.mockImplementationOnce(({ events }) =>
+    Effect.fail(
+      new EventSink.EventSinkWriteError({
+        eventCount: events.length,
+        cause: "storage unavailable",
+      }),
+    ),
+  );
+
+  return Effect.gen(function* () {
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const { storedEffect } = yield* enqueueStart(harness);
+    yield* worker.drain();
+    yield* TestClock.adjust("100 millis");
+    expect(yield* worker.drain()).toBe(1);
+    expect(yield* storedEffect).toMatchObject({ status: "pending", attemptCount: 2 });
+    expect(harness.projection().runs.at(-1)?.status).toBe("starting");
+    expect(harness.events).toEqual([]);
+
+    yield* TestClock.adjust("200 millis");
+    expect(yield* worker.drain()).toBe(1);
+    expect(yield* storedEffect).toMatchObject({ status: "succeeded", attemptCount: 3 });
+    expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+    expect(harness.projection().turnItems).toHaveLength(1);
+  }).pipe(Effect.provide(layerStartEffectWorker(harness)));
+});
+
+effectIt.effect.each(["interrupt", "start"] as const)(
+  "keeps a failed restart %s separate from starting-run settlement",
+  (stage) => {
+    const harness = makeLocalCommandHarness({ text: "Continue", missingProviderSession: true });
+    const projection = harness.projection();
+    const run = projection.runs.at(-1)!;
+    const providerTurnId = ProviderTurnId.make("restart-interrupted-turn");
+    const interruptedAttemptId = RunAttemptId.make("restart-interrupted-attempt");
+    const oldRootId = NodeId.make("restart-interrupted-root");
+    const oldAttempt = {
+      ...projection.attempts[0]!,
+      id: interruptedAttemptId,
+      rootNodeId: oldRootId,
+      providerTurnId,
+      status: "running" as const,
+      startedAt: projection.updatedAt,
+    };
+    const oldTurn = {
+      id: providerTurnId,
+      providerThreadId: run.providerThreadId!,
+      nodeId: oldRootId,
+      runAttemptId: interruptedAttemptId,
+      nativeTurnRef: null,
+      ordinal: 1,
+      status: "running" as const,
+      startedAt: projection.updatedAt,
+      completedAt: null,
+    };
+    harness.setProjection({
+      ...projection,
+      attempts: [
+        oldAttempt,
+        { ...projection.attempts[0]!, attemptOrdinal: 2, reason: "steering_restart" },
+      ],
+      nodes: [
+        ...projection.nodes,
+        { ...projection.nodes[0]!, id: oldRootId, rootNodeId: oldRootId, status: "running" },
+      ],
+      providerTurns: [oldTurn],
+    });
+    return Effect.gen(function* () {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const { storedEffect } = yield* enqueueStart(harness, {
+        type: "provider-turn.restart",
+        runId: run.id,
+        providerSessionId: ProviderSessionId.make("restart-interrupted-session"),
+        providerThreadId: projection.providerThreads[0]!.id,
+        providerTurnId,
+        interruptedAttemptId,
+      });
+      expect(yield* worker.drain()).toBe(1);
+      yield* TestClock.adjust("100 millis");
+      if (stage === "interrupt") {
+        // The retained restart owner holds an uncertain native interrupt instead
+        // of resending it. Only replacement state fails; the old producer remains.
+        expect(yield* worker.drain()).toBe(0);
+        expect(yield* storedEffect).toMatchObject({ status: "failed", attemptCount: 1 });
+        expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+        expect(harness.projection().turnItems).toMatchObject([
+          {
+            type: "error",
+            title: "Provider restart could not finish",
+            failure: { retryable: false },
+          },
+        ]);
+        expect(harness.projection().providerTurns).toEqual([oldTurn]);
+        expect(
+          harness.projection().attempts.find((attempt) => attempt.id === oldAttempt.id),
+        ).toEqual(oldAttempt);
+        expect(yield* harness.assertRestartAdmission.pipe(Effect.flip)).toBeInstanceOf(
+          RestartPreparation.RestartThreadHeld,
+        );
+        yield* TestClock.adjust("200 millis");
+        expect(yield* worker.drain()).toBe(0);
+        expect(yield* storedEffect).toMatchObject({ status: "failed", attemptCount: 1 });
+        expect(yield* harness.assertRestartAdmission.pipe(Effect.flip)).toMatchObject({
+          stage: "interrupt",
+        });
+        expect(harness.startRootRun).not.toHaveBeenCalled();
+        expect(harness.open).not.toHaveBeenCalled();
+        expect(harness.writeIfRunCurrent).not.toHaveBeenCalled();
+      } else {
+        expect(yield* worker.drain()).toBe(1);
+        expect(yield* storedEffect).toMatchObject({ status: "succeeded", attemptCount: 2 });
+        expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+        expect(harness.projection().turnItems).toMatchObject([
+          { type: "error", title: "Turn failed to start" },
+        ]);
+      }
+    }).pipe(
+      Effect.provide(
+        layerStartEffectWorker(harness, {
+          interruptAndAwaitTerminal: () =>
+            stage === "interrupt"
+              ? Effect.fail(
+                  new ProviderTurnControlService.ProviderTurnControlError({
+                    threadId: run.threadId,
+                    operation: "restart",
+                    providerTurnId,
+                    cause: "provider interrupt failed",
+                  }),
+                )
+              : Effect.gen(function* () {
+                  if (
+                    harness.projection().providerTurns.find((turn) => turn.id === providerTurnId)
+                      ?.status === "interrupted"
+                  )
+                    return;
+                  const occurredAt = yield* DateTime.now;
+                  yield* harness
+                    .writeWorkerEvents({
+                      events: [
+                        {
+                          id: EventId.make("restart-interrupt:turn"),
+                          threadId: run.threadId,
+                          occurredAt,
+                          type: "provider-turn.updated",
+                          payload: { ...oldTurn, status: "interrupted", completedAt: occurredAt },
+                        },
+                        {
+                          id: EventId.make("restart-interrupt:attempt"),
+                          threadId: run.threadId,
+                          occurredAt,
+                          type: "run-attempt.updated",
+                          payload: { ...oldAttempt, status: "superseded", completedAt: occurredAt },
+                        },
+                      ],
+                    })
+                    .pipe(
+                      // The real control service reports a failed terminal write as its own error.
+                      Effect.mapError(
+                        (cause) =>
+                          new ProviderTurnControlService.ProviderTurnControlError({
+                            threadId: run.threadId,
+                            operation: "restart",
+                            providerTurnId,
+                            cause,
+                          }),
+                      ),
+                    );
+                }),
+        }),
+      ),
+    );
+  },
+);
+
+effectIt.effect.each(["Stop", "a replacement attempt"] as const)(
+  "does not overwrite %s committed during the final start failure write",
+  (change) => {
+    const harness = makeLocalCommandHarness({ text: "Continue", missingProviderSession: true });
+    const write = harness.writeIfRunCurrent.getMockImplementation()!;
+    let protectedProjection = harness.projection();
+    harness.writeIfRunCurrent.mockImplementationOnce((input) =>
+      Effect.suspend(() => {
+        const projection = harness.projection();
+        if (change === "Stop") harness.interruptRun();
+        else {
+          harness.setProjection({
+            ...projection,
+            runs: projection.runs.map((run) => ({
+              ...run,
+              activeAttemptId: RunAttemptId.make("replacement-attempt"),
+              rootNodeId: NodeId.make("replacement-root"),
+            })),
+          });
+        }
+        protectedProjection = harness.projection();
+        return write(input);
+      }),
+    );
+
+    return Effect.gen(function* () {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const { storedEffect } = yield* enqueueStart(harness);
+      yield* worker.drain();
+      yield* TestClock.adjust("100 millis");
+      expect(yield* worker.drain()).toBe(1);
+      expect(harness.writeIfRunCurrent).toHaveBeenCalledOnce();
+      expect(harness.projection()).toEqual(protectedProjection);
+      expect(harness.events).toEqual([]);
+      expect(yield* storedEffect).toMatchObject({ status: "succeeded" });
+    }).pipe(Effect.provide(layerStartEffectWorker(harness)));
+  },
+);
+
+effectIt.effect("preserves a replacement committed after the final pre-running start read", () => {
+  const harness = makeLocalCommandHarness({ text: "Continue", missingProviderSession: true });
+  const read = harness.getTurnStartContext.getMockImplementation()!;
+  let reads = 0;
+  let replacement: OrchestrationV2ThreadProjection;
+  harness.getTurnStartContext.mockImplementation(() =>
+    Effect.suspend(() => {
+      const snapshot = read();
+      reads++;
+      if (reads === 2) {
+        const projection = harness.projection();
+        const attemptId = RunAttemptId.make("replacement-before-fallback");
+        const rootNodeId = NodeId.make("replacement-root-before-fallback");
+        replacement = {
+          ...projection,
+          runs: projection.runs.map((run) => ({ ...run, activeAttemptId: attemptId, rootNodeId })),
+          attempts: [
+            ...projection.attempts,
+            { ...projection.attempts[0]!, id: attemptId, rootNodeId },
+          ],
+          nodes: [...projection.nodes, { ...projection.nodes[0]!, id: rootNodeId }],
+        };
+        harness.setProjection(replacement);
+      }
+      return snapshot;
+    }),
+  );
+  return Effect.gen(function* () {
+    const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+    const { storedEffect } = yield* enqueueStart(harness);
+    yield* worker.drain();
+    yield* TestClock.adjust("100 millis");
+    expect(yield* worker.drain()).toBe(1);
+    expect(harness.projection()).toEqual(replacement!);
+    expect(harness.events).toEqual([]);
+    expect(yield* storedEffect).toMatchObject({ status: "succeeded", attemptCount: 2 });
+  }).pipe(Effect.provide(layerStartEffectWorker(harness)));
+});
+
+effectIt.effect("preserves a replacement committed before exhausted start settlement reads", () =>
+  Effect.gen(function* () {
+    const harness = makeLocalCommandHarness({ text: "Continue", failReadsAfterRunning: true });
+    harness.getRuntimeRecoveryProjection.mockImplementation(() =>
+      Effect.succeed(harness.projection()),
+    );
+    harness.getRun.mockImplementation((_threadId, id) =>
+      Effect.succeed(harness.projection().runs.find((candidate) => candidate.id === id)),
+    );
+    const projection = harness.projection();
+    const run = projection.runs[0]!;
+    const replacementAttemptId = RunAttemptId.make("replacement-before-settlement");
+    const replacementRootId = NodeId.make("replacement-root-before-settlement");
+    const providerTurn = {
+      id: ProviderTurnId.make("old-start-provider-turn"),
+      providerThreadId: run.providerThreadId!,
+      nodeId: run.rootNodeId!,
+      runAttemptId: run.activeAttemptId!,
+      nativeTurnRef: null,
+      ordinal: 1,
+      status: "running" as const,
+      startedAt: projection.updatedAt,
+      completedAt: null,
+    };
+    const turnIngested = yield* Deferred.make<void>();
+    const storageFailure = new EventSink.EventSinkWriteError({
+      eventCount: 5,
+      cause: "terminal-write ownership query unavailable",
+    });
+    const write = harness.writeIfRunCurrent.getMockImplementation()!;
+    harness.writeIfRunCurrent.mockImplementation((input) =>
+      input.expectedStatus === "running" ? Effect.fail(storageFailure) : write(input),
+    );
+    harness.open.mockImplementationOnce(() =>
+      Effect.fail(
+        new ProviderSessionManager.ProviderSessionOpenError({
+          instanceId: harness.newInstanceId,
+          providerSessionId: projection.providerThreads[0]!.providerSessionId!,
+          cause: "transient session failure",
+        }),
+      ),
+    );
+    const executionLayer = RunExecutionService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          McpAppModelContext.layerEmpty,
+          PreviewAgentActivity.layer,
+          Layer.mock(CheckpointService.CheckpointServiceV2)({ captureBaseline: () => Effect.void }),
+          Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+          Layer.mock(EventSink.EventSinkV2)({
+            supersededTerminalTrace: SupersededTerminalTrace.make(),
+            consumeProviderEvents: (source, process, after) =>
+              source.pipe(
+                Stream.mapEffect((event) => process(event).pipe(Effect.andThen(after))),
+                Stream.takeUntil(Boolean),
+                Stream.runDrain,
+              ),
+            writeIfRunCurrent: harness.writeIfRunCurrent,
+          }),
+          IdAllocator.layer,
+          ThreadCommandExecutor.layer,
+          Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
+            ingestNormalized: () =>
+              Effect.sync(() => {
+                harness.setProjection({ ...harness.projection(), providerTurns: [providerTurn] });
+              }).pipe(Effect.andThen(Deferred.succeed(turnIngested, undefined)), Effect.as([])),
+          }),
+          ServerSettings.layerTest(),
+        ),
+      ),
+    );
+    let protectedProjection = projection;
+    let escapedStartError: RunExecutionService.RunExecutionServiceV2Error | undefined;
+    return yield* Effect.gen(function* () {
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      harness.startRootRun.mockImplementation((input) =>
+        Effect.gen(function* () {
+          const execution = yield* RunExecutionService.RunExecutionServiceV2;
+          yield* execution.startRootRun({
+            ...input,
+            session: {
+              ...input.session,
+              events: Stream.concat(
+                Stream.succeed({
+                  type: "provider_turn.updated" as const,
+                  driver: input.providerThread.driver,
+                  threadId: run.threadId,
+                  providerTurn,
+                }),
+                Stream.never,
+              ),
+              startTurn: () =>
+                Effect.gen(function* () {
+                  yield* Deferred.await(turnIngested);
+                  const current = harness.projection();
+                  expect(current.runs[0]?.status).toBe("running");
+                  // Steering commits a new attempt while the original start still owns the lane.
+                  harness.setProjection({
+                    ...current,
+                    runs: [
+                      {
+                        ...current.runs[0]!,
+                        status: "starting",
+                        activeAttemptId: replacementAttemptId,
+                        rootNodeId: replacementRootId,
+                      },
+                    ],
+                    attempts: [
+                      {
+                        ...current.attempts[0]!,
+                        status: "superseded",
+                        completedAt: current.updatedAt,
+                      },
+                      {
+                        ...projection.attempts[0]!,
+                        id: replacementAttemptId,
+                        rootNodeId: replacementRootId,
+                        attemptOrdinal: 2,
+                        reason: "steering_restart",
+                      },
+                    ],
+                    nodes: [
+                      {
+                        ...current.nodes[0]!,
+                        status: "interrupted",
+                        completedAt: current.updatedAt,
+                      },
+                      {
+                        ...projection.nodes[0]!,
+                        id: replacementRootId,
+                        rootNodeId: replacementRootId,
+                      },
+                    ],
+                  });
+                  protectedProjection = harness.projection();
+                  const accepted = yield* harness
+                    .commitWorkerEffect({
+                      id: "effect:replacement-restart",
+                      commandId: CommandId.make("command:replacement-restart"),
+                      request: {
+                        type: "provider-turn.restart",
+                        runId: run.id,
+                        providerSessionId: input.providerSessionId,
+                        providerThreadId: run.providerThreadId!,
+                        providerTurnId: providerTurn.id,
+                        interruptedAttemptId: input.attemptId,
+                      },
+                    })
+                    .pipe(Effect.orDie);
+                  expect(accepted.receipt.status).toBe("accepted");
+                  return yield* new ProviderAdapter.ProviderAdapterTurnStartError({
+                    driver: input.session.driver,
+                    threadId: run.threadId,
+                    providerThreadId: run.providerThreadId!,
+                    runId: run.id,
+                    cause: "provider start failed after publishing its turn",
+                  });
+                }),
+            },
+          });
+        }).pipe(
+          Effect.tapError((error) =>
+            Effect.sync(() => {
+              escapedStartError = error;
+            }),
+          ),
+          Effect.provide(executionLayer.pipe(Layer.orDie)),
+        ),
+      );
+      const { storedEffect } = yield* enqueueStart(harness);
+      expect(yield* worker.drain()).toBe(1);
+      yield* TestClock.adjust("100 millis");
+      expect(yield* worker.drain(1)).toBe(1);
+      expect(escapedStartError).toMatchObject({ cause: { write: storageFailure } });
+      expect(yield* outbox.get("effect:replacement-restart")).toMatchObject({
+        value: { status: "pending", attemptCount: 0 },
+      });
+      expect(yield* storedEffect).toMatchObject({ status: "succeeded", attemptCount: 2 });
+      expect(harness.projection()).toEqual(protectedProjection);
+    }).pipe(Effect.provide(layerStartEffectWorker(harness)));
+  }),
+);
+
 effectIt.effect(
   "recovers the local or newest pushed thread tip, else the current branch, remote default, or detached HEAD",
   () =>
@@ -2950,11 +3431,12 @@ effectIt.effect("leaves a managed worktree folder without .git that holds user f
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-effectIt.effect.each<{ async: boolean; exitCode: number | null; clearFails?: boolean }>([
-  { async: false, exitCode: 0 },
-  { async: false, exitCode: 1 },
-  { async: true, exitCode: 0 },
-])("restored setup respects async=$async, exitCode=$exitCode, clearFails=$clearFails", (input) =>
+effectIt.effect.each([
+  { async: false, exitCode: 0, replaced: false },
+  { async: false, exitCode: 1, replaced: false },
+  { async: true, exitCode: 0, replaced: false },
+  { async: false, exitCode: 0, replaced: true },
+])("restored setup async=$async exit=$exitCode replaced=$replaced", (input) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -3049,6 +3531,15 @@ effectIt.effect.each<{ async: boolean; exitCode: number | null; clearFails?: boo
       yield* Fiber.join(startup);
     }
 
+    if (input.replaced) {
+      expect(harness.projection().runs.at(-1)).toMatchObject({
+        status: "starting",
+        activeAttemptId: replacementAttempt,
+      });
+      expect(harness.open).not.toHaveBeenCalled();
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+      return;
+    }
     // Setup stays pending unless it succeeds, so a failed or stopped one runs on the next send.
     expect(harness.markSetupPending).toHaveBeenCalledWith(worktreePath);
     const scriptFailed = !input.async && input.exitCode !== 0;
@@ -3344,6 +3835,39 @@ effectIt.effect("refuses unsupported resume instead of manufacturing a user prom
 );
 
 effectIt.effect.each([
+  { contextRun: "current" },
+  { contextRun: "failed", switchedProvider: true },
+] as const)(
+  "a resume that carries pending context asks a provider without native resume to continue: %j",
+  (sideChat) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "",
+        manualContinuation: true,
+        nativeResumeUnsupported: true,
+        sideChat,
+      });
+      yield* harness.start;
+      expect(harness.settledRuns).toEqual([]);
+      expect(harness.resumeTurn).not.toHaveBeenCalled();
+      expect(harness.startRootRun).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ resume: false }),
+      );
+      expect(harness.startTurn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          providerThread: expect.objectContaining({
+            nativeThreadRef: expect.objectContaining({ nativeId: "side-chat-native" }),
+          }),
+          revalidateStartAdmission: expect.anything(),
+          message: expect.objectContaining({
+            text: withInlineContext("SIDE_CHAT_CONTEXT", "Continue where you left off."),
+          }),
+        }),
+      );
+    }),
+);
+
+effectIt.effect.each([
   { contextRun: "current", runtimeMode: "full-access", context: "SIDE_CHAT_CONTEXT" },
   { contextRun: "failed", runtimeMode: "full-access", context: "SIDE_CHAT_CONTEXT" },
   { contextRun: "delivered", runtimeMode: "full-access", context: "" },
@@ -3463,6 +3987,162 @@ effectIt.effect.each([
         !forks,
       );
       expect(harness.projection().providerThreads[0]?.handoffIds).toEqual(handoffIds);
+    }),
+);
+
+effectIt.effect.each(
+  (
+    [
+      { goalDriver: "opencode", nativeGoals: false },
+      { goalDriver: "opencode", nativeGoals: true },
+      { goalDriver: "antigravity", nativeGoals: false },
+      { goalDriver: "antigravity", nativeGoals: true },
+    ] as const
+  ).flatMap((choice) => [
+    { ...choice, resuming: false },
+    { ...choice, resuming: true },
+  ]),
+)(
+  "$goalDriver goal prompts go verbatim whether or not goals are native: $nativeGoals, resuming: $resuming",
+  ({ goalDriver, nativeGoals, resuming }) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: resuming ? "" : "/goal all tests pass",
+        manualContinuation: resuming,
+        goalDriver,
+        nativeGoals,
+        sideChat: { contextRun: "failed", switchedProvider: true, unsentResume: resuming },
+      });
+      if (resuming) {
+        const projection = harness.projection();
+        harness.setProjection({
+          ...projection,
+          messages: projection.messages.map((message) =>
+            message.id === "original-unsent-message"
+              ? { ...message, text: "/goal all tests pass" }
+              : message,
+          ),
+        });
+      }
+      harness.tryHandlePromptCommand.mockReturnValue(Effect.succeed(false));
+      yield* harness.start;
+      expect(harness.startTurn.mock.calls[0]?.[0].message.text).toBe("/goal all tests pass");
+    }),
+);
+
+effectIt.effect.each(["before-start", "during-fork", "during-fork-without-proof"] as const)(
+  "requires evidence before recovering a planned native fork after parent rollback %s",
+  (rollback) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue from the selected turn",
+        sideChat: {
+          contextRun: "current",
+          nativeForkFrom: "idle",
+          sourceRolledBack: rollback === "before-start",
+        },
+      });
+      const parentThreadId = ThreadId.make("side-chat-parent");
+      let parent = {
+        ...harness.projection(),
+        ...(yield* harness.getThreadRecords(parentThreadId, [
+          "runs",
+          "attempts",
+          "providerThreads",
+          "providerTurns",
+          "turnItems",
+        ])),
+      };
+      const selectedRun = parent.runs[0]!;
+      const earlierRun = {
+        ...selectedRun,
+        id: RunId.make("side-chat-kept-run"),
+        ordinal: 1,
+        activeAttemptId: null,
+        status: "completed" as const,
+      };
+      const items = [earlierRun, selectedRun].map((sourceRun, ordinal) => ({
+        type: "user_message" as const,
+        id: TurnItemId.make(`parent-item-${ordinal}`),
+        threadId: parentThreadId,
+        runId: sourceRun.id,
+        nodeId: null,
+        providerThreadId: sourceRun.providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed" as const,
+        title: null,
+        startedAt: parent.updatedAt,
+        completedAt: parent.updatedAt,
+        updatedAt: parent.updatedAt,
+        createdBy: "user" as const,
+        creationSource: "server" as const,
+        messageId: MessageId.make(`parent-message-${ordinal}`),
+        text: ordinal === 0 ? "KEPT_HISTORY" : "ROLLED_BACK_HISTORY",
+        inputIntent: "turn_start" as const,
+        attachments: [],
+      }));
+      parent = {
+        ...parent,
+        runs: [
+          earlierRun,
+          ...parent.runs.map((sourceRun) => ({ ...sourceRun, ordinal: sourceRun.ordinal + 1 })),
+        ],
+        turnItems: items,
+      };
+      harness.getThreadRecords.mockImplementation((id) =>
+        Effect.succeed(id === parentThreadId ? parent : harness.projection()),
+      );
+      harness.forkThread.mockImplementation(({ sourceProviderThread }) =>
+        Effect.sync(() => {
+          parent = {
+            ...parent,
+            runs: parent.runs.map((sourceRun) =>
+              sourceRun.id === selectedRun.id ? { ...sourceRun, status: "rolled_back" } : sourceRun,
+            ),
+          };
+        }).pipe(
+          Effect.andThen(
+            Effect.fail(
+              new ProviderAdapter.ProviderAdapterForkThreadError({
+                driver: sourceProviderThread.driver,
+                providerThreadId: sourceProviderThread.id,
+                ...(rollback === "during-fork"
+                  ? { unappliedSourceNativeId: sourceProviderThread.nativeThreadRef!.nativeId! }
+                  : {}),
+                cause: "Selected native turn was removed by rollback",
+              }),
+            ),
+          ),
+        ),
+      );
+
+      yield* harness.start;
+
+      expect(harness.forkThread).toHaveBeenCalledTimes(rollback === "before-start" ? 0 : 1);
+      if (rollback === "during-fork-without-proof") {
+        expect(harness.projection().contextTransfers).toMatchObject([
+          { id: "side-chat-fork", status: "pending" },
+        ]);
+        expect(harness.settledRuns).toEqual(["failed"]);
+        expect(harness.prepareProviderHandoff).not.toHaveBeenCalled();
+        expect(harness.startRootRun).not.toHaveBeenCalled();
+        expect(harness.startTurn).not.toHaveBeenCalled();
+        return;
+      }
+      expect(harness.projection().contextTransfers).toMatchObject([
+        { id: "side-chat-fork", status: "resolved_portable" },
+      ]);
+      expect(harness.startTurn.mock.calls[0]?.[0].message.text).toContain("PARENT_HISTORY");
+      expect(harness.projection().providerThreads[0]?.handoffIds).toEqual([
+        "side-chat-fork-context",
+      ]);
+      expect(harness.settledRuns).toEqual([]);
+      expect(
+        harness.prepareProviderHandoff.mock.calls[0]?.[0].items.map((item) => item.id),
+      ).toEqual([items[0]!.id]);
     }),
 );
 
@@ -4036,4 +4716,424 @@ effectIt.effect.each([
       expect.objectContaining({ sentByPerson: false }),
     );
   }),
+);
+
+for (const previousMessages of [[], ["/compact", " /COMPACT "]]) {
+  effectIt.effect(
+    `rejects compaction without conversation context after ${previousMessages.length} prior compactions`,
+    () =>
+      Effect.gen(function* () {
+        const harness = makeLocalCommandHarness({ text: "/compact", previousMessages });
+
+        yield* harness.start;
+
+        expect(harness.open).not.toHaveBeenCalled();
+        expect(harness.tryHandlePromptCommand).not.toHaveBeenCalled();
+        expect(harness.startRootRun).not.toHaveBeenCalled();
+        expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+        expect(harness.projection().turnItems).toMatchObject([
+          {
+            type: "error",
+            failure: {
+              class: "validation_error",
+              message: "Start a conversation before compacting this thread.",
+            },
+          },
+        ]);
+      }),
+  );
+}
+
+// A missing projected goal does not establish that the native conversation is disposable.
+for (const cause of [new Error("native resume failed"), new Error("")]) {
+  effectIt.effect(`retains the Codex native identity after resume failure: ${cause.message}`, () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        resumeFailure: new ProviderAdapter.ProviderAdapterResumeThreadError({
+          driver: ProviderDriverKind.make("codex"),
+          providerSessionId: ProviderSessionId.make("new-provider-session"),
+          providerThreadId: ProviderThreadId.make("new-provider-thread"),
+          cause,
+        }),
+      });
+      yield* harness.start;
+      expect(harness.fallbackEnsureThread).not.toHaveBeenCalled();
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+      expect(harness.projection().providerThreads.at(-1)?.nativeThreadRef?.nativeId).toBe(
+        "native-resume-thread",
+      );
+      expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+      expect(harness.projection().contextHandoffs).toEqual([]);
+    }),
+  );
+}
+
+effectIt.effect.each(["matching native history", "different native history"] as const)(
+  "Resume replays a dropped prompt only from %s",
+  (history) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "",
+        manualContinuation: true,
+        sideChat: { contextRun: "delivered", unsentResume: true, acceptedResume: true },
+        resumeDisposition: "native_resume",
+      });
+      const projection = harness.projection();
+      const current = projection.runs.at(-1)!;
+      const source = projection.runs.find((run) => run.id === current.manualContinuationOfRunId)!;
+      const [priorTurn] = projection.providerTurns;
+      const providerThread = projection.providerThreads.find(
+        (row) => row.id === current.providerThreadId,
+      )!;
+      harness.setProjection({
+        ...projection,
+        runs: projection.runs.map((run) =>
+          run === source
+            ? {
+                ...run,
+                activeAttemptId: priorTurn!.runAttemptId,
+                providerThreadId: providerThread.id,
+              }
+            : run,
+        ),
+        providerTurns: [
+          {
+            ...priorTurn!,
+            providerThreadId: providerThread.id,
+            nativeThreadRef: {
+              driver: providerThread.driver,
+              nativeId: history === "matching native history" ? "side-chat-native" : "stale-fork",
+              strength: "strong",
+            },
+            promptDropped: true,
+          },
+        ],
+      });
+      yield* harness.start;
+      expect(harness.startTurn).toHaveBeenCalledTimes(1);
+      if (history === "matching native history") {
+        expect(harness.resumeTurn).not.toHaveBeenCalled();
+        expect(harness.startTurn.mock.calls[0]?.[0].message.text).toContain("Original request");
+      } else {
+        expect(harness.resumeTurn).toHaveBeenCalledTimes(1);
+        expect(harness.startTurn.mock.calls[0]?.[0].message.text).toBe("");
+      }
+    }),
+);
+
+effectIt.effect(
+  "production start carries original admission through Resume and refuses Stop after an adapter wait",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "",
+        manualContinuation: true,
+        sideChat: { contextRun: "delivered", acceptedResume: true },
+        resumeDisposition: "native_resume",
+      });
+      let dispatched = 0;
+      harness.startTurn.mockImplementation((input) =>
+        Effect.gen(function* () {
+          expect(input.revalidateStartAdmission).toBeDefined();
+          expect(input.goalContinuityContext).toBeDefined();
+          harness.withdrawAdmission();
+          yield* input.revalidateStartAdmission!;
+          dispatched++;
+        }),
+      );
+      yield* harness.start.pipe(Effect.exit);
+      expect(harness.startRootRun).toHaveBeenCalledTimes(1);
+      expect(harness.startTurn).toHaveBeenCalledTimes(1);
+      expect(dispatched).toBe(0);
+    }),
+);
+
+effectIt.effect.each([true, false])(
+  "production Resume holds an unknown original prefix with native resume unsupported=%s",
+  (nativeResumeUnsupported) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "",
+        manualContinuation: true,
+        nativeResumeUnsupported,
+        sideChat: { contextRun: "failed", unsentResume: true },
+        resumeDisposition: "held",
+      });
+      yield* harness.start.pipe(Effect.exit);
+      expect(harness.open).not.toHaveBeenCalled();
+      expect(harness.startTurn).not.toHaveBeenCalled();
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+    }),
+);
+
+effectIt.effect.each([false, true])(
+  "makes late Codex Resume observe exact Stop (queued: %s)",
+  (queued) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "",
+        manualContinuation: true,
+        sideChat: { contextRun: "delivered", acceptedResume: true },
+        resumeDisposition: "native_resume",
+      });
+      const observations: boolean[] = [];
+      harness.resumeTurn.mockImplementation(() =>
+        Effect.gen(function* () {
+          const providerTurnId = ProviderTurnId.make("queued-resume-turn");
+          const pendingStop = yield* CodexPendingStartStop;
+          const queuedStop = (yield* CodexQueuedStartStop)?.(providerTurnId);
+          const stopped = queued ? queuedStop!.wasStopped : pendingStop;
+          observations.push(yield* stopped);
+
+          const projection = harness.projection();
+          const run = projection.runs.at(-1)!;
+          const now = yield* DateTime.now;
+          const stopping = queued
+            ? { ...run, status: "running" as const }
+            : { ...run, status: "interrupted" as const, completedAt: now };
+          const stoppedProjection = {
+            ...projection,
+            runs: [...projection.runs.slice(0, -1), stopping],
+            turnItems: [
+              ...projection.turnItems,
+              {
+                id: TurnItemId.make("resume-stop-request"),
+                type: "run_interrupt_request" as const,
+                threadId: run.threadId,
+                runId: run.id,
+                nodeId: run.rootNodeId,
+                providerThreadId: run.providerThreadId,
+                providerTurnId: queued ? providerTurnId : null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: projection.turnItems.length + 1,
+                status: "completed" as const,
+                title: "Interrupt requested",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+                message: "Stopped by user",
+              },
+            ],
+          };
+          harness.setProjection(stoppedProjection);
+          observations.push(yield* stopped);
+          if (queued) {
+            const otherQueuedStop = (yield* CodexQueuedStartStop)?.(
+              ProviderTurnId.make("different-resume-turn"),
+            );
+            expect(yield* otherQueuedStop!.wasStopped).toBe(false);
+            expect(yield* pendingStop).toBe(false);
+          }
+
+          harness.setProjection({
+            ...stoppedProjection,
+            runs: [
+              ...projection.runs.slice(0, -1),
+              { ...stopping, activeAttemptId: RunAttemptId.make("replacement-resume-attempt") },
+            ],
+          });
+          observations.push(yield* stopped);
+        }),
+      );
+      yield* harness.start;
+      expect(observations).toEqual([false, true, false]);
+      expect(harness.resumeTurn).toHaveBeenCalledTimes(1);
+      expect(harness.startTurn).not.toHaveBeenCalled();
+    }),
+);
+
+effectIt.effect(
+  "captured native failure settles the original prepared attempt without claiming unsent proof",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({ text: "Continue" });
+      yield* Effect.gen(function* () {
+        const start = yield* ProviderTurnStart.ProviderTurnStartServiceV2;
+        const original = harness.projection().runs.at(-1)!;
+        const fail = yield* start.captureStartFailure!({
+          threadId: original.threadId,
+          runId: original.id,
+        });
+        yield* fail("Original native execution lost authority.");
+        expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+        expect(harness.writeIfRunCurrent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            activeAttemptId: original.activeAttemptId,
+            expectedStatus: "starting",
+          }),
+        );
+        expect(harness.writeIfRunCurrent.mock.calls.at(-1)?.[0]).not.toHaveProperty(
+          "startRefusalReason",
+        );
+        expect(harness.open).not.toHaveBeenCalled();
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+effectIt.effect(
+  "captured native failure cannot settle a replacement attempt after an authority await",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({ text: "Continue" });
+      yield* Effect.gen(function* () {
+        const start = yield* ProviderTurnStart.ProviderTurnStartServiceV2;
+        const projection = harness.projection();
+        const original = projection.runs.at(-1)!;
+        const fail = yield* start.captureStartFailure!({
+          threadId: original.threadId,
+          runId: original.id,
+        });
+        const successor = RunAttemptId.make("replacement-native-attempt");
+        harness.setProjection({
+          ...projection,
+          runs: projection.runs.map((run) =>
+            run.id === original.id ? { ...run, activeAttemptId: successor } : run,
+          ),
+        });
+        yield* fail("Old authority failed late.");
+        expect(harness.projection().runs.at(-1)?.activeAttemptId).toBe(successor);
+        expect(harness.projection().runs.at(-1)?.status).toBe("starting");
+        expect(harness.events).toEqual([]);
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+// This harness exercises admission settlement/currentness; native closure and shared-session
+// ownership are exercised by the manager's shared detach integration case.
+effectIt.effect.each(["complete", "expired", "cancelled", "selection-changed"] as const)(
+  "keeps a queued Claude admission pending beyond startup retries: %s",
+  (outcome) =>
+    Effect.gen(function* () {
+      const completion = yield* Deferred.make<void, WriterRetirementError>();
+      const sourceSessionId = ProviderSessionId.make("shared-codex-session");
+      const sourceInstanceId = ProviderInstanceId.make("shared-codex");
+      const sourceDriver = ProviderDriverKind.make("codex");
+      const sourceGeneration = "shared-codex-generation";
+      const detach = vi.fn(() =>
+        Effect.fail(
+          new WriterRetirementPendingError({
+            providerSessionId: sourceSessionId,
+            awaitCompletion: Deferred.await(completion),
+          }),
+        ),
+      );
+      const harness: ReturnType<typeof makeLocalCommandHarness> = makeLocalCommandHarness({
+        text: "Continue on Claude",
+        driver: "claudeAgent",
+        nativeResume: "missing",
+        switchPlan: () =>
+          Effect.succeed({
+            instanceChanged: true,
+            modelChanged: true,
+            targetProviderThreadId: null,
+            releaseProviderSessionIds: [sourceSessionId],
+            transition: { type: "create_with_handoff" },
+          }),
+        manager: {
+          detach,
+          captureThreadRetirement: (binding) =>
+            Effect.sync(() => {
+              expect(binding).toEqual(sourceBinding);
+              return {
+                binding: sourceBinding,
+                awaitRetired: Deferred.await(completion).pipe(
+                  Effect.orDie,
+                  Effect.as({ binding: sourceBinding, evidence: "thread_closed" as const }),
+                ),
+              };
+            }),
+        },
+      });
+      const projection = harness.projection();
+      const sourceThread = {
+        ...projection.providerThreads[0]!,
+        id: ProviderThreadId.make("shared-codex-writer"),
+        driver: sourceDriver,
+        providerInstanceId: sourceInstanceId,
+        providerSessionId: sourceSessionId,
+        nativeThreadRef: {
+          driver: sourceDriver,
+          nativeId: "shared-native",
+          strength: "strong" as const,
+        },
+        runtimeIdentity: {
+          ...ProviderAdapter.identityForRequest(
+            ProviderAdapter.requestedRuntimeIdentity(
+              { instanceId: sourceInstanceId, model: "previous" },
+              sourceDriver,
+            ),
+            undefined,
+          ),
+          runtimeGeneration: sourceGeneration,
+        },
+      };
+      const sourceBinding = ProviderAdapter.runtimeBinding(sourceThread, sourceGeneration)!;
+      harness.setProjection({
+        ...projection,
+        providerThreads: [...projection.providerThreads, sourceThread],
+        providerSessions: [
+          {
+            id: sourceSessionId,
+            driver: sourceDriver,
+            providerInstanceId: sourceInstanceId,
+            status: "ready",
+            cwd: "/tmp/native-account-command",
+            model: "previous",
+            capabilities: CodexProviderCapabilitiesV2,
+            createdAt: projection.updatedAt,
+            updatedAt: projection.updatedAt,
+            lastError: null,
+          },
+        ],
+      });
+      const starting = yield* harness.startWithRetry.pipe(Effect.forkChild);
+      yield* TestClock.adjust("1 minute");
+      expect(starting.pollUnsafe()).toBeUndefined();
+      expect(harness.projection().runs.at(-1)?.status).toBe("starting");
+      expect(harness.projection().turnItems).toEqual([]);
+      expect(harness.open).not.toHaveBeenCalled();
+      expect(detach).toHaveBeenCalledTimes(1);
+      if (outcome === "cancelled") {
+        yield* Fiber.interrupt(starting);
+        expect(harness.open).not.toHaveBeenCalled();
+        expect(yield* Deferred.isDone(completion)).toBe(false);
+        return;
+      }
+      if (outcome === "expired") {
+        yield* TestClock.adjust("9 minutes");
+        yield* Fiber.join(starting);
+        expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+        expect(harness.projection().turnItems[0]).toMatchObject({
+          title: "Previous provider is still releasing this conversation",
+          failure: { message: expect.stringContaining("shared-codex-session") },
+        });
+        expect(harness.open).not.toHaveBeenCalled();
+        expect(detach).toHaveBeenCalledTimes(1);
+        return;
+      }
+      if (outcome === "selection-changed") {
+        const projection = harness.projection();
+        harness.setProjection({
+          ...projection,
+          runs: projection.runs.map((run) => ({
+            ...run,
+            modelSelection: { ...run.modelSelection, model: "changed" },
+          })),
+        });
+      }
+      yield* Deferred.succeed(completion, undefined);
+      if (outcome === "selection-changed") {
+        yield* Effect.exit(Fiber.join(starting));
+        expect(harness.open).not.toHaveBeenCalled();
+        expect(harness.startRootRun).not.toHaveBeenCalled();
+      } else {
+        yield* Fiber.join(starting);
+        expect(harness.open).toHaveBeenCalledTimes(1);
+        expect(harness.startRootRun).toHaveBeenCalledTimes(1);
+        expect(harness.projection().runs.at(-1)?.status).toBe("running");
+      }
+      expect(detach).toHaveBeenCalledTimes(1);
+    }),
 );

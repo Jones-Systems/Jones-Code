@@ -439,9 +439,10 @@ export const make = Effect.gen(function* () {
         }),
       );
     }
-    const background = input.command !== "git" && (yield* Background);
+    // Discovery already has its own pool, so it holds no git slot and no forge-call slot.
+    const background = input.command !== "git" && !discovery && (yield* Background);
     const shared =
-      input.command === "git"
+      input.command === "git" || discovery
         ? bounded
         : background
           ? runUnbounded(input)

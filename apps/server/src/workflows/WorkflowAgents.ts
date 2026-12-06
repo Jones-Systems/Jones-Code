@@ -135,8 +135,10 @@ export class WorkflowAgents extends Context.Service<
         readonly environment?: string | undefined;
         /** The step's own turn. With it, a turn of someone else's on the same thread is left alone. */
         readonly turnId?: string | undefined;
+        /** The origin run owning the durable interrupt intent for a linked turn. */
+        readonly workflowRunId?: string | undefined;
       },
       options?: { readonly once?: boolean },
-    ) => Effect.Effect<"stopped" | "ended", WorkflowAgentError>;
+    ) => Effect.Effect<"stopped" | "ended", WorkflowAgentError | WorkflowAgentMutationUncertain>;
   }
 >()("t3/workflows/WorkflowAgents") {}

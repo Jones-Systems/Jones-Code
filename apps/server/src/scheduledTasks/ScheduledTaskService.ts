@@ -1,6 +1,10 @@
 import { compareAndSetModelSelection } from "../jones/scheduledTasks/compareAndSetModelSelection.ts";
 import { makePendingWebhookRuns } from "../jones/scheduledTasks/webhookRunRecovery.ts";
-import { queuedWakeSkipReason, readQueuedWake } from "../jones/scheduledTasks/queuedWake.ts";
+import {
+  awaitingWakeSkipReason,
+  queuedWakeSkipReason,
+  readQueuedWake,
+} from "../jones/scheduledTasks/queuedWake.ts";
 import {
   CurrentScheduleScan,
   observeOnceDispatch,
@@ -78,7 +82,6 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import {
   currentFixedTimeSlot,
@@ -418,7 +421,6 @@ function errorMessage(error: unknown): string {
   return failure instanceof Error ? failure.message : String(failure);
 }
 
-const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
 const isProviderInstanceDisabled = Schema.is(
   ThreadManagementService.ThreadManagementProviderInstanceDisabledError,
 );
@@ -996,52 +998,6 @@ export const layer = Layer.effect(
         ),
     );
 
-    // Reads every run row but only the candidate runs' messages, so the cost per
-    // due interval tracks the thread's run count, not its transcript.
-    const unfinishedOccurrence = Effect.fn("ScheduledTaskService.unfinishedOccurrence")(function* (
-      taskId: ScheduledTaskId,
-      threadId: ThreadId,
-      freshSession: boolean,
-    ) {
-      const { runs, providerThreads } = yield* threadManagement.getThreadRecords(threadId, [
-        "runs",
-        "providerThreads",
-      ]);
-      const queued = runs.filter((run) => run.status === "queued");
-      // A fresh session leaves the previous one alive, so an occurrence still waiting on its
-      // background work would resume beside the next one.
-      const awaitingRunIds = new Set(
-        freshSession
-          ? providerThreads.flatMap((providerThread) =>
-              (providerThread.pendingBackgroundTasks ?? []).flatMap((task) =>
-                task.runId !== undefined && backgroundWorkHoldsCompletion([task])
-                  ? [task.runId]
-                  : [],
-              ),
-            )
-          : [],
-      );
-      const awaiting = runs.filter((run) => awaitingRunIds.has(run.id));
-      if (queued.length === 0 && awaiting.length === 0) return null;
-      const candidateMessageIds = new Set([...queued, ...awaiting].map((run) => run.userMessageId));
-      const { messages } = yield* threadManagement.getThreadRecords(threadId, ["messages"], {
-        messageIds: [...candidateMessageIds],
-      });
-      const taskMessageIds = new Set(
-        messages
-          .filter((message) => message.scheduledTaskId === taskId)
-          .map((message) => message.id),
-      );
-      const occurrences = queued.filter((run) => taskMessageIds.has(run.userMessageId));
-      return occurrences.some((run) => run.queueHeld === true)
-        ? "held"
-        : occurrences.length > 0
-          ? "queued"
-          : awaiting.some((run) => taskMessageIds.has(run.userMessageId))
-            ? "awaiting"
-            : null;
-    });
-
     // The run already started the thread, so a failed write only costs the binding.
     // A thread deleted before the binding landed already ran its task cleanup, so apply that
     // cleanup here; a later deletion finds the binding. An unconfirmed lookup keeps the binding.
@@ -1171,6 +1127,7 @@ export const layer = Layer.effect(
         readonly dispatched: Ref.Ref<boolean>;
       },
       slot?: DateTime.DateTime,
+      receipt?: OnceDispatchReceipt,
     ) {
       // Read before reserving: nothing between the reservation and its release may fail.
       const startedAt = yield* localNow;
@@ -1213,27 +1170,31 @@ export const layer = Layer.effect(
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
-        // A thread that stays busy would otherwise collect one copy of the
-        // prompt per interval. A failed read falls through to the normal send.
-        if (
-          trigger === "scheduled" &&
-          active.schedule.type !== "once" &&
-          active.threadId !== null
-        ) {
-          const occurrence = yield* unfinishedOccurrence(
+        // An unreadable queue fails closed, including for one-shot schedules.
+        if (trigger === "scheduled" && active.threadId !== null) {
+          const occurrence = yield* readQueuedWake(
             active.id,
             ThreadId.make(active.threadId),
             scheduledTaskThreadMode(active) === "fresh_session",
-          ).pipe(Effect.orElseSucceed(() => null));
+          ).pipe(
+            Effect.provideService(
+              ThreadManagementService.ThreadManagementService,
+              threadManagement,
+            ),
+            Effect.mapError((cause) =>
+              taskError("Could not check queued schedule task runs.", { taskId: active.id, cause }),
+            ),
+          );
           if (occurrence !== null) {
-            yield* rescheduleMissedRun(
-              active,
-              startedAt,
-              occurrence === "awaiting"
-                ? "previous occurrence still awaiting background work"
-                : "previous occurrence still queued",
-              occurrence === "held" ? HELD_OCCURRENCE_ERROR : undefined,
-            );
+            yield* rescheduleMissedRun(active, startedAt, {
+              type: occurrence === "held" ? "held" : "skipped",
+              message:
+                occurrence === "held"
+                  ? HELD_OCCURRENCE_ERROR
+                  : occurrence === "awaiting"
+                    ? awaitingWakeSkipReason
+                    : queuedWakeSkipReason,
+            });
             return { task: active, threadId: null, dispatchFailed: false };
           }
         }
@@ -1541,13 +1502,20 @@ export const layer = Layer.effect(
                 ? currentFixedTimeSlot(task.schedule, now)
                 : dueAt;
               return slot === null
-                ? rescheduleMissedRun(
-                    task,
-                    now,
-                    "missed",
-                    "Missed a scheduled run because the server was not running at that time.",
-                  )
-                : runTask(task, "scheduled", undefined, slot);
+                ? rescheduleMissedRun(task, now, {
+                    type: "missed",
+                    message:
+                      "Missed a scheduled run because the server was not running at that time.",
+                  })
+                : task.schedule.type === "once" && scan !== undefined
+                  ? observeOnceDispatch(
+                      scan,
+                      task,
+                      DateTime.toEpochMillis(dueAt),
+                      detectedAt,
+                      (receipt) => runTask(task, "scheduled", undefined, slot, receipt),
+                    )
+                  : runTask(task, "scheduled", undefined, slot);
             }).pipe(
               Effect.catch((cause) =>
                 Effect.logWarning("Scheduled task run failed", { taskId: task.id, cause }),

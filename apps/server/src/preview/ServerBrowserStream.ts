@@ -189,7 +189,7 @@ const makeHandler = Effect.fnUntraced(function* (browser: ServerBrowser.ServerBr
               pending = sending ? null : output;
               // Never sent, but Chromium still waits for its ack.
               return Effect.andThen(
-                superseded ? Effect.forkScoped(superseded.ack) : Effect.void,
+                superseded ? Effect.forkScoped(superseded.ack).pipe(Effect.asVoid) : Effect.void,
                 sending ? sendFrame(output, now) : Effect.void,
               );
             }

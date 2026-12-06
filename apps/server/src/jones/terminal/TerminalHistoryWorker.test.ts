@@ -201,4 +201,28 @@ describe("terminal history persistence", () => {
       }),
     ),
   );
+
+  it.effect("keeps a pending open history when a closed one is queued for the same key", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const writes: string[] = [];
+        const closed = new Set(["closed"]);
+        const worker = yield* makeTerminalHistoryWorker<string>({
+          debounceMs: 250,
+          isClosed: (history) => closed.has(history),
+          process: (_key, history) => Effect.sync(() => void writes.push(history)),
+        });
+        yield* worker.enqueue("terminal", { history: "open", immediate: false });
+        yield* worker.enqueue("terminal", { history: "closed", immediate: true });
+        yield* TestClock.adjust(250);
+        yield* worker.drainKey("terminal");
+        expect(writes).toEqual(["open"]);
+        yield* worker.enqueue("terminal", { history: "closed", immediate: false });
+        yield* worker.enqueue("terminal", { history: "reopened", immediate: false });
+        yield* TestClock.adjust(250);
+        yield* worker.drainKey("terminal");
+        expect(writes).toEqual(["open", "reopened"]);
+      }),
+    ),
+  );
 });

@@ -423,6 +423,7 @@ export class WorkflowStore extends Context.Service<
     ) => Effect.Effect<void>;
     /** The threads of agent steps still running in this run, with each step's own turn. */
     readonly runningThreads: (runId: string) => Effect.Effect<ReadonlyArray<RunningThread>>;
+    readonly hasUnconfirmedStop: (runId: string) => Effect.Effect<boolean>;
     readonly waitAt: (address: SignalAddress) => Effect.Effect<WaitRow | undefined>;
     /** Every open wait on `key`, in one workflow or in all of them. */
     readonly waitsOn: (
@@ -1090,7 +1091,7 @@ export const make = Effect.gen(function* () {
       );
     }),
     // Progress is cached by watchers. Once a step write commits, its notification must go out.
-    stepStarted: Effect.fn("WorkflowStore.stepStarted")(function* (runId, name, kind) {
+    stepStarted: Effect.fn("WorkflowStore.stepStarted")(function* (runId, name, kind, options) {
       const at = yield* now;
       const upsert = sql<{ attempts: number | bigint }>`
         INSERT INTO workflow_steps (run_id, name, kind, status, attempts, started_at)
@@ -1099,7 +1100,12 @@ export const make = Effect.gen(function* () {
         SET status = 'running', attempts = attempts + 1, detail = NULL, ended_at = NULL,
             started_at = excluded.started_at
         RETURNING attempts
-      `.pipe(
+      `;
+      const rows = yield* (
+        options?.linkedAgent
+          ? sql.withTransaction(agentJournal.registerStep(runId, name).pipe(Effect.andThen(upsert)))
+          : upsert
+      ).pipe(
         Effect.orDie,
         Effect.tap(() => PubSub.publish(changes, runId)),
         Effect.uninterruptible,
@@ -1131,9 +1137,9 @@ export const make = Effect.gen(function* () {
               yield* recordOutcome;
             }),
           ),
-        ),
-      ).pipe(Effect.uninterruptible);
-    }),
+        ).pipe(Effect.uninterruptible);
+      },
+    ),
     waitOpened: Effect.fn("WorkflowStore.waitOpened")(function* (wait) {
       const at = yield* now;
       const opened = yield* sql`
