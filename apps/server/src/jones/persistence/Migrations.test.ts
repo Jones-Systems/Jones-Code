@@ -515,6 +515,7 @@ it.effect(
           [180, "PeerLinkSourceReadGrants"],
           [181, "SlotPools"],
           [182, "WorkstreamRoutedUnseen"],
+          [183, "UserResponseRequestCancellations"],
         ],
       );
       assert.deepStrictEqual(
@@ -779,6 +780,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [180, "PeerLinkSourceReadGrants"],
       [181, "SlotPools"],
       [182, "WorkstreamRoutedUnseen"],
+      [183, "UserResponseRequestCancellations"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

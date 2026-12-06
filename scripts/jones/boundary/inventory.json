@@ -2869,6 +2869,7 @@
     "scripts/jones/boundary/fragments/incremental-typecheck.json": "jones-owned",
     "scripts/jones/boundary/fragments/macos-signing.json": "jones-owned",
     "scripts/jones/boundary/fragments/mcp-task-read-efficiency.json": "jones-owned",
+    "scripts/jones/boundary/fragments/mcp-timeline-metadata.json": "jones-owned",
     "scripts/jones/boundary/fragments/migration-order.json": "jones-owned",
     "scripts/jones/boundary/fragments/mobile-showcase-metro.json": "jones-owned",
     "scripts/jones/boundary/fragments/native-electron-workflows.json": "jones-owned",

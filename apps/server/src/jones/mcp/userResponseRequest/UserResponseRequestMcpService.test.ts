@@ -1,5 +1,6 @@
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   CommandId,
   EnvironmentId,
@@ -26,6 +27,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerConfig from "../../../config.ts";
@@ -39,12 +41,22 @@ import * as EffectOutbox from "../../../orchestration-v2/EffectOutbox.ts";
 import * as Recovery from "../../../orchestration-v2/ProviderRuntimeRecoveryService.ts";
 import * as Sessions from "../../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as Registry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
+import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
+import * as SecretRequests from "../../../secrets/SecretRequests.ts";
+import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
+import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as Harness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as Invocation from "../../../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../../mcp/McpToolAccess.ts";
+import * as OrchestratorMcp from "../../../mcp/OrchestratorMcpService.ts";
 import * as Service from "./UserResponseRequestMcpService.ts";
+import { makeCancellationStore } from "./CancellationStore.ts";
+import { makeJonesTablePresence } from "../../persistence/JonesTablePresence.ts";
 import { handlers } from "./handlers.ts";
 import { UserResponseRequestToolkit } from "./tools.ts";
 
@@ -94,6 +106,10 @@ const threadManagement = Layer.unwrap(
       dispatch: orchestrator.dispatch,
       getThreadRecords: orchestrator.getThreadRecords,
       getThreadShell: orchestrator.getThreadShell,
+      getProjectThreadRecords: ({ threadId }, fields, filter) =>
+        orchestrator.getThreadRecords(threadId, fields, filter).pipe(Effect.orDie),
+      getTimelinePage: orchestrator.getTimelinePage,
+      getRunCount: orchestrator.getRunCount,
       hasReceipt: (id) => receipts.getByCommandId(id).pipe(Effect.map(Option.isSome), Effect.orDie),
     });
   }),
@@ -120,6 +136,32 @@ const recovery = Recovery.layer.pipe(
   Layer.provide(Layer.mergeAll(runtime, stores, IdAllocator.layer, ServerSettings.layerTest())),
 );
 const testLayer = Layer.merge(services(true), recovery);
+const testLayerWithTimeline = Layer.mergeAll(
+  testLayer,
+  database,
+  OrchestratorMcp.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        database,
+        threadManagement,
+        NodeServices.layer,
+        NodeCrypto.layer,
+        ServerSettings.layerTest(),
+        Layer.mock(ThreadLaunch.ThreadLaunchService)({}),
+        Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(Registry.ProviderAdapterRegistryV2)({}),
+        Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+      ),
+    ),
+  ),
+);
+const readActivity = OrchestratorMcp.OrchestratorMcpService.use((mcp) =>
+  mcp.readThread(scope, { threadId, view: "activity" }),
+);
 
 const seed = Effect.gen(function* () {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -313,20 +355,47 @@ it.effect(
         `${input.instruction}\nProceed with the first stage.`,
       ]);
       const other = projection.runtimeRequests.find((request) => request.id !== first.requestId)!;
-      yield* orchestrator.dispatch({
+      const dismiss = {
         type: "thread.user-input.dismiss",
-        commandId: CommandId.make("dismiss"),
+        commandId: CommandId.make(`command:system:delegated-task-question:${other.id}`),
         threadId,
         requestId: other.id,
-      });
+      } as const;
+      const sql = yield* SqlClient.SqlClient;
+      const store = makeCancellationStore(sql, makeJonesTablePresence(sql));
+      yield* sql`CREATE TEMP TRIGGER reject_provenance
+        BEFORE INSERT ON jones_user_response_request_cancellations
+        BEGIN SELECT RAISE(ABORT, 'test cancellation rollback'); END`;
+      expect((yield* orchestrator.dispatch(dismiss).pipe(Effect.result))._tag).toBe("Failure");
+      expect(
+        (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests.find(
+          (request) => request.id === other.id,
+        )?.status,
+      ).toBe("pending");
+      yield* sql`DROP TRIGGER reject_provenance`;
+      const firstDismiss = yield* orchestrator.dispatch(dismiss);
+      expect((yield* orchestrator.dispatch(dismiss)).sequence).toBe(firstDismiss.sequence);
       projection = yield* orchestrator.getThreadProjection(threadId);
-      expect(projection.runtimeRequests.find((request) => request.id === other.id)).toMatchObject({
+      const dismissed = projection.runtimeRequests.find((request) => request.id === other.id)!;
+      expect(dismissed).toMatchObject({
         status: "resolved",
         decision: "cancel",
       });
+      const provenance = {
+        actorCategory: "user",
+        reason: "user_dismissed",
+        recordedAt: DateTime.formatIso(dismissed.resolvedAt!),
+      };
+      expect(yield* store.read([first.requestId, other.id])).toEqual(
+        new Map([[other.id, { threadId, cancellation: provenance }]]),
+      );
+      expect(
+        (yield* readActivity).items.find((item) => item.itemId === TurnItemId.make(other.id))
+          ?.cancellation,
+      ).toEqual(provenance);
       expect(projection.nodes.find((node) => node.id === other.nodeId)?.status).toBe("cancelled");
       expect(projection.messages).toHaveLength(1);
-    }).pipe(Effect.provide(testLayer)),
+    }).pipe(Effect.provide(testLayerWithTimeline)),
 );
 
 it.effect(
@@ -370,6 +439,53 @@ it.effect(
         ),
       ).toMatchObject({ questions: [{ question: instruction }] });
     }).pipe(Effect.provide(testLayer)),
+);
+
+it.effect("omits provenance for a cancellation recorded before the Jones extension", () =>
+  Effect.gen(function* () {
+    const { orchestrator, sink, run } = yield* seed;
+    const service = yield* Service.UserResponseRequestMcpService;
+    const { requestId } = yield* service.request(scope, {
+      clientRequestId: "legacy-cancellation",
+      instruction: "Review the plan.",
+    });
+    const { runtimeRequests, turnItems } = yield* orchestrator.getThreadProjection(threadId);
+    const request = runtimeRequests.find((entry) => entry.id === requestId)!;
+    const item = turnItems.find(
+      (entry) => entry.type === "user_input_request" && entry.requestId === requestId,
+    )!;
+    const now = yield* DateTime.now;
+    yield* sink.write({
+      commandId: CommandId.make("recorded-legacy-cancellation"),
+      events: [
+        {
+          id: EventId.make("recorded-legacy-cancellation"),
+          type: "runtime-request.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...request, status: "resolved", decision: "cancel", resolvedAt: now },
+        },
+        {
+          id: EventId.make("recorded-legacy-cancellation-card"),
+          type: "turn-item.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...item, status: "cancelled", completedAt: now, updatedAt: now },
+        },
+      ],
+    });
+    const sql = yield* SqlClient.SqlClient;
+    const store = makeCancellationStore(sql, makeJonesTablePresence(sql));
+    expect(yield* store.read([requestId])).toEqual(new Map());
+    const timelineItem = (yield* readActivity).items.find(({ itemId }) => itemId === item.id);
+    expect(timelineItem).toMatchObject({
+      status: "cancelled",
+      type: "user_input_request",
+    });
+    expect(timelineItem?.cancellation).toBeUndefined();
+  }).pipe(Effect.provide(testLayerWithTimeline)),
 );
 
 it.effect(

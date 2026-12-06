@@ -280,6 +280,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 180, name: "PeerLinkSourceReadGrants" },
           { id: 181, name: "SlotPools" },
           { id: 182, name: "WorkstreamRoutedUnseen" },
+          { id: 183, name: "UserResponseRequestCancellations" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

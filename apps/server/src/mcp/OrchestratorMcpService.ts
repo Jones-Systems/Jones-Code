@@ -34,6 +34,11 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
 import {
+  makeCancellationStore,
+  type RequestCancellations,
+} from "../jones/mcp/userResponseRequest/CancellationStore.ts";
+import { projectThreadTimelineAttachments } from "../jones/mcp/threadTimelineAttachments.ts";
+import {
   DependencyCommit,
   type OpenRequest,
 } from "../jones/threadResultDependencies/DependencyCommit.ts";
@@ -254,6 +259,8 @@ const THREAD_PULL_REQUEST_PREVIEW_LIMIT = 5;
 // Claude Code saves MCP results over ~25k tokens to a file instead of showing them. Bytes, not
 // chars: CJK text runs near one token per char, which a char budget lets through at 30k tokens.
 const THREAD_READ_RESULT_MAX_BYTES = 30_000;
+// Leave room for the item's text and evidence even when the page budget reaches its floor.
+const THREAD_READ_ITEM_ATTACHMENT_MAX_BYTES = THREAD_READ_RESULT_MAX_BYTES / 4;
 
 interface ResolvedTarget {
   readonly modelSelection: ModelSelection;
@@ -1415,6 +1422,7 @@ function timelineItem(input: {
   readonly maxChars: number;
   readonly textOffset?: number;
   readonly messagesByThreadId: ReadonlyMap<ThreadId, OrchestrationV2ThreadProjection["messages"]>;
+  readonly cancellations: RequestCancellations | undefined;
 }): OrchestratorMcpThreadTimelineItem {
   const itemText = turnItemText(input.row.item);
   const text = itemText === null ? null : withoutWebhookUrlToken(itemText);
@@ -1431,6 +1439,10 @@ function timelineItem(input: {
       : input.messagesByThreadId
           .get(input.row.sourceThreadId)
           ?.find((candidate) => candidate.id === messageId);
+  const cancellation =
+    input.row.item.type === "user_input_request" && input.row.item.status === "cancelled"
+      ? input.cancellations?.get(input.row.item.requestId)
+      : undefined;
   return {
     position: input.row.position,
     visibility: input.row.visibility,
@@ -1443,6 +1455,13 @@ function timelineItem(input: {
       message === undefined ? null : idleCompactionOf(message) ? "system" : message.createdBy,
     creationSource: message?.creationSource ?? null,
     ...(message?.senderThreadId === undefined ? {} : { senderThreadId: message.senderThreadId }),
+    ...projectThreadTimelineAttachments(
+      message?.attachments,
+      THREAD_READ_ITEM_ATTACHMENT_MAX_BYTES,
+    ),
+    ...(cancellation?.threadId === input.row.sourceThreadId
+      ? { cancellation: cancellation.cancellation }
+      : {}),
     type: input.row.item.type,
     status: input.row.item.status,
     title: input.row.item.title,
@@ -1528,9 +1547,16 @@ function timelineItemsWithinBudget(
 const make = Effect.gen(function* () {
   const digest = yield* Digest.Digest;
   const dependencySql = yield* Effect.serviceOption(SqlClient.SqlClient);
-  const resultDependencies = Option.isSome(dependencySql)
-    ? makeDependencyStore(dependencySql.value, makeJonesTablePresence(dependencySql.value))
-    : undefined;
+  const sql = Option.getOrUndefined(dependencySql);
+  const tablePresence = sql === undefined ? undefined : makeJonesTablePresence(sql);
+  const resultDependencies =
+    sql !== undefined && tablePresence !== undefined
+      ? makeDependencyStore(sql, tablePresence)
+      : undefined;
+  const requestCancellations =
+    sql !== undefined && tablePresence !== undefined
+      ? makeCancellationStore(sql, tablePresence)
+      : undefined;
   const random = yield* SecureRandom.SecureRandom;
   const linkedThreads = yield* Effect.serviceOption(LinkedThreads.LinkedThreads);
   const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -4534,6 +4560,18 @@ const make = Effect.gen(function* () {
         { concurrency: 1 },
       );
       const messagesByThreadId = new Map(sourceMessages);
+      const cancellations =
+        requestCancellations === undefined
+          ? undefined
+          : yield* requestCancellations
+              .read(
+                timeline.items.flatMap(({ item }) =>
+                  item.type === "user_input_request" && item.status === "cancelled"
+                    ? [item.requestId]
+                    : [],
+                ),
+              )
+              .pipe(NodeSqliteClient.readOnly, Effect.mapError(unavailable));
       const thread = threadDetail(
         scope,
         target,
@@ -4551,9 +4589,10 @@ const make = Effect.gen(function* () {
         .map((run) => threadRun(target, run));
       let items: ReadonlyArray<OrchestratorMcpThreadTimelineItem>;
       let start: number;
+      const rows = timeline.items.map((row) => ({ row, messagesByThreadId, cancellations }));
       if (input.contentEvidence !== undefined) {
-        const rendered = timeline.items.map((row) =>
-          timelineItem({ row, messagesByThreadId, maxChars: Number.MAX_SAFE_INTEGER }),
+        const rendered = rows.map((row) =>
+          timelineItem({ ...row, maxChars: Number.MAX_SAFE_INTEGER }),
         );
         const offset = input.itemId === undefined ? 0 : (input.textOffset ?? 0);
         const admission = admitThreadEvidencePage({
@@ -4590,10 +4629,9 @@ const make = Effect.gen(function* () {
       } else {
         const ordinaryPage = timelineItemsWithinBudget(
           { thread, recentRuns, nextPosition: null, hasMore: false, earlierPosition: null },
-          timeline.items.map((row) => ({
-            row,
+          rows.map((row) => ({
+            ...row,
             maxChars,
-            messagesByThreadId,
             ...(input.itemId === undefined ? {} : { textOffset: input.textOffset ?? 0 }),
           })),
           newestFirst,

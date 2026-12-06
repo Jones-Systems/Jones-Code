@@ -1,0 +1,44 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "mcp-timeline-metadata",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/mcp/threadTimelineAttachments.ts",
+    "apps/server/src/jones/mcp/userResponseRequest/CancellationStore.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/mcp/threadTimelineAttachments.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "apps/server/src/jones/mcp/userResponseRequest/CancellationStore.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/mcp/userResponseRequest/CancellationStore.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/mcp/userResponseRequest/CancellationStore.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+      "to": "apps/server/src/jones/mcp/userResponseRequest/CancellationStore.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+      "to": "apps/server/src/jones/persistence/JonesTablePresence.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/threadTimelineMetadata.ts"
+    },
+    {
+      "from": "packages/contracts/src/orchestratorMcp.ts",
+      "to": "packages/contracts/src/jones/threadTimelineMetadata.ts"
+    }
+  ]
+}

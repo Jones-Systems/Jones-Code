@@ -3,6 +3,8 @@ import {
   recoveryStartParentAllowed,
   scopedTaskStartAllowed,
 } from "../jones/provider/RecoveryStartParentStop.ts";
+import { makeCancellationStore } from "../jones/mcp/userResponseRequest/CancellationStore.ts";
+import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
 import {
   makeTaskStopStore,
   readStopFailoverContinuations,
@@ -3172,8 +3174,25 @@ it.effect.each([
         });
       }
       yield* orchestrator.recoverDelegatedTask(childThreadId, { sourceRunId: childRun.id });
-      assert.equal((yield* request)?.status, question);
-      assert.equal((yield* request)?.decision, question === "resolved" ? "cancel" : undefined);
+      const resolved = yield* request;
+      assert.equal(resolved?.status, question);
+      assert.equal(resolved?.decision, question === "resolved" ? "cancel" : undefined);
+      const sql = yield* SqlClient.SqlClient;
+      const store = makeCancellationStore(sql, makeJonesTablePresence(sql));
+      const requestId = RuntimeRequestId.make("request:stop-question");
+      assert.deepEqual(
+        (yield* store.read([requestId])).get(requestId),
+        question === "resolved"
+          ? {
+              threadId: childThreadId,
+              cancellation: {
+                actorCategory: "system",
+                reason: "delegated_completion_cleanup",
+                recordedAt: DateTime.formatIso(resolved!.resolvedAt!),
+              },
+            }
+          : undefined,
+      );
     }).pipe(Effect.provide(layerTest)),
 );
 

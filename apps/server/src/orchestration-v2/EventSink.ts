@@ -68,6 +68,7 @@ import {
   type ExpectedCheckout,
 } from "../jones/workspaceRecreation/BindingCommit.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
+import { makeCancellationStore } from "../jones/mcp/userResponseRequest/CancellationStore.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
 import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
 import { ChangedThreads } from "../jones/threadResultDependencies/ChangeTracking.ts";
@@ -735,6 +736,7 @@ const layerBase: Layer.Layer<
     const runtimeEvidenceGuard = RuntimeEvidenceGuard.makeRuntimeEvidenceGuard(sql);
     const startRefusals = yield* Effect.serviceOption(StartRefusal.StartRefusals);
     const tables = makeJonesTablePresence(sql);
+    const requestCancellations = makeCancellationStore(sql, tables);
     const importedHistoryCommit = yield* ImportedHistoryCommit.make;
     const ownerSelections = makeOwnerSelectionStore(sql, tables);
     const autoAccountBindings = makeAccountBindingStore(sql, tables);
@@ -2303,6 +2305,7 @@ const layerBase: Layer.Layer<
           const outcomes = yield* applyStoredEvents(storedEvents, {
             commandType: input.commandType,
           });
+          yield* requestCancellations.record(input.commandType, storedEvents);
           if (
             input.resultRequest !== undefined &&
             ((input.commandType !== "message.dispatch" && input.commandType !== "thread.create") ||

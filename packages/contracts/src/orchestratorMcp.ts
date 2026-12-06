@@ -17,6 +17,10 @@ import { RemoteAdmissionDigest, RemoteAdmissionStatus } from "./jones/remoteAdmi
 import { SettlementProjectRemaining } from "./jones/settlementOrigins.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import {
+  ThreadTimelineAttachment,
+  UserResponseRequestCancellation,
+} from "./jones/threadTimelineMetadata.ts";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { AuthMcpClientAccess } from "./auth.ts";
@@ -651,6 +655,13 @@ export type OrchestratorMcpThreadRun = typeof OrchestratorMcpThreadRun.Type;
 
 export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   contentEvidence: Schema.optional(ThreadContentEvidence),
+  attachments: Schema.optional(Schema.Array(ThreadTimelineAttachment)),
+  attachmentsTruncated: Schema.optional(Schema.Literal(true)).annotate({
+    description: "The attachments array is a prefix because of the response size limit.",
+  }),
+  cancellation: Schema.optional(UserResponseRequestCancellation).annotate({
+    description: "How a clarification was cancelled. Use the activity view to see request cards.",
+  }),
   position: NonNegativeInt,
   visibility: Schema.Literals(["local", "inherited", "synthetic"]),
   sourceThreadId: ThreadId,
