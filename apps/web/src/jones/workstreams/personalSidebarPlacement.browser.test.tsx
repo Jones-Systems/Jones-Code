@@ -1441,6 +1441,46 @@ it.each([
   },
 );
 
+it("unpins the last Unassigned pin when released inside the gap before the first active thread", async () => {
+  await withSidebar(
+    {
+      threads: [
+        makeThread("pin-a", { pinnedAt: DateTime.makeUnsafe(at), pinOrderKey: "c" }),
+        makeThread("pin-b", {
+          pinnedAt: DateTime.makeUnsafe(at),
+          pinOrderKey: "m",
+          activeOrderKey: "z",
+        }),
+        makeThread("a1", { activeOrderKey: "m" }),
+        makeThread("a2", { activeOrderKey: "t" }),
+      ],
+      assignments: {},
+    },
+    async ({ assign, finishDrop, replaySavedOrder }) => {
+      await vi.waitFor(() => expect(rows(null)).toEqual(["pin-a", "pin-b", "a1", "a2"]));
+      const { gap } = await previewDropAt(row("pin-b"), row("a1"));
+      if (!gap) throw new Error("Missing insertion gap before the first active thread");
+
+      let landing!: PointerEvent;
+      await act(() => {
+        landing = press(document, "pointermove", gap, 0.5);
+      });
+      expect(insertion()).toBe(gap);
+      expect(document.elementFromPoint(landing.clientX, landing.clientY)).toBe(gap);
+      await act(() => pressAt(document, "pointerup", landing));
+
+      expect(await finishDrop()).toBe(true);
+      expect(assign).not.toHaveBeenCalled();
+      expect(unpins().map(({ threadId }) => threadId)).toEqual(["pin-b"]);
+      await replaySavedOrder();
+      await vi.waitFor(() => {
+        expect(readThreadShells().find(({ id }) => id === "pin-b")?.pinnedAt).toBeNull();
+        expect(rows(null)).toEqual(["pin-a", "pin-b", "a1", "a2"]);
+      });
+    },
+  );
+});
+
 it("keeps the hidden tail behind a window-edge drop and assigns through the collapsed header", async () => {
   const initial = ["a1", "a2", "a3", "a4", "a5", "a6"];
   await withSidebar(

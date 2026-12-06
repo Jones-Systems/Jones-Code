@@ -313,10 +313,18 @@ export function WorkstreamNativeSidebar({
       const hoveredKey = row?.dataset.personalThread;
       const hovered = hoveredKey === undefined ? undefined : membersByKey.get(hoveredKey);
       // A pin can retain its visible slot and still unpin by landing on the first active card.
-      const sameSlotBeforeKey =
-        id === null && thread.pinnedAt != null && hovered && hovered.pinnedAt == null
-          ? hoveredKey
-          : undefined;
+      let sameSlotBeforeKey: string | undefined;
+      if (id === null && thread.pinnedAt != null) {
+        let unpinTargetKey = hoveredKey;
+        if (hoveredKey === undefined && gap) {
+          const gapSlot = JSON.parse(gap.dataset.personalThreadSlot!) as Target;
+          if (gapSlot.id === null && !gapSlot.after && gapSlot.neighborKey)
+            unpinTargetKey = gapSlot.neighborKey;
+        }
+        const unpinTarget =
+          unpinTargetKey === undefined ? undefined : membersByKey.get(unpinTargetKey);
+        if (unpinTarget && unpinTarget.pinnedAt == null) sameSlotBeforeKey = unpinTargetKey;
+      }
       const slot = resolvePersonalThreadDragSlot({
         ghostTop: draggedRect.top,
         listContentTop,
@@ -555,6 +563,7 @@ export function WorkstreamNativeSidebar({
     const source = event.currentTarget as HTMLElement;
     const key = personalThreadKey(thread);
     let dragKeys: readonly string[] = [];
+    let singleCardDrag = false;
     const startedGroup = groupId(thread);
     const currentThread = () =>
       pointerActions.current.threads.find((entry) => personalThreadKey(entry) === key);
@@ -565,7 +574,7 @@ export function WorkstreamNativeSidebar({
     const locateCurrent = (point: { x: number; y: number }) => {
       const actions = pointerActions.current;
       const currentThread = actions.threads.find((entry) => personalThreadKey(entry) === key);
-      if (dragKeys.length > 1 && readDragSelection) {
+      if (!singleCardDrag) {
         if (currentThread && actions.groupId(currentThread) === startedGroup)
           actions.moveSelection(point, dragKeys, false);
         else clearDrop();
@@ -573,12 +582,7 @@ export function WorkstreamNativeSidebar({
       }
       target =
         currentThread && actions.groupId(currentThread) === startedGroup
-          ? actions.locate(
-              point,
-              currentThread,
-              false,
-              dragKeys.length === 1 ? lifted.current?.rectAt(point) : undefined,
-            )
+          ? actions.locate(point, currentThread, false, lifted.current?.rectAt(point))
           : null;
     };
     sensor.current?.cancel();
@@ -606,7 +610,7 @@ export function WorkstreamNativeSidebar({
             return true;
           }
           const actions = pointerActions.current;
-          if (dragKeys.length > 1 && readDragSelection) {
+          if (!singleCardDrag) {
             const current = currentThread();
             if (current && actions.groupId(current) === startedGroup)
               actions.moveSelection(point, dragKeys, true);
@@ -624,11 +628,13 @@ export function WorkstreamNativeSidebar({
       onAbort: () => {},
       onStart: (point) => {
         dragKeys = personalThreadDragKeys(thread);
+        singleCardDrag = dragKeys.length === 1 || !readDragSelection;
         if (canMove(thread) && !personalPlacementPending([thread])) {
           draggedHeight.current = source.getBoundingClientRect().height;
-          if (dragKeys.length === 1 || !readDragSelection)
+          if (singleCardDrag) {
             lifted.current = liftPersonalThreadCard(source, point);
-          if (dragKeys.length === 1) setDragSource({ key, groupId: startedGroup });
+            setDragSource({ key, groupId: startedGroup });
+          }
           autoScroll = createSidebarDragAutoScroll(source, locateCurrent);
         }
       },
@@ -648,7 +654,7 @@ export function WorkstreamNativeSidebar({
           else endThreadContextDrag();
           return;
         }
-        if (dragKeys.length > 1 && readDragSelection) {
+        if (!singleCardDrag) {
           moveThreadContextDragGhost(point, {
             title: thread.title,
             count: dragKeys.length,
