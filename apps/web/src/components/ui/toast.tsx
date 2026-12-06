@@ -267,33 +267,53 @@ function ToastDescriptionAndExpandable({
 
   return (
     <>
-      <SharedTooltipTrigger
-        render={
-          <div
-            aria-label={open ? collapseLabel : expandLabel}
-            aria-expanded={open}
-            className={cn(
-              "group flex min-w-0 w-full cursor-pointer select-none items-start gap-1.5 rounded-sm text-left outline-none ring-offset-background",
-              "transition-colors hover:bg-muted/40",
-              "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
-            )}
-            onClick={toggle}
-            onKeyDown={onKeyDown}
-            role="button"
-            tabIndex={0}
-          />
-        }
-        label={open ? collapseLabel : expandLabel}
-      >
-        <div className="min-w-0 flex-1">
-          <Toast.Description
-            className={cn(
-              "min-w-0 select-none wrap-break-word text-muted-foreground",
-              errorDescriptionClampClass(toastType, toastDescription, toastData?.fullDescription),
-              "underline-offset-2 decoration-muted-foreground/60 group-hover:underline",
-            )}
-            data-slot="toast-description"
-          />
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <div
+              aria-label={open ? collapseLabel : expandLabel}
+              aria-expanded={open}
+              className={cn(
+                "group flex min-w-0 w-full cursor-pointer select-none items-start gap-1.5 rounded-sm text-left outline-none ring-offset-background",
+                "transition-colors hover:bg-muted/40",
+                "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+              )}
+              onClick={toggle}
+              onKeyDown={onKeyDown}
+              role="button"
+              tabIndex={0}
+            />
+          }
+        >
+          <div className="min-w-0 flex-1">
+            <Toast.Description
+              className={cn(
+                "min-w-0 select-none wrap-break-word text-muted-foreground",
+                errorDescriptionClampClass(toastType, toastDescription, toastData?.fullDescription),
+                "underline-offset-2 decoration-muted-foreground/60 group-hover:underline",
+              )}
+              data-slot="toast-description"
+            />
+          </div>
+          {open ? (
+            <ChevronUpIcon
+              aria-hidden
+              className="size-3.5 h-lh shrink-0 text-muted-foreground opacity-80"
+              strokeWidth={2.25}
+            />
+          ) : (
+            <ChevronDownIcon
+              aria-hidden
+              className="size-3.5 h-lh shrink-0 text-muted-foreground opacity-80"
+              strokeWidth={2.25}
+            />
+          )}
+        </TooltipTrigger>
+        <TooltipPopup side="top">{open ? collapseLabel : expandLabel}</TooltipPopup>
+      </Tooltip>
+      {open ? (
+        <div data-slot="toast-expandable-panel" className={toastExpandablePanelClassName}>
+          {expandableContent}
         </div>
       ) : null}
     </>
@@ -672,7 +692,6 @@ function Toasts({ position }: { position: ToastPosition }) {
               )}
               data-position={position}
               key={toast.id}
-              onKeyDown={toast.transitionStatus === "ending" ? undefined : consumeToastEscape}
               style={
                 {
                   "--toast-index": visibleIndex,
@@ -682,7 +701,9 @@ function Toasts({ position }: { position: ToastPosition }) {
               onKeyDown={(event) => {
                 if (toast.data?.explicitDismissOnly && event.key === "Escape") {
                   event.preventBaseUIHandler();
+                  return;
                 }
+                if (toast.transitionStatus !== "ending") consumeToastEscape(event);
               }}
               swipeDirection={
                 toast.data?.explicitDismissOnly
@@ -790,7 +811,14 @@ function AnchoredToasts() {
                     tooltipStyle ? "rounded-md" : "rounded-lg",
                   )}
                   data-slot="toast-popup"
-                  onKeyDown={toast.transitionStatus === "ending" ? undefined : consumeToastEscape}
+                  onKeyDown={(event) => {
+                    if (toast.data?.explicitDismissOnly && event.key === "Escape") {
+                      event.preventBaseUIHandler();
+                      return;
+                    }
+                    if (toast.transitionStatus !== "ending") consumeToastEscape(event);
+                  }}
+                  swipeDirection={toast.data?.explicitDismissOnly ? [] : undefined}
                   toast={toast}
                 >
                   {tooltipStyle ? (

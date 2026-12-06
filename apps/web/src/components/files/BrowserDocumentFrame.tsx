@@ -88,6 +88,8 @@ function PdfDocument(props: {
   src: string;
   title: string;
   documentKey: string;
+  pdfSession?: WorkspacePdfSession | undefined;
+  onRetry?: (() => void | Promise<void>) | undefined;
   isLocalFile: boolean;
   threadRef: ScopedThreadRef | undefined;
   actions?: ReactNode;
@@ -202,6 +204,8 @@ export function BrowserDocumentFrame(props: {
     <PdfDocument
       key={props.documentId ?? key}
       documentKey={key}
+      pdfSession={props.pdfSession}
+      onRetry={props.onRetry}
       isLocalFile={props.isLocalFile === true || props.src.startsWith("blob:")}
       src={props.src}
       title={props.title}

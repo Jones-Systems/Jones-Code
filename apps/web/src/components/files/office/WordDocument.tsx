@@ -46,13 +46,11 @@ export default function WordDocument(props: {
     pending?: string | undefined;
     top?: number | undefined;
   }>({ request: 0, laidOut: false });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the document worker and cancel its layout and painting requests when the document changes or unmounts.
+  const started = useRef<Started | undefined>(undefined);
+  // The worker starts with the viewer, not with the bytes, so its engine compiles while the file is fetched and
+  // prepared. Effects run in declaration order, so the effect that opens the bytes finds it started.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the document worker and its paint requests, and close them when the viewer unmounts.
   useEffect(() => {
-    const controller = new AbortController();
-    const bookmarks = following.current;
-    bookmarks.request++;
-    bookmarks.laidOut = false;
-    bookmarks.pending = undefined;
     const worker = new Worker(new URL("./document.worker.ts", import.meta.url), { type: "module" });
     const engine = createWorkerClient<WordMethods>(worker);
     const paint = async (
@@ -103,6 +101,11 @@ export default function WordDocument(props: {
     if (!bytes || !ready) return;
     const { worker, engine, paint } = ready;
     const controller = new AbortController();
+    // A new document starts with no followed bookmark and no layout.
+    const bookmarks = following.current;
+    bookmarks.request++;
+    bookmarks.laidOut = false;
+    bookmarks.pending = undefined;
     // Let file preparation handle its own failures and password prompts. The RPC client retains any earlier worker
     // failure and returns it when the prepared bytes are sent.
     const fail = (error: unknown) => {

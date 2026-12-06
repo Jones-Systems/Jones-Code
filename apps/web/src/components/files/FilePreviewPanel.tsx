@@ -382,7 +382,7 @@ export function WorkspaceBrowserPreview(props: {
     return (
       <FileSurfaceFailure
         message={messages(msg("This file is unavailable."))}
-        onRetry={() => void refreshAssetUrl().catch(() => undefined)}
+        onRetry={() => void refresh().catch(() => undefined)}
       />
     );
   }

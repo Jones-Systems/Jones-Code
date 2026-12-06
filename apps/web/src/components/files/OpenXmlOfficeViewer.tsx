@@ -14,6 +14,7 @@ import {
   officePreviewDownloadLimit,
   type OfficeFileSource,
   type OfficeWorkerResult,
+  OFFICE_PREVIEW_MAX_BYTES,
 } from "./officePreviewProtocol";
 import { readBoundedDocument } from "./readBoundedDocument";
 import { previewDownloadFailure, type PreviewFailure } from "./previewFailure";
@@ -39,6 +40,12 @@ export default function OfficeViewer(
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the Open XML fetch, preparation worker, and timeout for this source and release them on cleanup.
   useEffect(() => {
+    if (exceedsSizeLimit) {
+      // Metadata bounds are checked before fetching or starting an engine.
+      // oxlint-disable-next-line react/set-state-in-effect
+      setError(m(msg("Preview limited to files under 50 MB.")));
+      return;
+    }
     const controller = new AbortController();
     const worker = new Worker(new URL("./officePreview.worker.ts", import.meta.url), {
       type: "module",
@@ -100,7 +107,7 @@ export default function OfficeViewer(
       worker.terminate();
       clearTimeout(timer);
     };
-  }, [props.src, props.kind, props.sizeBytes, props.allowLargeFile, fail]);
+  }, [props.src, props.kind, exceedsSizeLimit, props.allowLargeFile, fail]);
   if (error && downloadTooLarge)
     return (
       <FileSurfaceFailure
