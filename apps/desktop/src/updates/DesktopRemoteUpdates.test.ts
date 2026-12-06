@@ -21,6 +21,7 @@ import * as DesktopRemoteUpdates from "./DesktopRemoteUpdates.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
 import { makeHarness } from "./updatesTestHarness.ts";
 import { createInitialDesktopUpdateState } from "./updateMachine.ts";
+import * as Ref from "effect/Ref";
 
 // Updater runPromise handlers need real microtasks between test-runtime fiber yields.
 const settle = Effect.gen(function* () {

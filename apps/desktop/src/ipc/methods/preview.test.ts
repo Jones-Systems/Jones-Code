@@ -105,6 +105,42 @@ describe("preview IPC methods", () => {
     fromPartition.mockClear();
   });
 
+  it("preserves authoritative not-started evidence through encoded IPC", () => {
+    const envelope = {
+      type: "previewAutomationResult",
+      ok: false,
+      error: { _tag: "PreviewAutomationNotStartedError", outcome: "not_started" },
+    };
+    expect(() => unwrapPreviewAutomationResult(structuredClone(envelope), 100)).toThrow();
+    try {
+      unwrapPreviewAutomationResult(structuredClone(envelope), 100);
+    } catch (error) {
+      expect(error).toEqual(envelope.error);
+    }
+    expect(unwrapPreviewAutomationResult(envelope)).toBe(envelope);
+  });
+
+  it("does not interpret an arbitrary evaluate result as executor evidence", () => {
+    const pageResult = {
+      type: "previewAutomationResult",
+      ok: false,
+      error: { _tag: "PreviewAutomationNotStartedError", outcome: "not_started" },
+    };
+    const envelope = { type: "previewAutomationResult", ok: true, result: pageResult };
+    expect(unwrapPreviewAutomationResult(envelope, 100)).toBe(pageResult);
+    expect(
+      unwrapPreviewAutomationResult(
+        { type: "previewAutomationResult", ok: true, result: undefined },
+        100,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("does not access the Electron session while the module loads", async () => {
+    await expect(import("./preview.ts")).resolves.toBeDefined();
+    expect(fromPartition).not.toHaveBeenCalled();
+  });
+
   it("keeps the legacy default partition scope and incognito persistence", () => {
     expect(PreviewIpc.resolvePartitionScope("environment::legacy", undefined)).toEqual({
       scope: "environment::legacy",

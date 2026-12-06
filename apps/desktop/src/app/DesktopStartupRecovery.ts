@@ -104,10 +104,8 @@ function describeOffer(offer: StartupRecoveryOffer): { text: string; action: str
     // Jones: no upstream releases link; both offers copy Jones install help instead.
     case "Reinstall":
       return {
-        text: m(
-          msg`Version ${{ version: offer.version }} started correctly on this computer. Download it and install it to go back.`,
-        ),
-        action: actionLink("reinstall", m(msg`Download ${{ version: offer.version }}`), true),
+        text: JonesRemedies.startupRecoveryHelpSummary({ previousVersion: offer.version }),
+        action: actionLink("reinstall", "Copy install help", true),
       };
     case "Releases":
       return {

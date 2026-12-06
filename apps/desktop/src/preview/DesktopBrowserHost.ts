@@ -602,8 +602,6 @@ export const make = Effect.gen(function* () {
     const routeKeys = routeKeysToFrame(debuggee, tab.frameSessions, watchFrameDetach(tab));
     const routeMouse: PointerRoute = (params) =>
       isShown(tab.key) ? Promise.resolve(null) : routeHidden(params);
-    // The annotation overlay lives in the guest and takes any input sent there as the
-    // person's at this window, so relayed input waits until they finish.
     const annotated = (method: string) =>
       method.startsWith("Input.") && tab.debuggee.annotating?.() === true;
     // JPEG has no alpha, so Chromium has already turned transparent pixels black there.
@@ -618,15 +616,19 @@ export const make = Effect.gen(function* () {
     const send = async (
       method: string,
       params: Record<string, unknown>,
-      sessionId?: string,
+      sessionId: string | undefined,
+      assertCurrent: () => void,
       received?: () => void,
     ) => {
-      // Asked again at each dispatch: an annotation can start while the input waits its turn.
-      const refuseAnnotated = () => {
+      // Asked again at each dispatch: the connection can close or an annotation can start
+      // while the input waits its turn.
+      const refuseStaleOrAnnotated = () => {
+        assertCurrent();
         if (annotated(method)) throw new Error(ANNOTATING_MESSAGE);
       };
-      refuseAnnotated();
-      const result = await (method === "Page.getFrameTree" && received !== undefined
+      const initializingFrameTree = method === "Page.getFrameTree" && received !== undefined;
+      if (initializingFrameTree) refuseStaleOrAnnotated();
+      const result = await (initializingFrameTree
         ? debuggee.sendCommand(method, params, sessionId).then((result) => {
             received();
             return result;
@@ -638,7 +640,7 @@ export const make = Effect.gen(function* () {
             params,
             sessionId,
             routeMouse,
-            refuseAnnotated,
+            refuseStaleOrAnnotated,
             routeKeys,
           ));
       if (method === "Network.clearBrowserCookies") await cookiesCleared?.();
@@ -678,11 +680,26 @@ export const make = Effect.gen(function* () {
           // Waits for focus emulation; insertText and other non-CDP input would not queue behind it.
           const forward = (current?: () => boolean) => {
             const change = tab.focusChange;
-            const stale = () => tab.relay !== relay || (current !== undefined && !current());
-            const sendUnlessStale = () =>
-              stale()
-                ? Promise.reject(new Error("The page this screenshot was for has moved on."))
-                : send(method, params, sessionId, received);
+            const assertCurrent = () => {
+              if (
+                tab.relay !== relay ||
+                tabs.get(keyOf(tab.key)) !== tab ||
+                (owner !== undefined && detachedOwners.has(owner)) ||
+                (sessionId !== undefined && detachedOwners.has(sessionId))
+              ) {
+                throw new Error("The preview connection that sent this command closed.");
+              }
+            };
+            const sendUnlessStale = () => {
+              assertCurrent();
+              if (current !== undefined && !current())
+                return Promise.reject(new Error("The page this screenshot was for has moved on."));
+              if (stream) tab.screencastStartSent = true;
+              else if (sessionId === undefined && method === "Page.stopScreencast") {
+                tab.screencastStartSent = false;
+              }
+              return send(method, params, sessionId, assertCurrent, received);
+            };
             const run = () =>
               current === undefined ? sendUnlessStale() : paintUntilAnswered(tab, sendUnlessStale);
             return change === null ? run() : change.then(run);
@@ -781,6 +798,10 @@ export const make = Effect.gen(function* () {
     item: Electron.DownloadItem,
     copy?: DownloadCopy,
   ) => {
+    if (isCompanionGuest(source)) {
+      item.cancel();
+      return true;
+    }
     const tab = [...tabs.values()].find(
       (candidate) => candidate.debuggee.webContents === source && candidate.downloadDirectory,
     );
@@ -1078,17 +1099,9 @@ export const make = Effect.gen(function* () {
 
   return DesktopBrowserHost.of({
     pointers: Stream.fromPubSub(pointers),
-    painting: Stream.fromPubSub(painting),
     viewerSizes: Stream.fromPubSub(viewerSizes),
     // Subscribes before announcing, so no attach falls between the two.
-    events: Stream.unwrap(
-      Effect.gen(function* () {
-        const subscription = yield* PubSub.subscribe(outbox);
-        yield* announceAll;
-        return Stream.fromSubscription(subscription);
-      }),
-    ).pipe(
-      Stream.map((event) => lineEncoder.encode(`${encodeEvent(event)}\n`)),
+    events: eventsMatching(() => true).pipe(
       // The backend that asked for these sizes has gone.
       Stream.ensuring(
         Effect.sync(() => {
@@ -1096,6 +1109,7 @@ export const make = Effect.gen(function* () {
         }),
       ),
     ),
+    eventsMatching,
     handleCommandLine,
     replaceCompanionAssignments,
     isCompanionAssigned: companions.isAssigned,

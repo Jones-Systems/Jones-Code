@@ -202,12 +202,7 @@ export const listen: Effect.Effect<
             : ([current, current] as const),
         );
         if (Option.isSome(prepared) && prepared.value.status !== "failed") {
-          if (
-            prepared.value.status === "prepared" &&
-            prepared.value.channel === request.channel &&
-            prepared.value.targetVersion === request.targetVersion &&
-            state.downloadedVersion === prepared.value.downloadedVersion
-          ) {
+          if (isSamePreparation(prepared.value, request, state)) {
             yield* publishReport(
               state,
               { outcome: "ready-to-install", preparedRequestId: prepared.value.requestId },

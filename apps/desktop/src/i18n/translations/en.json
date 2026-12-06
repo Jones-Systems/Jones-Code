@@ -16,14 +16,6 @@
     ["percent"],
     "%). T3 Code restarts when the download is done."
   ],
-  "bf2b26aeee1552f1": [
-    "Version ",
-    ["version"],
-    " started correctly on this computer. Download it and install it to go back."
-  ],
-  "518893f91e445430": ["Download ", ["version"]],
-  "60372d4553a730fd": "Get a different version from the releases page.",
-  "c53bda742e62e95f": "Open releases",
   "d9798df2bfdb7606": "Your organization's managed policy stopped T3 Code from starting. Send the details below to your IT administrator.",
   "c92718b6fe31d19d": "T3 Code could not start",
   "2a1bb6d6e945a5e9": "Copy details",
