@@ -8,11 +8,14 @@ import {
 } from "@t3tools/client-runtime/connection";
 import {
   ConnectionCatalogDocument,
+  connectionCredentialFromCatalog,
   EMPTY_CONNECTION_CATALOG_DOCUMENT,
   Persistence,
+  putConnectionCredentialInCatalog,
   putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
   removeCatalogValue,
+  removeConnectionCredentialFromCatalog,
   removeConnectionFromCatalog,
   replaceCatalogValue,
   setConnectionEnabledInCatalog,
@@ -175,29 +178,14 @@ export const layer = Layer.effectContext(
     const credentialStore = CredentialStore.make({
       get: (connectionId) =>
         catalog.read.pipe(
-          Effect.map((document) =>
-            Option.fromUndefinedOr(
-              document.credentials.find((entry) => entry.connectionId === connectionId)?.credential,
-            ),
-          ),
+          Effect.map((document) => connectionCredentialFromCatalog(document, connectionId)),
         ),
       put: (connectionId, credential) =>
-        catalog.update((document) => ({
-          ...document,
-          credentials: replaceCatalogValue(document.credentials, (value) => value.connectionId, {
-            connectionId,
-            credential,
-          }),
-        })),
+        catalog.update((document) =>
+          putConnectionCredentialInCatalog(document, connectionId, credential),
+        ),
       remove: (connectionId) =>
-        catalog.update((document) => ({
-          ...document,
-          credentials: removeCatalogValue(
-            document.credentials,
-            (value) => value.connectionId,
-            connectionId,
-          ),
-        })),
+        catalog.update((document) => removeConnectionCredentialFromCatalog(document, connectionId)),
     });
     const tokenStore = TokenStore.make({
       get: (environmentId) =>

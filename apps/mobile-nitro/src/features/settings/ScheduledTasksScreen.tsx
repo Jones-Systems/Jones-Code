@@ -650,15 +650,25 @@ function ScheduledTaskEditor(props: {
       ...(currentDraft.threadId === null && task?.threadId != null ? { unbindThread: true } : {}),
       ...(offersThreadModes ? { threadMode: currentDraft.threadMode } : {}),
       workspaceStrategy:
-        currentDraft.workspace === "root"
-          ? { type: "root" }
-          : currentDraft.workspace === "existing_worktree"
-            ? { type: "existing_worktree", worktreePath: currentDraft.checkoutPath.trim() }
-            : {
-                type: "worktree",
-                baseRef: worktreeBaseRef,
-                startFromOrigin: currentDraft.startFromOrigin,
-              },
+        currentDraft.workspace === "auto"
+          ? {
+              type: "auto",
+              ...(currentDraft.baseRef.trim() === ""
+                ? {}
+                : { baseRef: currentDraft.baseRef.trim() }),
+              ...(task?.workspaceStrategy.type === "auto" && task.workspaceStrategy.branch
+                ? { branch: task.workspaceStrategy.branch }
+                : {}),
+            }
+          : currentDraft.workspace === "root"
+            ? { type: "root" }
+            : currentDraft.workspace === "existing_worktree"
+              ? { type: "existing_worktree", worktreePath: currentDraft.checkoutPath.trim() }
+              : {
+                  type: "worktree",
+                  baseRef: worktreeBaseRef,
+                  startFromOrigin: currentDraft.startFromOrigin,
+                },
       runtimeMode:
         clampManagedRuntimeMode(config?.managedPolicy, currentDraft.runtimeMode) ??
         currentDraft.runtimeMode,
@@ -917,7 +927,7 @@ function ScheduledTaskEditor(props: {
         <ValueRow
           label={m(msg("Run in"))}
           value={
-            draft.workspace === "worktree"
+            draft.workspace === "worktree" || draft.workspace === "auto"
               ? m(msg("New worktree"))
               : draft.workspace === "root"
                 ? m(msg("Project checkout"))

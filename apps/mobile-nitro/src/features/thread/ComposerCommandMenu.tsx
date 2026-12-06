@@ -602,6 +602,9 @@ function groupLabel(
         : resolve(msg("Mentions"));
     case "pull-request":
       return resolve(msg("Pull requests"));
+    // Jones's model picker lists its own options without a group heading.
+    case "slash-model":
+      return null;
   }
 }
 

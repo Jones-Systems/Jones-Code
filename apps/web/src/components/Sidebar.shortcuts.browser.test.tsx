@@ -11,10 +11,10 @@ import "~/components/ChatView";
 import "~/index.css";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
-import { readDelegatedUnderParent, readThreadShells } from "~/state/entities";
 import {
   ENVIRONMENT_ID,
   installFakeEnvironment,
+  refreshFakeShell,
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
@@ -130,25 +130,12 @@ it("keeps custom thread shortcuts working after the composer takes focus", async
     // AppRoot brings its own router.
     router: false,
   });
+  // The first test's connection is retained, so it still lists that test's two threads.
+  await refreshFakeShell();
   const composer = page.getByTestId("composer-editor");
   await userEvent.click(composer);
   await userEvent.keyboard("{Control>}e{/Control}");
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(second.id)));
-  console.log(
-    "SHORTCUT-DIAGNOSTIC-AFTER-FIRST",
-    JSON.stringify({
-      rows: [...document.querySelectorAll("[data-sidebar-row]")].map(
-        (row) =>
-          `${row.getAttribute("data-sidebar-row")}${row.getAttribute("aria-current") ? "*" : ""}`,
-      ),
-      shells: readThreadShells().map(
-        (shell) =>
-          `${shell.id}:${shell.settledOverride ?? "-"}:${shell.pinnedAt == null ? "-" : "pinned"}:${shell.archivedAt == null ? "-" : "archived"}:${shell.snoozedUntil == null ? "-" : "snoozed"}`,
-      ),
-      delegated: [...readDelegatedUnderParent()],
-      storage: Object.keys(localStorage).filter((key) => key.startsWith("jones:")),
-    }),
-  );
   await userEvent.click(composer);
   await userEvent.keyboard("{Control>}e{/Control}");
   await vi

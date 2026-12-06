@@ -25,7 +25,8 @@ import { appAtomRegistry } from "../../state/registry.ts";
 import { buildModelOptions, isModelSelectionUnavailable } from "../modelPicker/modelOptions.ts";
 import { DEFAULT_SCHEDULE, scheduleDraftForTask, type ScheduleDraft } from "./scheduledTaskForm.ts";
 
-export type ScheduledTaskWorkspace = "worktree" | "root" | "existing_worktree";
+// "auto" is Jones's launch strategy; a draft keeps it so saving a task does not rewrite it.
+export type ScheduledTaskWorkspace = "auto" | "worktree" | "root" | "existing_worktree";
 
 export type ScheduledTaskDraft = {
   readonly task: ScheduledTask | null;
@@ -233,7 +234,10 @@ export function editDraft(task: ScheduledTask): ScheduledTaskDraft {
     schedule: scheduleDraftForTask(task),
     threadMode: scheduledTaskThreadMode(task),
     workspace: task.workspaceStrategy.type,
-    baseRef: task.workspaceStrategy.type === "worktree" ? task.workspaceStrategy.baseRef : "",
+    baseRef:
+      task.workspaceStrategy.type === "worktree" || task.workspaceStrategy.type === "auto"
+        ? (task.workspaceStrategy.baseRef ?? "")
+        : "",
     checkoutPath:
       task.workspaceStrategy.type === "existing_worktree"
         ? task.workspaceStrategy.worktreePath

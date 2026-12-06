@@ -510,6 +510,11 @@
     "apps/mobile/src/state/use-thread-outbox-drain.test.ts": "upstream-deleted",
     "apps/mobile/src/state/use-thread-outbox-drain.ts": "upstream-deleted",
     "apps/mobile/vite.config.ts": "accepted-shared",
+    "apps/mobile-nitro/vite.config.ts": "hook",
+    "apps/mobile-nitro/src/connection/storage.ts": "accepted-shared",
+    "apps/mobile-nitro/src/features/settings/ScheduledTasksScreen.tsx": "accepted-shared",
+    "apps/mobile-nitro/src/features/settings/scheduledTaskDraft.ts": "accepted-shared",
+    "apps/mobile-nitro/src/features/thread/ComposerCommandMenu.tsx": "accepted-shared",
     "apps/server/integration/TransferBudgetReport.integration.ts": "accepted-shared",
     "apps/server/integration/TransferBudgetV2Fixture.integration.ts": "accepted-shared",
     "apps/server/integration/jones-e2e/cross-server-message.integration.test.ts": "jones-owned",
@@ -4256,6 +4261,10 @@
     },
     {
       "from": "packages/issue-tracker-jira/vite.config.ts",
+      "to": "scripts/jones/tsrs/task-cache.ts"
+    },
+    {
+      "from": "apps/mobile-nitro/vite.config.ts",
       "to": "scripts/jones/tsrs/task-cache.ts"
     },
     {
