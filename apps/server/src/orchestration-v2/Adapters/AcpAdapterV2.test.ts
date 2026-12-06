@@ -738,6 +738,8 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
   readonly cancelled?: Deferred.Deferred<void>;
   readonly followAgentWorkState?: boolean;
   readonly sessionScope?: Scope.Scope;
+  /** `null` leaves the flavor's own timeout unset, so it takes the shared default. */
+  readonly promptInactivityTimeout?: Duration.Input | null;
 }) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const natives: Array<AcpSessionRuntime.AcpSessionRuntime["Service"]> = [];
@@ -747,7 +749,9 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
     flavor: {
       driver: ACP_TEST_DRIVER,
       capabilities: AcpProviderCapabilitiesV2,
-      promptInactivityTimeout: "15 minutes",
+      ...(input.promptInactivityTimeout === null
+        ? {}
+        : { promptInactivityTimeout: input.promptInactivityTimeout ?? "15 minutes" }),
       ...(input.watchPromptOutcome === undefined
         ? {}
         : { watchPromptOutcome: input.watchPromptOutcome }),
@@ -6619,6 +6623,115 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("applies the shared inactivity default to a flavor with no timeout of its own", () =>
+    Effect.gen(function* () {
+      const harness = yield* makePromptInactivityHarness({
+        promptInactivityTimeout: null,
+        environment: (runtimeOrdinal) =>
+          runtimeOrdinal === 1 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {},
+      });
+      yield* harness.startTurn(1);
+      yield* TestClock.adjust(Duration.millis(30 * 60_000 - 1));
+      assert.isTrue(yield* harness.nextTurnRejected(2));
+
+      yield* TestClock.adjust("1 millis");
+      yield* harness.startTurn(2);
+      const [silent, next] = yield* harness.terminals(2);
+      assert.equal(silent?.status, "failed");
+      assert.include(silent?.failure?.message, "30 minutes");
+      assert.equal(next?.status, "completed");
+      assert.lengthOf(harness.natives, 2);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("keeps a flavor's stricter timeout over the shared default", () =>
+    Effect.gen(function* () {
+      const harness = yield* makePromptInactivityHarness({
+        promptInactivityTimeout: "5 minutes",
+        environment: (runtimeOrdinal) =>
+          runtimeOrdinal === 1 ? { T3_ACP_HANG_PROMPT_FOREVER: "1" } : {},
+      });
+      yield* harness.startTurn(1);
+      yield* TestClock.adjust(Duration.millis(5 * 60_000 - 1));
+      assert.isTrue(yield* harness.nextTurnRejected(2));
+
+      yield* TestClock.adjust("1 millis");
+      yield* harness.startTurn(2);
+      const [silent, next] = yield* harness.terminals(2);
+      assert.equal(silent?.status, "failed");
+      assert.include(silent?.failure?.message, "5 minutes");
+      assert.equal(next?.status, "completed");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("caps the hold a silent running tool puts on the inactivity timeout", () =>
+    Effect.gen(function* () {
+      const harness = yield* makePromptInactivityHarness({
+        environment: (runtimeOrdinal) =>
+          runtimeOrdinal === 1 ? { T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute" } : {},
+      });
+      yield* harness.startTurn(1);
+      yield* harness.runtime.events.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "tracked-tool-call",
+        ),
+        Stream.runHead,
+      );
+      // The running tool holds the 15 minute window open, but not past the 4 hour cap.
+      yield* TestClock.adjust(Duration.millis(4 * 3_600_000 - 1));
+      assert.isTrue(yield* harness.nextTurnRejected(2));
+
+      yield* TestClock.adjust("1 millis");
+      yield* harness.startTurn(2);
+      const [silent, next] = yield* harness.terminals(2);
+      assert.equal(silent?.status, "failed");
+      assert.include(silent?.failure?.message, "running tool or subagent");
+      assert.include(silent?.failure?.message, "4 hours");
+      assert.equal(next?.status, "completed");
+      assert.lengthOf(harness.natives, 2);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("restarts the silent-work cap when a running tool reports progress", () =>
+    Effect.gen(function* () {
+      const harness = yield* makePromptInactivityHarness({
+        environment: (runtimeOrdinal) =>
+          runtimeOrdinal === 1 ? { T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute" } : {},
+      });
+      yield* harness.startTurn(1);
+      yield* harness.runtime.events.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "tracked-tool-call",
+        ),
+        Stream.runHead,
+      );
+      yield* TestClock.adjust(Duration.millis(3 * 3_600_000 + 7));
+      assert.isTrue(yield* harness.nextTurnRejected(2));
+      yield* harness.emitUpdate({
+        sessionId: "mock-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tracked-tool-call",
+          status: "in_progress",
+        },
+      });
+      // The first stretch would have ended at 4 hours; the progress began a second one.
+      yield* TestClock.adjust(Duration.millis(4 * 3_600_000 - 1));
+      assert.isTrue(yield* harness.nextTurnRejected(2));
+
+      yield* TestClock.adjust("1 millis");
+      yield* harness.startTurn(2);
+      const [silent, next] = yield* harness.terminals(2);
+      assert.equal(silent?.status, "failed");
+      assert.include(silent?.failure?.message, "running tool or subagent");
+      assert.equal(next?.status, "completed");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("fails a silent prompt with the failure its outcome check recorded", () =>
     Effect.gen(function* () {
       const badGateway = {
@@ -6871,6 +6984,47 @@ describe("AcpAdapterV2", () => {
         },
       });
       yield* TestClock.adjust("1 hour");
+      assert.isTrue(yield* harness.nextTurnRejected(2));
+
+      yield* harness.runtime.respondToRuntimeRequest({
+        requestId: pending.runtimeRequest.id,
+        decision: "accept",
+      });
+      const [approved] = yield* harness.terminals(1);
+      assert.equal(approved?.status, "completed");
+      assert.lengthOf(harness.natives, 1);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("never caps the wait on an approval, however long the person takes", () =>
+    Effect.gen(function* () {
+      const harness = yield* makePromptInactivityHarness({
+        environment: () => ({ T3_ACP_EMIT_TOOL_CALLS: "1" }),
+        runtimeMode: "approval-required",
+      });
+      yield* harness.startTurn(1);
+      const pending = Option.getOrThrow(
+        yield* harness.runtime.events.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+          ),
+          Stream.runHead,
+        ),
+      );
+      if (pending.type !== "runtime_request.updated") {
+        return yield* Effect.die("Expected a pending approval");
+      }
+      yield* harness.emitUpdate({
+        sessionId: "mock-session-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "tool-call-1",
+          status: "completed",
+        },
+      });
+      // Well past the silent-work cap, which governs tools and subagents rather than people.
+      yield* TestClock.adjust("12 hours");
       assert.isTrue(yield* harness.nextTurnRejected(2));
 
       yield* harness.runtime.respondToRuntimeRequest({

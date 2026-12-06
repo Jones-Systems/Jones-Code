@@ -3476,6 +3476,146 @@ it.effect("ProviderSessionManagerV2 fails a turn whose provider retry never resu
   }),
 );
 
+// The stalled-retry backstop stops the turn once; a provider that then ends nothing must not
+// leave the thread running, so the session is replaced within the stop and settle bounds.
+const stalledRetryEscalationTest = (input: {
+  readonly name: string;
+  readonly interruptTurn: (interrupted: Deferred.Deferred<void>) => Effect.Effect<void>;
+  /** What the stop alone takes before the provider's terminal is awaited. */
+  readonly stopMillis: number;
+}) =>
+  it.effect(input.name, () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const interrupted = yield* Deferred.make<void>();
+      const effect = Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread-provider-session-manager-retry-stall-escalation");
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+            {
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "provider-thread.updated",
+              threadId,
+              occurredAt: now,
+              payload: providerThread,
+            },
+          ],
+        });
+        const runtime = yield* manager.open({
+          ...makeTestAdmission().input,
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const subscription = yield* runtime.subscribeEvents!;
+        const published = yield* Queue.unbounded<void>();
+        const consumed = yield* Deferred.make<Exit.Exit<void, unknown>>();
+        yield* subscription.events.pipe(
+          Stream.tap((event) =>
+            event.type === "turn_item.updated" ? Queue.offer(published, undefined) : Effect.void,
+          ),
+          Stream.runDrain,
+          Effect.exit,
+          Effect.flatMap((exit) => Deferred.succeed(consumed, exit)),
+          Effect.forkScoped,
+        );
+        const adapterQueue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+        assert.isDefined(adapterQueue);
+        const providerTurnId = idAllocator.derive.providerTurn({
+          driver: CODEX_DRIVER,
+          nativeTurnId: "retry-stall-escalation-turn",
+        });
+        yield* Queue.offer(adapterQueue!, {
+          type: "turn_item.updated",
+          driver: CODEX_DRIVER,
+          turnItem: makeProviderRetryTurnItem({
+            driver: CODEX_DRIVER,
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: providerThread.id,
+            providerTurnId,
+            itemOrdinal: 3,
+            failure: makeProviderFailure({
+              message: "Rate limit exceeded",
+              code: "rate_limited",
+              class: "usage_limit",
+              retryable: true,
+            }),
+            retry: { attempt: 2, maxAttempts: 5, retryDelayMs: 60_000 },
+            status: "running",
+            startedAt: now,
+            updatedAt: now,
+          }),
+        });
+        yield* Queue.take(published);
+
+        // The stall window is 15 minutes plus the provider's announced retry delay.
+        yield* TestClock.adjust("16 minutes");
+        yield* Deferred.await(interrupted);
+        const stopSentAt = yield* Clock.currentTimeMillis;
+        // The provider never ends the turn. Step the clock until the session is replaced, so the
+        // bounds are measured rather than assumed.
+        for (let second = 0; second < 120 && !(yield* Deferred.isDone(consumed)); second += 1) {
+          yield* TestClock.adjust("1 second");
+        }
+        const replacedAfterMillis = (yield* Clock.currentTimeMillis) - stopSentAt;
+        assert.isTrue(yield* Deferred.isDone(consumed), "the stalled session was replaced");
+        // Never before the stop has had its own bound and the turn its settle grace.
+        assert.isAtLeast(replacedAfterMillis, input.stopMillis + 30_000);
+        assert.isAtMost(replacedAfterMillis, input.stopMillis + 30_000 + 3_000);
+        const exit = yield* Deferred.await(consumed);
+        assert.isTrue(Exit.isFailure(exit));
+        const failure = Exit.isFailure(exit)
+          ? (Cause.squash(exit.cause) as ProviderAdapter.ProviderAdapterEventStreamError)
+          : undefined;
+        assert.equal(failure?._tag, "ProviderAdapterEventStreamError");
+        assert.equal(failure?.raisedByT3, true);
+        assert.equal((yield* Ref.get(state)).interruptCount, 1);
+        assert.isTrue(Option.isNone(yield* manager.get(providerSessionId)));
+      });
+
+      yield* effect.pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 60 * 60_000,
+            interruptTurn: input.interruptTurn(interrupted),
+          }),
+        ),
+      );
+    }),
+  );
+
+stalledRetryEscalationTest({
+  name: "ProviderSessionManagerV2 replaces a session whose stalled retry stop times out",
+  interruptTurn: (interrupted) =>
+    Deferred.succeed(interrupted, undefined).pipe(Effect.andThen(Effect.never)),
+  stopMillis: ProviderSessionManager.PROVIDER_INTERRUPT_TIMEOUT_MS,
+});
+
+stalledRetryEscalationTest({
+  name: "ProviderSessionManagerV2 replaces a session whose acknowledged stop ends no turn",
+  interruptTurn: (interrupted) => Deferred.succeed(interrupted, undefined).pipe(Effect.asVoid),
+  stopMillis: 0,
+});
+
 it("ProviderSessionManagerV2 counts a delegated task as a wake only while its result can be delivered", () => {
   const runId = RunId.make("run-delegating");
   const thread = { archivedAt: null, deletedAt: null };

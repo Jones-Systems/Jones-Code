@@ -1,7 +1,11 @@
 // @effect-diagnostics globalTimers:off - Review controller backoff runs in the client, outside an Effect runtime.
 import { mFallback, msg } from "gt-i18n";
 import type { RemoteAdmissionDecision, RemoteAdmissionRecord } from "@t3tools/contracts";
-import type { RemoteAdmissionLaunchResult } from "@t3tools/contracts/jones/remoteAdmissionReview";
+import type {
+  RemoteAdmissionDispatchResult,
+  RemoteAdmissionLaunchDiagnosis,
+  RemoteAdmissionLaunchResult,
+} from "@t3tools/contracts/jones/remoteAdmissionReview";
 
 const CONFLICT_ERROR = mFallback(
   msg("State changed elsewhere. Review the exact current binding before deciding."),
@@ -40,7 +44,11 @@ export interface Item {
   blocked: boolean;
   accessId: string | null;
   grantEligible: boolean;
-  outcome: "awaiting" | "created" | "failed" | "unknown" | "not_created" | null;
+  /**
+   * `created` and `not_created` are launch-only. `succeeded` is a classified non-launch
+   * dispatch; `failed` and `unknown` come from either kind of evidence.
+   */
+  outcome: "awaiting" | "created" | "succeeded" | "failed" | "unknown" | "not_created" | null;
   availability: "available" | "unknown" | "deleted";
   threadId: string | null;
   messageStage: string | null;
@@ -49,6 +57,40 @@ export interface Item {
   canRecheck: boolean;
   launchResult?: RemoteAdmissionLaunchResult | null;
   originalLaunchResult?: RemoteAdmissionLaunchResult | null;
+  /** Classified outcome of a dispatched non-launch request; absent from older receivers. */
+  dispatchResult?: RemoteAdmissionDispatchResult | null;
+  /** Why current evidence still cannot classify a dispatched launch; absent when none applies. */
+  launchDiagnosis?: RemoteAdmissionLaunchDiagnosis | null;
+}
+/** A launch's own creation evidence, as opposed to another operation's dispatch result. */
+export const isLaunchResultItem = (item: Item) =>
+  Boolean(item.launchResult) || item.record.envelope.operation === "t3_thread_launch";
+/**
+ * The one Request view that holds this item, mirroring the receiver's disjoint tab rules.
+ * Returns `null` when no tab can be derived: a request that is still evaluating, or a dispatched
+ * non-launch request whose receiver reported no dispatch result (older receivers), where its
+ * tab depends on a stored outcome this item does not carry.
+ */
+export function itemHomeView(item: Item): Exclude<View, "access"> | null {
+  switch (item.record.status) {
+    case "held":
+      return item.blocked ? "blocked" : "current";
+    case "passed":
+    case "approved":
+    case "dispatching":
+      return "inflight";
+    case "denied":
+    case "cancelled":
+      return "done";
+    case "dispatched": {
+      if (item.launchResult) return item.launchResult.outcome === "unknown" ? "unresolved" : "done";
+      if (isLaunchResultItem(item)) return "unresolved";
+      if (!item.dispatchResult) return null;
+      return item.dispatchResult.outcome === "unknown" ? "unresolved" : "done";
+    }
+    default:
+      return null;
+  }
 }
 export interface Page {
   revision: string;
@@ -66,6 +108,14 @@ export interface Page {
   }[];
   diagnosticCounts?: { logicalEvents: number; repeatArrivals: number; summaryRows: number };
 }
+/** What the owner's last Recheck of one exact request said when it stayed inconclusive. */
+export interface RecheckNotice {
+  /** The attempt the diagnosis describes; a different attempt makes it stale. */
+  attempt: string;
+  diagnosis: RemoteAdmissionLaunchDiagnosis | null;
+}
+const withoutNotice = (notices: Readonly<Record<string, RecheckNotice>>, key: string) =>
+  Object.fromEntries(Object.entries(notices).filter(([noticeKey]) => noticeKey !== key));
 export interface Capabilities {
   canDecide: boolean;
   features: ReadonlySet<
@@ -98,6 +148,12 @@ export type Mutation =
       commandId: string;
       durationSeconds?: Duration;
     };
+export interface MutationResult {
+  item?: Item;
+  access?: Access;
+  /** Set when a Recheck completed without a conclusive result. It is not an error. */
+  inconclusiveRecheck?: { diagnosis: RemoteAdmissionLaunchDiagnosis | null };
+}
 export interface ChangeBatch {
   cursor: string;
   revision: string;
@@ -110,7 +166,7 @@ export interface ReviewClient {
   lookup(id: string, bindingDigest?: string): Promise<Item>;
   lookupAccess(id: string): Promise<Access>;
   lookupRestore?(predecessorId: string, originalCommandId: string): Promise<Access>;
-  mutate(input: Mutation): Promise<{ item?: Item; access?: Access }>;
+  mutate(input: Mutation): Promise<MutationResult>;
   head(): Promise<string>;
   changes(after: string, signal: AbortSignal): Promise<ChangeBatch>;
 }
@@ -142,6 +198,8 @@ export interface ReviewState {
   error: string | null;
   pending: ReadonlySet<string>;
   uncertain: ReadonlySet<string>;
+  /** Inconclusive Recheck explanations by exact binding key; they never lock the action. */
+  recheckNotices: Readonly<Record<string, RecheckNotice>>;
   results: readonly Item[];
   policyBarrier: boolean;
   loadFailed: boolean;
@@ -190,6 +248,7 @@ export function createReviewController(
     error: null,
     pending: new Set(),
     uncertain: new Set(),
+    recheckNotices: {},
     results: [],
     policyBarrier: false,
     loadFailed: false,
@@ -238,6 +297,7 @@ export function createReviewController(
       selectedAccess: null,
       selectedAccessFromId: null,
       incoming: [],
+      recheckNotices: {},
       currentHeldCount: 0,
       loading: false,
       loadFailed: capabilities !== null,
@@ -255,11 +315,17 @@ export function createReviewController(
       uncertainAccess: [...unknownAccess].map(([id, value]) => ({ id, ...value })),
     });
   const acceptItem = (item: Item) => {
+    const key = bindingKey(item.record);
     const uncertain = new Set(state.uncertain);
-    if (item.record.status !== "held") uncertain.delete(bindingKey(item.record));
+    if (item.record.status !== "held") uncertain.delete(key);
+    // A diagnosis explains one attempt's evidence; new evidence makes it stale.
+    const notice = state.recheckNotices[key];
     const page = state.page;
     publish({
       uncertain,
+      ...(notice && notice.attempt !== item.attempt
+        ? { recheckNotices: withoutNotice(state.recheckNotices, key) }
+        : {}),
       ...(state.selectedItem && bindingKey(state.selectedItem.record) === bindingKey(item.record)
         ? { selectedItem: item }
         : {}),
@@ -486,6 +552,23 @@ export function createReviewController(
       if (result.item) {
         committed.set(bindingKey(result.item.record), result.item);
         acceptItem(result.item);
+      }
+      if (input.action === "recheck") {
+        // Inconclusive evidence is a normal answer. It explains why the request is still
+        // unresolved; it is neither an unknown mutation outcome nor a reason to lock Recheck.
+        const others = withoutNotice(state.recheckNotices, key);
+        publish({
+          recheckNotices:
+            result.inconclusiveRecheck && result.item
+              ? {
+                  ...others,
+                  [key]: {
+                    attempt: result.item.attempt,
+                    diagnosis: result.inconclusiveRecheck.diagnosis,
+                  },
+                }
+              : others,
+        });
       }
       if (result.access) {
         acceptAccess(result.access, input.action === "decide" ? result.access.id : input.id);
@@ -729,7 +812,7 @@ export function createReviewController(
             ...(entry.restoreCommandId ? { restoreCommandId: entry.restoreCommandId } : {}),
           });
         publish({
-          results: retained.results,
+          results: retained.results.filter(isLaunchResultItem),
           uncertain: new Set([
             ...state.uncertain,
             ...[...unknownAccess.keys()].map((id) => `access:${id}`),
@@ -825,8 +908,10 @@ export function createReviewController(
               item,
             ]),
           );
+          // Only a launch's creation result is a "thread created" notification. A message
+          // delivery or other operation result belongs to its request, never to this feed.
           for (const item of batch.results)
-            if (item.outcome && item.outcome !== "awaiting")
+            if (isLaunchResultItem(item) && item.outcome && item.outcome !== "awaiting")
               results.set(JSON.stringify([bindingKey(item.record), item.attempt]), item);
           publish({ results: [...results.values()] });
           persistAttention();
@@ -849,6 +934,19 @@ export function createReviewController(
   };
 }
 
+/**
+ * Keeps a pinned list's membership and order while showing each still-present row's latest
+ * value. A row that left `live` keeps its last pinned value.
+ */
+export function refreshPinnedRows<T>(
+  pinned: readonly T[],
+  live: readonly T[],
+  key: (item: T) => string,
+): readonly T[] {
+  const current = new Map(live.map((item) => [key(item), item]));
+  return pinned.map((item) => current.get(key(item)) ?? item);
+}
+
 /** Pin membership and order until BOTH pointer and keyboard focus leave the action area. */
 export function createActionFreeze<T>(key: (item: T) => string) {
   let pointer = false;
@@ -862,11 +960,7 @@ export function createActionFreeze<T>(key: (item: T) => string) {
       focus = value;
     },
     reconcile(next: readonly T[]) {
-      if (!pointer && !focus) shown = next;
-      else {
-        const current = new Map(next.map((item) => [key(item), item]));
-        shown = shown.map((item) => current.get(key(item)) ?? item);
-      }
+      shown = !pointer && !focus ? next : refreshPinnedRows(shown, next, key);
       return shown;
     },
   };

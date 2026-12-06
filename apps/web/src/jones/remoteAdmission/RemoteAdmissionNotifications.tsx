@@ -19,6 +19,7 @@ import { requestLink, threadLink } from "./navigation";
 import { admissionPresentation } from "./presentation";
 import { ReviewControls } from "./ReviewControls";
 import { RequestThreadTitle, RequestThreadStatus } from "./RequestThreadStatus";
+import { WorktreePublishNotifications } from "../worktreePublish/WorktreePublishNotifications";
 
 import {
   attentionRevision,
@@ -69,13 +70,18 @@ function incomingStackAttention(
 
 export function RemoteAdmissionNotifications() {
   const { environments } = useEnvironments();
-  return environments.map((environment) => (
-    <EnvironmentNotifications
-      key={environment.environmentId}
-      receiver={environment.environmentId}
-      label={environment.displayLabel}
-    />
-  ));
+  return (
+    <>
+      <WorktreePublishNotifications />
+      {environments.map((environment) => (
+        <EnvironmentNotifications
+          key={environment.environmentId}
+          receiver={environment.environmentId}
+          label={environment.displayLabel}
+        />
+      ))}
+    </>
+  );
 }
 function EnvironmentNotifications({ receiver, label }: { receiver: EnvironmentId; label: string }) {
   const controller = useReviewController(receiver);

@@ -189,6 +189,14 @@
       "scope": "The shared web and desktop chat header starts a single-thread pointer drag. It uses the existing composer drop event and sidebar placement operations, with a card preview and insertion indicator in the sidebar. The shared header, sidebar, context preview and CSS changes connect the existing renderer entry points without duplicating menu, composer or order logic."
     },
     {
+      "id": "thread-sidebar-focus",
+      "tests": [
+        "apps/web/src/jones/threadSidebarFocus/threadSidebarFocus.browser.test.tsx",
+        "apps/web/src/components/chat/ChatHeader.browser.test.tsx"
+      ],
+      "scope": "Left-clicking the thread title in the shared web and desktop chat header opens the sidebar, clears sidebar search, expands any hidden/collapsed/windowed workstream group or snoozed shelf containing the thread, smoothly scrolls the thread row to the center of the sidebar, and applies a brief focus highlight matching workstream sidebar focus. Right-clicking the header and left-clicking the adjacent chevron button preserve the thread actions menu, and double-clicking and dragging the title preserve inline rename and drag-and-drop. The shared ChatHeader.browser.test.tsx double-click rename assertions target the title button while preserving the menu button assertion."
+    },
+    {
       "id": "device-presentation",
       "tests": [
         "apps/web/src/jones/devicePresentation/identityProtection.test.ts",
@@ -1832,6 +1840,7 @@
         "scripts/jones/updates/packaged-picker-smoke.test.ts",
         "apps/server/src/jones/cloud/qualifiedArchive.test.ts",
         "apps/server/src/jones/cloud/qualifiedStartup.test.ts",
+        "apps/server/src/jones/cloud/qualifiedTrialEvidence.test.ts",
         "apps/server/src/jones/cloud/servicePreflightResult.test.ts",
         "apps/server/src/jones/updates/capabilityReceipt.test.ts",
         "apps/server/src/jones/updates/configComposition.test.ts",
@@ -1843,7 +1852,7 @@
         "apps/server/src/jones/updates/trialStartup.test.ts",
         "scripts/jones/updates/interrupted-staging-fixture.node-test.mjs"
       ],
-      "scope": "The standalone launcher shares the server lifetime SQLite ownership lock before snapshot and restore, releases it before spawning, and retains captured-child exit and commit uncertainty barriers. Current-attempt recovery payload and transient advanced state are removed after a durable terminal result; the directory, resume guard and timing receipts remain compatible with existing candidates. Cleanup failure preserves the durable result and remaining files. Captured process transport remains shared with the system adoption worker. Desktop cold custody retains captured candidate and backend process handles, preserves one packaged private runtime instance, and holds incomplete closure and replacement admission. Configuration and Manager integration cases remain in upstream test files because they exercise real configuration, scoped process lifetime, descriptor consumers, and two-instance admission; packaged boot tests cover the shared runtime artifact. DesktopBackendManager remains a shared hook registered by preview-companion-host. These source checks do not qualify production cold admission, native identity, installation, or activation; those paths remain held. Owned extraction scratch uses the Electron-aware raw bundle filesystem; cleanup diagnostics preserve successful durable staging and primary failures. Native Electron ASAR coverage complements plain Node lifecycle tests. Connections independently labels installed and candidate sources relative to the same verified laptop receipt; equality and exact-pair ancestry order commits rather than artifact display suffixes, with unknown/stale comparisons kept explicit. The read-scoped fixed-repository relation endpoint is additive, binds full commit pairs, bounds GitHub lookup lifetime/cache/concurrency, and degrades to an unknown ordering on old servers or lookup failure; no install action is used to establish ancestry. Desktop manual preparation uses explicitly withdrawable claims, with helper-locked withdrawal proof before retry; legacy uncertain claims remain held. Successful activation releases only its owned recovery reserves. Failed Mac app attempts are reclaimed only after owned mount and copier exit proof; uncertain attempts block allocation. Darwin preparation cancellation has independent bounded detach cleanup. The hosted Mac artifact job exercises the packaged desktop worker separately from the server worker; it does not qualify automatic activation, signing trust or the held supervisor cancellation behavior. Every full runtime digest emits bounded process-local timing evidence without changing its hash or integrity decision. A read-only benchmark reports idle and synthetic-load throughput; these measurements do not consolidate or skip verification. The headless fleet rehearsal drives the real desktop coordinator and plan store, the shared client runner and three loopback follower HTTP stacks behind fault proxies with synthetic native boundaries; it does not exercise native launchers, packaged apps or live state."
+      "scope": "The standalone launcher shares the server lifetime SQLite ownership lock before snapshot and restore, releases it before spawning, and retains captured-child exit and commit uncertainty barriers. Current-attempt recovery payload and transient advanced state are removed after a durable terminal result; the directory, resume guard and timing receipts remain compatible with existing candidates. Cleanup failure preserves the durable result and remaining files. Captured process transport remains shared with the system adoption worker. Desktop cold custody retains captured candidate and backend process handles, preserves one packaged private runtime instance, and holds incomplete closure and replacement admission. Configuration and Manager integration cases remain in upstream test files because they exercise real configuration, scoped process lifetime, descriptor consumers, and two-instance admission; packaged boot tests cover the shared runtime artifact. DesktopBackendManager remains a shared hook registered by preview-companion-host. These source checks do not qualify production cold admission, native identity, installation, or activation; those paths remain held. Owned extraction scratch uses the Electron-aware raw bundle filesystem; cleanup diagnostics preserve successful durable staging and primary failures. Native Electron ASAR coverage complements plain Node lifecycle tests. Connections independently labels installed and candidate sources relative to the same verified laptop receipt; equality and exact-pair ancestry order commits rather than artifact display suffixes, with unknown/stale comparisons kept explicit. The read-scoped fixed-repository relation endpoint is additive, binds full commit pairs, bounds GitHub lookup lifetime/cache/concurrency, and degrades to an unknown ordering on old servers or lookup failure; no install action is used to establish ancestry. Desktop manual preparation uses explicitly withdrawable claims, with helper-locked withdrawal proof before retry; legacy uncertain claims remain held. Successful activation releases only its owned recovery reserves. Failed Mac app attempts are reclaimed only after owned mount and copier exit proof; uncertain attempts block allocation. Darwin preparation cancellation has independent bounded detach cleanup. The hosted Mac artifact job exercises the packaged desktop worker separately from the server worker; it does not qualify automatic activation, signing trust or the held supervisor cancellation behavior. Every full runtime digest emits bounded process-local timing evidence without changing its hash or integrity decision. A read-only benchmark reports idle and synthetic-load throughput; these measurements do not consolidate or skip verification. The headless fleet rehearsal drives the real desktop coordinator and plan store, the shared client runner and three loopback follower HTTP stacks behind fault proxies with synthetic native boundaries; it does not exercise native launchers, packaged apps or live state. Restart recovery of an interrupted trial-ready update restores the pre-update snapshot only over state the launcher recorded as the trial child left it; state changed by another writer, such as the desktop app, is left in place with an explicit intervening-writer outcome, and unproven state is moved aside and kept through every later cleanup. Restart settlement of an interrupted snapshot copy discards its incomplete staging directory instead of holding on it."
     },
     {
       "id": "server-shard-weights",
@@ -2254,6 +2263,9 @@
         "apps/server/src/jones/remoteAdmission/ReviewProjection.test.ts",
         "apps/server/src/jones/remoteAdmission/evaluationDiagnostic.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/LaunchRecovery.test.ts",
+        "apps/server/src/jones/remoteAdmissionIntegration/DispatchOutcome.test.ts",
+        "apps/server/src/jones/remoteAdmissionIntegration/EvidenceReader.test.ts",
+        "apps/server/src/jones/remoteAdmissionIntegration/RequestStatusResolution.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/PeerProtocol.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/protocolTools.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/RecoveryStore.test.ts",
@@ -4412,6 +4424,25 @@
         "apps/mobile/src/features/workstreams/listProjection.test.ts",
         "apps/mobile/src/jones/threadVisits/RoutedThreadMetadata.test.tsx",
         "apps/mobile/src/jones/threadVisits/useFocusedRoutedArrivalDwell.test.tsx"
+      ]
+    },
+    {
+      "id": "acp-retry-mcp-shutdown",
+      "tests": [
+        "packages/provider-acp/src/jones/promptInactivity.test.ts",
+        "apps/server/src/jones/provider/StalledRetryEscalation.test.ts",
+        "apps/server/src/jones/mcp/AcpMcpBridgeShutdown.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AcpAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts"
+      ],
+      "scope": "Every ACP flavor now bounds a silent prompt: a flavor that sets no inactivity timeout takes a 30 minute default, and a flavor's own value, such as Antigravity's 15 minutes, is kept. While a tool or subagent is marked running the quiet window still re-arms, but only for 4 hours with no update from the agent at all; any progress starts the count again, and a wait on an approval or other agent request is never capped. The shared stalled-retry backstop in the provider session manager no longer ends with its one stop request: when the stop fails or times out, or is acknowledged but no terminal event follows within 30 seconds, the provider session is released with a failure so the thread settles and the next turn gets a fresh session, while a stop that ends the turn promptly settles as before. The ACP MCP stdio bridge gives in-flight requests 5 seconds to finish after stdin closes and then aborts them, and the terminal-fallback session DELETE in acp-mcp-call is aborted after 5 seconds, so a stalled server cannot hold either process open. The policy and bounds live in Jones modules; the adapter, session manager and bridge call them, and their existing tests carry the integration cases."
+    },
+    {
+      "id": "worktree-publish",
+      "scope": "Cross-environment worktree publish requests: deterministic owner Git preflight, fast-forward clean branch push, non-destructive two-tree WIP snapshot push to a transfer ref with secret/ignore/untracked safeguards, snapshot vs takeover split-brain custody fence and reclaim, per-link publish policies, requester MCP tools, and Requests approval UI.",
+      "tests": [
+        "apps/server/src/jones/worktreePublish/WorktreePublish.test.ts",
+        "apps/web/src/jones/worktreePublish/WorktreePublishSection.browser.test.tsx"
       ]
     }
   ]

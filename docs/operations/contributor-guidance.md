@@ -182,6 +182,13 @@ owned backend, snapshot the database, and trial-start before committing.
   Release the task's snapshot after commit or durably recorded rollback;
   do not copy browser caches or retain a second failed database indefinitely.
   Existing historical backups are outside routine update cleanup.
+- Restart recovery must not guess. Restore the snapshot over live state only
+  when the launcher recorded that the trial child was the last writer. When
+  another writer, such as the desktop app, changed that state, hold with an
+  explicit outcome and leave both copies. When nothing proves who wrote last,
+  keep what the rollback replaces through every later cleanup. Settlement
+  discards an interrupted snapshot copy; a leftover must never stop the
+  previous server from starting.
 - Make a refusal actionable: identify what failed and how to recover. Optional
   fleet bookkeeping must not prevent a local app update.
 - Preserve launcher and startup-gate protocols when possible. A necessary

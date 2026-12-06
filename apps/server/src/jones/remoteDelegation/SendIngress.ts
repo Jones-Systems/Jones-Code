@@ -19,7 +19,7 @@ import {
   type RemoteSendReceiptError,
   type SendPreparationPorts,
 } from "./SendPreparation.ts";
-import { canonicalJson } from "./shared.ts";
+import { canonicalSendArguments } from "./shared.ts";
 import type { ReceiptLookup, ReceiptOutcome } from "../orchestration/RemoteSendReceiptStore.ts";
 const encodeSendInput = Schema.encodeUnknownEffect(OrchestratorMcpThreadSendInput);
 const decodeLookupInput = Schema.decodeEffect(OrchestratorMcpThreadSendReceiptLookupInput);
@@ -112,10 +112,9 @@ export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIn
       // Match the forwarding sender's final wire arguments, with routing removed.
       // No caller-supplied namespace is accepted or included as authority.
       const encoded = yield* encodeSendInput(input).pipe(Effect.mapError(failed));
-      const { environmentId: _routing, ...arguments_ } = encoded;
       const requestDigest = Hex.encode(
         yield* digest
-          .digest(Digest.sha256, new TextEncoder().encode(canonicalJson(arguments_)))
+          .digest(Digest.sha256, new TextEncoder().encode(canonicalSendArguments(encoded)))
           .pipe(Effect.mapError(failed)),
       );
       return yield* owner.remoteSendReceipts
