@@ -72,8 +72,8 @@ const MAX_REVEAL_FRAMES = 16;
 export function useThreadSidebarReveal(options: {
   readonly openSidebar: () => void;
   readonly clearSearch: () => void;
-  readonly snoozedWorkstreamIdForThread?: (threadKey: string) => string | null;
-  readonly expandSnoozedShelf?: () => void;
+  readonly snoozedWorkstreamIdForThread?: ((threadKey: string) => string | null) | undefined;
+  readonly expandSnoozedShelf?: (() => void) | undefined;
 }): void {
   const prepareReveal = useStableCallback((threadKey: string): string | null => {
     options.openSidebar();
