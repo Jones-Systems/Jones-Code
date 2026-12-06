@@ -4446,6 +4446,15 @@
       "scope": "Every ACP flavor now bounds a silent prompt: a flavor that sets no inactivity timeout takes a 30 minute default, and a flavor's own value, such as Antigravity's 15 minutes, is kept. While a tool or subagent is marked running the quiet window still re-arms, but only for 4 hours with no update from the agent at all; any progress starts the count again, and a wait on an approval or other agent request is never capped. The shared stalled-retry backstop in the provider session manager no longer ends with its one stop request: when the stop fails or times out, or is acknowledged but no terminal event follows within 30 seconds, the provider session is released with a failure so the thread settles and the next turn gets a fresh session, while a stop that ends the turn promptly settles as before. The ACP MCP stdio bridge gives in-flight requests 5 seconds to finish after stdin closes and then aborts them, and the terminal-fallback session DELETE in acp-mcp-call is aborted after 5 seconds, so a stalled server cannot hold either process open. The policy and bounds live in Jones modules; the adapter, session manager and bridge call them, and their existing tests carry the integration cases."
     },
     {
+      "id": "mcp-active-call-deadlines",
+      "tests": [
+        "packages/provider-acp/src/jones/mcpActiveCall.test.ts",
+        "packages/provider-acp/src/jones/mcpOverAcpActiveCall.test.ts",
+        "apps/server/src/jones/mcp/AcpMcpActiveCall.test.ts"
+      ],
+      "scope": "The ACP MCP stdio bridge, the acp-mcp-call terminal fallback and MCP-over-ACP now bound and finish the calls they forward. A stalled initialize or other protocol message fails after 60 seconds, aborting its fetch and releasing the calls queued behind it instead of holding them forever; a tool call has its own 65 minute deadline, which outlasts the longest server-side wait (request_secret waits up to an hour), so legitimate long calls such as delegate_task wait and t3_thread_wait are never cut short. A reply is delivered as soon as the response carrying the matching JSON-RPC id arrives, even when the server keeps its SSE stream open, and the stream is closed then; server requests that reuse the id are not mistaken for the reply. A tool call that times out or is stopped reports that whether it ran is unknown and that it was not retried, and is never resent. The deadline, reply matching and wording live in one Jones module; the three call sites hand it their message and response stream. Cases that need the upstream bridge harness stay in the existing bridge tests."
+    },
+    {
       "id": "worktree-publish",
       "scope": "Cross-environment worktree publish requests: deterministic owner Git preflight, fast-forward clean branch push, non-destructive two-tree WIP snapshot push to a transfer ref with secret/ignore/untracked safeguards, snapshot vs takeover split-brain custody fence and reclaim, per-link publish policies, requester MCP tools, and Requests approval UI.",
       "tests": [
