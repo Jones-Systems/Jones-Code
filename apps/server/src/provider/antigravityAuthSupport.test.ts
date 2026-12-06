@@ -548,7 +548,10 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         expect(yield* fs.readLink(profileRules)).toBe(userRules);
         expect(yield* fs.readFileString(path.join(profileRules, "fixtures.md"))).toBe(rule);
         expect(yield* fs.exists(path.join(profileConfig, "hooks.json"))).toBe(false);
-        expect(yield* fs.exists(path.join(profileConfig, "mcp_config.json"))).toBe(false);
+        // The user's MCP servers are linked like their rules; credentials and hooks stay private.
+        expect(yield* fs.readLink(path.join(profileConfig, "mcp_config.json"))).toBe(
+          path.join(userConfig, "mcp_config.json"),
+        );
         expect(yield* fs.exists(profile.tokenPath)).toBe(false);
 
         yield* fs.remove(userGeminiRule);

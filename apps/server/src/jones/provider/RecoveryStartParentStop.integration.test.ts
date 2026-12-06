@@ -167,11 +167,13 @@ const replay = Layer.unwrap(
           ...store,
           getThreadRecords: (threadId, fields, filter) =>
             Effect.gen(function* () {
+              // The child's interrupt reads its open work first. The Stop's marker commits before
+              // that read, so refusing it leaves only the marker.
               if (
                 threadId === childId &&
-                filter?.omitSettledLeafNodes === true &&
-                fields.some((field) => field === "providerTurns") &&
-                fields.some((field) => field === "runtimeRequests") &&
+                fields.length === 1 &&
+                fields[0] === "turnItems" &&
+                filter?.turnItemTypes?.includes("assistant_message") === true &&
                 (yield* RefuseChildInterruptRead)
               )
                 return yield* new Projections.ProjectionStoreReadError({ threadId });
