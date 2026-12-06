@@ -1,8 +1,33 @@
-import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import type { ProviderInstanceId } from "@t3tools/contracts";
 
 const ACCOUNT_EVIDENCE_MAX_AGE_MS = 120_000;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
+
+export interface FamilyRoutingTraits {
+  readonly shortResetSessionDetour?: boolean;
+  readonly allowUnknownInRules?: boolean;
+  readonly requiresPaidSafety?: boolean;
+}
+
+export type PaidSafety = "verified_off" | "owner_attested_off" | "unknown" | "on";
+export type ObservedPaidSafety =
+  | { readonly status: "verified_off" | "on" }
+  | { readonly status: "unknown"; readonly attestationAllowed: boolean };
+
+export function paidSafetyStatus(
+  observation: ObservedPaidSafety,
+  hasActiveOwnerAttestation: boolean,
+): PaidSafety {
+  return observation.status === "unknown" &&
+    observation.attestationAllowed &&
+    hasActiveOwnerAttestation
+    ? "owner_attested_off"
+    : observation.status;
+}
+
+export const isPaidSafetyOff = (status: PaidSafety) =>
+  status === "verified_off" || status === "owner_attested_off";
 
 export interface AllowanceWindow {
   readonly usedPercent: number;
@@ -104,7 +129,7 @@ function pace(window: AllowanceWindow, now: number) {
 }
 
 export function chooseAccount(
-  driver: ProviderDriverKind | "codex" | "claudeAgent",
+  traits: FamilyRoutingTraits,
   members: ReadonlyArray<{
     readonly instanceId: ProviderInstanceId;
     readonly allowance: AccountAllowance;
@@ -131,7 +156,8 @@ export function chooseAccount(
     .sort((a, b) => b.score - a.score);
   const normal = eligible[0];
   if (normal) {
-    if (driver !== "claudeAgent" || !normal.session) return { instanceId: normal.instanceId };
+    if (!traits.shortResetSessionDetour || !normal.session)
+      return { instanceId: normal.instanceId };
     const normalReset = normal.session.resetsAt;
     const behind = normal.weeklyPace.filter((entry) => entry.ahead < 0);
     if (

@@ -86,11 +86,13 @@ import { toMcpElicitationResponse } from "../../provider/CodexMcpElicitation.ts"
 import { forkClaudeHistorySession } from "../../claudeHistoryWorker.ts";
 import { accountIdentityDigest } from "../../jones/accountRouting/accountBinding.ts";
 import {
-  claudePaidFallbackDisabled,
+  claudeObservedPaidSafety,
   hasNativeClaudeRoute,
-  hasClaudeSubscription,
-  readClaudeAutoIdentity,
+  verifyClaudeAutoIdentity,
 } from "../../jones/accountRouting/claudeEvidence.ts";
+import { isPaidSafetyOff, paidSafetyStatus } from "../../jones/accountRouting/policy.ts";
+import { recordReactiveAccountLimit } from "../../jones/accountRouting/reactiveAccountLimits.ts";
+import { availableRoutingPolicyStore } from "../../jones/accountRouting/routingPolicyStore.ts";
 import { readClaudeQueryUsage } from "../../provider/ClaudeProvider.ts";
 import {
   type CanUseTool,
@@ -2035,7 +2037,7 @@ export const layerQueryRunner: Layer.Layer<
                   const account = yield* Effect.tryPromise(() =>
                     queryRuntime.initializationResult(),
                   ).pipe(
-                    Effect.map((init) => init.account),
+                    Effect.map((init) => init.account ?? {}),
                     Effect.timeout(CLAUDE_BOOT_TIMEOUT),
                     Effect.orElseSucceed(() => undefined),
                   );
@@ -2151,7 +2153,7 @@ export const layerQueryRunner: Layer.Layer<
       return {
         termination: Deferred.await(spawnObserved).pipe(Effect.andThen(awaitCapturedExits)),
         reinitializeAccount: Effect.tryPromise(() => queryRuntime.reinitialize()).pipe(
-          Effect.map((init) => init.account),
+          Effect.map((init) => init.account ?? {}),
           Effect.timeout(CLAUDE_BOOT_TIMEOUT),
           Effect.orElseSucceed(() => undefined),
         ),
@@ -6561,6 +6563,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const routingPolicyStore = yield* availableRoutingPolicyStore;
   const { attachmentsDir, fileSystem, path, random, idAllocator, queryRunner } = adapterOptions;
   const loadModelCatalog = (
     adapterOptions.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)
@@ -6617,12 +6620,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
     environment = adapterOptions.environment,
   ): NonNullable<ClaudeAgentSdkQueryOpenInput["verifyAutoAccount"]> =>
     Effect.fn("ClaudeAdapterV2.verifyAutoAccount")(function* (account) {
-      if (cwd === null || !account || !hasClaudeSubscription(account)) return false;
-      const { accountConfigPath } = yield* autoAccountFiles(cwd, environment);
-      const identity = yield* readClaudeAutoIdentity(accountConfigPath, account).pipe(
+      if (cwd === null || !account) return false;
+      const files = yield* autoAccountFiles(cwd, environment);
+      const identity = yield* verifyClaudeAutoIdentity({
+        ...files,
+        binaryPath: adapterOptions.settings.binaryPath,
+        environment,
+        account,
+      }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       );
-      return identity !== undefined && accountIdentityDigest("claudeAgent", identity) === digest;
+      return identity !== undefined && accountIdentityDigest(CLAUDE_PROVIDER, identity) === digest;
     });
   const requireAutoRoute = Effect.fn("ClaudeAdapterV2.requireAutoRoute")(function* (
     policy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
@@ -12350,6 +12360,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             const blocked = rateLimitInfo.status === "rejected" && !overageAllowed;
             const limitType = rateLimitInfo.rateLimitType ?? "unknown";
             if (blocked) {
+              const digest = context.input.runtimePolicy.autoAccountDigest;
+              if (digest !== undefined) {
+                const reset = claudeUsageLimitResetAt(rateLimitInfo.resetsAt);
+                recordReactiveAccountLimit(
+                  CLAUDE_PROVIDER,
+                  digest,
+                  reset === null ? null : Date.parse(reset),
+                  DateTime.toEpochMillis(now),
+                );
+              }
               context.rejectedRateLimitTypes.add(limitType);
               context.rateLimitResetTimes.set(
                 limitType,
@@ -13916,6 +13936,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               resultFailure?.class === "usage_limit"
                 ? { ...resultFailure, resetAt }
                 : resultFailure;
+            const digest = context.input.runtimePolicy.autoAccountDigest;
+            if (digest !== undefined && terminalFailure?.class === "usage_limit") {
+              recordReactiveAccountLimit(
+                CLAUDE_PROVIDER,
+                digest,
+                resetAt === null ? null : Date.parse(resetAt),
+                DateTime.toEpochMillis(resultArrivedAt),
+              );
+            }
             const status = interrupted
               ? "interrupted"
               : limitedCompaction !== null
@@ -16114,9 +16143,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               nativeSessionProof,
             );
             const verifyAutoAllowance = Effect.gen(function* () {
-              if (turnInput.runtimePolicy.autoAccountDigest === undefined) return;
+              const digest = turnInput.runtimePolicy.autoAccountDigest;
+              if (digest === undefined) return;
               const usage = yield* querySession.query.readUsage ?? Effect.undefined;
-              if (!claudePaidFallbackDisabled(usage)) {
+              const observed = claudeObservedPaidSafety(usage);
+              const ownerAttested =
+                observed.status === "unknown" &&
+                observed.attestationAllowed &&
+                (yield* (
+                  routingPolicyStore
+                    ?.hasClaudeBillingAttestation(digest)
+                    .pipe(Effect.orElseSucceed(() => false)) ?? Effect.succeed(false)
+                ));
+              if (!isPaidSafetyOff(paidSafetyStatus(observed, ownerAttested))) {
                 return yield* queryRunnerError(
                   "Claude Auto requires extra usage to be verifiably disabled on the running provider.",
                   "verifyAutoAllowance",

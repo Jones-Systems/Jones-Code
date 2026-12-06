@@ -1,11 +1,16 @@
-import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type * as SqlClient from "effect/sql/SqlClient";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
 
-import type { JonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import {
+  makeJonesTablePresence,
+  type JonesTablePresence,
+} from "../persistence/JonesTablePresence.ts";
+import type { FamilyRoutingTraits } from "./policy.ts";
 import {
   activeRoutingRule,
   evaluateRoutingPolicy,
@@ -13,6 +18,7 @@ import {
   PhaseLatchReason,
   validateRoutingPolicy,
   type AccountRoutingRule,
+  hasActiveBillingAttestation,
   type PhaseAccountLatch,
   type RoutingCandidate,
 } from "./routingPolicy.ts";
@@ -206,8 +212,17 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     return { policy, latches: yield* readLatches(family) };
   }, sql.withTransaction);
 
+  const hasClaudeBillingAttestation = Effect.fn("RoutingPolicyStore.hasClaudeBillingAttestation")(
+    function* (accountKey: string) {
+      if (!(yield* available)) return false;
+      const saved = yield* readPolicy(ProviderDriverKind.make("claudeAgent"));
+      return hasActiveBillingAttestation(saved?.policy, accountKey, yield* Clock.currentTimeMillis);
+    },
+  );
+
   const evaluate = Effect.fn("RoutingPolicyStore.evaluate")(function* (input: {
     readonly family: ProviderDriverKind;
+    readonly traits?: FamilyRoutingTraits;
     readonly candidates: ReadonlyArray<RoutingCandidate>;
     readonly preferredInstanceId?: ProviderInstanceId;
   }) {
@@ -246,5 +261,10 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     return evaluation;
   }, sql.withTransaction);
 
-  return { read, save, rearm, evaluate };
+  return { read, save, rearm, evaluate, hasClaudeBillingAttestation };
 };
+
+export const availableRoutingPolicyStore = Effect.serviceOption(SqlClient.SqlClient).pipe(
+  Effect.map(Option.map((sql) => makeRoutingPolicyStore(sql, makeJonesTablePresence(sql)))),
+  Effect.map(Option.getOrUndefined),
+);

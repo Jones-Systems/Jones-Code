@@ -88,6 +88,9 @@ import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIden
 import { readProviderStatusCache, resolveProviderStatusCachePath } from "../providerStatusCache.ts";
 import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./AntigravitySkills.ts";
 
+import { registerFamilyAdapter } from "../../jones/accountRouting/accountObservation.ts";
+import { observeAntigravityAccount } from "../../jones/accountRouting/antigravityEvidence.ts";
+
 const DRIVER = ProviderDriverKind.make("antigravity");
 const decodeSettings = Schema.decodeSync(AntigravitySettings);
 const isNodeRuntimeUnavailableError = Schema.is(NodeRuntimeUnavailableError);
@@ -704,6 +707,14 @@ export const AntigravityDriver: ProviderDriver<
           provider: DRIVER,
           threadId,
         }),
+    });
+    registerFamilyAdapter(orchestrationAdapter, {
+      driverKind: DRIVER,
+      allowUnknownInRules: true,
+      observe: (_cwd, _runtimeMode, snapshot) =>
+        observeAntigravityAccount(profileDirectory, snapshot).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+        ),
     });
     const textGeneration = yield* makeAntigravityTextGeneration({
       profileDirectory,

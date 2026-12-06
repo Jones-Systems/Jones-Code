@@ -8,9 +8,57 @@
     "apps/server/src/jones/mcp/launchModelSelection.ts",
     "apps/web/src/jones/accountRouting/"
   ],
-  "hookPaths": ["packages/provider-core/src/server/failure.test.ts"],
+  "hookPaths": [
+    "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts",
+    "apps/server/src/provider/Drivers/AntigravityDriver.ts",
+    "packages/provider-core/src/server/failure.test.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "to": "apps/server/src/jones/accountRouting/routingPolicyStore.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "to": "apps/server/src/jones/persistence/Migrations/185_JonesAccountRoutingPolicies.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts",
+      "to": "apps/server/src/jones/accountRouting/accountBinding.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts",
+      "to": "apps/server/src/jones/accountRouting/antigravityEvidence.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+      "to": "apps/server/src/jones/accountRouting/reactiveAccountLimits.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "to": "apps/server/src/jones/accountRouting/policy.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "to": "apps/server/src/jones/accountRouting/reactiveAccountLimits.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "to": "apps/server/src/jones/accountRouting/routingPolicyStore.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/AntigravityDriver.ts",
+      "to": "apps/server/src/jones/accountRouting/accountObservation.ts"
+    },
+    {
+      "from": "apps/server/src/provider/Drivers/AntigravityDriver.ts",
+      "to": "apps/server/src/jones/accountRouting/antigravityEvidence.ts"
+    },
+    {
+      "from": "apps/server/src/provider/ProviderInstanceRegistry.ts",
+      "to": "apps/server/src/jones/accountRouting/routingPolicyStore.ts"
+    },
     {
       "from": "apps/mobile/src/features/cloud/CloudAuthProvider.test.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/draftSubmission.ts"
