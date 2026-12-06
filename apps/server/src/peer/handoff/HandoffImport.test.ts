@@ -1,9 +1,12 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ProjectId } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as AssetSigner from "../../assets/AssetSigner.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
 import * as PendingUploadOwners from "../../assets/PendingUploadOwners.ts";
 import { createPendingAttachmentId } from "../../attachmentStore.ts";
 import * as ServerConfig from "../../config.ts";
@@ -25,7 +28,7 @@ it.effect("checks bundle ownership before looking up the upload", () =>
         handoffId: "handoff",
         uploadOwner: "client:other",
         fenced: false,
-        bundle: { attachmentId, branch: null, tip: "", snapshot: "" },
+        bundle: { attachmentId, uploadToken: "unused", branch: null, tip: "", snapshot: "" },
       })
       .pipe(Effect.flip);
 
@@ -38,9 +41,10 @@ it.effect("checks bundle ownership before looking up the upload", () =>
     Effect.provide(
       Layer.merge(HandoffImport.layer, PendingUploadOwners.layer).pipe(
         Layer.provide(Layer.mock(HandoffGit.HandoffGit)({})),
+        Layer.provide(AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer))),
         Layer.provide(ServerSettings.layerTest()),
         Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-handoff-import-" })),
-        Layer.provide(NodeServices.layer),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     ),
   ),

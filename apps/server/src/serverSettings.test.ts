@@ -1751,7 +1751,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
               type: "stdio",
               command: "npx",
               args: ["-y", "docs-mcp"],
-              env: [{ name: "DOCS_TOKEN", value: "${DOCS_TOKEN}", sensitive: false }],
+              env: [{ name: "DOCS_TOKEN", value: "${DOCS_TOKEN}", sensitive: true }],
             },
           },
         });
@@ -2277,7 +2277,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         ),
       ),
     );
-},
+  },
 );
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
@@ -2502,7 +2502,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         });
       }).pipe(Effect.provide(layerServerSettings(policy))),
     );
-},
+  },
 );
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
@@ -2706,7 +2706,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         });
       }).pipe(Effect.provide(layerServerSettings(policy))),
     );
-},
+  },
 );
 
 it.effect("publishes edits made before the restored settings watch is registered", () =>
