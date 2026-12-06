@@ -207,6 +207,7 @@ export interface Preferences {
     readonly model: string;
   }>;
   readonly modelPickerFavoritesOnly?: boolean;
+  readonly failoverEnvironmentIds?: readonly string[];
   readonly mobileOrchestratorTarget?: { readonly environmentId: string; readonly threadId: string };
   readonly mobileOrchestratorReplies?: readonly ClarificationReply[];
   readonly mobileDispatcherRecoveries?: readonly DispatcherRecovery[];
@@ -308,6 +309,7 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     lastThreadProject?: typeof ThreadProject.Type;
     modelFavorites?: Preferences["modelFavorites"];
     modelPickerFavoritesOnly?: boolean;
+    failoverEnvironmentIds?: Preferences["failoverEnvironmentIds"];
     mobileOrchestratorTarget?: Preferences["mobileOrchestratorTarget"];
     mobileOrchestratorReplies?: Preferences["mobileOrchestratorReplies"];
     mobileDispatcherRecoveries?: Preferences["mobileDispatcherRecoveries"];
@@ -499,6 +501,15 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (typeof parsed.modelPickerFavoritesOnly === "boolean") {
     preferences.modelPickerFavoritesOnly = parsed.modelPickerFavoritesOnly;
+  }
+  if (Array.isArray(parsed.failoverEnvironmentIds)) {
+    preferences.failoverEnvironmentIds = [
+      ...new Set(
+        parsed.failoverEnvironmentIds.filter(
+          (id): id is string => typeof id === "string" && id.trim() !== "" && id === id.trim(),
+        ),
+      ),
+    ];
   }
   const orchestratorTarget = parsed.mobileOrchestratorTarget;
   if (

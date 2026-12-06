@@ -2,6 +2,23 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "jones-first-party-dispatcher",
+      "tests": [
+        "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts"
+      ],
+      "commands": [
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts apps/server/src/peer/PeerForwarding.test.ts apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-superwhisper-capture",
       "tests": [
         "apps/desktop/src/jones/superwhisper/rootResolver.test.ts",

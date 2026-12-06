@@ -1,3 +1,4 @@
+import * as Dispatcher from "./jones/dispatcher/DispatcherSlotService.ts";
 import * as ThreadAttachmentForwarding from "./jones/mcp/ThreadAttachmentForwarding.ts";
 import * as LinkedAttachmentSend from "./jones/mcp/LinkedAttachmentSend.ts";
 import * as SearchGitProbe from "./jones/workspace/SearchGitProbe.ts";
@@ -991,6 +992,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
 );
 
 const layerRuntimeDependencies = PersonalWorkstreams.layer.pipe(
+  Layer.merge(Dispatcher.layer),
   Layer.provideMerge(layerRuntimeCoreDependencies),
   Layer.provideMerge(layerUsage),
   Layer.provideMerge(JonesHttp.tokenAccountingLayer),

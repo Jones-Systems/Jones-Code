@@ -79,6 +79,7 @@
     "apps/mobile/src/features/layout/workspace/workspace-tabs-state.ts": "accepted-shared",
     "apps/mobile/src/features/threads/thread-inspector-header.tsx": "accepted-shared",
     "apps/mobile/src/persistence/mobile-preferences.ts": "accepted-shared",
+    "scripts/jones/boundary/fragments/first-party-dispatcher.json": "jones-owned",
     "apps/mobile/src/state/preferences.ts": "accepted-shared",
     "apps/mobile/src/state/preferences.test.ts": "jones-tests-in-upstream",
     "docs/operations/mobile-testflight.md": "jones-owned",

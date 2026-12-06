@@ -1,9 +1,13 @@
+import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
 import { legacyCapabilities } from "../jones/remoteAdmissionOrigin/capabilities.testkit.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  DISPATCHER_SLOT_VERSION,
+  DispatcherSlotError,
+  type DispatcherSlotState,
   EnvironmentId,
   MessageId,
   type OrchestrationV2Run,
@@ -25,6 +29,7 @@ import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { McpSchema, McpServer, Tool } from "effect/ai";
@@ -330,11 +335,60 @@ const noOrchestratorPorts: Pick<
  * OAuth. `linkSession` is filled in once A links, so B's fixture thread reads
  * as one that link started.
  */
-const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
-  servePeer(
+const fixtureDispatcher = (host: string) => {
+  const state = (revision: number): DispatcherSlotState => ({
+    slot: "primary",
+    revision,
+    binding:
+      revision === 0
+        ? null
+        : {
+            threadId: ThreadId.make(host + "-dispatcher"),
+            projectId: boxProject,
+            threadCreatedAt: "2026-01-01",
+            updatedAt: "2026-01-01",
+          },
+    previousThreadId: null,
+    status: revision === 0 ? "unbound" : "ready",
+    modelSummary: null,
+  });
+  return Layer.effect(
+    DispatcherSlotService,
+    Effect.gen(function* () {
+      const current = yield* Ref.make(state(0));
+      const requests = new Map<string, DispatcherSlotState>();
+      return DispatcherSlotService.of({
+        get: Ref.get(current),
+        bind: () => Effect.die("Unexpected fixture bind"),
+        subscribe: Stream.empty,
+        rotate: ({ clientRequestId, expectedRevision }) =>
+          Effect.gen(function* () {
+            const replay = requests.get(clientRequestId);
+            if (replay) return replay;
+            const revision = (yield* Ref.get(current)).revision;
+            if (expectedRevision !== undefined && expectedRevision !== revision)
+              return yield* new DispatcherSlotError({ code: "revision_conflict" });
+            const next = state(revision + 1);
+            requests.set(clientRequestId, next);
+            yield* Ref.set(current, next);
+            return next;
+          }),
+      });
+    }),
+  );
+};
+
+const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>, withDispatcher = false) => {
+  const dispatcher = fixtureDispatcher("box");
+  return servePeer(
     box,
     Layer.mergeAll(
-      McpHttpServer.layerOrchestratorToolkit,
+      McpHttpServer.layerOrchestratorToolkit.pipe(
+        Layer.provide(withDispatcher ? dispatcher : Layer.empty),
+      ),
+      ...(withDispatcher
+        ? [McpHttpServer.layerDispatcherToolkit.pipe(Layer.provide(dispatcher))]
+        : []),
       McpHttpServer.layerProjectRegistration,
       McpHttpServer.layerThreadToolkit,
     )
@@ -388,6 +442,7 @@ const serveBox = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) =>
         Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
       ),
   );
+};
 
 const mcpClient = McpSchema.McpServerClient.of({
   clientId: 1,
@@ -410,9 +465,11 @@ const makeLaptop = Effect.gen(function* () {
   const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
   const layerHere = Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
+    McpHttpServer.layerDispatcherToolkit,
     McpHttpServer.layerProjectRegistration,
     McpHttpServer.layerThreadToolkit,
   ).pipe(
+    Layer.provide(fixtureDispatcher("laptop")),
     Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
@@ -540,6 +597,70 @@ const failureOf = (result: McpSchema.CallToolResult) => {
   const text = result.content[0];
   return result.isError === true && text?.type === "text" ? JSON.parse(text.text) : undefined;
 };
+
+it.effect("reads and rotates Dispatcher locally and on a versioned linked host", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const a = yield* makeLaptop;
+      const local = yield* a.callAsClient("t3_dispatcher_get", {});
+      expect(local.structuredContent).toMatchObject({ status: "unbound", revision: 0 });
+      const localArgs = { clientRequestId: "local-rotate", expectedRevision: 0 };
+      const refused = yield* a.callAsClient("t3_dispatcher_rotate", localArgs);
+      expect(failureOf(refused)).toMatchObject({ code: "capability_denied" });
+      const localRotate = yield* a.call("thread:laptop-full", "t3_dispatcher_rotate", localArgs);
+      expect(localRotate.structuredContent).toMatchObject({
+        revision: 1,
+        binding: { threadId: "laptop-dispatcher" },
+      });
+
+      const remoteArgs = {
+        environmentId: box.environmentId,
+        clientRequestId: "linked-rotate",
+        expectedRevision: 0,
+      };
+      const newer = yield* serveBox(yield* Ref.make(nothingSeen), yield* Ref.make(""), true);
+      yield* linkTo(a.links, newer, "full-access");
+      const advertised = yield* a.callAsClient("orchestrator_capabilities", {
+        environmentId: box.environmentId,
+      });
+      expect(advertised.structuredContent).toMatchObject({
+        features: { dispatcherSlotVersion: DISPATCHER_SLOT_VERSION },
+      });
+      const peer = yield* a.call("thread:laptop-full", "t3_dispatcher_rotate", remoteArgs);
+      expect(peer.structuredContent).toMatchObject({
+        revision: 1,
+        binding: { threadId: "box-dispatcher" },
+      });
+      const replay = yield* a.call("thread:laptop-full", "t3_dispatcher_rotate", remoteArgs);
+      expect(replay.structuredContent).toEqual(peer.structuredContent);
+      const read = yield* a.callAsClient("t3_dispatcher_get", { environmentId: box.environmentId });
+      expect(read.structuredContent).toEqual(peer.structuredContent);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("refuses Dispatcher calls to a linked host without the capability", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const a = yield* makeLaptop;
+      const older = yield* serveBox(yield* Ref.make(nothingSeen), yield* Ref.make(""));
+      yield* linkTo(a.links, older, "full-access");
+      const environmentId = box.environmentId;
+      for (const result of [
+        yield* a.callAsClient("t3_dispatcher_get", { environmentId }),
+        yield* a.call("thread:laptop-full", "t3_dispatcher_rotate", {
+          environmentId,
+          clientRequestId: "linked-unsupported",
+        }),
+      ]) {
+        expect(failureOf(result)).toMatchObject({
+          code: "capability_denied",
+          message: expect.stringContaining("Dispatcher slots"),
+        });
+      }
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
 
 it.effect("an agent here works on a linked environment's threads within its own modes", () =>
   Effect.scoped(

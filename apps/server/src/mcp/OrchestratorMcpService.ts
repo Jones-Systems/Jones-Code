@@ -1,3 +1,5 @@
+import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
+import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
 import { THREAD_ATTACHMENT_FORWARDING_VERSION } from "@t3tools/contracts";
 import * as AttachmentForwarding from "../jones/mcp/ThreadAttachmentForwarding.ts";
 import {
@@ -1845,6 +1847,7 @@ const make = Effect.gen(function* () {
     return { parent, target, shell, runCount } as const;
   });
 
+  const dispatcher = yield* Effect.serviceOption(DispatcherSlotService);
   const loadProviders = providerRegistry.getProviders;
 
   /** The folder the composer's model picker scans for this thread. */
@@ -3451,6 +3454,7 @@ const make = Effect.gen(function* () {
           };
         }),
         features: {
+          ...(Option.isSome(dispatcher) ? { dispatcherSlotVersion: DISPATCHER_SLOT_VERSION } : {}),
           ...(attachmentForwarding === undefined
             ? {}
             : { threadAttachmentForwardingVersion: THREAD_ATTACHMENT_FORWARDING_VERSION }),

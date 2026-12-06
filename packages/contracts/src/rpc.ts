@@ -1,4 +1,10 @@
 import {
+  DispatcherGetRpc,
+  DispatcherBindRpc,
+  DispatcherRotateRpc,
+  DispatcherSubscribeRpc,
+} from "./jones/dispatcherRpc.ts";
+import {
   GetHostStartAdmissionRpc,
   HOST_START_ADMISSION_RPC_METHODS,
   SetHostStartAdmissionModeRpc,
@@ -2987,6 +2993,10 @@ export const WsRpcGroup = RpcGroup.make(
   LinkThreadsRpc,
   UnlinkThreadsRpc,
   AcceptThreadHandoffRpc,
+  DispatcherGetRpc,
+  DispatcherBindRpc,
+  DispatcherRotateRpc,
+  DispatcherSubscribeRpc,
   SubscribePersonalWorkstreamsRpc,
   PutPersonalWorkstreamRpc,
   ReadPersonalWorkstreamMembersRpc,

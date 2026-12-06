@@ -1,3 +1,4 @@
+import { commitRotation, type RotationCommitInput } from "../jones/dispatcher/slotStore.ts";
 import {
   makeQuestionAnswerStore,
   type QuestionAnswerBinding,
@@ -515,6 +516,7 @@ export interface EventSinkV2Shape {
     readonly steerFollowUpOfRunId?: RunId;
     readonly resultRequest?: OpenRequest;
     readonly dependencyWake?: WakeCommit;
+    readonly dispatcherRotation?: RotationCommitInput;
     readonly threadTitle?: ThreadTitleCommitContext;
     readonly codexFailover?: CodexFailoverCommitContext;
     readonly threadSelfConfiguration?: ThreadSelfConfigurationCommitContext;
@@ -2583,6 +2585,10 @@ const layerBase: Layer.Layer<
               firstMessage,
             });
           }
+          if (input.dispatcherRotation !== undefined)
+            yield* commitRotation(input.dispatcherRotation, input.events).pipe(
+              Effect.provideService(SqlClient.SqlClient, sql),
+            );
           yield* ownerSelections.commit({
             threadId: input.threadId,
             commandId: input.commandId,

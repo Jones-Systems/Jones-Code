@@ -1,3 +1,4 @@
+import { DISPATCHER_SLOT_VERSION } from "./jones/dispatcher.ts";
 import { ForwardedThreadAttachments } from "./jones/threadAttachmentForwarding.ts";
 import {
   HostStartAdmissionSnapshot,
@@ -1025,6 +1026,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   hostStartAdmission: Schema.optional(HostStartAdmissionSnapshot),
   providers: Schema.Array(OrchestratorMcpProviderCapability),
   features: Schema.Struct({
+    dispatcherSlotVersion: Schema.optionalKey(Schema.Literal(DISPATCHER_SLOT_VERSION)),
     threadAttachmentForwardingVersion: Schema.optionalKey(Schema.String),
     // Optional acceptance only. The server advertises both only after the full mechanism exists.
     remoteFollowUpSendVersion: Schema.optional(Schema.Literal(REMOTE_FOLLOW_UP_RECEIPT_VERSION)),
