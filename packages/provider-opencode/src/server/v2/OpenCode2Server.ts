@@ -136,8 +136,8 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
   readonly serverPassword: string;
   readonly directory: string;
   readonly environment: NodeJS.ProcessEnv;
-  /** Shared by owners that replace one another; see `OpenCodeServerOwner.make`. */
-  readonly retirementKey?: string;
+  /** Shared by owners that replace one another or share files; see `OpenCodeServerOwner.make`. */
+  readonly retirementKeys?: ReadonlyArray<string>;
 }) {
   const opencode = yield* OpenCode2Client.OpenCode2Client;
   const connectTo = Effect.fn("OpenCode2Server.connectTo")(function* (
@@ -196,7 +196,7 @@ export const make = Effect.fn("OpenCode2Server.make")(function* (input: {
     directory: input.directory,
     environment: serverEnvironment(input.environment, password),
     verify: (url) => connectTo(url, password, false).pipe(Effect.flatMap(remember)),
-    ...(input.retirementKey !== undefined ? { retirementKey: input.retirementKey } : {}),
+    ...(input.retirementKeys !== undefined ? { retirementKeys: input.retirementKeys } : {}),
   });
   return OpenCode2Server.of({
     withConnection: Effect.fn("OpenCode2Server.withConnection")(

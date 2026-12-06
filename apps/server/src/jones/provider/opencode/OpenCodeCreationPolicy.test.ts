@@ -70,8 +70,12 @@ const syntheticRuntime = (
           ? undefined
           : yield* OpenCodeCreationPolicy.prepareGeneration(input.directory, input.creationHooks);
       const process = yield* start(input);
+      // Closing the scope stops the synthetic process.
+      const stopped = yield* Deferred.make<number>();
+      yield* Effect.addFinalizer(() => Deferred.succeed(stopped, 0));
       return {
         ...process,
+        exitCode: Effect.raceFirst(process.exitCode, Deferred.await(stopped)),
         ...(capture === undefined
           ? {}
           : {

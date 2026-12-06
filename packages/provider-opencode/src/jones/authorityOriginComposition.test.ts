@@ -22,6 +22,7 @@ import * as Origin from "@t3tools/provider-core/server/jones/ProviderEventOrigin
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -60,6 +61,12 @@ const denied = () =>
     detail: "Synthetic authorization refusal.",
   });
 const unused = () => Effect.die("Unexpected synthetic operation");
+// A fake server process that exits once its scope's cleanup stops it.
+const exitOnClose = Effect.gen(function* () {
+  const exited = yield* Deferred.make<number>();
+  yield* Effect.addFinalizer(() => Deferred.succeed(exited, 0));
+  return Deferred.await(exited);
+});
 const hooks: Policy.OpenCodeCreationHooks = {
   reserveGeneration: Effect.succeed("physical-generation"),
   authorize: () => Effect.void,
@@ -243,7 +250,7 @@ describe("OpenCode authority composition", () => {
               isCurrent: Effect.sync(() => current),
             },
             isRunning: Effect.succeed(true),
-            exitCode: Effect.never,
+            exitCode: yield* exitOnClose,
           };
         }),
       connectToOpenCodeServer: unused,

@@ -28,6 +28,12 @@ import { OpenCode2Client } from "../v2/OpenCode2Client.ts";
 import * as OpenCode2Server from "../v2/OpenCode2Server.ts";
 
 const cwd = "/work/opencode";
+// A fake server process that exits once its scope's cleanup stops it.
+const exitOnClose = Effect.gen(function* () {
+  const exited = yield* Deferred.make<number>();
+  yield* Effect.addFinalizer(() => Deferred.succeed(exited, 0));
+  return Deferred.await(exited);
+});
 const threadId = ThreadId.make("opencode-reconnect-deadline");
 const providerSessionId = ProviderSessionId.make("opencode-reconnect-session");
 const instanceId = ProviderInstanceId.make("opencode");
@@ -140,7 +146,7 @@ describe("OpenCode owned reconnect deadline", () => {
                   isRunning: Effect.sync(() =>
                     launch === 1 ? !Deferred.isDoneUnsafe(firstProcessExit) : true,
                   ),
-                  exitCode: launch === 1 ? Deferred.await(firstProcessExit) : Effect.never,
+                  exitCode: launch === 1 ? Deferred.await(firstProcessExit) : yield* exitOnClose,
                 };
               }),
             connectToOpenCodeServer: () => Effect.die("Unexpected server connection"),

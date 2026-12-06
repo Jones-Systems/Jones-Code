@@ -2704,6 +2704,7 @@
     "packages/provider-opencode/src/server/driver.ts": "hook",
     "packages/provider-opencode/src/server/jones/OpenCodeCreationPolicy.ts": "jones-owned",
     "packages/provider-opencode/src/server/status.test.ts": "jones-tests-in-upstream",
+    "packages/provider-opencode/src/server/textGeneration.test.ts": "jones-tests-in-upstream",
     "packages/provider-opencode/src/server/status.ts": "accepted-shared",
     "packages/provider-opencode/src/server/textGeneration.ts": "accepted-shared",
     "packages/provider-opencode/src/server/v2/OpenCode2Server.ts": "hook",

@@ -4,14 +4,19 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Scheduler from "effect/Scheduler";
 import * as Scope from "effect/Scope";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { expect } from "vite-plus/test";
 
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
+import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
 
 const unusedRuntimeMethod = () =>
@@ -21,6 +26,13 @@ const unusedRuntimeMethod = () =>
       detail: "unused test method",
     }),
   );
+
+// A fake process that exits once its scope's cleanup stops it.
+const exitOnClose = Effect.gen(function* () {
+  const exited = yield* Deferred.make<number>();
+  yield* Effect.addFinalizer(() => Deferred.succeed(exited, 0));
+  return Deferred.await(exited);
+});
 
 const makeRuntime = Effect.gen(function* () {
   const starts = yield* Ref.make(0);
@@ -39,6 +51,7 @@ const makeRuntime = Effect.gen(function* () {
         }
         const index = yield* Ref.updateAndGet(starts, (count) => count + 1);
         yield* Deferred.succeed(started, undefined).pipe(Effect.ignore);
+        const exitCode = yield* exitOnClose;
         yield* Effect.addFinalizer(() =>
           Ref.update(closes, (count) => count + 1).pipe(
             Effect.andThen(Deferred.succeed(closed, undefined)),
@@ -49,7 +62,7 @@ const makeRuntime = Effect.gen(function* () {
           url: `http://127.0.0.1:${index}`,
           version: "1.14.19",
           isRunning: Effect.succeed(true),
-          exitCode: Effect.never,
+          exitCode,
         };
       }),
     connectToOpenCodeServer: unusedRuntimeMethod,
@@ -294,12 +307,13 @@ it.effect("replaces a dead cached process before its exit watcher runs", () =>
           const index = yield* Ref.updateAndGet(starts, (count) => count + 1);
           const isRunning = yield* Ref.make(true);
           processRunning.push(isRunning);
+          const exitCode = yield* exitOnClose;
           yield* Effect.addFinalizer(() => Ref.update(closes, (count) => count + 1));
           return {
             url: `http://127.0.0.1:${index}`,
             version: "1.14.19",
             isRunning: Ref.get(isRunning),
-            exitCode: Effect.never,
+            exitCode,
           };
         }),
       connectToOpenCodeServer: unusedRuntimeMethod,
@@ -352,7 +366,7 @@ it.effect("cleans up an interrupted startup and allows a retry", () =>
             url: `http://127.0.0.1:${index}`,
             version: "1.14.19",
             isRunning: Effect.succeed(true),
-            exitCode: Effect.never,
+            exitCode: yield* exitOnClose,
           };
         }),
       connectToOpenCodeServer: unusedRuntimeMethod,
@@ -390,7 +404,7 @@ it.effect("fences a replacement owner under the same key until the retired proce
         OpenCodeServerOwner.make({
           binaryPath: "opencode",
           directory: "/project",
-          ...(retirementKey !== undefined ? { retirementKey } : {}),
+          ...(retirementKey !== undefined ? { retirementKeys: [retirementKey] } : {}),
         }).pipe(
           Effect.provideService(Scope.Scope, scope),
           Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, stalling.runtime),
@@ -448,6 +462,7 @@ it.effect(
             startOpenCodeServerProcess: () =>
               Effect.gen(function* () {
                 const index = yield* Ref.updateAndGet(starts, (count) => count + 1);
+                const exitCode = yield* exitOnClose;
                 yield* Effect.addFinalizer(() =>
                   (index === 1
                     ? Deferred.succeed(cleanupStarted, undefined).pipe(
@@ -460,7 +475,7 @@ it.effect(
                   url: `http://127.0.0.1:${index}`,
                   version: "1.14.19",
                   isRunning: index === 1 ? Ref.get(firstRunning) : Effect.succeed(true),
-                  exitCode: Effect.never,
+                  exitCode,
                 };
               }),
             connectToOpenCodeServer: unusedRuntimeMethod,
@@ -540,7 +555,7 @@ it.effect("cleans up a failed start outside the owner lock and fences the next s
             url: `http://127.0.0.1:${attempt}`,
             version: "1.14.19",
             isRunning: Effect.succeed(true),
-            exitCode: Effect.never,
+            exitCode: yield* exitOnClose,
           };
         }),
       connectToOpenCodeServer: unusedRuntimeMethod,
@@ -553,7 +568,7 @@ it.effect("cleans up a failed start outside the owner lock and fences the next s
       OpenCodeServerOwner.make({
         binaryPath: "opencode",
         directory: "/project",
-        retirementKey: "failed-start-fence",
+        retirementKeys: ["failed-start-fence"],
       }).pipe(
         Effect.provideService(Scope.Scope, scope),
         Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime),
@@ -606,4 +621,389 @@ it.effect("cleans up a failed start outside the owner lock and fences the next s
       );
     }).pipe(Effect.ensuring(Deferred.succeed(releaseCleanup, undefined)), Effect.scoped);
   }).pipe(Effect.provide(TestClock.layer())),
+);
+
+// The production runtime over synthetic processes. Each announces its URL on stdout and exits only
+// when killed; the first process's kill stalls until `releaseFirstKill`.
+const makeSyntheticProductionRuntime = Effect.gen(function* () {
+  const spawns = yield* Ref.make(0);
+  const firstKillStarted = yield* Deferred.make<void>();
+  const releaseFirstKill = yield* Deferred.make<void>();
+  const spawner = ChildProcessSpawner.make(() =>
+    Effect.gen(function* () {
+      const index = yield* Ref.updateAndGet(spawns, (count) => count + 1);
+      const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+      const stall =
+        index === 1
+          ? Deferred.succeed(firstKillStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseFirstKill)),
+            )
+          : Effect.void;
+      return ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(40_000 + index),
+        exitCode: Deferred.await(exited),
+        isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
+        kill: () =>
+          stall.pipe(
+            Effect.andThen(Deferred.succeed(exited, ChildProcessSpawner.ExitCode(143))),
+            Effect.asVoid,
+          ),
+        stdin: Sink.drain,
+        stdout: Stream.make(
+          new TextEncoder().encode(`opencode server listening on http://127.0.0.1:${index}\n`),
+        ),
+        stderr: Stream.empty,
+        all: Stream.empty,
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.empty,
+        unref: Effect.succeed(Effect.void),
+      });
+    }),
+  );
+  const runtime = yield* OpenCodeRuntime.OpenCodeRuntime.pipe(
+    Effect.provide(
+      OpenCodeRuntime.layer.pipe(
+        Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+        Layer.provide(
+          Layer.succeed(
+            OpenCodeServerLedger.OpenCodeServerLedger,
+            OpenCodeServerLedger.OpenCodeServerLedger.of({
+              track: () => Effect.succeed(Effect.void),
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+  return { runtime, spawns, firstKillStarted, releaseFirstKill };
+});
+
+it.effect("retires a failed production startup's stalled cleanup off the owner lock", () =>
+  Effect.gen(function* () {
+    const synthetic = yield* makeSyntheticProductionRuntime;
+    const verifications = yield* Ref.make(0);
+    const makeOwner = (scope: Scope.Scope) =>
+      OpenCodeServerOwner.make({
+        binaryPath: "/synthetic/opencode",
+        directory: "/synthetic/project",
+        retirementKeys: ["production-failed-attempt"],
+        // The first process starts and announces itself, then fails verification. Its attempt's
+        // cleanup, which kills it, is what stalls.
+        verify: () =>
+          Ref.getAndUpdate(verifications, (count) => count + 1).pipe(
+            Effect.flatMap((count) =>
+              count === 0
+                ? Effect.fail(
+                    new OpenCodeRuntime.OpenCodeRuntimeError({
+                      operation: "verify",
+                      detail: "verification failed",
+                    }),
+                  )
+                : Effect.succeed("1.14.19"),
+            ),
+          ),
+      }).pipe(
+        Effect.provideService(Scope.Scope, scope),
+        Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, synthetic.runtime),
+      );
+    yield* Effect.gen(function* () {
+      const ownerScope = yield* Scope.make();
+      const owner = yield* makeOwner(ownerScope);
+
+      const failed = yield* owner
+        .withServer((server) => Effect.succeed(server.url))
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(synthetic.firstKillStarted);
+      // The borrower has its failure while the attempt's kill is still stalled.
+      const failure = yield* Fiber.join(failed).pipe(
+        Effect.timeoutOption("1 second"),
+        Effect.forkChild,
+      );
+      yield* TestClock.adjust("1 second");
+      expect(Option.map(yield* Fiber.join(failure), (error) => error.detail)).toEqual(
+        Option.some("verification failed"),
+      );
+
+      // The owner lock is free: the next borrower reaches the fence instead of queueing.
+      const fenced = yield* owner
+        .withServer((server) => Effect.succeed(server.url))
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("5 seconds");
+      expect((yield* Fiber.join(fenced)).operation).toBe("retireOpenCodeServerProcess");
+
+      // Shutdown takes the lock at once and reaches its retirement wait, then finishes in bound.
+      const closing = yield* Effect.forkChild(Scope.close(ownerScope, Exit.void), {
+        startImmediately: true,
+      });
+      const refused = yield* owner
+        .withServer((server) => Effect.succeed(server.url))
+        .pipe(Effect.flip, Effect.timeoutOption("1 second"), Effect.forkChild);
+      yield* TestClock.adjust("1 second");
+      expect(Option.map(yield* Fiber.join(refused), (error) => error.detail)).toEqual(
+        Option.some("The OpenCode server owner has closed."),
+      );
+      expect(closing.pollUnsafe()).toBeUndefined();
+      yield* TestClock.adjust("4 seconds");
+      yield* Fiber.join(closing);
+
+      // The stalled process still fences a replacement owner under the same key.
+      const replacement = yield* makeOwner(yield* Scope.Scope);
+      const waiting = yield* replacement
+        .withServer((server) => Effect.succeed(server.url))
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* TestClock.adjust("5 seconds");
+      expect((yield* Fiber.join(waiting)).operation).toBe("retireOpenCodeServerProcess");
+      expect(yield* Ref.get(synthetic.spawns)).toBe(1);
+
+      yield* Deferred.succeed(synthetic.releaseFirstKill, undefined);
+      expect(yield* replacement.withServer((server) => Effect.succeed(server.url))).toBe(
+        "http://127.0.0.1:2",
+      );
+    }).pipe(
+      Effect.ensuring(Deferred.succeed(synthetic.releaseFirstKill, undefined)),
+      Effect.scoped,
+    );
+  }),
+);
+
+it.effect.each(["shutdown", "idle", "dead"] as const)(
+  "keeps a replacement fenced after a failed termination until the process exits (%s)",
+  (trigger) =>
+    Effect.gen(function* () {
+      const exited = yield* Deferred.make<number>();
+      const running = yield* Ref.make(true);
+      const starts = yield* Ref.make(0);
+      const runtime: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
+        startOpenCodeServerProcess: () =>
+          Effect.gen(function* () {
+            const index = yield* Ref.updateAndGet(starts, (count) => count + 1);
+            if (index === 1) {
+              // Termination fails and leaves the process running.
+              yield* Effect.addFinalizer(() => Effect.die(new Error("kill failed")));
+              return {
+                url: `http://127.0.0.1:${index}`,
+                version: "1.14.19",
+                isRunning: Ref.get(running),
+                exitCode: Deferred.await(exited),
+              };
+            }
+            return {
+              url: `http://127.0.0.1:${index}`,
+              version: "1.14.19",
+              isRunning: Effect.succeed(true),
+              exitCode: yield* exitOnClose,
+            };
+          }),
+        connectToOpenCodeServer: unusedRuntimeMethod,
+        runOpenCodeCommand: unusedRuntimeMethod,
+        createOpenCodeSdkClient: () => ({}) as never,
+        loadOpenCodeInventory: unusedRuntimeMethod,
+        loadOpenCodeSkills: unusedRuntimeMethod,
+      };
+      const makeOwner = (scope: Scope.Scope) =>
+        OpenCodeServerOwner.make({
+          binaryPath: "opencode",
+          directory: "/project",
+          retirementKeys: [`failed-termination-${trigger}`],
+        }).pipe(
+          Effect.provideService(Scope.Scope, scope),
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime),
+        );
+      yield* Effect.gen(function* () {
+        const firstScope = yield* Scope.make();
+        const first = yield* makeOwner(firstScope);
+        yield* first.withServer(Effect.succeed);
+
+        if (trigger === "shutdown") {
+          yield* closeOwnerScope(firstScope);
+        } else if (trigger === "idle") {
+          yield* TestClock.adjust("31 seconds");
+        } else {
+          yield* Ref.set(running, false);
+          const replacing = yield* first
+            .withServer((server) => Effect.succeed(server.url))
+            .pipe(Effect.flip, Effect.forkChild);
+          yield* TestClock.adjust("5 seconds");
+          expect((yield* Fiber.join(replacing)).detail).toBe(
+            "The retired OpenCode server has not confirmed its exit.",
+          );
+        }
+
+        const replacement = yield* makeOwner(yield* Scope.Scope);
+        const fenced = yield* replacement
+          .withServer((server) => Effect.succeed(server.url))
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* TestClock.adjust("5 seconds");
+        expect((yield* Fiber.join(fenced)).detail).toBe(
+          "The retired OpenCode server has not confirmed its exit.",
+        );
+        expect(yield* Ref.get(starts)).toBe(1);
+
+        yield* Deferred.succeed(exited, 0);
+        expect(yield* replacement.withServer((server) => Effect.succeed(server.url))).toBe(
+          "http://127.0.0.1:2",
+        );
+        if (trigger !== "shutdown") yield* Scope.close(firstScope, Exit.void);
+      }).pipe(Effect.ensuring(Deferred.succeed(exited, 0)), Effect.scoped);
+    }),
+);
+
+it.effect("keeps fencing after a failed start's cleanup fails without confirming an exit", () =>
+  Effect.gen(function* () {
+    const attempts = yield* Ref.make(0);
+    const runtime: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
+      startOpenCodeServerProcess: () =>
+        Effect.gen(function* () {
+          const attempt = yield* Ref.updateAndGet(attempts, (count) => count + 1);
+          if (attempt === 1) {
+            yield* Effect.addFinalizer(() => Effect.die(new Error("cleanup defect")));
+            return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
+              operation: "startOpenCodeServerProcess",
+              detail: "start failed",
+            });
+          }
+          return {
+            url: `http://127.0.0.1:${attempt}`,
+            version: "1.14.19",
+            isRunning: Effect.succeed(true),
+            exitCode: yield* exitOnClose,
+          };
+        }),
+      connectToOpenCodeServer: unusedRuntimeMethod,
+      runOpenCodeCommand: unusedRuntimeMethod,
+      createOpenCodeSdkClient: () => ({}) as never,
+      loadOpenCodeInventory: unusedRuntimeMethod,
+      loadOpenCodeSkills: unusedRuntimeMethod,
+    };
+    const makeOwner = OpenCodeServerOwner.make({
+      binaryPath: "opencode",
+      directory: "/project",
+      retirementKeys: ["unconfirmed-cleanup"],
+    }).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime));
+    yield* Effect.gen(function* () {
+      const owner = yield* makeOwner;
+      expect(
+        (yield* owner.withServer((server) => Effect.succeed(server.url)).pipe(Effect.flip)).detail,
+      ).toBe("start failed");
+
+      // Neither this owner nor a replacement starts beside whatever the failed cleanup left.
+      const unconfirmed =
+        "The retired OpenCode server's cleanup failed before it confirmed its exit.";
+      expect(
+        (yield* owner.withServer((server) => Effect.succeed(server.url)).pipe(Effect.flip)).detail,
+      ).toBe(unconfirmed);
+      const replacement = yield* makeOwner;
+      yield* TestClock.adjust("1 minute");
+      expect(
+        (yield* replacement.withServer((server) => Effect.succeed(server.url)).pipe(Effect.flip))
+          .detail,
+      ).toBe(unconfirmed);
+      expect(yield* Ref.get(attempts)).toBe(1);
+    }).pipe(Effect.scoped);
+  }),
+);
+
+it.effect("retries a locked database only after the failed attempt retires, off the lock", () =>
+  Effect.gen(function* () {
+    const attempts = yield* Ref.make(0);
+    const releaseCleanup = yield* Deferred.make<void>();
+    const runtime: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
+      startOpenCodeServerProcess: () =>
+        Effect.gen(function* () {
+          const attempt = yield* Ref.updateAndGet(attempts, (count) => count + 1);
+          if (attempt === 1) {
+            yield* Effect.addFinalizer(() => Deferred.await(releaseCleanup));
+            return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
+              operation: "startOpenCodeServerProcess",
+              detail: "database is locked",
+              reason: "databaseLocked",
+            });
+          }
+          return {
+            url: `http://127.0.0.1:${attempt}`,
+            version: "1.14.19",
+            isRunning: Effect.succeed(true),
+            exitCode: yield* exitOnClose,
+          };
+        }),
+      connectToOpenCodeServer: unusedRuntimeMethod,
+      runOpenCodeCommand: unusedRuntimeMethod,
+      createOpenCodeSdkClient: () => ({}) as never,
+      loadOpenCodeInventory: unusedRuntimeMethod,
+      loadOpenCodeSkills: unusedRuntimeMethod,
+    };
+    yield* Effect.gen(function* () {
+      const ownerScope = yield* Scope.make();
+      const owner = yield* OpenCodeServerOwner.make({
+        binaryPath: "opencode",
+        directory: "/project",
+      }).pipe(
+        Effect.provideService(Scope.Scope, ownerScope),
+        Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime),
+      );
+      const borrowing = yield* owner
+        .withServer((server) => Effect.succeed(server.url))
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("250 millis");
+      // The retry waits for the failed attempt's cleanup without holding the owner lock.
+      expect(borrowing.pollUnsafe()).toBeUndefined();
+      expect(yield* Ref.get(attempts)).toBe(1);
+      const closing = yield* Effect.forkChild(Scope.close(ownerScope, Exit.void), {
+        startImmediately: true,
+      });
+      const refused = yield* owner
+        .withServer((server) => Effect.succeed(server.url))
+        .pipe(Effect.flip);
+      expect(refused.detail).toBe("The OpenCode server owner has closed.");
+
+      yield* Deferred.succeed(releaseCleanup, undefined);
+      yield* Fiber.join(closing);
+      expect((yield* Fiber.join(borrowing).pipe(Effect.flip)).detail).toBe(
+        "The OpenCode server owner has closed.",
+      );
+      expect(yield* Ref.get(attempts)).toBe(1);
+    }).pipe(Effect.ensuring(Deferred.succeed(releaseCleanup, undefined)), Effect.scoped);
+  }),
+);
+
+it.effect("retries a start that met a locked database until it succeeds", () =>
+  Effect.gen(function* () {
+    const attempts = yield* Ref.make(0);
+    const runtime: OpenCodeRuntime.OpenCodeRuntime["Service"] = {
+      startOpenCodeServerProcess: () =>
+        Effect.gen(function* () {
+          const attempt = yield* Ref.updateAndGet(attempts, (count) => count + 1);
+          if (attempt <= 2) {
+            return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
+              operation: "startOpenCodeServerProcess",
+              detail: "database is locked",
+              reason: "databaseLocked",
+            });
+          }
+          return {
+            url: `http://127.0.0.1:${attempt}`,
+            version: "1.14.19",
+            isRunning: Effect.succeed(true),
+            exitCode: yield* exitOnClose,
+          };
+        }),
+      connectToOpenCodeServer: unusedRuntimeMethod,
+      runOpenCodeCommand: unusedRuntimeMethod,
+      createOpenCodeSdkClient: () => ({}) as never,
+      loadOpenCodeInventory: unusedRuntimeMethod,
+      loadOpenCodeSkills: unusedRuntimeMethod,
+    };
+    yield* Effect.gen(function* () {
+      const owner = yield* OpenCodeServerOwner.make({
+        binaryPath: "opencode",
+        directory: "/project",
+      }).pipe(Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime));
+      const borrowing = yield* owner
+        .withServer((server) => Effect.succeed(server.url))
+        .pipe(Effect.forkChild);
+      yield* TestClock.adjust("250 millis");
+      yield* TestClock.adjust("250 millis");
+      expect(yield* Fiber.join(borrowing)).toBe("http://127.0.0.1:3");
+    }).pipe(Effect.scoped);
+  }),
 );
