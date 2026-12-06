@@ -32,6 +32,7 @@ import {
 } from "../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import { claudeUsageReader } from "./claudeUsage.ts";
+import { makeClaudeAuthReadiness } from "../../jones/provider/claudeAuthReadiness.ts";
 import { makeClaudeScopedLimitNames, recordClaudeUsageResponse } from "../claudeUsageLimits.ts";
 import * as ClaudeResetCredits from "../claudeResetCredits.ts";
 import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
@@ -195,6 +196,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // Retain reports until the registry subscribes; end its listener on teardown.
     const workspaceRescans = yield* Queue.unbounded<string, Cause.Done>();
     yield* Effect.addFinalizer(() => Queue.end(workspaceRescans));
+    // The snapshot is built after the adapter that reports to it, so the recheck binds late.
+    let recheckAfterAuthChange: Effect.Effect<void> = Effect.void;
+    const authReadiness = yield* makeClaudeAuthReadiness({
+      recheck: Effect.suspend(() => recheckAfterAuthChange),
+    });
     const orchestrationAdapter = yield* createClaudeAdapterV2(
       {
         instanceId,
@@ -207,6 +213,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       {
         scopedLimitNames,
         onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+        authReadiness,
         onSessionInit: (cwd) => Queue.offer(workspaceRescans, cwd).pipe(Effect.asVoid),
         modelCatalog,
         routeModelCatalog: modelRoutes.route,
@@ -325,6 +332,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
                   Effect.provideService(FileSystem.FileSystem, fileSystem),
                   Effect.provideService(Path.Path, path),
                 ),
+              authReadiness.activeFailure,
             ),
           ),
           Effect.tap((provider) =>
@@ -451,6 +459,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       ),
     );
     readCurrentSnapshot = snapshot.getSnapshot;
+    recheckAfterAuthChange = Cache.invalidateAll(capabilitiesProbeCache).pipe(
+      Effect.andThen(snapshot.refresh),
+      Effect.asVoid,
+    );
 
     // Same rules as Codex: serialised on the config directory that holds the
     // login, one request id kept until Claude answers (a cooldown or rate
