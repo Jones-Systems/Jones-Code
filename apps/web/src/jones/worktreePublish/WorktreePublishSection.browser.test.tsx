@@ -1,0 +1,318 @@
+import { AuthSessionId, EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  WORKTREE_PUBLISH_VERSION,
+  type WorktreePublishOwnerDecideInput,
+  type WorktreePublishOwnerItem,
+  type WorktreePublishOwnerListResult,
+  type WorktreePublishPolicySnapshot,
+  type WorktreePublishPolicyUpdateInput,
+} from "@t3tools/contracts/jones/worktreePublish";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import "~/index.css";
+import { render } from "../../../test/render";
+import { WorktreePublishSection } from "./WorktreePublishSection";
+import { WorktreePublishSettings } from "./WorktreePublishSettings";
+
+const laptop = EnvironmentId.make("laptop-env-1");
+const sha = "a".repeat(40);
+const digest = "b".repeat(64);
+const checkoutId = "c".repeat(64);
+const repoFp = "d".repeat(64);
+
+const mockState = vi.hoisted(() => ({
+  listResult: null as WorktreePublishOwnerListResult | null,
+  policySnapshot: null as WorktreePublishPolicySnapshot | null,
+  decisions: [] as Array<{
+    readonly requestId: string;
+    readonly input: WorktreePublishOwnerDecideInput;
+  }>,
+  policyUpdates: [] as WorktreePublishPolicyUpdateInput[],
+  reclaims: [] as Array<{ readonly fenceId: string; readonly fastForward: boolean | undefined }>,
+}));
+
+vi.mock(import("~/state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironment: (() => ({
+    serverConfig: {
+      environment: {
+        capabilities: {
+          worktreePublishVersion: WORKTREE_PUBLISH_VERSION,
+        },
+      },
+    },
+  })) as never,
+}));
+
+vi.mock(import("~/state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: () => true,
+}));
+
+vi.mock(import("~/state/entities"), async (original) => ({
+  ...(await original()),
+  useProjects: (() => [
+    { id: ProjectId.make("proj-1"), title: "Jones Code", environmentId: laptop },
+  ]) as never,
+}));
+
+vi.mock(import("~/hooks/useSidebarProjectGroups"), () => ({
+  useSidebarProjectGroups: () => [],
+}));
+
+vi.mock(import("./api"), () => ({
+  worktreePublishApi: {
+    listRequests: async (
+      _envId: EnvironmentId,
+      options?: {
+        readonly afterRevision?: number;
+        readonly waitMs?: number;
+        readonly signal?: AbortSignal;
+      },
+    ) => {
+      if (options?.afterRevision !== undefined) {
+        // Hold long-poll until abort in browser test
+        await new Promise((_resolve, reject) => {
+          options.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        });
+      }
+      return mockState.listResult!;
+    },
+    getRequest: async (_envId: EnvironmentId, requestId: string) =>
+      mockState.listResult!.items.find((i) => i.requestId === requestId)!,
+    decide: async (
+      _envId: EnvironmentId,
+      requestId: string,
+      input: WorktreePublishOwnerDecideInput,
+    ) => {
+      mockState.decisions.push({ requestId, input });
+      const current = mockState.listResult!.items.find((i) => i.requestId === requestId)!;
+      const updated: WorktreePublishOwnerItem = {
+        ...current,
+        status: input.decision === "deny" ? "denied" : "published",
+        revision: current.revision + 1,
+        decision: input.decision,
+        decidedBy: "owner",
+        result:
+          input.decision === "deny"
+            ? null
+            : {
+                repository: repoFp,
+                remoteName: "origin",
+                remoteDisplay: "github.com/jones-systems/jones-code",
+                ref: "refs/heads/jones-transfer/feat-demo-wtp1",
+                branch: "feat/demo",
+                sha,
+                baseCommit: sha,
+                stagedCommit: sha,
+                workingCommit: sha,
+                mode: "wip_snapshot",
+                ownership: "origin",
+                omissionCounts: [{ reason: "secret_suspected", count: 1 }],
+                includedUntrackedCount: input.approvedUntrackedPaths?.length ?? 0,
+                publishedAt: "2026-12-06T00:00:00.000Z",
+                fenceId: null,
+                fenceGeneration: null,
+              },
+      };
+      mockState.listResult = {
+        ...mockState.listResult!,
+        revision: mockState.listResult!.revision + 1,
+        pendingCount: 0,
+        items: [updated],
+      };
+      return { item: updated, stale: false };
+    },
+    getPolicy: async () => mockState.policySnapshot!,
+    updatePolicy: async (_envId: EnvironmentId, input: WorktreePublishPolicyUpdateInput) => {
+      mockState.policyUpdates.push(input);
+      if (input.kind === "environment") {
+        mockState.policySnapshot = {
+          ...mockState.policySnapshot!,
+          autoPublishEnabled: input.autoPublishEnabled,
+          settingsRevision: mockState.policySnapshot!.settingsRevision + 1,
+        };
+      } else {
+        mockState.policySnapshot = {
+          ...mockState.policySnapshot!,
+          policies: mockState.policySnapshot!.policies.map((p) =>
+            p.sessionId === input.sessionId
+              ? {
+                  ...p,
+                  mode: input.mode,
+                  excludedProjectIds: input.excludedProjectIds,
+                  revision: p.revision + 1,
+                }
+              : p,
+          ),
+        };
+      }
+      return mockState.policySnapshot!;
+    },
+    reclaimTakeover: async (
+      _envId: EnvironmentId,
+      fenceId: string,
+      input: { readonly fastForward?: boolean },
+    ) => {
+      mockState.reclaims.push({ fenceId, fastForward: input.fastForward });
+      const fence = mockState.listResult!.activeFences.find((f) => f.fenceId === fenceId)!;
+      mockState.listResult = { ...mockState.listResult!, activeFences: [] };
+      return {
+        fence: { ...fence, state: "reclaimed" as const, generation: fence.generation + 1 },
+        fastForwarded: input.fastForward === true,
+        localDiverged: false,
+        warning: null,
+      };
+    },
+  },
+}));
+
+describe("WorktreePublish UI", () => {
+  it("renders approval card with manifest, lets owner opt in safe untracked file, and submits Push WIP snapshot", async () => {
+    mockState.decisions.length = 0;
+    mockState.reclaims.length = 0;
+    const item: WorktreePublishOwnerItem = {
+      requestId: "wtp_test1",
+      sessionId: AuthSessionId.make("sess-mini"),
+      requesterLabel: "Mac Mini",
+      requesterEnvironmentId: EnvironmentId.make("mini-env"),
+      requesterThreadId: ThreadId.make("mini-thread-1"),
+      threadId: ThreadId.make("laptop-thread-1"),
+      projectId: ProjectId.make("proj-1"),
+      checkoutId,
+      intent: "snapshot",
+      content: "commits_and_wip",
+      suggestedUntrackedPaths: ["notes.md"],
+      reason: "Need dirty changes on Mini for UI check",
+      status: "pending",
+      revision: 1,
+      decision: null,
+      decidedBy: null,
+      preflight: {
+        inspectedAt: "2026-12-06T00:00:00.000Z",
+        checkoutId,
+        projectId: ProjectId.make("proj-1"),
+        projectTitle: "Jones Code",
+        branch: "feat/demo",
+        headSha: sha,
+        remoteName: "origin",
+        remoteDisplay: "github.com/jones-systems/jones-code",
+        remoteVisibility: "unknown",
+        remoteTipSha: null,
+        unpushedCount: 2,
+        unpushedSubjects: ["abc1234 feat: initial work"],
+        isFastForward: true,
+        isDefaultBranch: false,
+        hasDirtyTracked: true,
+        stagedFiles: [{ path: "src/app.ts", status: "modified", sizeBytes: 120 }],
+        unstagedFiles: [{ path: "src/view.tsx", status: "modified", sizeBytes: 240 }],
+        untrackedCandidates: [
+          { path: "notes.md", status: "untracked", sizeBytes: 80, suggested: true },
+        ],
+        omittedFiles: [{ path: ".env", reason: "protected_path" }],
+        ignoredCount: 1,
+        secretWarnings: [],
+        blockers: [],
+        activeConsumers: [],
+        existingFence: null,
+        bindingDigest: digest,
+      },
+      bindingDigest: digest,
+      approvedUntrackedPaths: [],
+      result: null,
+      failureCode: null,
+      denyReason: null,
+      staleCount: 0,
+      createdAt: "2026-12-06T00:00:00.000Z",
+      updatedAt: "2026-12-06T00:00:00.000Z",
+      expiresAt: "2026-12-07T00:00:00.000Z",
+      terminalAt: null,
+    };
+
+    mockState.listResult = {
+      revision: 1,
+      pendingCount: 1,
+      items: [item],
+      activeFences: [
+        {
+          fenceId: "wtf_1",
+          requestId: "wtp_prev",
+          projectId: ProjectId.make("proj-1"),
+          projectTitle: "Jones Code",
+          branchRef: "refs/heads/feat/handed",
+          branch: "feat/handed",
+          checkoutId,
+          holderSessionId: AuthSessionId.make("sess-mini"),
+          holderLabel: "Mac Mini",
+          state: "release_requested",
+          generation: 2,
+          handoffSha: sha,
+          releaseSha: "e".repeat(40),
+          residualLocalChanges: false,
+          createdAt: "2026-12-06T00:00:00.000Z",
+          updatedAt: "2026-12-06T00:00:00.000Z",
+        },
+      ],
+    };
+
+    await using screen = await render(
+      <WorktreePublishSection environmentId={laptop} label="MacBook Pro" />,
+    );
+
+    await expect.element(screen.getByText("Worktree publish requests")).toBeVisible();
+    await expect.element(screen.getByText("Mac Mini")).toBeVisible();
+    await expect.element(screen.getByText("notes.md")).toBeVisible();
+    await expect.element(screen.getByText(".env (protected_path)")).toBeVisible();
+
+    // Opt in safe untracked file notes.md and click Push WIP snapshot
+    await screen.getByRole("checkbox").click();
+    await screen.getByRole("button", { name: "Push WIP snapshot" }).click();
+
+    await expect.poll(() => mockState.decisions.length).toBe(1);
+    expect(mockState.decisions[0]).toEqual({
+      requestId: "wtp_test1",
+      input: {
+        decision: "push_wip_snapshot",
+        expectedBindingDigest: digest,
+        approvedUntrackedPaths: ["notes.md"],
+      },
+    });
+    await expect
+      .element(screen.getByText(/refs\/heads\/jones-transfer\/feat-demo-wtp1/))
+      .toBeVisible();
+
+    // Click Reclaim & fast-forward on the active handover row
+    await screen.getByRole("button", { name: "Reclaim & fast-forward" }).click();
+    await expect.poll(() => mockState.reclaims.length).toBe(1);
+    expect(mockState.reclaims[0]).toEqual({ fenceId: "wtf_1", fastForward: true });
+  });
+
+  it("renders policy settings and updates environment auto-publish toggle and link mode", async () => {
+    mockState.policyUpdates.length = 0;
+    mockState.policySnapshot = {
+      autoPublishEnabled: false,
+      settingsRevision: 0,
+      policies: [
+        {
+          sessionId: AuthSessionId.make("sess-mini"),
+          label: "Mac Mini",
+          mode: "ask_owner",
+          excludedProjectIds: [],
+          revision: 0,
+          updatedAt: null,
+        },
+      ],
+      activeFences: [],
+    };
+
+    await using screen = await render(<WorktreePublishSettings environmentId={laptop} />);
+    await expect.element(screen.getByText("Inbound worktree publish requests")).toBeVisible();
+    await screen.getByRole("switch", { name: "Allow automatic worktree publishing" }).click();
+    await expect.poll(() => mockState.policyUpdates.length).toBe(1);
+    expect(mockState.policyUpdates[0]).toEqual({
+      kind: "environment",
+      autoPublishEnabled: true,
+      expectedRevision: 0,
+    });
+  });
+});

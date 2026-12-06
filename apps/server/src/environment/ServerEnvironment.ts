@@ -2,6 +2,7 @@ import {
   WORKSPACE_FETCH_VERSION,
   WORKSPACE_INSPECTION_VERSION,
 } from "@t3tools/contracts/jones/workspaceInspection";
+import { WORKTREE_PUBLISH_VERSION } from "@t3tools/contracts/jones/worktreePublish";
 import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import { LINKED_THREADS_CAPABILITY } from "@t3tools/contracts/jones/linkedThreadsCapability";
 import { THREAD_ATTENTION_CAPABILITY } from "@t3tools/contracts/jones/threadAttention";
@@ -247,6 +248,7 @@ export const make = Effect.gen(function* () {
       linkedThreads: LINKED_THREADS_CAPABILITY,
       workspaceInspectionVersion: WORKSPACE_INSPECTION_VERSION,
       workspaceFetchVersion: WORKSPACE_FETCH_VERSION,
+      worktreePublishVersion: WORKTREE_PUBLISH_VERSION,
       repoFreshness: true,
       repoFreshnessHealth: true,
       workQueueMetadata: true,

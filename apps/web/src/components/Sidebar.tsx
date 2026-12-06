@@ -336,6 +336,7 @@ import {
 } from "./ui/combobox";
 import { SidebarContent, SidebarGroup, useSidebar, useSidebarMobile } from "./ui/sidebar";
 import { useWorkstreamSidebarReveal } from "../jones/workstreams/workstreamSidebarFocus";
+import { useThreadSidebarReveal } from "../jones/threadSidebarFocus/threadSidebarFocus";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import {
@@ -1659,6 +1660,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
     isSnoozedWorkstream: (workstreamId) =>
       snoozedWorkstreams.some((entry) => entry.id === workstreamId),
+    expandSnoozedShelf: () => {
+      if (!snoozedShelfExpanded) setSnoozedShelfExpanded(true);
+    },
+  });
+
+  useThreadSidebarReveal({
+    openSidebar: () => {
+      if (isMobile) setOpenMobile(true);
+      else setSidebarOpen(true);
+    },
+    clearSearch: () => {
+      if (threadSearchQuery.length > 0) setThreadSearchQuery("");
+    },
+    snoozedWorkstreamIdForThread: (threadKey) => {
+      if (!workstreamsEnabled) return null;
+      const parsed = parseScopedThreadKey(threadKey);
+      if (parsed === null) return null;
+      const workstreamId =
+        workstreamController.state.assignmentsByThreadKey.get(
+          personalThreadKey({ environmentId: parsed.environmentId, id: parsed.threadId }),
+        )?.workstreamId ?? null;
+      if (workstreamId === null) return null;
+      return snoozedWorkstreams.some((entry) => entry.id === workstreamId) ? workstreamId : null;
+    },
     expandSnoozedShelf: () => {
       if (!snoozedShelfExpanded) setSnoozedShelfExpanded(true);
     },

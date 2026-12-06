@@ -177,6 +177,14 @@
       "scope": "The shared web and desktop chat header starts a single-thread pointer drag. It uses the existing composer drop event and sidebar placement operations, with a card preview and insertion indicator in the sidebar. The shared header, sidebar, context preview and CSS changes connect the existing renderer entry points without duplicating menu, composer or order logic."
     },
     {
+      "id": "thread-sidebar-focus",
+      "tests": [
+        "apps/web/src/jones/threadSidebarFocus/threadSidebarFocus.browser.test.tsx",
+        "apps/web/src/components/chat/ChatHeader.browser.test.tsx"
+      ],
+      "scope": "Left-clicking the thread title in the shared web and desktop chat header opens the sidebar, clears sidebar search, expands any hidden/collapsed/windowed workstream group or snoozed shelf containing the thread, smoothly scrolls the thread row to the center of the sidebar, and applies a brief focus highlight matching workstream sidebar focus. Right-clicking the header and left-clicking the adjacent chevron button preserve the thread actions menu, and double-clicking and dragging the title preserve inline rename and drag-and-drop. The shared ChatHeader.browser.test.tsx double-click rename assertions target the title button while preserving the menu button assertion."
+    },
+    {
       "id": "device-presentation",
       "tests": [
         "apps/web/src/jones/devicePresentation/identityProtection.test.ts",
@@ -2242,6 +2250,9 @@
         "apps/server/src/jones/remoteAdmission/ReviewProjection.test.ts",
         "apps/server/src/jones/remoteAdmission/evaluationDiagnostic.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/LaunchRecovery.test.ts",
+        "apps/server/src/jones/remoteAdmissionIntegration/DispatchOutcome.test.ts",
+        "apps/server/src/jones/remoteAdmissionIntegration/EvidenceReader.test.ts",
+        "apps/server/src/jones/remoteAdmissionIntegration/RequestStatusResolution.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/PeerProtocol.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/protocolTools.test.ts",
         "apps/server/src/jones/remoteAdmissionIntegration/RecoveryStore.test.ts",
@@ -4412,6 +4423,14 @@
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts"
       ],
       "scope": "Every ACP flavor now bounds a silent prompt: a flavor that sets no inactivity timeout takes a 30 minute default, and a flavor's own value, such as Antigravity's 15 minutes, is kept. While a tool or subagent is marked running the quiet window still re-arms, but only for 4 hours with no update from the agent at all; any progress starts the count again, and a wait on an approval or other agent request is never capped. The shared stalled-retry backstop in the provider session manager no longer ends with its one stop request: when the stop fails or times out, or is acknowledged but no terminal event follows within 30 seconds, the provider session is released with a failure so the thread settles and the next turn gets a fresh session, while a stop that ends the turn promptly settles as before. The ACP MCP stdio bridge gives in-flight requests 5 seconds to finish after stdin closes and then aborts them, and the terminal-fallback session DELETE in acp-mcp-call is aborted after 5 seconds, so a stalled server cannot hold either process open. The policy and bounds live in Jones modules; the adapter, session manager and bridge call them, and their existing tests carry the integration cases."
+    },
+    {
+      "id": "worktree-publish",
+      "scope": "Cross-environment worktree publish requests: deterministic owner Git preflight, fast-forward clean branch push, non-destructive two-tree WIP snapshot push to a transfer ref with secret/ignore/untracked safeguards, snapshot vs takeover split-brain custody fence and reclaim, per-link publish policies, requester MCP tools, and Requests approval UI.",
+      "tests": [
+        "apps/server/src/jones/worktreePublish/WorktreePublish.test.ts",
+        "apps/web/src/jones/worktreePublish/WorktreePublishSection.browser.test.tsx"
+      ]
     }
   ]
 }

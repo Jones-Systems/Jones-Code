@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendResult,
   ThreadId,
   type OrchestrationV2DomainEvent,
@@ -19,7 +20,7 @@ import type { JonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { threadSendIdentity } from "../threadResultDependencies/RemoteRequestProtocol.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { admissionRequestKey } from "../remoteAdmissionIntegration/RequestKey.ts";
-import { canonicalJson } from "../remoteDelegation/shared.ts";
+import { canonicalSendArguments } from "../remoteDelegation/shared.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- Compare the persisted wire-argument fingerprint.
 import * as NodeCrypto from "node:crypto";
 
@@ -92,6 +93,10 @@ const decodeRow = Schema.decodeUnknownEffect(Row, { onExcessProperty: "error" })
 const decodeStoredSend = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
 );
+const decodeSendInput = Schema.decodeUnknownEffect(OrchestratorMcpThreadSendInput);
+const encodeSendInput = Schema.encodeEffect(OrchestratorMcpThreadSendInput);
+const sendRequestDigest = (encoded: Readonly<Record<string, unknown>>) =>
+  NodeCrypto.createHash("sha256").update(canonicalSendArguments(encoded)).digest("hex");
 const freeze = <A>(value: A): A => {
   if (value !== null && typeof value === "object") {
     for (const child of Object.values(value)) freeze(child);
@@ -214,6 +219,29 @@ export const makeRemoteSendReceiptStore = (
     row.request_digest === input.requestDigest &&
     (input.expectedThreadCreatedAt === undefined ||
       row.expected_created_at === input.expectedThreadCreatedAt);
+  const matchAccepted = Effect.fn("RemoteSendReceipt.matchAccepted")(function* (
+    originNamespace: string,
+    params: unknown,
+  ) {
+    const input = yield* decodeSendInput(params);
+    const { clientRequestId, threadId, expectedThreadCreatedAt } = input;
+    if (clientRequestId === undefined) return "absent" as const;
+    const found = yield* read(commandIdFor(originNamespace, clientRequestId));
+    if (found === undefined) return "absent" as const;
+    const requestDigest = sendRequestDigest(yield* encodeSendInput(input));
+    if (found.row.request_digest !== requestDigest) return "digest_mismatch" as const;
+    if (
+      !matches(found.row, {
+        originNamespace,
+        clientRequestId,
+        threadId,
+        requestDigest,
+        expectedThreadCreatedAt,
+      })
+    )
+      return yield* fail("corrupt_receipt_binding");
+    return "matched" as const;
+  });
   const forCommit = Effect.fn("RemoteSendReceipt.forCommit")(function* (
     capture: SendCommitContext,
   ) {
@@ -303,9 +331,7 @@ export const makeRemoteSendReceiptStore = (
           encoded.expectedThreadCreatedAt !== input.expectedThreadCreatedAt)
       )
         return unknown;
-      const { environmentId: _routing, ...args } = encoded;
-      return NodeCrypto.createHash("sha256").update(canonicalJson(args)).digest("hex") ===
-        input.requestDigest
+      return sendRequestDigest(encoded) === input.requestDigest
         ? { outcome: "rejected", sent: null }
         : unknown;
     },
@@ -353,7 +379,7 @@ export const makeRemoteSendReceiptStore = (
     },
     Effect.mapError((cause) => fail("receipt_prune_failed", cause)),
   );
-  return { available, forCommit, record, lookup, withSendCommit, pruneBefore };
+  return { available, forCommit, record, lookup, matchAccepted, withSendCommit, pruneBefore };
 };
 export type RemoteSendReceiptPorts = Pick<
   ReturnType<typeof makeRemoteSendReceiptStore>,
