@@ -7,12 +7,14 @@ import {
   type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
+import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
@@ -22,7 +24,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
 import { accountIdentityDigest, type AutoLaunchWorkspace } from "./accountBinding.ts";
-import { accountObserverFor } from "./accountObservation.ts";
+import { accountObserverFor, type AccountObservation } from "./accountObservation.ts";
 import { chooseAccount } from "./policy.ts";
 
 export class AccountAutoRoutingError extends Schema.TaggedError<AccountAutoRoutingError>()(
@@ -75,6 +77,12 @@ export interface SelectAutoAccountInput {
   readonly expectedWorkspace?: AutoLaunchWorkspace;
   readonly selectionForCandidate?: (provider: ServerProvider) => ModelSelection;
   readonly candidateAllowed?: (provider: ServerProvider, selection: ModelSelection) => boolean;
+}
+
+interface CandidateObservation {
+  readonly instance: ProviderInstance;
+  readonly snapshot: ServerProvider;
+  readonly observation: AccountObservation;
 }
 
 /** Bind a fresh launch to an existing native instance without creating any launch state. */
@@ -167,27 +175,39 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
   );
   // One fresh observation per candidate and one deadline for the whole pool.
   // Scoped observations never consult cached usage merges or start a conversation.
-  const observations = yield* Effect.forEach(
+  // Each verified observation is kept as it completes, so a lagging candidate that hits the
+  // deadline cannot discard the others; only completed, verified observations are ever evaluated.
+  const completed = yield* Ref.make<
+    ReadonlyArray<{ readonly index: number; readonly entry: CandidateObservation }>
+  >([]);
+  const traversal = yield* Effect.forEach(
     candidates,
-    Effect.fnUntraced(function* (instance) {
+    Effect.fnUntraced(function* (instance, index) {
       const observe = accountObserverFor(instance);
-      if (!observe) return undefined;
+      if (!observe) return;
       const snapshot = yield* instance.snapshot.getSnapshot;
       if (
         snapshot.availability === "unavailable" ||
         snapshot.supportedRuntimeModes?.includes(input.runtimeMode) === false ||
         (input.interactionMode === "plan" && snapshot.showInteractionModeToggle === false)
       )
-        return undefined;
+        return;
       const observation = yield* observe(physicalCwd, input.runtimeMode);
-      if (observation === undefined) return undefined;
+      if (observation === undefined) return;
       const limits = yield* instance.runtimeModeLimitsForCwd?.(physicalCwd) ?? Effect.succeed([]);
-      if (limits.some((limit) => limit.mode === input.runtimeMode)) return undefined;
-      return { instance, snapshot, observation };
+      if (limits.some((limit) => limit.mode === input.runtimeMode)) return;
+      yield* Ref.update(completed, (entries) => [
+        ...entries,
+        { index, entry: { instance, snapshot, observation } },
+      ]);
     }),
-    { concurrency: 4 },
+    { concurrency: 4, discard: true },
   ).pipe(Effect.timeoutOption("45 seconds"));
-  if (Option.isNone(observations)) return yield* verificationUnavailable();
+  const deadlineReached = Option.isNone(traversal);
+  // Candidate order, not completion order, keeps the evaluation below deterministic.
+  const observations = (yield* Ref.get(completed))
+    .toSorted((a, b) => a.index - b.index)
+    .map(({ entry }) => entry);
 
   const latestProject = yield* projects
     .get(input.projectId)
@@ -204,9 +224,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
   );
   const now = yield* Clock.currentTimeMillis;
   const members = [];
-  for (const entry of observations.value) {
-    if (!entry) continue;
-    const { instance, snapshot, observation } = entry;
+  for (const { instance, snapshot, observation } of observations) {
     if (
       !projectEnabled(instance.instanceId, settings) ||
       !Object.is(registry.getCatalogSource(instance.instanceId), instance)
@@ -244,6 +262,19 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
   }
 
   const winner = chooseAccount(driver, members, now);
+  if (deadlineReached) {
+    // A candidate that never answered might have had allowance, so an absent or merely
+    // unknown allowance among the answers is not evidence that no account qualifies.
+    const selected =
+      "instanceId" in winner
+        ? members.find((member) => member.instanceId === winner.instanceId)
+        : undefined;
+    if (selected?.allowance.status !== "eligible") return yield* verificationUnavailable();
+    yield* Effect.logWarning(
+      "Auto account routing chose among completed verified observations after its deadline",
+      { completed: observations.length, candidates: candidates.length },
+    );
+  }
   if ("instanceId" in winner) {
     const selected = members.find((member) => member.instanceId === winner.instanceId);
     if (selected === undefined) return yield* verificationUnavailable();

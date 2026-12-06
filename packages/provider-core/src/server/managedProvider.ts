@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 import * as Semaphore from "effect/Semaphore";
 
 import * as ProviderHost from "./ProviderHost.ts";
+import { nextIdentityEpoch, probeConfirmsAccount } from "./jones/usageIdentityFence.ts";
 import {
   applyUsageLimitsUpdate,
   makeUsageLimits,
@@ -30,6 +31,9 @@ interface ProviderSnapshotState {
   // null preserves an explicitly cleared plan across probes and enrichment.
   readonly usageAuthLabel: string | null | undefined;
   readonly checked: boolean;
+  // Grows whenever a published snapshot changes the account identity, so a probe that began
+  // before such a snapshot can tell it was superseded.
+  readonly identityEpoch: number;
 }
 
 function withUsageLimits(
@@ -129,6 +133,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     enrichmentGeneration: 0,
     usageAuthLabel: undefined,
     checked: false,
+    identityEpoch: 0,
   });
   const settingsRef = yield* Ref.make(initialSettings);
   const recheckPendingRef = yield* Ref.make(false);
@@ -157,7 +162,14 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       if (Equal.equals(state.snapshot, merged)) {
         return [null, state] as const;
       }
-      return [merged, { ...state, snapshot: merged }] as const;
+      return [
+        merged,
+        {
+          ...state,
+          snapshot: merged,
+          identityEpoch: nextIdentityEpoch(state.identityEpoch, state.snapshot, merged),
+        },
+      ] as const;
     });
     if (snapshotToPublish === null) {
       return;
@@ -287,7 +299,13 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
           : usageSnapshot;
         return [
           { snapshot, generation },
-          { snapshot, enrichmentGeneration: generation, usageAuthLabel, checked: true },
+          {
+            snapshot,
+            enrichmentGeneration: generation,
+            usageAuthLabel,
+            checked: true,
+            identityEpoch: nextIdentityEpoch(state.identityEpoch, state.snapshot, snapshot),
+          },
         ] as const;
       },
     );
@@ -364,7 +382,7 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
   const applyUsageLimitsProbe = Effect.fn("ManagedServerProvider.applyUsageLimitsProbe")(function* (
     checkUsageLimits: Effect.Effect<UsageLimitsProbeResult>,
   ) {
-    const { snapshot: before } = yield* Ref.get(snapshotStateRef);
+    const { snapshot: before, identityEpoch: epochBefore } = yield* Ref.get(snapshotStateRef);
     if (!canRefreshUsage(before)) return;
     const { usageLimits: probed, auth: probedAuth } = unpackUsageLimitsProbe(
       yield* checkUsageLimits,
@@ -372,6 +390,15 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
     if (probed === undefined) return;
     const next = yield* Ref.modify(snapshotStateRef, (state) => {
       if (!state.snapshot.enabled || state.snapshot.auth.status === "unauthenticated") {
+        return [null, state] as const;
+      }
+      // A snapshot that changed the account identity since this probe began may be newer than
+      // the account the probe read. Publish only if the probe itself names the current account;
+      // a probe that began, or ended, without a complete identity cannot be matched to it.
+      if (
+        state.identityEpoch !== epochBefore &&
+        !probeConfirmsAccount(state.snapshot.auth, probedAuth)
+      ) {
         return [null, state] as const;
       }
       const differs = (a: string | undefined, b: string | undefined) =>
@@ -429,7 +456,16 @@ export const makeManagedServerProvider = Effect.fn("makeManagedServerProvider")(
       }
       // Enrichment still running for the previous account must not republish its auth.
       const enrichmentGeneration = state.enrichmentGeneration + (probedSwitched ? 1 : 0);
-      return [snapshot, { ...state, snapshot, usageAuthLabel, enrichmentGeneration }] as const;
+      return [
+        snapshot,
+        {
+          ...state,
+          snapshot,
+          usageAuthLabel,
+          enrichmentGeneration,
+          identityEpoch: nextIdentityEpoch(state.identityEpoch, state.snapshot, snapshot),
+        },
+      ] as const;
     });
     if (next !== null) {
       yield* PubSub.publish(changesPubSub, next);
