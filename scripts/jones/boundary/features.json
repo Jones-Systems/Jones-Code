@@ -1325,7 +1325,7 @@
     {
       "id": "pi-prompt-acknowledgments",
       "tests": ["packages/provider-pi/src/server/adapter.test.ts"],
-      "scope": "Pi's shared adapter carries idle evidence and dispatches a bounded acknowledgment confirmation probe. The Jones tracker retires missing offers and releases the start barrier without resending. The existing adapter suite registers the Jones regression cases against its fake Pi process."
+      "scope": "Pi's shared adapter passes live native events and idle probe results to the Jones tracker and schedules the follow-up probes it asks for. The tracker completes an unacknowledged turn only after a run started or a user message was read after the offer and Pi stayed idle through a grace period. Offers without that evidence get a 30-second window, restarted when a dialog resolves; busy replies without a run are rechecked within it. An expired window or exhausted state probes fail the turn once. Retired offers are never resent, and the start barrier is released. The existing adapter suite registers the Jones regression cases against its fake Pi process."
     },
     {
       "id": "provider-recovery-delivery",

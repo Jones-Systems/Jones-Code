@@ -2320,7 +2320,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         turn: ActivePiTurn,
         settleAfterAgentActivity = false,
         attempt = 1,
-        confirmPromptAcknowledgments = false,
+        // A follow-up probe while a prompt acknowledgment is missing.
+        reconciliation: {
+          readonly confirm: boolean;
+          readonly delay: Duration.Duration;
+        } | null = null,
       ) {
         const providerTurnId = turn.providerTurn.id;
         const settleProbeGeneration = turn.settleProbeGeneration;
@@ -2329,14 +2333,14 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         // A joined wake can settle while the user's separately offered prompt is still starting.
         const awaitingJoinedPrompt =
           turn.adoptedWake && promptAcknowledgments.hasPending(providerTurnId, "turn_start");
-        const delayProbe = attempt === 1 && (confirmPromptAcknowledgments || awaitingJoinedPrompt);
+        const delayProbe = attempt === 1 && (reconciliation !== null || awaitingJoinedPrompt);
         const probeEvent = {
           type: "t3.settle_probe",
           providerTurnId,
           settleAfterAgentActivity,
           settleProbeGeneration,
           awaitingPromptAck,
-          confirmPromptAcknowledgments,
+          confirmPromptAcknowledgments: reconciliation?.confirm === true,
           attempt,
         };
         const probe = Effect.suspend(() => {
@@ -2344,7 +2348,6 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             delayProbe &&
             (threadState?.activeTurn !== turn ||
               turn.settleProbeGeneration !== settleProbeGeneration ||
-              turn.interrupted ||
               stopRequested ||
               !promptAcknowledgments.hasPending(
                 providerTurnId,
@@ -2364,9 +2367,8 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         const delay =
           attempt > 1
             ? SETTLE_PROBE_RETRY_DELAY
-            : delayProbe
-              ? PI_PROMPT_ACK_SETTLEMENT_GRACE
-              : null;
+            : (reconciliation?.delay ??
+              (awaitingJoinedPrompt ? PI_PROMPT_ACK_SETTLEMENT_GRACE : null));
         yield* (delay === null ? probe : probe.pipe(Effect.delay(delay))).pipe(
           Effect.forkIn(scope),
         );
@@ -2375,6 +2377,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
       // Called after the last blocking dialog is released while settlement is pending.
       const resumeIdleSettlement = Effect.fnUntraced(function* (turn: ActivePiTurn | null) {
         if (turn?.settleWhenIdle !== true || pendingPrompts.size !== 0 || nativeCompacting) return;
+        promptAcknowledgments.restartReconciliation(turn.providerTurn.id);
         turn.settleProbeGeneration += 1;
         yield* scheduleSettleProbe(turn, true);
       });
@@ -2911,7 +2914,6 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               turn.providerTurn.id !== event["providerTurnId"] ||
               turn.settleProbeGeneration !== event["settleProbeGeneration"] ||
               (!settleAfterAgentActivity && turn.sawAgentActivity) ||
-              turn.interrupted ||
               stopRequested ||
               turn.activeCompaction !== null ||
               nativeCompacting
@@ -2941,14 +2943,40 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
                   turn,
                   settleAfterAgentActivity,
                   attempt + 1,
-                  confirmPromptAcknowledgments,
+                  confirmPromptAcknowledgments
+                    ? { confirm: true, delay: SETTLE_PROBE_RETRY_DELAY }
+                    : null,
                 );
                 return;
               }
               if (settleAfterAgentActivity) {
                 stopRequested = true;
                 yield* connection.terminate;
+                return;
               }
+              // Without native work to stop, release the turn rather than wait on an ACK forever.
+              turn.failure ??= yield* promptAcknowledgments.retireUnreachable(turn.providerTurn.id);
+              if (state !== null) yield* finalizeTurn(state, false, "local_failure");
+              return;
+            }
+            if (pendingPromptAck) {
+              const reconciliation = yield* promptAcknowledgments.reconcile(
+                turn.providerTurn.id,
+                data,
+                confirmPromptAcknowledgments,
+              );
+              if (reconciliation._tag === "await_native_settle") return;
+              if (reconciliation._tag === "probe_again") {
+                turn.settleWhenIdle = true;
+                turn.settleProbeGeneration += 1;
+                yield* scheduleSettleProbe(turn, true, 1, reconciliation);
+                return;
+              }
+              if (reconciliation._tag === "fail") turn.failure ??= reconciliation.failure;
+              turn.settleWhenIdle = false;
+              if (state === null) return;
+              adoptLiveSessionFile(state, data);
+              yield* finalizeTurn(state);
               return;
             }
             if (
@@ -2956,17 +2984,6 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               recordField(data, "isCompacting") !== true &&
               (recordNumber(data, "pendingMessageCount") ?? 0) === 0
             ) {
-              if (pendingPromptAck && recordField(data, "isStreaming") !== false) return;
-              const action = yield* promptAcknowledgments.reconcileIdle(
-                turn.providerTurn.id,
-                confirmPromptAcknowledgments,
-              );
-              if (action === "confirm_after_grace") {
-                turn.settleWhenIdle = true;
-                turn.settleProbeGeneration += 1;
-                yield* scheduleSettleProbe(turn, true, 1, true);
-                return;
-              }
               turn.settleWhenIdle = false;
               if (state === null) return;
               adoptLiveSessionFile(state, data);
@@ -2998,6 +3015,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             Effect.gen(function* () {
               // Tracked here rather than in handleSessionEvent, which also
               // replays buffered wake events after they were observed.
+              promptAcknowledgments.observeNativeEvent(event);
               if (event["type"] === "compaction_start") nativeCompacting = true;
               if (event["type"] === "compaction_end") {
                 nativeCompacting = false;
