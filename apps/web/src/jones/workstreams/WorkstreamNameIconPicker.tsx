@@ -96,11 +96,7 @@ export function WorkstreamNameIconMenu({
                 </MenuSubTrigger>
                 <MenuSubPopup className="max-w-[min(20rem,var(--available-width))]">
                   {overflow.map((project) => (
-                    <MenuRadioItem
-                      key={project.projectKey}
-                      value={project.projectKey}
-                      closeOnClick
-                    >
+                    <MenuRadioItem key={project.projectKey} value={project.projectKey} closeOnClick>
                       <span className="flex items-center justify-between gap-3">
                         <ProjectLabel project={project} />
                         <MenuRadioItemIndicator />

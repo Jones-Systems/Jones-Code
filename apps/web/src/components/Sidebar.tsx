@@ -195,10 +195,7 @@ import {
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
-import {
-  groupPreferenceIds,
-  mergeVisibleOrder,
-} from "../jones/presentationOrder/projectOrder";
+import { groupPreferenceIds, mergeVisibleOrder } from "../jones/presentationOrder/projectOrder";
 import {
   HiddenProjectsSection,
   PinnedProjectsDndProvider,

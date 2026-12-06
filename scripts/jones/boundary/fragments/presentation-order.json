@@ -8,9 +8,17 @@
     "apps/web/src/jones/presentationOrder/environmentOrder.test.ts",
     "apps/web/src/jones/presentationOrder/environmentOrder.ts",
     "apps/web/src/jones/presentationOrder/projectOrder.test.ts",
-    "apps/web/src/jones/presentationOrder/projectOrder.ts"
+    "apps/web/src/jones/presentationOrder/projectOrder.ts",
+    "apps/web/src/jones/projects/ProjectScopePopoverControls.tsx"
   ],
-  "hookPaths": [],
+  "hookPaths": [
+    "apps/web/src/components/ProjectComboboxRow.tsx",
+    "apps/web/src/components/chat/useHandoffProject.tsx",
+    "apps/web/src/components/issue/IssuesPage.tsx",
+    "apps/web/src/components/settings/IssueTrackerSettings.tsx",
+    "apps/web/src/components/settings/useSettingsProjectGroups.ts",
+    "apps/web/src/hooks/useProjectGroupUpdate.ts"
+  ],
   "tombstones": ["apps/web/src/components/LegacySidebar.tsx"],
   "allowedImports": [
     {
@@ -24,6 +32,18 @@
     {
       "from": "apps/web/src/components/CommandPalette.tsx",
       "to": "apps/web/src/jones/presentationOrder/environmentOrder.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/presentationOrder/projectOrder.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/projects/ProjectScopePopoverControls.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/useSettingsProjectGroups.ts",
+      "to": "apps/web/src/jones/presentationOrder/projectOrder.ts"
     }
   ]
 }

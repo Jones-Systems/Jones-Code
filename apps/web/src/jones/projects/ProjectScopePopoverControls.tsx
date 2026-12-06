@@ -95,7 +95,6 @@ export function SortablePinnedProjectRow({
   const dragHandle = (
     <button
       type="button"
-      tabIndex={-1}
       aria-label={`Drag to reorder ${name}`}
       title={`Drag to reorder ${name}`}
       className={cn(
@@ -108,6 +107,7 @@ export function SortablePinnedProjectRow({
       }}
       {...attributes}
       {...listeners}
+      tabIndex={-1}
     >
       <EllipsisVerticalIcon className="size-3.5" aria-hidden />
     </button>
