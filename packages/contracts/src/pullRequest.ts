@@ -13,9 +13,7 @@ import {
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
-import { SourceControlProviderKind } from "./sourceControl.ts";
-import { PullRequestCheckObservation } from "./jones/pullRequestCheckObservation.ts";
-export { PullRequestCheckObservation } from "./jones/pullRequestCheckObservation.ts";
+import { SourceControlFailureReason, SourceControlProviderKind } from "./sourceControl.ts";
 
 export const PullRequestInvolvement = Schema.Literals(["all", "reviewing", "authored"]);
 export type PullRequestInvolvement = typeof PullRequestInvolvement.Type;
@@ -192,7 +190,7 @@ export type PullRequestThreadComment = typeof PullRequestThreadComment.Type;
 
 export const PullRequestReviewThread = Schema.Struct({
   id: TrimmedNonEmptyString,
-  path: TrimmedNonEmptyString,
+  path: Schema.NonEmptyString,
   line: Schema.NullOr(PositiveInt),
   side: PullRequestDiffSide,
   isResolved: Schema.Boolean,
@@ -438,6 +436,7 @@ export const PullRequestListProjectError = Schema.Struct({
   projectId: ProjectId,
   projectTitle: TrimmedNonEmptyString,
   message: TrimmedNonEmptyString,
+  reason: Schema.optional(SourceControlFailureReason),
 });
 export type PullRequestListProjectError = typeof PullRequestListProjectError.Type;
 

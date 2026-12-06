@@ -1,64 +1,4 @@
-import { isWriterRetirementWaitExpired } from "../jones/providerRetirement/admissionWait.ts";
-import { withStartFailureDiagnostic } from "../jones/provider/startFailureDiagnostics.ts";
-import { retryPrePromptStartRefusalOnce } from "../jones/provider/prePromptStartRetry.ts";
-import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
-import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
-import * as PlannedUpdateContinuity from "../jones/updates/PlannedUpdateContinuityService.ts";
-import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
-import * as ProviderSwitchService from "./ProviderSwitchService.ts";
-import {
-  CurrentEffectClaim,
-  EffectClaimLost,
-  findEffectClaimLost,
-  guardClaim,
-} from "../jones/workspaceLifecycle/ActiveEffectClaim.ts";
-import { WorkspaceLifecycle as WorkspaceLifecycleService } from "../jones/workspaceLifecycle/WorkspaceLifecycle.ts";
-import { withOperation } from "../jones/workspaceLifecycle/NativeOperation.ts";
-import * as WorkspaceLifecycle from "../jones/workspaceLifecycle/NativeBoundary.ts";
-import { findProviderControlOutcomeUnknown } from "@t3tools/provider-core/server/jones/providerControlOutcome";
-import { appFailureCodeFromCause } from "../jones/orchestration/appFailureReason.ts";
-import { findSteerFailure } from "../jones/orchestration/LateSteer.ts";
-import * as PreSessionFailure from "../jones/workspaceRecreation/PreSessionFailure.ts";
-import * as CheckoutRecreation from "../jones/workspaceRecreation/Runtime.ts";
-import * as CheckoutRecovery from "../jones/workspaceRecreation/Recovery.ts";
-import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
-import { buildUserInputRequestRecord } from "../jones/orchestration/userInputRequestRecord.ts";
-import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
-import * as TaskContinuationStore from "../jones/taskContinuation/TaskContinuationStore.ts";
-import { requirementFor, loadedSessionMatches } from "../jones/taskContinuation/guard.ts";
-import {
-  ExecutionSessionRevalidationError,
-  ExecutionSessionRevalidationUnavailableError,
-  prepareExecutionSession,
-} from "../jones/threadConfiguration/prepareExecutionSession.ts";
-import { isWorkModeKeepWarm, workModeProviderPrompt } from "../jones/provider/workModePrompt.ts";
-import { continuationPrompt } from "../jones/updates/continuationPrompt.ts";
-import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import * as NativeProvider from "../jones/nativeCreation/NativeCreationProviderGuard.ts";
-import type { NativeCreationWholeOperationEvidence } from "../jones/nativeCreation/NativeCreationExecutionTypes.ts";
-import * as StartRefusals from "../jones/startRefusal/Store.ts";
-import * as RestartPreparation from "../jones/orchestration/RestartPreparation.ts";
-import * as StartAdmission from "../jones/provider/StartAdmission.ts";
-import { RequiredNativeSession } from "../jones/taskContinuation/requiredNativeSession.ts";
-import * as GoalContinuity from "../jones/goals/continuity/GoalContinuity.ts";
-import {
-  continuityAdmissionRefusal,
-  continuityRecoveryCapability,
-} from "../jones/goals/continuity/admission.ts";
-import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as ControlAdmission from "../jones/orchestration/ControlAdmission.ts";
-import { nativeConversationMustBePreserved } from "../jones/goals/preserveGoalConversation.ts";
-import { startFailureCauseMessage } from "../jones/provider/startFailureMessage.ts";
-import {
-  CodexPendingStartStop,
-  CodexQueuedStartStop,
-} from "../jones/provider/codex/CodexLateStartRecovery.ts";
-import {
-  CodexInlineHistoryStart,
-  codexUnconfirmedStoppedRuns,
-  makeCodexHistoryDeliveryPersistence,
-  promptWasNotApplied,
-} from "../jones/provider/codex/HistoryDeliveryOutcome.ts";
+import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import {
   modelSelectionsEqual,
@@ -166,7 +106,7 @@ import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
-  cohortWasStopped,
+  stoppedRunIdsOnProviderThread,
   pendingStoppedDelegatedTasks,
   restartCancelledBackgroundWorkNote,
   stoppedDelegatedTasksNote,
@@ -201,7 +141,7 @@ const NON_COMPLETING_TERMINAL_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["stat
   "rolled_back",
 ]);
 
-export function abandonedProviderTurns(
+function abandonedProviderTurns(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "attempts" | "providerTurns">,
   run: Pick<OrchestrationV2Run, "ordinal">,
   providerThreadId: OrchestrationV2ProviderThread["id"],
@@ -1009,9 +949,31 @@ export const layer: Layer.Layer<
           .filter((transfer) => transfer.type === "subagent_result")
           .map((transfer) => transfer.id),
       );
+      const forkTransferIds = new Set(
+        projection.contextTransfers
+          .filter(
+            (transfer) => transfer.type === "fork" && transfer.targetThreadId === input.threadId,
+          )
+          .map((transfer) => transfer.id),
+      );
+      const contextBoundary = contextBoundaryOrdinal(projection);
+      // Rewinding a fork to its start can swap in an empty native session, losing the turn that
+      // carried the source thread's history. Delivery skips a session that already holds it, and
+      // a later fresh-context run starts without it.
+      const isForkHistoryOfRewoundRun = (handoff: OrchestrationV2ContextHandoff) =>
+        run.freshContext !== true &&
+        handoff.transferId != null &&
+        forkTransferIds.has(handoff.transferId) &&
+        projection.runs.some(
+          (source) =>
+            source.id === handoff.targetRunId &&
+            source.status === "rolled_back" &&
+            source.ordinal >= contextBoundary,
+        );
       const isPendingForRun = (handoff: OrchestrationV2ContextHandoff, anyProviderThread = false) =>
         handoff.status === "ready" &&
         (handoff.targetRunId === run.id ||
+          isForkHistoryOfRewoundRun(handoff) ||
           ((anyProviderThread || handoff.toProviderThreadId === run.providerThreadId) &&
             projection.runs.some(
               (source) =>
@@ -1577,6 +1539,7 @@ export const layer: Layer.Layer<
           readonly title: string;
           readonly error: Error;
           readonly message?: string;
+          readonly code?: string;
         }) {
           // Jones: a run-state read that could not complete and a real selection
           // change keep their receiving copy and reader-admission failure code.
@@ -1608,28 +1571,13 @@ export const layer: Layer.Layer<
             itemProviderThreadId: providerThread.id,
             item: {
               type: "error",
-              title:
-                unavailable !== undefined
-                  ? "Provider start could not verify its run state"
-                  : changed
-                    ? "Provider selection changed before opening"
-                    : failed.title,
-              failure:
-                unavailable !== undefined
-                  ? makeProviderFailure({
-                      class: "unknown",
-                      code: appFailureCodeFromCause(unavailable),
-                      retryable: true,
-                      message: unavailable.message,
-                    })
-                  : withStartFailureDiagnostic(
-                      makeProviderFailure({
-                        cause: failed.error,
-                        message: failed.message ?? startFailureMessage(failed.error),
-                        class: "provider_error",
-                      }),
-                      failed.error,
-                    ),
+              title: failed.title,
+              failure: makeProviderFailure({
+                cause: failed.error,
+                message: failed.message ?? startFailureMessage(failed.error),
+                class: "provider_error",
+                code: failed.code,
+              }),
             },
           });
           if (terminalStartFailure(failed.error)) return yield* Effect.fail(failed.error);
@@ -2173,54 +2121,60 @@ export const layer: Layer.Layer<
       );
       if (recreateResult._tag === "Failure") {
         if (input.willRetry === true) return yield* recreateResult.failure;
+        const { worktreePath } = projection.thread;
+        // Git can refuse the checkout, e.g. while the branch is checked out in the project folder.
+        // A folder still missing gets the same recovery as one the provider finds missing.
+        const stillMissing =
+          worktreePath !== null &&
+          !(yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => true)));
         yield* settleStartFailure({
           signal: "worktree-recreate-failure",
           title: "Couldn't recreate thread workspace",
           error: recreateResult.failure,
-          message: recreateResult.failure.message,
+          ...(stillMissing
+            ? { code: WORKSPACE_MISSING_ERROR_CODE, message: missingWorkspaceMessage(worktreePath) }
+            : { message: recreateResult.failure.message }),
         });
         return;
       }
-      const recreatedBeforeDispatch =
-        input.nativeCreationGuard === undefined
-          ? yield* worktreeRestore.takeRecreated(projection.thread.id)
-          : undefined;
+      if (recreateResult.success !== undefined)
+        yield* worktreeRestore.markSetupPending(recreateResult.success.worktreePath);
       const recreated =
-        recreateResult.success ??
-        (recreatedBeforeDispatch?.worktreePath === projection.thread.worktreePath
-          ? recreatedBeforeDispatch
-          : undefined);
+        recreateResult.success ?? (yield* worktreeRestore.pendingSetup(projection.thread));
       if (recreated !== undefined) {
         const { project, worktreePath } = recreated;
         // Opening the setup terminal takes its own workspace lease.
         return {
           worktreeSetup: Effect.gen(function* () {
-            yield* assertAdmission(providerThread);
-            yield* captureProvenance({
-              threadId: input.threadId,
-              reason: "recreate",
-              createdBy: "system",
-              runId,
-            });
-            const setup = Effect.gen(function* () {
-              const script = yield* setupScripts.runForThread({
-                threadId: projection.thread.id,
-                projectId: project.id,
-                projectCwd: project.workspaceRoot,
+            const setupResult = yield* Effect.result(
+              worktreeRestore.runSetupOnce(
                 worktreePath,
-                project,
-                observeCompletion: {},
-              });
-              if (script.status !== "started" || !script.completion) return;
-              if (script.async) {
-                yield* script.completion.pipe(Effect.forkDetach);
-              } else {
-                const { exitCode } = yield* script.completion;
-                if (exitCode !== 0)
-                  return yield* new WorktreeSetupScriptFailedError({ worktreePath, exitCode });
-              }
-            });
-            const setupResult = yield* guardClaim(Effect.result(setup));
+                Effect.gen(function* () {
+                  const setup = yield* setupScripts.runForThread({
+                    threadId: projection.thread.id,
+                    projectId: project.id,
+                    projectCwd: project.workspaceRoot,
+                    worktreePath,
+                    project,
+                    observeCompletion: {},
+                  });
+                  if (setup.status === "started" && setup.completion) {
+                    if (setup.async) {
+                      yield* setup.completion.pipe(Effect.forkDetach);
+                    } else {
+                      const { exitCode } = yield* setup.completion;
+                      if (exitCode !== 0)
+                        return yield* new WorktreeSetupScriptFailedError({
+                          worktreePath,
+                          exitCode,
+                        });
+                    }
+                  }
+                  yield* worktreeRestore.setupDone(worktreePath);
+                }),
+                { recreated: recreateResult.success !== undefined },
+              ),
+            );
             if (setupResult._tag === "Failure") {
               yield* settleStartFailure({
                 signal: "worktree-setup-failure",
@@ -2631,44 +2585,25 @@ export const layer: Layer.Layer<
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
       const sessionResult = yield* Effect.result(
-        keepWarm && !plannedWorkResume
-          ? providerSessions.get(providerSessionId).pipe(
-              Effect.flatMap((live) =>
-                Option.isSome(live) && providerThread.nativeThreadRef !== null
-                  ? Effect.succeed(live.value)
-                  : Effect.fail(
-                      new ProviderSessionManager.ProviderSessionOpenError({
-                        instanceId: run.providerInstanceId,
-                        providerSessionId,
-                        cause: "Keep-warm requires the existing live provider conversation.",
-                      }),
-                    ),
-              ),
-            )
-          : providerSessions.open({
-              threadId: projection.thread.id,
-              providerSessionId,
-              revalidateStartAdmission: admitOpen(),
-              ...(capturedAdmission.nativeCreationGuard === undefined
-                ? {}
-                : {
-                    nativeCreationGuard: capturedAdmission.nativeCreationGuard,
-                  }),
-              modelSelection: run.modelSelection,
-              runtimePolicy: resolvedRuntimePolicy,
-              ...(existingSessionProjection === undefined
-                ? {}
-                : { resumeFromSession: existingSessionProjection }),
-              ...(providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread
-                ? {}
-                : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
-              ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
-                ? {}
-                : {
-                    initialProviderItemIdentityVersion:
-                      providerThread.nativeMetadata.itemIdentityVersion,
-                  }),
-            }),
+        providerSessions.open({
+          threadId: projection.thread.id,
+          providerSessionId,
+          modelSelection: run.modelSelection,
+          runtimePolicy: resolvedRuntimePolicy,
+          expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
+          ...(existingSessionProjection === undefined
+            ? {}
+            : { resumeFromSession: existingSessionProjection }),
+          ...(providerThread.nativeThreadRef?.nativeId == null || brokenNativeThread
+            ? {}
+            : { initialNativeThreadId: providerThread.nativeThreadRef.nativeId }),
+          ...(providerThread.nativeMetadata?.itemIdentityVersion === undefined
+            ? {}
+            : {
+                initialProviderItemIdentityVersion:
+                  providerThread.nativeMetadata.itemIdentityVersion,
+              }),
+        }),
       );
       if (sessionResult._tag === "Failure") {
         const failure = sessionResult.failure;
@@ -2676,17 +2611,15 @@ export const layer: Layer.Layer<
           "cause" in failure &&
           isProviderAdapterOpenSessionError(failure.cause) &&
           failure.cause.requiresSignIn === true;
-        if (
-          input.willRetry === true &&
-          !requiresSignIn &&
-          findSteerFailure(failure) === undefined &&
-          !terminalStartFailure(failure)
-        )
-          return yield* failure;
+        const workspaceMissing = failure._tag === "ProviderWorkspaceMissingError";
+        if (input.willRetry === true && !requiresSignIn && !workspaceMissing) return yield* failure;
         yield* settleStartFailure({
           signal: "provider-session-open-failure",
           title: "Provider session failed to open",
-          error: sessionResult.failure,
+          error: failure,
+          ...(workspaceMissing
+            ? { code: WORKSPACE_MISSING_ERROR_CODE, message: failure.message }
+            : {}),
         });
         return;
       }
@@ -2795,11 +2728,7 @@ export const layer: Layer.Layer<
       });
       // The turn start context omits settled tasks, so read them only after a Stop disposed some.
       // A failed read fails the start: a turn that ran without the note would count as telling it.
-      const stoppedRunIds = projection.runs
-        .filter(
-          (source) => source.providerThreadId === run.providerThreadId && cohortWasStopped(source),
-        )
-        .map((source) => source.id);
+      const stoppedRunIds = stoppedRunIdsOnProviderThread(projection.runs, run.providerThreadId);
       const stoppedTasks =
         stoppedRunIds.length === 0 || compactionMessageIds().has(run.userMessageId)
           ? []
@@ -3338,6 +3267,11 @@ export const layer: Layer.Layer<
                 )
                 .map((attempt) => attempt.id),
             );
+            const sourceMessage = (yield* projectionStore.getThreadRecords(
+              nativeForkTransfer.sourceThreadId,
+              ["messages"],
+              { messageIds: [sourceRun.userMessageId] },
+            )).messages.find((message) => message.id === sourceRun.userMessageId);
             const forked = yield* Effect.result(
               session
                 .forkThread({
@@ -3364,6 +3298,14 @@ export const layer: Layer.Layer<
                     },
                   }),
                 ),
+                targetThreadId: projection.thread.id,
+                modelSelection: run.modelSelection,
+                runtimePolicy: resolvedRuntimePolicy,
+                ...(sourceProviderTurn === undefined
+                  ? {}
+                  : { providerTurnId: sourceProviderTurn.id }),
+                ...(sourceMessage === undefined ? {} : { message: sourceMessage }),
+              }),
             );
             if (forked._tag === "Success") {
               yield* validateForkLoad(forked.success, false);

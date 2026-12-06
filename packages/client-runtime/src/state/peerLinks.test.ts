@@ -1,8 +1,21 @@
 import { EnvironmentId, type PeerLinkSummary } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
-
-import { peerLinkHealth } from "./peerLinks.ts";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { TestClock } from "effect/testing";
+import { EnvironmentRegistry } from "../connection/registry.ts";
+import { EnvironmentSupervisor } from "../connection/supervisor.ts";
+import type { LinkedThreadView } from "../linkedThread.ts";
+import type { RpcSession } from "../rpc/session.ts";
+import { v2MessageRow, v2Projection, v2ThreadId } from "./orchestrationV2TestFixtures.ts";
+import { createPeerLinkEnvironmentAtoms, linkThroughRoutes } from "./peerLinks.ts";
 
 const now = DateTime.makeUnsafe("2026-10-06T12:00:00.000Z");
 const link = (overrides: Partial<PeerLinkSummary>): PeerLinkSummary => ({

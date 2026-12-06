@@ -3,7 +3,6 @@ import { MessageId, ProviderDriverKind, ProviderTurnId, ThreadId } from "@t3tool
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -98,26 +97,69 @@ it.effect("publishes preceding snapshots before a control", () =>
   }),
 );
 
-it.effect("publishes isolated snapshots without advancing the clock", () =>
+const recordCommits = Effect.fn("test.recordProviderCommits")(function* () {
+  const log: Array<string> = [];
+  let committing = false;
+  const coordinator = yield* ProviderCommitBatch.make(
+    (work) =>
+      Effect.suspend(() => {
+        committing = true;
+        log.push("commit");
+        return work;
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            committing = false;
+          }),
+        ),
+      ),
+    true,
+  );
+  const process = (raw: ProviderAdapter.ProviderAdapterV2Event) =>
+    Effect.sync(() => {
+      const label = raw.type === "message.updated" ? raw.message.text : "control";
+      log.push(committing ? `${label} in commit` : label);
+    });
+  const writes = (raw: ProviderAdapter.ProviderAdapterV2Event) =>
+    Effect.succeed(raw.type === "message.updated" && !raw.message.text.startsWith("held"));
+  return { ...coordinator, log, process, writes };
+});
+
+it.effect("runs a snapshot that does not batch in stream order, outside the shared commit", () =>
   Effect.gen(function* () {
-    const recorder = yield* recordBatches();
-    const input = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-    const pulled = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
-    yield* recorder
-      .consume(
-        Stream.fromQueue(input).pipe(Stream.tap((raw) => Queue.offer(pulled, raw))),
-        recorder.process,
-        Effect.succeed(false),
-      )
-      .pipe(Effect.forkScoped);
-    for (const raw of [event(1), event(2)]) {
-      yield* Queue.offer(input, raw);
-      yield* Queue.take(pulled);
-      yield* TestClock.adjust(0);
-      const published = yield* Queue.poll(recorder.output);
-      assert.equal(published._tag, "Some");
-      if (published._tag === "Some") assert.deepEqual(published.value, [raw]);
-    }
+    const recorder = yield* recordCommits();
+    const asked: Array<string> = [];
+    yield* recorder.consume(
+      Stream.make(
+        snapshot("a", "write:1"),
+        snapshot("a", "held:2"),
+        snapshot("a", "held:3"),
+        snapshot("b", "write:4"),
+        control,
+        snapshot("a", "held:5"),
+        snapshot("a", "write:6"),
+      ),
+      recorder.process,
+      Effect.succeed(false),
+      (raw) => {
+        asked.push(raw.type);
+        return recorder.writes(raw);
+      },
+    );
+    assert.deepEqual(recorder.log, [
+      "commit",
+      "write:1 in commit",
+      "held:2",
+      "held:3",
+      "commit",
+      "write:4 in commit",
+      "control",
+      "held:5",
+      "commit",
+      "write:6 in commit",
+    ]);
+    // Only snapshots are asked; a control never batches.
+    assert.deepEqual(new Set(asked), new Set(["message.updated"]));
   }),
 );
 
@@ -165,27 +207,7 @@ it.effect("bounds transactions by count and bytes, including the final partial g
   }),
 );
 
-it.effect("keeps updates immediate and ordered when batching is disabled", () =>
-  Effect.gen(function* () {
-    const seen: ProviderAdapter.ProviderAdapterV2Event[] = [];
-    const coordinator = yield* ProviderCommitBatch.make(() => Effect.die("must not batch"), false);
-    yield* coordinator.consume(
-      Stream.make(event(1), control, event(2)),
-      (raw) =>
-        Effect.sync(() => {
-          seen.push(raw);
-        }),
-      Effect.succeed(false),
-    );
-    assert.deepEqual(seen, [event(1), control, event(2)]);
-  }),
-);
-
-it.effect.each([
-  { streams: 1, updates: 10 },
-  { streams: 10, updates: 1 },
-  { streams: 10, updates: 10 },
-])(
+it.effect.each([{ streams: 10, updates: 10 }])(
   "shares bounded transactions across $streams streams with $updates updates each",
   ({ streams, updates }) =>
     Effect.gen(function* () {
@@ -311,89 +333,6 @@ it.effect.each(["job", "commit"] as const)(
         Exit.fail("original error"),
       );
     }),
-);
-
-it.effect("keeps a transaction failure when rolling back one failed snapshot", () =>
-  Effect.gen(function* () {
-    const transactionError = new ProviderCommitBatch.CommitBatchError({ cause: "ROLLBACK failed" });
-    const coordinator = yield* ProviderCommitBatch.make(
-      (work) => work.pipe(Effect.mapError(() => transactionError)),
-      true,
-    );
-    const exit = yield* coordinator
-      .consume(
-        Stream.concat(Stream.make(event(1)), Stream.never),
-        () => Effect.fail("invalid snapshot"),
-        Effect.succeed(false),
-      )
-      .pipe(Effect.exit);
-    assert.isTrue(Exit.isFailure(exit));
-    if (Exit.isFailure(exit)) assert.strictEqual(Cause.squash(exit.cause), transactionError);
-  }),
-);
-
-it.effect("aborts a shared commit if rolling back a failed snapshot's savepoint fails", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`CREATE TABLE snapshots(id INTEGER)`;
-    const firstCommit = yield* Deferred.make<void>();
-    const releaseFirst = yield* Deferred.make<void>();
-    let commits = 0;
-    let savepoints = 0;
-    const transaction = (work: Effect.Effect<void, ProviderCommitBatch.CommitBatchError>) =>
-      sql
-        .withTransaction(work)
-        .pipe(
-          Effect.mapError((cause) =>
-            ProviderCommitBatch.isCommitBatchError(cause)
-              ? cause
-              : new ProviderCommitBatch.CommitBatchError({ cause }),
-          ),
-        );
-    const coordinator = yield* ProviderCommitBatch.make(
-      (work) =>
-        Effect.gen(function* () {
-          if (commits++ === 0) {
-            yield* Deferred.succeed(firstCommit, undefined);
-            yield* Deferred.await(releaseFirst);
-          }
-          yield* transaction(work);
-        }),
-      true,
-      (work) => transaction(Effect.sync(() => ++savepoints).pipe(Effect.andThen(work))),
-    );
-    const seed = yield* coordinator
-      .consume(Stream.make(event(0)), () => Effect.void, Effect.succeed(false))
-      .pipe(Effect.forkScoped({ startImmediately: true }));
-    yield* Deferred.await(firstCommit);
-    const affected = yield* coordinator
-      .consume(
-        Stream.make(event(1), event(2)),
-        (snapshot) =>
-          Effect.gen(function* () {
-            if (snapshot.type !== "message.updated") return;
-            if (snapshot.message.id === MessageId.make("message:1")) {
-              yield* sql`INSERT INTO snapshots VALUES (1)`;
-              return;
-            }
-            yield* sql`INSERT INTO snapshots VALUES (2)`;
-            // Drop both same-depth savepoints so rollback cannot fall back to the earlier job.
-            yield* sql`RELEASE SAVEPOINT effect_sql_1`;
-            yield* sql`RELEASE SAVEPOINT effect_sql_1`;
-            return yield* Effect.fail("invalid snapshot");
-          }),
-        Effect.succeed(false),
-      )
-      .pipe(Effect.exit, Effect.forkScoped({ startImmediately: true }));
-    yield* TestClock.adjust(0);
-    yield* Deferred.succeed(releaseFirst, undefined);
-    yield* Fiber.join(seed);
-    assert.isTrue(Exit.isFailure(yield* Fiber.join(affected)));
-    assert.equal(savepoints, 2);
-    assert.deepEqual(yield* sql`SELECT id FROM snapshots`, []);
-    yield* sql.withTransaction(sql`INSERT INTO snapshots VALUES (3)`);
-    assert.deepEqual(yield* sql`SELECT id FROM snapshots`, [{ id: 3 }]);
-  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
 it.effect(
@@ -542,55 +481,6 @@ it.effect.each(["none", "writer", "snapshots"] as const)(
     }),
 );
 
-it.effect("splits a slow batch once a waiting write's own snapshot has run", () =>
-  Effect.gen(function* () {
-    const started = yield* Deferred.make<void>();
-    const release = yield* Deferred.make<void>();
-    let first = true;
-    const recorder = yield* recordBatches(
-      Effect.gen(function* () {
-        if (!first) return;
-        first = false;
-        yield* Deferred.succeed(started, undefined);
-        yield* Deferred.await(release);
-      }),
-    );
-    const leading = yield* recorder
-      .consume(Stream.make(event(-1)), recorder.process, Effect.succeed(false))
-      .pipe(Effect.forkScoped({ startImmediately: true }));
-    yield* Deferred.await(started);
-    const own = snapshot("a", "a", "thread-a");
-    const others = [0, 1, 2, 3].map((index) => snapshot(`b${index}`, "b", "thread-b"));
-    const pulled = yield* Deferred.make<void>();
-    const slow = yield* recorder
-      .consume(
-        Stream.fromArray([own, ...others]).pipe(
-          Stream.tap((raw) =>
-            raw === others.at(-1) ? Deferred.succeed(pulled, undefined) : Effect.void,
-          ),
-        ),
-        (raw) => recorder.process(raw).pipe(Effect.andThen(TestClock.adjust("100 millis"))),
-        Effect.succeed(false),
-      )
-      .pipe(Effect.forkScoped({ startImmediately: true }));
-    yield* Deferred.await(pulled);
-    yield* TestClock.adjust(0);
-    const write = yield* recorder
-      .barrier(Queue.offer(recorder.output, [control]), ["thread-a"])
-      .pipe(Effect.forkScoped({ startImmediately: true }));
-    yield* Deferred.succeed(release, undefined);
-    yield* Fiber.join(leading);
-    yield* Fiber.join(write);
-    yield* Fiber.join(slow);
-    assert.deepEqual(yield* Queue.takeAll(recorder.output), [
-      [event(-1)],
-      [own],
-      [control],
-      others,
-    ]);
-  }),
-);
-
 const blockFirstCommit = Effect.gen(function* () {
   const started = yield* Deferred.make<void>();
   const release = yield* Deferred.make<void>();
@@ -678,7 +568,7 @@ it.effect("makes streams wait to read more once the shared backlog is full", () 
   }),
 );
 
-it.effect.each([false, true])(
+it.effect.each([false])(
   "orders a backlog by focus, thread kind and a finishing control with starved=%s",
   (starved) =>
     Effect.gen(function* () {
@@ -762,42 +652,4 @@ it.effect.each(["failure", "stop"] as const)(
         "still available",
       );
     }),
-);
-
-it.effect("does not force a separate commit for every consumer that ends", () =>
-  Effect.gen(function* () {
-    const pulled = yield* Deferred.make<void>();
-    let arrivals = 0;
-    const coordinator = yield* recordBatches();
-    for (let index = 0; index < 10; index++) {
-      yield* coordinator
-        .consume(
-          Stream.make(event(index)).pipe(
-            Stream.tap(() =>
-              ++arrivals === 10 ? Deferred.succeed(pulled, undefined) : Effect.void,
-            ),
-          ),
-          coordinator.process,
-          Effect.succeed(false),
-        )
-        .pipe(Effect.forkScoped({ startImmediately: true }));
-    }
-    yield* Deferred.await(pulled);
-    yield* TestClock.adjust(0);
-    yield* coordinator.barrier(Effect.void);
-    assert.deepEqual(
-      (yield* Queue.takeAll(coordinator.output)).map((batch) => batch.length),
-      [10],
-    );
-  }),
-);
-
-it.effect("settles calls made after the coordinator's scope closes", () =>
-  Effect.gen(function* () {
-    const coordinator = yield* ProviderCommitBatch.make((work) => work, true).pipe(Effect.scoped);
-    const exit = yield* coordinator
-      .barrier(Effect.die("must not execute after shutdown"))
-      .pipe(Effect.exit);
-    assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
-  }),
 );

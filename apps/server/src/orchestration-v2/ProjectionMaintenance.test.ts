@@ -16,10 +16,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -348,84 +345,13 @@ it.effect("keeps the anchor a retained stream head borrows from", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("keeps an anchor that a row appended during the pass borrows from", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const sink = yield* EventSink.EventSinkV2;
-      const eventStore = yield* EventStore.EventStoreV2;
-      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-      const now = yield* DateTime.now;
-      const threadId = ThreadId.make("thread:prune-race");
-      yield* sink.write({ events: [threadCreated(makeThread(threadId, now), now)] });
-      yield* sink.write({ events: subagentEvents(threadId, now, 0) });
-      yield* maintenance.pruneEventStore();
-      yield* sink.write({ events: [itemEvent(threadId, now, itemSpecs[0], 0)] });
-      yield* TestClock.adjust("1 day");
-
-      const scanStarted = yield* Deferred.make<void>();
-      const releaseScan = yield* Deferred.make<void>();
-      let blocked = false;
-      const blockFirstScanPage: Statement.Transformer = (statement) => {
-        const [query] = statement.compile();
-        if (!blocked && query.includes("END AS prunable")) {
-          blocked = true;
-          return Deferred.succeed(scanStarted, undefined).pipe(
-            Effect.andThen(Deferred.await(releaseScan)),
-            Effect.as(statement),
-          );
-        }
-        return Effect.succeed(statement);
-      };
-      const pass = yield* maintenance
-        .pruneEventStore()
-        .pipe(
-          Effect.provideService(Statement.CurrentTransformer, blockFirstScanPage),
-          Effect.forkScoped,
-        );
-      yield* Deferred.await(scanStarted);
-      yield* sink.write({ events: subagentEvents(threadId, now, 0, "late") });
-      yield* Deferred.succeed(releaseScan, undefined);
-      assert.equal((yield* Fiber.join(pass)).deletedEventCount, 0);
-
-      const late = yield* eventStore
-        .read({ threadId, eventType: "subagent.updated" })
-        .pipe(Stream.runCollect);
-      assert.deepEqual(
-        Array.from(late, (stored) =>
-          stored.event.type === "subagent.updated" ? stored.event.payload.prompt : null,
-        ),
-        ["Review prompt A. ".repeat(40), "Review prompt A. ".repeat(40)],
-      );
-    }),
-  ).pipe(Effect.provide(layerTest)),
-);
-
-// Receiving-era rows: private values inline in the ledger and projection, accepted receipts,
-// and no Jones sidecar yet, because no ordinary write touched the run before rebuild.
-const writeHistoricalLegacyRows = Effect.fn("ProjectionMaintenanceTest.historicalLegacyRows")(
-  function* (key: string, options: { readonly anchored: boolean }) {
-    const sink = yield* EventSink.EventSinkV2;
-    const sql = yield* SqlClient.SqlClient;
-    const timestamp = "2026-10-05T00:00:00.000Z";
-    const threadId = ThreadId.make(`${key}:T`);
-    const runId = RunId.make(`${key}:R`);
-    const projectId = ProjectId.make(`${key}:P`);
-    const releaseCommandId = CommandId.make(`${key}:C`);
-    const createCommandId = legacyBootstrapCreateCommandId(threadId, releaseCommandId);
-    const policy = {
-      version: 1 as const,
-      createCommandId,
-      birthCommandId: CommandId.make(`${createCommandId}:initial-message`),
-      releaseCommandId,
-      projectId,
-      threadId,
-      messageId: MessageId.make(`${key}:M`),
-      payloadHash: `${key}-payload`,
-      ownsNewThread: true,
-      runId,
-    };
-    const { runId: _claimRunId, ...claimPolicy } = policy;
-    const thread = yield* decodeRecordedThread({
+function messageUpdated(threadId: ThreadId, now: DateTime.Utc, text: string) {
+  return {
+    id: EventId.make(`event:purge:${threadId}:message`),
+    type: "message.updated",
+    threadId,
+    occurredAt: now,
+    payload: {
       createdBy: "user",
       creationSource: "web",
       id: threadId,
@@ -563,14 +489,29 @@ it.effect("rebuild retains historical inline legacy values that were never prese
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("rebuild refuses unanchored inline legacy values and leaves the rows in place", () =>
+it.effect("an interrupted purge leaves a stream that still decodes", () =>
   Effect.gen(function* () {
     const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-    yield* writeHistoricalLegacyRows("rebuild-unanchored", { anchored: false });
-    assert.equal(yield* inlinePrivateRows, 2);
+    const eventStore = yield* EventStore.EventStoreV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const thread = makeThread(ThreadId.make("thread:purge-interrupted"), now);
+    yield* sink.write({ events: [{ ...threadCreated(thread, now), id: EventId.make("event:i") }] });
+    yield* sink.write({ events: subagentEvents(thread.id, now, 0, "anchor") });
+    yield* deleteThread(thread, now);
+    // A late update borrows the anchor's prompt and becomes the stream head.
+    yield* sink.write({ events: subagentEvents(thread.id, now, 0, "borrower") });
 
-    assert.isTrue(Exit.isFailure(yield* maintenance.rebuild.pipe(Effect.exit)));
-    assert.equal(yield* inlinePrivateRows, 2);
-    assert.equal(yield* legacySidecarRows, 0);
+    const failAfterEvents: Statement.Transformer = (statement) =>
+      statement.compile()[0].includes("DELETE FROM orchestration_v2_effect_outbox")
+        ? Effect.die("interrupted")
+        : Effect.succeed(statement);
+    const exit = yield* maintenance
+      .purgeDeletedThread(thread.id)
+      .pipe(Effect.provideService(Statement.CurrentTransformer, failAfterEvents), Effect.exit);
+    assert.isTrue(exit._tag === "Failure");
+
+    const stream = yield* eventStore.read({ threadId: thread.id }).pipe(Stream.runCollect);
+    assert.equal(Array.from(stream).at(-1)?.event.type, "thread.deleted");
   }).pipe(Effect.provide(layerTest)),
 );

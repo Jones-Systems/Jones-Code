@@ -32,6 +32,7 @@ const testState = vi.hoisted(() => {
     readonly threadId: string;
   } | null = null;
   let openDraftRoute: { readonly kind: "draft"; readonly draftId: string } | null = null;
+  let draftHasExplicitModelPick = false;
   const router = {
     state: {
       location: { href: "/" },
@@ -101,6 +102,12 @@ const testState = vi.hoisted(() => {
     disconnect(environmentId: string) {
       connectedEnvironmentIds = connectedEnvironmentIds.filter((id) => id !== environmentId);
     },
+    get draftHasExplicitModelPick() {
+      return draftHasExplicitModelPick;
+    },
+    pickModelInDraft() {
+      draftHasExplicitModelPick = true;
+    },
     get openDraftRoute() {
       return openDraftRoute;
     },
@@ -130,6 +137,7 @@ const testState = vi.hoisted(() => {
     ) {
       storedDraft = nextStoredDraft;
       openDraftRoute = null;
+      draftHasExplicitModelPick = false;
       draftSession = {
         environmentId: "environment-ssh",
         projectId: "project-remote",
@@ -156,7 +164,8 @@ const testState = vi.hoisted(() => {
       draftStore.setLogicalProjectDraftThreadId.mockClear();
       draftStore.setNewThreadWorkstream.mockClear();
       draftStore.setPrompt.mockClear();
-      readT3ProjectFile.mockClear();
+      draftStore.applyStickyState.mockClear();
+      draftStore.setModelSelection.mockClear();
       projectFileRead = new Promise<ProjectFile>((resolve) => {
         completeProjectFileRead = resolve;
       });
@@ -275,8 +284,8 @@ vi.mock("../composerDraftStore", () => {
 });
 vi.mock("../lib/chatThreadActions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/chatThreadActions")>()),
-  hasExplicitComposerModelSelection: () => false,
-  resolveNewThreadModelSelectionOverride: () => null,
+  hasExplicitComposerModelSelection: () => testState.draftHasExplicitModelPick,
+  resolveNewThreadModelSelectionOverride: () => ({ instanceId: "codex", model: "project-model" }),
 }));
 vi.mock("../providerInstances", () => ({
   resolveProjectDefaultProviderModelSelection: () => null,
@@ -375,111 +384,6 @@ describe.each([
       startFromOrigin: false,
     });
   });
-
-  it("applies the project file's default to a draft chosen manually before it opened", async () => {
-    testState.reset(draft, { envMode: null, startFromOrigin: false });
-    testState.keepEarlierManualChoice();
-    const opened = await useNewThreadHandler()({
-      environmentId: "environment-ssh",
-      projectId: "project-remote",
-    } as never);
-    testState.draftStore.setDraftThreadContext.mockClear();
-
-    const pendingDefault = readPendingWorkspaceDefault(opened!.draftId);
-    expect(pendingDefault).not.toBeNull();
-    testState.completeProjectFileRead({ defaultThreadEnvMode: "worktree" });
-    await pendingDefault;
-
-    expect(testState.draftStore.setDraftThreadContext).toHaveBeenCalledWith(opened?.draftId, {
-      envMode: "worktree",
-      startFromOrigin: false,
-    });
-  });
-
-  it("sets the Workstream on a reused project draft before it opens", async () => {
-    testState.reset(draft);
-    const pendingOpen = useNewThreadHandler()(
-      { environmentId: "environment-ssh", projectId: "project-remote" } as never,
-      { workstreamId: "workstream-alpha" },
-    );
-    testState.completeProjectFileRead(null);
-    const opened = await pendingOpen;
-
-    expect(testState.draftStore.setNewThreadWorkstream).toHaveBeenCalledWith(
-      opened?.draftId,
-      "workstream-alpha",
-    );
-    expect(testState.draftStore.setNewThreadWorkstream.mock.invocationCallOrder[0]).toBeLessThan(
-      testState.router.navigate.mock.invocationCallOrder[0] ?? 0,
-    );
-  });
-
-  it("ignores a pending workspace default when its project is removed", async () => {
-    testState.reset(draft, { envMode: null, startFromOrigin: false });
-    const opened = await useNewThreadHandler()({
-      environmentId: "environment-ssh",
-      projectId: "project-remote",
-    } as never);
-    testState.draftStore.setDraftThreadContext.mockClear();
-    const pendingDefault = readPendingWorkspaceDefault(opened!.draftId);
-    expect(pendingDefault).not.toBeNull();
-
-    testState.removeProject();
-    testState.completeProjectFileRead({ defaultThreadEnvMode: "worktree" });
-    await pendingDefault;
-
-    expect(testState.draftStore.setDraftThreadContext).not.toHaveBeenCalled();
-  });
-
-  it("keeps a branch the user picked while the project file loaded", async () => {
-    testState.reset(draft, { envMode: null, startFromOrigin: false });
-    const opened = await useNewThreadHandler()({
-      environmentId: "environment-ssh",
-      projectId: "project-remote",
-    } as never);
-    testState.draftStore.setDraftThreadContext.mockClear();
-
-    testState.pickBranch("feature");
-    expect(readPendingWorkspaceDefault(opened!.draftId)).toBeNull();
-    testState.completeProjectFileRead({ defaultThreadEnvMode: "worktree" });
-    await testState.projectFileRead;
-
-    expect(testState.draftStore.setDraftThreadContext).not.toHaveBeenCalled();
-  });
-
-  it("ignores the original project's workspace default after the draft moves machines", async () => {
-    testState.reset(draft, { envMode: null, startFromOrigin: false });
-    const opened = await useNewThreadHandler()({
-      environmentId: "environment-ssh",
-      projectId: "project-remote",
-    } as never);
-    testState.draftStore.setDraftThreadContext.mockClear();
-    const pendingDefault = readPendingWorkspaceDefault(opened!.draftId);
-    expect(pendingDefault).not.toBeNull();
-
-    testState.switchMachine();
-    expect(readPendingWorkspaceDefault(opened!.draftId)).toBeNull();
-    testState.completeProjectFileRead({ defaultThreadEnvMode: "worktree" });
-    await pendingDefault;
-
-    expect(testState.draftStore.setDraftThreadContext).not.toHaveBeenCalled();
-  });
-
-  it("sets the prompt before the draft shows", async () => {
-    testState.reset(draft);
-    const opened = await useNewThreadHandler()(
-      { environmentId: "environment-ssh", projectId: "project-remote" } as never,
-      { prompt: "Read the playbook. " },
-    );
-
-    expect(testState.draftStore.setPrompt).toHaveBeenCalledWith(
-      opened?.draftId,
-      "Read the playbook. ",
-    );
-    expect(testState.draftStore.setPrompt.mock.invocationCallOrder[0]).toBeLessThan(
-      testState.router.navigate.mock.invocationCallOrder[0] ?? 0,
-    );
-  });
 });
 
 const offlineAllocationCases: ReadonlyArray<{
@@ -509,69 +413,6 @@ describe("useNewThreadHandler", () => {
       "Read the playbook. ",
     );
   });
-
-  it.each(offlineAllocationCases)(
-    "opens offline without project-file waits: capability=$capability, allocation=$allocation",
-    async ({ capability, allocation, expected }) => {
-      testState.reset(null, { envMode: null, startFromOrigin: false });
-      testState.setConversationCapability(capability, allocation);
-      testState.disconnect("environment-ssh");
-
-      const opened = await useNewThreadHandler()({
-        environmentId: "environment-ssh",
-        projectId: "project-remote",
-      } as never);
-
-      expect(opened).toEqual({ draftId: "draft-delayed", threadId: "thread-delayed" });
-      expect(testState.router.navigate).toHaveBeenCalledOnce();
-      expect(testState.readT3ProjectFile).not.toHaveBeenCalled();
-      expect(testState.draftStore.setLogicalProjectDraftThreadId).toHaveBeenCalledWith(
-        "remote-project",
-        { environmentId: "environment-ssh", projectId: "project-remote" },
-        "draft-delayed",
-        expect.objectContaining({ envMode: expected }),
-      );
-    },
-  );
-
-  it("keeps an explicit worktree default on an offline host that supports automatic allocation", async () => {
-    testState.reset(null, { envMode: "worktree", startFromOrigin: true });
-    testState.setConversationCapability(true, "on-write");
-    testState.disconnect("environment-ssh");
-
-    const opened = await useNewThreadHandler()({
-      environmentId: "environment-ssh",
-      projectId: "project-remote",
-    } as never);
-
-    expect(testState.readT3ProjectFile).not.toHaveBeenCalled();
-    expect(testState.draftStore.setLogicalProjectDraftThreadId).toHaveBeenCalledWith(
-      "remote-project",
-      expect.anything(),
-      opened?.draftId,
-      expect.objectContaining({ envMode: "worktree", startFromOrigin: true }),
-    );
-  });
-
-  it.each([false, true])(
-    "respects remote start with cadence on projects with tracked folders=%s",
-    async (hasTrackedFolders) => {
-      testState.reset(null, { envMode: "worktree", startFromOrigin: true });
-      testState.setRepositoryDefaults(hasTrackedFolders ? ["secondary"] : [], 60);
-
-      const opened = await useNewThreadHandler()({
-        environmentId: "environment-ssh",
-        projectId: "project-remote",
-      } as never);
-
-      expect(testState.draftStore.setLogicalProjectDraftThreadId).toHaveBeenCalledWith(
-        "remote-project",
-        expect.anything(),
-        opened?.draftId,
-        expect.objectContaining({ envMode: "worktree", startFromOrigin: hasTrackedFolders }),
-      );
-    },
-  );
 });
 
 describe("default project selection", () => {

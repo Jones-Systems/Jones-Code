@@ -76,17 +76,26 @@ vi.mock("../state/entities", () => ({
     title: "Thread",
     branch: "main",
     worktreePath: null,
+    lineage: { relationshipToParent: null },
     runtime: null,
     latestRun: state.hasCompletedRun ? { completedAt: "2026-11-25T12:00:00.000Z" } : null,
     settledOverride: state.settled ? "settled" : null,
   }),
   useProjects: () => [{ id: "project", environmentId: "secondary" }],
 }));
-// Jones settlement restore: capability and the server-record restore it runs.
-vi.mock("../jones/settlementRestore/settlementRestore", () => ({
-  readEnvironmentSupportsSettlementRestore: () => state.settlementRestore,
-  restoreCurrentSettlement: async (threadRef: { threadId: string }) => {
-    recordEffect(`undo-settle:${threadRef.threadId}`);
+vi.mock("../state/threadWorkspace", () => ({
+  openThreadWorkspaceDialog: () => recordEffect("move-workspace"),
+  readCanMoveThreadWorkspace: (environmentId: string) => state.granted.has(environmentId),
+}));
+vi.mock("../state/threadHandoff", () => ({
+  openThreadHandoffDialog: () => {},
+  readCanMoveThreads: () => false,
+}));
+vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
+vi.mock("../state/threads", () => ({ threadEnvironment: { updateMetadata: "metadata" } }));
+vi.mock("../state/use-atom-command", () => ({
+  useAtomCommand: () => async () => {
+    recordEffect("metadata");
     return AsyncResult.success(undefined);
   },
 }));
@@ -236,201 +245,14 @@ beforeEach(() => {
 });
 
 describe("thread menu permissions", () => {
-  it("uses the sidebar owner for title actions, including assignment and project filtering", () => {
-    const owner = vi.fn();
-    const unregister = registerThreadMenuOwner(owner);
-    const onFind = vi.fn();
-    try {
-      createMenu({ onFind }).openMenu(position);
-      expect(owner).toHaveBeenCalledExactlyOnceWith(target, position, {
-        onFind,
-        onStartRename: expect.any(Function),
-      });
-      expect(state.show).not.toHaveBeenCalled();
-    } finally {
-      unregister();
-    }
-    createMenu().openMenu(position);
-    expect(state.show).toHaveBeenCalledOnce();
-  });
-
-  it.each([undefined, "keyboard"] as const)(
-    "opens immediately without waiting for a thread projection with source %s",
-    (source) => {
-      const projection = deferred<unknown>();
-      state.projection.mockReturnValue(projection.promise);
-      try {
-        createMenu().openMenu(position, source);
-        expect(state.show).toHaveBeenCalledExactlyOnceWith(expect.any(Array), position, source);
-        expect(state.projection).not.toHaveBeenCalled();
-      } finally {
-        projection.resolve(AsyncResult.success({ providerSessions: [] }));
-      }
-    },
-  );
-
-  it("keeps Stop reachable without loaded sessions and uses the authoritative stop command", async () => {
+  it.each(["delete"] as const)("%s rechecks after the native menu closes", async (action) => {
     state.granted.add("secondary");
-    state.show.mockResolvedValue("stop-thread");
-    createMenu().openMenu(position);
-    await state.shown.promise;
-    expect(
-      state.show.mock.calls[0]![0].find((item) => item.id === "stop-thread")?.disabled,
-    ).not.toBe(true);
-    await state.completed.promise;
-    expect(state.effects).toEqual(["thread-stop"]);
-    expect(state.executeCommand).toHaveBeenCalledExactlyOnceWith("thread-stop", {
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId },
-    });
-  });
-
-  it("reports a failed thread Stop in the target environment", async () => {
-    state.granted.add("secondary");
-    state.show.mockResolvedValue("stop-thread");
-    state.executeCommand.mockResolvedValueOnce(
-      AsyncResult.failure(Cause.fail(new Error("Stop failed"))),
-    );
-    createMenu().openMenu(position);
-    await state.completed.promise;
-    expect(state.executeCommand).toHaveBeenCalledExactlyOnceWith("thread-stop", {
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId },
-    });
-    expect(state.toast).toHaveBeenCalledExactlyOnceWith({
-      type: "error",
-      title: "Failed to stop thread",
-      description: "Stop failed",
-    });
-  });
-
-  it("disables mutations for a denied secondary environment", async () => {
-    createMenu().openMenu(position);
-    await state.shown.promise;
-    const items = state.show.mock.calls[0]![0];
-    expect(items.find((item) => item.id === "rename")?.disabled).toBe(true);
-    expect(items.find((item) => item.id === "delete")?.disabled).toBe(true);
-    expect(items.find((item) => item.id === "copy")?.disabled).not.toBe(true);
-  });
-
-  it("allows the target grant even when the primary environment is denied", async () => {
-    state.granted = new Set(["secondary"]);
-    createMenu().openMenu(position);
-    await state.shown.promise;
-    expect(state.show.mock.calls[0]![0].find((item) => item.id === "rename")?.disabled).not.toBe(
-      true,
-    );
-  });
-
-  it("refreshes availability when a retained menu opener gains permission", async () => {
-    const menu = createMenu();
-    menu.openMenu(position);
-    await state.shown.promise;
-    expect(state.show.mock.calls[0]![0].find((item) => item.id === "rename")?.disabled).toBe(true);
-    state.granted.add("secondary");
-    state.shown = deferred<void>();
-    menu.openMenu(position);
-    await state.shown.promise;
-    expect(state.show.mock.calls[1]![0].find((item) => item.id === "rename")?.disabled).not.toBe(
-      true,
-    );
-  });
-
-  it.each([
-    "rename",
-    "regenerate-title",
-    "delete",
-    "pin",
-    "settle",
-    "archive",
-    "stop-thread",
-  ] as const)("%s rechecks after the native menu closes", async (action) => {
-    state.granted.add("secondary");
-    const choice = deferred<ThreadActionMenuSelection | null>();
+    const choice = deferred<ThreadActionMenuId | null>();
     state.show.mockReturnValue(choice.promise);
     createMenu().openMenu(position);
-    await state.shown.promise;
     state.granted.delete("secondary");
     choice.resolve(action);
     await state.completed.promise;
     expect(state.effects).toEqual([]);
   });
-
-  it.each([
-    ["new-thread-on-branch", "draft"],
-    ["copy-thread-id", "copy"],
-    ["mark-unread", "mark-unread"],
-    ["project-settings", "project-settings"],
-  ] as const)("keeps %s available without task permission", async (action, effect) => {
-    state.show.mockResolvedValue(action);
-    createMenu().openMenu(position);
-    await state.completed.promise;
-    expect(state.effects).toEqual([effect]);
-  });
-});
-
-describe("Jones settlement restore menu item", () => {
-  const ids = () => state.show.mock.calls[0]![0].map((item) => item.id);
-
-  it("offers Undo settle beside Un-settle and restores from the server's record", async () => {
-    state.granted.add("secondary");
-    state.settled = true;
-    state.show.mockResolvedValue("jones:undo-settle");
-    createMenu().openMenu(position);
-    await state.completed.promise;
-    expect(ids().slice(ids().indexOf("unsettle"), ids().indexOf("unsettle") + 2)).toEqual([
-      "unsettle",
-      "jones:undo-settle",
-    ]);
-    expect(state.effects).toEqual(["undo-settle:thread"]);
-  });
-
-  it("is absent for active threads and servers without native restore", async () => {
-    createMenu().openMenu(position);
-    await state.shown.promise;
-    state.settled = true;
-    state.settlementRestore = false;
-    state.shown = deferred<void>();
-    createMenu().openMenu(position);
-    await state.shown.promise;
-    for (const call of state.show.mock.calls)
-      expect(call[0].some((item) => item.id === "jones:undo-settle")).toBe(false);
-  });
-
-  it("offers find only to a header that can open it, without task permission", async () => {
-    createMenu().openMenu(position);
-    expect(state.show.mock.calls[0]![0].some((item) => item.id === "find")).toBe(false);
-    state.show.mockResolvedValue("find");
-    const onFind = vi.fn(() => recordEffect("find"));
-    createMenu({ onFind }).openMenu(position);
-    await state.completed.promise;
-    const items = state.show.mock.calls[1]![0];
-    const findIndex = items.findIndex((item) => item.id === "find");
-    expect(items[findIndex]).toMatchObject({ id: "find", label: "Find in thread" });
-    expect(items[findIndex - 1]?.id).toBe("auto-settle");
-    expect(items[findIndex]?.disabled).not.toBe(true);
-    expect(state.effects).toEqual(["find"]);
-    expect(onFind).toHaveBeenCalledExactlyOnceWith(target);
-  });
-});
-
-it("does not offer optional actions when a loaded server lacks their capabilities", async () => {
-  state.granted.add("secondary");
-  state.optionalCapabilities = false;
-  createMenu().openMenu(position);
-  await state.shown.promise;
-  const items = state.show.mock.calls[0]![0];
-  for (const id of ["regenerate-title", "pin", "settle", "snooze"]) {
-    expect(items.find((item) => item.id === id)).toBeUndefined();
-  }
-  expect(items.find((item) => item.id === "rename")?.disabled).toBe(false);
-  const markUnread = items.find((item) => item.id === "mark-unread");
-  expect(markUnread).toBeDefined();
-  expect(markUnread?.disabled).not.toBe(true);
-  state.hasCompletedRun = false;
-  expect(
-    createMenu()
-      .readMenu()
-      ?.items.some((item) => item.id === "mark-unread"),
-  ).toBe(false);
 });

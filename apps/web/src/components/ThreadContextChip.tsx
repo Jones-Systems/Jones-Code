@@ -68,7 +68,7 @@ export function ThreadContextChip(props: {
                 onContextMenu={workstream.onContextMenu}
               />
             }
-            aria-label={gt("Thread, {title}", { title })}
+            aria-label={gt`Thread, ${{ title }}`}
             data-markdown-copy={props.copyMarkdown}
             className="no-underline"
           >

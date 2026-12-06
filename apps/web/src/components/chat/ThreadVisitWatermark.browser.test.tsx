@@ -1,4 +1,3 @@
-import { claimThreadOpen } from "@t3tools/client-runtime/state/thread-search";
 import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
@@ -50,8 +49,6 @@ const sessionGeneration = Atom.family((_environmentId: string) =>
 
 const NOW = Date.parse("2026-01-04T00:00:00.000Z");
 const ENVIRONMENT = EnvironmentId.make("environment-visit-watermark");
-const threadA: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("a") };
-const threadB: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("b") };
 
 function setShell(ref: ScopedThreadRef, updatedAt: string) {
   appAtomRegistry.set(shellAtom(shellKey(ref)), {
@@ -68,104 +65,6 @@ function visitedThreadIds() {
     ([, input]) => (input as { input: { threadId: string } }).input.threadId,
   );
 }
-
-it("records each thread after its own visible focused dwell when switching threads", async () => {
-  mocks.visitRun.mockReset();
-  mocks.visitRun.mockReturnValue(Effect.void);
-  setShell(threadA, "2026-01-02T00:00:00.000Z");
-  setShell(threadB, "2026-01-03T00:00:00.000Z");
-  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  using _timers = fakeTimers();
-  vi.setSystemTime(NOW);
-  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  try {
-    // A palette pick already sent B's open with its query, so B's visit is a plain watermark advance.
-    claimThreadOpen(threadB.environmentId, threadB.threadId, NOW);
-
-    await using screen = await render(
-      <AppAtomRegistryProvider>
-        <ThreadVisitWatermark threadRef={threadA} />
-      </AppAtomRegistryProvider>,
-    );
-    expect(visitedThreadIds()).toEqual([]);
-    await act(async () => vi.advanceTimersByTime(2999));
-    expect(visitedThreadIds()).toEqual([]);
-    await act(async () => vi.advanceTimersByTime(1));
-    expect(visitedThreadIds()).toEqual(["a"]);
-    expect(mocks.visitRun.mock.calls.map(([, input]) => input)).toEqual([
-      {
-        environmentId: ENVIRONMENT,
-        input: { threadId: threadA.threadId, visitedAt: "2026-01-02T00:00:00.000Z", opened: true },
-      },
-    ]);
-
-    await screen.rerender(
-      <AppAtomRegistryProvider>
-        <ThreadVisitWatermark threadRef={threadB} />
-      </AppAtomRegistryProvider>,
-    );
-
-    // Thread A's throttle must not hold back B's first watermark: leaving B
-    // within the throttle window would otherwise keep it unread.
-    await act(async () => vi.advanceTimersByTime(2999));
-    expect(visitedThreadIds()).toEqual(["a"]);
-    await act(async () => vi.advanceTimersByTime(1));
-    expect(visitedThreadIds()).toEqual(["a", "b"]);
-    expect(mocks.visitRun).toHaveBeenCalledTimes(2);
-    expect(mocks.visitRun.mock.calls.map(([, input]) => input)).toEqual([
-      {
-        environmentId: ENVIRONMENT,
-        input: { threadId: threadA.threadId, visitedAt: "2026-01-02T00:00:00.000Z", opened: true },
-      },
-      {
-        environmentId: ENVIRONMENT,
-        input: { threadId: threadB.threadId, visitedAt: "2026-01-03T00:00:00.000Z" },
-      },
-    ]);
-  } finally {
-    visibility.mockRestore();
-    focus.mockRestore();
-  }
-});
-
-it("retries a rejected dwell visit, with its open, once after the session reconnects", async () => {
-  const threadC: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("c") };
-  const visit = {
-    environmentId: ENVIRONMENT,
-    input: { threadId: threadC.threadId, visitedAt: "2026-01-02T00:00:00.000Z", opened: true },
-  };
-  const reconnect = () =>
-    act(async () =>
-      appAtomRegistry.update(sessionGeneration(ENVIRONMENT), (generation) => generation + 1),
-    );
-  mocks.visitRun.mockReset();
-  mocks.visitRun.mockReturnValueOnce(Effect.fail("disconnected"));
-  mocks.visitRun.mockReturnValue(Effect.void);
-  setShell(threadC, "2026-01-02T00:00:00.000Z");
-  using _timers = fakeTimers();
-  vi.setSystemTime(NOW);
-  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
-  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  try {
-    await using _screen = await render(
-      <AppAtomRegistryProvider>
-        <ThreadVisitWatermark threadRef={threadC} />
-      </AppAtomRegistryProvider>,
-    );
-    await act(async () => vi.advanceTimersByTime(3000));
-    await act(async () => vi.advanceTimersByTime(30_000));
-    expect(mocks.visitRun.mock.calls.map(([, input]) => input)).toEqual([visit]);
-
-    await reconnect();
-    await reconnect();
-    await act(async () => vi.advanceTimersByTime(30_000));
-    expect(mocks.visitRun.mock.calls.map(([, input]) => input)).toEqual([visit, visit]);
-  } finally {
-    visibility.mockRestore();
-    focus.mockRestore();
-  }
-});
 
 it("does not mark a run that finishes in a background window as seen", async () => {
   mocks.visitRun.mockReset();

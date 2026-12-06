@@ -23,6 +23,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -38,6 +39,7 @@ import {
 import { workflowAdmission } from "../jones/updates/workflowAdmission.ts";
 import * as ServerActivation from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
 import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
 import type * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
@@ -49,7 +51,8 @@ const definitionsOverride = Config.String("T3CODE_WORKFLOWS").pipe(Config.option
 
 // An editor saves in several writes, and a save from here is followed by its own file event.
 const RELOAD_SETTLE = "300 millis";
-// How often a change held back by unfinished runs is tried again, so it goes in once they end.
+// How often a change held back by unfinished runs, or an engine that did not start, is tried
+// again, so it goes in once the runs end or the failure clears.
 const HELD_RETRY = "15 seconds";
 // A folder that could not be listed is looked at again, since no file event may follow.
 const LIST_RETRY = "30 seconds";
@@ -112,6 +115,41 @@ const evaluating = new NodeAsyncHooks.AsyncLocalStorage<Evaluation>();
 // Counts loads across runtimes: one started again would otherwise get back the modules of the last.
 let loads = 0;
 const required = NodeModule.createRequire(import.meta.url);
+
+// A load's `?n` reaches only the file itself, so a file it imports would keep its first version.
+// Packages keep theirs: they do not change while the server runs.
+let reloadingImports: NodeModule.ModuleHooks | undefined;
+/** The local files each load imported or failed to find, by its `?n`, so a rescan sees a helper change. */
+const importsOf = new Map<string, Set<string>>();
+const reloadImports = () => {
+  reloadingImports ??= NodeModule.registerHooks({
+    resolve(specifier, context, next) {
+      const load = context.parentURL?.startsWith("file:")
+        ? /\?\d+$/.exec(context.parentURL)?.[0]
+        : undefined;
+      let resolved: ReturnType<typeof next>;
+      try {
+        resolved = next(specifier, context);
+      } catch (error) {
+        // A local file not created yet: kept with the rest, so creating it reaches the rescan.
+        if (load !== undefined && /^\.{0,2}\//.test(specifier)) {
+          importsOf.get(load)?.add(NodeURL.fileURLToPath(new URL(specifier, context.parentURL)));
+        }
+        throw error;
+      }
+      if (
+        load === undefined ||
+        !resolved.url.startsWith("file:") ||
+        resolved.url.includes("?") ||
+        resolved.url.includes("/node_modules/")
+      ) {
+        return resolved;
+      }
+      importsOf.get(load)?.add(NodeURL.fileURLToPath(resolved.url));
+      return { ...resolved, url: resolved.url + load };
+    },
+  });
+};
 
 /** A file with no `import` or `export` loads as CommonJS, which Node keeps by path, not address. */
 const forget = (file: string) => {
@@ -189,11 +227,13 @@ const evaluate = async (url: string, evaluation: Evaluation): Promise<ReadonlyAr
 /**
  * The workflows a file defines: every `T3.workflow(…)` it calls, and any list it exports.
  * `load` tells one loading of a file from the next: Node keeps a module by its address, so the
- * same address would give back the file as it was the first time.
+ * same address would give back the file as it was the first time. `imports` collects the local
+ * files it imported, including ones it could not find.
  */
 export const loadDefinitions = Effect.fn("WorkflowRuntime.loadDefinitions")(function* (
   module: string,
   load = 0,
+  imports = new Set<string>(),
   deadlineMs = LOAD_DEADLINE_MS,
 ) {
   const path = yield* Path.Path;
@@ -215,50 +255,16 @@ export const loadDefinitions = Effect.fn("WorkflowRuntime.loadDefinitions")(func
     const result = within(evaluated, deadlineMs).finally(() => {
       evaluation.open = false;
       forget(file);
-    });
-    return { evaluated, result };
-  };
-  const read = (result: Promise<ReadonlyArray<WorkflowDefinition> | undefined>) =>
-    Effect.tryPromise({
-      try: () => result,
-      catch: (cause) => new WorkflowDefinitionsLoadError({ module, cause }),
-    });
-  const definitions = yield* loading.withPermits(1)(
-    Option.isNone(fence)
-      ? Effect.suspend(() => read(start().result))
-      : Effect.gen(function* () {
-          const reported = yield* Deferred.make<
-            ReadonlyArray<WorkflowDefinition> | undefined,
-            WorkflowDefinitionsLoadError | UpdateAdmissionRefused
-          >();
-          // Node cannot cancel an import. Its timeout still frees the loader to look at other
-          // files, but handoff must drain the import even if the loader has stopped waiting.
-          yield* admission
-            .run(
-              Effect.suspend(() => {
-                const { evaluated, result } = start();
-                return Deferred.complete(reported, read(result)).pipe(
-                  Effect.andThen(
-                    Effect.promise(() =>
-                      evaluated.then(
-                        () => undefined,
-                        () => undefined,
-                      ),
-                    ),
-                  ),
-                );
-              }),
-            )
-            .pipe(
-              Effect.onExit((exit) =>
-                Exit.isFailure(exit) ? Deferred.done(reported, exit) : Effect.void,
-              ),
-              ServerActivation.withoutParentSpan,
-              Effect.forkDetach({ startImmediately: true }),
-            );
-          return yield* Deferred.await(reported);
-        }),
-  );
+      reloadImports();
+      importsOf.set(`?${load}`, imports);
+      return within(evaluate(url, evaluation), deadlineMs).finally(() => {
+        evaluation.open = false;
+        importsOf.delete(`?${load}`);
+        forget(file);
+      });
+    },
+    catch: (cause) => new WorkflowDefinitionsLoadError({ module, cause }),
+  }).pipe(loading.withPermits(1));
   if (definitions === undefined) {
     return yield* new WorkflowDefinitionsLoadError({
       module,
@@ -366,8 +372,17 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   let engineScope: Scope.Closeable | undefined;
   let running: ReadonlyArray<WorkflowDefinition> = [];
   let imported = false;
-  /** Each file as it was last looked at, so one that did not change is not loaded again. */
+  /** Each file and its local imports as last looked at, so one that did not change is not loaded again. */
   const seen = new Map<string, string>();
+  /** The local files each file imported when it last loaded. */
+  const helpers = new Map<string, ReadonlyArray<string>>();
+  const snapshot = (source: string, files: ReadonlyArray<string>) =>
+    Effect.map(
+      Effect.forEach(files, (file) =>
+        fileSystem.readFileString(file).pipe(Effect.option, Effect.map(Option.getOrNull)),
+      ),
+      (contents) => JSON.stringify([source, ...files.map((file, at) => [file, contents[at]])]),
+    );
   /** The last version of each file that loaded, which runs while a newer one does not. */
   const good = new Map<string, ReadonlyArray<WorkflowDefinition>>();
   /** Files that loaded or went away since, kept apart until the change as a whole is taken. */
@@ -394,14 +409,18 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     }));
   });
 
+  const directoryMissing = yield* Ref.make(false);
   /** Every name in the folder, or the one file. */
   const entries = Effect.gen(function* () {
+    // A folder that is not there yet is empty. One that cannot be read just now is not: it
+    // fails, and what was loaded stays.
+    if (!(yield* fileSystem.exists(directory))) {
+      yield* Ref.set(directoryMissing, true);
+      return [];
+    }
     if (single) {
       return (yield* fileSystem.exists(target)) ? [path.basename(target)] : [];
     }
-    // A folder that is not there yet is empty. One that cannot be read just now is not: it
-    // fails, and what was loaded stays.
-    if (!(yield* fileSystem.exists(directory))) return [];
     return (yield* fileSystem.readDirectory(directory)).toSorted();
   });
   const definitionNames = (all: ReadonlyArray<string>) =>
@@ -468,14 +487,24 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     Effect.uninterruptible,
   );
 
+  // With no engine up no run can move, so the runs last seen still need their versions.
+  let lastUnfinished: Effect.Success<Workflows.Workflows["Service"]["unfinished"]> = [];
   const unfinished = Effect.suspend(() =>
     running.length === 0
-      ? Effect.succeed([])
-      : Effect.flatMap(Deferred.await(ready), (service) => service.unfinished),
+      ? Effect.succeed(lastUnfinished)
+      : Effect.flatMap(Deferred.await(ready), (service) => service.unfinished).pipe(
+          Effect.tap((runs) =>
+            Effect.sync(() => {
+              lastUnfinished = runs;
+            }),
+          ),
+        ),
   );
   /** The workflows the file at `from` defines, or what is wrong with it as the file `name`. */
   const load = Effect.fn("WorkflowRuntime.load")(function* (from: string, name: string) {
-    const loaded = yield* loadDefinitions(from, ++loads).pipe(
+    const load = ++loads;
+    const imports = new Set<string>();
+    const definitions = yield* loadDefinitions(from, load, imports).pipe(
       Effect.provideContext(services),
       Effect.map((definitions) => ({ definitions }) as const),
       Effect.catchTags({
@@ -483,7 +512,15 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
           Effect.succeed({ problem: loadProblem(error, from, name) } as const),
       }),
     );
-    return loaded;
+    const helpers = [...imports].toSorted();
+    if (definitions._tag === "Failure") {
+      return { problem: loadProblem(definitions.failure, from, name), helpers } as const;
+    }
+    // Alone and with no runs to keep, a file can only be wrong by defining a version twice.
+    const twice = definitionProblems([{ name, definitions: definitions.success }], [])[0];
+    return twice === undefined
+      ? ({ definitions: definitions.success, helpers } as const)
+      : ({ problem: { ...twice.problem, file: name }, helpers } as const);
   });
   /** What would run with these files, in the folder's order. */
   const gathered = (files: ReadonlyMap<string, ReadonlyArray<WorkflowDefinition>>) =>
@@ -525,11 +562,13 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     for (const name of present) {
       const file = path.join(directory, name);
       const source = yield* fileSystem.readFileString(file).pipe(Effect.option);
-      if (Option.isNone(source) || seen.get(name) === source.value) continue;
-      const loaded = yield* load(file, name);
-      seen.set(name, source.value);
+      if (Option.isNone(source)) continue;
+      if (seen.get(name) === (yield* snapshot(source.value, helpers.get(name) ?? []))) continue;
       changed = true;
-      if ("problem" in loaded) {
+      const loaded = yield* load(file, name);
+      helpers.set(name, loaded.helpers);
+      seen.set(name, yield* snapshot(source.value, loaded.helpers));
+      if (loaded.definitions === undefined) {
         broken.set(name, loaded.problem);
         pending.delete(name);
         yield* Effect.logWarning("A workflow definitions file was not loaded", loaded.problem);
@@ -540,6 +579,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     }
     for (const name of [...seen.keys()].filter((known) => !present.includes(known))) {
       seen.delete(name);
+      helpers.delete(name);
       pending.set(name, null);
       broken.delete(name);
       changed = true;
@@ -593,11 +633,15 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
       yield* report;
       return true;
     }
-    const failed = yield* admission.run(boot(gathered(next).flatMap((file) => file.definitions)));
-    good.clear();
-    for (const [name, definitions] of next) good.set(name, definitions);
-    for (const name of taking) pending.delete(name);
+    const failed = yield* boot(gathered(next).flatMap((file) => file.definitions));
     unstarted = failed !== null;
+    // Kept pending until an engine runs them, so a retry still checks them against the runs of
+    // the definitions that came back.
+    if (failed === null) {
+      good.clear();
+      for (const [name, definitions] of next) good.set(name, definitions);
+      for (const name of taking) pending.delete(name);
+    }
     between = failed === null ? standing : [...standing, { message: failed }];
     yield* report;
     return true;
@@ -634,17 +678,40 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     // No file defines anything yet, though runs kept from before may still be read.
     if (!(yield* Deferred.isDone(ready))) yield* admission.hold(boot([]));
 
-    // Watch the folder, so a save by rename does not replace the watched file.
-    yield* admission.hold(
-      Effect.suspend(() =>
-        fileSystem.watch(directory).pipe(
-          Stream.debounce(RELOAD_SETTLE),
-          Stream.runForEach(() =>
-            reloadWhenOpen.pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
-              ),
+  // The folder, not a file: an editor that saves by renaming replaces the file it was watching.
+  // Its subfolders too, where shared helpers live, so a helper edit alone reaches the rescan.
+  // A watch that fails ends; `watchDirectoryPath` opens it again, and its first event rescans
+  // for edits made while nothing was watching.
+  const watchFolder = Stream.unwrap(
+    Effect.gen(function* () {
+      const watching = yield* Deferred.make<void>();
+      const onReady = () => Deferred.doneUnsafe(watching, Exit.void);
+      return Stream.merge(
+        fileSystem.watch(directory, { onReady, recursive: !single }).pipe(Stream.as(undefined)),
+        Stream.fromEffect(Deferred.await(watching)),
+        { haltStrategy: "left" },
+      );
+    }),
+  ).pipe(
+    Stream.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Stream.empty
+        : Stream.fromEffectDrain(
+            Effect.logWarning(
+              "Workflow definitions are not watched for changes",
+              Cause.pretty(cause),
             ),
+          ),
+    ),
+  );
+  yield* watchDirectoryPath(directory, watchFolder, Ref.getAndSet(directoryMissing, false)).pipe(
+    Stream.debounce(RELOAD_SETTLE),
+    Stream.runForEach(() =>
+      lock
+        .withPermits(1)(reload())
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
           ),
           Effect.catchCause((cause) =>
             Effect.logWarning(
@@ -654,38 +721,22 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
           ),
           Effect.forkIn(outer, { startImmediately: true }),
         ),
-      ),
-    );
-    yield* Effect.sleep(HELD_RETRY).pipe(
-      Effect.andThen(Effect.suspend(() => (held.size > 0 ? reloadWhenOpen : Effect.void))),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
-      ),
-      Effect.forever,
-      Effect.forkIn(outer),
-    );
-  });
+    ),
+    Effect.forkIn(outer),
+  );
 
-  if (Option.isNone(fence)) {
-    yield* initialize;
-  } else {
-    yield* initialize.pipe(
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.void
-          : Effect.gen(function* () {
-              yield* Deferred.succeed(ready, Workflows.disabled);
-              between = [
-                { message: `The workflow runtime did not start: ${text(Cause.squash(cause))}` },
-              ];
-              yield* report;
-              yield* Effect.logWarning("Workflows did not start", Cause.pretty(cause));
-            }),
+  yield* Effect.sleep(HELD_RETRY).pipe(
+    Effect.andThen(
+      Effect.suspend(() =>
+        held.size > 0 || unstarted ? lock.withPermits(1)(reload()) : Effect.void,
       ),
-      ServerActivation.withoutParentSpan,
-      Effect.forkIn(outer),
-    );
-  }
+    ),
+    Effect.catchCause((cause) =>
+      Effect.logWarning("Reloading workflow definitions failed", Cause.pretty(cause)),
+    ),
+    Effect.forever,
+    Effect.forkIn(outer),
+  );
 
   const current = Effect.suspend(() => Deferred.await(ready));
   const readyForWrite = Effect.suspend(() => {
@@ -885,7 +936,12 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
                   return {
                     name,
                     source,
-                    workflows: (good.get(name) ?? []).map(engineTag),
+                    // A change waiting on an engine that did not start is what the file defines.
+                    workflows: (
+                      (held.has(name) ? undefined : pending.get(name)) ??
+                      good.get(name) ??
+                      []
+                    ).map(engineTag),
                     problems: [
                       ...(problem === undefined ? [] : [problem]),
                       ...(held.get(name) ?? []),

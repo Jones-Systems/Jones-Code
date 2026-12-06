@@ -14,7 +14,6 @@ import * as NodeUtil from "node:util";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -156,19 +155,32 @@ export const layer: Layer.Layer<
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
 
-    const execute = Effect.fn("orchestrationV2.checkpointRollback.execute")(function* (
-      input: {
-        readonly threadId: ThreadId;
-        readonly providerThreadId: ProviderThreadId;
-        readonly checkpointId: CheckpointId;
-        readonly scopeId: CheckpointScopeId;
-        readonly restoreFiles?: boolean;
-        readonly requestId?: CommandId;
-      },
-      checkClaim: Effect.Effect<void, unknown>,
-      reserved: { readonly worktreePath: string | null; readonly taskFolderRoot: string | null },
-    ) {
-      yield* checkClaim;
+    const execute = Effect.fn("orchestrationV2.checkpointRollback.execute")(function* (input: {
+      readonly threadId: ThreadId;
+      readonly providerThreadId: ProviderThreadId;
+      readonly checkpointId: CheckpointId;
+      readonly scopeId: CheckpointScopeId;
+      readonly restoreFiles?: boolean;
+      readonly requestId?: CommandId;
+    }) {
+      // A leftover folder set aside for a new checkout, kept until the session opens: the
+      // provider can still change (reconcile) until then, and any failure puts the folder back.
+      let setAside: { readonly worktreePath: string; readonly aside: string } | undefined;
+      yield* Effect.addFinalizer(() => {
+        if (setAside === undefined) return Effect.void;
+        const { worktreePath, aside } = setAside;
+        return fileSystem.remove(worktreePath, { recursive: true, force: true }).pipe(
+          Effect.andThen(fileSystem.rename(path.join(aside, "folder"), worktreePath)),
+          Effect.andThen(fileSystem.remove(aside, { recursive: true, force: true })),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Edit from here left a worktree folder set aside", {
+              worktreePath,
+              setAside: path.join(aside, "folder"),
+              cause,
+            }),
+          ),
+        );
+      });
       const context = yield* projections.getCheckpointRollbackContext(input.threadId, input);
       if (context.thread.deletedAt !== null) return;
       const { providerThread, checkpoint, scope, targetAttempt, runsToRollback, staleCheckpoints } =
@@ -366,39 +378,33 @@ export const layer: Layer.Layer<
           checkpointId: input.checkpointId,
         });
 
-      const checkTaskFolder = Effect.gen(function* () {
-        if (taskFolder === null) return;
-        if (
-          branch === null ||
-          worktreePath === null ||
-          taskFolder.projectId !== context.thread.projectId
-        )
-          return yield* taskFolderUnverified(
-            "The thread's project or branch binding does not match.",
-          );
-        const binding = yield* fileSystem
-          .realPath(worktreePath)
-          .pipe(Effect.mapError(taskFolderUnverified));
-        const projectPath = yield* fileSystem
-          .realPath(taskFolder.projectPath)
-          .pipe(Effect.mapError(taskFolderUnverified));
-        if (path.relative(binding, projectPath) !== "")
-          return yield* taskFolderUnverified(
-            "The thread is not bound to the task folder's project checkout.",
-          );
-        if (restoreFiles) {
-          const registered = yield* taskFolders
-            .registeredPathReason(taskFolder.root)
-            .pipe(Effect.mapError(taskFolderUnverified));
-          if (registered !== null) return yield* taskFolderUnverified(registered);
-          if (!(yield* isolated)) return yield* sharedWorkspace();
-        }
-        yield* taskFolders
-          .assertReady({ taskFolder, branch })
-          .pipe(Effect.mapError(taskFolderUnverified));
+      const expectedDriver = providerThread.nativeThreadRef?.driver ?? providerThread.driver;
+      // Recreating a checkout renames and removes files, so a provider that cannot open
+      // this thread (a retired adapter, or its instance id now another driver's) stops first.
+      const ensureProviderCanOpen = sessions.checkCompatible({
+        providerSessionId: providerThread.providerSessionId,
+        instanceId: context.thread.modelSelection.instanceId,
+        expectedDriver,
       });
-      if (taskFolder !== null) {
-        yield* checkTaskFolder;
+
+      if (taskFolder !== null && branch != null) {
+        yield* ensureProviderCanOpen;
+        // Cleanup can remove any of the folder's checkouts; the linked project folder has none.
+        yield* taskFolders.restore({
+          taskFolder,
+          branch,
+          projectCommands: TaskFolders.projectCommandsForLink(context.thread.linkOrigin),
+          recreate: (checkout) =>
+            gitWorkflow.pruneWorktrees({ cwd: checkout.repositoryPath }).pipe(
+              Effect.andThen(
+                gitWorkflow.createWorktree(
+                  { cwd: checkout.repositoryPath, refName: branch, path: checkout.worktreePath },
+                  // The restore that follows needs index.lock.
+                  { refreshIndexBeforeReturning: true },
+                ),
+              ),
+            ),
+        });
       } else if (worktreePath != null && branch != null) {
         // Recreated only where the server would have made it, as turn start does.
         // A failed removal can leave the folder without its checkout; only a file restore replaces it.
@@ -410,6 +416,7 @@ export const layer: Layer.Layer<
           (leftover || !(yield* fileSystem.exists(worktreePath))) &&
           (yield* isManagedWorktreePath(worktreePath))
         ) {
+          yield* ensureProviderCanOpen;
           const project = yield* projects.get(context.thread.projectId);
           if (Option.isSome(project)) {
             const recreate = gitWorkflow.pruneWorktrees({ cwd: project.value.workspaceRoot }).pipe(
@@ -423,42 +430,17 @@ export const layer: Layer.Layer<
             );
             if (leftover) {
               if (!(yield* isolated)) return yield* sharedWorkspace();
-              // Set aside, not removed: a checkout that fails puts the folder and its files back.
-              yield* Effect.acquireUseRelease(
+              yield* Effect.uninterruptible(
                 Effect.gen(function* () {
                   const aside = yield* fileSystem.makeTempDirectory({
                     directory: path.dirname(worktreePath),
                     prefix: ".t3-replaced-",
                   });
                   yield* fileSystem.rename(worktreePath, path.join(aside, "folder"));
-                  return aside;
+                  setAside = { worktreePath, aside };
                 }),
-                () => recreate,
-                (aside, exit) =>
-                  Effect.gen(function* () {
-                    const saved = path.join(aside, "folder");
-                    if (Exit.isFailure(exit) && !(yield* fileSystem.exists(worktreePath))) {
-                      yield* fileSystem.rename(saved, worktreePath);
-                      yield* fileSystem.remove(aside, { recursive: true });
-                      return;
-                    }
-                    yield* Effect.logWarning(
-                      "Edit from here preserved the original worktree folder",
-                      {
-                        worktreePath,
-                        setAside: saved,
-                      },
-                    );
-                  }).pipe(
-                    Effect.catchCause((cause) =>
-                      Effect.logWarning("Could not restore the original worktree folder", {
-                        worktreePath,
-                        setAside: path.join(aside, "folder"),
-                        cause,
-                      }),
-                    ),
-                  ),
               );
+              yield* recreate;
             } else {
               yield* recreate;
             }
@@ -581,6 +563,7 @@ export const layer: Layer.Layer<
         providerSessionId: providerThread.providerSessionId,
         modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
+        expectedDriver,
         ...(existingSession === undefined ? {} : { resumeFromSession: existingSession }),
         ...(providerThread.nativeThreadRef?.nativeId == null
           ? {}
@@ -591,6 +574,19 @@ export const layer: Layer.Layer<
               initialProviderItemIdentityVersion: providerThread.nativeMetadata.itemIdentityVersion,
             }),
       });
+      if (setAside !== undefined) {
+        const { aside } = setAside;
+        setAside = undefined;
+        yield* fileSystem.remove(aside, { recursive: true, force: true }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Edit from here left a worktree folder set aside", {
+              worktreePath,
+              setAside: path.join(aside, "folder"),
+              cause,
+            }),
+          ),
+        );
+      }
 
       // Rolled-back turns remain in audit history but no longer exist in the provider conversation.
       const rolledBackAttemptIds = new Set(context.rolledBackAttemptIds);
@@ -600,10 +596,11 @@ export const layer: Layer.Layer<
           (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
       );
 
-      yield* checkTaskFolder;
-      yield* revalidateRollback;
+      // A first prompt stopped before the provider started left no native conversation to rewind.
+      const providerNeverStarted =
+        providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
       const snapshot =
-        runsToRollback.length === 0
+        runsToRollback.length === 0 || providerNeverStarted
           ? { providerThread }
           : yield* session
               .rollbackThread({
@@ -614,16 +611,7 @@ export const layer: Layer.Layer<
               .pipe(Effect.provideService(StartAdmission.CurrentRevalidation, rollbackAdmission));
       if (restoreFiles)
         yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
-      const staleScopeCheckpoints = staleCheckpoints.filter((stale) => stale.scopeId === scope.id);
-      if (staleScopeCheckpoints.length > 0) {
-        yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints });
       }
-      yield* checkpoints.discardRepositorySnapshots({
-        rootScope: scope,
-        thread: context.thread,
-        ordinals: runsToRollback.map((run) => run.ordinal),
-      });
-
       // Lock against full-row thread writes that could restore the old native session after rollback.
       yield* threadCommands.withLock(
         input.threadId,
@@ -739,7 +727,27 @@ export const layer: Layer.Layer<
           yield* eventSink.write({ events });
         }),
       );
-    });
+
+      // After the rewind commits: these wait on the folder's lock, which a turn-end capture can
+      // hold until its Git timeout. Still before this effect ends, so the next turn's baseline
+      // is taken after them.
+      const staleScopeCheckpoints = staleCheckpoints.filter((stale) => stale.scopeId === scope.id);
+      if (staleScopeCheckpoints.length > 0) {
+        yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Edit from here kept stale checkpoint refs", {
+              threadId: input.threadId,
+              cause,
+            }),
+          ),
+        );
+      }
+      yield* checkpoints.discardRepositorySnapshots({
+        rootScope: scope,
+        thread: context.thread,
+        ordinals: runsToRollback.map((run) => run.ordinal),
+      });
+    }, Effect.scoped);
 
     return CheckpointRollbackServiceV2.of({
       // The inner execute owns the rollback span; this wrapper selects the workspace lease.
