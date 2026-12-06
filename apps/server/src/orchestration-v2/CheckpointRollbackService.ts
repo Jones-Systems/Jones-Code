@@ -176,15 +176,11 @@ export const layer: Layer.Layer<
         const { worktreePath, aside } = setAside;
         const saved = path.join(aside, "folder");
         return Effect.gen(function* () {
-          if (!(yield* fileSystem.exists(worktreePath))) {
-            yield* fileSystem.rename(saved, worktreePath);
-            yield* fileSystem.remove(aside, { recursive: true });
-            return;
-          }
-          yield* Effect.logWarning("Edit from here preserved the original worktree folder", {
-            worktreePath,
-            setAside: saved,
-          });
+          // Whatever is at the path now is the checkout recreated after the folder was set aside
+          // (a failed checkout leaves nothing); the original folder and its files go back.
+          yield* fileSystem.remove(worktreePath, { recursive: true, force: true });
+          yield* fileSystem.rename(saved, worktreePath);
+          yield* fileSystem.remove(aside, { recursive: true });
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Could not restore the original worktree folder", {

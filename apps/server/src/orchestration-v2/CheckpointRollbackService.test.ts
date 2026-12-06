@@ -451,12 +451,22 @@ it.effect.each([
       if (!recreates) {
         assert.isTrue(yield* fileSystem.exists(path.join(worktreePath, "unsaved.txt")));
       }
-      // A recreated checkout's set-aside folder is gone once the session opens.
-      assert.isFalse(
-        (yield* fileSystem.readDirectory(path.dirname(worktreePath))).some((entry) =>
-          entry.startsWith(".t3-replaced-"),
-        ),
+      // A recreated checkout's original folder is never removed: it stays set aside with its
+      // files, since it may hold work the person still needs.
+      const setAside = (yield* fileSystem.readDirectory(path.dirname(worktreePath))).filter(
+        (entry) => entry.startsWith(".t3-replaced-"),
       );
+      if (leavesFolder && restoreFiles) {
+        assert.lengthOf(setAside, 1);
+        assert.equal(
+          yield* fileSystem.readFileString(
+            path.join(path.dirname(worktreePath), setAside[0]!, "folder", "unsaved.txt"),
+          ),
+          "keep",
+        );
+      } else {
+        assert.lengthOf(setAside, 0);
+      }
     }).pipe(Effect.provide(testLayer));
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
