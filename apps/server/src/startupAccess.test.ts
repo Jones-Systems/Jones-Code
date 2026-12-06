@@ -222,11 +222,11 @@ describe("headlessServeOutput", () => {
       return { text, issued };
     });
 
-  it.effect("prints the pairing command without exposing the issued credential", () =>
+  it.effect("prints the foreground pairing command without issuing a credential", () =>
     Effect.gen(function* () {
       const { text, issued } = yield* output(false);
-      expect(issued).toBe(1);
-      expect(text).toContain("Startup pairing credential issued; credential output withheld.");
+      expect(issued).toBe(0);
+      expect(text).toContain("T3 Code server is ready.");
       expect(text).toContain("Run `t3 pair` on this host");
       expect(text).not.toContain("FIXTURECODE1");
       expect(text).not.toContain("#token=");

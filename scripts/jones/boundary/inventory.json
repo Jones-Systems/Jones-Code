@@ -9,6 +9,7 @@
   "paths": {
     "scripts/jones/boundary/fragments/codex-model-observability.json": "jones-owned",
     "scripts/jones/boundary/fragments/once-dispatch-telemetry.json": "jones-owned",
+    "scripts/jones/boundary/fragments/pairing-exchange.json": "jones-owned",
     "apps/server/src/jones/threadConfiguration/CodexObservability.ts": "jones-owned",
     "apps/server/src/jones/scheduledTasks/dispatchTelemetry.ts": "jones-owned",
     "apps/server/src/scheduling/Scheduler.ts": "hook",
