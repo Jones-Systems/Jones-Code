@@ -994,7 +994,9 @@ it("a mounted thread view lets go of the thread structures it has replaced", asy
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
-  const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${other.id}`] }),
+  );
   await router.load();
   await using _app = await render(<AppRoot router={router} />, { router: false });
   const open = async (threadId: ThreadId, text: string) => {
@@ -1012,7 +1014,7 @@ it("a mounted thread view lets go of the thread structures it has replaced", asy
 
   // Each round, a new answer arrives while the thread is shown, then the user switches away.
   const shown: Array<WeakRef<object>> = [];
-  await open(other.id, "Answer 2 for other.");
+  await expect.element(page.getByText("Answer 2 for other.").first()).toBeVisible();
   for (let round = 0; round < 6; round++) {
     await open(updated.id, round === 0 ? "Answer 2 for updated." : `Update ${round - 1}.`);
     const update = assistantItem(
@@ -1029,18 +1031,10 @@ it("a mounted thread view lets go of the thread structures it has replaced", asy
     await open(other.id, "Answer 2 for other.");
   }
   // The thread keeps its latest structure, and the timeline may remember the one before it.
-  // Pending work can hold an old structure briefly on a slow machine, so collect until it settles.
-  await vi.waitFor(
-    async () => {
-      await cdp().send("HeapProfiler.collectGarbage");
-      const kept = shown
-        .slice(0, -2)
-        .flatMap((structure, round) => (structure.deref() ? [round] : []));
-      expect(kept).toEqual([]);
-    },
-    // The test runs under a 15s budget with about 8s spent opening threads, so 6s is all it has.
-    { timeout: 6_000, interval: 100 },
-  );
+  // The destination is visible. CDP collects in a separate task from WeakRef creation.
+  await cdp().send("HeapProfiler.collectGarbage");
+  const kept = shown.slice(0, -2).flatMap((structure, round) => (structure.deref() ? [round] : []));
+  expect(kept).toEqual([]);
 });
 
 it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel", async () => {

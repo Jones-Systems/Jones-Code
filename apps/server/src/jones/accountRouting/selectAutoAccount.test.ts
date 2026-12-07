@@ -4,7 +4,9 @@ import { ProjectId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/cont
 import type { ServerProvider } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { createModelCapabilities } from "@t3tools/shared/model";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -13,15 +15,23 @@ import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import routingMigration from "../persistence/Migrations/187_JonesAccountRoutingPolicies.ts";
 import { accountIdentityDigest } from "./accountBinding.ts";
 import { registerAccountObserver, type AccountObservation } from "./accountObservation.ts";
 import type { AccountAllowance } from "./policy.ts";
-import { AccountAutoRoutingError, selectAutoAccount } from "./selectAutoAccount.ts";
+import { makeRoutingPolicyStore } from "./routingPolicyStore.ts";
+import {
+  AccountAutoRoutingError,
+  selectAutoAccount,
+  type SelectAutoAccountInput,
+} from "./selectAutoAccount.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const projectId = ProjectId.make("auto-project");
@@ -99,7 +109,10 @@ const makeInstance = (candidate: Candidate): ProviderInstance => {
   return instance;
 };
 
-const run = (candidates: ReadonlyArray<Candidate>) => {
+const run = (
+  candidates: ReadonlyArray<Candidate>,
+  options?: Pick<SelectAutoAccountInput, "routingPolicyStore" | "preferredInstanceId">,
+) => {
   const instances = candidates.map(makeInstance);
   const [representative] = instances;
   const layer = Layer.mergeAll(
@@ -133,8 +146,75 @@ const run = (candidates: ReadonlyArray<Candidate>) => {
     projectId,
     modelSelection: { instanceId: representative!.instanceId, model },
     runtimeMode: "full-access",
+    ...options,
   }).pipe(Effect.provide(layer));
 };
+
+it.effect("launches a deterministic representative of a single verified account", () =>
+  Effect.gen(function* () {
+    const alias = ProviderInstanceId.make("codex_malcolm_codex");
+    const members = [alias, ProviderInstanceId.make("codex")].map((id) => ({
+      id,
+      observe: Effect.succeed(observation("synthetic-logical-account", eligible)),
+    }));
+    const standard = yield* run(members);
+    assert.equal(standard.binding.instanceId, "codex");
+    const preferred = yield* run(members, { preferredInstanceId: alias });
+    assert.deepEqual(preferred.binding, { ...standard.binding, instanceId: alias });
+  }),
+);
+
+it.effect("reads the policy clock after an in-flight probe crosses expiry", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* routingMigration;
+    const store = makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
+    const ruleAccount = accountIdentityDigest("codex", "codex_z-identity");
+    yield* store.save(
+      {
+        schemaVersion: 1,
+        family: driver,
+        agentPins: "honor",
+        exclude: [],
+        rules: [
+          {
+            id: "short-rule",
+            label: "Synthetic short rule",
+            enabled: true,
+            expiresAt: DateTime.formatIso(DateTime.makeUnsafe(5_000)),
+            phases: [
+              {
+                id: "prefer-z",
+                accounts: [ruleAccount],
+                strategy: "ordered",
+                drainTo: "normal",
+                until: "allHitWeeklyZero",
+                whenStalled: "wait",
+              },
+            ],
+            onComplete: "hold",
+          },
+        ],
+      },
+      0,
+      0,
+    );
+    const a = fast("codex_a", eligible);
+    const z = fast("codex_z", eligible);
+    const active = yield* run([a, z], { routingPolicyStore: store });
+    assert.equal(active.binding.instanceId, "codex_z");
+
+    const pending = yield* Deferred.make<void>();
+    const launch = yield* run(
+      [a, { ...z, observe: Deferred.await(pending).pipe(Effect.andThen(z.observe)) }],
+      { routingPolicyStore: store },
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("5 seconds");
+    yield* Deferred.succeed(pending, undefined);
+    assert.equal((yield* Fiber.join(launch)).binding.instanceId, "codex_a");
+    assert.equal((yield* store.read(driver, 5_000))?.policy.epoch, 2);
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
 
 const isRoutingError = Schema.is(AccountAutoRoutingError);
 

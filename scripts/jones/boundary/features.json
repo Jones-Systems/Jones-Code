@@ -152,9 +152,14 @@
     {
       "id": "account-auto-routing",
       "tests": [
+        "apps/server/scripts/jones/currentFixtures.test.ts",
         "apps/server/src/jones/accountRouting/policy.test.ts",
         "apps/server/src/jones/accountRouting/launchIngress.test.ts",
         "apps/server/src/jones/accountRouting/accountBindingStore.test.ts",
+        "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
         "apps/server/src/provider/CodexProvider.test.ts",
         "apps/server/src/provider/ClaudeCapabilitiesProbe.test.ts",
@@ -594,6 +599,11 @@
         "scripts/jones/ci/browser-gates.node-test.mjs"
       ],
       "scope": "Browser test setup retains the first failed discovery of the loopback fixture descriptor per page and folds its identical repeats. Other discovery failures and application logging remain visible. Production discovery and retry behavior stay intact."
+    },
+    {
+      "id": "html-preview-navigation",
+      "tests": ["apps/server/src/htmlRender/HtmlRender.test.ts"],
+      "scope": "The sandboxed server browser gate checks that the requested HTML still renders while local HTTP and UDP access stays blocked. Navigation cancellation and deadline diagnostics are a shared-file edit because they depend on the existing CDP request and capture lifecycle."
     },
     {
       "id": "word-ci-trace",

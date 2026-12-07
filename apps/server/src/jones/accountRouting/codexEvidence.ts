@@ -10,7 +10,9 @@ import {
   blockingReset,
   currentObservation,
   isReportedUsagePercent,
+  withRoutingEvidence,
   type AccountAllowance,
+  type AccountQuotaWindow,
   type AllowanceWindow,
 } from "./policy.ts";
 
@@ -118,6 +120,7 @@ export function codexAllowance(
   const legacyApplies = legacy !== undefined && bucketApplies(legacyId, legacy, model);
   const blockers = legacyApplies ? [...bucketBlockers(legacy, now)] : [];
   const weekly: Array<AllowanceWindow> = [];
+  const accountWindows: Array<AccountQuotaWindow> = [];
   let hasGeneralBucket = false;
   let complete = true;
   let conflicting = false;
@@ -146,16 +149,25 @@ export function codexAllowance(
         complete = false;
         continue;
       }
-      if (mins === WEEK_IN_MINUTES)
-        weekly.push({ usedPercent: used, resetsAt, durationMs: mins * 60_000 });
+      const allowance = { usedPercent: used, resetsAt, durationMs: mins * 60_000 };
+      if (mins === WEEK_IN_MINUTES) weekly.push(allowance);
+      // Short rolling limits are temporary session constraints, even in the general bucket.
+      if (id === "codex" && mins >= 24 * 60)
+        accountWindows.push({
+          ...allowance,
+          scope: mins === WEEK_IN_MINUTES ? "weekly" : "account",
+        });
     }
     if (bucket.individualLimit != null) complete = false;
     blockers.push(...bucketBlockers(bucket, now));
   }
 
-  if (blockers.length > 0 || !proof.ordinaryUsageAllowed) {
-    return { status: "blocked", resetsAt: blockingReset(blockers) };
-  }
+  const windows = conflicting ? [] : accountWindows;
+  if (blockers.length > 0 || !proof.ordinaryUsageAllowed)
+    return withRoutingEvidence(
+      { status: "blocked", resetsAt: blockingReset(blockers) },
+      { observedAt, windows },
+    );
   if (conflicting) return undefined;
   // A bucket for another model can make the complete map unqualified. Here
   // the same private observation must supply every applicable active window.
@@ -164,6 +176,6 @@ export function codexAllowance(
     !complete ||
     (quota.status !== "qualified" && quota.failureCode !== "incomplete_windows")
   )
-    return { status: "unknown" };
-  return { status: "eligible", weekly };
+    return withRoutingEvidence({ status: "unknown" }, { observedAt, windows: [] });
+  return withRoutingEvidence({ status: "eligible", weekly }, { observedAt, windows });
 }
