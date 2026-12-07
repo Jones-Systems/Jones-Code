@@ -85,6 +85,22 @@ import { clarificationDraftKey } from "./requestRecovery";
 import { structuredSubmissionsAtom } from "./structuredClarification";
 
 type SwipeEnd = (event: { translationX: number; translationY: number }, success: boolean) => void;
+type TabSwipeEnd = { translationX: number; translationY: number; canceled: boolean };
+type TestGesture = {
+  handlerTag: number;
+  config: {
+    enabled: boolean;
+    onTouchesDown?: (event: { handlerTag: number }) => void;
+    onDeactivate?: (event: TabSwipeEnd) => void;
+  };
+};
+
+const gestureDetectors = new WeakMap<Element, TestGesture>();
+let nextHandlerTag = 1;
+function useTestGesture(config: TestGesture["config"]): TestGesture {
+  const [handlerTag] = useState(() => nextHandlerTag++);
+  return { handlerTag, config };
+}
 
 const mocks = vi.hoisted(() => ({
   dismiss: vi.fn(),
@@ -96,6 +112,9 @@ const mocks = vi.hoisted(() => ({
   syncedOrder: undefined as readonly EnvironmentId[] | undefined,
   answerInput: vi.fn(),
   pendingInput: null as ScopedThreadRef | null,
+  completedThread: null as typeof thread | null,
+  hideThread: vi.fn(),
+  failGesture: vi.fn<(tag: number) => void>(),
   linkedReader: false,
   flushPendingInput: vi.fn(async () => {}),
   storeRequest: vi.fn<typeof import("./draftSubmission").storeOrchestratorRequest>(async () => {}),
@@ -118,6 +137,7 @@ const mocks = vi.hoisted(() => ({
   recoveries: [] as readonly DispatcherRecovery[],
   noticeDismissals: [] as readonly DispatcherNoticeDismissal[],
   statusSwipeEnabled: true,
+  dismissAnswer: vi.fn(),
   dispatcherSlot: undefined as DispatcherSlotState | undefined,
   answers: [] as readonly AnswerNotice[],
   outbox: {} as Record<string, readonly QueuedThreadMessage[]>,
@@ -272,7 +292,23 @@ vi.mock("react-native-reanimated", () => ({
   useReducedMotion: () => true,
 }));
 vi.mock("react-native-gesture-handler", () => ({
-  GestureDetector: ({ children }: { children: ReactNode }) => <div data-chrome="">{children}</div>,
+  GestureDetector: ({ children, gesture }: { children: ReactNode; gesture: TestGesture }) => {
+    if (!gesture.config) return <div data-chrome="">{children}</div>;
+    return (
+      <div
+        data-tab-pan={gesture.config.onDeactivate ? "" : undefined}
+        data-tab-guard={gesture.config.onTouchesDown ? "" : undefined}
+        ref={(node) => {
+          if (node) gestureDetectors.set(node, gesture);
+        }}
+      >
+        {children}
+      </div>
+    );
+  },
+  GestureStateManager: { fail: mocks.failGesture },
+  usePanGesture: useTestGesture,
+  useManualGesture: useTestGesture,
   Gesture: {
     Pan: () => {
       const pan = {
@@ -422,12 +458,20 @@ vi.mock("../../components/ui/SegmentedControl", () => ({
   SegmentedControl: ({
     options,
     onSelect,
+    selected,
   }: {
     options: { value: string; label: string }[];
     onSelect: (value: string) => void;
+    selected: string;
   }) =>
     options.map(({ value, label }) => (
-      <button key={value} onClick={() => onSelect(value)} aria-label={label} />
+      <button
+        key={value}
+        role="tab"
+        aria-selected={value === selected}
+        onClick={() => onSelect(value)}
+        aria-label={label}
+      />
     )),
 }));
 vi.mock("../../components/EnvironmentMachineSymbol", () => ({
@@ -822,10 +866,9 @@ vi.mock("./NewDispatcherProjectPicker", () => ({
   ),
 }));
 vi.mock("./useOrchestratorAnswers", () => ({
-  useOrchestratorAnswers: () => ({ notices: mocks.answers }),
+  useOrchestratorAnswers: () => ({ notices: mocks.answers, dismiss: mocks.dismissAnswer }),
 }));
 vi.mock("./OrchestratorHiddenShelf", () => ({ OrchestratorHiddenShelf: () => null }));
-vi.mock("./OrchestratorSwipeRow", () => ({ OrchestratorSwipeRow: () => null }));
 vi.mock("./draftSubmission", () => ({
   storeOrchestratorRequest: mocks.storeRequest,
   editSavedOrchestratorRequest: vi.fn(),
@@ -835,9 +878,20 @@ vi.mock("./useOrchestratorQueues", () => ({
   orchestratorViewAtom: {},
   useOrchestratorQueues: () => ({
     threads: [thread],
+    hideThread: mocks.hideThread,
     queues: {
-      done: { visible: [], hidden: [] },
-      input: { visible: mocks.pendingInput ? [mocks.pendingInput] : [], hidden: [] },
+      done: { visible: mocks.completedThread ? [mocks.completedThread] : [], hidden: [] },
+      input: {
+        visible: mocks.pendingInput
+          ? [
+              presentThreadShell(
+                mocks.pendingInput.environmentId,
+                makeRawThreadShell({ id: mocks.pendingInput.threadId }),
+              ),
+            ]
+          : [],
+        hidden: [],
+      },
     },
   }),
 }));
@@ -848,6 +902,7 @@ beforeEach(() => {
   mocks.keyboardShowing = false;
   mocks.screenFocused = true;
   mocks.pendingInput = null;
+  mocks.completedThread = null;
   mocks.linkedReader = false;
   mocks.blocked = false;
   mocks.canOperate = true;
@@ -1218,6 +1273,188 @@ function button(container: HTMLElement, name: string) {
     (candidate) => candidate.getAttribute("aria-label") === name || candidate.textContent === name,
   );
 }
+
+function swipeOrchestrator(
+  from: Element,
+  translationX: number,
+  translationY = 0,
+  canceled = false,
+  childSwipe?: () => void,
+) {
+  const pan = gestureDetectors.get(from.closest("[data-tab-pan]")!)!;
+  const guard = gestureDetectors.get(from.closest("[data-tab-guard]")!);
+  mocks.failGesture.mockClear();
+  act(() => {
+    if (guard?.config.enabled) guard.config.onTouchesDown?.({ handlerTag: guard.handlerTag });
+    childSwipe?.();
+    const blocked = mocks.failGesture.mock.calls.some(([tag]) => tag === pan.handlerTag);
+    if (pan.config.enabled && !blocked) {
+      pan.config.onDeactivate?.({ translationX, translationY, canceled });
+    }
+  });
+}
+
+function expectSelectedTab(container: HTMLElement, label: string) {
+  expect(container.querySelector('[role="tab"][aria-selected="true"]')?.ariaLabel).toBe(label);
+}
+
+describe("Orchestrator tab swipes", () => {
+  it("moves one tab in each direction from open page space and stops at both ends", () => {
+    using screen = mountScreen();
+    const swipe = (translationX: number) =>
+      swipeOrchestrator(screen.container.querySelector("[data-scroll]")!, translationX);
+
+    swipe(-64);
+    expectSelectedTab(screen.container, "Input 0");
+    swipe(-64);
+    expectSelectedTab(screen.container, "Input 0");
+    swipe(64);
+    expectSelectedTab(screen.container, "Composer");
+    swipe(64);
+    expectSelectedTab(screen.container, "Done 0");
+    swipe(64);
+    expectSelectedTab(screen.container, "Done 0");
+    swipe(-64);
+    expectSelectedTab(screen.container, "Composer");
+  });
+
+  it("ignores short, cancelled, and vertical swipes and keeps the tab buttons working", () => {
+    using screen = mountScreen();
+    const page = screen.container.querySelector("[data-scroll]")!;
+    swipeOrchestrator(page, -30);
+    swipeOrchestrator(page, 70, 0, true);
+    swipeOrchestrator(page, -5, 80);
+    expectSelectedTab(screen.container, "Composer");
+    expect(mocks.dismiss).not.toHaveBeenCalled();
+
+    screen.click("Done 0");
+    expectSelectedTab(screen.container, "Done 0");
+    screen.click("Input 0");
+    expectSelectedTab(screen.container, "Input 0");
+    screen.click("Composer");
+    expectSelectedTab(screen.container, "Composer");
+    expect(mocks.dismiss).toHaveBeenCalled();
+  });
+
+  it("lets answer dismissals and thread hides run without a second action", () => {
+    mocks.answers = [
+      {
+        ...target,
+        kind: "answer",
+        direct: true,
+        requestId: "answered-request",
+        title: "A completed answer",
+        preview: "A completed answer",
+        markdown: "A completed answer",
+        answeredAt: 0,
+      },
+    ];
+    mocks.completedThread = presentThreadShell(
+      target.environmentId,
+      makeRawThreadShell({
+        id: ThreadId.make("finished-thread"),
+        title: "Finished thread",
+        latestRunId: RunId.make("completed-run"),
+        latestRunCompletedAt: DateTime.makeUnsafe("2026-12-02T09:00:00Z"),
+      }),
+    );
+    using screen = mountScreen();
+
+    const notification = button(
+      screen.container,
+      "Simulate full left swipe: Dismiss answer notification",
+    )!;
+    swipeOrchestrator(notification, -100, 0, false, () => notification.click());
+    expect(mocks.noticeDismissals).toMatchObject([
+      { kind: "answer", requestId: "answered-request" },
+    ]);
+    expectSelectedTab(screen.container, "Composer");
+
+    const dismiss = button(screen.container, "Simulate full left swipe: Dismiss answer")!;
+    swipeOrchestrator(dismiss, -100, 0, false, () => dismiss.click());
+    expect(mocks.dismissAnswer).toHaveBeenCalledExactlyOnceWith(mocks.answers[0]);
+    expectSelectedTab(screen.container, "Composer");
+
+    screen.click("Done 1");
+    const hide = button(screen.container, "Simulate full left swipe: Hide Finished thread")!;
+    swipeOrchestrator(hide, -100, 0, false, () => hide.click());
+    expect(mocks.hideThread).toHaveBeenCalledExactlyOnceWith("done", mocks.completedThread);
+    expectSelectedTab(screen.container, "Done 1");
+    swipeOrchestrator(screen.container.querySelector("[data-scroll]")!, -100);
+    expectSelectedTab(screen.container, "Composer");
+  });
+
+  it("excludes a recovery card with no swipe action and the native editor", () => {
+    const message = "Unsent draft from the disconnected dispatcher";
+    drafts[draftKey] = {
+      text: message,
+      attachments: [],
+      orchestratorFailure: {
+        text: message,
+        messageId: MessageId.make("rejected"),
+        reason: "Delivery was rejected",
+      },
+    };
+    using screen = mountScreen();
+
+    const recoveryCard = button(screen.container, "Show or hide the full message")!;
+    swipeOrchestrator(recoveryCard, -64);
+    swipeOrchestrator(screen.editor(), 64);
+    expectSelectedTab(screen.container, "Composer");
+    expect(screen.editor().value).toBe(message);
+    swipeOrchestrator(screen.container.querySelector("[data-scroll]")!, -64);
+    expectSelectedTab(screen.container, "Input 0");
+  });
+
+  it("retains the same unsent reply, attachment, and editor across swipes and taps", async () => {
+    const answer = {
+      ...target,
+      kind: "answer",
+      direct: true,
+      requestId: "reply-request",
+      title: "An answer to keep replying to",
+      preview: "Answer preview",
+      markdown: "Answer body",
+      answeredAt: 0,
+    } satisfies AnswerNotice;
+    mocks.answers = [answer];
+    const replyKey = answerReplyDraftKey({
+      ...answer,
+      originTitle: "Dispatcher",
+      excerpt: answer.preview,
+    });
+    using screen = mountScreen();
+    await act(async () => button(screen.container, "Open the full answer")!.click());
+    await act(async () => button(screen.container, "Reply")!.click());
+    await act(async () => mocks.dismissModal?.());
+    drafts[replyKey] = { ...drafts[replyKey]!, text, attachments: [image] };
+    screen.render();
+    const editor = screen.editor();
+    const before = drafts[replyKey];
+    expect(before?.orchestratorAnswerReply?.binding.requestId).toBe(answer.requestId);
+
+    for (const [direction, destination] of [
+      [64, "Done 0"],
+      [-64, "Input 0"],
+    ] as const) {
+      swipeOrchestrator(screen.container.querySelector("[data-scroll]")!, direction);
+      expectSelectedTab(screen.container, destination);
+      swipeOrchestrator(screen.container.querySelector("[data-scroll]")!, -direction);
+      expectSelectedTab(screen.container, "Composer");
+      expect(screen.editor()).toBe(editor);
+      expect(screen.editor().value).toBe(text);
+      expect(screen.container.textContent).toContain(image.name);
+      expect(screen.container.textContent).toContain("Replying to Dispatcher");
+      expect(drafts[replyKey]).toBe(before);
+    }
+    screen.click("Done 0");
+    screen.click("Composer");
+    expect(screen.editor().value).toBe(text);
+    expect(drafts[replyKey]).toBe(before);
+    expect(mocks.blur).toHaveBeenCalled();
+    expect(mocks.storeRequest).not.toHaveBeenCalled();
+  });
+});
 
 function dispatcherReceiptFixture(pendingInput: ScopedThreadRef) {
   const runId = RunId.make("routing-run");

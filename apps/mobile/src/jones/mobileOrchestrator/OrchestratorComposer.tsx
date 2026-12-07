@@ -127,6 +127,7 @@ import {
 import { editSavedOrchestratorRequest, storeOrchestratorRequest } from "./draftSubmission";
 import { OrchestratorClarificationSheet } from "./OrchestratorClarificationSheet";
 import { OrchestratorRecoveryNotice } from "./OrchestratorRecoveryNotice";
+import { OrchestratorTabSwipeExclusion } from "./OrchestratorTabSwipeSurface";
 import { attachOrchestratorPastedImages } from "./pastedImages";
 import { isUnknownOrchestratorDelivery } from "./requestRecovery";
 import { useDispatcherClarification } from "./useDispatcherClarification";
@@ -562,7 +563,7 @@ export function OrchestratorComposer(props: {
             afterEditorFlush={afterEditorFlush}
             onDismissKeyboard={showHideKeyboard ? dismissKeyboard : undefined}
           >
-            <View className="w-full max-w-[720px] gap-3 self-center px-4 py-3">
+            <OrchestratorTabSwipeExclusion className="w-full max-w-[720px] gap-3 self-center px-4 py-3">
               {props.leading}
               <View className="flex-row items-center gap-2">
                 <View className="min-w-0 flex-1 gap-2">
@@ -859,10 +860,10 @@ export function OrchestratorComposer(props: {
                   </OrchestratorRecoveryNotice>
                 );
               })}
-            </View>
+            </OrchestratorTabSwipeExclusion>
           </OrchestratorStatusScroll>
         ) : null}
-        <View className="w-full max-w-[720px] gap-2 self-center px-4 pb-2 pt-2">
+        <OrchestratorTabSwipeExclusion className="w-full max-w-[720px] gap-2 self-center px-4 pb-2 pt-2">
           {notice}
           {answerReply ? (
             <View className="flex-row items-center gap-2 rounded-xl bg-grouped-card px-3 py-2">
@@ -1045,12 +1046,12 @@ export function OrchestratorComposer(props: {
               )}
             </OrchestratorDock>
           </ComposerSurface>
-        </View>
+        </OrchestratorTabSwipeExclusion>
       </Animated.View>
       <View onLayout={(event) => setOptionsHeight(event.nativeEvent.layout.height)}>
         {selection && optionsKey && quickOptions.length > 0 ? (
           <View className="w-full max-w-[720px] self-center px-4 pt-1">
-            <View className="rounded-2xl bg-grouped-card">
+            <OrchestratorTabSwipeExclusion className="rounded-2xl bg-grouped-card">
               {quickOptions.map((descriptor) => (
                 <QuickModelOption
                   key={descriptor.id}
@@ -1085,7 +1086,7 @@ export function OrchestratorComposer(props: {
                   }}
                 />
               ))}
-            </View>
+            </OrchestratorTabSwipeExclusion>
           </View>
         ) : null}
       </View>

@@ -77,6 +77,11 @@ import { OrchestratorComposer } from "./OrchestratorComposer";
 import { OrchestratorHiddenShelf } from "./OrchestratorHiddenShelf";
 import { OrchestratorSwipeRow } from "./OrchestratorSwipeRow";
 import {
+  OrchestratorTabSwipeExclusion,
+  OrchestratorTabSwipeSurface,
+} from "./OrchestratorTabSwipeSurface";
+import type { OrchestratorTab } from "./orchestratorTabSwipe";
+import {
   finishedAt,
   isOrchestratorConversation,
   orchestratorNeedsApproval,
@@ -323,8 +328,19 @@ export function MobileOrchestratorScreen() {
     );
   };
 
+  const selectTab = (next: OrchestratorTab) => {
+    if (next === view) return;
+    Keyboard.dismiss();
+    setView(next);
+  };
+
   return (
-    <View className="flex-1 bg-screen">
+    <OrchestratorTabSwipeSurface
+      className="flex-1 bg-screen"
+      enabled={tabActive && screenFocused && picker === null}
+      tab={view}
+      onSelect={selectTab}
+    >
       {Platform.OS === "android" ? <AppBar embedded title={gt`Orchestrator`} /> : null}
       {/* Hidden, not unmounted: the draft editor and a running dictation outlive a queue visit. */}
       <View className={view === "compose" ? "flex-1" : "hidden"}>
@@ -478,7 +494,9 @@ export function MobileOrchestratorScreen() {
                 </Text>
               </View>
               {incompleteQueues ? (
-                <Notice message={gt`Some environments are offline or still syncing.`} />
+                <OrchestratorTabSwipeExclusion>
+                  <Notice message={gt`Some environments are offline or still syncing.`} />
+                </OrchestratorTabSwipeExclusion>
               ) : null}
               <SwipeableScrollGateProvider enabled={swipeEnabled}>
                 {queues[view].visible.length === 0 && queues[view].hidden.length === 0 ? (
@@ -494,22 +512,24 @@ export function MobileOrchestratorScreen() {
                     }
                   />
                 ) : queues[view].visible.length > 0 ? (
-                  <View>
+                  <OrchestratorTabSwipeExclusion>
                     {queues[view].visible.map((thread, index) =>
                       renderQueueRow(view, thread, false, index),
                     )}
-                  </View>
+                  </OrchestratorTabSwipeExclusion>
                 ) : null}
                 {queues[view].hidden.length > 0 ? (
-                  <OrchestratorHiddenShelf
-                    key={view}
-                    count={queues[view].hidden.length}
-                    renderRows={() =>
-                      queues[view].hidden.map((thread, index) =>
-                        renderQueueRow(view, thread, true, index),
-                      )
-                    }
-                  />
+                  <OrchestratorTabSwipeExclusion>
+                    <OrchestratorHiddenShelf
+                      key={view}
+                      count={queues[view].hidden.length}
+                      renderRows={() =>
+                        queues[view].hidden.map((thread, index) =>
+                          renderQueueRow(view, thread, true, index),
+                        )
+                      }
+                    />
+                  </OrchestratorTabSwipeExclusion>
                 ) : null}
               </SwipeableScrollGateProvider>
             </View>
@@ -527,7 +547,7 @@ export function MobileOrchestratorScreen() {
           }),
         }}
       >
-        <SegmentedControl<"compose" | "done" | "input">
+        <SegmentedControl<OrchestratorTab>
           role="tab"
           variant="card"
           selected={view}
@@ -536,11 +556,7 @@ export function MobileOrchestratorScreen() {
             { value: "compose", label: gt`Composer` },
             { value: "input", label: gt`Input ${{ count: queues.input.visible.length }}` },
           ]}
-          onSelect={(next) => {
-            if (next === view) return;
-            Keyboard.dismiss();
-            setView(next);
-          }}
+          onSelect={selectTab}
         />
       </View>
       {picker ? (
@@ -581,7 +597,7 @@ export function MobileOrchestratorScreen() {
           }
         />
       ) : null}
-    </View>
+    </OrchestratorTabSwipeSurface>
   );
 }
 

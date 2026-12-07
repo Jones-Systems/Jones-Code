@@ -331,6 +331,7 @@
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/draft.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/hiddenItems.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/orchestratorTabSwipe.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/preambleCadence.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
         "apps/mobile/src/components/ComposerEditor.ios.test.tsx",
