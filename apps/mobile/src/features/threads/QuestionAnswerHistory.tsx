@@ -1,13 +1,15 @@
 import type {
   EnvironmentId,
-  OrchestrationV2UserInputQuestion,
   UserInputAttachmentAnswerPayload,
   UserInputAttachments,
 } from "@t3tools/contracts";
 import { Image } from "expo-image";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import { getQuestionAnswerText } from "@t3tools/client-runtime/work-log/user-input";
+import {
+  getQuestionAnswerText,
+  type userInputRequestQuestions,
+} from "@t3tools/client-runtime/work-log/user-input";
 import { AppText as Text } from "../../components/ui/AppText";
 import { assetImageSource } from "../../lib/assetImageSource";
 import { useAssetUrl } from "../../state/assets";
@@ -44,11 +46,8 @@ function AnswerFile(props: {
 export function QuestionAnswerHistory(props: {
   environmentId: EnvironmentId;
   answer: UserInputAttachmentAnswerPayload;
-  questions?: ReadonlyArray<OrchestrationV2UserInputQuestion> | undefined;
+  questions: ReturnType<typeof userInputRequestQuestions>;
 }) {
-  const optionsByQuestionId = props.questions
-    ? new Map(props.questions.map((question) => [question.id, question.options]))
-    : undefined;
   return (
     <View className="gap-2">
       {[
@@ -60,7 +59,7 @@ export function QuestionAnswerHistory(props: {
       ].map((questionId) => {
         const answerText = getQuestionAnswerText(
           props.answer.answers[questionId],
-          optionsByQuestionId?.get(questionId),
+          props.questions?.find((question) => question.id === questionId),
         );
         return (
           <View key={questionId} className="gap-1">

@@ -103,8 +103,8 @@ function CustomSnoozeDialog({ subject }: { subject: Request["subject"] }) {
             if (!snoozedUntil) {
               setError(
                 mode === "date"
-                  ? gt("Choose a valid date and time in the future.")
-                  : gt("Enter a positive duration."),
+                  ? gt`Choose a valid date and time in the future.`
+                  : gt`Enter a positive duration.`,
               );
               return;
             }
@@ -117,14 +117,14 @@ function CustomSnoozeDialog({ subject }: { subject: Request["subject"] }) {
             </DialogTitle>
             <DialogDescription>
               {subject === "workstream"
-                ? gt("Choose when this Workstream returns to your sidebar.")
-                : gt("Choose when snoozed threads return to your inbox.")}
+                ? gt`Choose when this Workstream returns to your sidebar.`
+                : gt`Choose when snoozed threads return to your inbox.`}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
             <div className="flex flex-col gap-4">
               <ToggleGroup
-                aria-label={gt("Schedule type")}
+                aria-label={gt`Schedule type`}
                 className="w-full *:flex-1"
                 value={[mode]}
                 onValueChange={(next) => {
@@ -164,7 +164,7 @@ function CustomSnoozeDialog({ subject }: { subject: Request["subject"] }) {
                           })}
                           <CalendarIcon className="size-4 text-muted-foreground" />
                         </PopoverTrigger>
-                        <PopoverPopup align="start" aria-label={gt("Choose snooze date")}>
+                        <PopoverPopup align="start" aria-label={gt`Choose snooze date`}>
                           <Calendar
                             mode="single"
                             required
@@ -213,16 +213,16 @@ function CustomSnoozeDialog({ subject }: { subject: Request["subject"] }) {
                         <T>Snooze for</T>
                       </Label>
                       <NumberFieldGroup>
-                        <NumberFieldDecrement aria-label={gt("Decrease duration")} />
+                        <NumberFieldDecrement aria-label={gt`Decrease duration`} />
                         <NumberFieldInput required />
-                        <NumberFieldIncrement aria-label={gt("Increase duration")} />
+                        <NumberFieldIncrement aria-label={gt`Increase duration`} />
                       </NumberFieldGroup>
                     </NumberField>
                     <Label className="flex min-w-0 flex-col items-stretch" htmlFor={`${id}-unit`}>
                       <T context="unit of time">Unit</T>
                       <Select
                         value={unit}
-                        items={{ minutes: gt("Minutes"), hours: gt("Hours"), days: gt("Days") }}
+                        items={{ minutes: gt`Minutes`, hours: gt`Hours`, days: gt`Days` }}
                         onValueChange={(value) => {
                           if (value === "minutes" || value === "hours" || value === "days")
                             setUnit(value);

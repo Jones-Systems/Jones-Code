@@ -136,6 +136,18 @@ it.effect("an older delegated birth cannot be attributed by a link alone", () =>
   }).pipe(Effect.provide(receiverP1Layer)),
 );
 
+it.effect.each([
+  { ...delegation, threadId: "other-thread" },
+  { ...delegation, environmentId: "other-environment" },
+])("matching request and birth still require the authenticated peer origin", (claim) =>
+  Effect.gen(function* () {
+    const record = yield* created({ link: false, birth: { ...stamped, delegatedFrom: claim } });
+    const proof = yield* classify(withParams(record, { delegatedFrom: claim }));
+    expect(proof.result.outcome).toBe("unknown");
+    expect(proof.evidence.contradictions).toContain("invalid_receipt");
+  }).pipe(Effect.provide(receiverP1Layer)),
+);
+
 const asymmetric: ReadonlyArray<{
   readonly name: string;
   readonly birth: Record<string, unknown>;
@@ -263,17 +275,27 @@ it.effect(
       yield* sql`UPDATE orchestration_events SET payload_json=json_set(payload_json,'$.linkOrigin.sessionId','remote')`;
       yield* sql`INSERT INTO jones_thread_links VALUES(${ids.hashed},'launch','sender','origin','receiver',${ids.hashed},'link:another')`;
       expect((yield* observe())?.outcome).toBe("unknown");
+      yield* sql`UPDATE jones_thread_links SET asserted_by='link:remote',to_environment_id='other-receiver'`;
+      expect((yield* observe())?.outcome).toBe("unknown");
+      yield* sql`UPDATE jones_thread_links SET to_environment_id='receiver'`;
+      expect((yield* observe())?.outcome).toBe("created");
     }).pipe(Effect.provide(receiverP1Layer)),
 );
 
-it.effect("policy-off observation reports a combined launch's recorded prompt as accepted", () =>
+it.effect("policy-off observation leaves a pruned combined launch's prompt unconfirmed", () =>
   Effect.gen(function* () {
     const { sql, protocol } = yield* p1Services;
     yield* writeP1Creation(sql, ids.hashed, "receiver-project", { birth: stamped, prompt: true });
-    const observed = yield* protocol.observe(p1Scope, { clientRequestId: launch.clientRequestId });
+    const observe = () => protocol.observe(p1Scope, { clientRequestId: launch.clientRequestId });
+    const observed = yield* observe();
     expect(observed.result).toMatchObject({
       outcome: "created",
       stages: { initialMessage: "accepted" },
+    });
+    yield* sql`DELETE FROM orchestration_events WHERE command_id=${ids.hashed} AND event_type!='thread.created'`;
+    expect((yield* observe()).result).toMatchObject({
+      outcome: "created",
+      stages: { initialMessage: "unconfirmed" },
     });
   }).pipe(Effect.provide(receiverP1Layer)),
 );

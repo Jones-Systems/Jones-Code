@@ -2,11 +2,11 @@ import { decodeJson } from "./json.ts";
 import { managedAccessGrantId } from "./managedAccessLink.ts";
 import type { ReviewChanges } from "../remoteAdmission/ReviewChanges.ts";
 import * as NodeBuffer from "node:buffer";
-import { findGrantSourceAdmission } from "./grantSource.ts";
+import { findGrantSourceAdmission, withGrantDestination } from "./grantSource.ts";
 import { lookupRestoreCommand } from "./restoreReadback.ts";
 import { recordedLaunchResult } from "./recordedResult.ts";
 import { classifyLaunchEvidence } from "./LaunchRecovery.ts";
-import { readDispatchResult } from "./DispatchOutcome.ts";
+import { isUnresolvedDispatchOutcome, readDispatchResult } from "./DispatchOutcome.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -179,7 +179,8 @@ export function makeReviewService(
         recheckEligible:
           record.status === "dispatched" &&
           (record.envelope.operation === "t3_thread_launch" ||
-            (record.envelope.operation === "t3_thread_send" && ext?.outcome === "unknown")),
+            (record.envelope.operation === "t3_thread_send" &&
+              isUnresolvedDispatchOutcome(ext?.outcome))),
         ...(dispatch === null ? {} : { dispatch }),
         ...(launchDiagnosis === undefined ? {} : { launchDiagnosis }),
       },
@@ -614,18 +615,11 @@ export function makeReviewService(
                     function* (binding: DTO.RemoteAdmissionAccessBinding) {
                       const record = yield* findGrantSourceAdmission(sql, admissions, old);
                       if (!record || !binding.destinationThreadId) return false;
-                      const current = {
-                        ...record,
-                        envelope: {
-                          ...record.envelope,
-                          target: {
-                            ...record.envelope.target,
-                            threadId: binding.destinationThreadId,
-                            runtimeMode: binding.runtimeMode,
-                            interactionMode: binding.interactionMode,
-                          },
-                        },
-                      };
+                      const current = withGrantDestination(
+                        record,
+                        binding,
+                        binding.destinationThreadId,
+                      );
                       return (
                         (yield* evidence.authorize(current)) &&
                         (yield* readers.liveDestinations([binding.destinationThreadId])).includes(

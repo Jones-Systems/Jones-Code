@@ -103,6 +103,7 @@ const reviewServicesLayer = Layer.mergeAll(
           sql,
           yield* Receipts.CommandReceiptStoreV2,
           yield* Projections.ProjectionStoreV2,
+          (yield* ReceiverReviewReaders).receiverEnvironmentId,
         ),
         Option.getOrUndefined(changes),
       );

@@ -42,6 +42,7 @@ it.each(
     settlementSupported: false,
     snoozeSupported: true,
     pinningSupported: false,
+    multiplePullRequestsSupported: false,
     isPinned: false,
     dropVerb: null,
     dragOverPinned: false,

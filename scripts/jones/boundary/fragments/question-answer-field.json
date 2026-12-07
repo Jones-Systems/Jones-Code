@@ -45,14 +45,6 @@
   "tombstones": [],
   "allowedImports": [
     {
-      "from": "apps/mobile/src/features/threads/PendingUserInputCard.test.tsx",
-      "to": "apps/mobile/src/jones/questionAnswer/RequestPager.tsx"
-    },
-    {
-      "from": "apps/mobile/src/features/threads/PendingUserInputCard.test.tsx",
-      "to": "apps/mobile/src/jones/questionAnswer/requestSelection.ts"
-    },
-    {
       "from": "apps/mobile/src/features/threads/PendingUserInputCard.tsx",
       "to": "apps/mobile/src/jones/questionAnswer/RequestPager.tsx"
     },

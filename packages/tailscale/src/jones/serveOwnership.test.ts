@@ -56,6 +56,12 @@ function recordingLayer(
             exitCode: result.never
               ? Effect.never
               : Effect.succeed(ChildProcessSpawner.ExitCode(result.code ?? 0)),
+            exitStatus: result.never
+              ? Effect.never
+              : Effect.succeed({
+                  _tag: "Exited",
+                  code: ChildProcessSpawner.ExitCode(result.code ?? 0),
+                }),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,
             unref: Effect.succeed(Effect.void),

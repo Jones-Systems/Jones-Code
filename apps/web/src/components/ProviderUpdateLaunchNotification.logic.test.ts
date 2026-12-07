@@ -11,6 +11,8 @@ import {
   getProviderUpdateProgressToastView,
   resolveEnvironmentUpdateRowStatus,
   providerUpdateNotificationKey,
+  hasOneClickUpdateProviderCandidate,
+  getProviderUpdateRunToastView,
 } from "./ProviderUpdateLaunchNotification.logic";
 import {
   collectProviderUpdateCandidates,
@@ -21,23 +23,21 @@ import {
 } from "./ProviderUpdateLaunchNotification.logic";
 import { describe, expect, it } from "vite-plus/test";
 import {
-  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
+  EnvironmentId,
 } from "@t3tools/contracts";
-import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
 
 import {
   canOneClickUpdateProviderCandidate,
-  getProviderUpdateRunToastView,
   getProviderUpdateSidebarPillView,
-  hasOneClickUpdateProviderCandidate,
   isProviderUpdateCandidate,
   isProviderSettingsUpdateCandidate,
   type ProviderUpdateCandidate,
 } from "./ProviderUpdateLaunchNotification.logic";
+import { AsyncResult } from "effect/reactivity";
+import * as Cause from "effect/Cause";
 
 const checkedAt = "2026-04-23T10:00:00.000Z";
 const sessionStartedAt = "2026-04-23T09:59:00.000Z";
@@ -92,6 +92,25 @@ function updateCandidate(input: Parameters<typeof provider>[0]): ProviderUpdateC
 }
 
 describe("provider update launch notification logic", () => {
+  it("offers one-click updates for a managed runtime that has no update command", () => {
+    const candidate = updateCandidate({
+      driver: driver("antigravity"),
+      latestVersion: "1.5.18",
+      updateCommand: null,
+    });
+    const manual = updateCandidate({
+      driver: driver("antigravity"),
+      latestVersion: "1.5.18",
+      canUpdate: false,
+      updateCommand: null,
+    });
+
+    expect(canOneClickUpdateProviderCandidate(candidate, [candidate])).toBe(true);
+    expect(canOneClickUpdateProviderCandidate(manual, [manual])).toBe(false);
+    expect(isProviderSettingsUpdateCandidate(candidate)).toBe(true);
+    expect(isProviderSettingsUpdateCandidate(manual)).toBe(false);
+  });
+
   it("allows one-click updates when provider instances use different update commands", () => {
     const candidate = updateCandidate({
       driver: driver("claudeAgent"),
@@ -415,7 +434,6 @@ describe("provider update launch notification logic", () => {
       title: "Claude v1.1.0 update failed",
     });
   });
-
   describe("multi-backend update outcomes", () => {
     const terminalState = (
       status: "succeeded" | "failed" | "unchanged",
@@ -765,7 +783,7 @@ describe("provider update launch notification logic", () => {
     expect(view).toMatchObject({
       key: "unchanged:cursor:2026-04-23T10:00:00.000Z:still old",
       tone: "warning",
-      title: "Cursor update could not be verified",
+      title: "Grok Build update could not be verified",
       dismissible: true,
     });
   });
@@ -789,7 +807,6 @@ it("does not offer incompatible latest versions and restores suggestions after p
     expect(isProviderSettingsUpdateCandidate(snapshot)).toBe(expected);
   }
 });
-
 describe("getProviderUpdateRunToastView", () => {
   const updateState = (
     status: "succeeded" | "failed" | "unchanged",

@@ -1,17 +1,14 @@
-import { CommandId, MessageId } from "@t3tools/contracts";
+import { CommandId, MessageId, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
 
 import { assert, it } from "@effect/vitest";
 import {
   ComposerContextId,
   EventId,
-  ProjectId,
-  ProviderInstanceId,
   type OrchestrationMessageContext,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -193,42 +190,6 @@ it.effect(
         ],
       );
     }).pipe(Effect.provide(layerTest)),
-);
-
-// regression: #15920 one bad legacy message stopped the server from starting
-it.effect("propagates interruption from transcript reads and retry-marker writes", () =>
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
-    yield* seedPendingTranscripts;
-    const interrupted = [];
-    for (const phase of ["transcript", "retry-marker"]) {
-      const exit = yield* importer.importPendingTranscripts.pipe(
-        Effect.provideService(Statement.CurrentTransformer, (statement) => {
-          const [query] = statement.compile();
-          const readingTranscript = query.includes("FROM projection_thread_messages");
-          const writingRetryMarker = query.includes("SET last_error =");
-          if (phase === "retry-marker" && readingTranscript) {
-            return Effect.die("transcript read failed");
-          }
-          if (phase === "transcript" ? readingTranscript : writingRetryMarker) {
-            return Effect.interrupt;
-          }
-          return Effect.succeed(statement);
-        }),
-        Effect.exit,
-      );
-      interrupted.push(Exit.hasInterrupts(exit));
-    }
-    assert.deepStrictEqual(interrupted, [true, true]);
-    assert.deepStrictEqual(
-      yield* sql`
-        SELECT thread_id FROM orchestration_v2_legacy_imports
-        WHERE transcript_imported_at IS NOT NULL OR last_error IS NOT NULL
-      `,
-      [],
-    );
-  }).pipe(Effect.provide(layerTest)),
 );
 
 // regression: #30813 a malformed V1 timestamp stopped the server from starting

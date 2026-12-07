@@ -19,14 +19,18 @@ import { decodeJson, encodeJson } from "./json.ts";
 export type DispatchClassification = RemoteAdmissionDispatchResult;
 export interface StoredDispatch {
   readonly ok: boolean;
-  readonly value: unknown;
+  readonly value?: unknown;
 }
 
 /** Stored failure text is bounded; a raw error, stack or unbounded message never reaches a client. */
 export const DISPATCH_MESSAGE_LIMIT = 500;
 
 const decodeFailure = Schema.decodeUnknownOption(OrchestratorMcpFailure);
-const StoredDispatchResult = Schema.Struct({ ok: Schema.Boolean, value: Schema.Unknown });
+// Historical successful dispatches can contain only the success bit.
+const StoredDispatchResult = Schema.Union([
+  Schema.Struct({ ok: Schema.Literal(true), value: Schema.optionalKey(Schema.Unknown) }),
+  Schema.Struct({ ok: Schema.Literal(false), value: Schema.Unknown }),
+]);
 const decodeStoredDispatch = Schema.decodeUnknownEffect(
   Schema.fromJsonString(StoredDispatchResult),
 );
@@ -179,10 +183,13 @@ export const readDispatchResult = Effect.fn("RemoteAdmission.readDispatchResult"
     : ({ ...fresh, outcome, reasonCode: "evidence_changed" } satisfies DispatchClassification);
 });
 
+export const isUnresolvedDispatchOutcome = (outcome: string | null | undefined) =>
+  outcome === undefined || outcome === null || outcome === "unknown";
+
 /**
- * Settle an `unknown` non-launch outcome that stored evidence now proves. Updates only the
+ * Settle an unresolved non-launch outcome that stored evidence now proves. Updates only the
  * extension's outcome (and its terminal time); the stored handler result, receipts and peer
- * notices are never touched, and no handler runs. Idempotent: only an `unknown` row changes.
+ * notices are never touched, and no handler runs. An already conclusive outcome stays unchanged.
  */
 export const reconcileDispatchOutcome = Effect.fn("RemoteAdmission.reconcileDispatchOutcome")(
   function* (
@@ -196,15 +203,20 @@ export const reconcileDispatchOutcome = Effect.fn("RemoteAdmission.reconcileDisp
     const ext = (yield* sql<{
       outcome: string | null;
     }>`SELECT outcome FROM jones_remote_admission_extensions WHERE admission_id = ${record.id}`)[0];
-    if (ext?.outcome !== "unknown") return { status: "ineligible" as const };
+    if (!isUnresolvedDispatchOutcome(ext?.outcome)) return { status: "ineligible" as const };
     const saved = yield* readStoredDispatch(sql, record.id);
     if (saved === null) return { status: "ineligible" as const };
     const classification = yield* classifyNonLaunchDispatch(sql, record, saved);
     if (classification.outcome === "unknown")
       return { status: "inconclusive" as const, classification };
-    const updated = yield* sql`UPDATE jones_remote_admission_extensions
-      SET outcome = ${classification.outcome}, terminal_at = COALESCE(terminal_at, ${now})
-      WHERE admission_id = ${record.id} AND outcome = 'unknown' RETURNING admission_id`;
+    const updated =
+      yield* sql`INSERT INTO jones_remote_admission_extensions(admission_id,outcome,terminal_at)
+      VALUES(${record.id},${classification.outcome},${now})
+      ON CONFLICT(admission_id) DO UPDATE SET outcome=excluded.outcome,
+        terminal_at=COALESCE(jones_remote_admission_extensions.terminal_at,excluded.terminal_at)
+      WHERE jones_remote_admission_extensions.outcome IS NULL
+        OR jones_remote_admission_extensions.outcome = 'unknown'
+      RETURNING admission_id`;
     if (updated.length === 0) return { status: "ineligible" as const };
     yield* onChanged(record.id, now);
     return { status: "reconciled" as const, classification };

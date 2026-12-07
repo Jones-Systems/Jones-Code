@@ -122,6 +122,7 @@ async function withSidebar(
     idleAlphaFixture = false,
     activeOrderFixture = false,
     persistAssignments = false,
+    namedPinKeys = new Map<string, string>(),
   } = {},
 ) {
   const threadIds = [
@@ -135,8 +136,11 @@ async function withSidebar(
   const threads = threadIds.map((id) => ({
     ...threadWithHistory(id, 1),
     activeOrderKey: initialActiveOrderKeys.get(id) ?? null,
-    ...(pinnedFixture && !id.startsWith("u")
-      ? { pinnedAt: DateTime.makeUnsafe("2026-11-17T12:00:00Z") }
+    ...((pinnedFixture && !id.startsWith("u")) || namedPinKeys.has(id)
+      ? {
+          pinnedAt: DateTime.makeUnsafe("2026-11-17T12:00:00Z"),
+          pinOrderKey: namedPinKeys.get(id) ?? null,
+        }
       : {}),
     runs: threadWithHistory(id, 1).runs.map((run) => ({
       ...run,
@@ -446,7 +450,10 @@ it("keeps routed arrivals on title double-click rename and dismisses them on com
     async ({ publishRouted, rows, acknowledgeRouted }) => {
       await publishRouted("a1");
       using _timers = fakeTimers();
-      const title = page.getByText("alpha", { exact: true });
+      // The header's tooltip names the workstream too, so the title is the one in the Threads list.
+      const title = page
+        .getByRole("navigation", { name: "Threads" })
+        .getByText("alpha", { exact: true });
       await userEvent.dblClick(title);
       const editor = page.getByRole("textbox", { name: "Workstream name", exact: true });
       expect(editor.element()).toBeTruthy();
@@ -710,6 +717,37 @@ it("shows each pin once in its lane and starts traversal with the Unassigned pin
   );
 });
 
+it("uses the same pins-first order for the named window and keyboard navigation", async () => {
+  initialActiveOrderKeys.set("a1", "0c");
+  using _clearOrder = { [Symbol.dispose]: () => initialActiveOrderKeys.clear() };
+  await withSidebar(
+    async ({ rows, visit, step }) => {
+      const alphaRows = () => rows().filter((id) => id.startsWith("a"));
+      expect(alphaRows()).toEqual(["a7", "a6", "a2", "a3", "a4"]);
+      await visit("a6");
+      await step("next", "a2");
+      await step("previous", "a6");
+      await userEvent.click(
+        page.getByRole("button", { name: "Show 2 more threads in alpha", exact: true }),
+      );
+      expect(alphaRows()).toEqual(["a7", "a6", "a2", "a3", "a4", "a5", "a1"]);
+      await visit("a4");
+      await step("next", "a5");
+      await step("next", "a1");
+      await userEvent.click(
+        page.getByRole("button", { name: "Show only 5 threads in alpha", exact: true }),
+      );
+      expect(alphaRows()).toEqual(["a7", "a6", "a2", "a3", "a4"]);
+    },
+    {
+      namedPinKeys: new Map([
+        ["a6", "m"],
+        ["a7", "c"],
+      ]),
+    },
+  );
+});
+
 it("offers single-thread actions from the header even when Workstream filters hide a selected thread", async () => {
   await withSidebar(
     async ({ rows, visit, assign }) => {
@@ -791,7 +829,7 @@ it("offers single-thread actions from the header even when Workstream filters hi
   );
 });
 
-it("keeps a hidden keyless sibling in order when moving a saved Workstream row to the top", async () => {
+it("rejects a leading move across a keyless sibling excluded by the status filter", async () => {
   initialActiveOrderKeys.set("a3", "m");
   initialActiveOrderKeys.set("a4", "t");
   using _clearOrder = { [Symbol.dispose]: () => initialActiveOrderKeys.clear() };
@@ -835,17 +873,15 @@ it("keeps a hidden keyless sibling in order when moving a saved Workstream row t
     const gap = document.querySelector("[data-personal-thread-insertion]")!;
     expect(gap?.nextElementSibling).toBe(neighbor);
     await act(() => press(document, "pointerup", gap, 0.5));
-    await vi.waitFor(() =>
-      expect(dispatchedCommands().at(-1)).toMatchObject({
-        type: "thread.active.reorder",
-        threadId: "a4",
-      }),
-    );
-    for (const [id, key] of await replaySavedActiveOrder()) initialActiveOrderKeys.set(id, key);
-    await vi.waitFor(() => expect(alphaOrder()).toEqual(["a4", "a1", "a3"]));
+    await expect
+      .element(page.getByText("Thread can't be placed here", { exact: true }))
+      .toBeVisible();
+    expect(dispatchedCommands().filter(({ type }) => type === "thread.active.reorder")).toEqual([]);
+    await replaySavedActiveOrder();
+    await vi.waitFor(() => expect(alphaOrder()).toEqual(["a1", "a3", "a4"]));
   }, options);
   await withSidebar(async ({ rows }) => {
-    expect(rows().filter((id) => id.startsWith("a"))).toEqual(["a4", "a1", "a2", "a3"]);
+    expect(rows().filter((id) => id.startsWith("a"))).toEqual(["a1", "a2", "a3", "a4"]);
   }, options);
 });
 

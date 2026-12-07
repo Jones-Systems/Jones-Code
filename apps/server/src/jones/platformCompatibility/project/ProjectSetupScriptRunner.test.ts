@@ -158,8 +158,9 @@ it.effect("resolves setup scripts through the standalone project service", () =>
       worktreePath: "/repo-worktree",
     });
     if (result.status !== "started") return yield* Effect.die("Expected started setup.");
-    const { writeCompletion, completion: automaticCompletion, ...started } = result;
+    const { writeCompletion, completion: automaticCompletion, commandWritten, ...started } = result;
     assert.ok(Effect.isEffect(automaticCompletion));
+    assert.ok(Effect.isEffect(commandWritten));
     assert.deepEqual(started, {
       status: "started",
       async: true,

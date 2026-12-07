@@ -237,11 +237,11 @@ export function JonesBuildStatus({
   const preflightTarget =
     state.stagedHandle !== undefined
       ? downloadedBuild === undefined
-        ? gt("Downloaded build")
-        : gt("Downloaded {build}", { build: downloadedBuild })
+        ? gt`Downloaded build`
+        : gt`Downloaded ${{ build: downloadedBuild }}`
       : outcome === undefined
         ? undefined
-        : gt("Last update target {version}", { version: outcome.targetVersion });
+        : gt`Last update target ${{ version: outcome.targetVersion }}`;
   const installedRef = {
     version: state.currentVersion ?? "",
     startedAt: state.currentBuildStartedAt,
@@ -630,11 +630,8 @@ export function JonesBuildStatus({
                 </DetailItem>
               ) : null}
               {migrationPlan !== undefined ? (
-                <DetailItem label={gt("Pending at preflight")}>
-                  {gt("{upstream} upstream, {jones} Jones", {
-                    upstream: migrationPlan.pendingUpstream.length,
-                    jones: migrationPlan.pendingJones.length,
-                  })}
+                <DetailItem label={gt`Pending at preflight`}>
+                  {gt`${{ upstream: migrationPlan.pendingUpstream.length }} upstream, ${{ jones: migrationPlan.pendingJones.length }} Jones`}
                   {preflightTarget === undefined ? null : ` · ${preflightTarget}`}
                 </DetailItem>
               ) : null}

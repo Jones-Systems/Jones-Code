@@ -115,13 +115,13 @@ export function DispatcherReceipt(props: {
       requestId: receipt.requestId,
     });
   const status = sent
-    ? gt("Dispatcher sent")
+    ? gt`Dispatcher sent`
     : dispatcherStatus(receipt.status, receipt.beforeStart, gt, receipt.waitingForInput);
   const failure =
     receipt.failure ??
     dispatcherProviderFailure(receipt.run, [], props.thread.source).reason ??
     (recoveryRunId === receiptRunId ? recovery?.failure?.message : undefined);
-  const failureDetail = failed ? (failure ?? gt("Failure details unavailable.")) : undefined;
+  const failureDetail = failed ? (failure ?? gt`Failure details unavailable.`) : undefined;
   return (
     <View className="gap-1 rounded-2xl bg-grouped-card px-3 py-2">
       <DispatcherReceiptReader
@@ -147,7 +147,7 @@ export function DispatcherReceipt(props: {
       />
       <SentMessagePreview
         key={JSON.stringify([environmentId, id, receipt.messageId])}
-        text={receipt.text.trim() ? receipt.text : gt("Attachments without a message")}
+        text={receipt.text.trim() ? receipt.text : gt`Attachments without a message`}
         requestId={receipt.requestId}
         runOrdinal={receipt.run?.ordinal}
         originalOrdinal={receipt.superseded?.ordinal}
@@ -155,7 +155,7 @@ export function DispatcherReceipt(props: {
       {destinations.map((target) => (
         <Button
           key={JSON.stringify([target.environmentId, target.threadId])}
-          label={gt("Open routed thread {thread}", { thread: target.threadId })}
+          label={gt`Open routed thread ${{ thread: target.threadId }}`}
           size="compact"
           tone="text"
           onPress={() => openThread(target)}
@@ -172,7 +172,7 @@ export function DispatcherReceipt(props: {
         />
       ))}
       <Button
-        label={gt("Open dispatcher")}
+        label={gt`Open dispatcher`}
         tone="text"
         size="compact"
         onPress={props.onOpenDispatcher}
@@ -208,7 +208,7 @@ export function DispatcherReceiptReader(props: {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={props.title}
-        accessibilityHint={gt("Open the dispatcher receipt")}
+        accessibilityHint={gt`Open the dispatcher receipt`}
         className="min-h-11 flex-row items-center gap-2 active:opacity-70"
         onPress={openReader}
       >
@@ -236,7 +236,7 @@ export function DispatcherReceiptReader(props: {
           markdown={
             props.getReply() ??
             [
-              gt("No finalized dispatcher reply is available for this request."),
+              gt`No finalized dispatcher reply is available for this request.`,
               props.failure?.replace(/[\\\x60*_{}\[\]<>()#+\-.!|~]/g, "\\$&"),
               props.routingSummary,
             ]
@@ -259,7 +259,7 @@ export function dispatcherRoutingSummary(
   gt: ReturnType<typeof useGT>,
 ) {
   if (hasDestination || outcomes.some((outcome) => outcome?.kind === "routed")) {
-    return gt("A routed destination was confirmed.");
+    return gt`A routed destination was confirmed.`;
   }
   const details = new Set(
     outcomes.flatMap((outcome) =>
@@ -268,7 +268,7 @@ export function dispatcherRoutingSummary(
   );
   if (details.size > 0) return [...details].join("\n\n");
   return showUnconfirmed
-    ? gt("Destination unconfirmed. Open the dispatcher for details.")
+    ? gt`Destination unconfirmed. Open the dispatcher for details.`
     : undefined;
 }
 
@@ -288,10 +288,8 @@ function SentMessagePreview({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={gt("Sent message: {message}", { message: text })}
-      accessibilityHint={
-        expanded ? gt("Collapses the message preview") : gt("Shows the full message")
-      }
+      accessibilityLabel={gt`Sent message: ${{ message: text }}`}
+      accessibilityHint={expanded ? gt`Collapses the message preview` : gt`Shows the full message`}
       accessibilityState={{ expanded }}
       className="min-h-11 flex-row items-start gap-2 py-1 active:opacity-70"
       onPress={() => setExpanded((current) => !current)}
@@ -303,16 +301,16 @@ function SentMessagePreview({
         {expanded ? (
           <>
             <Text selectable className="text-sm text-foreground-muted">
-              {gt("Request ID {id}", { id: requestId })}
+              {gt`Request ID ${{ id: requestId }}`}
             </Text>
             {runOrdinal === undefined ? null : (
               <Text className="text-sm text-foreground-muted">
-                {gt("Dispatcher run #{ordinal}", { ordinal: runOrdinal })}
+                {gt`Dispatcher run #${{ ordinal: runOrdinal }}`}
               </Text>
             )}
             {originalOrdinal === undefined ? null : (
               <Text className="text-sm text-foreground-muted">
-                {gt("Original queued run #{ordinal}", { ordinal: originalOrdinal })}
+                {gt`Original queued run #${{ ordinal: originalOrdinal }}`}
               </Text>
             )}
           </>
@@ -332,7 +330,7 @@ function UnconfirmedDestination() {
   const gt = useGT();
   return (
     <Text className="text-sm text-foreground-muted">
-      {gt("Destination unconfirmed. Open the dispatcher for details.")}
+      {gt`Destination unconfirmed. Open the dispatcher for details.`}
     </Text>
   );
 }
@@ -358,7 +356,7 @@ function RoutingOutcome(props: {
       return null;
     return (
       <Button
-        label={gt("Open routed thread")}
+        label={gt`Open routed thread`}
         tone="text"
         size="compact"
         onPress={() => openThread(evidence.target)}
@@ -378,13 +376,13 @@ function routingEvidenceDetail(
 ) {
   switch (kind) {
     case "held":
-      return gt("The receiving environment is holding this request for review.");
+      return gt`The receiving environment is holding this request for review.`;
     case "declined":
-      return gt("The receiving environment declined this request.");
+      return gt`The receiving environment declined this request.`;
     case "attach-required":
-      return gt("The dispatcher needs an attached checkout. Open the dispatcher to continue.");
+      return gt`The dispatcher needs an attached checkout. Open the dispatcher to continue.`;
     case "unknown":
-      return gt("Destination delivery is unknown. Check the dispatcher before retrying.");
+      return gt`Destination delivery is unknown. Check the dispatcher before retrying.`;
   }
 }
 
@@ -396,20 +394,20 @@ export function dispatcherStatus(
 ) {
   switch (status) {
     case "completed":
-      return gt("Dispatcher finished");
+      return gt`Dispatcher finished`;
     case "failed":
-      return gt("Dispatcher failed");
+      return gt`Dispatcher failed`;
     case "cancelled":
-      return beforeStart ? gt("Cancelled before start") : gt("Dispatcher cancelled");
+      return beforeStart ? gt`Cancelled before start` : gt`Dispatcher cancelled`;
     case "interrupted":
-      return gt("Dispatcher interrupted");
+      return gt`Dispatcher interrupted`;
     case "rolled_back":
-      return gt("Dispatcher rolled back");
+      return gt`Dispatcher rolled back`;
     case "starting":
     case "running":
     case "waiting":
-      return waitingForInput ? gt("Dispatcher needs your input") : gt("Dispatcher is working");
+      return waitingForInput ? gt`Dispatcher needs your input` : gt`Dispatcher is working`;
     default:
-      return gt("Delivered to dispatcher");
+      return gt`Delivered to dispatcher`;
   }
 }

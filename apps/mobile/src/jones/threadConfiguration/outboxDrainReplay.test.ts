@@ -86,6 +86,25 @@ vi.mock("../../state/server", async () => {
     environmentServerConfigsAtom: Atom.make(new Map()),
   };
 });
+// Delivery asks the host whether a queued message's thread exists; the runtime behind that answer
+// needs native modules, so every thread these fixtures queue for is reported as present.
+vi.mock("../../state/orchestration", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return {
+    orchestrationEnvironment: {
+      threadLinkMetadata: ({
+        input,
+      }: {
+        readonly input: { readonly threadIds: ReadonlyArray<string> };
+      }) =>
+        Atom.make(() =>
+          AsyncResult.success(
+            Object.fromEntries(input.threadIds.map((id) => [id, { title: id, projectId: null }])),
+          ),
+        ),
+    },
+  };
+});
 vi.mock("../../state/threads", async () => {
   const Effect = await import("effect/Effect");
   const { AsyncResult, Atom } = await import("effect/reactivity");

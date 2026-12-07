@@ -21,6 +21,8 @@ import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons"
 import { readPullRequestListPreferences } from "../../components/pullRequest/pullRequestListPreferences";
 import { useNavigateToMainApp } from "../../components/sidebar/mainAppLocation";
 import { SidebarUpdatePill } from "../../components/sidebar/SidebarUpdatePill";
+import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
+import { isNavigationEntryShown, navigationEntryForPath } from "./navigationEntries";
 
 import { RemoteAdmissionCount } from "../remoteAdmission/RemoteAdmissionAttention";
 
@@ -69,6 +71,7 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu() {
   const pathname = useLocation({ select: (location) => location.pathname });
   const { isMobile, setOpenMobile } = useSidebar();
   const pullRequestsSupported = usePullRequestsSupported();
+  const [hiddenEntries] = useHiddenNavigationEntries();
 
   return (
     <SidebarMenu className="flex-row items-center">
@@ -79,6 +82,10 @@ export const JonesSidebarUtilityMenu = memo(function JonesSidebarUtilityMenu() {
           (path === "/work-queue" && pathname === "/voice-review") ||
           (path === "/settings" &&
             (pathname.startsWith("/settings/") || pathname.startsWith("/projects/")));
+        // A hidden destination stays visible while open so "Back to conversation" remains.
+        if (!isNavigationEntryShown(navigationEntryForPath(path), hiddenEntries, active)) {
+          return null;
+        }
         return (
           <SidebarMenuItem key={path} className="shrink-0">
             <Tooltip>

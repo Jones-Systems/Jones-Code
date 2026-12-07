@@ -1,10 +1,10 @@
 import { formatPercent } from "@t3tools/shared/usageFormat";
-import { useMessages } from "gt-react";
+import { useLocale, useMessages, type Msg } from "gt-react";
 import type { ReactNode } from "react";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 export interface ShareSegment {
-  readonly label: string;
+  readonly label: string | Msg;
   readonly value: number;
   readonly color: string;
   readonly zeroLabel?: string;
@@ -22,6 +22,7 @@ export function UsageShareBar({
   readonly aside?: ReactNode;
 }) {
   const m = useMessages();
+  const locale = useLocale();
   const visible = segments.filter((segment) => segment.value > 0);
   const legend = segments.filter((segment) => segment.value > 0 || segment.zeroLabel !== undefined);
   const total = visible.reduce((sum, segment) => sum + segment.value, 0);
@@ -37,7 +38,7 @@ export function UsageShareBar({
       <div aria-hidden className="flex h-2 gap-0.5">
         {visible.map((segment) => (
           <SharedTooltipTrigger
-            key={segment.label}
+            key={m(segment.label)}
             render={
               <div
                 className="h-full min-w-1 rounded-xs first:rounded-l-full last:rounded-r-full"
@@ -47,7 +48,7 @@ export function UsageShareBar({
             label={
               <>
                 {m(segment.label)} · {format(segment.value)} ·{" "}
-                {formatPercent(segment.value / total)}
+                {formatPercent(segment.value / total, undefined, locale)}
               </>
             }
           />
@@ -55,19 +56,21 @@ export function UsageShareBar({
       </div>
       <ul aria-label={label} className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
         {legend.map((segment) => (
-          <li key={segment.label} className="flex items-center gap-1.5 whitespace-nowrap">
+          <li key={m(segment.label)} className="flex items-center gap-1.5 whitespace-nowrap">
             <span
               aria-hidden
               className="size-2 rounded-xs"
               style={{ backgroundColor: segment.color }}
             />
-            <span className="text-muted-foreground">{segment.label}</span>{" "}
+            <span className="text-muted-foreground">{m(segment.label)}</span>{" "}
             <span className="text-foreground tabular-nums">
               {segment.value === 0
                 ? (segment.zeroLabel ?? format(segment.value))
                 : format(segment.value)}
             </span>
-            <span className="sr-only">, {formatPercent(segment.value / total)}</span>
+            <span className="sr-only">
+              , {formatPercent(segment.value / total, undefined, locale)}
+            </span>
           </li>
         ))}
       </ul>

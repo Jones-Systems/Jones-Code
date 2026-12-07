@@ -732,6 +732,21 @@ export const makeMemoryLayer = (
               ),
             ]),
           ),
+        findAppOwnedTaskThreadId: (taskId) =>
+          Ref.get(replayState).pipe(
+            Effect.map((state) => {
+              for (const [threadId, projection] of state.projections) {
+                if (
+                  projection.subagents.some(
+                    (task) => task.id === taskId && task.origin === "app_owned",
+                  )
+                ) {
+                  return threadId;
+                }
+              }
+              return null;
+            }),
+          ),
         countThreads: () =>
           Ref.get(replayState).pipe(
             Effect.map(

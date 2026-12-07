@@ -33,7 +33,7 @@ export function WorkstreamAutoRouteSettings() {
         resetAction={
           enabled !== DEFAULT_SERVER_SETTINGS.workstreamAutoRouteEnabled ? (
             <SettingResetButton
-              ariaLabel={gt("Reset Workstream routing to default")}
+              ariaLabel={gt`Reset Workstream routing to default`}
               onClick={() =>
                 updateSettings({
                   workstreamAutoRouteEnabled: DEFAULT_SERVER_SETTINGS.workstreamAutoRouteEnabled,

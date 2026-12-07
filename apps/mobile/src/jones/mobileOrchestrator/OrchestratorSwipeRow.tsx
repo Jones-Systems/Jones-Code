@@ -34,10 +34,10 @@ export function OrchestratorSwipeRow(props: {
       onDelete={noop}
       secondaryAction={null}
       primaryAction={{
-        label: hidden ? gt("Restore") : gt("Hide"),
+        label: hidden ? gt`Restore` : gt`Hide`,
         accessibilityLabel: hidden
-          ? gt("Restore {title}", { title: thread.title })
-          : gt("Hide {title}", { title: thread.title }),
+          ? gt`Restore ${{ title: thread.title }}`
+          : gt`Hide ${{ title: thread.title }}`,
         icon: hidden ? "arrow.uturn.backward" : "eye.slash",
         onPress: props.onToggleHidden,
       }}

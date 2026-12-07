@@ -342,7 +342,7 @@ export interface TailscaleExitNode {
  * `ExitNodeStatus` is present only while an exit node is in use, but it has no
  * name. The name comes from the peer marked `ExitNode: true`.
  */
-export const parseTailscaleExitNode = (
+const parseTailscaleExitNode = (
   rawStatusJson: string,
 ): Effect.Effect<TailscaleExitNode | null, TailscaleStatusParseError> =>
   decodeTailscaleExitNodeJson(rawStatusJson).pipe(
@@ -377,7 +377,7 @@ const decodeTailscalePrefsJson = Schema.decodeEffect(Schema.fromJsonString(Tails
  * `tailscale status --json` does not report this for the local node. `tailscale
  * down` clears WantRunning but keeps RunSSH, so check both.
  */
-export const parseTailscaleSshEnabled = (
+const parseTailscaleSshEnabled = (
   rawPrefsJson: string,
 ): Effect.Effect<boolean, TailscaleStatusParseError> =>
   decodeTailscalePrefsJson(rawPrefsJson).pipe(

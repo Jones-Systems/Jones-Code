@@ -1,0 +1,572 @@
+// @effect-diagnostics nodeBuiltinImport:off -- The synthetic recordings use real inode and birth-time metadata.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
+
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import { EnvironmentId, type SuperwhisperEvent, type SuperwhisperTarget } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+
+import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
+import * as DesktopWindow from "../../window/DesktopWindow.ts";
+import { makeDesktopSuperwhisperService } from "./DesktopSuperwhisperService.ts";
+
+const thread = (threadId: string): SuperwhisperTarget => ({
+  kind: "thread",
+  environmentId: EnvironmentId.make("test-environment"),
+  threadId,
+});
+const draft = (draftId: string): SuperwhisperTarget => ({ kind: "draft", draftId });
+
+const fixture = Effect.fnUntraced(function* (
+  options: Partial<Parameters<typeof makeDesktopSuperwhisperService>[0]> = {},
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const homeDir = yield* fs.makeTempDirectoryScoped({ prefix: "jones-superwhisper-service-" });
+  const dir = NodePath.join(homeDir, "superwhisper", "recordings");
+  yield* Effect.promise(() => NodeFSP.mkdir(dir, { recursive: true }));
+
+  let time = 0;
+  let wallBase = yield* Effect.promise(async () => (await NodeFSP.stat(dir)).birthtimeMs);
+  let wallOffset = 1_000;
+  const events: SuperwhisperEvent[] = [];
+  const changes = yield* Queue.unbounded<SuperwhisperEvent>();
+  let notifyWatcher: (() => void) | undefined;
+  const watches: string[] = [];
+  const closed: string[] = [];
+  const service = yield* makeDesktopSuperwhisperService({
+    platform: "darwin",
+    homeDir,
+    nowMonotonicMs: () => time,
+    nowWallIso: () => DateTime.formatIso(DateTime.makeUnsafe(wallBase + wallOffset)),
+    pollIntervalMs: 0,
+    watcherFactory: (directory, onChange) => {
+      watches.push(directory);
+      notifyWatcher = onChange;
+      return {
+        close: () => {
+          notifyWatcher = undefined;
+          closed.push(directory);
+        },
+      };
+    },
+    ...options,
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        DesktopAppSettings.layerTest(),
+        Layer.mock(DesktopWindow.DesktopWindow, {
+          dispatchSuperwhisperEvent: (event) =>
+            Effect.sync(() => {
+              events.push(event);
+              Queue.offerUnsafe(changes, event);
+            }),
+        }),
+      ),
+    ),
+  );
+
+  const replaceMeta = (id: string, metadata: Record<string, unknown>) =>
+    Effect.promise(async () => {
+      const temporary = NodePath.join(dir, id, "meta.tmp");
+      const bytes = JSON.stringify(metadata);
+      await NodeFSP.writeFile(temporary, bytes);
+      await NodeFSP.rename(temporary, NodePath.join(dir, id, "meta.json"));
+      return bytes;
+    });
+  const writeFolder = (id: string, metadata?: Record<string, unknown>) =>
+    Effect.gen(function* () {
+      yield* Effect.promise(async () => {
+        const folder = NodePath.join(dir, id);
+        await NodeFSP.mkdir(folder);
+        // The service compares its injected wall clock to the filesystem's birth time.
+        wallBase = (await NodeFSP.stat(folder)).birthtimeMs;
+        await NodeFSP.writeFile(NodePath.join(folder, "output.wav"), "wave");
+      });
+      if (metadata !== undefined) yield* replaceMeta(id, metadata);
+    });
+
+  return {
+    service,
+    changes,
+    notify: () => notifyWatcher?.(),
+    homeDir,
+    dir,
+    events,
+    watches,
+    closed,
+    writeFolder,
+    replaceMeta,
+    jumpWall: (ms: number) => {
+      wallOffset += ms;
+    },
+    grow: (id: string) =>
+      Effect.promise(() => NodeFSP.appendFile(NodePath.join(dir, id, "output.wav"), "more")),
+    tick: (ms = 0) =>
+      Effect.sync(() => {
+        time += ms;
+      }).pipe(Effect.andThen(service.scanNow)),
+  };
+});
+
+const withFs = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(Effect.provide(NodeServices.layer), Effect.scoped);
+
+describe("DesktopSuperwhisperService", () => {
+  it.effect(
+    "excludes a recording finished five seconds earlier and delivers the next new folder once",
+    () =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, dir, writeFolder, tick, events, watches, closed, jumpWall } =
+            yield* fixture();
+          yield* writeFolder("existing", { rawResult: "old transcription", modeName: "Voice" });
+          // The synthetic wall clock sees the just-created folder as five seconds old.
+          jumpWall(4_000);
+          const arm = yield* service.arm({ target: draft("first") });
+          assert.equal(arm.state, "armed");
+          assert.deepEqual(watches, [dir]);
+          assert.deepEqual(yield* service.listPendingDeliveries, []);
+
+          yield* writeFolder("fresh", {
+            rawResult: "new transcription",
+            modeName: "Voice",
+            duration: 1.25,
+          });
+          yield* tick();
+          assert.equal((yield* service.listActiveArms)[0]?.boundFolderId, "fresh");
+          yield* tick();
+          assert.equal((yield* service.listActiveArms)[0]?.state, "stabilizing");
+          yield* tick(500);
+          yield* tick(500);
+          const [delivery] = yield* service.listPendingDeliveries;
+          assert.include(delivery, {
+            folderId: "fresh",
+            text: "new transcription",
+            rawText: "new transcription",
+            durationMs: 1250,
+            usedLlmResult: false,
+          });
+          assert.deepEqual(closed, [dir]);
+          assert.equal(events.filter((event) => event.type === "delivery-ready").length, 1);
+          assert.notInclude(JSON.stringify(yield* service.getStatus), "transcription");
+        }),
+      ),
+  );
+
+  it.effect("binds one recent incomplete folder immediately and reuses the same target arm", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, writeFolder, watches } = yield* fixture();
+        yield* writeFolder("recording");
+        const input = { target: thread("same"), modeProfile: "raw" } as const;
+        const [arm, duplicate] = yield* Effect.all([service.arm(input), service.arm(input)], {
+          concurrency: "unbounded",
+        });
+        assert.include(arm, { state: "bound", boundFolderId: "recording" });
+        assert.deepEqual(duplicate, arm);
+        assert.lengthOf(watches, 1);
+      }),
+    ),
+  );
+
+  it.effect(
+    "requires a unique growing baseline WAV when multiple existing incomplete folders are live",
+    () =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, writeFolder, grow, tick } = yield* fixture();
+          yield* writeFolder("one");
+          yield* writeFolder("two");
+          assert.equal((yield* service.arm({ target: draft("waiting") })).state, "armed");
+          yield* tick(250);
+          assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
+          yield* grow("two");
+          yield* tick(250);
+          assert.include((yield* service.listActiveArms)[0], {
+            state: "bound",
+            boundFolderId: "two",
+          });
+        }),
+      ),
+  );
+
+  it.effect("waits for LLM output and restarts stability on both metadata and WAV changes", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, writeFolder, replaceMeta, grow, tick, events } = yield* fixture();
+        const rawResult = "private spoken words";
+        const llmResult = "private formatted words";
+        yield* writeFolder("formatted", { rawResult });
+        const arm = yield* service.arm({ target: draft("formatted"), modeProfile: "formatted" });
+        yield* tick(1_000);
+        assert.equal((yield* service.listActiveArms)[0]?.state, "bound");
+        assert.deepEqual(yield* service.listPendingDeliveries, []);
+
+        const metadata = { rawResult, llmResult, modeName: "Custom", languageModelName: "Model" };
+        const bytes = yield* replaceMeta("formatted", metadata);
+        yield* tick();
+        assert.include((yield* service.listActiveArms)[0], {
+          state: "stabilizing",
+          modeName: "Custom",
+          languageModelName: "Model",
+        });
+        yield* tick(499);
+        assert.deepEqual(yield* service.listPendingDeliveries, []);
+
+        yield* grow("formatted");
+        yield* tick(1);
+        yield* tick(499);
+        assert.deepEqual(yield* service.listPendingDeliveries, []);
+
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(NodePath.join(dir, "formatted", "meta.json"), bytes + "\n"),
+        );
+        yield* tick(1);
+        yield* tick(499);
+        assert.deepEqual(yield* service.listPendingDeliveries, []);
+        yield* tick(1);
+        const metaSha256 = NodeCrypto.createHash("sha256")
+          .update(bytes + "\n")
+          .digest("hex");
+        const deliveryId = NodeCrypto.createHash("sha256")
+          .update(`${arm.armId}:formatted:${metaSha256}`)
+          .digest("hex")
+          .slice(0, 24);
+        assert.include((yield* service.listPendingDeliveries)[0], {
+          deliveryId,
+          text: llmResult,
+          rawText: rawResult,
+          usedLlmResult: true,
+        });
+        const status = JSON.stringify({
+          status: yield* service.getStatus,
+          events: events.filter((event) => event.type !== "delivery-ready"),
+        });
+        assert.notInclude(status, rawResult);
+        assert.notInclude(status, llmResult);
+      }),
+    ),
+  );
+
+  it.effect(
+    "claims new recordings FIFO and never passes the released claim to another waiting arm",
+    () =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, writeFolder, tick, watches } = yield* fixture();
+          const a = yield* service.arm({ target: thread("a"), modeProfile: "raw" });
+          const b = yield* service.arm({ target: thread("b"), modeProfile: "raw" });
+          yield* writeFolder("first", { rawResult: "first thread speech" });
+          yield* tick();
+          const active = yield* service.listActiveArms;
+          assert.include(active[0], { armId: a.armId, boundFolderId: "first", state: "bound" });
+          assert.include(active[1], { armId: b.armId, boundFolderId: null, state: "armed" });
+
+          yield* tick();
+          yield* tick(500);
+          const delivery = (yield* service.listPendingDeliveries)[0];
+          if (!delivery) return yield* Effect.die("Expected delivery");
+          assert.deepEqual(
+            yield* service.acknowledgeDelivery({
+              armId: a.armId,
+              deliveryId: delivery.deliveryId,
+            }),
+            { acknowledged: true },
+          );
+          yield* tick(250);
+          assert.include((yield* service.listActiveArms)[0], { armId: b.armId, state: "armed" });
+          yield* writeFolder("second", { rawResult: "second thread speech" });
+          yield* tick();
+          assert.include((yield* service.listActiveArms)[0], {
+            armId: b.armId,
+            boundFolderId: "second",
+          });
+          assert.lengthOf(watches, 1);
+        }),
+      ),
+  );
+
+  it.effect("keeps two concurrent bindings and their deliveries on distinct targets", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, writeFolder, tick } = yield* fixture();
+        const first = yield* service.arm({ target: thread("first"), modeProfile: "raw" });
+        const second = yield* service.arm({ target: draft("second"), modeProfile: "raw" });
+        yield* writeFolder("first", { rawResult: "first speech" });
+        yield* tick();
+        yield* writeFolder("second", { rawResult: "second speech" });
+        yield* tick();
+        assert.deepEqual(
+          (yield* service.listActiveArms).map(({ armId, boundFolderId }) => ({
+            armId,
+            boundFolderId,
+          })),
+          [
+            { armId: first.armId, boundFolderId: "first" },
+            { armId: second.armId, boundFolderId: "second" },
+          ],
+        );
+        yield* tick();
+        yield* tick(500);
+        const deliveries = yield* service.listPendingDeliveries;
+        assert.deepEqual(
+          deliveries.map(({ target, text }) => ({ target, text })),
+          [
+            { target: first.target, text: "first speech" },
+            { target: second.target, text: "second speech" },
+          ],
+        );
+      }),
+    ),
+  );
+
+  it.effect("turns a native watcher hint into a scoped scan", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, writeFolder, changes, notify } = yield* fixture();
+        const arm = yield* service.arm({ target: draft("watcher") });
+        yield* Queue.take(changes);
+        yield* writeFolder("watcher");
+        notify();
+        const event = yield* Queue.take(changes);
+        assert.include(event.type === "arm-updated" ? event.arm : null, {
+          armId: arm.armId,
+          state: "bound",
+          boundFolderId: "watcher",
+        });
+      }),
+    ),
+  );
+
+  it.effect("keeps scans available when the native watcher could not start", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, writeFolder, tick } = yield* fixture({
+          watcherFactory: () => {
+            throw new Error("watch unavailable");
+          },
+        });
+        const arm = yield* service.arm({ target: draft("fallback"), modeProfile: "raw" });
+        assert.equal(arm.state, "armed");
+        yield* writeFolder("fallback", { rawResult: "spoken" });
+        yield* tick();
+        yield* tick();
+        yield* tick(500);
+        assert.include((yield* service.listPendingDeliveries)[0], {
+          armId: arm.armId,
+          text: "spoken",
+        });
+      }),
+    ),
+  );
+
+  it.effect("holds the original binding when a folder disappears", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, writeFolder, tick, events, closed } = yield* fixture();
+        yield* writeFolder("lost");
+        const arm = yield* service.arm({ target: draft("lost") });
+        yield* Effect.promise(() => NodeFSP.rm(NodePath.join(dir, "lost"), { recursive: true }));
+        yield* writeFolder("unrelated", { rawResult: "unrelated" });
+        yield* tick(250);
+        assert.deepEqual(yield* service.listActiveArms, []);
+        assert.deepEqual(yield* service.listPendingDeliveries, []);
+        assert.deepEqual(closed, [dir]);
+        assert.deepInclude(events, {
+          type: "arm-ended",
+          arm: {
+            ...arm,
+            state: "held",
+            reason: "The bound Superwhisper recording folder disappeared or changed.",
+          },
+        });
+      }),
+    ),
+  );
+
+  it.effect("holds a bound folder replaced by a symlink before reading its contents", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, writeFolder, tick, events } = yield* fixture();
+        yield* writeFolder("recording");
+        yield* service.arm({ target: draft("lost") });
+        yield* writeFolder("unrelated", { rawResult: "private" });
+        yield* Effect.promise(async () => {
+          await NodeFSP.rename(NodePath.join(dir, "recording"), NodePath.join(dir, "renamed"));
+          await NodeFSP.symlink(NodePath.join(dir, "unrelated"), NodePath.join(dir, "recording"));
+        });
+        yield* tick(250);
+        assert.equal(events.at(-1)?.type, "arm-ended");
+        assert.notInclude(JSON.stringify(events), "private");
+        assert.deepEqual(yield* service.listPendingDeliveries, []);
+      }),
+    ),
+  );
+
+  it.effect(
+    "expires a waiting arm by monotonic start time even when the wall clock moves backward",
+    () =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, tick, events, jumpWall, dir, closed } = yield* fixture();
+          yield* service.arm({ target: draft("idle") });
+          jumpWall(-600_000);
+          yield* tick(119_999);
+          assert.equal((yield* service.listActiveArms)[0]?.state, "armed");
+          yield* tick(1);
+          const ended = events.at(-1);
+          assert.equal(ended?.type === "arm-ended" ? ended.arm.state : null, "expired");
+          assert.deepEqual(closed, [dir]);
+        }),
+      ),
+  );
+
+  it.effect("moves the stall deadline when new partial metadata bytes are observed", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, dir, writeFolder, tick, events } = yield* fixture();
+        yield* writeFolder("stalled");
+        yield* service.arm({ target: draft("stalled") });
+        yield* tick(119_999);
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(NodePath.join(dir, "stalled", "meta.json"), '{"rawResult":'),
+        );
+        yield* tick();
+        yield* tick(119_999);
+        assert.equal((yield* service.listActiveArms)[0]?.state, "bound");
+        yield* tick(1);
+        const ended = events.at(-1);
+        assert.include(ended?.type === "arm-ended" ? ended.arm : null, {
+          state: "expired",
+          reason: "The bound Superwhisper recording stopped making progress.",
+        });
+      }),
+    ),
+  );
+
+  it.effect("enforces the default hard timeout even while the WAV keeps growing", () =>
+    withFs(
+      Effect.gen(function* () {
+        const { service, writeFolder, grow, tick, events } = yield* fixture();
+        yield* writeFolder("long");
+        yield* service.arm({ target: draft("long") });
+        for (let elapsed = 100_000; elapsed < 600_000; elapsed += 100_000) {
+          yield* grow("long");
+          yield* tick(100_000);
+          assert.equal((yield* service.listActiveArms)[0]?.state, "bound");
+        }
+        yield* tick(100_000);
+        const ended = events.at(-1);
+        assert.include(ended?.type === "arm-ended" ? ended.arm : null, {
+          state: "expired",
+          reason: "The Superwhisper recording reached the maximum capture time.",
+        });
+      }),
+    ),
+  );
+
+  it.effect(
+    "cancels before delivery or while pending and acknowledges only a matching delivery",
+    () =>
+      withFs(
+        Effect.gen(function* () {
+          const { service, writeFolder, tick, events } = yield* fixture();
+          const cancelled = yield* service.arm({ target: draft("cancel"), modeProfile: "raw" });
+          yield* writeFolder("cancelled", { rawResult: "cancelled speech" });
+          yield* tick();
+          yield* tick();
+          assert.isTrue((yield* service.cancel({ armId: cancelled.armId })).cancelled);
+          yield* tick(500);
+          assert.deepEqual(yield* service.listPendingDeliveries, []);
+          assert.notInclude(JSON.stringify(events), "cancelled speech");
+
+          for (const id of ["pending-cancel", "pending-ack"]) {
+            const arm = yield* service.arm({ target: draft(id), modeProfile: "raw" });
+            yield* writeFolder(id, { rawResult: "speech" });
+            yield* tick();
+            yield* tick();
+            yield* tick(500);
+            const [delivery] = yield* service.listPendingDeliveries;
+            if (!delivery) return yield* Effect.die("Expected pending delivery");
+            assert.deepEqual(
+              yield* service.acknowledgeDelivery({ armId: arm.armId, deliveryId: "wrong" }),
+              { acknowledged: false },
+            );
+            const input = { armId: arm.armId, deliveryId: delivery.deliveryId };
+            if (id === "pending-cancel") {
+              assert.isTrue((yield* service.cancel(input)).cancelled);
+              assert.deepEqual(yield* service.acknowledgeDelivery(input), { acknowledged: false });
+            } else {
+              assert.deepEqual(yield* service.acknowledgeDelivery(input), { acknowledged: true });
+              assert.deepEqual(yield* service.acknowledgeDelivery(input), { acknowledged: false });
+            }
+            const ended = events.at(-1);
+            assert.equal(
+              ended?.type === "arm-ended" ? ended.arm.state : null,
+              id === "pending-cancel" ? "cancelled" : "delivered",
+            );
+            yield* tick(500);
+            assert.deepEqual(yield* service.listPendingDeliveries, []);
+            assert.deepEqual(yield* service.listActiveArms, []);
+          }
+          assert.lengthOf(
+            events.filter((event) => event.type === "delivery-ready"),
+            2,
+          );
+        }),
+      ),
+  );
+
+  it.effect("holds unsupported or missing roots, persists a trimmed override and clears it", () =>
+    withFs(
+      Effect.gen(function* () {
+        const unsupported = yield* fixture({ platform: "linux" });
+        assert.isFalse((yield* unsupported.service.getStatus).supported);
+        assert.equal((yield* unsupported.service.arm({ target: draft("linux") })).state, "held");
+        assert.deepEqual(unsupported.watches, []);
+        assert.equal(unsupported.events.at(-1)?.type, "arm-ended");
+
+        const { service, dir, watches } = yield* fixture();
+        assert.equal(
+          (yield* service.setRootOverride({ recordingsDir: ` ${dir}/missing ` })).status,
+          "missing",
+        );
+        const held = yield* service.arm({ target: draft("missing") });
+        assert.include(held, {
+          state: "held",
+          reason: "The configured Superwhisper recordings folder is unavailable.",
+        });
+        assert.deepEqual(watches, []);
+        const override = yield* service.setRootOverride({ recordingsDir: ` ${dir} ` });
+        assert.equal(override.overrideDir, dir);
+        assert.deepEqual((yield* service.getStatus).root, override);
+        const cleared = yield* service.setRootOverride({ recordingsDir: null });
+        assert.include(cleared, { status: "ready", overrideDir: null, recordingsDir: dir });
+        assert.deepEqual((yield* service.getStatus).root, cleared);
+      }),
+    ),
+  );
+
+  it.effect("closes the watcher on scope finalization even with an armed target", () =>
+    withFs(
+      Effect.gen(function* () {
+        const fixtureAfterClose = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const setup = yield* fixture();
+            yield* setup.service.arm({ target: draft("waiting") });
+            assert.deepEqual(setup.watches, [setup.dir]);
+            assert.deepEqual(setup.closed, []);
+            return setup;
+          }),
+        );
+        assert.deepEqual(fixtureAfterClose.closed, [fixtureAfterClose.dir]);
+      }),
+    ),
+  );
+});

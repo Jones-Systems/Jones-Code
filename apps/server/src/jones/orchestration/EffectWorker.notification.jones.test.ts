@@ -90,6 +90,7 @@ function layerExecutorFor(input: {
         open: () => Effect.die("unused open"),
         get: () => Effect.succeedNone,
         isLive: () => Effect.succeed(false),
+        checkCompatible: () => Effect.void,
         isMcpCallerAttached: () => Effect.succeed(false),
         close: () => Effect.void,
         closeInstance: () => Effect.void,

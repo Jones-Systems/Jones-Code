@@ -194,6 +194,7 @@ it.effect("every owner request lands in exactly one tab and the counts agree wit
     const rows: ReadonlyArray<Row> = [
       { id: "held", status: "held", tab: "current" },
       { id: "held-blocked", status: "held", tab: "blocked", blocked: true },
+      { id: "evaluating", status: "evaluating", tab: "inflight" },
       { id: "passed", status: "passed", tab: "inflight" },
       { id: "approved", status: "approved", tab: "inflight" },
       { id: "dispatching", status: "dispatching", tab: "inflight" },
@@ -231,8 +232,6 @@ it.effect("every owner request lands in exactly one tab and the counts agree wit
       { id: "dispatched-failure", status: "dispatched", tab: "done", outcome: "failure" },
       { id: "denied", status: "denied", tab: "done" },
       { id: "cancelled", status: "cancelled", tab: "done" },
-      // Not yet decided: no tab, and no count.
-      { id: "evaluating", status: "evaluating", tab: null },
     ];
     for (const row of rows) {
       const commandId = row.status === "dispatching" || row.status === "dispatched" ? row.id : null;
@@ -247,7 +246,6 @@ it.effect("every owner request lands in exactly one tab and the counts agree wit
         yield* sql`INSERT INTO jones_remote_admission_recovered_results VALUES(${row.id},1,${`digest-${row.id}`},
           ${JSON.stringify({ outcome: row.recovered })},'{}','2026-11-16T00:00:00.000Z')`;
     }
-    // The seed request itself is still `evaluating`/held-less; move it out of every tab too.
     yield* sql`UPDATE jones_remote_admissions SET status='evaluating' WHERE id=${seed.id}`;
     const projectItem = (id: string) =>
       Effect.gen(function* () {
@@ -298,8 +296,9 @@ it.effect("every owner request lands in exactly one tab and the counts agree wit
       if (view === "inflight") expect(page.counts.inFlightAdmissions).toBe(ids.length);
       if (view === "unresolved") expect(page.counts.unresolvedAdmissions).toBe(ids.length);
     }
-    expect(Object.fromEntries(seen)).toEqual(
-      Object.fromEntries(rows.flatMap((row) => (row.tab ? [[row.id, row.tab]] : []))),
-    );
+    expect(Object.fromEntries(seen)).toEqual({
+      ...Object.fromEntries(rows.map((row) => [row.id, row.tab])),
+      [seed.id]: "inflight",
+    });
   }).pipe(Effect.provide(layer)),
 );

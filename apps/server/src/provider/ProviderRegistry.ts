@@ -143,7 +143,7 @@ export class ProviderRegistry extends Context.Service<
     ) => Effect.Effect<ProviderMaintenanceCapabilities>;
 
     readonly setProviderMaintenanceActionState: (input: {
-      readonly instanceId: ProviderInstanceId;
+      readonly instanceIds: ReadonlyArray<ProviderInstanceId>;
       readonly action: ProviderMaintenanceActionKind;
       readonly state: ServerProviderUpdateState | null;
       readonly targetVersion?: string | undefined;
@@ -769,26 +769,32 @@ export const layer = Layer.effect(
 
     const setProviderMaintenanceActionState = Effect.fn("setProviderMaintenanceActionState")(
       function* (input: {
-        readonly instanceId: ProviderInstanceId;
+        readonly instanceIds: ReadonlyArray<ProviderInstanceId>;
         readonly action: "update";
         readonly state: ServerProviderUpdateState | null;
         readonly targetVersion?: string | undefined;
       }) {
+        const targetIds = new Set(input.instanceIds);
+        if (targetIds.size === 0) {
+          return yield* Ref.get(providersRef);
+        }
         yield* Ref.update(maintenanceActionStatesRef, (previous) => {
           const next = new Map(previous);
-          if (input.state === null || input.state.status === "idle") {
-            next.delete(input.instanceId);
-          } else {
-            next.set(input.instanceId, { update: input.state, targetVersion: input.targetVersion });
+          for (const instanceId of targetIds) {
+            if (input.state === null || input.state.status === "idle") {
+              next.delete(instanceId);
+            } else {
+              next.set(instanceId, { update: input.state, targetVersion: input.targetVersion });
+            }
           }
           return next;
         });
 
         return yield* updateProviders((providers) =>
           providers.map((provider) => {
-            if (provider.instanceId !== input.instanceId) return provider;
+            if (!targetIds.has(provider.instanceId)) return provider;
             const updateState = Ref.getUnsafe(maintenanceActionStatesRef).get(
-              input.instanceId,
+              provider.instanceId,
             )?.update;
             const { updateState: _previousUpdateState, ...withoutUpdateState } = provider;
             return updateState ? { ...provider, updateState } : withoutUpdateState;
@@ -854,10 +860,13 @@ export const layer = Layer.effect(
       ),
       Effect.cachedWithTTL(Duration.seconds(10)),
     );
-    const refreshAllInFlightRef = yield* Ref.make<Option.Option<RefreshAllCompletion>>(
-      Option.none(),
-    );
-    const authRefreshAllInFlightRef = yield* Ref.make<Option.Option<RefreshAllCompletion>>(
+    type RefreshAllInFlight = {
+      readonly completion: RefreshAllCompletion;
+      readonly generation: number;
+    };
+    const cacheGenerationRef = yield* Ref.make(0);
+    const refreshAllInFlightRef = yield* Ref.make<Option.Option<RefreshAllInFlight>>(Option.none());
+    const authRefreshAllInFlightRef = yield* Ref.make<Option.Option<RefreshAllInFlight>>(
       Option.none(),
     );
 
@@ -870,60 +879,86 @@ export const layer = Layer.effect(
       const inFlightRef = (yield* RetryProviderAuthOnRefresh)
         ? authRefreshAllInFlightRef
         : refreshAllInFlightRef;
-      // Claim and fork together: an interrupt between them would leave a completion nobody
-      // settles, and every later refresh in this lane would wait on it until restart.
-      const claimed = yield* Effect.uninterruptibleMask((restore) =>
-        Ref.modify(
-          inFlightRef,
-          (
-            inFlight,
-          ): readonly [
-            { readonly owner: boolean; readonly completion: RefreshAllCompletion },
-            Option.Option<RefreshAllCompletion>,
-          ] => {
-            if (Option.isSome(inFlight)) {
-              return [{ owner: false, completion: inFlight.value }, inFlight];
-            }
-            const completion = Deferred.makeUnsafe<void>();
-            return [{ owner: true, completion }, Option.some(completion)];
-          },
-        ).pipe(
-          Effect.tap((claim) =>
-            claim.owner
-              ? // Detach shared passes so the first caller's interruption cannot cancel other
-                // callers' work. Syncing first keeps a refresh right after a rebuild from
-                // probing the replaced instance.
-                restore(
-                  manifestService.current.pipe(
-                    Effect.flatMap(({ updatedAt }) =>
-                      syncLiveSourcesAndContinue.pipe(
-                        Effect.andThen(Ref.get(liveSubsRef)),
-                        Effect.flatMap((instances) =>
-                          Effect.forEach(
-                            instances.values(),
-                            (instance) => refreshOneSource(instance),
-                            { concurrency: "unbounded", discard: true },
+      const targetGeneration = yield* Ref.get(cacheGenerationRef);
+      while (true) {
+        const currentGeneration = yield* Ref.get(cacheGenerationRef);
+        // Claim and fork together: an interrupt between them would leave a completion nobody
+        // settles, and every later refresh in this lane would wait on it until restart.
+        const claimed = yield* Effect.uninterruptibleMask((restore) =>
+          Ref.modify(
+            inFlightRef,
+            (
+              inFlight,
+            ): readonly [
+              {
+                readonly kind: "owner" | "join" | "wait-stale";
+                readonly completion: RefreshAllCompletion;
+              },
+              Option.Option<RefreshAllInFlight>,
+            ] => {
+              if (Option.isSome(inFlight)) {
+                return [
+                  {
+                    kind: inFlight.value.generation >= targetGeneration ? "join" : "wait-stale",
+                    completion: inFlight.value.completion,
+                  },
+                  inFlight,
+                ];
+              }
+              const completion = Deferred.makeUnsafe<void>();
+              return [
+                { kind: "owner", completion },
+                Option.some({ completion, generation: currentGeneration }),
+              ];
+            },
+          ).pipe(
+            Effect.tap((claim) =>
+              claim.kind === "owner"
+                ? // Detach shared passes so the first caller's interruption cannot cancel other
+                  // callers' work. Syncing first keeps a refresh right after a rebuild from
+                  // probing the replaced instance.
+                  restore(
+                    manifestService.current.pipe(
+                      Effect.flatMap(({ updatedAt }) =>
+                        syncLiveSourcesAndContinue.pipe(
+                          Effect.andThen(Ref.get(liveSubsRef)),
+                          Effect.flatMap((instances) =>
+                            Effect.forEach(
+                              instances.values(),
+                              (instance) => refreshOneSource(instance),
+                              { concurrency: "unbounded", discard: true },
+                            ),
                           ),
+                          Effect.andThen(Ref.get(providersRef)),
+                          Effect.tap(() => Ref.set(probedManifestUpdatedAt, updatedAt)),
                         ),
-                        Effect.andThen(Ref.get(providersRef)),
-                        Effect.tap(() => Ref.set(probedManifestUpdatedAt, updatedAt)),
                       ),
+                      Effect.asVoid,
                     ),
-                    Effect.asVoid,
-                  ),
-                ).pipe(
-                  Effect.onExit((exit) =>
-                    Ref.set(inFlightRef, Option.none()).pipe(
-                      Effect.andThen(Deferred.done(claim.completion, exit)),
+                  ).pipe(
+                    Effect.onExit((exit) =>
+                      Ref.update(inFlightRef, (current) =>
+                        Option.isSome(current) && current.value.completion === claim.completion
+                          ? Option.none()
+                          : current,
+                      ).pipe(Effect.andThen(Deferred.done(claim.completion, exit))),
                     ),
-                  ),
-                  Effect.forkDetach,
-                )
-              : Effect.void,
+                    Effect.forkDetach,
+                  )
+                : Effect.void,
+            ),
           ),
-        ),
-      );
-      return yield* Deferred.await(claimed.completion).pipe(Effect.andThen(Ref.get(providersRef)));
+        );
+        if (claimed.kind === "wait-stale") {
+          // A pass started before `invalidateModelCaches` may have already read stale caches.
+          // Wait for it to finish, then start or join a fresh pass for `targetGeneration`.
+          yield* Deferred.await(claimed.completion).pipe(Effect.catchDefect(() => Effect.void));
+          continue;
+        }
+        return yield* Deferred.await(claimed.completion).pipe(
+          Effect.andThen(Ref.get(providersRef)),
+        );
+      }
     });
 
     const refresh = Effect.fn("refresh")(function* (provider?: ProviderDriverKind) {
@@ -1520,6 +1555,7 @@ export const layer = Layer.effect(
           }),
         { concurrency: "unbounded", discard: true },
       );
+      yield* Ref.update(cacheGenerationRef, (generation) => generation + 1);
     });
 
     const refreshModelCatalog = Effect.fn("ProviderRegistry.refreshModelCatalog")(function* () {
@@ -1529,6 +1565,7 @@ export const layer = Layer.effect(
         if ((yield* Ref.get(probedManifestUpdatedAt)) === updatedAt) return;
         // A new model usually ships with the CLI release that supports it.
         yield* latestVersions.invalidateAll;
+        yield* Ref.update(cacheGenerationRef, (generation) => generation + 1);
         yield* refreshAll();
       }
     });

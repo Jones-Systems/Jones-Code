@@ -1,3 +1,4 @@
+import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
 import {
   WORKSPACE_FETCH_VERSION,
   WORKSPACE_INSPECTION_VERSION,
@@ -252,6 +253,7 @@ export const make = Effect.gen(function* () {
       repoFreshness: true,
       repoFreshnessHealth: true,
       workQueueMetadata: true,
+      dispatcherSlotVersion: DISPATCHER_SLOT_VERSION,
       workstreamsPersonal: { version: 1 },
       workstreamsPersonalFleet: { version: 1 },
       workstreamsPersonalHttp: { version: 1 },
@@ -330,6 +332,7 @@ export const make = Effect.gen(function* () {
       queuedToolBoundaryDelivery: true,
       queuedRunStart: true,
       threadStop: true,
+      threadWorkspaceMoves: true,
       ...(hostPlatform === "win32" ? {} : { localServerStop: true }),
       deviceDisplayName: true,
       environmentIcon: true,
