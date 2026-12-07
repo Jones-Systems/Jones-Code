@@ -273,6 +273,7 @@ export function PersonalSidebarGroupHeader({
           {nameEditor ?? (
             <span
               data-personal-group-title
+              data-testid="personal-workstream-title"
               onClick={(event) => {
                 event.stopPropagation();
                 if (onRenameRequested && event.detail !== 0) {
