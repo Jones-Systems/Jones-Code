@@ -37,6 +37,7 @@ export interface ResolvedRunLineage {
   readonly originLabel: string;
   /** Present when the root ingress row is kept, which carries a voice excerpt. */
   readonly provenance: IngressProvenance | undefined;
+  readonly externalRequestId?: string;
   readonly viaTool: string | null;
 }
 
@@ -116,6 +117,9 @@ const make = Effect.gen(function* () {
     trustTier: row.provenance.trustTier,
     originLabel: row.provenance.originLabel,
     provenance: row.provenance,
+    ...(row.provenance.externalRequestId === undefined
+      ? {}
+      : { externalRequestId: row.provenance.externalRequestId }),
     viaTool: null,
   });
 
@@ -140,25 +144,36 @@ const make = Effect.gen(function* () {
   const lineageForRun = Effect.fn("IngressProvenanceService.lineageForRun")(
     function* (threadId: ThreadId, runId: RunId) {
       const recorded = yield* Store.readRunLineage(runId);
-      if (recorded !== undefined) {
-        const root = yield* Store.readIngress(recorded.rootIngressId);
-        return {
-          rootIngressId: recorded.rootIngressId,
-          channel: recorded.channel,
-          trustTier: recorded.trustTier,
-          originLabel: recorded.originLabel,
-          provenance: root?.provenance,
-          viaTool: recorded.viaTool,
-        } satisfies ResolvedRunLineage;
-      }
+      const root =
+        recorded === undefined ? undefined : yield* Store.readIngress(recorded.rootIngressId);
+      const inherited =
+        recorded === undefined
+          ? undefined
+          : ({
+              rootIngressId: recorded.rootIngressId,
+              channel: recorded.channel,
+              trustTier: recorded.trustTier,
+              originLabel: recorded.originLabel,
+              provenance: root?.provenance,
+              ...(root?.provenance.externalRequestId === undefined
+                ? {}
+                : { externalRequestId: root.provenance.externalRequestId }),
+              viaTool: recorded.viaTool,
+            } satisfies ResolvedRunLineage);
+      if (inherited?.externalRequestId !== undefined) return inherited;
       const run = yield* projections.getRun(threadId, runId);
-      if (run === undefined) return undefined;
+      if (run === undefined) return inherited;
       const byMessage = yield* Store.readIngressByMessage(run.userMessageId);
-      if (byMessage !== undefined) return fromIngress(byMessage);
+      if (byMessage?.provenance.externalRequestId !== undefined) return fromIngress(byMessage);
       const messages = yield* projections.getMessagesById(threadId, [run.userMessageId]);
       const scheduledTaskId = messages.get(run.userMessageId)?.scheduledTaskId;
-      if (scheduledTaskId === undefined) return undefined;
-      const seed = yield* Store.readIngress(scheduledTaskSeedKey(scheduledTaskId));
+      const seed =
+        scheduledTaskId === undefined
+          ? undefined
+          : yield* Store.readIngress(scheduledTaskSeedKey(scheduledTaskId));
+      if (seed?.provenance.externalRequestId !== undefined) return fromIngress(seed);
+      if (inherited !== undefined) return inherited;
+      if (byMessage !== undefined) return fromIngress(byMessage);
       return seed === undefined ? undefined : fromIngress(seed);
     },
     withSql,
@@ -216,6 +231,9 @@ const make = Effect.gen(function* () {
           channel: input.from.channel,
           trustTier: input.from.trustTier,
           originLabel: input.from.originLabel,
+          ...(input.from.externalRequestId === undefined
+            ? {}
+            : { externalRequestId: input.from.externalRequestId }),
           ...(input.from.provenance?.transcriptExcerpt === undefined
             ? {}
             : { transcriptExcerpt: input.from.provenance.transcriptExcerpt }),

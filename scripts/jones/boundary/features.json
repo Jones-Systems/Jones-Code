@@ -4,6 +4,23 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "external-requests",
+      "tests": [
+        "packages/contracts/src/jones/externalRequests.test.ts",
+        "apps/server/src/jones/externalRequests/classifier.test.ts",
+        "apps/server/src/jones/externalRequests/intake.test.ts",
+        "apps/server/src/jones/externalRequests/ExternalRequestService.test.ts",
+        "apps/server/src/jones/externalRequests/ExternalRequestDelivery.test.ts",
+        "apps/server/src/jones/ingressProvenance/mcp.test.ts",
+        "apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts",
+        "apps/server/src/scheduledTasks/webhookRoute.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
+        "apps/server/scripts/jones/currentFixtures.test.ts"
+      ]
+    },
+    {
       "id": "remove-thread-jump-shortcuts",
       "tests": [
         "apps/web/src/jones/navigation/threadJumpPolicy.test.ts",

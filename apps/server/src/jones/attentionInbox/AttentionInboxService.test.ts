@@ -1,6 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  AuthOrchestrationReadScope,
   DestructiveGuardHold,
+  type ExternalRequestSummary,
   EnvironmentId,
   ProjectId,
   type AttentionInboxEvent,
@@ -20,6 +22,9 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
+import { ExternalRequestService } from "../externalRequests/ExternalRequestService.ts";
+import { IngressProvenanceService } from "../ingressProvenance/IngressProvenanceService.ts";
+import { attentionInboxRpcHandlers } from "./ws.ts";
 import { GuardHoldService } from "../destructiveGuardHold/GuardHoldService.ts";
 import {
   AttentionInbox,
@@ -297,3 +302,88 @@ describe("attention inbox ordering and diff", () => {
     assert.deepStrictEqual(diffAttentionInbox([kept], [kept], 7), []);
   });
 });
+
+it.effect("negotiates external items on both inbox RPCs and marks an external tool approval", () =>
+  Effect.gen(function* () {
+    const request = {
+      requestId: "external-1",
+      linkId: "jxr-0000000000000000",
+      linkLabel: "Site feedback",
+      category: "bug",
+      noteExcerpt: "Broken screen",
+      risk: "standard",
+      proposedRoute: { kind: "unrouted" },
+      status: "pending",
+      revision: 1,
+      dispatchState: "none",
+      receivedAt: "2026-12-06T12:00:00.000Z",
+      updatedAt: "2026-12-06T12:00:00.000Z",
+      expiresAt: "2027-01-05T12:00:00.000Z",
+    } satisfies ExternalRequestSummary;
+    const changes = yield* PubSub.sliding<void>(1);
+    const external = Layer.mock(ExternalRequestService)({
+      list: () => Effect.succeed([request]),
+      changes: Stream.fromPubSub(changes),
+    });
+    const provenance = Layer.mock(IngressProvenanceService)({
+      lineageForRequest: () =>
+        Effect.succeed({
+          rootIngressId: "intake",
+          externalRequestId: request.requestId,
+          channel: "unattested",
+          trustTier: "unattested",
+          originLabel: "External · Site",
+          provenance: undefined,
+          viaTool: null,
+        }),
+    });
+    const holdLayer = Layer.mock(GuardHoldService)({
+      list: () => Effect.succeed([]),
+      changes: Stream.never,
+    });
+    const session = {
+      sessionId: "owner",
+      subject: "desktop-bootstrap",
+      method: "bootstrap",
+      scopes: [AuthOrchestrationReadScope],
+    };
+    const deps = layer.pipe(
+      Layer.provide(Layer.mergeAll(holdLayer, projections, environment, external, provenance)),
+    );
+    const handlers = yield* attentionInboxRpcHandlers(session).pipe(Effect.provide(deps));
+    const legacy = yield* handlers["attentionInbox.list"]({});
+    assert.isFalse(legacy.items.some((item) => item.kind === "external_request"));
+    assert.deepInclude(
+      legacy.items.find((item) => item.kind === "tool_approval"),
+      { externalTainted: true },
+    );
+    const input = { acceptKinds: ["external_request"] } as const;
+    const optedIn = yield* handlers["attentionInbox.list"](input);
+    assert.deepInclude(optedIn.items, {
+      environmentId,
+      itemId: request.requestId,
+      createdAt: request.receivedAt,
+      kind: "external_request",
+      request,
+    });
+    for (const opts of [{}, input]) {
+      const [event] = yield* handlers["attentionInbox.subscribe"](opts).pipe(
+        Stream.take(1),
+        Stream.runCollect,
+      );
+      assert.strictEqual(
+        event?.type === "snapshot" &&
+          event.snapshot.items.some((item) => item.kind === "external_request"),
+        opts === input,
+      );
+    }
+    const agent = yield* attentionInboxRpcHandlers({ ...session, subject: "mcp-client" }).pipe(
+      Effect.provide(deps),
+    );
+    assert.isFalse(
+      (yield* agent["attentionInbox.list"](input)).items.some(
+        (item) => item.kind === "external_request",
+      ),
+    );
+  }),
+);

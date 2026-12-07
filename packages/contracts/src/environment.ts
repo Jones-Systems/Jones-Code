@@ -125,6 +125,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Destructive batch holds: `guardHold.*` RPCs and the agent tool to propose them. */
   supportsDestructiveGuardHolds: Schema.optionalKey(Schema.Boolean),
   /** The server-authoritative `attentionInbox.*` RPCs. */
+  supportsExternalRequests: Schema.optionalKey(Schema.Boolean),
   supportsAttentionInbox: Schema.optionalKey(Schema.Boolean),
   /** Queue dispatch accepts an optional `ingressProvenance` and records it beside the command. */
   supportsIngressProvenance: Schema.optionalKey(Schema.Boolean),

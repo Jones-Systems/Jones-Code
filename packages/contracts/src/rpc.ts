@@ -1,3 +1,4 @@
+import { externalRequestRpcs } from "./jones/externalRequestsRpc.ts";
 import {
   AccountRoutingControlError,
   AccountRoutingPreview,
@@ -3139,6 +3140,7 @@ export const WsRpcGroup = RpcGroup.make(
   AttentionInboxListRpc,
   AttentionInboxSubscribeRpc,
   GuardHoldListRpc,
+  ...externalRequestRpcs,
   GuardHoldResolveRpc,
   SubscribePersonalWorkstreamsRpc,
   PutPersonalWorkstreamRpc,

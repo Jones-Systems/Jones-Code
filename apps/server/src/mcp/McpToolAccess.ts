@@ -1,6 +1,7 @@
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as PersonalForward from "../jones/mcp/workstreams/personalForward.ts";
 import * as RemoteAdmissionMcp from "../jones/remoteAdmissionIntegration/mcp.ts";
+import { IngressProvenanceService } from "../jones/ingressProvenance/IngressProvenanceService.ts";
 import * as IngressProvenanceMcp from "../jones/ingressProvenance/mcp.ts";
 import {
   type EnvironmentId,
@@ -613,6 +614,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  const provenance = Option.getOrUndefined(yield* Effect.serviceOption(IngressProvenanceService));
   const handlers: Record<string, unknown> = { ...checked };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
@@ -621,7 +623,7 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       tool,
       handlers[name] as (params: object) => Effect.Effect<unknown, OrchestratorMcpFailure>,
     );
-    // Jones: a tainted run's lineage follows what it starts, and voice-raised answers are refused.
+    // Jones: a tainted run's lineage follows what it starts, and tainted answers are refused.
     if (IngressProvenanceMcp.wrapsTool(tool))
       handlers[name] = yield* IngressProvenanceMcp.wrap(
         tool,
@@ -651,6 +653,13 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const target = PeerForwarding.remoteTarget(scope, environmentId);
         if (target === undefined) return yield* here(params);
+        if (IngressProvenanceMcp.wrapsTool(tool))
+          yield* IngressProvenanceMcp.checkLinkedExternalIngress(
+            tool.name,
+            params,
+            scope,
+            provenance,
+          );
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;

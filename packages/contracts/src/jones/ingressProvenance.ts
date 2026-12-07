@@ -40,6 +40,7 @@ export const IngressProvenance = Schema.Struct({
   trustTier: IngressTrustTier,
   /** Shown to the owner, such as "Voice · MacBook", "Manual · MacBook" or "Mobile · iPhone". */
   originLabel: TrimmedNonEmptyString.check(Schema.isMaxLength(120)),
+  externalRequestId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
   captureId: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
   wakePhrase: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(120))),
   transcriptExcerpt: Schema.optionalKey(

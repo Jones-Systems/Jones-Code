@@ -5,6 +5,7 @@ import * as Option from "effect/Option";
 import type { Tool } from "effect/ai";
 
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
+import { ExternalMcpLineage } from "../externalRequests/lineageCommit.ts";
 import { IngressProvenanceService, type ResolvedRunLineage } from "./IngressProvenanceService.ts";
 
 /** Tools that start, steer or schedule other work. A tainted run's lineage follows them. */
@@ -63,6 +64,40 @@ const refusesTaintedAnswer = new OrchestratorMcpFailure({
     "A voice-originated run cannot answer or approve a request, and a run cannot answer one a voice-originated run raised. Ask M Jones to answer it in the app.",
 });
 
+const refusesExternalAnswer = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message:
+    "An external-originated run cannot answer or approve a request. A request from external feedback needs an owner answer in the app.",
+});
+
+const refusesExternalForward = new OrchestratorMcpFailure({
+  code: "capability_denied",
+  message:
+    "This linked operation cannot carry external request provenance. Ask the owner to route it in the app.",
+});
+
+export const checkLinkedExternalIngress = Effect.fnUntraced(function* (
+  toolName: string,
+  params: object,
+  scope: McpInvocationContext.McpInvocationScope,
+  provenance: IngressProvenanceService["Service"] | undefined,
+) {
+  if (
+    scope.thread === undefined ||
+    provenance === undefined ||
+    (!LINEAGE_PROPAGATING_TOOLS.has(toolName) &&
+      (toolName !== "t3_pending_request" || asRecord(params).action !== "respond"))
+  )
+    return;
+  const caller = yield* provenance
+    .currentRun(scope.thread.threadId)
+    .pipe(Effect.mapError(unavailable));
+  if (caller?.lineage?.externalRequestId !== undefined)
+    return yield* toolName === "t3_pending_request"
+      ? refusesExternalAnswer
+      : refusesExternalForward;
+});
+
 const isVoiceLineage = (lineage: ResolvedRunLineage | undefined) =>
   lineage !== undefined && isVoiceIngressChannel(lineage.channel);
 
@@ -107,15 +142,39 @@ export const wrap = Effect.fn("IngressProvenanceMcp.wrap")(function* <E>(
               : yield* provenance
                   .lineageForRequest(targetThreadId, requestId as never)
                   .pipe(Effect.mapError(unavailable));
+          if (
+            caller?.lineage?.externalRequestId !== undefined ||
+            target?.externalRequestId !== undefined
+          )
+            return yield* refusesExternalAnswer;
           if (isVoiceLineage(caller?.lineage) || isVoiceLineage(target))
             return yield* refusesTaintedAnswer;
         }
         return yield* handler(params);
       }
 
-      const result = yield* handler(params);
       const from = caller?.lineage;
-      if (from === undefined || caller === undefined) return result;
+      if (from === undefined || caller === undefined) return yield* handler(params);
+      const externalRequestId = from.externalRequestId;
+      if (externalRequestId !== undefined && tool.name === "delegate_task") {
+        const environmentId = stringField(asRecord(asRecord(params).target), "environmentId");
+        if (environmentId !== undefined && environmentId !== scope.environmentId)
+          return yield* refusesExternalForward;
+      }
+      const result = yield* handler(params).pipe(
+        Effect.provideService(
+          ExternalMcpLineage,
+          externalRequestId === undefined
+            ? undefined
+            : {
+                externalRequestId,
+                originLabel: from.originLabel,
+                rootIngressId: from.rootIngressId,
+                parentRunId: caller.runId,
+                viaTool: tool.name,
+              },
+        ),
+      );
       // The call already took effect; a lineage that cannot be written must surface, not vanish.
       if (tool.name === "schedule_task") {
         const scheduledTaskId = stringField(asRecord(result), "scheduledTaskId");
@@ -130,7 +189,9 @@ export const wrap = Effect.fn("IngressProvenanceMcp.wrap")(function* <E>(
       const toThreadId = reached.threadId as ThreadId;
       const toRunId =
         (reached.runId as RunId | undefined) ??
-        (yield* provenance.currentRun(toThreadId).pipe(Effect.mapError(unavailable)))?.runId;
+        (externalRequestId === undefined
+          ? (yield* provenance.currentRun(toThreadId).pipe(Effect.mapError(unavailable)))?.runId
+          : undefined);
       if (toRunId === undefined) return result;
       yield* provenance
         .propagate({ fromRunId: caller.runId, from, toThreadId, toRunId, viaTool: tool.name })

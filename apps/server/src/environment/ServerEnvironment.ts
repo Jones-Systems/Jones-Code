@@ -256,6 +256,7 @@ export const make = Effect.gen(function* () {
       dispatcherSlotVersion: DISPATCHER_SLOT_VERSION,
       dispatcherFailoverSyncVersion: DISPATCHER_FAILOVER_SYNC_VERSION,
       supportsDestructiveGuardHolds: true,
+      supportsExternalRequests: true,
       supportsAttentionInbox: true,
       supportsIngressProvenance: true,
       workstreamsPersonal: { version: 1 },

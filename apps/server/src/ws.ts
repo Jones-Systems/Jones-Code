@@ -1,4 +1,5 @@
 import { dispatcherRpcHandlers } from "./jones/dispatcher/ws.ts";
+import { externalRequestRpcHandlers } from "./jones/externalRequests/ws.ts";
 import { attentionInboxRpcHandlers } from "./jones/attentionInbox/ws.ts";
 import * as PersonalWorkstreams from "./jones/workstreams/personal/service.ts";
 import { WorkstreamFleetWorker } from "./jones/workstreams/personal/fleetWorker.ts";
@@ -2380,6 +2381,7 @@ export const layerWsRpc = (
         [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
         ...(yield* dispatcherRpcHandlers),
         ...(yield* attentionInboxRpcHandlers(currentSession)),
+        ...(yield* externalRequestRpcHandlers(currentSession)),
         "workstreamsPersonal.subscribe": () => personalWorkstreams.changes,
         "workstreamsPersonal.members": ({ workstreamId }) =>
           personalWorkstreams.members(workstreamId),

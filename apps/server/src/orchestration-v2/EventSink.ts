@@ -144,6 +144,12 @@ import {
 } from "@t3tools/contracts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
+import {
+  commitExternalLineage,
+  externalDispatchTargetIsCurrent,
+  type ExternalDispatchTarget,
+  type ExternalMcpLineage,
+} from "../jones/externalRequests/lineageCommit.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -517,6 +523,8 @@ export interface EventSinkV2Shape {
     readonly resultRequest?: OpenRequest;
     readonly dependencyWake?: WakeCommit;
     readonly dispatcherRotation?: RotationCommitInput;
+    readonly externalDispatchTarget?: Context.Service.Shape<typeof ExternalDispatchTarget>;
+    readonly externalMcpLineage?: Context.Service.Shape<typeof ExternalMcpLineage>;
     readonly threadTitle?: ThreadTitleCommitContext;
     readonly codexFailover?: CodexFailoverCommitContext;
     readonly threadSelfConfiguration?: ThreadSelfConfigurationCommitContext;
@@ -2096,6 +2104,20 @@ const layerBase: Layer.Layer<
             }
             return { ...existing, committed: false as const, cancelledEffectIds: [] };
           }
+          if (
+            input.externalDispatchTarget !== undefined &&
+            !(yield* externalDispatchTargetIsCurrent(
+              input.externalDispatchTarget,
+              input.threadId,
+              projectionStore,
+            ).pipe(Effect.provideService(SqlClient.SqlClient, sql)))
+          ) {
+            return yield* new EventSinkWriteError({
+              commandId: input.commandId,
+              eventCount: 0,
+              cause: "The approved external request target changed before dispatch.",
+            });
+          }
           if (originalRemoteSend !== undefined)
             return yield* new RemoteSendReceipts.RemoteSendReceiptError({
               reason: "accepted_receipt_replay_required",
@@ -2589,6 +2611,13 @@ const layerBase: Layer.Layer<
               firstMessage,
             });
           }
+          if (input.externalMcpLineage !== undefined)
+            yield* commitExternalLineage({
+              lineage: input.externalMcpLineage,
+              commandId: input.commandId,
+              events: input.events,
+              acceptedAt: input.acceptedAt,
+            }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
           if (input.dispatcherRotation !== undefined)
             yield* commitRotation(input.dispatcherRotation, input.events).pipe(
               Effect.provideService(SqlClient.SqlClient, sql),

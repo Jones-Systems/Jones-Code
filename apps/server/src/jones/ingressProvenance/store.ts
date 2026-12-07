@@ -56,7 +56,7 @@ const toIngress = Effect.fn("IngressProvenanceStore.toIngress")(function* (row: 
   } satisfies IngressRow;
 });
 
-/** First write wins: a replayed command keeps the record its first delivery made. */
+/** First write wins. A trusted external source may mark an existing schedule seed. */
 export const recordIngress = Effect.fn("IngressProvenanceStore.recordIngress")(function* (
   input: Omit<IngressRow, "recordedAt"> & { readonly recordedAt: string },
 ) {
@@ -68,7 +68,11 @@ export const recordIngress = Effect.fn("IngressProvenanceStore.recordIngress")(f
     VALUES (${input.commandId}, ${input.messageId}, ${input.threadId}, ${input.provenance.channel},
       ${input.provenance.trustTier}, ${input.provenance.originLabel}, ${input.principalKind},
       ${yield* encodeProvenance(input.provenance)}, ${input.recordedAt})
-    ON CONFLICT (command_id) DO NOTHING
+    ON CONFLICT (command_id) DO UPDATE SET channel = excluded.channel, trust_tier = excluded.trust_tier,
+      origin_label = excluded.origin_label, principal_kind = excluded.principal_kind,
+      provenance_json = excluded.provenance_json
+    WHERE json_extract(excluded.provenance_json, '$.externalRequestId') IS NOT NULL
+      AND json_extract(jones_ingress_provenance.provenance_json, '$.externalRequestId') IS NULL
   `;
   return yield* readIngress(input.commandId);
 });
@@ -94,7 +98,7 @@ export const readIngressByMessage = Effect.fn("IngressProvenanceStore.readIngres
              principal_kind AS principalKind, provenance_json AS provenanceJson,
              recorded_at AS recordedAt
       FROM jones_ingress_provenance WHERE message_id = ${messageId}
-      ORDER BY recorded_at ASC, command_id ASC LIMIT 1
+      ORDER BY (json_extract(provenance_json, '$.externalRequestId') IS NOT NULL) DESC, recorded_at ASC, command_id ASC LIMIT 1
     `;
     return row === undefined ? undefined : yield* toIngress(row);
   },
@@ -122,11 +126,14 @@ export const recordRunLineage = Effect.fn("IngressProvenanceStore.recordRunLinea
 ) {
   const sql = yield* SqlClient.SqlClient;
   const existing = yield* readRunLineage(input.runId);
-  if (
-    existing !== undefined &&
-    ingressTrustTierRank(existing.trustTier) <= ingressTrustTierRank(input.trustTier)
-  )
-    return existing;
+  if (existing !== undefined) {
+    const existingRoot = yield* readIngress(existing.rootIngressId);
+    if (existingRoot?.provenance.externalRequestId !== undefined) return existing;
+    if (ingressTrustTierRank(existing.trustTier) <= ingressTrustTierRank(input.trustTier)) {
+      const incomingRoot = yield* readIngress(input.rootIngressId);
+      if (incomingRoot?.provenance.externalRequestId === undefined) return existing;
+    }
+  }
   yield* sql`
     INSERT INTO jones_run_lineage
       (run_id, thread_id, root_ingress_id, channel, trust_tier, origin_label, parent_run_id,

@@ -5,6 +5,7 @@ import { EnvironmentAuthorizationError } from "../auth.ts";
 import {
   AttentionInboxError,
   AttentionInboxEvent,
+  AttentionInboxInput,
   AttentionInboxSnapshot,
   GuardHoldListInput,
   GuardHoldListResult,
@@ -26,12 +27,12 @@ const inboxError = Schema.Union([AttentionInboxError, EnvironmentAuthorizationEr
 const holdError = Schema.Union([DestructiveGuardHoldError, EnvironmentAuthorizationError]);
 
 export const AttentionInboxListRpc = Rpc.make(ATTENTION_INBOX_RPC_METHODS.list, {
-  payload: Schema.Struct({}),
+  payload: AttentionInboxInput,
   success: AttentionInboxSnapshot,
   error: inboxError,
 });
 export const AttentionInboxSubscribeRpc = Rpc.make(ATTENTION_INBOX_RPC_METHODS.subscribe, {
-  payload: Schema.Struct({}),
+  payload: AttentionInboxInput,
   success: AttentionInboxEvent,
   error: inboxError,
   stream: true,

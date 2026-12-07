@@ -2938,6 +2938,7 @@
     "apps/desktop/src/ipc/methods/notificationBadge.ts": "accepted-shared",
     "apps/desktop/src/ipc/methods/notificationBadge.test.ts": "jones-tests-in-upstream",
     "scripts/jones/boundary/fragments/ingress-provenance-guard-holds.json": "jones-owned",
+    "scripts/jones/boundary/fragments/external-requests.json": "jones-owned",
     "apps/web/src/jones/dispatcher/DispatcherSidebarCard.tsx": "jones-owned",
     "scripts/jones/boundary/fragments/fleet-update-access.json": "jones-owned",
     "scripts/jones/boundary/fragments/incremental-typecheck.json": "jones-owned",

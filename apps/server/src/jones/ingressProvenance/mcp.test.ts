@@ -256,3 +256,61 @@ describe("IngressProvenanceMcp.wrap t3_pending_request", () => {
       }),
   );
 });
+
+describe("External MCP lineage", () => {
+  const external = {
+    ...lineage("unattested"),
+    trustTier: "unattested",
+    externalRequestId: "external-request-1",
+  } as const;
+
+  it.effect("refuses programmatic answers when either run is external", () =>
+    Effect.gen(function* () {
+      for (const lineage of [{ callerLineage: external }, { requestLineage: external }]) {
+        const answered = yield* invoke(
+          "t3_pending_request",
+          lineage,
+          {
+            action: "respond",
+            threadId: targetThread,
+            requestId: "request",
+          },
+          {},
+        );
+        assert.strictEqual(failureCode(answered.exit), "capability_denied");
+        assert.lengthOf(answered.handled, 0);
+        const list = yield* invoke("t3_pending_request", lineage, { action: "list" }, {});
+        assert.isTrue(Exit.isSuccess(list.exit));
+      }
+    }),
+  );
+
+  it.effect(
+    "passes the external ID through local sends and refuses unsupported linked delegation",
+    () =>
+      Effect.gen(function* () {
+        const local = yield* invoke(
+          "t3_thread_send",
+          { callerLineage: external },
+          {
+            threadId: targetThread,
+          },
+          { threadId: targetThread, runId: targetRun },
+        );
+        assert.strictEqual(
+          local.calls.propagated[0]?.from.externalRequestId,
+          external.externalRequestId,
+        );
+        const remote = yield* invoke(
+          "delegate_task",
+          { callerLineage: external },
+          {
+            target: { environmentId: "linked" },
+          },
+          {},
+        );
+        assert.strictEqual(failureCode(remote.exit), "capability_denied");
+        assert.lengthOf(remote.handled, 0);
+      }),
+  );
+});
