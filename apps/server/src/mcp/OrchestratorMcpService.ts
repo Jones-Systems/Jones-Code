@@ -1,3 +1,8 @@
+import type { RoutingLaunchSelection } from "@t3tools/contracts";
+import {
+  AccountRoutingControlService,
+  supportedAgentRoutingFamily,
+} from "../jones/accountRouting/AccountRoutingControlService.ts";
 import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
 import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
 import { THREAD_ATTACHMENT_FORWARDING_VERSION } from "@t3tools/contracts";
@@ -231,6 +236,8 @@ import {
 import {
   checkAutoAccountRuntimeCeiling,
   existingAccountRoutingWorkspaceRequired,
+  launchRoutingIntent,
+  familyOnlyDelegation,
   localAccountRoutingRequired,
   makeMcpAutoAccountSelector,
   type CapabilitiesResult,
@@ -1647,6 +1654,14 @@ const make = Effect.gen(function* () {
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const hostAdmission = yield* HostStartAdmissionBroker.HostStartAdmissionBroker;
   const autoAccountRouter = yield* makeMcpAutoAccountSelector;
+  const accountRoutingControl = Option.getOrUndefined(
+    yield* Effect.serviceOption(AccountRoutingControlService),
+  );
+  const routingAdvisory = (
+    thread: Parameters<AccountRoutingControlService["Service"]["advisory"]>[0],
+  ) =>
+    accountRoutingControl?.advisory(thread).pipe(Effect.orElseSucceed(() => ({}))) ??
+    Effect.succeed({});
   const delegatedTaskLanes = yield* KeyedLock.make<CommandId>();
 
   const requireProject = (projectId: ProjectId) =>
@@ -2150,33 +2165,27 @@ const make = Effect.gen(function* () {
       input: Parameters<typeof resolveTargetRechecking>[0],
       runtimeMode: RuntimeMode,
       interactionMode: ProviderInteractionMode,
+      routing: {
+        readonly modelSelection: RoutingLaunchSelection;
+        readonly agentPinHint?: ModelSelection["instanceId"];
+      },
       expectedWorkspace: AutoLaunchWorkspace,
     ) {
       const { target: requested, parent, projectId = parent.thread.projectId, cwd } = input;
-      if (requested?.providerInstanceId === undefined || requested.model === undefined) {
-        return yield* failure(
-          "invalid_request",
-          "Auto account routing requires target.providerInstanceId and target.model.",
-        );
-      }
-      const modelSelection: ModelSelection = {
-        instanceId: requested.providerInstanceId,
-        model: requested.model,
-        ...(requested.options === undefined ? {} : { options: requested.options }),
-      };
-      const representative = input.providers.find(
-        (provider) => provider.instanceId === modelSelection.instanceId,
-      );
+      const { modelSelection } = routing;
+      const representative =
+        "instanceId" in modelSelection
+          ? input.providers.find((provider) => provider.instanceId === modelSelection.instanceId)
+          : undefined;
       if (
         representative !== undefined &&
-        requested.driverKind !== undefined &&
+        requested?.driverKind !== undefined &&
         representative.driver !== requested.driverKind
-      ) {
+      )
         return yield* failure(
           "invalid_request",
-          `Provider instance ${modelSelection.instanceId} uses driver ${representative.driver}, not ${requested.driverKind}.`,
+          `Provider instance ${representative.instanceId} uses driver ${representative.driver}, not ${requested.driverKind}.`,
         );
-      }
       const orchestrationCapable = yield* loadOrchestrationCapableInstanceIds();
       const {
         modelSelection: selection,
@@ -2185,20 +2194,24 @@ const make = Effect.gen(function* () {
         workspace,
       } = yield* autoAccountRouter.select({
         projectId,
-        modelSelection,
+        ...routing,
         runtimeMode,
         interactionMode,
         expectedWorkspace,
         ...(cwd === undefined ? {} : { cwd }),
         selectionForCandidate: (provider) => {
-          const base = { ...modelSelection, instanceId: provider.instanceId };
+          const base = {
+            instanceId: provider.instanceId,
+            model: modelSelection.model,
+            ...(modelSelection.options === undefined ? {} : { options: modelSelection.options }),
+          };
           const inherited = parent.thread.modelSelection;
           const model = advertisedModel(provider, base.model);
           if (
             provider.instanceId !== inherited.instanceId ||
             (model?.slug ?? base.model) !==
               (advertisedModel(provider, inherited.model)?.slug ?? inherited.model) ||
-            requested.options?.length === 0
+            modelSelection.options?.length === 0
           )
             return base;
           const descriptors = model?.capabilities?.optionDescriptors;
@@ -2207,12 +2220,12 @@ const make = Effect.gen(function* () {
             descriptors,
           );
           if (options === undefined) return base;
-          const overrides = new Set(requested.options?.map(({ id }) => id));
+          const overrides = new Set(modelSelection.options?.map(({ id }) => id));
           return {
             ...base,
             options: [
               ...options.filter(({ id }) => !overrides.has(id)),
-              ...(requested.options ?? []),
+              ...(modelSelection.options ?? []),
             ],
           };
         },
@@ -3477,6 +3490,10 @@ const make = Effect.gen(function* () {
       const inherited = parent?.thread.modelSelection;
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       const hostStartAdmission = yield* hostAdmission.snapshot;
+      const accountRoutingEpochs = yield* (
+        accountRoutingControl?.epochs.pipe(Effect.orElseSucceed(() => undefined)) ??
+        Effect.undefined
+      );
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3548,6 +3565,7 @@ const make = Effect.gen(function* () {
             constraints: [...constraints],
           };
         }),
+        ...(accountRoutingEpochs === undefined ? {} : { accountRoutingEpochs }),
         features: {
           ...(Option.isSome(dispatcher) ? { dispatcherSlotVersion: DISPATCHER_SLOT_VERSION } : {}),
           ...(attachmentForwarding === undefined
@@ -3556,7 +3574,7 @@ const make = Effect.gen(function* () {
           ...(yield* remoteAdmissionFeatures),
           appOwnedSubagents: true,
           ...(autoAccountRouter.available && scope.client?.linked !== true
-            ? { accountAutoRouting: true as const }
+            ? { accountAutoRouting: true as const, accountRoutingFamilyLaunch: true as const }
             : {}),
           asyncPolling: true,
           cancellation: true,
@@ -3682,21 +3700,53 @@ const make = Effect.gen(function* () {
             return { dispatch: Effect.succeed(replay), accountWorkspace: undefined };
           }
           yield* refuseUnsolicitedSupervision(parent.thread, input);
-          if (
-            input.accountRouting !== undefined &&
-            (input.isolation === "worktree" || input.workspaceStrategy?.type === "worktree")
-          )
-            return yield* existingAccountRoutingWorkspaceRequired();
           const providers = yield* loadProviders;
+          const requested = input.target;
+          const familyOnly = familyOnlyDelegation(requested);
+          const pinnedProvider =
+            requested?.providerInstanceId === undefined
+              ? undefined
+              : providers.find(({ instanceId }) => instanceId === requested.providerInstanceId);
+          const requestedModel =
+            requested?.model ??
+            (input.accountRouting !== undefined || pinnedProvider === undefined
+              ? undefined
+              : pinnedProvider.instanceId === parent.thread.modelSelection.instanceId
+                ? parent.thread.modelSelection.model
+                : pinnedProvider.models[0]?.slug);
+          const requestedSelection =
+            requestedModel === undefined || requested === undefined
+              ? undefined
+              : requested.providerInstanceId !== undefined
+                ? {
+                    instanceId: requested.providerInstanceId,
+                    model: requestedModel,
+                    ...(requested.options === undefined ? {} : { options: requested.options }),
+                  }
+                : familyOnly && supportedAgentRoutingFamily(requested.driverKind)
+                  ? {
+                      family: requested.driverKind,
+                      model: requestedModel,
+                      ...(requested.options === undefined ? {} : { options: requested.options }),
+                    }
+                  : undefined;
+          if (input.accountRouting !== undefined && requestedSelection === undefined)
+            return yield* failure(
+              "invalid_request",
+              "Auto account routing requires a target family or provider and a model.",
+            );
+          const routing = yield* launchRoutingIntent(
+            requestedSelection,
+            input.accountRouting !== undefined,
+            true,
+          );
           const childProject = yield* DelegatedTaskWorkspace.resolveDelegatedTaskProject({
             request: input,
             parentProjectId: parent.thread.projectId,
             loadProject: requireProject,
           });
           const autoProject =
-            input.accountRouting === undefined
-              ? undefined
-              : yield* requireProject(childProject.projectId);
+            routing === undefined ? undefined : yield* requireProject(childProject.projectId);
           let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined =
             yield* DelegatedTaskWorkspace.resolveExplicitDelegatedTaskWorkspace({
               request: input,
@@ -3715,7 +3765,9 @@ const make = Effect.gen(function* () {
                   worktreePath:
                     workspaceStrategy?.type === "existing_worktree"
                       ? workspaceStrategy.worktreePath
-                      : parent.thread.worktreePath,
+                      : workspaceStrategy?.type === "worktree" || input.isolation === "worktree"
+                        ? null
+                        : parent.thread.worktreePath,
                 };
           const cwd =
             expectedWorkspace !== undefined
@@ -3833,7 +3885,7 @@ const make = Effect.gen(function* () {
             cwd,
           };
           let autoRuntimeMode;
-          if (input.accountRouting !== undefined) {
+          if (routing !== undefined) {
             autoRuntimeMode = yield* resolveRuntimeMode(
               parent.thread.runtimeMode,
               input.runtimeMode,
@@ -3853,12 +3905,15 @@ const make = Effect.gen(function* () {
             }
           }
           const autoTarget =
-            autoRuntimeMode === undefined || expectedWorkspace === undefined
+            routing === undefined ||
+            autoRuntimeMode === undefined ||
+            expectedWorkspace === undefined
               ? undefined
               : yield* resolveAutoDelegatedTarget(
                   targetInput,
                   autoRuntimeMode,
                   interactionMode,
+                  routing,
                   expectedWorkspace,
                 );
           const target = autoTarget ?? (yield* resolveTargetRechecking(targetInput));
@@ -3978,7 +4033,17 @@ const make = Effect.gen(function* () {
     ),
     taskStatus: Effect.fn("OrchestratorMcpService.taskStatus")(function* (callerScope, taskId) {
       const scope = yield* requireThreadScope(callerScope, "task_status");
-      return yield* readTask(scope, taskId, false, true, "task-status-acknowledge", true);
+      const result = yield* readTask(scope, taskId, false, true, "task-status-acknowledge", true);
+      if (
+        result.childThreadId === null ||
+        result.remoteChild !== undefined ||
+        accountRoutingControl === undefined
+      )
+        return result;
+      const child = yield* loadTargetThread(scope, result.childThreadId).pipe(Effect.option);
+      return Option.isSome(child)
+        ? { ...result, ...(yield* routingAdvisory(child.value.thread)) }
+        : result;
     }),
     listTasks: Effect.fn("OrchestratorMcpService.listTasks")(function* (callerScope, input = {}) {
       yield* requireCapability(callerScope);
@@ -4798,6 +4863,7 @@ const make = Effect.gen(function* () {
         input.contentEvidence !== undefined &&
         jsonBytes({
           thread: { ...thread, ...dependencyRoster },
+          ...(yield* routingAdvisory(target.thread)),
           recentRuns,
           items,
           remoteMessagePolicy: ObservationSupport.linkedMessagePolicy,
@@ -4886,6 +4952,7 @@ const make = Effect.gen(function* () {
           : undefined;
       return {
         thread: { ...thread, ...dependencyRoster },
+        ...(yield* routingAdvisory(target.thread)),
         recentRuns,
         items,
         remoteMessagePolicy: ObservationSupport.linkedMessagePolicy,

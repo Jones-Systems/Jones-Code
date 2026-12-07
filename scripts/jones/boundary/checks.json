@@ -238,6 +238,9 @@
       "id": "jones-account-auto-routing",
       "tests": [
         "apps/server/scripts/jones/currentFixtures.test.ts",
+        "apps/server/src/mcp/advertisedJsonSchema.test.ts",
+        "apps/server/src/peer/RemoteDelegation.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
         "apps/server/src/jones/accountRouting/policy.test.ts",
         "apps/server/src/jones/accountRouting/launchIngress.test.ts",
         "apps/server/src/jones/accountRouting/accountBindingStore.test.ts",
@@ -277,6 +280,8 @@
         "packages/contracts/src/jones/accountRouting.test.ts"
       ],
       "commands": [
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/accountRouting/selectAutoAccount.test.ts apps/server/src/auth/RpcAuthorization.test.ts",
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/scripts/jones/currentFixtures.test.ts apps/server/src/jones/updates/migrationPlan.test.ts apps/server/src/mcp/advertisedJsonSchema.test.ts apps/server/src/peer/RemoteDelegation.test.ts apps/server/src/provider/AgentContextBudget.test.ts",
         "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/accountRouting/policy.test.ts apps/server/src/jones/accountRouting/launchIngress.test.ts apps/server/src/jones/accountRouting/accountBindingStore.test.ts apps/server/src/orchestration-v2/ThreadLaunchService.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts apps/server/src/cli/thread.test.ts packages/client-runtime/src/operations/commands.test.ts packages/contracts/src/jones/accountRouting.test.ts apps/web/src/jones/pendingSends/send.test.ts",
         "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/accountRouting/selectAutoAccount.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts apps/server/scripts/jones/currentFixtures.test.ts",
         "cd apps/server && vp test run --maxWorkers=1 --no-file-parallelism src/provider/CodexProvider.test.ts src/provider/ClaudeCapabilitiesProbe.test.ts src/provider/Drivers/ClaudeHome.test.ts src/orchestration-v2/RunExecutionService.test.ts src/jones/codexFailover/CodexFailover.integration.test.ts",

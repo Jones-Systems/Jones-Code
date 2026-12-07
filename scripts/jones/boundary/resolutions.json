@@ -188,7 +188,7 @@
         },
         {
           "path": "apps/server/src/binCli.ts",
-          "sha256": "b3386342659b44c9d66b912e657905c9dbfd8e94d1186a94987b6c9ea078069b"
+          "sha256": "e077026e221cb75bf24bacc128968c21a2d24b23d891eb9851cbc03ead3ac52d"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",
@@ -224,7 +224,7 @@
         },
         {
           "path": "apps/server/src/server.ts",
-          "sha256": "9e7b8a96ab8656ad76853b2774c946fdf7fea329e251ce9d8768a6885ec3f22c"
+          "sha256": "f42acbca9ba792dcc3271be8db2c4de05933f8bb34dccb4d91a2a03c73f69095"
         },
         {
           "path": "scripts/prepare-server-compile-cache.cjs",

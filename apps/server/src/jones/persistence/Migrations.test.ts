@@ -520,6 +520,7 @@ it.effect(
           [185, "DispatcherSlots"],
           [186, "IngressProvenanceGuardHolds"],
           [187, "AccountRoutingPolicies"],
+          [188, "AccountRoutingProvenance"],
         ],
       );
       assert.deepStrictEqual(
@@ -789,6 +790,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [185, "DispatcherSlots"],
       [186, "IngressProvenanceGuardHolds"],
       [187, "AccountRoutingPolicies"],
+      [188, "AccountRoutingProvenance"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

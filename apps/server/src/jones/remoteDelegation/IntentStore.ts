@@ -33,6 +33,10 @@ import { readStopAfterRemoteReservation } from "../provider/RecoveryStartParentS
 import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 
 type LaunchTool = typeof ProjectToolkit.tools.t3_thread_launch;
+const ConcreteRemoteLaunch = Schema.Struct({
+  ...ProjectToolkit.tools.t3_thread_launch.parametersSchema.fields,
+  modelSelection: Schema.optional(ModelSelection),
+});
 export type LaunchResult = Tool.Success<LaunchTool>;
 type Request = Extract<
   OrchestrationV2ServerCommand,
@@ -44,7 +48,7 @@ export interface IntentEnvelope {
   readonly linkedAt: string;
   readonly linkGeneration?: string;
   readonly label: string;
-  readonly launch: Tool.Parameters<LaunchTool>;
+  readonly launch: typeof ConcreteRemoteLaunch.Type;
   readonly request: Omit<Request, "remoteChild">;
 }
 export interface Intent {
@@ -89,7 +93,7 @@ const StoredEnvelope = Schema.Struct({
   linkedAt: Schema.String,
   linkGeneration: Schema.optionalKey(Schema.NonEmptyString),
   label: Schema.String,
-  launch: ProjectToolkit.tools.t3_thread_launch.parametersSchema,
+  launch: ConcreteRemoteLaunch,
   request: Schema.Struct({
     type: Schema.Literal("delegated_task.remote.request"),
     commandId: CommandId,

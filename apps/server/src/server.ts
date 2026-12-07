@@ -103,6 +103,8 @@ import * as IssueService from "./issue/IssueService.ts";
 import * as IssueTrackerConnections from "./issue/IssueTrackerConnections.ts";
 import * as IssueTrackerBindings from "./persistence/IssueTrackerBindings.ts";
 import * as IssueTrackerRegistry from "./issue/IssueTrackerRegistry.ts";
+import * as AccountRoutingControl from "./jones/accountRouting/AccountRoutingControlService.ts";
+import * as RoutingPolicy from "./jones/accountRouting/routingPolicyStore.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as PullRequestFilesViewed from "./persistence/PullRequestFilesViewed.ts";
 import * as PullRequestReviewGuides from "./persistence/PullRequestReviewGuides.ts";
@@ -1008,6 +1010,8 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
 const layerRuntimeDependencies = PersonalWorkstreams.layer.pipe(
   Layer.merge(Dispatcher.layer),
   Layer.merge(AttentionRegistration.layer),
+  Layer.provideMerge(AccountRoutingControl.layer),
+  Layer.provideMerge(RoutingPolicy.layer),
   Layer.provideMerge(layerRuntimeCoreDependencies),
   Layer.provideMerge(layerUsage),
   Layer.provideMerge(JonesHttp.tokenAccountingLayer),

@@ -1,6 +1,12 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodePath from "@effect/platform-node/NodePath";
-import { ProjectId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  ThreadId,
+  WS_METHODS,
+} from "@t3tools/contracts";
 import type { ServerProvider } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { createModelCapabilities } from "@t3tools/shared/model";
@@ -22,13 +28,25 @@ import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { launchRoutingIntent } from "../mcp/accountRouting.ts";
+import clientLaunchMigration from "../persistence/Migrations/112_JonesClientLaunchRequests.ts";
+import bindingMigration from "../persistence/Migrations/176_JonesAutoAccountBindings.ts";
 import routingMigration from "../persistence/Migrations/187_JonesAccountRoutingPolicies.ts";
+import provenanceMigration from "../persistence/Migrations/188_JonesAccountRoutingProvenance.ts";
+import * as RoutingControl from "./AccountRoutingControlService.ts";
 import { accountIdentityDigest } from "./accountBinding.ts";
-import { observeAntigravityAccount } from "./antigravityEvidence.ts";
-import { recordReactiveAccountLimit } from "./reactiveAccountLimits.ts";
+import { makeAccountBindingStore } from "./accountBindingStore.ts";
 import { registerFamilyAdapter, type AccountObservation } from "./accountObservation.ts";
-import type { AccountAllowance, FamilyRoutingTraits, ObservedPaidSafety } from "./policy.ts";
-import { makeRoutingPolicyStore } from "./routingPolicyStore.ts";
+import { observeAntigravityAccount } from "./antigravityEvidence.ts";
+import {
+  withRoutingEvidence,
+  type AccountAllowance,
+  type FamilyRoutingTraits,
+  type ObservedPaidSafety,
+} from "./policy.ts";
+import { recordReactiveAccountLimit } from "./reactiveAccountLimits.ts";
+import { RoutingPolicyStore, makeRoutingPolicyStore } from "./routingPolicyStore.ts";
+import { makeAccountRoutingRpcHandlers } from "./rpcHandlers.ts";
 import {
   AccountAutoRoutingError,
   selectAutoAccount,
@@ -122,23 +140,14 @@ const makeInstance = (
   return instance;
 };
 
-const run = (
+const routingFixture = (
   candidates: ReadonlyArray<Candidate>,
-  options?: Pick<SelectAutoAccountInput, "preferredInstanceId"> & {
-    readonly routingPolicyStore?: ReturnType<typeof makeRoutingPolicyStore>;
-  },
   family = driver,
   traits?: FamilyRoutingTraits,
 ) => {
   const instances = candidates.map((candidate) => makeInstance(candidate, family, traits));
-  const [representative] = instances;
-  const layer = Layer.mergeAll(
+  return Layer.mergeAll(
     Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-      ...(options?.routingPolicyStore === undefined
-        ? {}
-        : {
-            accountRoutingPolicyStore: options.routingPolicyStore,
-          }),
       getInstance: (id) => Effect.succeed(instances.find((instance) => instance.instanceId === id)),
       getCatalogSource: (id) => instances.find((instance) => instance.instanceId === id),
       listInstances: Effect.succeed(instances),
@@ -164,14 +173,20 @@ const run = (
     }),
     NodePath.layer,
   );
+};
+
+const run = (
+  candidates: ReadonlyArray<Candidate>,
+  options?: Pick<SelectAutoAccountInput, "routingPolicyStore" | "preferredInstanceId">,
+  family = driver,
+  traits?: FamilyRoutingTraits,
+) => {
   return selectAutoAccount({
     projectId,
-    modelSelection: { instanceId: representative!.instanceId, model },
+    modelSelection: { instanceId: ProviderInstanceId.make(candidates[0]!.id), model },
     runtimeMode: "full-access",
-    ...(options?.preferredInstanceId === undefined
-      ? {}
-      : { preferredInstanceId: options.preferredInstanceId }),
-  }).pipe(Effect.provide(layer));
+    ...options,
+  }).pipe(Effect.provide(routingFixture(candidates, family, traits)));
 };
 
 it.effect("launches a deterministic representative of a single verified account", () =>
@@ -346,6 +361,153 @@ describe("selectAutoAccount deadline", () => {
     }),
   );
 });
+
+it.effect(
+  "previews without writing latches, records policy provenance and reports binding staleness",
+  () => {
+    const exhausted = withRoutingEvidence(
+      { status: "blocked", resetsAt: 3 * DAY_MS },
+      {
+        observedAt: 0,
+        windows: [
+          { scope: "weekly", usedPercent: 100, resetsAt: 3 * DAY_MS, durationMs: 7 * DAY_MS },
+        ],
+      },
+    );
+    const candidates = [fast("codex_burn", exhausted), fast("codex_next", eligible)];
+    const layer = RoutingControl.layer.pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          routingFixture(candidates),
+          Layer.effect(
+            RoutingPolicyStore,
+            Effect.gen(function* () {
+              yield* routingMigration;
+              yield* clientLaunchMigration;
+              yield* bindingMigration;
+              yield* provenanceMigration;
+              const sql = yield* SqlClient.SqlClient;
+              return makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
+            }),
+          ),
+        ),
+      ),
+      Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+    );
+    return Effect.gen(function* () {
+      const control = yield* RoutingControl.AccountRoutingControlService;
+      const rpc = yield* makeAccountRoutingRpcHandlers;
+      const context = { projectId, model };
+      const account = accountIdentityDigest("codex", "codex_burn-identity");
+      const nextAccount = accountIdentityDigest("codex", "codex_next-identity");
+      const status = yield* rpc[WS_METHODS.serverUpdateAccountRoutingPolicy]({
+        family: "codex",
+        expectedRevision: 0,
+        context,
+        action: {
+          type: "phases",
+          label: "Two phases",
+          phases: candidates.map(({ id }, index) => ({
+            id: `phase-${index}`,
+            accounts: [id],
+            strategy: "ordered",
+            drainTo: "zero",
+            until: "allHitWeeklyZero",
+            whenStalled: "wait",
+          })),
+        },
+      });
+      assert.equal(status.revision, 1);
+      assert.equal(status.epoch, 1);
+      assert.equal(status.policy?.rules[0]?.phases[0]?.accounts[0], account);
+      const preview = yield* rpc[WS_METHODS.serverPreviewAccountRouting]({
+        family: "codex",
+        ...context,
+      });
+      assert.equal(preview.phaseIndex, 1);
+      assert.equal(preview.selectedInstanceId, "codex_next");
+      assert.deepEqual(preview.preferredAccounts, [nextAccount]);
+      const unchanged = yield* rpc[WS_METHODS.serverGetAccountRoutingPolicy]({ family: "codex" });
+      assert.equal(unchanged.epoch, 1);
+      assert.isEmpty(unchanged.latches);
+
+      // The production selector reads its provided store and records the committed epoch.
+      const winner = yield* selectAutoAccount({
+        projectId,
+        modelSelection: { family: "codex", model },
+        runtimeMode: "full-access",
+      });
+      assert.equal(winner.modelSelection.instanceId, "codex_next");
+      assert.deepEqual(winner.binding.provenance, {
+        policyRevision: 1,
+        familyEpoch: 2,
+        ruleId: status.activeRule?.id ?? null,
+        phaseIndex: 1,
+      });
+      assert.lengthOf((yield* control.status("codex")).latches, 1);
+
+      const sql = yield* SqlClient.SqlClient;
+      const bindings = makeAccountBindingStore(sql, makeJonesTablePresence(sql));
+      const thread = {
+        id: ThreadId.make("synthetic-auto"),
+        projectId,
+        modelSelection: winner.modelSelection,
+        runtimeMode: "full-access" as const,
+        worktreePath: null,
+      };
+      yield* bindings.commit(winner.binding, [{ threadId: thread.id, payload: thread }]);
+      assert.deepEqual(yield* control.advisory(thread), {
+        routingStale: false,
+        accountRoutingProvenance: winner.binding.provenance,
+      });
+      const rejected = yield* control
+        .update({
+          family: "codex",
+          expectedRevision: 0,
+          action: { type: "off" },
+        })
+        .pipe(Effect.flip);
+      assert.equal(rejected.actualRevision, 1);
+      const pinned = yield* control.update({
+        family: "codex",
+        expectedRevision: 1,
+        action: {
+          type: "replace",
+          rules: [],
+          exclude: ["codex_next"],
+          agentPins: "always_reroute",
+        },
+      });
+      assert.equal(pinned.epoch, 3);
+      assert.deepEqual(yield* launchRoutingIntent(thread.modelSelection, false, true), {
+        modelSelection: thread.modelSelection,
+        agentPinHint: thread.modelSelection.instanceId,
+      });
+      assert.isUndefined(yield* launchRoutingIntent(thread.modelSelection, false, false));
+      assert.equal((yield* control.advisory(thread)).routingStale, true);
+
+      const burned = yield* control.update({
+        family: "codex",
+        expectedRevision: 2,
+        context,
+        action: { type: "burn", label: "Drain", account: "codex_burn" },
+      });
+      assert.equal(burned.activeRule?.label, "Drain");
+      const rearmed = yield* rpc[WS_METHODS.serverRearmAccountRouting]({
+        family: "codex",
+        expectedRevision: 3,
+        ruleId: burned.activeRule!.id,
+      });
+      assert.equal(rearmed.revision, 4);
+      const off = yield* control.update({
+        family: "codex",
+        expectedRevision: 4,
+        action: { type: "off" },
+      });
+      assert.isNull(off.activeRule);
+    }).pipe(Effect.provide(layer));
+  },
+);
 
 const orderedPhase = (accounts: ReadonlyArray<string>) =>
   ({
@@ -538,9 +700,23 @@ it.effect(
         ordered.id,
       );
       assert.deepEqual((yield* select([duplicate, primary, excluded])).binding, {
-        instanceId: primary.id,
+        instanceId: ProviderInstanceId.make(primary.id),
         digest: sharedKey,
+        provenance: { policyRevision: 1, familyEpoch: 1, ruleId: "ordered", phaseIndex: 0 },
       });
+      const familyOnly = yield* selectAutoAccount({
+        projectId,
+        modelSelection: { family: "antigravity", model },
+        runtimeMode: "full-access",
+        routingPolicyStore: store,
+      }).pipe(
+        Effect.provide(
+          routingFixture([primary, ordered], family, {
+            allowUnknownInRules: true,
+          }),
+        ),
+      );
+      assert.equal(familyOnly.binding.instanceId, ordered.id);
       const unavailable = yield* fail(select([excluded, signedOut, apiKey]));
       assert.equal(unavailable.code, "no_verified_account");
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),

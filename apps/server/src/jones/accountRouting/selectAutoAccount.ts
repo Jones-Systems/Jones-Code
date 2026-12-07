@@ -1,6 +1,7 @@
 import {
   resolveProjectProviderInstanceEnabled,
   textGeneratorForSelection,
+  type RoutingLaunchSelection,
   type ModelSelection,
   type ProjectId,
   type ProviderInteractionMode,
@@ -27,7 +28,7 @@ import { accountIdentityDigest, type AutoLaunchWorkspace } from "./accountBindin
 import { familyAdapterFor, type AccountObservation } from "./accountObservation.ts";
 import { readRoutingEvidence } from "./policy.ts";
 import { evaluateRoutingPolicy } from "./routingPolicy.ts";
-import type { makeRoutingPolicyStore } from "./routingPolicyStore.ts";
+import { RoutingPolicyStore, type makeRoutingPolicyStore } from "./routingPolicyStore.ts";
 
 export class AccountAutoRoutingError extends Schema.TaggedError<AccountAutoRoutingError>()(
   "AccountAutoRoutingError",
@@ -49,8 +50,7 @@ export class AccountAutoRoutingError extends Schema.TaggedError<AccountAutoRouti
 export const unsupportedAccountRoutingWorkspace = () =>
   new AccountAutoRoutingError({
     code: "unsupported_workspace",
-    message:
-      "Auto account routing needs an existing execution directory. Choose the project root or an existing worktree, or select a specific account for a new workspace.",
+    message: "Auto account routing could not verify the project or worktree directory.",
   });
 
 const verificationUnavailable = () =>
@@ -71,7 +71,7 @@ const resetDisplay = new Intl.DateTimeFormat("en-US", {
 
 export interface SelectAutoAccountInput {
   readonly projectId: ProjectId;
-  readonly modelSelection: ModelSelection;
+  readonly modelSelection: RoutingLaunchSelection;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode?: ProviderInteractionMode;
   /** Resolved launch directory. When omitted, use the expected checkout or project root. */
@@ -79,6 +79,7 @@ export interface SelectAutoAccountInput {
   readonly expectedWorkspace?: AutoLaunchWorkspace;
   readonly selectionForCandidate?: (provider: ServerProvider) => ModelSelection;
   readonly candidateAllowed?: (provider: ServerProvider, selection: ModelSelection) => boolean;
+  readonly agentPinHint?: ModelSelection["instanceId"];
   readonly preferredInstanceId?: ModelSelection["instanceId"];
   readonly routingPolicyStore?: Pick<ReturnType<typeof makeRoutingPolicyStore>, "evaluate">;
 }
@@ -89,8 +90,7 @@ interface CandidateObservation {
   readonly observation: AccountObservation;
 }
 
-/** Bind a fresh launch to an existing native instance without creating any launch state. */
-export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(function* (
+export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAccounts")(function* (
   input: SelectAutoAccountInput,
 ) {
   const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
@@ -102,7 +102,8 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
   const project = yield* projects
     .get(input.projectId)
     .pipe(Effect.mapError(verificationUnavailable));
-  if (Option.isNone(project)) return yield* unsupportedAccountRoutingWorkspace();
+  if (Option.isNone(project) || project.value.deletedAt != null)
+    return yield* unsupportedAccountRoutingWorkspace();
   const projectRoot = project.value.workspaceRoot;
   const expected = input.expectedWorkspace;
   if (expected !== undefined && expected.projectRoot !== projectRoot)
@@ -148,12 +149,22 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     if (Option.isNone(found)) return yield* unsupportedAccountRoutingWorkspace();
   }
 
-  const representative = yield* registry.getInstance(input.modelSelection.instanceId);
-  const family = representative && familyAdapterFor(representative);
+  const { modelSelection } = input;
+  const instances = yield* registry.listInstances;
+  const requestedInstance =
+    "instanceId" in modelSelection
+      ? yield* registry.getInstance(modelSelection.instanceId)
+      : undefined;
+  const family =
+    "family" in modelSelection
+      ? instances
+          .map(familyAdapterFor)
+          .find((adapter) => adapter?.driverKind === modelSelection.family)
+      : requestedInstance && familyAdapterFor(requestedInstance);
   if (family === undefined) {
     return yield* new AccountAutoRoutingError({
       code: "unsupported_provider",
-      message: "Auto account routing requires a configured provider instance that supports it.",
+      message: "Auto account routing requires a configured provider family that supports it.",
     });
   }
 
@@ -166,7 +177,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
   ) =>
     resolveProjectProviderInstanceEnabled(settings, input.projectId, instanceId) &&
     textGeneratorForSelection(settings, instanceId) === undefined;
-  const candidates = (yield* registry.listInstances).filter(
+  const candidates = instances.filter(
     (instance) =>
       instance.driverKind === family.driverKind &&
       instance.enabled &&
@@ -213,6 +224,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     .pipe(Effect.mapError(verificationUnavailable));
   if (
     Option.isNone(latestProject) ||
+    latestProject.value.deletedAt != null ||
     latestProject.value.workspaceRoot !== projectRoot ||
     (yield* cwdIdentity(projectRoot)) !== rootCwd ||
     (yield* cwdIdentity(cwd)) !== physicalCwd
@@ -223,6 +235,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
   );
   const now = yield* Clock.currentTimeMillis;
   const members = [];
+  const accounts = [];
   for (const { instance, snapshot, observation } of observations) {
     if (
       !projectEnabled(instance.instanceId, settings) ||
@@ -236,9 +249,12 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
       auth: { status: "authenticated" },
       models: observation.models.filter((model) => !model.isCustom),
     };
+    const digest = accountIdentityDigest(family.driverKind, observation.accountIdentity);
+    accounts.push({ instanceId: instance.instanceId, digest });
     const selection = input.selectionForCandidate?.(provider) ?? {
-      ...input.modelSelection,
       instanceId: instance.instanceId,
+      model: modelSelection.model,
+      ...(modelSelection.options === undefined ? {} : { options: modelSelection.options }),
     };
     if (
       selectionAdmissionReason({
@@ -256,10 +272,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
       members.push({
         instanceId: instance.instanceId,
         allowance,
-        accountIdentityDigest: accountIdentityDigest(
-          family.driverKind,
-          observation.accountIdentity,
-        ),
+        accountIdentityDigest: digest,
         ...(observation.billingSafety === undefined
           ? {}
           : { billingSafety: observation.billingSafety }),
@@ -270,48 +283,101 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     }
   }
 
-  const evaluationInput = {
+  return {
+    accounts,
+    members,
     family: family.driverKind,
     traits: family,
-    candidates: members,
+    deadlineReached,
+    observedCount: observations.length,
+    candidateCount: candidates.length,
+    workspace: {
+      projectRoot,
+      physicalRoot: rootCwd,
+      worktreePath: useWorktree ? physicalCwd : null,
+    },
+  };
+});
+
+const assess = Effect.fn("AccountRouting.assess")(function* (
+  input: SelectAutoAccountInput,
+  mode: "launch" | "preview",
+) {
+  const observed = yield* observeRoutingAccounts(input);
+  const service = yield* Effect.serviceOption(RoutingPolicyStore);
+  const store = Option.getOrUndefined(service);
+  const evaluationInput = {
+    family: observed.family,
+    traits: observed.traits,
+    candidates: observed.members,
+    ...(input.agentPinHint === undefined ? {} : { agentPinHint: input.agentPinHint }),
     ...(input.preferredInstanceId === undefined
       ? {}
       : { preferredInstanceId: input.preferredInstanceId }),
   };
-  const evaluated = yield* (
-    (input.routingPolicyStore ?? registry.accountRoutingPolicyStore)
-      ?.evaluate(evaluationInput)
-      .pipe(Effect.mapError(verificationUnavailable)) ?? Effect.void
-  );
+  const now = yield* Clock.currentTimeMillis;
+  const persisted =
+    mode === "preview"
+      ? yield* (store?.peek(observed.family) ?? Effect.undefined).pipe(
+          Effect.mapError(verificationUnavailable),
+        )
+      : undefined;
+  const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+  const live =
+    mode === "launch"
+      ? yield* (
+          (input.routingPolicyStore ?? store ?? registry.accountRoutingPolicyStore)?.evaluate(
+            evaluationInput,
+          ) ?? Effect.undefined
+        ).pipe(Effect.mapError(verificationUnavailable))
+      : undefined;
   const evaluation =
-    evaluated ?? evaluateRoutingPolicy({ ...evaluationInput, now: yield* Clock.currentTimeMillis });
+    live ??
+    evaluateRoutingPolicy({
+      ...evaluationInput,
+      ...(persisted === undefined ? {} : persisted),
+      now,
+    });
+  const provenance = {
+    policyRevision: live?.policyRevision ?? persisted?.policy.revision ?? 0,
+    familyEpoch: live?.familyEpoch ?? persisted?.policy.epoch ?? 0,
+    ruleId: evaluation.ruleId,
+    phaseIndex: evaluation.phaseIndex,
+    ...(input.agentPinHint === undefined ? {} : { agentPinHint: input.agentPinHint }),
+  };
   const winner = evaluation.decision;
-  if (deadlineReached) {
-    // A candidate that never answered might have had allowance, so an absent or merely
-    // unknown allowance among the answers is not evidence that no account qualifies.
+  if (observed.deadlineReached) {
     if ("instanceId" in winner && winner.allowanceVerified) {
       yield* Effect.logWarning(
         "Auto account routing chose among completed verified observations after its deadline",
-        { completed: observations.length, candidates: candidates.length },
+        { completed: observed.observedCount, candidates: observed.candidateCount },
       );
     } else if ("instanceId" in winner || winner.reason !== "ruleComplete") {
       return yield* verificationUnavailable();
     }
   }
+  return { observed, evaluation, provenance };
+});
+
+export const previewRoutingPolicy = (input: SelectAutoAccountInput) => assess(input, "preview");
+
+/** Bind a fresh launch to an existing native instance without creating any launch state. */
+export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(function* (
+  input: SelectAutoAccountInput,
+) {
+  const { observed, evaluation, provenance } = yield* assess(input, "launch");
+  const winner = evaluation.decision;
   if ("instanceId" in winner) {
-    const selected = members.find((member) => member.instanceId === winner.instanceId);
+    const selected = observed.members.find((member) => member.instanceId === winner.instanceId);
     if (selected === undefined) return yield* verificationUnavailable();
     return {
       modelSelection: selected.selection,
       binding: {
         instanceId: winner.instanceId,
         digest: selected.accountIdentityDigest,
+        provenance,
       },
-      workspace: {
-        projectRoot,
-        physicalRoot: rootCwd,
-        worktreePath: useWorktree ? physicalCwd : null,
-      },
+      workspace: observed.workspace,
     };
   }
   if (evaluation.candidates.length === 0 && winner.reason !== "ruleComplete") {

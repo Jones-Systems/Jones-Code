@@ -1,3 +1,4 @@
+import { AutoRoutingFamily, type AutoRoutingFamily as RoutingFamily } from "@t3tools/contracts";
 import {
   ModelSelection,
   NonNegativeInt,
@@ -197,7 +198,10 @@ const AutoThreadLaunchResult = Schema.Struct({
   modelSelection: ModelSelection,
 });
 const AccountRoutingCapabilities = Schema.Struct({
-  features: Schema.Struct({ accountAutoRouting: Schema.optional(Schema.Boolean) }),
+  features: Schema.Struct({
+    accountAutoRouting: Schema.optional(Schema.Boolean),
+    accountRoutingFamilyLaunch: Schema.optional(Schema.Boolean),
+  }),
 });
 
 const toolFailureDetail = (result: typeof ToolResult.Type) => {
@@ -896,13 +900,16 @@ const launchWorkspaceStrategy = (input: {
  */
 export const launchModelSelection = Effect.fn("cli.thread.launchModelSelection")(function* (input: {
   readonly provider: Option.Option<string>;
+  readonly family?: Option.Option<RoutingFamily>;
   readonly model: Option.Option<string>;
   readonly option: ReadonlyArray<string>;
 }) {
-  if (Option.isSome(input.provider) !== Option.isSome(input.model)) {
-    return yield* new ThreadUsageError({ detail: "--provider and --model go together." });
-  }
-  if (Option.isNone(input.provider) || Option.isNone(input.model)) {
+  const family = input.family ?? Option.none();
+  if (Option.isSome(input.provider) && Option.isSome(family))
+    return yield* new ThreadUsageError({ detail: "Choose either --provider or --family." });
+  if ((Option.isSome(input.provider) || Option.isSome(family)) !== Option.isSome(input.model))
+    return yield* new ThreadUsageError({ detail: "--model goes with --provider or --family." });
+  if (Option.isNone(input.model)) {
     if (input.option.length > 0) {
       return yield* new ThreadUsageError({ detail: "--option needs --provider and --model." });
     }
@@ -922,7 +929,9 @@ export const launchModelSelection = Effect.fn("cli.thread.launchModelSelection")
     options.push({ id, value: value === "true" ? true : value === "false" ? false : value });
   }
   return {
-    instanceId: input.provider.value,
+    ...(Option.isSome(family)
+      ? { family: family.value }
+      : { instanceId: Option.getOrThrow(input.provider) }),
     model: input.model.value,
     ...(options.length === 0 ? {} : { options }),
   };
@@ -1033,9 +1042,13 @@ const threadStartCommand = Command.make("start", {
     Flag.withDescription("Model slug. Defaults to the project's default model."),
     Flag.optional,
   ),
+  family: Flag.Literals("family", AutoRoutingFamily.literals).pipe(
+    Flag.withDescription("Choose an account automatically in this family. Pass with --model."),
+    Flag.optional,
+  ),
   accountRouting: Flag.Literals("account-routing", ["auto"]).pipe(
     Flag.withDescription(
-      "Choose an eligible Codex or Claude account for a project-root launch. Needs --provider and --model.",
+      "Choose an eligible account in the family of --provider. Needs --provider and --model.",
     ),
     Flag.optional,
   ),
@@ -1072,11 +1085,6 @@ const threadStartCommand = Command.make("start", {
         return yield* new ThreadUsageError({
           detail: "--account-routing auto needs --provider and --model.",
         });
-      if (accountRouting !== undefined && Option.isSome(flags.worktree))
-        return yield* new ThreadUsageError({
-          detail:
-            "--account-routing auto needs an existing launch directory. Omit --worktree to use the project root.",
-        });
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
       const workspaceStrategy =
@@ -1090,13 +1098,18 @@ const threadStartCommand = Command.make("start", {
       yield* withThreadTools(
         flags,
         Effect.fn("cli.thread.start")(function* (tools) {
-          if (accountRouting !== undefined) {
+          const familyOnly = Option.isSome(flags.family);
+          if (accountRouting !== undefined || familyOnly) {
             const { features } = yield* tools.call(
               "orchestrator_capabilities",
               {},
               AccountRoutingCapabilities,
             );
-            if (features.accountAutoRouting !== true)
+            if (
+              features.accountAutoRouting !== true ||
+              ((familyOnly || Option.isSome(flags.worktree)) &&
+                features.accountRoutingFamilyLaunch !== true)
+            )
               return yield* new ThreadToolFailedError({
                 tool: "orchestrator_capabilities",
                 detail:
@@ -1116,7 +1129,9 @@ const threadStartCommand = Command.make("start", {
               ...(modelSelection === undefined ? {} : { modelSelection }),
               ...(accountRouting === undefined ? {} : { accountRouting }),
             },
-            accountRouting === undefined ? ThreadLaunchResult : AutoThreadLaunchResult,
+            accountRouting === undefined && !familyOnly
+              ? ThreadLaunchResult
+              : AutoThreadLaunchResult,
           );
           if (flags.wait && launched.runId !== null) {
             if (!flags.json) yield* Console.error(`Thread ${launched.threadId}`);
