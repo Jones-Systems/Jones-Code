@@ -30,6 +30,7 @@ import {
   claudeAllowance,
   currentObservation,
   isReportedUsagePercent,
+  withRoutingEvidence,
   type AllowanceWindow,
 } from "./policy.ts";
 
@@ -425,12 +426,17 @@ export function claudeProbeAllowance(
     id === undefined ? undefined : readWindow(value, week),
   );
   const weekly = [overallWeek, ...scopedWindows].filter((window) => window !== undefined);
-  return claudeAllowance({
+  const allowanceInput = {
     session,
     weekly,
     hasOverallWeek: !!overallWeek,
     hasUnreadableWindows: scopedWindows.some((window) => window === undefined),
     now,
+  };
+  return withRoutingEvidence(claudeAllowance(allowanceInput), {
+    observedAt: Date.parse(checkedAt),
+    windows: overallWeek ? [{ ...overallWeek, scope: "weekly" }] : [],
+    zeroAllowance: claudeAllowance({ ...allowanceInput, drainToZero: true }),
   });
 }
 
