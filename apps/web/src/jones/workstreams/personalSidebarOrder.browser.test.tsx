@@ -403,7 +403,7 @@ it("places drafts beneath the Workstreams header and visits them before Unassign
     await expect.element(draft).toHaveAttribute("aria-current", "page");
     await step("next", firstThread);
     await userEvent.keyboard("{Meta>}1{/Meta}");
-    await vi.waitFor(() => expect(router.history.location.pathname).toBe(`/draft/${draftId}`));
+    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${firstThread}`);
 
     await act(() => (header.element() as HTMLButtonElement).focus());
     await userEvent.keyboard("{Enter}");
@@ -511,15 +511,11 @@ it("skips collapsed groups in traversal and numeric jumps", async () => {
     await userEvent.click(page.getByRole("button", { name: "Collapse Unassigned", exact: true }));
     expect(rows()).toEqual(order.slice(2));
     await userEvent.keyboard("{Meta>}1{/Meta}");
-    await vi.waitFor(() =>
-      expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${order[2]}`),
-    );
+    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/b1`);
     await userEvent.click(page.getByRole("button", { name: "Expand Unassigned", exact: true }));
     expect(rows()).toEqual(order);
     await userEvent.keyboard("{Meta>}1{/Meta}");
-    await vi.waitFor(() =>
-      expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${order[0]}`),
-    );
+    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/b1`);
   });
 });
 
@@ -546,13 +542,12 @@ it("leaves hidden Workstream rows out of traversal and numeric jumps, keeping on
     await visit("b1");
     await step("previous", unassigned[1]!);
     await userEvent.keyboard("{Meta>}1{/Meta}");
-    await vi.waitFor(() => expect(pathname()).toBe(`/${ENVIRONMENT_ID}/${unassigned[0]}`));
+    expect(pathname()).toBe(`/${ENVIRONMENT_ID}/${unassigned[1]}`);
     await userEvent.keyboard("{Meta>}6{/Meta}");
-    expect(pathname()).toBe(`/${ENVIRONMENT_ID}/${unassigned[0]}`);
+    expect(pathname()).toBe(`/${ENVIRONMENT_ID}/${unassigned[1]}`);
     await clickDisclosureArrow("Show all Workstreams");
     await vi.waitFor(() => expect(rows()).toEqual(order));
-    await userEvent.keyboard("{Meta>}1{/Meta}");
-    await vi.waitFor(() => expect(pathname()).toBe(`/${ENVIRONMENT_ID}/${order[0]}`));
+    await step("next", order[2]!);
   });
 });
 
@@ -615,7 +610,7 @@ it("uses local Workstream status overrides for rendered rows, traversal and nume
     await step("next", "b1");
     await step("previous", alphaOrder[4]!);
     await userEvent.keyboard("{Meta>}6{/Meta}");
-    await vi.waitFor(() => expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/b1`));
+    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${alphaOrder[4]}`);
   });
 });
 
@@ -633,7 +628,7 @@ it("keeps next, previous and numeric jumps aligned with truncated and expanded r
     await visit(hiddenAlpha);
     await step("previous", order[4]!);
     await userEvent.keyboard("{Meta>}8{/Meta}");
-    await vi.waitFor(() => expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/b1`));
+    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${order[4]}`);
     await userEvent.click(
       page.getByRole("button", { name: "Show 2 more threads in alpha", exact: true }),
     );
@@ -643,15 +638,10 @@ it("keeps next, previous and numeric jumps aligned with truncated and expanded r
     await step("next", expandedOrder[5]!);
     await step("next", expandedOrder[6]!);
     await step("next", "b1");
-    await userEvent.keyboard("{Meta>}8{/Meta}");
-    await vi.waitFor(() =>
-      expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${expandedOrder[5]}`),
-    );
     await userEvent.click(
       page.getByRole("button", { name: "Show only 5 threads in alpha", exact: true }),
     );
-    await userEvent.keyboard("{Meta>}8{/Meta}");
-    await vi.waitFor(() => expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/b1`));
+    await step("previous", order[4]!);
   });
 });
 
@@ -709,9 +699,7 @@ it("shows each pin once in its lane and starts traversal with the Unassigned pin
       await visit("loose-pin");
       await step("next", rows()[1]!);
       await userEvent.keyboard("{Meta>}1{/Meta}");
-      await vi.waitFor(() =>
-        expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/loose-pin`),
-      );
+      expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${rows()[1]}`);
     },
     { pinnedFixture: true },
   );

@@ -25,6 +25,7 @@ import { isElectron } from "./env";
 import { isEditableFocused } from "./lib/editableFocus";
 import { projectScriptIdFromCommand } from "./projectScripts";
 import { getKeyboardLayoutMap } from "./keyboardLayout";
+import { SIDEBAR_THREAD_JUMP_ENABLED } from "./jones/navigation/threadJumpPolicy";
 
 export type { ShortcutModifierStateLike } from "@t3tools/shared/keybindings";
 export function shortcutKeyFromEvent(
@@ -334,7 +335,7 @@ export function isThreadNavigationShortcut(
   const command = resolveShortcutCommand(event, keybindings, options);
   return (
     threadTraversalDirectionFromCommand(command) !== null ||
-    threadJumpIndexFromCommand(command ?? "") !== null
+    (SIDEBAR_THREAD_JUMP_ENABLED && threadJumpIndexFromCommand(command ?? "") !== null)
   );
 }
 

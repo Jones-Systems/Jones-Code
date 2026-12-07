@@ -102,6 +102,10 @@ import {
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { keybindingSearchAnchorId, useSearchableSetting } from "./settingsSearch";
+import {
+  filterThreadJumpCommands,
+  filterThreadJumpKeybindings,
+} from "../../jones/navigation/threadJumpPolicy";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -1507,10 +1511,10 @@ function keybindingAnchorIds(rows: ReturnType<typeof buildKeybindingRows>) {
 function useKeybindingCatalog() {
   const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const serverKeybindings = useSettingsScope().environment?.serverConfig?.keybindings;
-  const merged = mergeWithDefaultKeybindings(serverKeybindings ?? []);
+  const merged = filterThreadJumpKeybindings(mergeWithDefaultKeybindings(serverKeybindings ?? []));
   const m = useMessages();
   return {
-    commandOptions: buildKeybindingCommandOptions(merged, m),
+    commandOptions: filterThreadJumpCommands(buildKeybindingCommandOptions(merged, m)),
     allRows: buildKeybindingRows(merged, navigator.platform, sendShortcut, m),
   };
 }

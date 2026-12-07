@@ -4,6 +4,15 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "remove-thread-jump-shortcuts",
+      "tests": [
+        "apps/web/src/jones/navigation/threadJumpPolicy.test.ts",
+        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx",
+        "apps/mobile/src/jones/navigation/threadJumpPolicy.test.ts"
+      ],
+      "scope": "Removes the Command+1..9 thread-jump feature and Command-hold hotkey hint badges on sidebar thread and draft rows, stops terminal/composer from yielding thread.jump.* chords to the sidebar, hides thread.jump.* from Settings -> Keybindings and Settings Search, and disables hardware-keyboard thread-jump registration on mobile and mobile-nitro thread lists while keeping contracts, keybindings.json decoding, adjacent thread traversal, and numbered pickers (Command Palette, SSH host suggestions) intact."
+    },
+    {
       "id": "ingress-provenance-guard-holds",
       "tests": [
         "packages/contracts/src/jones/ingressProvenance.test.ts",
