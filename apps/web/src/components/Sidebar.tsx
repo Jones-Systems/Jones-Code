@@ -24,6 +24,11 @@ import { nextThreadStatusWakeAt } from "../jones/threadStatusFilter/model";
 import { useThreadStatusFilter } from "../jones/threadStatusFilter/useThreadStatusFilter";
 import { filterSidebarEnvironmentThreads } from "../jones/environmentFilters/model";
 import { useSidebarEnvironmentFilter } from "../jones/environmentFilters/useSidebarEnvironmentFilter";
+import {
+  isThreadPopoutMenuId,
+  runThreadPopoutMenuAction,
+  showThreadContextMenu,
+} from "../jones/popoutThreads/popoutThreadMenu";
 import { SETTLEMENT_RESTORE_MENU_ID } from "../jones/settlementRestore/menu";
 import {
   undoSettleFromMenu,
@@ -328,6 +333,7 @@ import { stackedThreadToast, toastManager } from "./ui/toast";
 import { titleRegenerationToast } from "./threadTitleRegenerationToast";
 import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
+import { SIDEBAR_THREAD_JUMP_ENABLED } from "../jones/navigation/threadJumpPolicy";
 import { Button } from "./ui/button";
 import { isProjectPinShortcut, ProjectPinButton } from "./ProjectPinButton";
 import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
@@ -598,6 +604,7 @@ function useSidebarThreads(input: {
     statusFilter,
     cycleStatusFilter,
     hideWorkingThreads,
+    filterPinnedThreads,
     counts: statusCounts,
     threads: globallyVisibleThreads,
   } = useThreadStatusFilter(sidebarThreads, "current", statusWakeAt, routeRowThreadKey);
@@ -787,6 +794,7 @@ function useSidebarThreads(input: {
     statusFilter,
     cycleStatusFilter,
     hideWorkingThreads,
+    filterPinnedThreads,
     statusCounts,
     workingShelfEnabled,
     searchableThreads: [
@@ -1602,6 +1610,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workstreamController.state,
     routeThreadRef?.environmentId ?? null,
     handleNewThread,
+    [
+      resolveThreadActionProjectRef({
+        activeDraftThread: newThreadContext.activeDraftThread,
+        activeThread: newThreadContext.activeThread ?? undefined,
+        defaultProjectRef: newThreadContext.defaultProjectRef,
+        handleNewThread,
+      }),
+      newThreadContext.defaultProjectRef,
+    ],
   );
   const workstreamsEnabled = workstreamController.state.environments.some(
     (entry) => entry.status !== "update_required",
@@ -1652,6 +1669,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     statusFilter,
     cycleStatusFilter,
     hideWorkingThreads,
+    filterPinnedThreads,
     statusCounts,
   } = useSidebarThreads({
     excludedEnvironmentIds,
@@ -1933,6 +1951,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const jumpLabelByKey = (() => {
     const mapping = new Map<string, string>();
+    if (!SIDEBAR_THREAD_JUMP_ENABLED) return mapping;
     for (const [index, rowKey] of orderedRowKeys.entries()) {
       const jumpCommand = threadJumpCommandForIndex(index);
       if (!jumpCommand) break;
@@ -3611,7 +3630,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           AuthOrchestrationOperateScope,
         );
         const clicked = await settlePromise(() =>
-          api.contextMenu.show(
+          showThreadContextMenu(
+            api.contextMenu,
+            threadRef,
             withThreadSettlementRestore(
               buildThreadActionMenuItems({
                 canOperate,
@@ -3672,6 +3693,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ),
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
+        if (isThreadPopoutMenuId(clicked.value)) {
+          runThreadPopoutMenuAction(threadRef, clicked.value);
+          return;
+        }
         if (clicked.value === SETTLEMENT_RESTORE_MENU_ID) {
           if (!checkThreadOperations([thread])) return;
           await undoSettleFromMenu(threadRef, (error) =>
@@ -3975,7 +4000,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       // Traversal runs before a focused editor can consume the key. Jumps wait for the
       // bubble phase, because focused widgets (the SSH host suggestions) claim them.
       const traversalDirection = capture ? threadTraversalDirectionFromCommand(command) : null;
-      const jumpIndex = capture ? null : threadJumpIndexFromCommand(command ?? "");
+      const jumpIndex =
+        !SIDEBAR_THREAD_JUMP_ENABLED || capture ? null : threadJumpIndexFromCommand(command ?? "");
       if (traversalDirection === null && jumpIndex === null) return;
       if (blockConfirmationShortcut(event)) return;
       if (traversalDirection !== null) {
@@ -4072,6 +4098,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           statusFilter={statusFilter}
           onCycleStatusFilter={cycleStatusFilter}
           onHideWorkingThreads={hideWorkingThreads}
+          onFilterPinnedThreads={filterPinnedThreads}
         />
         <SidebarContent
           ref={sidebarContentRef}

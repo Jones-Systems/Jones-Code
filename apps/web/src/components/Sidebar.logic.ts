@@ -58,6 +58,7 @@ import { useDeadlinePassed } from "../hooks/useDeadline";
 import { legacyProjectCwdPreferenceKey } from "../uiStateStore";
 import { isElectron } from "../env";
 import { shouldShowThreadJumpHintsForModifiers } from "../keybindings";
+import { SIDEBAR_THREAD_JUMP_ENABLED } from "../jones/navigation/threadJumpPolicy";
 import { isTerminalFocused, subscribeToTerminalFocusChanges } from "../lib/terminalFocus";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isModelPickerOpen, subscribeToModelPickerVisibility } from "../modelPickerVisibility";
@@ -774,6 +775,9 @@ function subscribeToThreadJumpHintInputs(listener: () => void): () => void {
   };
 }
 
+const noopThreadJumpHintSubscribe = () => () => {};
+const threadJumpHintsDisabledSnapshot = () => false;
+
 /**
  * Thread jump hints appear once the jump modifier has been held for a moment,
  * so a quick shortcut never flashes them, and hide as soon as it is released.
@@ -784,13 +788,15 @@ export function useThreadJumpHintsVisible(
   routeThreadRef: ScopedThreadRef | null,
 ): boolean {
   return React.useSyncExternalStore(
-    subscribeToThreadJumpHintInputs,
-    () =>
-      threadJumpModifierHold.getSnapshot() &&
-      shouldShowThreadJumpHintsForModifiers(shortcutModifierStore.getSnapshot(), keybindings, {
-        platform: navigator.platform,
-        context: threadShortcutContext(routeThreadRef),
-      }),
+    SIDEBAR_THREAD_JUMP_ENABLED ? subscribeToThreadJumpHintInputs : noopThreadJumpHintSubscribe,
+    SIDEBAR_THREAD_JUMP_ENABLED
+      ? () =>
+          threadJumpModifierHold.getSnapshot() &&
+          shouldShowThreadJumpHintsForModifiers(shortcutModifierStore.getSnapshot(), keybindings, {
+            platform: navigator.platform,
+            context: threadShortcutContext(routeThreadRef),
+          })
+      : threadJumpHintsDisabledSnapshot,
   );
 }
 

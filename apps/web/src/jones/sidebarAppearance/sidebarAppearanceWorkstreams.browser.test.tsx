@@ -203,7 +203,7 @@ describe("Workstream appearance on real components", () => {
     }
   });
 
-  it("changes only named/shared pill backgrounds, preserving semantic colours and chrome", async () => {
+  it("changes only per-group pill backgrounds, preserving semantic colours, shared header pill and chrome", async () => {
     const ui = (value: SidebarAppearance) => (
       <Scope value={value}>
         <Header />
@@ -225,34 +225,34 @@ describe("Workstream appearance on real components", () => {
       </Scope>
     );
     await using screen = await render(ui(original));
-    const pills = () => [
-      ...screen.container.querySelectorAll<HTMLElement>("[data-personal-status-pill]"),
-    ];
-    const colors = () =>
-      pills().map((pill) =>
-        [...pill.querySelectorAll("button, span.shrink-0")].map(
-          (node) => getComputedStyle(node).color,
-        ),
+    const groupPill = () =>
+      query(screen.container, '[data-personal-status-pill][data-personal-status-surface="group"]');
+    const headerPill = () =>
+      query(screen.container, '[data-personal-status-pill][data-personal-status-surface="header"]');
+    const dotColors = (pill: HTMLElement) =>
+      [...pill.querySelectorAll("span.rounded-full")].map(
+        (node) => getComputedStyle(node).backgroundColor,
       );
-    const semanticColors = colors();
+    const semanticColors = [dotColors(groupPill()), dotColors(headerPill())];
     const chrome = () => query(screen.container, 'button[aria-label^="3 working, 2 needs input"]');
     const chromeBackground = getComputedStyle(chrome()).backgroundColor;
-    const baseBackground = getComputedStyle(pills()[0]!).backgroundColor;
+    const headerBackground = getComputedStyle(headerPill()).backgroundColor;
+    const baseBackground = getComputedStyle(groupPill()).backgroundColor;
     expect(baseBackground).toBe(chromeBackground);
     for (const opacity of [30, 15, 4, 0] as const) {
       await screen.rerender(ui({ ...original, pillBackgroundOpacity: opacity }));
-      for (const pill of pills()) {
-        const expected = document.createElement("span");
-        pill.append(expected);
-        expected.style.backgroundColor = `color-mix(in oklab, var(--color-muted) ${opacity}%, transparent)`;
-        expect(getComputedStyle(pill).backgroundColor).toBe(
-          getComputedStyle(expected).backgroundColor,
-        );
-        expected.remove();
-        expect(getComputedStyle(pill).opacity).toBe("1");
-        if (opacity === 30) expect(getComputedStyle(pill).backgroundColor).toBe(baseBackground);
-      }
-      expect(colors()).toEqual(semanticColors);
+      const expected = document.createElement("span");
+      groupPill().append(expected);
+      expected.style.backgroundColor = `color-mix(in oklab, var(--color-muted) ${opacity}%, transparent)`;
+      expect(getComputedStyle(groupPill()).backgroundColor).toBe(
+        getComputedStyle(expected).backgroundColor,
+      );
+      expected.remove();
+      expect(getComputedStyle(groupPill()).opacity).toBe("1");
+      if (opacity === 30)
+        expect(getComputedStyle(groupPill()).backgroundColor).toBe(baseBackground);
+      expect([dotColors(groupPill()), dotColors(headerPill())]).toEqual(semanticColors);
+      expect(getComputedStyle(headerPill()).backgroundColor).toBe(headerBackground);
       expect(getComputedStyle(chrome()).backgroundColor).toBe(chromeBackground);
     }
   });

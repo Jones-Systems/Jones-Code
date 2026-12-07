@@ -4,6 +4,15 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "remove-thread-jump-shortcuts",
+      "tests": [
+        "apps/web/src/jones/navigation/threadJumpPolicy.test.ts",
+        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx",
+        "apps/mobile/src/jones/navigation/threadJumpPolicy.test.ts"
+      ],
+      "scope": "Removes the Command+1..9 thread-jump feature and Command-hold hotkey hint badges on sidebar thread and draft rows, stops terminal/composer from yielding thread.jump.* chords to the sidebar, hides thread.jump.* from Settings -> Keybindings and Settings Search, and disables hardware-keyboard thread-jump registration on mobile and mobile-nitro thread lists while keeping contracts, keybindings.json decoding, adjacent thread traversal, and numbered pickers (Command Palette, SSH host suggestions) intact."
+    },
+    {
       "id": "account-routing-claude-antigravity",
       "tests": [
         "apps/server/src/jones/accountRouting/claudeEvidence.test.ts",
@@ -45,6 +54,19 @@
         "apps/web/src/jones/focusMode/FocusShell.browser.test.tsx"
       ],
       "scope": "Focus Mode centers the workspace between black gutters, activated by macOS desktop fullscreen or a manual device-local toggle (settings, thread toolbar, command palette). Native window fullscreen that HTML element fullscreen causes is ignored. Pure geometry keeps the three tracks equal to the viewport, caps the sidebar inside the workspace without rewriting the saved windowed width, and falls back to the normal layout below 1200px. The inline right panel stays mounted in the thread view and is pinned to the right gutter's width while the workspace spans that track, so the chat column keeps its exact position; maximizing spans all three tracks. Preferences are browser-local with no contract or keybinding change."
+    },
+    {
+      "id": "jones-popout-threads",
+      "tests": [
+        "apps/web/src/jones/popoutThreads/popoutSlots.test.ts",
+        "apps/web/src/jones/popoutThreads/popoutThreadMenu.test.ts",
+        "apps/web/src/jones/popoutThreads/windowedDockLayout.test.ts",
+        "apps/web/src/jones/popoutThreads/threadPaneDrop.test.ts",
+        "apps/web/src/jones/popoutThreads/popoutSlotStore.browser.test.ts",
+        "apps/web/src/jones/popoutThreads/PopoutThreads.browser.test.tsx",
+        "apps/web/src/jones/popoutThreads/threadPaneDrop.browser.test.tsx"
+      ],
+      "scope": "Up to two threads pop out beside the main chat, one per slot (left and right), kept in browser-local storage as tagged thread slots with no contract change; a corrupt or unknown saved slot empties that slot alone. Focus Mode shows them in its gutters, where the inline right panel takes the right gutter and the right pop-out is unmounted, not hidden, while the slot and its composer draft stay. Outside Focus Mode a docked column opens beside the chat only when the sidebar and a usable chat column still fit, with Left and Right switcher pills, and the right panel turns into a sheet when the dock leaves it too little room. A pop-out whose thread is the main chat's is parked without a second composer. Each pane is an embedded chat that never hosts the main chat's right panel; its diff and shell requests open the thread in the main view. Entry points are the thread context menus and the command palette. A thread dragged out of a sidebar also reaches a pane through the existing thread-context drop protocol, unchanged and with the composers and the question footer keeping every drop that lands on them: an empty Focus Mode gutter opens it, an occupied pop-out's header or transcript swaps it in, and the main chat's transcript (not the margins beside its centered composer, not drafts, Settings overlays or side chats) navigates the main route to it; the first thread of a multiple drag is used, no thread ever lands in two places, and the right panel is never a target. One document-level marker, set while a thread drag is in flight, lets styles outline empty gutters and make the composer overlay catch the pointer so its margins take no drop."
     },
     {
       "id": "first-party-dispatcher",
@@ -605,6 +627,11 @@
         "scripts/jones/ci/browser-gates.node-test.mjs"
       ],
       "scope": "Browser test setup retains the first failed discovery of the loopback fixture descriptor per page and folds its identical repeats. Other discovery failures and application logging remain visible. Production discovery and retry behavior stay intact."
+    },
+    {
+      "id": "html-preview-navigation",
+      "tests": ["apps/server/src/htmlRender/HtmlRender.test.ts"],
+      "scope": "The sandboxed server browser gate checks that the requested HTML still renders while local HTTP and UDP access stays blocked. Navigation cancellation and deadline diagnostics are a shared-file edit because they depend on the existing CDP request and capture lifecycle."
     },
     {
       "id": "word-ci-trace",
@@ -4614,6 +4641,33 @@
         "apps/server/src/provider/AgentContextBudget.test.ts"
       ],
       "scope": "MCP SEND copies the files named by authorized thread and message references, using ordinary attachment intake and send receipts. Linked peers negotiate v1 and stage a signed upload under the authenticated send key."
+    },
+    {
+      "id": "attention-notifications",
+      "tests": [
+        "packages/client-runtime/src/jones/attentionNotifications/answerDraftStore.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/attentionFocusScope.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/attentionInbox.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/destructiveBatch.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/dismissedNotificationsStore.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/guardHold.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/guardHoldOverlay.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/notificationKeys.test.ts",
+        "apps/web/src/jones/attentionNotifications/answerDraftBridge.test.ts",
+        "apps/web/src/jones/attentionNotifications/attentionStack.test.ts",
+        "apps/web/src/jones/attentionNotifications/attentionTombstones.test.ts",
+        "apps/web/src/jones/attentionNotifications/contextMessage.test.ts",
+        "apps/web/src/jones/attentionNotifications/AttentionContextDrawer.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/AttentionNotificationDock.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/DestructiveGuardHoldCard.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/guardHoldActions.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/InlinePendingUserInputPanel.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/PendingInputPanelOptions.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/ThreadNotificationCoordinator.requestKeys.browser.test.ts",
+        "apps/desktop/src/jones/attentionPanel/manager.test.ts",
+        "apps/desktop/src/jones/attentionPanel/policy.test.ts"
+      ],
+      "scope": "Questions an agent is blocked on appear in one notification stack (dock, always-on-top desktop pop-out, or in-page floating panel) next to the thread's own card. Every surface answers through the thread's own question panel and shares one draft per request, so an answer given anywhere closes the OS notification and leaves a copyable tombstone elsewhere. Destructive holds get a selective checklist card. Client-only: no contract or server change."
     },
     {
       "id": "scheduled-task-timing-reliability",

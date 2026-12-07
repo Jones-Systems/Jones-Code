@@ -94,35 +94,36 @@ vi.mock(import("~/environments/primary/httpLayer"), async (original) => {
   };
 });
 
-it("opts a fresh draft into account routing, keeps edits, and displays the server's concrete pick", async () => {
+async function openAccountRoutingDraft({ auto = false, worktree = false } = {}) {
   const previousDrafts = useComposerDraftStore.getState();
-  using _restoreDrafts = {
-    [Symbol.dispose]: () => useComposerDraftStore.setState(previousDrafts, true),
-  };
-  using _pendingCleanup = {
-    [Symbol.dispose]: () => {
-      for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
-    },
-  };
+  await using resources = new AsyncDisposableStack();
+  resources.defer(() => {
+    useComposerDraftStore.setState(previousDrafts, true);
+  });
+  resources.defer(() => {
+    for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
+  });
   const bound = threadWithHistory("account-routing-bound", 1);
   const secondCodex = ProviderInstanceId.make("codex-second");
   const secondClaude = ProviderInstanceId.make("claude-second");
-  using _environment = installFakeEnvironment([bound], {
-    providers: [
-      CODEX_PROVIDER,
-      CLAUDE_PROVIDER,
-      { ...CODEX_PROVIDER, instanceId: secondCodex, displayName: "Codex Second" },
-      { ...CLAUDE_PROVIDER, instanceId: secondClaude, displayName: "Claude Second" },
-    ],
-    settings: {
-      providerInstances: {
-        [secondCodex]: { driver: "codex", enabled: true, config: {} },
-        [secondClaude]: { driver: "claudeAgent", enabled: true, config: {} },
+  resources.use(
+    installFakeEnvironment([bound], {
+      providers: [
+        CODEX_PROVIDER,
+        CLAUDE_PROVIDER,
+        { ...CODEX_PROVIDER, instanceId: secondCodex, displayName: "Codex Second" },
+        { ...CLAUDE_PROVIDER, instanceId: secondClaude, displayName: "Claude Second" },
+      ],
+      settings: {
+        providerInstances: {
+          [secondCodex]: { driver: "codex", enabled: true, config: {} },
+          [secondClaude]: { driver: "claudeAgent", enabled: true, config: {} },
+        },
       },
-    },
-  });
+    }),
+  );
   primaryFixtureAdmission.admit();
-  using delivery = deferFakeSends();
+  const delivery = resources.use(deferFakeSends());
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -133,14 +134,18 @@ it("opts a fresh draft into account routing, keeps edits, and displays the serve
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${bound.id}`] }),
   );
   await router.load();
-  await using _screen = await render(<AppRoot router={router} />, { router: false });
+  resources.use(await render(<AppRoot router={router} />, { router: false }));
+  await refreshFakeShell();
   await expect.element(page.getByText("Answer 0 for account-routing-bound.")).toBeVisible();
 
   const draftId = DraftId.make("account-routing-draft");
   const threadId = ThreadId.make("account-routing-thread");
   const threadRef = scopeThreadRef(ENVIRONMENT_ID, threadId);
   const draft = () => useComposerDraftStore.getState().getComposerDraft(draftId);
-  const initialModel = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+  const initialModel = {
+    instanceId: ProviderInstanceId.make("codex"),
+    model: auto ? "gpt-5.5" : "gpt-5.4",
+  };
   await act(() => {
     previousDrafts.setLogicalProjectDraftThreadId(
       "account-routing",
@@ -148,22 +153,20 @@ it("opts a fresh draft into account routing, keeps edits, and displays the serve
       draftId,
       {
         threadId,
-        envMode: "local",
+        envMode: worktree ? "worktree" : "local",
+        ...(worktree ? { branch: "main", workspaceExplicit: true } : {}),
         environmentSelection: "manual",
         runtimeMode: "full-access",
         interactionMode: "default",
       },
     );
-    previousDrafts.setModelSelection(draftId, initialModel);
+    previousDrafts.setModelSelection(
+      draftId,
+      initialModel,
+      auto ? { explicit: true, accountRouting: AUTO_ACCOUNT_ROUTING } : undefined,
+    );
   });
   await act(() => router.navigate({ to: "/draft/$draftId", params: { draftId } }));
-  const picker = () => {
-    const trigger = document.querySelector<HTMLElement>("[data-chat-provider-model-picker]");
-    if (!trigger) throw new Error("Composer model picker is unavailable");
-    return page.elementLocator(trigger);
-  };
-  const codexAuto = page.getByRole("button", { name: "Codex Auto", exact: true });
-  const claudeAuto = page.getByRole("button", { name: "Claude Auto", exact: true });
   const updateCapabilities = (enabled: boolean, claudeAvailable = true) =>
     act(() =>
       updateFakeServerConfig((config) => ({
@@ -179,7 +182,34 @@ it("opts a fresh draft into account routing, keeps edits, and displays the serve
         ),
       })),
     );
-  await picker().click();
+  if (auto) await updateCapabilities(true);
+  const owned = resources.move();
+  return {
+    previousDrafts,
+    draftId,
+    threadId,
+    threadRef,
+    draft,
+    secondCodex,
+    updateCapabilities,
+    delivery,
+    [Symbol.asyncDispose]: () => owned.disposeAsync(),
+  };
+}
+
+const picker = page.getByTestId("provider-model-picker");
+const codexAuto = page.getByRole("button", { name: "Codex Auto", exact: true });
+const claudeAuto = page.getByRole("button", { name: "Claude Auto", exact: true });
+const accountRoutingEditor = page.getByTestId("composer-editor");
+const routingPrompt = "Send with automatic account selection";
+const routingCapability = () =>
+  appAtomRegistry.get(serverEnvironment.configValueAtom(ENVIRONMENT_ID))?.environment.capabilities
+    .accountAutoRouting;
+
+it("offers Auto for eligible providers and lets a fresh draft opt in or pick a concrete account", async () => {
+  await using fixture = await openAccountRoutingDraft();
+  const { draft, previousDrafts, updateCapabilities } = fixture;
+  await picker.click();
   await expect.element(page.getByPlaceholder("Search models...")).toBeVisible();
   await expect.element(codexAuto).not.toBeInTheDocument();
   await expect.element(claudeAuto).not.toBeInTheDocument();
@@ -190,7 +220,7 @@ it("opts a fresh draft into account routing, keeps edits, and displays the serve
   await updateCapabilities(true);
   await expect.element(claudeAuto).toBeVisible();
   await claudeAuto.click();
-  await expect.element(picker()).toHaveAccessibleName(/Claude Auto/);
+  await expect.element(picker).toHaveAccessibleName(/Claude Auto/);
   expect(draft()).toMatchObject({
     activeProvider: "claudeAgent",
     accountRouting: { mode: "auto" },
@@ -198,7 +228,7 @@ it("opts a fresh draft into account routing, keeps edits, and displays the serve
 
   await codexAuto.click();
   await page.getByRole("option", { name: /GPT-5\.5/ }).click();
-  await expect.element(picker()).toHaveAccessibleName(/Codex Auto.*GPT-5\.5/);
+  await expect.element(picker).toHaveAccessibleName(/Codex Auto.*GPT-5\.5/);
   expect(draft()).toMatchObject({
     activeProvider: "codex",
     modelSelectionByProvider: { codex: { instanceId: "codex", model: "gpt-5.5" } },
@@ -215,34 +245,32 @@ it("opts a fresh draft into account routing, keeps edits, and displays the serve
   await codexAuto.click();
   await userEvent.keyboard("{Escape}");
 
-  const editor = page.getByTestId("composer-editor");
-  await userEvent.click(editor);
-  await userEvent.type(editor, "Send with automatic account selection");
+  expect(draft()?.accountRouting).toEqual(AUTO_ACCOUNT_ROUTING);
+});
+
+it("keeps the Auto draft when the environment loses account routing", async () => {
+  await using fixture = await openAccountRoutingDraft({ auto: true });
+  const { delivery, draft, updateCapabilities } = fixture;
+  await vi.waitFor(() => expect(routingCapability()).toBe(true));
+  await accountRoutingEditor.fill(routingPrompt);
   await updateCapabilities(false);
-  const capability = () =>
-    appAtomRegistry.get(serverEnvironment.configValueAtom(ENVIRONMENT_ID))?.environment.capabilities
-      .accountAutoRouting;
-  await vi.waitFor(() => expect(capability()).toBe(false));
+  await vi.waitFor(() => expect(routingCapability()).toBe(false));
   await userEvent.keyboard("{Enter}");
   await expect
     .element(page.getByText(/Automatic account selection is unavailable here/))
     .toBeVisible();
   expect(delivery.requests).toHaveLength(0);
   expect(draft()).toMatchObject({
-    prompt: "Send with automatic account selection",
+    prompt: routingPrompt,
     accountRouting: { mode: "auto" },
   });
+});
 
-  await updateCapabilities(true);
-  await vi.waitFor(() => expect(capability()).toBe(true));
-  await act(() =>
-    previousDrafts.setDraftThreadContext(draftId, {
-      envMode: "worktree",
-      branch: "main",
-      workspaceExplicit: true,
-    }),
-  );
-  await userEvent.click(editor);
+it("keeps the Auto draft and skips layout approval when a new worktree is required", async () => {
+  await using fixture = await openAccountRoutingDraft({ auto: true, worktree: true });
+  const { delivery, draft } = fixture;
+  await vi.waitFor(() => expect(routingCapability()).toBe(true));
+  await accountRoutingEditor.fill(routingPrompt);
   await userEvent.keyboard("{Enter}");
   await expect
     .element(page.getByText(/Automatic account selection needs an existing workspace/))
@@ -250,14 +278,16 @@ it("opts a fresh draft into account routing, keeps edits, and displays the serve
   expect(ensureWorktreeLayoutApproved).not.toHaveBeenCalled();
   expect(delivery.requests).toHaveLength(0);
   expect(draft()).toMatchObject({
-    prompt: "Send with automatic account selection",
+    prompt: routingPrompt,
     accountRouting: { mode: "auto" },
   });
+});
 
-  await act(() =>
-    previousDrafts.setDraftThreadContext(draftId, { envMode: "local", branch: null }),
-  );
-  await userEvent.click(editor);
+it("promotes an Auto draft with edits and displays the server's concrete pick", async () => {
+  await using fixture = await openAccountRoutingDraft({ auto: true });
+  const { delivery, draftId, previousDrafts, secondCodex, threadId, threadRef } = fixture;
+  await vi.waitFor(() => expect(routingCapability()).toBe(true));
+  await accountRoutingEditor.fill(routingPrompt);
   await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(delivery.requests).toHaveLength(1));
   const request = delivery.requests[0]!;
@@ -267,7 +297,7 @@ it("opts a fresh draft into account routing, keeps edits, and displays the serve
     modelSelection: { instanceId: "codex", model: "gpt-5.5" },
     accountRouting: { mode: "auto" },
     workspaceStrategy: { type: "root" },
-    initialMessage: { text: "Send with automatic account selection" },
+    initialMessage: { text: routingPrompt },
   });
 
   await act(() => previousDrafts.setPrompt(draftId, "Follow-up typed while sending"));
@@ -286,9 +316,9 @@ it("opts a fresh draft into account routing, keeps edits, and displays the serve
       useComposerDraftStore.getState().getComposerDraft(threadRef)?.accountRouting,
     ).toBeUndefined();
   });
-  await expect.element(picker()).toHaveAccessibleName(/GPT-5\.5/);
-  await expect.element(picker()).not.toHaveAccessibleName(/Codex Auto/);
-  await picker().click();
+  await expect.element(picker).toHaveAccessibleName(/GPT-5\.5/);
+  await expect.element(picker).not.toHaveAccessibleName(/Codex Auto/);
+  await picker.click();
   await expect.element(page.getByPlaceholder("Search models...")).toBeVisible();
   await expect.element(codexAuto).not.toBeInTheDocument();
   await expect.element(claudeAuto).not.toBeInTheDocument();

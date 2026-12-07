@@ -44,12 +44,14 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
   statusFilter,
   onCycleStatusFilter,
   onHideWorkingThreads,
+  onFilterPinnedThreads,
 }: {
   isElectron: boolean;
   statusCounts?: ThreadStatusCounts;
   statusFilter?: ThreadStatusFilter;
   onCycleStatusFilter?: () => void;
   onHideWorkingThreads?: () => void;
+  onFilterPinnedThreads?: () => void;
 }) {
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
@@ -94,6 +96,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
             filter={statusFilter ?? "all"}
             onCycle={onCycleStatusFilter}
             onHideWorking={onHideWorkingThreads}
+            onPinnedOnly={onFilterPinnedThreads}
           />
         ) : null}
         <SidebarRunningAgentsPill />

@@ -372,4 +372,27 @@ describe("shared Workstreams status choice", () => {
       expect(visible(screen.container)).toEqual([]);
     },
   );
+
+  it("filters named workstreams to pinned unsettled unsnoozed threads under a shared pinned choice", async () => {
+    using f = fixture();
+    const pinnedAlpha = { ...f.alphaWorking, pinnedAt: visited };
+    const pinnedBetaSettled = {
+      ...f.betaInput,
+      pinnedAt: visited,
+      settledOverride: "settled" as const,
+    };
+    const pinnedBetaSnoozed = {
+      ...f.betaDone,
+      pinnedAt: visited,
+      snoozedAt: completed,
+      snoozedUntil: "2100-01-01T00:00:00.000Z",
+    };
+    const threads = [pinnedBetaSnoozed, pinnedAlpha, f.unassigned, pinnedBetaSettled, f.alphaDone];
+    await using screen = await render(<Selection {...f} threads={threads} />, { router: false });
+    await setShared("pinned");
+    // Named groups show only active pinned threads; Unassigned still follows the global Done filter.
+    expect(visible(screen.container)).toEqual(ids(pinnedAlpha, f.unassigned));
+    await setShared(null);
+    expect(visible(screen.container)).toEqual(ids(f.unassigned, f.alphaDone));
+  });
 });

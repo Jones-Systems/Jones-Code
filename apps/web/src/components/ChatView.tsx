@@ -1,12 +1,14 @@
 import { resolveComposerProviderSelection } from "../jones/composer/providerSelection";
 import { useReportFocusRightPanel } from "../jones/focusMode/FocusModeLayoutContext";
+import { useThreadPaneDrop } from "../jones/popoutThreads/useThreadPaneDrop";
+import { usePopoutAwareSheetPreference } from "../jones/popoutThreads/windowedDockLayout";
 import {
   provenPendingThread,
   canSendAfterInitialMessageRejection,
 } from "../jones/pendingSends/newThread";
 import { PanelFindScope, openFocusedPanelFind } from "../jones/panelFind/PanelFind";
 import type { EnvironmentContextRecord } from "@t3tools/contracts";
-import { ComposerPendingUserInputPanel } from "./chat/ComposerPendingUserInputPanel";
+import { InlinePendingUserInputPanel } from "../jones/attentionNotifications/InlinePendingUserInputPanel";
 import { usePendingUserInputDraft } from "./chat/usePendingThreadRequests";
 import {
   INERT_QUESTION_COMPOSER_PROPS,
@@ -920,7 +922,10 @@ export default function ChatView(props: ChatViewProps) {
     const clearWorkspaceFileDrag = () => setIsWorkspaceFileDragActive(false);
     return listenForWorkspaceFileDragEnd(clearWorkspaceFileDrag);
   }, [isWorkspaceFileDragActive]);
-  const prefersPlanSidebarSheet = useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY);
+  // A docked pop-out column takes width from the workspace, so the sheet breakpoint counts it.
+  const prefersPlanSidebarSheet = usePopoutAwareSheetPreference(
+    useMediaQuery(RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY),
+  );
   const isMobileViewport = useMediaQuery("max-sm");
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
@@ -2032,6 +2037,13 @@ export default function ChatView(props: ChatViewProps) {
   };
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const backgroundThread = use(BackgroundThreadContext);
+  // A thread dragged from a sidebar onto the transcript opens here (main chat) or swaps in (pop-out).
+  const { attach: attachThreadPaneDrop, props: threadPaneDropProps } = useThreadPaneDrop({
+    threadRef: routeThreadRef,
+    embedded,
+    background: backgroundThread,
+    draft: draftId !== null,
+  });
   // Tells the Focus Mode shell where the inline right panel is, so its gutter can host the panel.
   useReportFocusRightPanel({
     enabled:
@@ -4041,6 +4053,8 @@ export default function ChatView(props: ChatViewProps) {
             />
             <div
               {...conversationArea}
+              {...threadPaneDropProps}
+              ref={attachThreadPaneDrop}
               className="relative flex min-h-0 flex-1 flex-col bg-background"
             >
               <WorkspaceMutationIdContext value={workspaceMutationId}>
@@ -4361,7 +4375,7 @@ export default function ChatView(props: ChatViewProps) {
                                 )}
                                 questionCard={
                                   pendingUserInputs.length > 0 ? (
-                                    <ComposerPendingUserInputPanel
+                                    <InlinePendingUserInputPanel
                                       pendingUserInputs={pendingUserInputs}
                                       cwd={gitCwd ?? undefined}
                                       threadRef={scopeThreadRef(environmentId, threadId)}
