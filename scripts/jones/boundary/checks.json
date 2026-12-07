@@ -2,6 +2,31 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "jones-ingress-provenance-guard-holds",
+      "tests": [
+        "packages/contracts/src/jones/ingressProvenance.test.ts",
+        "packages/contracts/src/jones/destructiveGuardHold.test.ts",
+        "packages/contracts/src/jones/attentionInbox.test.ts",
+        "apps/server/src/jones/ingressProvenance/principal.test.ts",
+        "apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts",
+        "apps/server/src/jones/ingressProvenance/mcp.test.ts",
+        "apps/server/src/jones/ingressProvenance/queueIngress.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/GuardHoldService.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/resolution.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/tools.test.ts",
+        "apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts",
+        "apps/server/src/jones/attentionInbox/ws.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts"
+      ],
+      "commands": [
+        "cd packages/contracts && vp test run --maxWorkers=1 --no-file-parallelism src/jones/ingressProvenance.test.ts src/jones/destructiveGuardHold.test.ts src/jones/attentionInbox.test.ts",
+        "cd apps/server && vp test run --maxWorkers=1 --no-file-parallelism src/jones/ingressProvenance/principal.test.ts src/jones/ingressProvenance/IngressProvenanceService.test.ts src/jones/ingressProvenance/mcp.test.ts src/jones/ingressProvenance/queueIngress.test.ts src/jones/destructiveGuardHold/GuardHoldService.test.ts src/jones/destructiveGuardHold/resolution.test.ts src/jones/destructiveGuardHold/tools.test.ts src/jones/attentionInbox/AttentionInboxService.test.ts src/jones/attentionInbox/ws.test.ts src/jones/persistence/Migrations.test.ts src/jones/persistence/UpstreamIsolation.test.ts src/jones/updates/migrationPlan.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "focus-mode-shell",
       "tests": [
         "apps/web/src/jones/focusMode/resolveFocusLayout.test.ts",
@@ -179,9 +204,14 @@
     {
       "id": "jones-account-auto-routing",
       "tests": [
+        "apps/server/scripts/jones/currentFixtures.test.ts",
         "apps/server/src/jones/accountRouting/policy.test.ts",
         "apps/server/src/jones/accountRouting/launchIngress.test.ts",
         "apps/server/src/jones/accountRouting/accountBindingStore.test.ts",
+        "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
         "apps/server/src/provider/CodexProvider.test.ts",
         "apps/server/src/provider/ClaudeCapabilitiesProbe.test.ts",
@@ -215,6 +245,7 @@
       ],
       "commands": [
         "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/accountRouting/policy.test.ts apps/server/src/jones/accountRouting/launchIngress.test.ts apps/server/src/jones/accountRouting/accountBindingStore.test.ts apps/server/src/orchestration-v2/ThreadLaunchService.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts apps/server/src/jones/mcp/clientLaunch/ClientLaunchService.test.ts apps/server/src/cli/thread.test.ts packages/client-runtime/src/operations/commands.test.ts packages/contracts/src/jones/accountRouting.test.ts apps/web/src/jones/pendingSends/send.test.ts",
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/accountRouting/selectAutoAccount.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts apps/server/scripts/jones/currentFixtures.test.ts",
         "cd apps/server && vp test run --maxWorkers=1 --no-file-parallelism src/provider/CodexProvider.test.ts src/provider/ClaudeCapabilitiesProbe.test.ts src/provider/Drivers/ClaudeHome.test.ts src/orchestration-v2/RunExecutionService.test.ts src/jones/codexFailover/CodexFailover.integration.test.ts",
         "cd apps/server && vp test run --maxWorkers=1 --no-file-parallelism src/orchestration-v2/Adapters/CodexAdapterV2.test.ts src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts -t 'Auto|routed|private account|durable Stop|verifies ordinary allowance'",
         "vp test run --maxWorkers=1 --no-file-parallelism packages/provider-core/src/server/failure.test.ts",
@@ -823,6 +854,14 @@
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict",
         "node --test --test-concurrency=1 scripts/jones/ci/browser-gates.node-test.mjs"
+      ]
+    },
+    {
+      "id": "jones-html-preview-navigation",
+      "tests": ["apps/server/src/htmlRender/HtmlRender.test.ts"],
+      "commands": [
+        "node scripts/jones/ci/browser-gates.mjs",
+        "node scripts/jones/check-boundary.ts --strict"
       ]
     },
     {
@@ -1495,6 +1534,11 @@
       "commands": [
         "vp test run packages/shared/src/jones/jonesActions.test.ts packages/shared/src/jones/jonesActionsStage.test.ts apps/desktop/src/jones/updates/jonesMacStaging.test.ts apps/desktop/src/jones/updates/jonesMacStagingLifecycle.test.ts apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts"
       ]
+    },
+    {
+      "id": "ci-flake-census",
+      "tests": ["scripts/jones/ci/flake-census.node-test.mjs"],
+      "commands": ["node --test scripts/jones/ci/flake-census.node-test.mjs"]
     },
     {
       "id": "jones-boundary",

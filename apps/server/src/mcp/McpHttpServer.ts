@@ -1,5 +1,7 @@
 import * as DispatcherTools from "../jones/dispatcher/tools.ts";
 import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
+import * as GuardHoldTools from "../jones/destructiveGuardHold/tools.ts";
+import { GuardHoldService } from "../jones/destructiveGuardHold/GuardHoldService.ts";
 import * as WorkspaceInspectionTools from "../jones/workspaceInspection/tools.ts";
 import * as WorktreePublishRegistration from "../jones/worktreePublish/registration.ts";
 import * as DocumentSections from "../jones/documentSections/DocumentSections.ts";
@@ -1648,6 +1650,11 @@ export const layerDispatcherToolkit = toolkitRegistration(
   DispatcherTools.handlers,
 );
 
+export const layerGuardHoldToolkit = toolkitRegistration(
+  GuardHoldTools.toolkit,
+  GuardHoldTools.handlers,
+);
+
 export const layerOrchestratorToolkit = toolkitRegistration(
   OrchestratorToolkit,
   OrchestratorHandlers.layer,
@@ -1864,6 +1871,17 @@ export const layerTools = Layer.mergeAll(
           ? Layer.empty
           : layerDispatcherToolkit.pipe(
               Layer.provide(Layer.succeed(DispatcherSlotService, service.value)),
+            ),
+      ),
+    ),
+  ),
+  Layer.unwrap(
+    Effect.serviceOption(GuardHoldService).pipe(
+      Effect.map((service) =>
+        Option.isNone(service)
+          ? Layer.empty
+          : layerGuardHoldToolkit.pipe(
+              Layer.provide(Layer.succeed(GuardHoldService, service.value)),
             ),
       ),
     ),

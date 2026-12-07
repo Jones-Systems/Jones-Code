@@ -4,6 +4,26 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "ingress-provenance-guard-holds",
+      "tests": [
+        "packages/contracts/src/jones/ingressProvenance.test.ts",
+        "packages/contracts/src/jones/destructiveGuardHold.test.ts",
+        "packages/contracts/src/jones/attentionInbox.test.ts",
+        "apps/server/src/jones/ingressProvenance/principal.test.ts",
+        "apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts",
+        "apps/server/src/jones/ingressProvenance/mcp.test.ts",
+        "apps/server/src/jones/ingressProvenance/queueIngress.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/GuardHoldService.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/resolution.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/tools.test.ts",
+        "apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts",
+        "apps/server/src/jones/attentionInbox/ws.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts"
+      ]
+    },
+    {
       "id": "focus-mode-shell",
       "tests": [
         "apps/web/src/jones/focusMode/resolveFocusLayout.test.ts",
@@ -134,9 +154,14 @@
     {
       "id": "account-auto-routing",
       "tests": [
+        "apps/server/scripts/jones/currentFixtures.test.ts",
         "apps/server/src/jones/accountRouting/policy.test.ts",
         "apps/server/src/jones/accountRouting/launchIngress.test.ts",
         "apps/server/src/jones/accountRouting/accountBindingStore.test.ts",
+        "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
         "apps/server/src/provider/CodexProvider.test.ts",
         "apps/server/src/provider/ClaudeCapabilitiesProbe.test.ts",
@@ -576,6 +601,11 @@
         "scripts/jones/ci/browser-gates.node-test.mjs"
       ],
       "scope": "Browser test setup retains the first failed discovery of the loopback fixture descriptor per page and folds its identical repeats. Other discovery failures and application logging remain visible. Production discovery and retry behavior stay intact."
+    },
+    {
+      "id": "html-preview-navigation",
+      "tests": ["apps/server/src/htmlRender/HtmlRender.test.ts"],
+      "scope": "The sandboxed server browser gate checks that the requested HTML still renders while local HTTP and UDP access stays blocked. Navigation cancellation and deadline diagnostics are a shared-file edit because they depend on the existing CDP request and capture lifecycle."
     },
     {
       "id": "word-ci-trace",
@@ -1050,6 +1080,10 @@
       "id": "work-queue-preview",
       "tests": ["apps/web/src/components/workQueue/WorkQueuePage.browser.test.tsx"],
       "scope": "Explicit sample preview components remain covered by WorkQueuePage.test.tsx. Ordinary Prompts navigation uses UnifiedQueuePage with genuine voice review and read-only durable queue metadata; integration coverage belongs to work-queue-metadata."
+    },
+    {
+      "id": "ci-flake-census",
+      "tests": ["scripts/jones/ci/flake-census.node-test.mjs"]
     },
     {
       "id": "boundary-inventory",
