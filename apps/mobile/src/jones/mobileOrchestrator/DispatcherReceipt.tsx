@@ -4,7 +4,7 @@ import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-de
 import type { EnvironmentId, MessageId, OrchestrationV2RunStatus } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { use, useMemo, useState } from "react";
 import { Keyboard, Pressable, View } from "react-native";
 
@@ -15,7 +15,7 @@ import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useEnvironmentThread } from "../../state/threads";
-import { EMPTY_ANSWER_RECORDS, hasDirectAnswer } from "./answerNotices";
+import { answerNoticeKey, EMPTY_ANSWER_RECORDS, hasDirectAnswer } from "./answerNotices";
 import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
 import { OrchestratorMessageSheet } from "./OrchestratorMessageSheet";
 import {
@@ -25,6 +25,14 @@ import {
   resolveRoutingReceiptEntry,
   type RoutingEvidence,
 } from "./receipts";
+import { RequestCardHeading, requestAccentRail } from "./RequestCardHeading";
+import {
+  originalRequestText,
+  requestIdentityKey,
+  resolveRequestIdentity,
+  type OrchestratorMatchingVariant,
+  type RequestIdentity,
+} from "./requestIdentity";
 
 function useRoutingOutcomes(
   environmentId: EnvironmentId,
@@ -72,32 +80,58 @@ export function DispatcherReceipt(props: {
   readonly latestSubmitted: MessageId | null;
   readonly onOpenDispatcher: () => void;
   readonly composerVisible?: boolean;
+  readonly canReadOriginal?: boolean;
+  readonly variant?: OrchestratorMatchingVariant;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { environmentId, id } = props.thread;
   const openThread = useOpenThreadLink(environmentId);
   const preferences = useAtomValue(mobilePreferencesAtom);
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const detail = useEnvironmentThread(environmentId, id);
   const projection = Option.getOrUndefined(detail.data);
-  const { latestSubmitted } = props;
+  const { latestSubmitted, variant = "inline" } = props;
   const receipt = useMemo(
     () => recentOrchestratorReceipt(environmentId, projection, latestSubmitted),
     [environmentId, projection, latestSubmitted],
   );
   const outcomes = useRoutingOutcomes(environmentId, receipt);
   if (!receipt) return null;
+  const scope = { environmentId, threadId: id, requestId: receipt.requestId };
+  const key = requestIdentityKey(scope);
+  if (dismissed.has(key)) return null;
   const records = AsyncResult.isSuccess(preferences)
     ? preferences.value.mobileOrchestratorAnswers
     : undefined;
-  const recovery = AsyncResult.isSuccess(preferences)
-    ? preferences.value.mobileDispatcherRecoveries?.find(
-        (row) =>
-          row.environmentId === environmentId &&
-          row.threadId === id &&
-          row.messageId === receipt.messageId &&
-          row.routingRequestId === receipt.requestId,
-      )
+  const recoveries = AsyncResult.isSuccess(preferences)
+    ? preferences.value.mobileDispatcherRecoveries
     : undefined;
+  const recovery = recoveries?.find(
+    (row) =>
+      row.environmentId === environmentId &&
+      row.threadId === id &&
+      row.messageId === receipt.messageId &&
+      row.routingRequestId === receipt.requestId,
+  );
+  const answer = records?.find((row) => answerNoticeKey(row) === key);
+  const sourceMessageId =
+    answer && answer.kind !== "request" ? answer.sourceMessageId : receipt.messageId;
+  const projectionThreadId = projection?.thread.id;
+  const projectionMessages = projection?.messages;
+  const threadError = detail.error?._tag;
+  const authorized =
+    props.canReadOriginal !== false &&
+    projectionThreadId === id &&
+    detail.status !== "deleted" &&
+    threadError !== "Some";
+  const identity = resolveRequestIdentity(
+    { ...scope, sourceMessageId },
+    authorized
+      ? { environmentId, threadId: id, messages: projectionMessages, recoveries }
+      : undefined,
+    m,
+  );
   const failed = receipt.status === "failed";
   const completed = receipt.status === "completed";
   const recoveryRunId = recovery?.runId;
@@ -108,12 +142,7 @@ export function DispatcherReceipt(props: {
     (outcomes.some(({ evidence }) => evidence?.kind === "routed") ||
       (recoveryRunId === receiptRunId && destinations.length > 0));
   const showUnconfirmed =
-    (failed || (completed && !sent)) &&
-    !hasDirectAnswer(records ?? EMPTY_ANSWER_RECORDS, {
-      environmentId,
-      threadId: id,
-      requestId: receipt.requestId,
-    });
+    (failed || (completed && !sent)) && !hasDirectAnswer(records ?? EMPTY_ANSWER_RECORDS, scope);
   const status = sent
     ? gt`Dispatcher sent`
     : dispatcherStatus(receipt.status, receipt.beforeStart, gt, receipt.waitingForInput);
@@ -123,31 +152,49 @@ export function DispatcherReceipt(props: {
     (recoveryRunId === receiptRunId ? recovery?.failure?.message : undefined);
   const failureDetail = failed ? (failure ?? gt`Failure details unavailable.`) : undefined;
   return (
-    <View className="gap-1 rounded-2xl bg-grouped-card px-3 py-2">
-      <DispatcherReceiptReader
-        key={JSON.stringify(["reader", environmentId, id, receipt.messageId])}
-        environmentId={environmentId}
-        title={status}
-        subtitle={props.thread.title}
-        composerVisible={props.composerVisible}
-        getReply={() =>
-          resolveDispatcherReply(
-            projection,
-            { threadId: id, messageId: receipt.messageId, requestId: receipt.requestId },
-            receipt.run,
-          )
-        }
-        failure={failureDetail}
-        routingSummary={dispatcherRoutingSummary(
-          destinations.length > 0,
-          outcomes.map(({ evidence }) => evidence),
-          showUnconfirmed,
-          gt,
-        )}
-      />
+    <View
+      className="gap-1 rounded-2xl bg-grouped-card px-3 py-2"
+      style={requestAccentRail(identity, variant)}
+    >
+      <View className="flex-row items-start gap-2">
+        <View className="min-w-0 flex-1">
+          <DispatcherReceiptReader
+            key={JSON.stringify(["reader", environmentId, id, receipt.messageId])}
+            environmentId={environmentId}
+            title={status}
+            subtitle={props.thread.title}
+            identity={identity}
+            variant={variant}
+            composerVisible={props.composerVisible}
+            getReply={() =>
+              resolveDispatcherReply(
+                projection,
+                { threadId: id, messageId: receipt.messageId, requestId: receipt.requestId },
+                receipt.run,
+              )
+            }
+            failure={failureDetail}
+            routingSummary={dispatcherRoutingSummary(
+              destinations.length > 0,
+              outcomes.map(({ evidence }) => evidence),
+              showUnconfirmed,
+              gt,
+            )}
+          />
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Dismiss dispatcher receipt`}
+          hitSlop={10}
+          className="min-h-6 min-w-6 items-center justify-center active:opacity-60"
+          onPress={() => setDismissed((current) => new Set([...current, key]))}
+        >
+          <SymbolView name="xmark" size={14} tintColorClassName="accent-icon-muted" />
+        </Pressable>
+      </View>
       <SentMessagePreview
         key={JSON.stringify([environmentId, id, receipt.messageId])}
-        text={receipt.text.trim() ? receipt.text : gt`Attachments without a message`}
+        text={originalRequestText(identity, m)}
         requestId={receipt.requestId}
         runOrdinal={receipt.run?.ordinal}
         originalOrdinal={receipt.superseded?.ordinal}
@@ -189,6 +236,8 @@ export function DispatcherReceiptReader(props: {
   readonly getReply: () => string | undefined;
   readonly failure?: string | undefined;
   readonly routingSummary?: string | undefined;
+  readonly identity?: RequestIdentity;
+  readonly variant?: OrchestratorMatchingVariant;
 }) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
@@ -213,16 +262,12 @@ export function DispatcherReceiptReader(props: {
         onPress={openReader}
       >
         <View className="min-w-0 flex-1 gap-1">
-          <Text
-            accessibilityLiveRegion="polite"
-            className={
-              props.failure
-                ? "font-t3-medium text-danger-foreground"
-                : "font-t3-medium text-foreground"
-            }
-          >
-            {props.title}
-          </Text>
+          <RequestCardHeading
+            identity={props.identity}
+            variant={props.variant}
+            status={props.title}
+            failed={Boolean(props.failure)}
+          />
           {props.failure ? (
             <Text className="text-sm text-danger-foreground">{props.failure}</Text>
           ) : null}
@@ -237,7 +282,7 @@ export function DispatcherReceiptReader(props: {
             props.getReply() ??
             [
               gt`No finalized dispatcher reply is available for this request.`,
-              props.failure?.replace(/[\\\x60*_{}\[\]<>()#+\-.!|~]/g, "\\$&"),
+              props.failure?.replace(/[\\\x60*_{}[\]<>()#+\-.!|~]/g, "\\$&"),
               props.routingSummary,
             ]
               .filter(Boolean)
@@ -400,7 +445,7 @@ export function dispatcherStatus(
     case "cancelled":
       return beforeStart ? gt`Cancelled before start` : gt`Dispatcher cancelled`;
     case "interrupted":
-      return gt`Dispatcher interrupted`;
+      return gt`Dispatcher stopped`;
     case "rolled_back":
       return gt`Dispatcher rolled back`;
     case "starting":

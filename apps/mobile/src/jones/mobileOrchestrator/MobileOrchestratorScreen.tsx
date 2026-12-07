@@ -10,6 +10,7 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   EnvironmentId,
   resolveEnvironmentMachineKind,
   ThreadId,
@@ -84,6 +85,7 @@ import {
 } from "./queues";
 import { orchestratorViewAtom, useOrchestratorQueues } from "./useOrchestratorQueues";
 import { useOrchestratorAnswers } from "./useOrchestratorAnswers";
+import type { OrchestratorMatchingVariant } from "./requestIdentity";
 
 const threadKey = (thread: EnvironmentThreadShell) =>
   scopedThreadKey(thread.environmentId, thread.id);
@@ -107,6 +109,7 @@ export function MobileOrchestratorScreen() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const [picker, setPicker] = useState<"threads" | "new" | null>(null);
   const [openedDraftKey, setOpenedDraftKey] = useState<string | null>(null);
+  const [reviewVariant, setReviewVariant] = useState<OrchestratorMatchingVariant | null>(null);
   const [focusRequest, setFocusRequest] = useState<{ readonly draftKey: string } | null>(null);
   const drafts = useAtomValue(composerDraftsAtom);
   const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
@@ -124,6 +127,7 @@ export function MobileOrchestratorScreen() {
   const [footerHeight, setFooterHeight] = useState(0);
   const { environments, state: workspace } = useWorkspaceState();
   const permitted = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
+  const readable = useEnvironmentsWithScope(environments, AuthOrchestrationReadScope);
   const retryEnvironment = useRetryEnvironment();
   const savedPreferences = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   const dispatcher = useDispatcherSlots(environments, permitted, savedPreferences);
@@ -136,6 +140,10 @@ export function MobileOrchestratorScreen() {
     savedConnectionsById[id]?.environmentLabel ??
     id;
   const replyDraftKey = selectedAnswerReplyDraftKey(drafts);
+  const activeReply = replyDraftKey
+    ? drafts[replyDraftKey]?.orchestratorAnswerReply?.binding
+    : undefined;
+  const matchingVariant = reviewVariant ?? activeReply?.matchingVariant ?? "inline";
   const openedKey = replyDraftKey ?? openedDraftKey;
   const target = openedKey === null ? savedTarget : readOrchestratorDraftKey(openedKey);
   const targetRef = target
@@ -178,6 +186,7 @@ export function MobileOrchestratorScreen() {
   });
   function openReply(reply: AnswerReply) {
     selectAnswerReplyDraft(reply);
+    setReviewVariant(reply.matchingVariant ?? "inline");
     const key = orchestratorDraftKey(reply);
     setOpenedDraftKey(savedTarget && orchestratorDraftKey(savedTarget) === key ? null : key);
     setFocusRequest({ draftKey: answerReplyDraftKey(reply) });
@@ -186,6 +195,21 @@ export function MobileOrchestratorScreen() {
     selectAnswerReplyDraft(null, removeEmptyReply);
     setOpenedDraftKey(savedTarget && orchestratorDraftKey(savedTarget) === key ? null : key);
     setFocusRequest(focus ? { draftKey: key } : null);
+  }
+  function changeReviewVariant() {
+    const next = matchingVariant === "inline" ? "tabs" : "inline";
+    setReviewVariant(next);
+    if (activeReply) {
+      const { matchingVariant: _previous, ...reply } = activeReply;
+      const nextReply: AnswerReply = next === "tabs" ? { ...reply, matchingVariant: next } : reply;
+      const nextKey = answerReplyDraftKey(nextReply);
+      if (drafts[nextKey]) {
+        selectAnswerReplyDraft(nextReply);
+        setFocusRequest(null);
+      } else {
+        openOrdinaryDraft(draftKey);
+      }
+    }
   }
   const connectedForCreation = new Set(
     environments
@@ -335,6 +359,8 @@ export function MobileOrchestratorScreen() {
           hidden={!composerVisible}
           keepStatusMounted={composerActive && directThreadOpen}
           answerReplyDraftKey={replyDraftKey}
+          matchingVariant={matchingVariant}
+          canReadOriginal={targetRef !== null && readable.has(targetRef.environmentId)}
           recoveryTargets={recoveryTargets}
           rotationPending={selection.pendingStage !== null}
           rotationBusy={selection.saving}
@@ -371,10 +397,15 @@ export function MobileOrchestratorScreen() {
             ) : undefined
           }
         >
+          {Platform.OS === "ios" ? (
+            <MatchingReviewToggle variant={matchingVariant} onToggle={changeReviewVariant} />
+          ) : null}
           {answers.notices.map((answer) => (
             <OrchestratorAnswerNotice
               key={answerNoticeKey(answer)}
               answer={answer}
+              variant={matchingVariant}
+              canReadOriginal={readable.has(EnvironmentId.make(answer.environmentId))}
               composerVisible={composerVisible}
               replyEnabled={draftsLoaded}
               onReply={openReply}
@@ -572,6 +603,30 @@ const STATUS_TEXT = {
   input: "text-adaptive-sky-600-400",
   issue: "text-warning-foreground",
 } as const;
+
+function MatchingReviewToggle(props: {
+  readonly variant: OrchestratorMatchingVariant;
+  readonly onToggle: () => void;
+}) {
+  const gt = useGT();
+  const afterEditorFlush = use(OrchestratorDraftSwitchContext);
+  return (
+    <View className="items-start">
+      <Button
+        label={props.variant === "inline" ? gt`S2 review · Version A` : gt`S2 review · Version B`}
+        accessibilityHint={
+          props.variant === "inline" ? gt`Switch to Version B` : gt`Switch to Version A`
+        }
+        size="compact"
+        tone="text"
+        onPress={() => {
+          if (afterEditorFlush) afterEditorFlush(props.onToggle);
+          else props.onToggle();
+        }}
+      />
+    </View>
+  );
+}
 
 function BackToSavedDispatcher(props: { readonly onPress: () => void }) {
   const gt = useGT();

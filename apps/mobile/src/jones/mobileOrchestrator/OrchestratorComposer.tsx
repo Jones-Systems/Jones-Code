@@ -102,6 +102,7 @@ import { queuedThreadDeliveryStatus } from "../threadConfiguration/outboxDeliver
 import type { DispatcherRecoveryTarget } from "./dispatcherFailure";
 import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
 import { DispatcherReceipt } from "./DispatcherReceipt";
+import type { OrchestratorMatchingVariant } from "./requestIdentity";
 import {
   ORCHESTRATOR_DIRECT_THREAD_ROUTE,
   OrchestratorThreadLinkContext,
@@ -145,6 +146,8 @@ export function OrchestratorComposer(props: {
   /** Height of the screen's rows under this layout; the keyboard covers them with the options. */
   readonly coveredHeight: number;
   readonly answerReplyDraftKey?: string | undefined;
+  readonly canReadOriginal?: boolean;
+  readonly matchingVariant?: OrchestratorMatchingVariant;
   readonly recoveryTargets?: readonly DispatcherRecoveryTarget[];
   readonly rotationPending?: boolean;
   readonly rotationBusy?: boolean;
@@ -756,6 +759,8 @@ export function OrchestratorComposer(props: {
                   thread={target}
                   latestSubmitted={lastSubmitted}
                   composerVisible={!props.hidden}
+                  canReadOriginal={props.canReadOriginal !== false}
+                  variant={props.matchingVariant ?? "inline"}
                   onOpenDispatcher={() => openDispatcher(dispatcherRef)}
                 />
               ) : null}

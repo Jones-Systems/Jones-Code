@@ -391,6 +391,7 @@
         "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
         "apps/mobile/src/components/ComposerEditor.ios.test.tsx",
         "apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/requestIdentity.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts",
         "apps/mobile/src/state/preferences.test.ts",
         "apps/mobile/src/state/thread-outbox-removal.test.ts",
@@ -403,7 +404,7 @@
         "apps/mobile/app.config.test.ts"
       ],
       "commands": [
-        "cd apps/mobile && vp test run --project unit --project react src/components/ComposerEditor.ios.test.tsx src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx src/jones/modelOptions/useModelPickerFavoritesOnly.test.tsx src/jones/mobileOrchestrator/answerNotices.test.ts src/jones/mobileOrchestrator/answerReplyDrafts.test.ts src/reactCompilerCoverage.test.ts src/jones/mobileOrchestrator/clarificationReply.test.ts src/jones/mobileOrchestrator/composeLayout.test.ts src/jones/mobileOrchestrator/dispatcherFailure.test.ts src/jones/mobileOrchestrator/draft.test.ts src/jones/mobileOrchestrator/hiddenItems.test.ts src/jones/mobileOrchestrator/preambleCadence.test.ts src/jones/mobileOrchestrator/queues.test.ts src/jones/mobileOrchestrator/receipts.test.ts src/jones/mobileOrchestrator/requestRecovery.test.ts src/state/preferences.test.ts src/state/thread-outbox.test.ts src/state/thread-outbox-removal.test.ts src/state/threadOutboxDelivery.test.ts src/state/threadOutboxDelivery.permissions.test.ts src/state/use-composer-drafts.test.ts src/features/layout/workspace/navigation-tab-order.test.ts src/features/layout/workspace/workspace-tabs-state.test.ts app.config.test.ts --maxWorkers=1 --no-file-parallelism",
+        "cd apps/mobile && vp test run --project unit --project react src/components/ComposerEditor.ios.test.tsx src/jones/mobileOrchestrator/OrchestratorAnswerNotice.test.tsx src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx src/jones/modelOptions/useModelPickerFavoritesOnly.test.tsx src/jones/mobileOrchestrator/answerNotices.test.ts src/jones/mobileOrchestrator/answerReplyDrafts.test.ts src/reactCompilerCoverage.test.ts src/jones/mobileOrchestrator/clarificationReply.test.ts src/jones/mobileOrchestrator/composeLayout.test.ts src/jones/mobileOrchestrator/dispatcherFailure.test.ts src/jones/mobileOrchestrator/draft.test.ts src/jones/mobileOrchestrator/hiddenItems.test.ts src/jones/mobileOrchestrator/preambleCadence.test.ts src/jones/mobileOrchestrator/queues.test.ts src/jones/mobileOrchestrator/receipts.test.ts src/jones/mobileOrchestrator/requestIdentity.test.ts src/jones/mobileOrchestrator/requestRecovery.test.ts src/state/preferences.test.ts src/state/thread-outbox.test.ts src/state/thread-outbox-removal.test.ts src/state/threadOutboxDelivery.test.ts src/state/threadOutboxDelivery.permissions.test.ts src/state/use-composer-drafts.test.ts src/features/layout/workspace/navigation-tab-order.test.ts src/features/layout/workspace/workspace-tabs-state.test.ts app.config.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/mobile typecheck",
         "node scripts/mobile-native-static-check.ts",
         "node scripts/jones/check-boundary.ts --strict"

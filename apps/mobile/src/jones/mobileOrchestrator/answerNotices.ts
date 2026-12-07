@@ -15,6 +15,7 @@ import {
   ORCHESTRATOR_ANSWER_HEADER,
   readOrchestratorRequest,
 } from "./draft";
+import { requestIdentityKey } from "./requestIdentity";
 
 const answerIdentity = {
   environmentId: Schema.NonEmptyString,
@@ -35,6 +36,7 @@ const Answer = Schema.Struct({
   preview: Schema.NonEmptyString,
   markdown: Schema.NonEmptyString,
   answeredAt: Schema.Number,
+  sourceMessageId: Schema.optional(Schema.NonEmptyString),
   excerpt: Schema.optional(Schema.String),
   dispatcherTitle: Schema.optional(Schema.NonEmptyString),
   origin: Schema.optional(
@@ -50,6 +52,7 @@ const Dismissal = Schema.Struct({
   kind: Schema.Literal("dismissed"),
   direct: Schema.Boolean,
   dismissedAt: Schema.Number,
+  sourceMessageId: Schema.optional(Schema.NonEmptyString),
 });
 const AnswerRecord = Schema.Union([Request, Answer, Dismissal]);
 const isAnswerRecord = Schema.is(AnswerRecord);
@@ -64,7 +67,7 @@ export function readAnswerRecords(value: unknown): readonly AnswerRecord[] | und
 }
 
 export function answerNoticeKey(ref: AnswerIdentity): string {
-  return JSON.stringify([ref.environmentId, ref.threadId, ref.requestId]);
+  return requestIdentityKey(ref);
 }
 
 export function dismissAnswerNotice(
@@ -77,7 +80,7 @@ export function dismissAnswerNotice(
   const current = records[index];
   if (current?.kind !== "answer") return records;
 
-  const { environmentId, threadId, requestId, direct } = current;
+  const { environmentId, threadId, requestId, direct, sourceMessageId } = current;
   const next = [...records];
   next[index] = {
     kind: "dismissed",
@@ -86,6 +89,7 @@ export function dismissAnswerNotice(
     requestId,
     direct,
     dismissedAt,
+    ...(sourceMessageId ? { sourceMessageId } : {}),
   };
   return next;
 }
@@ -240,6 +244,8 @@ export function reconcileAnswerRecords(
   const changes = new Map<string, AnswerRecord>();
   const messages = new Map<string, Message>();
   const finalReplies = new Map<string, Message>();
+  const mobileRequests = new Map<string, string>();
+  const requestsByRun = new Map<string, Set<string>>();
   const assistantItems = new Map(
     projection.turnItems.flatMap((item) =>
       item.type === "assistant_message" && item.threadId === threadId
@@ -274,14 +280,28 @@ export function reconcileAnswerRecords(
     )
       continue;
     const request = readOrchestratorRequest(message.text);
-    if (request && !scoped.has(request.id) && !changes.has(request.id)) {
+    if (!request) continue;
+    mobileRequests.set(message.id, request.id);
+    if (message.runId !== null) {
+      const inputs = requestsByRun.get(message.runId) ?? new Set<string>();
+      inputs.add(request.id);
+      requestsByRun.set(message.runId, inputs);
+    }
+    const requestedAt = DateTime.toEpochMillis(message.createdAt);
+    const previous = changes.get(request.id);
+    if (
+      !scoped.has(request.id) &&
+      (previous?.kind !== "request" ||
+        requestedAt < previous.requestedAt ||
+        (requestedAt === previous.requestedAt && message.id < previous.messageId))
+    ) {
       changes.set(request.id, {
         environmentId,
         threadId,
         requestId: request.id,
         kind: "request",
         messageId: message.id,
-        requestedAt: DateTime.toEpochMillis(message.createdAt),
+        requestedAt,
       });
     }
   }
@@ -315,7 +335,11 @@ export function reconcileAnswerRecords(
       continue;
     }
     if (DateTime.toEpochMillis(reply.createdAt) < request.requestedAt) continue;
-    const direct = run.userMessageId === request.messageId;
+    const direct =
+      (run.userMessageId === request.messageId &&
+        (!trigger || mobileRequests.get(trigger.id) === request.requestId)) ||
+      mobileRequests.get(run.userMessageId) === request.requestId ||
+      requestsByRun.get(run.id)?.has(request.requestId) === true;
     const resultWake = direct ? null : completedResultWake(trigger, request.requestedAt);
     if (!direct && !resultWake) continue;
     const origin = resultWake ? resultOrigin(resultWake, environmentId) : undefined;
@@ -326,6 +350,7 @@ export function reconcileAnswerRecords(
       ...section,
       direct,
       answeredAt,
+      sourceMessageId: request.messageId,
       ...(dispatcherTitle ? { dispatcherTitle } : {}),
       ...(origin ? { origin } : {}),
     });

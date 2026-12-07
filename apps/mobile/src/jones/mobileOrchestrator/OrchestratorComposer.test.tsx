@@ -160,7 +160,7 @@ type DispatcherFixture = {
     OrchestrationV2ConversationMessage,
     "id" | "threadId" | "role" | "creationSource" | "text"
   > &
-    Partial<Pick<OrchestrationV2ConversationMessage, "runId" | "createdBy">>)[];
+    Partial<Pick<OrchestrationV2ConversationMessage, "runId" | "createdBy" | "attachments">>)[];
 };
 
 function subscribeDrafts(listener: () => void) {
@@ -582,7 +582,10 @@ vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => mocks.canOperate,
   useEnvironmentScope: () => mocks.canOperate,
   useEnvironmentScopeDenied: () => false,
-  useEnvironmentsWithScope: () => new Set(),
+  useEnvironmentsWithScope: (_environments: unknown, scope: string) =>
+    new Set(
+      scope === "orchestration:read" ? [target.environmentId, routedTarget.environmentId] : [],
+    ),
 }));
 vi.mock("../../state/thread-composer-error", () => ({
   clearThreadComposerError: vi.fn(),
@@ -1144,7 +1147,9 @@ function dispatcherReceiptFixture(pendingInput: ScopedThreadRef) {
       {
         id: messageId,
         role: "user",
+        createdBy: "user",
         creationSource: "mobile",
+        attachments: [],
         text: orchestratorRequest("Route a request", "routing-request"),
         threadId: target.threadId,
       },
@@ -1376,6 +1381,73 @@ describe("direct Orchestrator thread navigation", () => {
 });
 
 describe("Orchestrator answer replies", () => {
+  it("keeps review-version reply drafts isolated and submits with a fresh routing ID", async () => {
+    const answer = {
+      ...target,
+      kind: "answer",
+      direct: true,
+      requestId: "original-answer-request",
+      title: "Build answer",
+      preview: "Build answer",
+      markdown: "**Passed.**",
+      answeredAt: 1,
+    } satisfies AnswerNotice;
+    const binding = {
+      ...target,
+      requestId: answer.requestId,
+      originTitle: "Dispatcher",
+      excerpt: answer.title,
+    };
+    const inlineKey = answerReplyDraftKey(binding);
+    const tabsKey = answerReplyDraftKey({ ...binding, matchingVariant: "tabs" });
+    mocks.answers = [answer];
+    drafts[draftKey] = { text: "Ordinary draft", attachments: [] };
+    using screen = mountScreen();
+    const click = async (label: string) => {
+      await act(async () => button(screen.container, label)!.click());
+    };
+    const reply = async () => {
+      await click("Open the full answer");
+      await click("Reply");
+      await act(async () => mocks.dismissModal?.());
+    };
+    await reply();
+    act(() => {
+      drafts[inlineKey] = { ...drafts[inlineKey]!, text: "Version A reply", attachments: [image] };
+      screen.render();
+    });
+    await click("S2 review · Version A");
+    expect(screen.editor().value).toBe("Ordinary draft");
+    await reply();
+    expect(screen.editor().value).toBe("");
+    act(() => {
+      drafts[tabsKey] = { ...drafts[tabsKey]!, text: "Version B reply" };
+      screen.render();
+    });
+    await click("S2 review · Version B");
+    expect(screen.editor().value).toBe("Version A reply");
+    await click("S2 review · Version A");
+    expect(screen.editor().value).toBe("Version B reply");
+    await act(async () => screen.sends()[0]!.click());
+    const [submittedKey, , queued] = mocks.storeRequest.mock.calls[0] as [
+      string,
+      string,
+      QueuedThreadMessage,
+    ];
+    expect(submittedKey).toBe(tabsKey);
+    expect(queued).toMatchObject({ ...target, attachments: [] });
+    expect(readOrchestratorRequest(queued.text)).toEqual({
+      id: "fixture-id",
+      text: "Version B reply",
+    });
+    expect(readOrchestratorAnswerReply(queued.text)).toMatchObject({
+      ...binding,
+      matchingVariant: "tabs",
+    });
+    expect(drafts[inlineKey]).toMatchObject({ text: "Version A reply", attachments: [image] });
+    expect(drafts[draftKey]?.text).toBe("Ordinary draft");
+  });
+
   it("switches to the answer's dispatcher and keeps two reply drafts and the ordinary draft apart", async () => {
     const a = {
       ...target,
@@ -2074,7 +2146,7 @@ describe("Dispatcher failure and selection", () => {
     ["completed", false, "Dispatcher sent"],
     ["cancelled", true, "Cancelled before start"],
     ["cancelled", false, "Dispatcher cancelled"],
-    ["interrupted", false, "Dispatcher interrupted"],
+    ["interrupted", false, "Dispatcher stopped"],
     ["rolled_back", false, "Dispatcher rolled back"],
   ] as const)("shows the exact %s outcome (before start: %s)", (status, beforeStart, title) => {
     const { origin, run } = currentReceiptRun();

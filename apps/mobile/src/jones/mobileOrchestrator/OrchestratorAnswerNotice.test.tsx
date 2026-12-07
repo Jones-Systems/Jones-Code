@@ -6,6 +6,7 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  type ChatAttachment,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
@@ -24,6 +25,7 @@ import { answerNoticeKey, type AnswerRecord } from "./answerNotices";
 import { DispatcherReceipt } from "./DispatcherReceipt";
 import { orchestratorRequest } from "./draft";
 import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
+import type { OrchestratorMatchingVariant } from "./requestIdentity";
 import { useOrchestratorAnswers } from "./useOrchestratorAnswers";
 
 const mocks = vi.hoisted(() => ({
@@ -78,12 +80,13 @@ vi.mock("react-native", () => ({
     accessibilityLabel?: string;
     accessibilityHint?: string;
     accessibilityRole?: string;
-    accessibilityState?: { expanded?: boolean };
+    accessibilityState?: { expanded?: boolean; selected?: boolean };
   }) => (
     <button
       role={accessibilityRole}
       aria-label={accessibilityLabel ?? accessibilityHint}
       aria-expanded={accessibilityState?.expanded}
+      aria-selected={accessibilityState?.selected}
       onClick={onPress}
     >
       {children}
@@ -253,6 +256,7 @@ const request = {
   createdAt: at,
   updatedAt: at,
   streaming: false,
+  attachments: [] as readonly ChatAttachment[],
   text: orchestratorRequest(sentMessage, "request-id"),
 };
 const threadHref = "t3-thread://v2/laptop/research";
@@ -330,7 +334,15 @@ const steeredProjection = {
   turnItems: [routedItem],
 };
 
-function Status({ latestSubmitted }: { latestSubmitted: MessageId }) {
+function Status({
+  latestSubmitted,
+  variant,
+  canReadOriginal,
+}: {
+  latestSubmitted: MessageId;
+  variant: OrchestratorMatchingVariant;
+  canReadOriginal: boolean;
+}) {
   const { notices, dismiss } = useOrchestratorAnswers(dispatcher);
   return (
     <>
@@ -338,6 +350,8 @@ function Status({ latestSubmitted }: { latestSubmitted: MessageId }) {
         <OrchestratorAnswerNotice
           key={answerNoticeKey(answer)}
           answer={answer}
+          variant={variant}
+          canReadOriginal={canReadOriginal}
           replyEnabled
           onReply={mocks.reply}
           onDismiss={() => dismiss(answer)}
@@ -346,6 +360,8 @@ function Status({ latestSubmitted }: { latestSubmitted: MessageId }) {
       <DispatcherReceipt
         thread={thread}
         latestSubmitted={latestSubmitted}
+        variant={variant}
+        canReadOriginal={canReadOriginal}
         onOpenDispatcher={() => {}}
       />
     </>
@@ -362,11 +378,19 @@ function mount() {
   root = createRoot(container);
 }
 
-async function renderStatus(latestSubmitted = request.id) {
+async function renderStatus(
+  latestSubmitted = request.id,
+  variant: OrchestratorMatchingVariant = "inline",
+  canReadOriginal = true,
+) {
   await act(async () =>
     root.render(
       <RegistryContext.Provider value={registry}>
-        <Status latestSubmitted={latestSubmitted} />
+        <Status
+          latestSubmitted={latestSubmitted}
+          variant={variant}
+          canReadOriginal={canReadOriginal}
+        />
       </RegistryContext.Provider>,
     ),
   );
@@ -431,6 +455,81 @@ describe("Orchestrator answer and dispatcher status", () => {
     expect(mocks.openThread).not.toHaveBeenCalled();
   });
 
+  it("pairs both Version A cards and expands the full original beneath the Markdown answer", async () => {
+    await renderStatus();
+    const answer = container.querySelector('[aria-label="Open the full answer"]');
+    const receipt = container.querySelector('[aria-label="Dispatcher finished"]');
+    const cue = answer?.textContent?.match(
+      /^#[A-F0-9]{4} · Find the full build results[^#]+?…/,
+    )?.[0];
+    expect(cue).toBeDefined();
+    expect(answer?.textContent).toContain(`${cue}Answer · VPS dispatcher`);
+    expect(receipt?.textContent).toBe(`${cue}Dispatcher finished`);
+    await click("Open the full answer");
+    const scroll = container.querySelector('[role="dialog"] [data-scroll-content]');
+    expect(scroll?.querySelector("pre")?.textContent).toBe(markdown);
+    expect(scroll?.textContent).not.toContain(sentMessage);
+    await click("Original request");
+    expect(scroll?.textContent).toContain(sentMessage);
+    expect(scroll?.textContent?.indexOf(markdown)).toBeLessThan(
+      scroll?.textContent?.indexOf(sentMessage) ?? 0,
+    );
+    await click("Original request");
+    expect(scroll?.textContent).not.toContain(sentMessage);
+  });
+
+  it("pairs status-first Version B cards and switches tabs while keeping Reply available", async () => {
+    await renderStatus(request.id, "tabs");
+    const answer = container.querySelector('[aria-label="Open the full answer"]');
+    const receipt = container.querySelector('[aria-label="Dispatcher finished"]');
+    const cue = answer?.textContent?.match(
+      /#[A-F0-9]{4} · Find the full build results[^#]+?…/,
+    )?.[0];
+    expect(cue).toBeDefined();
+    expect(answer?.textContent).toContain(`Answer · VPS dispatcher${cue}`);
+    expect(receipt?.textContent).toBe(`Dispatcher finished${cue}`);
+    await click("Open the full answer");
+    const sheet = container.querySelector('[role="dialog"]');
+    expect(sheet?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Answer");
+    expect(sheet?.querySelector("pre")?.textContent).toBe(markdown);
+    await click("Original request");
+    expect(sheet?.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
+      "Original request",
+    );
+    expect(sheet?.textContent).toContain(sentMessage);
+    expect(sheet?.querySelector("pre")).toBeNull();
+    await click("Answer");
+    expect(sheet?.textContent).not.toContain(sentMessage);
+    expect(sheet?.querySelector("pre")?.textContent).toBe(markdown);
+    await click("Original request");
+    await click("Reply");
+    await act(async () => mocks.dismissSheet?.());
+    expect(mocks.reply).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ ...dispatcher, requestId: "request-id", matchingVariant: "tabs" }),
+    );
+  });
+
+  it.each(["inline", "tabs"] as const)(
+    "reports inaccessible originals in %s and dismisses the cards independently",
+    async (variant) => {
+      await renderStatus(request.id, variant, false);
+      await click("Open the full answer");
+      await click("Original request");
+      expect(container.querySelector('[role="dialog"]')?.textContent).toContain(
+        "Original request unavailable.",
+      );
+      expect(container.textContent).not.toContain(sentMessage);
+      await click("Close");
+      await click("Dismiss dispatcher receipt");
+      expect(container.textContent).not.toContain("Dispatcher finished");
+      expect(container.textContent).toContain("Answer · VPS dispatcher");
+      await click("Dismiss answer");
+      expect(saved()).toContainEqual(
+        expect.objectContaining({ kind: "dismissed", sourceMessageId: request.id }),
+      );
+    },
+  );
+
   it("keeps the same message expanded through status and routing updates and collapses a new request", async () => {
     projection = { ...completed, runs: [], messages: [request] };
     await renderStatus();
@@ -460,6 +559,51 @@ describe("Orchestrator answer and dispatcher status", () => {
     projection = { ...projection, messages: [...projection.messages, next] };
     await renderStatus(next.id);
     expectSentMessage(false);
+  });
+
+  it("shows attachment names with the verified empty body after the original leaves the projection", async () => {
+    const attachment = {
+      type: "image",
+      id: "image",
+      name: "build.png",
+      mimeType: "image/png",
+      sizeBytes: 42,
+    } as const;
+    projection = {
+      ...completed,
+      messages: [
+        { ...request, text: orchestratorRequest("", "request-id"), attachments: [attachment] },
+        response,
+      ],
+    };
+    await renderStatus();
+    expect(saved()).toContainEqual(
+      expect.objectContaining({ kind: "answer", sourceMessageId: request.id }),
+    );
+    const persisted = mocks.persisted!;
+    mocks.persisted = {
+      ...persisted,
+      payload: JSON.stringify({
+        ...JSON.parse(persisted.payload),
+        mobileDispatcherRecoveries: [
+          {
+            ...dispatcher,
+            messageId: request.id,
+            routingRequestId: "request-id",
+            text: "",
+            attachmentNames: [attachment.name],
+            attachmentIds: [attachment.id],
+          },
+        ],
+      }),
+    };
+    projection = { ...completed, messages: [response] };
+    await restart();
+    await click("Open the full answer");
+    await click("Original request");
+    const sheet = container.querySelector('[role="dialog"]');
+    expect(sheet?.textContent).toContain("Attachments without a message.");
+    expect(sheet?.textContent).toContain("Attachments: build.png");
   });
 
   it("shows the single confirmed send for both requests after a queued request steers the run", async () => {

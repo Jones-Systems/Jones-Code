@@ -304,6 +304,7 @@
         "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
         "apps/mobile/src/components/ComposerEditor.ios.test.tsx",
         "apps/mobile/src/jones/mobileOrchestrator/receipts.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/requestIdentity.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts",
         "apps/mobile/src/state/preferences.test.ts",
         "apps/mobile/src/state/thread-outbox-removal.test.ts",
