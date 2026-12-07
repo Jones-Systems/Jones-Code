@@ -201,24 +201,32 @@ function ProjectedRecoveryCard({
     setRetrySubmitted(true);
     setFeedback(gt`Submitting retry…`);
     const environmentId = target.environmentId;
-    try {
-      const prepared = await prepare({ environmentId, input });
+
+    function preparedRetryInput(prepared: Awaited<ReturnType<typeof prepare>>) {
       if (
         prepared._tag !== "Success" ||
         currentRetry() !== recovery.retryId ||
         !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
       ) {
+        return null;
+      }
+      return prepared.value;
+    }
+
+    try {
+      const prepared = preparedRetryInput(await prepare({ environmentId, input }));
+      if (prepared === null) {
         started.current = false;
         setRetrySubmitted(false);
         setFeedback(gt`Could not prepare the Dispatcher retry. Check its latest state.`);
         return;
       }
-      const result = await dispatch({ environmentId, input: prepared.value });
-      setFeedback(
-        result._tag === "Success"
-          ? gt`Retry submitted.`
-          : gt`Retry delivery is unconfirmed. Check the Dispatcher before sending again.`,
-      );
+      const result = await dispatch({ environmentId, input: prepared });
+      if (result._tag === "Success") {
+        setFeedback(gt`Retry submitted.`);
+      } else {
+        setFeedback(gt`Retry delivery is unconfirmed. Check the Dispatcher before sending again.`);
+      }
     } catch {
       setFeedback(gt`Retry delivery is unconfirmed. Check the Dispatcher before sending again.`);
     }
