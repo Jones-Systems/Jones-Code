@@ -60,7 +60,8 @@ export function validateRoutingPolicy(policy: FamilyRoutingPolicy): string | und
       phaseIds.add(phase.id);
       if (phase.accounts.length === 0) return "A phase must contain an account.";
       if (new Set(phase.accounts).size !== phase.accounts.length) return "Duplicate phase account.";
-      if (phase.accounts.some((account) => excluded.has(account))) return "Excluded phase account.";
+      if (rule.enabled && phase.accounts.some((account) => excluded.has(account)))
+        return "Excluded phase account.";
     }
   }
 }
@@ -154,6 +155,7 @@ type RoutingDecision =
 export interface RoutingPolicyEvaluation {
   readonly decision: RoutingDecision;
   readonly candidates: ReadonlyArray<RoutingCandidate>;
+  readonly launchCandidates: ReadonlyArray<RoutingCandidate>;
   readonly preferredAccounts: ReadonlyArray<AccountKey>;
   readonly ruleId: string | null;
   readonly phaseIndex: number | null;
@@ -225,6 +227,7 @@ export function evaluateRoutingPolicy(input: {
             }
           : { ...selection, reason: "noAllowance" },
       preferredAccounts: accountKeys(candidates),
+      launchCandidates: candidates,
       phaseIndex,
       newLatches,
       completedPhase,
@@ -319,6 +322,7 @@ export function evaluateRoutingPolicy(input: {
           ...base,
           decision: { ...decision, allowanceVerified: true },
           preferredAccounts,
+          launchCandidates: remaining,
           phaseIndex,
           newLatches,
           completedPhase,
@@ -329,6 +333,7 @@ export function evaluateRoutingPolicy(input: {
       ...base,
       decision: { reason: "phaseStalled", nextReset: nextReset(remaining, now) },
       preferredAccounts,
+      launchCandidates: remaining,
       phaseIndex,
       newLatches,
       completedPhase,
@@ -354,6 +359,7 @@ export function evaluateRoutingPolicy(input: {
       nextReset: knownResets.length > 0 ? Math.min(...knownResets) : null,
     },
     preferredAccounts: [],
+    launchCandidates: [],
     phaseIndex: null,
     newLatches,
     completedPhase,

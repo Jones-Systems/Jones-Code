@@ -113,6 +113,7 @@
         "apps/web/src/jones/pendingSends/send.test.ts",
         "apps/web/src/composerDraftStore.test.ts",
         "apps/web/src/jones/accountRouting/composerAccountRouting.browser.test.tsx",
+        "apps/web/src/jones/accountRouting/AccountRoutingSettings.browser.test.tsx",
         "packages/client-runtime/src/operations/commands.test.ts",
         "packages/contracts/src/jones/accountRouting.test.ts"
       ],

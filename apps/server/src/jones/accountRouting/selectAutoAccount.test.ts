@@ -403,6 +403,10 @@ it.effect(
       assert.equal(preview.phaseIndex, 1);
       assert.equal(preview.selectedInstanceId, "codex_next");
       assert.deepEqual(preview.preferredAccounts, [nextAccount]);
+      assert.deepEqual(preview.candidates, [
+        { instanceId: "codex_burn", accountKey: account, reason: "outsidePhase" },
+        { instanceId: "codex_next", accountKey: nextAccount, reason: "selected" },
+      ]);
       const unchanged = yield* rpc[WS_METHODS.serverGetAccountRoutingPolicy]({ family: "codex" });
       assert.equal(unchanged.epoch, 1);
       assert.isEmpty(unchanged.latches);
@@ -481,6 +485,19 @@ it.effect(
         action: { type: "off" },
       });
       assert.isNull(off.activeRule);
+      const excluded = yield* control.update({
+        family: "codex",
+        expectedRevision: off.revision,
+        context,
+        action: { type: "exclude", accounts: [account, nextAccount] },
+      });
+      assert.deepEqual(excluded.policy?.exclude, [account, nextAccount]);
+      const excludedPreview = yield* control.preview({ family: "codex", ...context });
+      assert.equal(excludedPreview.reason, "noAllowance");
+      assert.deepEqual(
+        excludedPreview.candidates?.map(({ reason }) => reason),
+        ["excluded", "excluded"],
+      );
     }).pipe(Effect.provide(layer));
   },
 );

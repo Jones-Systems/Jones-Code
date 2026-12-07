@@ -139,6 +139,7 @@
         "apps/web/src/jones/pendingSends/send.test.ts",
         "apps/web/src/composerDraftStore.test.ts",
         "apps/web/src/jones/accountRouting/composerAccountRouting.browser.test.tsx",
+        "apps/web/src/jones/accountRouting/AccountRoutingSettings.browser.test.tsx",
         "packages/client-runtime/src/operations/commands.test.ts",
         "packages/contracts/src/jones/accountRouting.test.ts"
       ],
@@ -150,7 +151,7 @@
         "vp test run --maxWorkers=1 --no-file-parallelism packages/provider-core/src/server/failure.test.ts",
         "cd apps/mobile && vp test run --project unit --project react --maxWorkers=1 --no-file-parallelism src/dependency-graph.test.ts src/jones/accountRouting/outbox.test.ts src/features/threads/new-task-flow-provider.test.tsx src/state/thread-outbox.test.ts src/state/thread-outbox-removal.test.ts src/state/threadOutboxDelivery.permissions.test.ts src/state/use-composer-drafts.test.ts src/features/cloud/CloudAuthProvider.test.ts src/state/threadOutboxDelivery.test.ts src/state/pending-new-tasks-model.test.ts src/jones/threadConfiguration/outboxRecovery.test.ts src/jones/threadConfiguration/outboxDrainReplay.test.ts",
         "cd apps/web && vp test run --project unit --maxWorkers=1 --no-file-parallelism src/composerDraftStore.test.ts src/jones/pendingSends/send.test.ts",
-        "cd apps/web && vp test run --project browser --maxWorkers=1 --no-file-parallelism src/jones/accountRouting/composerAccountRouting.browser.test.tsx",
+        "cd apps/web && vp test run --project browser --maxWorkers=1 --no-file-parallelism src/jones/accountRouting/composerAccountRouting.browser.test.tsx src/jones/accountRouting/AccountRoutingSettings.browser.test.tsx",
         "vp run --filter t3 --filter @t3tools/web --filter @t3tools/mobile --filter @t3tools/client-runtime --filter @t3tools/contracts --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]

@@ -122,6 +122,25 @@ export const AccountRoutingPreview = Schema.Struct({
   ...AccountRoutingProvenance.fields,
   reason: Schema.Literals(["selected", "noAllowance", "ruleComplete", "phaseStalled"]),
   nextReset: Schema.NullOr(Schema.Number),
+  candidates: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        instanceId: ProviderInstanceId,
+        accountKey: AccountKey,
+        reason: Schema.Literals([
+          "selected",
+          "selectedUnverified",
+          "available",
+          "excluded",
+          "outsidePhase",
+          "ruleComplete",
+          "noAllowance",
+          "unverified",
+          "alias",
+        ]),
+      }),
+    ),
+  ),
 });
 export const AccountRoutingRearmInput = Schema.Struct({
   family: AutoRoutingFamily,

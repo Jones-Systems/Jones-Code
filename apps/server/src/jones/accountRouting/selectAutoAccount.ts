@@ -344,7 +344,7 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
       return yield* verificationUnavailable();
     }
   }
-  return { observed, evaluation, provenance };
+  return { observed, evaluation, provenance, previewPolicy: persisted?.policy };
 });
 
 export const previewRoutingPolicy = (input: SelectAutoAccountInput) => assess(input, "preview");

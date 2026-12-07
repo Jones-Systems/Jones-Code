@@ -50,6 +50,7 @@ const conflict = (actualRevision: number) =>
 const isControlError = Schema.is(AccountRoutingControlError);
 const isRevisionConflict = Schema.is(RoutingPolicyRevisionConflict);
 const isInvalidPolicy = Schema.is(InvalidRoutingPolicy);
+type PreviewCandidate = NonNullable<(typeof AccountRoutingPreview.Type)["candidates"]>[number];
 
 const fromStore = (error: { readonly _tag: string; readonly message?: string }) => {
   if (isControlError(error)) return error;
@@ -107,7 +108,7 @@ const make = Effect.gen(function* () {
     input: AccountRoutingPreviewInput,
   ) {
     const { projectId, runtimeMode = "approval-required", interactionMode, ...selection } = input;
-    const { evaluation, provenance } = yield* previewRoutingPolicy({
+    const { evaluation, provenance, observed, previewPolicy } = yield* previewRoutingPolicy({
       projectId,
       modelSelection: selection,
       runtimeMode,
@@ -126,9 +127,30 @@ const make = Effect.gen(function* () {
       ),
     );
     const decision = evaluation.decision;
+    const exclusions = new Set(previewPolicy?.exclude);
+    const considered = new Map(
+      evaluation.launchCandidates.map((candidate) => [candidate.accountIdentityDigest, candidate]),
+    );
+    const candidates = observed.accounts.map(({ instanceId, digest }) => {
+      const member = considered.get(digest);
+      const reason = ((): PreviewCandidate["reason"] => {
+        if ("instanceId" in decision && decision.instanceId === instanceId)
+          return decision.allowanceVerified ? "selected" : "selectedUnverified";
+        if (exclusions.has(digest)) return "excluded";
+        if (!("instanceId" in decision) && decision.reason === "ruleComplete")
+          return "ruleComplete";
+        if (provenance.phaseIndex !== null && !evaluation.preferredAccounts.includes(digest))
+          return "outsidePhase";
+        if (!member || member.allowance.status === "unknown") return "unverified";
+        if (member.instanceId !== instanceId) return "alias";
+        return member.allowance.status === "blocked" ? "noAllowance" : "available";
+      })();
+      return { instanceId, accountKey: digest, reason };
+    });
     return {
       ...provenance,
       preferredAccounts: evaluation.preferredAccounts,
+      candidates,
       ...("instanceId" in decision
         ? {
             eligible: true,

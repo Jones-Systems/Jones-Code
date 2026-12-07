@@ -250,6 +250,10 @@
       "to": "apps/web/src/jones/accountRouting/autoLaunchRecovery.ts"
     },
     {
+      "from": "apps/web/src/components/settings/ProviderSettingsPanel.tsx",
+      "to": "apps/web/src/jones/accountRouting/AccountRoutingSettings.tsx"
+    },
+    {
       "from": "packages/contracts/src/index.ts",
       "to": "packages/contracts/src/jones/accountRouting.ts"
     },
