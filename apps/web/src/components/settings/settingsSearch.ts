@@ -308,6 +308,12 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "focus-mode",
+    title: msg("Focus Mode"),
+    to: "/settings/jones-code/appearance",
+    searchTerms: ["fullscreen center centered width gutter black zen window layout"],
+  },
+  {
     id: "sidebar-thread-title-brightness",
     title: msg("Sidebar thread title brightness"),
     to: "/settings/jones-code/appearance",

@@ -10,6 +10,7 @@ import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
+import { FocusModeToggle } from "../../jones/focusMode/FocusModeToggle";
 import { MonitorToggle } from "../../jones/threadMonitor/MonitorToggle";
 
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
@@ -99,6 +100,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       data-panel-layout-controls
     >
       {showRightPanelControl ? <MonitorToggle /> : null}
+      {showRightPanelControl ? <FocusModeToggle /> : null}
       {showThreadPanelControl ? threadPanelControl : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger
