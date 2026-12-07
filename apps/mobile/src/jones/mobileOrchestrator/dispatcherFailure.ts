@@ -18,6 +18,7 @@ import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Schema from "effect/Schema";
 
 import { DispatcherRerouteOrigin, type QueuedThreadMessage } from "../../state/thread-outbox-model";
+import { RetainedDispatcherAttention } from "./dispatcherNoticePresentation";
 import {
   AnswerReplySchema,
   classifyOrchestratorPreamble,
@@ -50,6 +51,10 @@ const recovery = Schema.Struct({
   // Stored message references are reusable on their owning environment.
   attachments: Schema.optional(Schema.Array(ChatAttachment)),
   runId: Schema.optional(RunId),
+  terminalStatus: Schema.optional(
+    Schema.Literals(["completed", "cancelled", "interrupted", "rolled_back"]),
+  ),
+  attention: Schema.optional(RetainedDispatcherAttention),
   failure: Schema.optional(Schema.Struct({ message: Schema.optional(Schema.String) })),
   routingObserved: Schema.optional(Schema.Literal(true)),
   destinations: Schema.optional(

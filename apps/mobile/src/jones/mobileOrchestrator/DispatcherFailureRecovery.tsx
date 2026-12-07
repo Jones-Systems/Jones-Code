@@ -17,18 +17,15 @@ import {
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { useGT } from "gt-react-native";
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 
 import { AppText as Text } from "../../components/ui/AppText";
-import { Button } from "../../components/ui/Button";
 import { Notice } from "../../components/ui/Notice";
-import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useThreadShell } from "../../state/entities";
 import { mobilePreferencesAtom } from "../../state/preferences";
-import { useTurnItemDetail } from "../../state/queries";
 import {
   environmentThreadDetails,
   threadEnvironment,
@@ -52,12 +49,28 @@ import { nextDispatcherPreamble } from "./dispatcherPreamble";
 import { updateDispatcherRecoveries } from "./dispatcherRecoveryStore";
 import { orchestratorRequest, recoverOrchestratorDraft } from "./draft";
 import {
-  DispatcherReceiptReader,
-  dispatcherRoutingSummary,
-  dispatcherStatus,
+  confirmedDestinations,
+  dispatcherFallbackAction,
+  DispatcherReceipt,
+  useRoutingOutcomes,
+  type DispatcherReceiptProps,
 } from "./DispatcherReceipt";
-import { OrchestratorRecoveryNotice } from "./OrchestratorRecoveryNotice";
-import { observedRoutingEvidence, resolveDispatcherReply } from "./receipts";
+import {
+  DispatcherRequestNotice,
+  dispatcherIssueDetail,
+  dispatcherIssueTitle,
+} from "./DispatcherRequestNotice";
+import {
+  dispatcherNoticeKey,
+  dispatcherNoticePresentation,
+  dispatcherRecoveryNoticeRequest,
+  latestDispatcherRecoveries,
+} from "./dispatcherNoticePresentation";
+import {
+  recentOrchestratorReceipt,
+  resolveDispatcherReply,
+  routingReceiptEntries,
+} from "./receipts";
 
 interface RetryDispatcher extends ScopedThreadRef {
   readonly modelSelection: ModelSelection;
@@ -79,47 +92,105 @@ interface RecoveryActions {
   readonly onOpenDispatcher: (ref: ScopedThreadRef) => void;
 }
 
-export function DispatcherFailureRecovery(props: RecoveryActions) {
+export function DispatcherFailureRecovery(
+  props: RecoveryActions & {
+    readonly receipt?: DispatcherReceiptProps | undefined;
+  },
+) {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const outbox = useThreadOutboxMessages();
-  const records = AsyncResult.isSuccess(preferences)
-    ? (preferences.value.mobileDispatcherRecoveries ?? [])
-    : [];
-  return (
-    <>
-      {props.recoveryTargets?.map((target) => (
-        <ProjectedDispatcherFailure
-          key={scopedThreadKey(target.environmentId, target.threadId)}
-          target={target}
-          localRecords={records}
-          onChangeModel={props.onChangeModel}
-          onOpenDispatcher={props.onOpenDispatcher}
-          onRotateDispatcher={props.onRotateDispatcher}
-          rotationBusy={props.rotationBusy}
-          rotationPending={props.rotationPending}
-          onRetryRotation={props.onRetryRotation}
-        />
-      ))}
-      {records
-        .filter(
-          (record) =>
-            !record.dismissed &&
-            !outbox[scopedThreadKey(record.environmentId, record.threadId)]?.some(
-              (row) => row.messageId === record.messageId,
-            ),
-        )
-        .map((record) => (
-          <DispatcherFailureCard key={dispatcherRecoveryKey(record)} record={record} {...props} />
-        ))}
-    </>
+  if (!AsyncResult.isSuccess(preferences)) return null;
+
+  const recordsByScope = new Map<string, DispatcherRecovery[]>();
+  const scopes = new Set<string>();
+  for (const record of latestDispatcherRecoveries(
+    preferences.value.mobileDispatcherRecoveries ?? [],
+  )) {
+    const key = scopedThreadKey(record.environmentId, record.threadId);
+    scopes.add(key);
+    const scopedRecords = recordsByScope.get(key);
+    if (scopedRecords) scopedRecords.push(record);
+    else recordsByScope.set(key, [record]);
+  }
+  const projectedTargets = new Map(
+    props.recoveryTargets?.map((target) => {
+      const key = scopedThreadKey(target.environmentId, target.threadId);
+      scopes.add(key);
+      return [key, target] as const;
+    }),
   );
+  const receipt = props.receipt;
+  const receiptScope = receipt
+    ? scopedThreadKey(receipt.thread.environmentId, receipt.thread.id)
+    : null;
+  if (receipt && receiptScope) {
+    scopes.add(receiptScope);
+  }
+  return [...scopes].map((scope) => {
+    const records = recordsByScope.get(scope) ?? [];
+    const target = projectedTargets.get(scope);
+    const scopedReceipt = receiptScope === scope ? receipt : undefined;
+    const outboxIds = new Set(outbox[scope]?.map((row) => row.messageId));
+    const renderRequests = (projectedKey?: string) => {
+      const excluded = new Set(
+        records.map((record) => dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record))),
+      );
+      if (projectedKey) excluded.add(projectedKey);
+      return (
+        <>
+          {records
+            .filter((record) => !record.dismissed)
+            .map((record) => (
+              <DispatcherFailureCard
+                key={dispatcherRecoveryKey(record)}
+                record={record}
+                {...props}
+                receipt={scopedReceipt}
+                suppressPresentation={
+                  outboxIds.has(record.messageId) ||
+                  projectedKey === dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record))
+                }
+              />
+            ))}
+          {scopedReceipt ? (
+            <DispatcherReceipt
+              {...scopedReceipt}
+              excludedRequestKeys={excluded}
+              outboxMessageIds={outboxIds}
+            />
+          ) : null}
+        </>
+      );
+    };
+    return target ? (
+      <ProjectedDispatcherFailure
+        key={scope}
+        target={target}
+        localRecords={records}
+        composerVisible={props.composerVisible}
+        onChangeModel={props.onChangeModel}
+        onOpenDispatcher={props.onOpenDispatcher}
+        onRotateDispatcher={props.onRotateDispatcher}
+        rotationBusy={props.rotationBusy}
+        rotationPending={props.rotationPending}
+        onRetryRotation={props.onRetryRotation}
+        renderRequests={renderRequests}
+      />
+    ) : (
+      <Fragment key={scope}>{renderRequests()}</Fragment>
+    );
+  });
 }
 
 function DispatcherFailureCard({
   record,
+  receipt: fallback,
+  suppressPresentation,
   ...actions
 }: RecoveryActions & {
   readonly record: DispatcherRecovery;
+  readonly receipt: DispatcherReceiptProps | undefined;
+  readonly suppressPresentation: boolean;
 }) {
   const gt = useGT();
   const thread = useThreadShell(record);
@@ -127,6 +198,20 @@ function DispatcherFailureCard({
   const projection = Option.getOrUndefined(state.data);
   const observation = observeDispatcherRequest(record, projection, thread?.source);
   const calls = dispatcherRoutingCalls(record, projection);
+  const candidateReceipt = recentOrchestratorReceipt(
+    record.environmentId,
+    projection,
+    record.messageId,
+  );
+  const receipt = candidateReceipt?.requestId === record.routingRequestId ? candidateReceipt : null;
+  const entries =
+    receipt?.entries ??
+    routingReceiptEntries(record.environmentId, record.routingRequestId, calls).map((entry) => ({
+      ...entry,
+      unattributed: entry.evidence === null,
+    }));
+  const routing = useRoutingOutcomes(record.environmentId, record.routingRequestId, entries);
+  const destinations = confirmedDestinations(routing, record.destinations);
   const routingObserved = calls.length > 0;
   const deferredWork = dispatcherDeferredWork(record, projection);
   const outcome = dispatcherRoutingOutcome(
@@ -136,11 +221,46 @@ function DispatcherFailureCard({
       deferredWork.length === 0 &&
       !state.history.hasMoreHistory,
   );
-  const destinationCount = outcome.destinations.length;
-  const openThread = useOpenThreadLink(record.environmentId);
+  const destinationCount = destinations.length;
   const runId = observation?.runId;
   const failure = observation?.failure;
+  const runStatus = observation?.run?.status;
+  const terminalStatus =
+    runStatus === "completed" ||
+    runStatus === "cancelled" ||
+    runStatus === "interrupted" ||
+    runStatus === "rolled_back"
+      ? runStatus
+      : undefined;
   const attachments = observation?.message?.attachments;
+  const retainedFailure =
+    runId === undefined || runId === record.runId ? record.failure : undefined;
+  const displayedFailure = failure ?? retainedFailure;
+  const persistedStatus =
+    runId === undefined || runId === record.runId ? record.terminalStatus : undefined;
+  const status = runStatus ?? persistedStatus ?? null;
+  const observedPresentation = dispatcherNoticePresentation({
+    status,
+    failed: displayedFailure !== undefined,
+    needsInput: receipt?.waitingForInput === true,
+    retryUnconfirmed: record.retry !== undefined,
+    routing,
+    confirmed: destinations.length > 0,
+    routingUnconfirmed:
+      routing.includes(null) || (destinations.length === 0 && deferredWork.length > 0),
+  });
+  const observedIssue =
+    observedPresentation.tile === "issue" ? observedPresentation.issue : undefined;
+  const attention =
+    observedIssue !== "failed" && observedIssue !== "stopped" ? observedIssue : undefined;
+  const retainedAttention =
+    runStatus === undefined && (runId === undefined || runId === record.runId)
+      ? record.attention
+      : undefined;
+  const presentation =
+    observedPresentation.tile !== "issue" && retainedAttention
+      ? ({ tile: "issue", issue: retainedAttention, notification: "failure" } as const)
+      : observedPresentation;
   const recoveryTarget = actions.recoveryTargets?.find(
     (target) =>
       target.environmentId === record.environmentId && target.threadId === record.threadId,
@@ -222,6 +342,8 @@ function DispatcherFailureCard({
     const needsSave =
       (runId !== undefined && record.runId !== runId) ||
       (attachments !== undefined && record.attachments === undefined) ||
+      (runStatus !== undefined &&
+        (terminalStatus !== record.terminalStatus || attention !== record.attention)) ||
       (routingObserved && !record.routingObserved) ||
       destinationCount !== (record.destinations?.length ?? 0) ||
       (failed &&
@@ -236,10 +358,11 @@ function DispatcherFailureCard({
           ? {}
           : { attachments, attachmentIds: attachments.map(({ id }) => id) }),
         ...(routingObserved ? { routingObserved: true } : {}),
+        ...(runStatus === undefined ? {} : { terminalStatus, attention }),
         ...(destinationCount === 0
           ? {}
           : {
-              destinations: dispatcherRoutingOutcome(current, calls, false).destinations,
+              destinations: confirmedDestinations(routing, current.destinations),
             }),
         ...(failed
           ? {
@@ -264,7 +387,10 @@ function DispatcherFailureCard({
     attachments,
     routingObserved,
     destinationCount,
-    calls,
+    routing,
+    runStatus,
+    terminalStatus,
+    attention,
     editRecord,
     failed,
     failureMessage,
@@ -450,44 +576,57 @@ function DispatcherFailureCard({
     }
   }
 
-  const retainedFailure =
-    runId === undefined || runId === record.runId ? record.failure : undefined;
-  const displayedFailure = failure ?? retainedFailure;
-  const failureDetail = displayedFailure
-    ? failure?.message || retainedFailure?.message || gt`Failure details unavailable.`
+  if (suppressPresentation || (presentation.tile === "clear" && !presentation.notification))
+    return null;
+
+  const issue = presentation.tile === "issue" ? presentation.issue : null;
+  const title = issue
+    ? dispatcherIssueTitle(issue, status, observation?.run?.startedAt === null, gt)
+    : presentation.tile === "working"
+      ? gt`Dispatcher is working`
+      : gt`Dispatcher sent`;
+  const failureDetail = issue
+    ? dispatcherIssueDetail(issue, failure?.message || retainedFailure?.message, gt)
     : undefined;
-  const title = displayedFailure
-    ? gt`Dispatcher failed`
-    : dispatcherStatus(observation?.run?.status ?? null, observation?.run?.startedAt === null, gt);
+  const text = recoverOrchestratorDraft(record.text);
+  const request = dispatcherRecoveryNoticeRequest(record);
+  const reroutedFrom = record.reroutedFrom;
   return (
-    <OrchestratorRecoveryNotice
+    <DispatcherRequestNotice
+      request={request}
+      environmentId={record.environmentId}
       title={title}
-      heading={
-        <DispatcherReceiptReader
-          environmentId={record.environmentId}
-          title={title}
-          subtitle={thread?.title}
-          composerVisible={actions.composerVisible}
-          getReply={() =>
-            resolveDispatcherReply(
-              projection,
-              { ...record, requestId: record.routingRequestId },
-              observation?.run,
-            )
-          }
-          failure={failureDetail}
-          routingSummary={dispatcherRoutingSummary(
-            destinationCount > 0,
-            calls.map((item) =>
-              observedRoutingEvidence(record.environmentId, record.routingRequestId, item),
-            ),
-            !outcome.canRetry && !record.routingObserved,
-            gt,
-          )}
-        />
+      subtitle={thread?.title}
+      composerVisible={actions.composerVisible}
+      tile={presentation.tile !== "clear"}
+      notification={presentation.notification}
+      detail={failureDetail}
+      text={text}
+      attachmentNames={record.attachmentNames}
+      destinations={destinations}
+      provenance={
+        reroutedFrom
+          ? gt`Rerouted from ${{ host: fallback?.environmentLabel?.(reroutedFrom.environmentId) ?? reroutedFrom.environmentId }}`
+          : undefined
       }
-      text={recoverOrchestratorDraft(record.text)}
+      getReply={() =>
+        resolveDispatcherReply(
+          projection,
+          { ...request, threadId: record.threadId, messageId: record.messageId },
+          observation?.run,
+        )
+      }
       actions={[
+        ...(status === "completed"
+          ? dispatcherFallbackAction(
+              fallback,
+              record.environmentId,
+              { ...request, messageId: record.messageId, text },
+              routing,
+              destinations.length > 0,
+              gt,
+            )
+          : []),
         ...(outcome.canRetry && !record.retry
           ? [
               {
@@ -532,12 +671,10 @@ function DispatcherFailureCard({
             ]
           : []),
       ]}
-      dismissDisabled={busy}
-      onDismiss={() => {
-        if (inFlight.current) return;
-        void editRecord(dismissDispatcherRecovery).catch(() => setStorageError(true));
-      }}
     >
+      {displayedFailure && outcome.held ? (
+        <Text className="text-sm text-foreground-muted">{gt`Routing is held for review.`}</Text>
+      ) : null}
       {displayedFailure ? (
         <Text className="text-xs text-foreground-muted">{gt`Mobile`}</Text>
       ) : null}
@@ -564,29 +701,6 @@ function DispatcherFailureCard({
           {gt`Retry from the original environment to reuse the attachments.`}
         </Text>
       ) : null}
-      {outcome.destinations.map((target) => (
-        <Button
-          key={scopedThreadKey(target.environmentId, target.threadId)}
-          label={gt`Open routed thread ${{ thread: target.threadId }}`}
-          tone="text"
-          size="compact"
-          onPress={() => openThread(target)}
-        />
-      ))}
-      {calls.map((item) => (
-        <DispatcherRoutingCall
-          key={item.id}
-          record={record}
-          item={item}
-          onConfirmed={(fetched) =>
-            editRecord((current) => ({
-              ...current,
-              routingObserved: true,
-              destinations: dispatcherRoutingOutcome(current, [fetched], false).destinations,
-            })).catch(() => setStorageError(true))
-          }
-        />
-      ))}
       {retryError || storageError || historyError ? (
         <Notice
           message={
@@ -598,69 +712,6 @@ function DispatcherFailureCard({
           tone="danger"
         />
       ) : null}
-    </OrchestratorRecoveryNotice>
-  );
-}
-
-function DispatcherRoutingCall({
-  record,
-  item,
-  onConfirmed,
-}: {
-  readonly record: DispatcherRecovery;
-  readonly item: ReturnType<typeof dispatcherRoutingCalls>[number];
-  readonly onConfirmed: (item: ReturnType<typeof dispatcherRoutingCalls>[number]) => Promise<void>;
-}) {
-  const gt = useGT();
-  const observed = observedRoutingEvidence(record.environmentId, record.routingRequestId, item);
-  const detail = useTurnItemDetail(
-    !observed && item.outputOmitted
-      ? {
-          environmentId: record.environmentId,
-          row: {
-            position: item.ordinal,
-            visibility: "local",
-            sourceThreadId: item.threadId,
-            sourceItemId: item.id,
-            item,
-          },
-        }
-      : null,
-  );
-  const fetched = detail.data?.item;
-  const evidence =
-    observed ??
-    (fetched?.type === "dynamic_tool" &&
-    fetched.id === item.id &&
-    fetched.threadId === item.threadId &&
-    fetched.runId === item.runId
-      ? observedRoutingEvidence(record.environmentId, record.routingRequestId, fetched)
-      : null);
-  const loadedDestination = !observed && evidence?.kind === "routed" ? evidence.target : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- preserves a confirmed destination when the tool output is later paged out
-  useEffect(() => {
-    if (
-      loadedDestination &&
-      fetched?.type === "dynamic_tool" &&
-      !record.destinations?.some(
-        (target) =>
-          target.environmentId === loadedDestination.environmentId &&
-          target.threadId === loadedDestination.threadId,
-      )
-    )
-      void onConfirmed(fetched);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new detail response is the only observation that triggers this write
-  }, [fetched]);
-  if (evidence?.kind === "routed") return null;
-  return (
-    <Text className="text-sm text-foreground-muted">
-      {evidence?.kind === "held"
-        ? gt`Routing is held for review.`
-        : evidence?.kind === "declined"
-          ? gt`The receiving environment declined the routing request.`
-          : evidence?.kind === "attach-required"
-            ? gt`Routing requires an attached checkout.`
-            : gt`A routing operation is unconfirmed. Retry is paused.`}
-    </Text>
+    </DispatcherRequestNotice>
   );
 }

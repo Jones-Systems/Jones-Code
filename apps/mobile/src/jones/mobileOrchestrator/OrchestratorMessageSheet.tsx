@@ -27,6 +27,8 @@ export function OrchestratorMessageSheet(props: {
   readonly onClose: () => void;
   readonly subtitle?: string | undefined;
   readonly footer?: ReactNode;
+  readonly originalMessage?: string | undefined;
+  readonly fullScreen?: boolean;
   readonly onDismiss?: (() => void) | undefined;
 }) {
   const gt = useGT();
@@ -56,7 +58,7 @@ export function OrchestratorMessageSheet(props: {
     <Modal
       visible={props.visible}
       animationType="slide"
-      presentationStyle="pageSheet"
+      presentationStyle={props.fullScreen ? "fullScreen" : "pageSheet"}
       backdropColor={colors["--color-screen"]}
       onRequestClose={props.onClose}
       onDismiss={props.onDismiss}
@@ -87,6 +89,16 @@ export function OrchestratorMessageSheet(props: {
             onScroll={scroll.onScroll}
             scrollEventThrottle={16}
           >
+            {props.originalMessage !== undefined ? (
+              <View className="mb-4 gap-2">
+                <Text accessibilityRole="header" className="font-t3-semibold text-foreground">
+                  {gt`Original message`}
+                </Text>
+                <Text selectable className="text-foreground">
+                  {props.originalMessage || gt`Attachments without a message`}
+                </Text>
+              </View>
+            ) : null}
             <SelectableMarkdownText
               markdown={props.markdown}
               textStyle={styles.nativeTextStyle}

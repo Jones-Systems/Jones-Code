@@ -16,6 +16,7 @@ import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { themeColorContrastRatio } from "../../lib/mobileTheme";
 import type { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
 import type { StoredPreferencesJson } from "../../persistence/mobile-database";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -72,6 +73,7 @@ vi.mock("react-native", () => ({
     accessibilityHint,
     accessibilityRole,
     accessibilityState,
+    className,
   }: {
     children: ReactNode;
     onPress: () => void;
@@ -79,9 +81,11 @@ vi.mock("react-native", () => ({
     accessibilityHint?: string;
     accessibilityRole?: string;
     accessibilityState?: { expanded?: boolean };
+    className?: string;
   }) => (
     <button
       role={accessibilityRole}
+      className={className}
       aria-label={accessibilityLabel ?? accessibilityHint}
       aria-expanded={accessibilityState?.expanded}
       onClick={onPress}
@@ -140,12 +144,18 @@ vi.mock("../../components/ui/AppText", () => ({
     children,
     numberOfLines,
     accessibilityRole,
+    style,
   }: {
     children: ReactNode;
     numberOfLines?: number;
     accessibilityRole?: string;
+    style?: React.CSSProperties;
   }) => (
-    <span data-number-of-lines={numberOfLines} data-role={accessibilityRole}>
+    <span
+      data-foreground={style?.color}
+      data-number-of-lines={numberOfLines}
+      data-role={accessibilityRole}
+    >
       {children}
     </span>
   ),
@@ -187,13 +197,16 @@ vi.mock("../../features/home/thread-swipe-actions", () => ({
     fullSwipeAction,
     onDelete,
     primaryAction,
+    secondaryAction,
   }: ComponentProps<typeof ThreadSwipeable>) => (
-    <div>
+    <div data-secondary-action={secondaryAction === null ? "none" : "present"}>
       {children(mocks.swipeClosed)}
       <button
-        aria-label="Simulate full swipe"
+        aria-label={`Full left swipe: ${primaryAction.accessibilityLabel}`}
         onClick={fullSwipeAction === "primary" ? primaryAction.onPress : onDelete}
       />
+      <button aria-label={`Partial left swipe: ${primaryAction.accessibilityLabel}`} />
+      <button aria-label={`Cancelled left swipe: ${primaryAction.accessibilityLabel}`} />
     </div>
   ),
 }));
@@ -253,6 +266,7 @@ const request = {
   createdAt: at,
   updatedAt: at,
   streaming: false,
+  attachments: [{ name: "report [1].png" }],
   text: orchestratorRequest(sentMessage, "request-id"),
 };
 const threadHref = "t3-thread://v2/laptop/research";
@@ -385,16 +399,6 @@ async function click(label: string) {
   await act(async () => button!.click());
 }
 
-function expectSentMessage(expanded: boolean) {
-  const toggle = container.querySelector<HTMLButtonElement>('button[role="button"][aria-expanded]');
-  expect(toggle).not.toBeNull();
-  expect(toggle!.getAttribute("aria-expanded")).toBe(String(expanded));
-  const body = toggle!.querySelector("span");
-  expect(body?.textContent).toBe(sentMessage);
-  expect(body?.getAttribute("data-number-of-lines")).toBe(expanded ? null : "2");
-  return toggle!;
-}
-
 function saved(): readonly AnswerRecord[] {
   return mocks.persisted
     ? (JSON.parse(mocks.persisted.payload).mobileOrchestratorAnswers ?? [])
@@ -423,59 +427,82 @@ describe("Orchestrator answer and dispatcher status", () => {
     vi.unstubAllGlobals();
   });
 
-  it("expands the original multiline sent message in place and collapses it on the next tap", async () => {
-    await renderStatus();
-    await act(async () => expectSentMessage(false).click());
-    await act(async () => expectSentMessage(true).click());
-    expectSentMessage(false);
-    expect(mocks.openThread).not.toHaveBeenCalled();
-  });
-
-  it("keeps the same message expanded through status and routing updates and collapses a new request", async () => {
-    projection = { ...completed, runs: [], messages: [request] };
-    await renderStatus();
-    expect(container.textContent).toContain("Delivered to dispatcher");
-    await act(async () => expectSentMessage(false).click());
-
-    projection = { ...projection, runs: [{ ...completed.runs[0]!, status: "running" }] };
-    await renderStatus();
-    expect(container.textContent).toContain("Dispatcher is working");
-    expectSentMessage(true);
-
+  it("opens a confirmed sent notification with the exact original text and a verified scoped link", async () => {
     projection = { ...completed, turnItems: [routedItem] };
     await renderStatus();
-    expect(container.textContent).toContain("Dispatcher sent");
-    expectSentMessage(true);
-    expect(mocks.openThread).not.toHaveBeenCalled();
-    await click("Open routed thread");
+    expect(container.textContent).not.toContain(sentMessage);
+    const sentLabel = container.querySelector<HTMLElement>('[aria-label="Dispatcher sent"] span');
+    const color = sentLabel?.dataset.foreground ?? "";
+    expect(themeColorContrastRatio(color, "#101010")).toBeGreaterThanOrEqual(4.5);
+    await click("Dispatcher sent");
+    const sheet = container.querySelector('[role="dialog"][data-presentation="fullScreen"]');
+    expect(
+      [...sheet!.querySelectorAll("span")].some((node) => node.textContent === sentMessage),
+    ).toBe(true);
+    expect(sheet!.querySelector("pre")?.textContent).toContain("Request ID request");
+    expect(sheet!.querySelector("pre")?.textContent).toContain("report");
+    expect(sheet!.querySelector("pre")?.textContent).toContain("Verified routing");
+    expect(sheet!.querySelector("pre")?.textContent).toContain(markdown);
+    await click("Open routed thread research");
     expect(mocks.openThread).toHaveBeenCalledExactlyOnceWith(destination);
-    expectSentMessage(true);
+  });
 
-    const next = {
-      ...request,
-      id: MessageId.make("next-message"),
-      runId: RunId.make("next-run"),
-      text: orchestratorRequest(sentMessage, "next-request"),
+  it("clears the working tile after normal completion", async () => {
+    projection = {
+      ...completed,
+      runs: [{ ...completed.runs[0]!, status: "running" }],
+      messages: [request],
     };
-    projection = { ...projection, messages: [...projection.messages, next] };
-    await renderStatus(next.id);
-    expectSentMessage(false);
+    await renderStatus();
+    expect(container.textContent).toContain("Dispatcher is working");
+
+    projection = { ...completed, messages: [request] };
+    await renderStatus();
+    expect(container.textContent).not.toContain("Dispatcher is working");
+    expect(container.textContent).not.toContain("Dispatcher finished");
+    expect(container.textContent).not.toContain("Dispatcher sent");
   });
 
-  it("shows the single confirmed send for both requests after a queued request steers the run", async () => {
+  it("follows a projected retry by request ID while the selected message is stale", async () => {
+    const retry = {
+      ...request,
+      id: MessageId.make("retry-message"),
+      runId: RunId.make("retry-run"),
+    };
+    const adjacent = {
+      ...retry,
+      id: MessageId.make("adjacent-message"),
+      text: orchestratorRequest("Adjacent request", "request-id-next"),
+    };
+    projection = {
+      ...completed,
+      messages: [request, retry, adjacent],
+      runs: [
+        { ...completed.runs[0]!, status: "failed" },
+        { ...completed.runs[0]!, id: retry.runId, userMessageId: retry.id },
+      ],
+      turnItems: [{ ...routedItem, runId: retry.runId }],
+    };
+    await renderStatus(request.id);
+    expect(container.querySelectorAll('[aria-label="Dispatcher sent"]')).toHaveLength(1);
+    expect(container.textContent).not.toContain("Dispatcher failure");
+    await renderStatus(adjacent.id);
+    expect(container.querySelector('[aria-label="Dispatcher sent"]')).toBeNull();
+  });
+
+  it("shows the send only for the request named by its operation after a steer", async () => {
     projection = steeredProjection;
-    for (const messageId of [steered.id, request.id]) {
-      await renderStatus(messageId);
-      expect(container.textContent).toContain("Dispatcher sent");
-      expect(container.textContent).not.toContain(unconfirmed);
-      expect(container.textContent).not.toContain("Cancelled before start");
-      await click("Open routed thread");
-      expect(mocks.openThread).toHaveBeenLastCalledWith(destination);
-    }
-    expect(mocks.openThread).toHaveBeenCalledTimes(2);
+    await renderStatus(steered.id);
+    expect(container.textContent).not.toContain("Dispatcher sent");
+    expect(container.textContent).not.toContain("Cancelled before start");
+    await renderStatus(request.id);
+    expect(container.textContent).toContain("Dispatcher sent");
+    await click("Dispatcher sent");
+    await click("Open routed thread research");
+    expect(mocks.openThread).toHaveBeenCalledExactlyOnceWith(destination);
   });
 
-  it("promotes a steered receipt to sent when full work-log detail confirms the destination", async () => {
+  it("promotes a steered receipt only when full work-log detail proves its own destination", async () => {
     const detail = Atom.make<AsyncResult.AsyncResult<{ item: RoutingItem }>>(AsyncResult.initial());
     const turnItem = vi.spyOn(orchestrationEnvironment, "turnItem").mockReturnValue(detail);
     projection = {
@@ -490,32 +517,22 @@ describe("Orchestrator answer and dispatcher status", () => {
       ],
     };
     await renderStatus(steered.id);
-    expect(container.textContent).toContain("Dispatcher finished");
-    expect(container.textContent).toContain(unconfirmed);
+    expect(container.textContent).not.toContain("Dispatcher sent");
     expect(turnItem).toHaveBeenCalledWith({
       environmentId: dispatcher.environmentId,
       input: expect.objectContaining({ threadId: dispatcher.threadId, itemId: routedItem.id }),
     });
     await act(async () => registry.set(detail, AsyncResult.success({ item: routedItem })));
-    expect(container.textContent).toContain("Dispatcher sent");
-    expect(container.textContent).not.toContain(unconfirmed);
-    await click("Open routed thread");
-    expect(mocks.openThread).toHaveBeenCalledExactlyOnceWith(destination);
-  });
-
-  it.each([
-    ["the send predates the steer", [{ ...routedItem, startedAt: at }]],
-    [
-      "the run has another send",
-      [routedItem, { ...routedItem, id: TurnItemId.make("another-send") }],
-    ],
-    ["the send was held", [{ ...routedItem, output: { code: "remote_admission_pending" } }]],
-  ])("leaves the steered destination unconfirmed when %s", async (_reason, turnItems) => {
-    projection = { ...steeredProjection, turnItems };
-    await renderStatus(steered.id);
-    expect(container.textContent).toContain("Dispatcher finished");
     expect(container.textContent).not.toContain("Dispatcher sent");
-    expect(container.textContent).not.toContain("Open routed thread");
+    await act(async () =>
+      registry.set(
+        detail,
+        AsyncResult.success({
+          item: { ...routedItem, input: { ...destination, clientRequestId: "steered-id:send" } },
+        }),
+      ),
+    );
+    expect(container.textContent).toContain("Dispatcher sent");
   });
 
   it("keeps the first request's send separate from an answer for the steered request", async () => {
@@ -531,21 +548,22 @@ describe("Orchestrator answer and dispatcher status", () => {
       ],
     };
     await renderStatus(steered.id);
-    expect(container.textContent).toContain("Dispatcher finished");
+    expect(container.textContent).not.toContain("Dispatcher finished");
     expect(container.textContent).not.toContain("Dispatcher sent");
     expect(container.textContent).not.toContain("Open routed thread");
   });
 
-  it("shows the fallback for an unanswered request and removes it after a direct answer", async () => {
+  it("shows both Answer entries when a direct answer arrives", async () => {
     projection = { ...completed, messages: [request] };
     await renderStatus();
-    expect(container.textContent).toContain(unconfirmed);
-    expect(container.textContent).toContain("Dispatcher finished");
+    expect(container.textContent).not.toContain(unconfirmed);
+    expect(container.textContent).not.toContain("Dispatcher finished");
     expect(container.textContent).not.toContain("Dispatcher sent");
     projection = completed;
     await renderStatus();
     expect(container.textContent).toContain("Answer · VPS dispatcher");
-    expect(container.textContent).toContain("Dispatcher finished");
+    expect(container.textContent).toContain("Dispatcher answer");
+    expect(container.textContent).not.toContain("Dispatcher finished");
     expect(container.textContent).not.toContain(unconfirmed);
   });
 
@@ -569,6 +587,7 @@ describe("Orchestrator answer and dispatcher status", () => {
     projection = {
       ...completed,
       messages: [request, wake, { ...response, runId: wakeRunId }],
+      turnItems: [routedItem],
       runs: [
         ...completed.runs,
         {
@@ -582,7 +601,7 @@ describe("Orchestrator answer and dispatcher status", () => {
     };
     await renderStatus();
     expect(container.textContent).toContain("Answer · Research thread");
-    expect(container.textContent).toContain(unconfirmed);
+    expect(container.textContent).toContain("Dispatcher sent");
     expect(saved()).toContainEqual(expect.objectContaining({ kind: "answer", direct: false }));
     await click("Open the full answer");
     expect(container.querySelector('[data-role="header"]')?.textContent).toBe("Research thread");
@@ -699,7 +718,7 @@ describe("Orchestrator answer and dispatcher status", () => {
     expect(mocks.reply).not.toHaveBeenCalled();
   });
 
-  it.each(["Dismiss answer", "Simulate full swipe"])(
+  it.each(["Dismiss answer", "Full left swipe: Dismiss answer"])(
     "persists dismissal via %s and suppresses the direct fallback on replay",
     async (label) => {
       await renderStatus();
@@ -712,6 +731,45 @@ describe("Orchestrator answer and dispatcher status", () => {
       await restart();
       expect(container.textContent).not.toContain("Answer · VPS dispatcher");
       expect(container.textContent).not.toContain(unconfirmed);
+    },
+  );
+  it.each(["Dismiss answer notification", "Full left swipe: Dismiss answer notification"])(
+    "persists only the lightweight answer dismissal via %s and preserves Reply",
+    async (dismissLabel) => {
+      await renderStatus();
+      await click("Partial left swipe: Dismiss answer notification");
+      await click("Cancelled left swipe: Dismiss answer notification");
+      const dismiss = container.querySelector('[aria-label="Dismiss answer notification"]');
+      expect(dismiss?.className).toContain("min-h-11 min-w-11");
+      expect(dismiss?.parentElement?.closest('[data-secondary-action="none"]')).not.toBeNull();
+      await click("Dispatcher answer");
+      const lightweightSheet = container
+        .querySelector('[role="dialog"]')
+        ?.querySelector("pre")?.textContent;
+      await click("Close");
+      await click("Open the full answer");
+      expect(container.querySelector('[role="dialog"]')?.querySelector("pre")?.textContent).toBe(
+        lightweightSheet,
+      );
+      expect(lightweightSheet).toBe(markdown);
+      await click("Close");
+      await click(dismissLabel);
+      await restart();
+      expect(container.textContent).not.toContain("Dispatcher answer");
+      expect(container.textContent).toContain("Answer · VPS dispatcher");
+      expect(saved()).toContainEqual(
+        expect.objectContaining({ kind: "answer", requestId: "request-id" }),
+      );
+      await click("Open the full answer");
+      await click("Reply");
+      expect(mocks.reply).not.toHaveBeenCalled();
+      await act(async () => mocks.dismissSheet?.());
+      expect(mocks.reply).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ...dispatcher,
+          requestId: "request-id",
+        }),
+      );
     },
   );
 });

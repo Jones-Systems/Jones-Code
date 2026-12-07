@@ -7,7 +7,7 @@ import {
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { useGT } from "gt-react-native";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -29,11 +29,19 @@ import {
   type DispatcherRecoveryTarget,
 } from "./dispatcherFailure";
 import { readObservedDispatcherSlot } from "./dispatcherSync";
-import { orchestratorOptionsKey } from "./draft";
-import { OrchestratorRecoveryNotice } from "./OrchestratorRecoveryNotice";
+import { orchestratorOptionsKey, readOrchestratorRequest } from "./draft";
+import { DispatcherRequestNotice } from "./DispatcherRequestNotice";
+import {
+  dispatcherNoticeKey,
+  dispatcherRecoveryNoticeRequest,
+  type DispatcherNoticeRequest,
+} from "./dispatcherNoticePresentation";
+import { observedRoutingEvidence } from "./receipts";
+import { confirmedDestinations } from "./DispatcherReceipt";
 
 interface Actions {
   readonly target: DispatcherRecoveryTarget;
+  readonly composerVisible?: boolean | undefined;
   readonly onChangeModel: (ref: ScopedThreadRef) => void;
   readonly onOpenDispatcher: (ref: ScopedThreadRef) => void;
   readonly onRotateDispatcher: ((target: DispatcherRecoveryTarget) => void) | undefined;
@@ -44,9 +52,11 @@ interface Actions {
 
 export function ProjectedDispatcherFailure({
   localRecords,
+  renderRequests,
   ...actions
 }: Actions & {
   readonly localRecords: readonly DispatcherRecovery[];
+  readonly renderRequests: (claimedKey?: string) => ReactNode;
 }) {
   const { target } = actions;
   const shell = useThreadShell(target);
@@ -63,25 +73,34 @@ export function ProjectedDispatcherFailure({
     state.status === "live",
     shell?.runtime,
   );
-  if (!recovery) return null;
-  // The original outbox card already owns this request's retry and dismissal.
-  if (
-    recovery.kind === "run_failed" &&
+  const original = recovery?.message;
+  const envelope = original && readOrchestratorRequest(original.text);
+  const request = envelope
+    ? { environmentId: target.environmentId, threadId: target.threadId, requestId: envelope.id }
+    : undefined;
+  const key = request && dispatcherNoticeKey(request);
+  // Local custody comes with narrower retry checks. A checkout issue still needs its slot actions.
+  const claimedLocally =
+    recovery?.kind === "run_failed" &&
+    key &&
     localRecords.some(
-      (record) =>
-        record.environmentId === target.environmentId &&
-        record.threadId === target.threadId &&
-        record.messageId === recovery.message?.id,
-    )
-  )
-    return null;
+      (record) => dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record)) === key,
+    );
+  const projected = recovery && !claimedLocally ? recovery : null;
   return (
-    <ProjectedRecoveryCard
-      key={recovery.runId ?? recovery.kind}
-      {...actions}
-      recovery={recovery}
-      shell={shell}
-    />
+    <>
+      {projected ? (
+        <ProjectedRecoveryCard
+          key={key ?? projected.runId ?? projected.kind}
+          {...actions}
+          request={request}
+          text={envelope?.text ?? projected.preview ?? ""}
+          recovery={projected}
+          shell={shell}
+        />
+      ) : null}
+      {renderRequests(projected ? key : undefined)}
+    </>
   );
 }
 
@@ -106,10 +125,12 @@ function RecoveryDestination({
 function DeferredDestination({
   target,
   call,
+  requestId,
   onOpen,
 }: {
   readonly target: DispatcherRecoveryTarget;
   readonly call: DispatcherFailureRecovery["calls"][number];
+  readonly requestId: string | undefined;
   readonly onOpen: (ref: ScopedThreadRef) => void;
 }) {
   const detail = useTurnItemDetail({
@@ -123,24 +144,27 @@ function DeferredDestination({
     },
   });
   const item = detail.data?.item;
-  return item?.type === "dynamic_tool" && item.id === call.id && item.runId === call.runId
-    ? dispatcherRoutingDestinations(target, [item]).map((destination) => (
-        <RecoveryDestination
-          key={JSON.stringify(destination)}
-          target={destination}
-          onOpen={onOpen}
-        />
-      ))
-    : null;
+  if (item?.type !== "dynamic_tool" || item.id !== call.id || item.runId !== call.runId)
+    return null;
+  const destinations = requestId
+    ? confirmedDestinations([observedRoutingEvidence(target.environmentId, requestId, item)])
+    : dispatcherRoutingDestinations(target, [item]);
+  return destinations.map((destination) => (
+    <RecoveryDestination key={JSON.stringify(destination)} target={destination} onOpen={onOpen} />
+  ));
 }
 
 function ProjectedRecoveryCard({
   recovery,
+  request,
+  text,
   target,
   shell,
   ...actions
 }: Actions & {
   readonly recovery: DispatcherFailureRecovery;
+  readonly request: DispatcherNoticeRequest | undefined;
+  readonly text: string;
   readonly shell: ReturnType<typeof useThreadShell>;
 }) {
   const gt = useGT();
@@ -232,12 +256,26 @@ function ProjectedRecoveryCard({
     }
   }
 
+  const destinations = request
+    ? confirmedDestinations(
+        recovery.calls.map((item) =>
+          observedRoutingEvidence(target.environmentId, request.requestId, item),
+        ),
+      )
+    : recovery.destinations;
   return (
-    <OrchestratorRecoveryNotice
+    <DispatcherRequestNotice
+      request={request}
+      environmentId={target.environmentId}
+      composerVisible={actions.composerVisible}
+      tile
+      notification="failure"
+      attachmentNames={recovery.message?.attachments.map(({ name }) => name)}
+      destinations={destinations}
       title={[title, recovery.source ? source : undefined, target.label]
         .filter(Boolean)
         .join(" · ")}
-      text={recovery.preview ?? ""}
+      text={text}
       detail={
         recovery.reason ??
         (recovery.kind === "needs_checkout"
@@ -246,7 +284,6 @@ function ProjectedRecoveryCard({
             ? gt`The backing thread is unavailable.`
             : gt`Failure details unavailable.`)
       }
-      danger
       actions={[
         ...(canRetry
           ? [
@@ -284,26 +321,25 @@ function ProjectedRecoveryCard({
           {recovery.message.attachments.map(({ name }) => name).join(", ")}
         </Text>
       )}
-      {recovery.calls.length > 0 && !recovery.destinations.length && (
+      {recovery.calls.length > 0 && !destinations.length && (
         <Text className="text-sm text-foreground-muted">{gt`Routing was attempted. Check the turn before retrying.`}</Text>
       )}
-      {recovery.destinations.map((destination) => (
-        <RecoveryDestination
-          key={JSON.stringify(destination)}
-          target={destination}
-          onOpen={openThread}
-        />
-      ))}
       {recovery.calls
         .filter((item) => item.outputOmitted)
         .map((call) => (
-          <DeferredDestination key={call.id} target={target} call={call} onOpen={openThread} />
+          <DeferredDestination
+            key={call.id}
+            target={target}
+            call={call}
+            requestId={request?.requestId}
+            onOpen={openThread}
+          />
         ))}
       {feedback && (
         <Text accessibilityLiveRegion="polite" className="text-sm text-foreground-muted">
           {feedback}
         </Text>
       )}
-    </OrchestratorRecoveryNotice>
+    </DispatcherRequestNotice>
   );
 }

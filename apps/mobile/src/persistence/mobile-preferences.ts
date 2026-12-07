@@ -42,6 +42,10 @@ import {
   type ClarificationReply,
 } from "../jones/mobileOrchestrator/clarificationReply";
 import {
+  readDispatcherNoticeDismissals,
+  type DispatcherNoticeDismissal,
+} from "../jones/mobileOrchestrator/dispatcherNoticePresentation";
+import {
   readDispatcherRecoveries,
   type DispatcherRecovery,
 } from "../jones/mobileOrchestrator/dispatcherFailure";
@@ -201,6 +205,7 @@ export interface Preferences {
   readonly mobileDispatcherRecoveries?: readonly DispatcherRecovery[];
   readonly mobileOrchestratorHides?: readonly DurableOrchestratorHide[];
   readonly mobileOrchestratorAnswers?: readonly AnswerRecord[];
+  readonly mobileOrchestratorNoticeDismissals?: readonly DispatcherNoticeDismissal[];
   readonly threadListSettledShelfExpanded?: boolean;
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
@@ -307,6 +312,7 @@ function sanitizePreferences(parsed: StoredPreferences): Preferences {
     mobileDispatcherRecoveries?: Preferences["mobileDispatcherRecoveries"];
     mobileOrchestratorHides?: Preferences["mobileOrchestratorHides"];
     mobileOrchestratorAnswers?: Preferences["mobileOrchestratorAnswers"];
+    mobileOrchestratorNoticeDismissals?: Preferences["mobileOrchestratorNoticeDismissals"];
     threadListSettledShelfExpanded?: boolean;
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
@@ -520,6 +526,11 @@ function sanitizePreferences(parsed: StoredPreferences): Preferences {
   const orchestratorAnswers = readAnswerRecords(parsed.mobileOrchestratorAnswers);
   if (orchestratorAnswers !== undefined)
     preferences.mobileOrchestratorAnswers = orchestratorAnswers;
+  const noticeDismissals = readDispatcherNoticeDismissals(
+    parsed.mobileOrchestratorNoticeDismissals,
+  );
+  if (noticeDismissals !== undefined)
+    preferences.mobileOrchestratorNoticeDismissals = noticeDismissals;
   if (typeof parsed.threadListSettledShelfExpanded === "boolean") {
     preferences.threadListSettledShelfExpanded = parsed.threadListSettledShelfExpanded;
   }

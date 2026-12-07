@@ -1,0 +1,118 @@
+import type { OrchestrationV2RunStatus } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+
+import type { DispatcherRecovery } from "./dispatcherFailure";
+import type { RoutingEvidence } from "./receipts";
+
+const Dismissal = Schema.Struct({
+  environmentId: Schema.NonEmptyString,
+  threadId: Schema.NonEmptyString,
+  requestId: Schema.NonEmptyString,
+  kind: Schema.Literals(["sent", "failure", "answer"]),
+});
+
+export type DispatcherNoticeDismissal = typeof Dismissal.Type;
+export type DispatcherNoticeRequest = Omit<DispatcherNoticeDismissal, "kind">;
+
+const isDismissal = Schema.is(Dismissal);
+
+export function dispatcherNoticeKey({
+  environmentId,
+  threadId,
+  requestId,
+}: DispatcherNoticeRequest) {
+  return JSON.stringify([environmentId, threadId, requestId]);
+}
+
+export function dispatcherRecoveryNoticeRequest(
+  record: DispatcherRecovery,
+): DispatcherNoticeRequest {
+  return {
+    environmentId: record.environmentId,
+    threadId: record.threadId,
+    requestId: record.routingRequestId,
+  };
+}
+
+export function latestDispatcherRecoveries(records: readonly DispatcherRecovery[]) {
+  const latest = new Map<string, DispatcherRecovery>();
+  // A durable tombstone for an earlier attempt stays in storage. The retry is appended.
+  for (const record of records) {
+    latest.set(dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record)), record);
+  }
+  return [...latest.values()];
+}
+
+function dismissalKey(notice: DispatcherNoticeDismissal) {
+  return JSON.stringify([notice.environmentId, notice.threadId, notice.requestId, notice.kind]);
+}
+
+export function readDispatcherNoticeDismissals(value: unknown) {
+  if (!Array.isArray(value)) return undefined;
+  return [
+    ...new Map(value.filter(isDismissal).map((notice) => [dismissalKey(notice), notice])).values(),
+  ];
+}
+
+export function isDispatcherNoticeDismissed(
+  dismissals: readonly DispatcherNoticeDismissal[],
+  notice: DispatcherNoticeDismissal,
+) {
+  const key = dismissalKey(notice);
+  return dismissals.some((entry) => dismissalKey(entry) === key);
+}
+
+export function dismissDispatcherNotice(
+  dismissals: readonly DispatcherNoticeDismissal[],
+  notice: DispatcherNoticeDismissal,
+) {
+  return isDispatcherNoticeDismissed(dismissals, notice) ? dismissals : [...dismissals, notice];
+}
+
+export const RetainedDispatcherAttention = Schema.Literals([
+  "needs-input",
+  "unconfirmed",
+  "destination_unreachable",
+  "held",
+  "declined",
+  "unknown",
+  "attach-required",
+]);
+export type DispatcherIssue = "failed" | "stopped" | typeof RetainedDispatcherAttention.Type;
+
+type DispatcherPresentation =
+  | { readonly tile: "working"; readonly notification: null }
+  | { readonly tile: "clear"; readonly notification: "sent" | null }
+  | { readonly tile: "issue"; readonly issue: DispatcherIssue; readonly notification: "failure" };
+
+export function dispatcherNoticePresentation(input: {
+  readonly status: OrchestrationV2RunStatus | null;
+  readonly failed: boolean;
+  readonly needsInput: boolean;
+  readonly retryUnconfirmed?: boolean;
+  readonly routing: readonly (RoutingEvidence | null)[];
+  readonly routingUnconfirmed?: boolean;
+  readonly confirmed: boolean;
+}): DispatcherPresentation {
+  const issue = (reason: DispatcherIssue): DispatcherPresentation => ({
+    tile: "issue",
+    issue: reason,
+    notification: "failure",
+  });
+
+  if (input.failed || input.status === "failed") return issue("failed");
+  if (input.needsInput) return issue("needs-input");
+  if (
+    input.status === "cancelled" ||
+    input.status === "interrupted" ||
+    input.status === "rolled_back"
+  ) {
+    return issue("stopped");
+  }
+  if (input.retryUnconfirmed) return issue("unconfirmed");
+  const unresolved = input.routing.find((evidence) => evidence && evidence.kind !== "routed");
+  if (unresolved && unresolved.kind !== "routed") return issue(unresolved.kind);
+  if (input.status !== "completed") return { tile: "working", notification: null };
+  if (input.routingUnconfirmed) return issue("unconfirmed");
+  return { tile: "clear", notification: input.confirmed ? "sent" : null };
+}
