@@ -4,6 +4,16 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "focus-mode-shell",
+      "tests": [
+        "apps/web/src/jones/focusMode/resolveFocusLayout.test.ts",
+        "apps/web/src/jones/focusMode/focusModeSession.test.ts",
+        "apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
+        "apps/web/src/jones/focusMode/FocusShell.browser.test.tsx"
+      ],
+      "scope": "Focus Mode centers the workspace between black gutters, activated by macOS desktop fullscreen or a manual device-local toggle (settings, thread toolbar, command palette). Native window fullscreen that HTML element fullscreen causes is ignored. Pure geometry keeps the three tracks equal to the viewport, caps the sidebar inside the workspace without rewriting the saved windowed width, and falls back to the normal layout below 1200px. The inline right panel stays mounted in the thread view and is pinned to the right gutter's width while the workspace spans that track, so the chat column keeps its exact position; maximizing spans all three tracks. Preferences are browser-local with no contract or keybinding change."
+    },
+    {
       "id": "first-party-dispatcher",
       "tests": [
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",

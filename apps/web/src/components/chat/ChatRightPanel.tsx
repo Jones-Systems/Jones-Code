@@ -1,3 +1,4 @@
+import { useFocusGutterInlineSize } from "../../jones/focusMode/FocusModeLayoutContext";
 import { usePreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
 import { RightPanelSheet } from "../RightPanelSheet";
 import { RightPanelTabs, type RightPanelTabsProps } from "../RightPanelTabs";
@@ -27,10 +28,13 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
     layoutControls,
     ...tabs
   } = props;
-  const inlineSize = usePreviewPanelInlineSize({
-    container: workspaceLayoutElement,
-    widthStorageKey,
-  });
+  // In Focus Mode the inline panel sits in the right gutter and takes its width from it.
+  const inlineSize = useFocusGutterInlineSize(
+    usePreviewPanelInlineSize({
+      container: workspaceLayoutElement,
+      widthStorageKey,
+    }),
+  );
   if (!sheet) {
     return <RightPanelTabs {...tabs} mode="inline" maximized={maximized} inlineSize={inlineSize} />;
   }

@@ -19820,6 +19820,7 @@
   "b35682794f0edef1": "연결",
   "b9ffed6cd6a28aed": [["label"], " 계정 및 토큰"],
   "867dca6444e71536": [["label"], " 자격 증명"],
+  "2238374a03b766d3": "Focus Mode",
   "17a0048a57cc9c3f": "Sidebar thread title brightness",
   "02c2801b9dccd002": "모든 로컬 파일 커밋하지 않은 변경 사항 편집된 추적 파일 무시된 env 빌드 출력 정리",
   "13d078f8b571281a": "지금 삭제",
@@ -21533,6 +21534,26 @@
     "’s qualified service. The host follows the latest eligible build this laptop reports. For a build installed through Install status, select the host in that plan or use Match laptop. These installs require review."
   ],
   "4cd5e5a4bd6748c7": "Turning it off stops dispatch from this laptop first. Wait for the host to confirm the shutoff. Host transactions already accepted still finish.",
+  "7ecbc03479dfd0b9": "Focus Mode in fullscreen",
+  "06dea2335359dfbb": "When the window enters macOS fullscreen, center the workspace between black gutters. An open right panel expands into the right gutter.",
+  "f2ab9cce0190a813": [
+    "Center the workspace in a windowed app, a browser, Windows or Linux. It needs a window at least ",
+    ["width"],
+    "px wide; narrower windows keep the normal layout."
+  ],
+  "3f7fd6e5ea985021": "Focus Mode center width",
+  "7fcd2af1359de01d": [
+    "How much of the window the workspace takes. Wide values are limited so each gutter stays at least ",
+    ["width"],
+    "px."
+  ],
+  "da40b3b52a1803dc": [["percent"], "%"],
+  "93897bb9f894594c": [["percent"], "% of the window"],
+  "621a04bc346b39f0": "Center width",
+  "123dd6c3108e1c38": ["Focus Mode needs a window at least ", ["width"], "px wide"],
+  "51cdf654c87abe84": "Toggle Focus Mode",
+  "113e4c2e5223ddc4": "Focus Mode is on",
+  "189c052e9a647741": "Focus Mode is off",
   "045eb9c9dba4b6fa": "Review this device in Recovery history first.",
   "dc2ce8a02701e8ac": "Voiding this old setup needs support on both this device and Laptop.",
   "6eb21996a6aa536a": ["설정 · ", ["operationId"]],
