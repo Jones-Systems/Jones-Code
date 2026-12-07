@@ -1,3 +1,4 @@
+import { dispatcherRpcHandlers } from "./jones/dispatcher/ws.ts";
 import * as PersonalWorkstreams from "./jones/workstreams/personal/service.ts";
 import { WorkstreamFleetWorker } from "./jones/workstreams/personal/fleetWorker.ts";
 import * as QueueCompatibility from "./orchestration-v2/QueueCompatibility.ts";
@@ -2374,6 +2375,7 @@ export const layerWsRpc = (
         [WS_METHODS.issueTrackersList]: () => issueTrackers.list,
         [WS_METHODS.issueTrackersConnect]: (input) => issueTrackers.connect(input),
         [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
+        ...(yield* dispatcherRpcHandlers),
         "workstreamsPersonal.subscribe": () => personalWorkstreams.changes,
         "workstreamsPersonal.members": ({ workstreamId }) =>
           personalWorkstreams.members(workstreamId),

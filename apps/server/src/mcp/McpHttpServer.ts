@@ -1,3 +1,5 @@
+import * as DispatcherTools from "../jones/dispatcher/tools.ts";
+import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
 import * as WorkspaceInspectionTools from "../jones/workspaceInspection/tools.ts";
 import * as WorktreePublishRegistration from "../jones/worktreePublish/registration.ts";
 import * as DocumentSections from "../jones/documentSections/DocumentSections.ts";
@@ -1641,6 +1643,11 @@ export const layerPreviewToolkit = Layer.mergeAll(
   layerPreviewSnapshotRegistration,
 );
 
+export const layerDispatcherToolkit = toolkitRegistration(
+  DispatcherTools.toolkit,
+  DispatcherTools.handlers,
+);
+
 export const layerOrchestratorToolkit = toolkitRegistration(
   OrchestratorToolkit,
   OrchestratorHandlers.layer,
@@ -1850,6 +1857,17 @@ export const layerTools = Layer.mergeAll(
   DecisionSnapshotToolkitRegistrationLive,
   layerPreviewToolkit,
   layerOrchestratorToolkit,
+  Layer.unwrap(
+    Effect.serviceOption(DispatcherSlotService).pipe(
+      Effect.map((service) =>
+        Option.isNone(service)
+          ? Layer.empty
+          : layerDispatcherToolkit.pipe(
+              Layer.provide(Layer.succeed(DispatcherSlotService, service.value)),
+            ),
+      ),
+    ),
+  ),
   toolkitRegistration(
     WorkspaceInspectionTools.toolkit,
     WorkspaceInspectionTools.handlersLayer,

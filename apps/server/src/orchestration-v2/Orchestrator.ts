@@ -1,3 +1,4 @@
+import { RotationCommit } from "../jones/dispatcher/slotStore.ts";
 import {
   isQuestionAnswerCommandId,
   linkedAnswerCommandOwner,
@@ -22261,6 +22262,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       idleWorktreeAdmission: yield* IdleWorktreeAdmission.LaunchIntent,
       linkedMessage: yield* IncomingLinkedMessage,
       ownerSelection: yield* OwnerSelectionIngress,
+      dispatcherRotation: yield* RotationCommit,
       accountLaunchIntent: yield* AccountLaunchIntent,
       accountLaunchWorkspaceIntent: yield* AccountLaunchWorkspaceIntent,
       autoLaunchIntent: yield* AutoLaunchIntent,
@@ -23143,6 +23145,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           taskContinuation: captured.taskContinuation,
           idleWorktreeAdmission: captured.idleWorktreeAdmission,
           ownerSelection: ownerSelectionCommit(command, captured.ownerSelection, plan.events),
+          ...(captured.dispatcherRotation?.commandId === command.commandId &&
+          command.type === "thread.create"
+            ? { dispatcherRotation: captured.dispatcherRotation }
+            : {}),
           ...(accountLaunch?.binding === undefined
             ? {}
             : { autoAccountBinding: accountLaunch.binding }),

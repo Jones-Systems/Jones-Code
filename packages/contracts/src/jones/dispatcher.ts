@@ -1,0 +1,91 @@
+import * as Schema from "effect/Schema";
+
+import {
+  IsoDateTime,
+  NonNegativeInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "../baseSchemas.ts";
+import { ModelSelection } from "../modelSelection.ts";
+import { ProviderInstanceId } from "../providerInstance.ts";
+
+export const DISPATCHER_SLOT_VERSION = "jones.dispatcher-slot/v1";
+
+export const DispatcherSlotId = Schema.Literal("primary");
+export type DispatcherSlotId = typeof DispatcherSlotId.Type;
+
+export const DispatcherStatus = Schema.Literals(["ready", "routing", "needs_reset", "unbound"]);
+export type DispatcherStatus = typeof DispatcherStatus.Type;
+
+export const DispatcherServiceTier = Schema.Literals(["ultrafast", "priority", "default"]);
+
+export const DispatcherModelSummary = Schema.Struct({
+  providerInstanceId: ProviderInstanceId,
+  model: TrimmedNonEmptyString,
+  effort: Schema.NullOr(Schema.String),
+  serviceTier: Schema.NullOr(DispatcherServiceTier),
+  fastMode: Schema.Boolean,
+});
+export type DispatcherModelSummary = typeof DispatcherModelSummary.Type;
+
+export const DispatcherSlotState = Schema.Struct({
+  slot: DispatcherSlotId,
+  revision: NonNegativeInt,
+  binding: Schema.NullOr(
+    Schema.Struct({
+      threadId: ThreadId,
+      threadCreatedAt: IsoDateTime,
+      projectId: ProjectId,
+      updatedAt: IsoDateTime,
+    }),
+  ),
+  previousThreadId: Schema.NullOr(ThreadId),
+  status: DispatcherStatus,
+  modelSummary: Schema.NullOr(DispatcherModelSummary),
+});
+export type DispatcherSlotState = typeof DispatcherSlotState.Type;
+
+const mutationFields = {
+  expectedRevision: Schema.optionalKey(NonNegativeInt),
+  clientRequestId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
+};
+export const DispatcherBindInput = Schema.Struct({ threadId: ThreadId, ...mutationFields });
+export type DispatcherBindInput = typeof DispatcherBindInput.Type;
+export const DispatcherRotateInput = Schema.Struct({
+  projectId: Schema.optionalKey(ProjectId),
+  modelSelection: Schema.optionalKey(ModelSelection),
+  ...mutationFields,
+});
+export type DispatcherRotateInput = typeof DispatcherRotateInput.Type;
+
+export class DispatcherSlotError extends Schema.TaggedError<DispatcherSlotError>()(
+  "DispatcherSlotError",
+  {
+    code: Schema.Literals([
+      "thread_ineligible",
+      "project_unavailable",
+      "model_unavailable",
+      "revision_conflict",
+      "request_conflict",
+      "storage_unavailable",
+    ]),
+  },
+) {
+  override get message() {
+    switch (this.code) {
+      case "thread_ineligible":
+        return "Choose an existing, unarchived dispatcher thread.";
+      case "project_unavailable":
+        return "The dispatcher project is unavailable.";
+      case "model_unavailable":
+        return "Choose an available dispatcher model.";
+      case "revision_conflict":
+        return "The dispatcher changed. Read the current slot before trying again.";
+      case "request_conflict":
+        return "This dispatcher request ID was already used with different inputs.";
+      case "storage_unavailable":
+        return "Dispatcher state is unavailable. Retry with the same request ID.";
+    }
+  }
+}

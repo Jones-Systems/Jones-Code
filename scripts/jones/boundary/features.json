@@ -4,6 +4,19 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "first-party-dispatcher",
+      "tests": [
+        "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts"
+      ]
+    },
+    {
       "id": "superwhisper-capture",
       "tests": [
         "apps/desktop/src/jones/superwhisper/rootResolver.test.ts",

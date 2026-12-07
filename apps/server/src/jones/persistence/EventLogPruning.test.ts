@@ -22,8 +22,9 @@ import { insertTestEvent, pruneEventLogLikeUpstream } from "./prunedEventLog.tes
 
 /**
  * Every Jones reader of the event log, classified against upstream's pruner. capture: copied into
- * a Jones row at write time; tolerate: refuses or reports unknown on a missing event; unaffected:
- * reads only rows the pruner keeps. Treating a missing event as proof of absence is never allowed.
+ * a Jones row at write time; tolerate: refuses or reports unknown on a missing event, or uses
+ * events only as refresh signals; unaffected: reads only rows the pruner keeps. Treating a missing
+ * event as proof of absence is never allowed.
  */
 type Classification = "capture" | "tolerate" | "unaffected";
 interface Reader {
@@ -344,6 +345,14 @@ const readers: ReadonlyArray<Reader> = [
     classification: "unaffected",
     after: "latestSequence is the same retained stream-head maximum.",
     proof: "persistence/EventLogPruning.test.ts (high-water readers)",
+  },
+  {
+    file: "dispatcher/DispatcherSlotService.ts",
+    classification: "tolerate",
+    after:
+      "The subscription starts at the latest sequence and uses events only to trigger slot and projection reads. A pruned catch-up event can delay a refresh until the next matching notification or resubscription.",
+    proof:
+      "dispatcher/DispatcherSlotService.test.ts (live run, model and rotation updates); catch-up pruning is reasoned from the subscription code",
   },
   {
     file: "performance/v2Workload.ts",
