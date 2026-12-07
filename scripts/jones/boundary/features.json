@@ -156,6 +156,19 @@
       "scope": "Deferred MCP tools read provider and hub limits and spend one banked reset credit through the same dispatch as WebSocket. The MCP registration and WebSocket hooks delegate to Jones-owned modules. The Claude allowlist admits the read tool, and the shared context budget fixture measures the registered tool definitions and agent instructions."
     },
     {
+      "id": "history-mirror",
+      "tests": [
+        "apps/server/src/jones/historyMirror/HistoryMirror.integration.test.ts",
+        "apps/server/src/jones/historyMirror/replica.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
+        "apps/server/scripts/jones/currentFixtures.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts"
+      ],
+      "scope": "A source environment that grants a linked mirror (off by default) serves bounded, redacted thread history pages, tombstones and an inventory over peer-link routes. The mirror keeps them in a separate per-source SQLite replica outside qualified backups, purges on revocation, unlink or lease expiry, and answers thread list, search and read with read-only provenance only when the source is unreachable. A third peer reads a mirror only with a short-lived ticket the source signed for it."
+    },
+    {
       "id": "workspace-inspection",
       "tests": [
         "apps/server/src/jones/workspaceInspection/WorkspaceInspection.integration.test.ts",

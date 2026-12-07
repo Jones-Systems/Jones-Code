@@ -22,6 +22,16 @@ import {
   DispatcherSubscribeRpc,
 } from "./jones/dispatcherRpc.ts";
 import {
+  HistoryMirrorListGrantsRpc,
+  HistoryMirrorListRoutesRpc,
+  HistoryMirrorListSubscriptionsRpc,
+  HistoryMirrorPurgeMirrorRpc,
+  HistoryMirrorSetGrantRpc,
+  HistoryMirrorSetRouteRpc,
+  HistoryMirrorSetSubscriptionRpc,
+  HistoryMirrorSyncNowRpc,
+} from "./jones/historyMirrorRpc.ts";
+import {
   GetHostStartAdmissionRpc,
   HOST_START_ADMISSION_RPC_METHODS,
   SetHostStartAdmissionModeRpc,
@@ -3136,6 +3146,14 @@ export const WsRpcGroup = RpcGroup.make(
   DispatcherBindRpc,
   DispatcherRotateRpc,
   DispatcherSubscribeRpc,
+  HistoryMirrorListGrantsRpc,
+  HistoryMirrorSetGrantRpc,
+  HistoryMirrorListSubscriptionsRpc,
+  HistoryMirrorSetSubscriptionRpc,
+  HistoryMirrorSyncNowRpc,
+  HistoryMirrorPurgeMirrorRpc,
+  HistoryMirrorListRoutesRpc,
+  HistoryMirrorSetRouteRpc,
   AttentionInboxListRpc,
   AttentionInboxSubscribeRpc,
   GuardHoldListRpc,

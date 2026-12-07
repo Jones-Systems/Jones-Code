@@ -139,8 +139,16 @@ const NOTHING_SENT =
 const OUTCOME_UNKNOWN =
   "The call was not replayed and may still have run there. Retry a read once. Reconcile a send or launch with the linked environment. If it confirms the operation did not run, retry with the same operation key. If the outcome remains unknown, tell the user.";
 
-const transportFailure = (message: string) =>
-  new OrchestratorMcpFailure({ code: "orchestration_error", message });
+// Failures where the call never got a usable answer from the peer: offline, asleep, timed out.
+const transportFailures = new WeakSet<object>();
+const transportFailure = (message: string) => {
+  const failure = new OrchestratorMcpFailure({ code: "orchestration_error", message });
+  transportFailures.add(failure);
+  return failure;
+};
+/** Whether `failure` means the peer could not be reached, as opposed to the peer refusing. */
+export const isPeerTransportFailure = (failure: unknown) =>
+  typeof failure === "object" && failure !== null && transportFailures.has(failure);
 /** Shared by live peer calls and the linked-environment eval fixtures. */
 export const peerTransportFailures = {
   unreachable: (detail: string) =>
