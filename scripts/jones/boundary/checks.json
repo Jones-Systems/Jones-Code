@@ -2,6 +2,20 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "remove-thread-jump-shortcuts",
+      "tests": [
+        "apps/web/src/jones/navigation/threadJumpPolicy.test.ts",
+        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx",
+        "apps/mobile/src/jones/navigation/threadJumpPolicy.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/navigation/threadJumpPolicy.test.ts apps/mobile/src/jones/navigation/threadJumpPolicy.test.ts",
+        "vp run --filter @t3tools/web test src/jones/navigation/threadJumpPolicy.browser.test.tsx src/components/Sidebar.browser.test.tsx src/components/Sidebar.shortcuts.browser.test.tsx src/jones/workstreams/personalSidebarOrder.browser.test.tsx",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "account-routing-claude-antigravity",
       "tests": [
         "apps/server/src/jones/accountRouting/claudeEvidence.test.ts",

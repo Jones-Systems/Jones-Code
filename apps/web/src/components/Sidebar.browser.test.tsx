@@ -278,24 +278,18 @@ describe("sidebar numbered jumps", () => {
     await expect.element(draftRow).toBeInTheDocument();
     await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
     await userEvent.keyboard("{Control>}");
-    await expect.element(screen.getByText("Ctrl+1")).toBeVisible();
-    await expect.element(draftRow.getByText("Ctrl+1")).toBeVisible();
-    await expect.element(screen.getByText("Ctrl+2")).toBeVisible();
+    expect(document.querySelectorAll("[data-jump-hint]")).toHaveLength(0);
     await userEvent.keyboard("{/Control}");
 
-    // Previous thread from the open thread steps up to the draft above it.
+    // Previous thread from the open thread steps up to the draft above it, while numeric jumps are disabled.
     await userEvent.keyboard("{Control>}{Shift>}{BracketLeft}{/Shift}{/Control}");
     await vi.waitFor(() =>
       expect(screen.router!.state.location.pathname).toBe(`/draft/${draftId}`),
     );
     await userEvent.keyboard("{Control>}2{/Control}");
-    await vi.waitFor(() =>
-      expect(screen.router!.state.location.pathname).not.toBe(`/draft/${draftId}`),
-    );
+    expect(screen.router!.state.location.pathname).toBe(`/draft/${draftId}`);
     await userEvent.keyboard("{Control>}1{/Control}");
-    await vi.waitFor(() =>
-      expect(screen.router!.state.location.pathname).toBe(`/draft/${draftId}`),
-    );
+    expect(screen.router!.state.location.pathname).toBe(`/draft/${draftId}`);
   });
 });
 
@@ -389,10 +383,10 @@ describe("sidebar render isolation", () => {
     const beforeHold = rowRenders();
     await sendModifier("keydown");
     await act(() => vi.advanceTimersByTime(THREAD_JUMP_HINT_SHOW_DELAY_MS));
-    expect(jumpLabelsSince(beforeHold), "holding Mod showed no jump hints").toHaveLength(2);
+    expect(jumpLabelsSince(beforeHold)).toEqual([]);
     const beforeRelease = rowRenders();
     await sendModifier("keyup");
-    expect(rowRenders()).toBeGreaterThan(beforeRelease);
+    expect(rowRenders()).toBe(beforeRelease);
     expect(jumpLabelsSince(beforeRelease)).toEqual([]);
   });
 
