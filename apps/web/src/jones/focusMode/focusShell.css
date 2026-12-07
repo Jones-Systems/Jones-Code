@@ -14,3 +14,28 @@
   > [role="separator"] {
   display: none;
 }
+
+[data-focus-mode="active"] [data-chat-header] nav [aria-current="page"] {
+  min-inline-size: min(8rem, 75%);
+}
+
+/* Compact the breadcrumb gaps and status fallback to give the active title more room. */
+[data-focus-mode="active"] [data-chat-header] > div:has(> [role="status"]) {
+  column-gap: 0.5rem;
+
+  > nav ol {
+    column-gap: 0.25rem;
+  }
+
+  > nav [aria-current="page"] {
+    min-inline-size: min(10rem, calc(100% - 1.625rem));
+  }
+
+  > [role="status"] {
+    flex: 1 1 0;
+    min-inline-size: 1.75rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

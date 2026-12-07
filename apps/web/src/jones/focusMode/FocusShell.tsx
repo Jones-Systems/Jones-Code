@@ -11,7 +11,11 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { getLocalStorageItem } from "../../hooks/useLocalStorage";
 import { cn } from "../../lib/utils";
 import { PopoutGutterSlot } from "../popoutThreads/PopoutGutterSlot";
-import { FocusModeLayoutContext, type FocusModeLayoutContextValue } from "./FocusModeLayoutContext";
+import {
+  FocusModeLayoutContext,
+  type FocusModeLayoutContextValue,
+  type FocusRightPanelPlacement,
+} from "./FocusModeLayoutContext";
 import { useFocusModePreferences } from "./focusModePreferences";
 import { resolveFocusModeWanted, useFocusModeSessionStore } from "./focusModeSession";
 import { fullWidthLayout, resolveFocusLayout } from "./resolveFocusLayout";
@@ -54,8 +58,9 @@ export function FocusShell({ children }: FocusShellProps) {
   const fullscreenOverride = useFocusModeSessionStore((state) => state.fullscreenOverride);
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
   const interfaceFontSize = useClientSettings((settings) => settings.fontSizeInterface);
-  const [rightPanelOccupied, setRightPanelOccupied] = useState(false);
-  const [rightPanelMaximized, setRightPanelMaximized] = useState(false);
+  const [rightPanelPlacement, setRightPanelPlacement] = useState<FocusRightPanelPlacement | null>(
+    null,
+  );
 
   const wanted = resolveFocusModeWanted({ preferences, windowFullscreen, fullscreenOverride });
   // The core is sized as though the sidebar were open, so toggling the sidebar never moves a gutter.
@@ -67,8 +72,8 @@ export function FocusShell({ children }: FocusShellProps) {
     minSidebarWidth: resolveThreadSidebarMinimumWidth(0, interfaceFontSize),
   });
   const active = wanted && focusLayout.active;
-  const occupied = active && rightPanelOccupied && !rightPanelMaximized;
-  const maximized = active && rightPanelMaximized;
+  const maximized = active && rightPanelPlacement?.maximized === true;
+  const occupied = active && rightPanelPlacement?.occupied === true && !maximized;
   const layout = active ? focusLayout : fullWidthLayout(viewportWidth);
   const coreLeft = active && !maximized ? layout.leftGutterWidth : 0;
 
@@ -78,8 +83,7 @@ export function FocusShell({ children }: FocusShellProps) {
     coreLeft,
     rightPanelOccupied: occupied,
     rightPanelMaximized: maximized,
-    setRightPanelOccupied,
-    setRightPanelMaximized,
+    setRightPanelPlacement,
   };
 
   const shellStyle: CSSProperties | undefined = active
