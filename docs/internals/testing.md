@@ -1,6 +1,6 @@
 # Testing
 
-Rules for writing tests, and for asking for them in review. [Contributor guidance](../operations/contributor-guidance.md#verification) carries the same writing rules under Verification; change both together.
+Rules for writing tests, and for asking for them in review. [Contributor guidance](../operations/contributor-guidance.md#verification) covers which checks to run and what evidence to collect.
 
 ## What to test
 
@@ -25,6 +25,11 @@ Rules for writing tests, and for asking for them in review. [Contributor guidanc
   - Lint enforces this: `t3code/no-test-timeout-or-unreasoned-skip`, `t3code/no-frame-waits-in-browser-tests`, `t3code/no-wall-clock-in-tests`, `t3code/no-real-time-wait-in-tests`, `t3code/no-polling-loop-in-tests`.
 
 ## Web browser tests
+
+- Keep the 15 s ceiling and `retry: 0` so a stalled interaction stays visible on the first run. Cover one user journey per test. If it routinely takes more than about 5 s, split the journey into focused cases or move logic checks to a lower layer.
+- Scope lazy Playwright locators to the owning row, panel, or region so duplicate text and roles remain unambiguous. Wrapping a `document.querySelector(...)` result in `elementLocator(...)` holds the old node across rerenders and draft promotion.
+- Await user-visible readiness before acting on a late-arriving bridge or asynchronously mounted control.
+- When a helper waits through multiple phases, name the active phase and elapsed time in its timeout error so the first failure identifies where it stalled.
 
 - Web browser tests are `*.browser.test.tsx` or `*.browser.test.ts` and render with `await using screen = await render(...)` from `apps/web/test/render.tsx`. `t3code/require-disposable-render` errors on the old patterns.
   - Acquire what the test drives after mounting (fake timers it advances, spies it sets up after mounting) after the render, so it disposes before the unmount. Anything the first render reads comes before it.

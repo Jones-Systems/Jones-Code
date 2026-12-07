@@ -1059,6 +1059,10 @@
       "scope": "Explicit sample preview components remain covered by WorkQueuePage.test.tsx. Ordinary Prompts navigation uses UnifiedQueuePage with genuine voice review and read-only durable queue metadata; integration coverage belongs to work-queue-metadata."
     },
     {
+      "id": "ci-flake-census",
+      "tests": ["scripts/jones/ci/flake-census.node-test.mjs"]
+    },
+    {
       "id": "boundary-inventory",
       "tests": [
         "scripts/jones/check-boundary.test.ts",

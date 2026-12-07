@@ -1504,6 +1504,11 @@
       ]
     },
     {
+      "id": "ci-flake-census",
+      "tests": ["scripts/jones/ci/flake-census.node-test.mjs"],
+      "commands": ["node --test scripts/jones/ci/flake-census.node-test.mjs"]
+    },
+    {
       "id": "jones-boundary",
       "tests": [
         "scripts/jones/check-boundary.test.ts",
