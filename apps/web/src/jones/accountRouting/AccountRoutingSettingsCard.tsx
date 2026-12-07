@@ -178,46 +178,48 @@ export function AccountRoutingSettingsCard({
     setBusy(true);
     setResults(selected.map((target) => ({ ...target, state: "applying" })));
     let source: Promise<RoutingPreview | undefined> | undefined;
-    const checkSource = () =>
-      (source ??= context
-        ? accountRoutingSettingsApi
-            .preview(environmentId, { family, ...context })
-            .catch(() => undefined)
-        : Promise.resolve(undefined));
-    try {
-      await Promise.all(
-        selected.map(async (target) => {
-          const result = await writeRoutingTarget({
-            family,
-            target,
-            origin: currentTarget,
-            originRevision: draftRevision ?? status.revision,
-            preview: checkSource,
-            syncAccounts: selected.some((destination) => destination.id !== environmentId),
-            action,
-          });
-          setResults((previous) => previous.map((item) => (item.id === result.id ? result : item)));
-          if (result.id === environmentId) {
-            if (result.state === "applied") {
-              setLatestWrite(result.status);
-              if (draftRevision !== undefined)
-                setPhaseDraft((draft) => draft && { ...draft, revision: result.status.revision });
-            }
-            if (
-              result.state === "applied" ||
-              result.state === "conflict" ||
-              result.state === "unreachable"
-            ) {
-              refreshStatus();
-              if (previewRequested) refreshPreview();
-            }
+    const checkSource = () => {
+      if (source === undefined) {
+        source = context
+          ? accountRoutingSettingsApi
+              .preview(environmentId, { family, ...context })
+              .catch(() => undefined)
+          : Promise.resolve(undefined);
+      }
+      return source;
+    };
+    await Promise.all(
+      selected.map(async (target) => {
+        const result = await writeRoutingTarget({
+          family,
+          target,
+          origin: currentTarget,
+          originRevision: draftRevision ?? status.revision,
+          preview: checkSource,
+          syncAccounts: selected.some((destination) => destination.id !== environmentId),
+          action,
+        });
+        setResults((previous) => previous.map((item) => (item.id === result.id ? result : item)));
+        if (result.id === environmentId) {
+          if (result.state === "applied") {
+            setLatestWrite(result.status);
+            if (draftRevision !== undefined)
+              setPhaseDraft((draft) => draft && { ...draft, revision: result.status.revision });
           }
-        }),
-      );
-    } finally {
+          if (
+            result.state === "applied" ||
+            result.state === "conflict" ||
+            result.state === "unreachable"
+          ) {
+            refreshStatus();
+            if (previewRequested) refreshPreview();
+          }
+        }
+      }),
+    ).finally(() => {
       writing.current = false;
       setBusy(false);
-    }
+    });
   };
 
   const keyFor = (id: string) => routingAccountKey(preview, id) ?? id;
