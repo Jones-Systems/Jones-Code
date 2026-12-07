@@ -622,10 +622,11 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       handlers[name] as (params: object) => Effect.Effect<unknown, OrchestratorMcpFailure>,
     );
     // Jones: a tainted run's lineage follows what it starts, and voice-raised answers are refused.
-    handlers[name] = yield* IngressProvenanceMcp.wrap(
-      tool,
-      handlers[name] as (params: object) => Effect.Effect<unknown, OrchestratorMcpFailure>,
-    );
+    if (IngressProvenanceMcp.wrapsTool(tool))
+      handlers[name] = yield* IngressProvenanceMcp.wrap(
+        tool,
+        handlers[name] as (params: object) => Effect.Effect<unknown, OrchestratorMcpFailure>,
+      );
     const remote = remoteCheckOf(declaration);
     if (
       remote === undefined &&

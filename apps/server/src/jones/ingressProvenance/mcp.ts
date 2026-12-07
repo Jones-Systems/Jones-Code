@@ -15,6 +15,13 @@ export const LINEAGE_PROPAGATING_TOOLS: ReadonlySet<string> = new Set([
   "schedule_task",
 ]);
 
+/**
+ * Whether `wrap` can change this tool at all. Callers skip `wrap` for every other tool so those
+ * tools register with no extra effect steps, which keeps toolkit registration order stable.
+ */
+export const wrapsTool = (tool: Tool.Any): boolean =>
+  LINEAGE_PROPAGATING_TOOLS.has(tool.name) || tool.name === "t3_pending_request";
+
 const unavailable = () =>
   new OrchestratorMcpFailure({
     code: "orchestration_error",
