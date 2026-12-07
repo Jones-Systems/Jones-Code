@@ -88,8 +88,9 @@ const unexpectedCorePort = () =>
 /** The core's remote command ports; no call in this file reaches a linked peer. */
 const unusedCorePorts: Pick<
   Orchestrator.OrchestratorV2Shape,
-  "remoteSendReceipts" | "followUpCommandOwner"
+  "remoteSendReceipts" | "followUpCommandOwner" | "recoverUsageLimitObligations"
 > = {
+  recoverUsageLimitObligations: Effect.void,
   remoteSendReceipts: {
     available: Effect.succeed(false),
     lookup: unexpectedCorePort,

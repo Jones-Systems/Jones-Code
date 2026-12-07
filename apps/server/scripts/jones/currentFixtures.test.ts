@@ -287,6 +287,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 187, name: "AccountRoutingPolicies" },
           { id: 188, name: "AccountRoutingProvenance" },
           { id: 189, name: "DispatcherFailover" },
+          { id: 190, name: "UsageLimitRecovery" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

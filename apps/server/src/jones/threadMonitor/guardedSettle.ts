@@ -8,6 +8,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type { ProjectionStoreV2Shape } from "../../orchestration-v2/ProjectionStore.ts";
 import type { RecordedThreadProjection } from "../../orchestration-v2/RecordedTypes.ts";
+import { usageLimitSettlementBlockerMessage } from "../orchestration/SelfSettlement.ts";
 
 const fields = [
   "runs",
@@ -102,11 +103,14 @@ export function monitorSettlementBlocker(
 
 /** Called only inside the orchestrator's existing thread dispatch lock, before settle effects. */
 export const readMonitorSettlementBlocker = Effect.fn("ThreadMonitor.readSettlementBlocker")(
-  function* (
+  function* <E = never>(
     store: Pick<ProjectionStoreV2Shape, "getThreadRecords">,
     threadId: ThreadId,
     expectedUpdatedAt: string,
+    readUsageLimitRecoveryReason?: (threadId: ThreadId) => Effect.Effect<string | null, E>,
   ) {
+    const rootRecovery = yield* readUsageLimitRecoveryReason?.(threadId) ?? Effect.succeed(null);
+    if (rootRecovery !== null) return { usageLimitRecoveryReason: rootRecovery };
     const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
     const dependencies = Option.isSome(sql)
       ? makeDependencyStore(sql.value, makeJonesTablePresence(sql.value))
@@ -145,6 +149,10 @@ export const readMonitorSettlementBlocker = Effect.fn("ThreadMonitor.readSettlem
         child.thread.lineage.parentThreadId !== task.threadId
       )
         return "unavailable" as const;
+      const childRecovery = yield* (
+        readUsageLimitRecoveryReason?.(task.childThreadId) ?? Effect.succeed(null)
+      );
+      if (childRecovery !== null) return { usageLimitRecoveryReason: childRecovery };
       if (monitorSettlementBlocker(child) !== null) return "child" as const;
       // Unsettled children can receive independent automatic work outside the parent's lock.
       // Require their settled lifecycle boundary rather than promising a cross-thread transaction.
@@ -163,7 +171,7 @@ export const readMonitorSettlementBlocker = Effect.fn("ThreadMonitor.readSettlem
   },
 );
 
-export const monitorSettlementBlockerMessage: Record<MonitorSettlementBlocker, string> = {
+const blockerMessages: Record<MonitorSettlementBlocker, string> = {
   dependency:
     "Thread or descendant is waiting on an explicit result. Stop or release before settling.",
   stale: "Thread changed after the monitor snapshot. Refresh before settling.",
@@ -176,3 +184,10 @@ export const monitorSettlementBlockerMessage: Record<MonitorSettlementBlocker, s
   child: "Thread has unfinished child or delegated work.",
   unavailable: "Complete child-work coverage is unavailable. Manage this thread in Jones Code.",
 };
+
+export const monitorSettlementBlockerMessage = (
+  blocker: MonitorSettlementBlocker | { readonly usageLimitRecoveryReason: string },
+): string =>
+  typeof blocker === "string"
+    ? blockerMessages[blocker]
+    : usageLimitSettlementBlockerMessage(blocker.usageLimitRecoveryReason);

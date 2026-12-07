@@ -16,6 +16,7 @@ import {
   UnattendedStartAdmission,
 } from "../jones/provider/UnattendedStartAdmission.ts";
 import { continuityAdmissionRefusal } from "../jones/goals/continuity/admission.ts";
+import { makeUsageLimitRecoveryStore } from "../jones/usageLimitRecovery/Store.ts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
@@ -208,6 +209,7 @@ export const make = Effect.gen(function* () {
   const unattendedAdmission = yield* Effect.serviceOption(UnattendedStartAdmission);
   const preparedCheckout = yield* Effect.serviceOption(PreparedStartCheckout);
   const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const usageRecovery = Option.isSome(sql) ? makeUsageLimitRecoveryStore(sql.value) : undefined;
   const orchestrator = yield* Effect.serviceOption(OrchestratorV2);
   const proveOriginalUnsent =
     Option.isSome(receipts) && Option.isSome(existingAdmission)
@@ -552,22 +554,37 @@ export const make = Effect.gen(function* () {
           .map((message) => message.id),
       );
       // Only an original durable no-effect certificate can keep input eligible for replay.
+      const durableRecoverySuccessors = new Set<string>();
+      if (usageRecovery !== undefined) {
+        for (const run of runs) {
+          const owner = yield* usageRecovery.getForSuccessor(run.threadId, run.id);
+          if (owner !== null) durableRecoverySuccessors.add(run.id);
+        }
+      }
       const retryableRuns = yield* Effect.filter(
-        startCandidates.filter((run) => retryableMessageIds.has(run.userMessageId)),
+        startCandidates.filter(
+          (run) =>
+            retryableMessageIds.has(run.userMessageId) && !durableRecoverySuccessors.has(run.id),
+        ),
         (run) => certifiedUnsent(projection, run),
       );
       const resentRuns: Array<OrchestrationV2ThreadProjection["runs"][number]> = [];
       const resends: Array<EffectOutbox.PendingOrchestrationEffectV2> = [];
-      for (const run of continueAfterRestart ? startCandidates : []) {
+      for (const run of startCandidates) {
         const message = queuedMessages.find((candidate) => candidate.id === run.userMessageId);
+        const durable = durableRecoverySuccessors.has(run.id);
         if (
+          (durable && trigger !== "startup") ||
+          (!continueAfterRestart && !durable) ||
           message === undefined ||
-          retryableMessageIds.has(message.id) ||
+          (!durable && retryableMessageIds.has(message.id)) ||
           message.notification !== undefined ||
           message.delegatedCompletion !== undefined ||
-          (message.scheduledTaskId === undefined && message.creationSource !== "mcp") ||
+          (!durable && message.scheduledTaskId === undefined && message.creationSource !== "mcp") ||
           restartContinuationBlocked(projection, run, now, false) ||
-          !(yield* certifiedUnsent(projection, run, message, checkedCheckouts?.get(run.id))) ||
+          !(yield* durable
+            ? certifiedUnsent(projection, run)
+            : certifiedUnsent(projection, run, message, checkedCheckouts?.get(run.id))) ||
           (yield* restartStopRequested(projections.getThreadRecords, projection.thread, run).pipe(
             Effect.mapError(
               (cause) =>
@@ -686,7 +703,11 @@ export const make = Effect.gen(function* () {
         });
       }
       const unsentResumeRunIds = (yield* Effect.filter(
-        runs.filter((run) => run.usageLimitContinuationOfRunId !== undefined),
+        runs.filter(
+          (run) =>
+            run.usageLimitContinuationOfRunId !== undefined &&
+            !durableRecoverySuccessors.has(run.id),
+        ),
         (run) => certifiedUnsent(projection, run),
       )).map((run) => run.id);
       const limitRecovery = projection.thread.limitRecovery;
@@ -1097,12 +1118,16 @@ export const make = Effect.gen(function* () {
           },
         });
       }
-      const continuationRun =
+      const restartCandidate =
         continueAfterRestart && trigger === "startup"
           ? restartContinuationRun(
               { ...projection, providerSessions: sessionsLiveAtStart(projection, stoppedThisPass) },
               now,
             )
+          : undefined;
+      const continuationRun =
+        restartCandidate !== undefined && !durableRecoverySuccessors.has(restartCandidate.id)
+          ? restartCandidate
           : undefined;
       let processLossCount = 1;
       // Normal upgrades must not exhaust an unfinished turn's crash allowance.

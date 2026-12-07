@@ -37,6 +37,15 @@ it.effect(
           duties: { outgoing: 0, owed: 0 },
         });
       assert.equal(decide(), "settle");
+      assert.equal(
+        terminalDisposition({
+          projection,
+          acceptedAt: Fixture.time,
+          duties: { outgoing: 0, owed: 0 },
+          usageLimitRecoveryReason: "unknown_reset",
+        }),
+        "hold",
+      );
       assert.equal(decide({ ...projection, runs: [{ ...original, status: "waiting" }] }), "ignore");
       const following = f.run("automatic-following", f.receiver.id, "queued", 2);
       const wake = {

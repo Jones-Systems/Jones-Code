@@ -3592,6 +3592,9 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
           now,
         });
         const childRun = (yield* orchestrator.getThreadProjection(child.childThreadId)).runs[0]!;
+        const childRootNodeId = NodeId.make("node:limit-resume-child:root");
+        const childProviderThreadId = ProviderThreadId.make("provider-thread:limit-resume-child");
+        const childAttemptId = RunAttemptId.make("attempt:limit-resume-child");
         yield* eventSink.write({
           commandId: reconcileCommandId("limit-resume-child-limited"),
           events: [
@@ -3601,7 +3604,34 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
               threadId: child.childThreadId,
               runId: childRun.id,
               occurredAt: now,
-              payload: { ...childRun, status: "failed", completedAt: now },
+              payload: {
+                ...childRun,
+                rootNodeId: childRootNodeId,
+                providerThreadId: childProviderThreadId,
+                activeAttemptId: childAttemptId,
+                status: "failed",
+                completedAt: now,
+              },
+            },
+            {
+              id: EventId.make("event:limit-resume-child-attempt-failed"),
+              type: "run-attempt.updated",
+              threadId: child.childThreadId,
+              runId: childRun.id,
+              occurredAt: now,
+              payload: {
+                id: childAttemptId,
+                runId: childRun.id,
+                attemptOrdinal: 1,
+                rootNodeId: childRootNodeId,
+                providerInstanceId: childRun.providerInstanceId,
+                providerThreadId: childProviderThreadId,
+                providerTurnId: null,
+                reason: "initial",
+                status: "failed",
+                startedAt: now,
+                completedAt: now,
+              },
             },
             {
               id: EventId.make("event:limit-resume-child-error"),
@@ -3613,8 +3643,8 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer), { buildPerT
                 type: "error",
                 threadId: child.childThreadId,
                 runId: childRun.id,
-                nodeId: childRun.rootNodeId,
-                providerThreadId: null,
+                nodeId: childRootNodeId,
+                providerThreadId: childProviderThreadId,
                 providerTurnId: null,
                 nativeItemRef: null,
                 parentItemId: null,
