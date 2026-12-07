@@ -28,7 +28,8 @@ import { AsyncResult } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react-native";
 import { use, useState } from "react";
 import { Keyboard, Modal, Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
-import { useKeyboardState } from "react-native-keyboard-controller";
+import { useKeyboardState, useReanimatedKeyboardAnimation } from "react-native-keyboard-controller";
+import Animated, { useAnimatedStyle } from "react-native-reanimated";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
@@ -566,6 +567,9 @@ export function MobileOrchestratorScreen() {
           onSelect={selectTab}
         />
       </View>
+      {composerVisible && Platform.OS === "ios" && !Platform.isPad ? (
+        <OrchestratorKeyboardBackdrop />
+      ) : null}
       {picker ? (
         <RoutingThreadPicker
           threads={threads.filter((thread) => permitted.has(thread.environmentId))}
@@ -626,6 +630,23 @@ function BackToSavedDispatcher(props: { readonly onPress: () => void }) {
         if (afterEditorFlush) afterEditorFlush(props.onPress);
         else props.onPress();
       }}
+    />
+  );
+}
+
+function OrchestratorKeyboardBackdrop() {
+  // The dock rises with this same height. Cover only the part behind the translucent keyboard
+  // so the controls still in view keep their usual position and touch behavior.
+  const { height } = useReanimatedKeyboardAnimation();
+  const style = useAnimatedStyle(() => ({ height: Math.max(0, -height.value) }));
+
+  return (
+    <Animated.View
+      testID="orchestrator-keyboard-backdrop"
+      className="absolute inset-x-0 bottom-0 bg-screen"
+      style={style}
+      pointerEvents="none"
+      accessible={false}
     />
   );
 }

@@ -32,6 +32,7 @@ import {
   act,
   createContext,
   type ComponentProps,
+  type CSSProperties,
   useContext,
   useImperativeHandle,
   useState,
@@ -143,12 +144,17 @@ const mocks = vi.hoisted(() => ({
   outbox: {} as Record<string, readonly QueuedThreadMessage[]>,
 
   keyboardShowing: false,
+  keyboardTranslation: 0,
   screenFocused: true,
   drag: undefined as (() => void) | undefined,
   swipeEnd: undefined as SwipeEnd | undefined,
   dismissModal: undefined as (() => void) | undefined,
 }));
-const screenState = createContext({ keyboardShowing: false, screenFocused: true });
+const screenState = createContext({
+  keyboardShowing: false,
+  keyboardTranslation: 0,
+  screenFocused: true,
+});
 const navigationState = createContext<NavigationState | undefined>(undefined);
 const fallbackAction = vi.hoisted(() => ({
   confirm: vi.fn<(request: { onConfirm: () => void }) => void>(),
@@ -286,9 +292,31 @@ vi.mock("react-native", () => ({
   useWindowDimensions: () => ({ height: 667 }),
 }));
 vi.mock("react-native-reanimated", () => ({
-  default: { View: Host },
+  default: {
+    View: ({
+      children,
+      className,
+      pointerEvents,
+      style,
+      testID,
+    }: {
+      children?: ReactNode;
+      className?: string;
+      pointerEvents?: CSSProperties["pointerEvents"];
+      style?: CSSProperties | readonly CSSProperties[];
+      testID?: string;
+    }) => (
+      <div
+        className={className}
+        data-testid={testID}
+        style={{ ...Object.assign({}, ...(Array.isArray(style) ? style : [style])), pointerEvents }}
+      >
+        {children}
+      </div>
+    ),
+  },
   FadeIn: { duration: () => undefined },
-  useAnimatedStyle: () => ({}),
+  useAnimatedStyle: (style: () => CSSProperties) => style(),
   useReducedMotion: () => true,
 }));
 vi.mock("react-native-gesture-handler", () => ({
@@ -329,7 +357,9 @@ vi.mock("react-native-gesture-handler", () => ({
 vi.mock("react-native-keyboard-controller", () => ({
   KeyboardAvoidingView: Host,
   useKeyboardState: () => (useContext(screenState).keyboardShowing ? 320 : 0),
-  useReanimatedKeyboardAnimation: () => ({ height: { value: 0 } }),
+  useReanimatedKeyboardAnimation: () => ({
+    height: { value: useContext(screenState).keyboardTranslation },
+  }),
 }));
 vi.mock("../../features/keyboard/useSoftKeyboardShowing", () => ({
   useSoftKeyboardShowing: () => useContext(screenState).keyboardShowing,
@@ -906,6 +936,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
   mocks.keyboardShowing = false;
+  mocks.keyboardTranslation = 0;
   mocks.screenFocused = true;
   mocks.pendingInput = null;
   mocks.completedThread = null;
@@ -978,6 +1009,7 @@ function mountScreen() {
             <screenState.Provider
               value={{
                 keyboardShowing: mocks.keyboardShowing,
+                keyboardTranslation: mocks.keyboardTranslation,
                 screenFocused: top ? top.name === "Home" : mocks.screenFocused,
               }}
             >
@@ -1101,6 +1133,35 @@ describe("dispatcher preamble in the composer", () => {
 });
 
 describe("Orchestrator keyboard dismissal", () => {
+  it("covers the portion behind the keyboard with the screen color throughout the animation", () => {
+    using screen = mountScreen();
+    const backdrop = () =>
+      screen.container.querySelector<HTMLElement>('[data-testid="orchestrator-keyboard-backdrop"]');
+    expect(backdrop()?.style.height).toBe("0px");
+
+    mocks.keyboardShowing = true;
+    mocks.keyboardTranslation = -320;
+    screen.render();
+    expect(backdrop()?.style.height).toBe("320px");
+    expect(backdrop()?.style.pointerEvents).toBe("none");
+    expect(backdrop()?.classList.contains("bg-screen")).toBe(true);
+    expect(screen.hide()).not.toBeNull();
+
+    mocks.keyboardShowing = false;
+    mocks.keyboardTranslation = -128;
+    screen.render();
+    expect(backdrop()?.style.height).toBe("128px");
+
+    mocks.keyboardTranslation = 0;
+    screen.render();
+    expect(backdrop()?.style.height).toBe("0px");
+    expect(screen.hide()).toBeNull();
+    expect(button(screen.container, "Composer")).not.toBeNull();
+
+    screen.render(false);
+    expect(backdrop()).toBeNull();
+  });
+
   it("shows Hide keyboard on editor focus and keeps both Send buttons disabled for an empty draft", () => {
     using screen = mountScreen();
     expect(screen.hide()).toBeNull();
