@@ -226,7 +226,8 @@ export function DispatcherFailureRecovery(
     group.nodes.push(node);
     groups.set(key, group);
   }
-  for (const [scopeKey, { environmentId, threadId, answers, records, receipt, target }] of scopes) {
+  for (const entry of scopes) {
+    const [scopeKey, { environmentId, threadId, answers, records, receipt, target }] = entry;
     const { shell, state } = observed.get(scopeKey) ?? {
       shell: null,
       state: EMPTY_ENVIRONMENT_THREAD_STATE,
