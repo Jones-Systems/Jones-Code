@@ -6,7 +6,9 @@ import {
   RunId,
   ThreadId,
   TurnItemId,
+  type ChatAttachment,
   type OrchestrationV2TurnItem,
+  type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import * as DateTime from "effect/DateTime";
@@ -25,10 +27,12 @@ import { answerNoticeKey, type AnswerRecord } from "./answerNotices";
 import { DispatcherReceipt } from "./DispatcherReceipt";
 import { orchestratorRequest } from "./draft";
 import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
+import { recentOrchestratorReceipt } from "./receipts";
 import { useOrchestratorAnswers } from "./useOrchestratorAnswers";
 
 const mocks = vi.hoisted(() => ({
   persisted: null as StoredPreferencesJson | null,
+  baseFontSize: 16,
   openThread: vi.fn(),
   resolveThreadLink: vi.fn(),
   openWeb: vi.fn(),
@@ -65,7 +69,19 @@ vi.mock("react-native", () => ({
       </section>
     ) : null;
   },
-  View: Host,
+  View: ({
+    children,
+    style,
+    className,
+  }: {
+    children: ReactNode;
+    style?: React.CSSProperties;
+    className?: string;
+  }) => (
+    <div style={style} className={className}>
+      {children}
+    </div>
+  ),
   Pressable: ({
     children,
     onPress,
@@ -143,15 +159,19 @@ vi.mock("../../components/ui/AppText", () => ({
   AppText: ({
     children,
     numberOfLines,
+    className,
     accessibilityRole,
     style,
   }: {
     children: ReactNode;
     numberOfLines?: number;
+    className?: string;
     accessibilityRole?: string;
     style?: React.CSSProperties;
   }) => (
     <span
+      className={className}
+      style={style}
       data-foreground={style?.color}
       data-number-of-lines={numberOfLines}
       data-role={accessibilityRole}
@@ -187,6 +207,9 @@ vi.mock("../../components/ui/ScreenScrollView", () => ({
 }));
 vi.mock("../../components/ui/useControlTheme", () => ({
   useControlTheme: () => ({ colors: { "--color-screen": "#101010" } }),
+}));
+vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ appearance: { baseFontSize: mocks.baseFontSize } }),
 }));
 vi.mock("../../features/files/FileMarkdownPreview", () => ({
   useMarkdownPreviewStyles: () => ({ nativeTextStyle: {} }),
@@ -266,7 +289,9 @@ const request = {
   createdAt: at,
   updatedAt: at,
   streaming: false,
-  attachments: [{ name: "report [1].png" }],
+  attachments: [
+    { type: "image", id: "report", name: "report [1].png", mimeType: "image/png", sizeBytes: 42 },
+  ] as readonly ChatAttachment[],
   text: orchestratorRequest(sentMessage, "request-id"),
 };
 const threadHref = "t3-thread://v2/laptop/research";
@@ -344,24 +369,42 @@ const steeredProjection = {
   turnItems: [routedItem],
 };
 
-function Status({ latestSubmitted }: { latestSubmitted: MessageId }) {
+function Status({
+  latestSubmitted,
+  canReadOriginal,
+}: {
+  latestSubmitted: MessageId;
+  canReadOriginal: boolean;
+}) {
   const { notices, dismiss } = useOrchestratorAnswers(dispatcher);
+  const detail = projection as unknown as OrchestrationV2ThreadProjection;
+  const receipt = recentOrchestratorReceipt(
+    dispatcher.environmentId,
+    detail,
+    latestSubmitted,
+    "request",
+  );
   return (
     <>
       {notices.map((answer) => (
         <OrchestratorAnswerNotice
           key={answerNoticeKey(answer)}
           answer={answer}
+          canReadOriginal={canReadOriginal}
           replyEnabled
           onReply={mocks.reply}
           onDismiss={() => dismiss(answer)}
         />
       ))}
-      <DispatcherReceipt
-        thread={thread}
-        latestSubmitted={latestSubmitted}
-        onOpenDispatcher={() => {}}
-      />
+      {receipt ? (
+        <DispatcherReceipt
+          thread={thread}
+          latestSubmitted={latestSubmitted}
+          receipt={receipt}
+          projection={detail}
+          onOpenDispatcher={() => {}}
+        />
+      ) : null}
     </>
   );
 }
@@ -376,11 +419,11 @@ function mount() {
   root = createRoot(container);
 }
 
-async function renderStatus(latestSubmitted = request.id) {
+async function renderStatus(latestSubmitted = request.id, canReadOriginal = true) {
   await act(async () =>
     root.render(
       <RegistryContext.Provider value={registry}>
-        <Status latestSubmitted={latestSubmitted} />
+        <Status latestSubmitted={latestSubmitted} canReadOriginal={canReadOriginal} />
       </RegistryContext.Provider>,
     ),
   );
@@ -409,6 +452,7 @@ describe("Orchestrator answer and dispatcher status", () => {
   beforeEach(() => {
     projection = completed;
     mocks.persisted = null;
+    mocks.baseFontSize = 16;
     mocks.resolveThreadLink.mockReset().mockReturnValue(destination);
     mocks.openThread.mockClear();
     mocks.openWeb.mockClear();
@@ -427,11 +471,110 @@ describe("Orchestrator answer and dispatcher status", () => {
     vi.unstubAllGlobals();
   });
 
+  it("uses the subject-first layout and scales the primary original text beneath the Answer", async () => {
+    projection = { ...completed, turnItems: [routedItem] };
+    await renderStatus();
+    const answer = container.querySelector('[aria-label="Open the full answer"]');
+    const sent = container.querySelector('[aria-label="Dispatcher sent"]');
+    const subject = answer?.firstElementChild?.textContent;
+    expect(subject).toMatch(/^#[A-F0-9]{4} · Find the full build results/);
+    expect(sent?.firstElementChild?.textContent).toBe(subject);
+    expect((answer?.parentElement as HTMLElement | null)?.style.borderLeftColor).toBeTruthy();
+    expect((sent?.parentElement as HTMLElement | null)?.style.borderLeftColor).toBe(
+      (answer?.parentElement as HTMLElement | null)?.style.borderLeftColor,
+    );
+
+    await click("Open the full answer");
+    const sheet = container.querySelector('[role="dialog"]')!;
+    const scroll = sheet.querySelector("[data-scroll-content]")!;
+    const title = sheet.querySelector<HTMLElement>('[data-role="header"]');
+    expect(title?.style.fontSize).toBe("21px");
+    expect(sheet.querySelector('[role="tablist"], [role="tab"]')).toBeNull();
+    expect(scroll.querySelector("pre")?.textContent).toBe(markdown);
+    expect(scroll.textContent).not.toContain(sentMessage);
+    expect(scroll.querySelector(".h-px.bg-foreground-muted")).not.toBeNull();
+
+    await click("Original request");
+    const original = [...scroll.querySelectorAll("span")].find(
+      ({ textContent }) => textContent === sentMessage,
+    );
+    expect(original?.className).toBe("text-foreground");
+    expect(original?.style.fontSize).toBe("16px");
+    expect(scroll.textContent?.indexOf(markdown)).toBeLessThan(
+      scroll.textContent?.indexOf(sentMessage) ?? 0,
+    );
+
+    mocks.baseFontSize = 20;
+    await renderStatus();
+    expect(original?.style.fontSize).toBe("20px");
+    expect(original?.style.lineHeight).toBe("29");
+    expect(title?.style.fontSize).toBe("26px");
+    await click("Original request");
+    expect(scroll.textContent).not.toContain(sentMessage);
+    expect(scroll.querySelector("pre")?.textContent).toBe(markdown);
+  });
+
+  it("keeps an unauthorized original unavailable", async () => {
+    await renderStatus(request.id, false);
+    await click("Open the full answer");
+    await click("Original request");
+    const sheet = container.querySelector('[role="dialog"]');
+    expect(sheet?.textContent).toContain("Original request unavailable.");
+    expect(sheet?.textContent).not.toContain(sentMessage);
+  });
+
+  it("shows attachment names with the verified empty body after the original leaves the projection", async () => {
+    const attachment = {
+      type: "image",
+      id: "image",
+      name: "build.png",
+      mimeType: "image/png",
+      sizeBytes: 42,
+    } as const;
+    projection = {
+      ...completed,
+      messages: [
+        { ...request, text: orchestratorRequest("", "request-id"), attachments: [attachment] },
+        response,
+      ],
+    };
+    await renderStatus();
+    expect(saved()).toContainEqual(
+      expect.objectContaining({ kind: "answer", sourceMessageId: request.id }),
+    );
+    const persisted = mocks.persisted!;
+    mocks.persisted = {
+      ...persisted,
+      payload: JSON.stringify({
+        ...JSON.parse(persisted.payload),
+        mobileDispatcherRecoveries: [
+          {
+            ...dispatcher,
+            messageId: request.id,
+            routingRequestId: "request-id",
+            text: "",
+            attachmentNames: [attachment.name],
+            attachmentIds: [attachment.id],
+          },
+        ],
+      }),
+    };
+    projection = { ...completed, messages: [response] };
+    await restart();
+    await click("Open the full answer");
+    await click("Original request");
+    const sheet = container.querySelector('[role="dialog"]');
+    expect(sheet?.textContent).toContain("Attachments without a message.");
+    expect(sheet?.textContent).toContain("Attachments: build.png");
+  });
+
   it("opens a confirmed sent notification with the exact original text and a verified scoped link", async () => {
     projection = { ...completed, turnItems: [routedItem] };
     await renderStatus();
     expect(container.textContent).not.toContain(sentMessage);
-    const sentLabel = container.querySelector<HTMLElement>('[aria-label="Dispatcher sent"] span');
+    const sentLabel = container.querySelector<HTMLElement>(
+      '[aria-label="Dispatcher sent"] span[data-foreground]',
+    );
     const color = sentLabel?.dataset.foreground ?? "";
     expect(themeColorContrastRatio(color, "#101010")).toBeGreaterThanOrEqual(4.5);
     await click("Dispatcher sent");

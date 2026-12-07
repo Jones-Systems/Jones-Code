@@ -13,6 +13,8 @@ import type { DispatcherIssue, DispatcherNoticeRequest } from "./dispatcherNotic
 import { OrchestratorMessageSheet } from "./OrchestratorMessageSheet";
 import { OrchestratorNotification } from "./OrchestratorNotification";
 import { OrchestratorRecoveryNotice, type RecoveryAction } from "./OrchestratorRecoveryNotice";
+import { RequestIdentityCue, requestAccentRail } from "./RequestCardHeading";
+import type { RequestIdentity } from "./requestIdentity";
 
 export function dispatcherIssueTitle(
   issue: DispatcherIssue,
@@ -77,6 +79,7 @@ const escapeMarkdown = (text: string) =>
 
 export function DispatcherRequestNotice(props: {
   readonly request?: DispatcherNoticeRequest | undefined;
+  readonly identity?: RequestIdentity | undefined;
   readonly environmentId: EnvironmentId;
   readonly title: string;
   readonly subtitle?: string | undefined;
@@ -144,11 +147,13 @@ export function DispatcherRequestNotice(props: {
         <OrchestratorNotification
           notice={{ ...props.request, kind: props.notification }}
           onOpen={openDetails}
+          identity={props.identity}
         />
       ) : null}
       {props.tile ? (
         <OrchestratorRecoveryNotice
           title={title}
+          accentRail={requestAccentRail(props.identity)}
           heading={
             <Pressable
               accessibilityRole="button"
@@ -157,16 +162,21 @@ export function DispatcherRequestNotice(props: {
               className="min-h-11 flex-row items-center gap-2 active:opacity-70"
               onPress={openDetails}
             >
-              <Text
-                accessibilityLiveRegion="polite"
-                className={
-                  props.detail
-                    ? "flex-1 font-t3-medium text-danger-foreground"
-                    : "flex-1 font-t3-medium text-foreground"
-                }
-              >
-                {title}
-              </Text>
+              <View className="min-w-0 flex-1">
+                {props.identity ? <RequestIdentityCue identity={props.identity} /> : null}
+                <Text
+                  accessibilityLiveRegion="polite"
+                  className={
+                    props.detail
+                      ? "font-t3-medium text-danger-foreground"
+                      : props.identity
+                        ? "text-sm text-foreground-muted"
+                        : "font-t3-medium text-foreground"
+                  }
+                >
+                  {title}
+                </Text>
+              </View>
               <SymbolView
                 name="chevron.right"
                 size={12}

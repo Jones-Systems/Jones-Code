@@ -1,15 +1,22 @@
+import { useAtomValue } from "@effect/atom-react";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { useGT } from "gt-react-native";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/reactivity";
+import { useGT, useMessages } from "gt-react-native";
 import { use, useState } from "react";
 import { Keyboard, Platform, Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { useThreadShell } from "../../state/entities";
+import { mobilePreferencesAtom } from "../../state/preferences";
+import { useEnvironmentThread } from "../../state/threads";
 import { answerNoticeKey, type AnswerNotice } from "./answerNotices";
 import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
 import { ANSWER_REPLY_EXCERPT_LIMIT, type AnswerReply } from "./draft";
 import { OrchestratorMessageSheet } from "./OrchestratorMessageSheet";
+import { RequestCardHeading, requestAccentRail } from "./RequestCardHeading";
+import { resolveRequestIdentity } from "./requestIdentity";
 
 import { DismissibleOrchestratorNotice } from "./DismissibleOrchestratorNotice";
 import { OrchestratorNotification } from "./OrchestratorNotification";
@@ -20,12 +27,14 @@ export function OrchestratorAnswerNotice(props: {
   readonly onReply: (reply: AnswerReply) => void;
   readonly replyEnabled: boolean;
   readonly composerVisible?: boolean;
+  readonly canReadOriginal: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const [open, setOpen] = useState(false);
   const [pendingReply, setPendingReply] = useState<AnswerReply | null>(null);
   const afterEditorFlush = use(OrchestratorDraftSwitchContext);
-  const { answer, onDismiss } = props;
+  const { answer, canReadOriginal, onDismiss } = props;
   const dispatcher = {
     environmentId: EnvironmentId.make(answer.environmentId),
     threadId: ThreadId.make(answer.threadId),
@@ -33,6 +42,32 @@ export function OrchestratorAnswerNotice(props: {
   const origin = answer.direct ? undefined : answer.origin;
   const dispatcherShell = useThreadShell(dispatcher);
   const originShell = useThreadShell(origin ?? null);
+  const detail = useEnvironmentThread(
+    canReadOriginal ? dispatcher.environmentId : null,
+    canReadOriginal ? dispatcher.threadId : null,
+  );
+  const projection = Option.getOrUndefined(detail.data);
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const recoveries = AsyncResult.isSuccess(preferences)
+    ? preferences.value.mobileDispatcherRecoveries
+    : undefined;
+  const projectionThreadId = projection?.thread.id;
+  const projectionMessages = projection?.messages;
+  const threadError = detail.error?._tag;
+  const missingOrSameProjection =
+    projectionThreadId === undefined || projectionThreadId === dispatcher.threadId;
+  const authorized =
+    canReadOriginal &&
+    missingOrSameProjection &&
+    detail.status !== "deleted" &&
+    threadError !== "Some";
+  const identity = resolveRequestIdentity(
+    answer,
+    authorized && (projectionThreadId || dispatcherShell)
+      ? { ...dispatcher, messages: projectionMessages, recoveries }
+      : undefined,
+    m,
+  );
   const verifiedTitle =
     originShell?.title.trim() ||
     origin?.title.trim() ||
@@ -83,6 +118,7 @@ export function OrchestratorAnswerNotice(props: {
         dismissLabel={dismissLabel}
         onDismiss={onDismiss}
         card
+        accentRail={requestAccentRail(identity)}
       >
         {(closeSwipe) => (
           <Pressable
@@ -94,13 +130,10 @@ export function OrchestratorAnswerNotice(props: {
               openAnswer();
             }}
           >
-            <Text
-              accessibilityLiveRegion="polite"
-              className="font-t3-medium text-foreground"
-              numberOfLines={1}
-            >
-              {verifiedTitle ? gt`Answer · ${{ title: verifiedTitle }}` : title}
-            </Text>
+            <RequestCardHeading
+              identity={identity}
+              status={verifiedTitle ? gt`Answer · ${{ title: verifiedTitle }}` : title}
+            />
             {excerpt ? (
               <Text className="text-sm text-foreground-muted" numberOfLines={2}>
                 {excerpt}
@@ -113,6 +146,7 @@ export function OrchestratorAnswerNotice(props: {
         <OrchestratorMessageSheet
           title={title}
           markdown={answer.markdown}
+          original={identity}
           environmentId={dispatcher.environmentId}
           visible={props.composerVisible !== false && pendingReply === null}
           onClose={() => setOpen(false)}

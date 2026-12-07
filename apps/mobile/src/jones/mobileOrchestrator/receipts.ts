@@ -401,6 +401,7 @@ export function recentOrchestratorReceipt(
   projection: OrchestrationV2ThreadProjection | undefined,
   messageId: OrchestrationV2ThreadProjection["messages"][number]["id"] | null,
   selection: "attempt" | "request" = "attempt",
+  exactRequestId?: string,
 ) {
   if (!projection) return null;
   const belongsToDispatcher = (message: OrchestrationV2ThreadProjection["messages"][number]) =>
@@ -413,7 +414,7 @@ export function recentOrchestratorReceipt(
           (message) => message.id === messageId && belongsToDispatcher(message),
         )
       : undefined;
-  const requestId = original && readOrchestratorRequest(original.text)?.id;
+  const requestId = exactRequestId ?? (original && readOrchestratorRequest(original.text)?.id);
   for (let index = projection.messages.length - 1; index >= 0; index--) {
     const message = projection.messages[index];
     if (

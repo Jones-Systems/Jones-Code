@@ -54,6 +54,7 @@ export async function storeOrchestratorRequest(
     binding?.environmentId !== reply?.environmentId ||
     binding?.threadId !== reply?.threadId ||
     binding?.requestId !== reply?.requestId ||
+    binding?.matchingVariant !== reply?.matchingVariant ||
     binding?.originTitle !== reply?.originTitle ||
     binding?.origin?.environmentId !== reply?.origin?.environmentId ||
     binding?.origin?.threadId !== reply?.origin?.threadId ||

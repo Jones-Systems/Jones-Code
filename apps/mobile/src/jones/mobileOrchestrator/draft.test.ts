@@ -45,6 +45,7 @@ describe("mobile dispatcher envelope", () => {
     expect(request.startsWith(prefix)).toBe(true);
     expect(request.slice(request.indexOf("\n\n"))).toBe(`\n\n${ownerText}`);
     expect(request).toContain("## Jones mobile answer v1: original-id");
+    expect(request).toContain("short lead-in, then use concise Markdown bullet points");
     expect(request).toContain("explicit owner request for an answer");
     expect(request).toContain("awaitResult: true");
     expect(request).toContain("t3_thread_request_fulfill");
@@ -81,6 +82,7 @@ describe("mobile dispatcher envelope", () => {
       expect(readOrchestratorAnswerReply(request)).toEqual(reply);
       expect(readOrchestratorRequest(request)).toEqual({ id: "original-id", text: ownerText });
       expect(request).toContain("## Jones mobile answer v1: original-id");
+      expect(request).toContain("short lead-in, then use concise Markdown bullet points");
     },
   );
 

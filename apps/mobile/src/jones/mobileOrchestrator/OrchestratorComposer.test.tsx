@@ -376,6 +376,9 @@ vi.mock("@legendapp/list/react-native", () => ({ LegendList: Host }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaProvider: Host, SafeAreaView: Host }));
 vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () => ({
+  useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 } }),
+}));
 vi.mock("../../components/ui/AppText", () => ({
   AppText: ({ className, children }: { className?: string; children?: ReactNode }) => (
     <span className={className}>{children}</span>
@@ -697,7 +700,10 @@ vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => mocks.canOperate,
   useEnvironmentScope: () => mocks.canOperate,
   useEnvironmentScopeDenied: () => false,
-  useEnvironmentsWithScope: () => new Set(),
+  useEnvironmentsWithScope: (_environments: unknown, scope: string) =>
+    new Set(
+      scope === "orchestration:read" ? [target.environmentId, routedTarget.environmentId] : [],
+    ),
 }));
 vi.mock("../../state/thread-composer-error", () => ({
   clearThreadComposerError: vi.fn(),
@@ -1468,7 +1474,9 @@ function dispatcherReceiptFixture(pendingInput: ScopedThreadRef) {
         id: messageId,
         runId,
         role: "user",
+        createdBy: "user",
         creationSource: "mobile",
+        attachments: [],
         text: orchestratorRequest("Route a request", "routing-request"),
         threadId: target.threadId,
       },
@@ -1698,6 +1706,58 @@ describe("direct Orchestrator thread navigation", () => {
 });
 
 describe("Orchestrator answer replies", () => {
+  it("reopens and submits an existing review draft without exposing a layout switch", async () => {
+    const answer = {
+      ...target,
+      kind: "answer",
+      direct: true,
+      requestId: "original-answer-request",
+      title: "Build answer",
+      preview: "Build answer",
+      markdown: "**Passed.**",
+      answeredAt: 1,
+    } satisfies AnswerNotice;
+    const binding = {
+      ...target,
+      requestId: answer.requestId,
+      originTitle: "Dispatcher",
+      excerpt: answer.title,
+    };
+    const tabsBinding = { ...binding, matchingVariant: "tabs" } as const;
+    const tabsKey = answerReplyDraftKey(tabsBinding);
+    mocks.answers = [answer];
+    drafts[draftKey] = { text: "Ordinary draft", attachments: [] };
+    drafts[tabsKey] = {
+      text: "Saved reply",
+      attachments: [],
+      orchestratorAnswerReply: { binding: tabsBinding },
+    };
+    using screen = mountScreen();
+    expect(screen.container.textContent).not.toMatch(/S2 review|Version [AB]/);
+    expect(screen.editor().value).toBe("Ordinary draft");
+    await act(async () => button(screen.container, "Open the full answer")!.click());
+    await act(async () => button(screen.container, "Reply")!.click());
+    await act(async () => mocks.dismissModal?.());
+    expect(screen.editor().value).toBe("Saved reply");
+    await act(async () => screen.sends()[0]!.click());
+    const [submittedKey, , queued] = mocks.storeRequest.mock.calls[0] as [
+      string,
+      string,
+      QueuedThreadMessage,
+    ];
+    expect(submittedKey).toBe(tabsKey);
+    expect(queued).toMatchObject({ ...target, attachments: [] });
+    expect(readOrchestratorRequest(queued.text)).toEqual({
+      id: "fixture-id",
+      text: "Saved reply",
+    });
+    expect(readOrchestratorAnswerReply(queued.text)).toMatchObject({
+      ...binding,
+      matchingVariant: "tabs",
+    });
+    expect(drafts[draftKey]?.text).toBe("Ordinary draft");
+  });
+
   it("switches to the answer's dispatcher and keeps two reply drafts and the ordinary draft apart", async () => {
     const a = {
       ...target,
@@ -2338,6 +2398,111 @@ describe("Dispatcher failure and selection", () => {
     expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("ConnectionsNew", { routeFor: mini });
   });
 
+  it("keeps out-of-order answers directly above their own scoped Dispatcher notifications", async () => {
+    const { origin, run } = currentReceiptRun();
+    const requestId = "same-id";
+    const secondId = "sent-second";
+    const pendingId = "still-working";
+    const sameTitle = "Check the preview";
+    const original = (detail: string) => `${sameTitle}\n\n${detail}`;
+    const entries = [
+      { ...target, requestId, detail: "First request on VPS" },
+      { ...target, requestId: secondId, detail: "Second request on VPS" },
+      { ...target, requestId: pendingId, detail: "Unanswered request" },
+      {
+        environmentId: routedTarget.environmentId,
+        threadId: target.threadId,
+        requestId,
+        detail: "Identical ID on a different environment",
+      },
+      {
+        ...target,
+        threadId: routedTarget.threadId,
+        requestId,
+        detail: "Identical ID on a different thread",
+      },
+    ];
+    const messages = entries
+      .slice(0, 3)
+      .map(({ requestId, detail }, index) =>
+        ownerMessage(index + 1, orchestratorRequest(original(detail), requestId)),
+      );
+    const runs = messages.map((message, index) => ({
+      ...run,
+      id: RunId.make(`paired-run-${index}`),
+      userMessageId: message.id,
+      status: index === 2 ? ("running" as const) : ("completed" as const),
+    }));
+    mocks.origin = {
+      ...origin,
+      messages: messages.map((message, index) => ({ ...message, runId: runs[index]!.id })),
+      runs,
+      turnItems: [],
+      runtimeRequests: [],
+    };
+    mocks.recoveries = entries.map(({ requestId, detail, ...scope }, index) => ({
+      ...scope,
+      messageId: messages[index]?.id ?? MessageId.make(`other-message-${index}`),
+      routingRequestId: requestId,
+      text: original(detail),
+      attachmentNames: [],
+      ...(index === 2
+        ? {}
+        : { terminalStatus: "completed" as const, destinations: [routedTarget] }),
+    }));
+    const makeAnswer = (requestId: string, title: string, answeredAt: number) =>
+      ({
+        ...target,
+        kind: "answer",
+        direct: true,
+        requestId,
+        title,
+        preview: title,
+        markdown: title,
+        answeredAt,
+      }) satisfies AnswerNotice;
+    const laterRequestAnswer = makeAnswer(secondId, "Answer for the second request", 1);
+    const earlierRequestAnswer = makeAnswer(requestId, "Answer for the first request", 2);
+    using screen = mountScreen();
+    const rows = () => [
+      ...screen.container.querySelectorAll<HTMLButtonElement>(
+        '[aria-label="Open the full answer"], [aria-label="Dispatcher sent"], [aria-label="Dispatcher is working"]',
+      ),
+    ];
+    const expectPaired = async (answer: AnswerNotice, detail: string) => {
+      const visible = rows();
+      const index = visible.findIndex((row) => row.textContent?.includes(answer.title));
+      expect(index).toBeGreaterThanOrEqual(0);
+      const dispatcher = visible[index + 1]!;
+      expect(dispatcher.getAttribute("aria-label")).toBe("Dispatcher sent");
+      expect(dispatcher.firstElementChild?.textContent).toBe(
+        visible[index]?.firstElementChild?.textContent,
+      );
+      await act(async () => dispatcher.click());
+      expect(screen.container.querySelector('[role="dialog"]')?.textContent).toContain(
+        original(detail),
+      );
+      screen.click("Close");
+    };
+
+    expect(
+      rows().filter((row) => row.getAttribute("aria-label") === "Dispatcher sent"),
+    ).toHaveLength(4);
+    expect(button(screen.container, "Dispatcher is working")).toBeDefined();
+    mocks.answers = [laterRequestAnswer];
+    screen.render();
+    await expectPaired(laterRequestAnswer, "Second request on VPS");
+
+    mocks.answers = [earlierRequestAnswer, laterRequestAnswer];
+    screen.render();
+    await expectPaired(earlierRequestAnswer, "First request on VPS");
+    await expectPaired(laterRequestAnswer, "Second request on VPS");
+    expect(
+      rows().filter((row) => row.getAttribute("aria-label") === "Dispatcher sent"),
+    ).toHaveLength(4);
+    expect(button(screen.container, "Dispatcher is working")).toBeDefined();
+  });
+
   it("clears an observed local working tile after normal completion and after relaunch", async () => {
     const { origin, run } = currentReceiptRun();
     const message = origin.messages![0]!;
@@ -2525,7 +2690,7 @@ describe("Dispatcher failure and selection", () => {
     mocks.linkedReader = true;
     using screen = mountNavigationScreen();
     const dialog = () => screen.container.querySelector('[role="dialog"]');
-    expect(screen.container.textContent).not.toContain("Route a request");
+    expect(button(screen.container, "Dispatcher sent")?.textContent).toContain("Route a request");
     expect(dialog()).toBeNull();
 
     let finishFlush = () => {};

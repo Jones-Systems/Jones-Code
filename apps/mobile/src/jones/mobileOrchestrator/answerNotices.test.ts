@@ -92,9 +92,60 @@ describe("dispatcher answer notices", () => {
         dispatcherTitle: "VPS dispatcher",
         markdown,
         answeredAt: 2 * 3600_000,
+        sourceMessageId: original.id,
       },
     ]);
     expect(hasDirectAnswer(records, scope)).toBe(true);
+  });
+
+  it.each(["retry primary", "steered secondary"])(
+    "recognizes a %s on the completed run after rehydrating the first request",
+    (delivery) => {
+      const pending = readAnswerRecords(
+        JSON.parse(JSON.stringify(reconcileAnswerRecords([], dispatcher, project([original])))),
+      )!;
+      const nextRun = RunId.make("next-run");
+      const later = { ...original, id: MessageId.make("later"), runId: nextRun };
+      const unrelated = {
+        ...later,
+        id: MessageId.make("unrelated"),
+        text: orchestratorRequest("Find the build results.", "other"),
+      };
+      const run = {
+        ...directRun,
+        id: nextRun,
+        userMessageId: delivery === "retry primary" ? later.id : unrelated.id,
+      };
+      const projected = project([{ ...reply, runId: nextRun }, unrelated, later], [run]);
+      const records = reconcileAnswerRecords(pending, dispatcher, projected);
+      expect(records).toContainEqual(
+        expect.objectContaining({
+          ...scope,
+          kind: "answer",
+          direct: true,
+          sourceMessageId: original.id,
+          markdown,
+        }),
+      );
+      expect(records).toContainEqual(
+        expect.objectContaining({ requestId: "other", kind: "request" }),
+      );
+      expect(hasDirectAnswer(records, scope)).toBe(true);
+      expect(hasDirectAnswer(records, { ...scope, requestId: "other" })).toBe(false);
+    },
+  );
+
+  it("decodes legacy answers without an original message ID", () => {
+    const legacy = {
+      ...scope,
+      kind: "answer",
+      direct: true,
+      title: "Build",
+      preview: "Build",
+      markdown,
+      answeredAt: 123,
+    };
+    expect(readAnswerRecords([legacy])).toEqual([legacy]);
   });
 
   it.each([
@@ -164,7 +215,13 @@ describe("dispatcher answer notices", () => {
       project([newer, wake, wakeReply], [wakeRun]),
     );
     expect(answers).toContainEqual(
-      expect.objectContaining({ ...scope, kind: "answer", direct: false, markdown }),
+      expect.objectContaining({
+        ...scope,
+        kind: "answer",
+        direct: false,
+        sourceMessageId: original.id,
+        markdown,
+      }),
     );
     expect(hasDirectAnswer(answers, scope)).toBe(false);
   });
@@ -195,7 +252,10 @@ describe("dispatcher answer notices", () => {
         { ...reply, id: MessageId.make("later"), text: "A later final reply." },
       ]),
       project([original, { ...reply, threadId: ThreadId.make("other") }]),
-      project([original, reply], [{ ...directRun, userMessageId: MessageId.make("unrelated") }]),
+      project(
+        [{ ...original, runId: RunId.make("other-run") }, reply],
+        [{ ...directRun, userMessageId: MessageId.make("unrelated") }],
+      ),
       project([wake, wakeReply], [{ ...wakeRun, threadId: ThreadId.make("other") }]),
     ]) {
       expect(reconcileAnswerRecords(pending, dispatcher, projection)).toBe(pending);
@@ -253,6 +313,7 @@ describe("dispatcher answer notices", () => {
       kind: "dismissed",
       direct: true,
       dismissedAt: 40 * 3600_000,
+      sourceMessageId: original.id,
     });
     expect(replayed).toContainEqual(expect.objectContaining({ ...elsewhere, kind: "answer" }));
     expect(hasDirectAnswer(replayed, scope)).toBe(true);

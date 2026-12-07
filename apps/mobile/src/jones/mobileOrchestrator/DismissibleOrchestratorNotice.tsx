@@ -1,6 +1,6 @@
 import { useGT } from "gt-react-native";
 import { useState, type ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { Pressable, View, type ViewStyle } from "react-native";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { useControlTheme } from "../../components/ui/useControlTheme";
@@ -14,6 +14,7 @@ export function DismissibleOrchestratorNotice(props: {
   readonly dismissLabel: string;
   readonly onDismiss: () => void;
   readonly card?: boolean;
+  readonly accentRail?: ViewStyle | undefined;
   readonly children: (closeSwipe: () => void) => ReactNode;
 }) {
   const gt = useGT();
@@ -38,6 +39,7 @@ export function DismissibleOrchestratorNotice(props: {
       >
         {(closeSwipe) => (
           <View
+            style={props.accentRail}
             className={
               props.card
                 ? "flex-row items-start gap-2 rounded-2xl bg-grouped-card py-3 pl-3"
