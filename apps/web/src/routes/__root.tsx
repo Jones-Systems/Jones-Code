@@ -1,6 +1,9 @@
 import { PersonalWorkstreamsCoordinator } from "../jones/workstreams/personalEnvironmentBinding";
 import { RemoteAdmissionNotifications } from "../jones/remoteAdmission/RemoteAdmissionNotifications";
 import { ReviewClientsCoordinator } from "../jones/remoteAdmission/ReviewClientsCoordinator";
+import { AttentionNotificationCoordinator } from "../jones/attentionNotifications/AttentionNotificationCoordinator";
+import { AttentionPanelWindow } from "../jones/attentionNotifications/AttentionPanelWindow";
+import { ATTENTION_PANEL_PATH } from "../jones/attentionNotifications/attentionPanelBridge";
 import { SettlementNotificationCoordinator } from "../jones/settlementNotifications/SettlementNotificationCoordinator";
 import { ProviderUpdateNotice } from "../jones/updates/ProviderUpdateNotice";
 import { RepoFreshnessNotice } from "../jones/repoFreshness/RepoFreshnessNotice";
@@ -198,6 +201,9 @@ function RootRouteBranch() {
     return <Outlet />;
   }
 
+  // The desktop pop-out window shows only the notification stack, not the app shell.
+  if (pathname === ATTENTION_PANEL_PATH) return <AttentionPanelWindow />;
+
   // Settings can reopen /welcome mid-session, so it mounts everything the app does except the
   // first-run gate and the event router, whose first navigation would leave the page.
   const appHosts = (
@@ -218,6 +224,7 @@ function RootRouteBranch() {
       <ProviderUpdateNotice />
       <RepoFreshnessNotice />
       <SettlementNotificationCoordinator />
+      <AttentionNotificationCoordinator />
       <ReviewClientsCoordinator />
       <RemoteAdmissionNotifications />
       <PersonalWorkstreamsCoordinator />

@@ -1,0 +1,49 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "attention-notifications",
+  "jonesOwnedPaths": [
+    "apps/desktop/src/jones/attentionPanel/",
+    "apps/web/src/jones/attentionNotifications/",
+    "packages/client-runtime/src/jones/attentionNotifications/"
+  ],
+  "hookPaths": ["apps/desktop/src/window/DesktopWindow.ts", "apps/web/src/threadNotifications.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/desktop/src/preload.ts",
+      "to": "apps/desktop/src/jones/attentionPanel/bridge.ts"
+    },
+    {
+      "from": "apps/desktop/src/window/DesktopWindow.ts",
+      "to": "apps/desktop/src/jones/attentionPanel/attach.ts"
+    },
+    {
+      "from": "apps/desktop/src/window/DesktopWindow.ts",
+      "to": "apps/desktop/src/jones/attentionPanel/manager.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "apps/web/src/jones/attentionNotifications/InlinePendingUserInputPanel.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/ChatComposer.tsx",
+      "to": "apps/web/src/jones/attentionNotifications/InlinePendingUserInputPanel.tsx"
+    },
+    {
+      "from": "apps/web/src/components/ThreadNotificationCoordinator.tsx",
+      "to": "packages/client-runtime/src/jones/attentionNotifications/index.ts"
+    },
+    {
+      "from": "apps/web/src/routes/__root.tsx",
+      "to": "apps/web/src/jones/attentionNotifications/AttentionNotificationCoordinator.tsx"
+    },
+    {
+      "from": "apps/web/src/routes/__root.tsx",
+      "to": "apps/web/src/jones/attentionNotifications/AttentionPanelWindow.tsx"
+    },
+    {
+      "from": "apps/web/src/routes/__root.tsx",
+      "to": "apps/web/src/jones/attentionNotifications/attentionPanelBridge.ts"
+    }
+  ]
+}

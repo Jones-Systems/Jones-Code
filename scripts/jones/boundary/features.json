@@ -4560,6 +4560,29 @@
       "scope": "MCP SEND copies the files named by authorized thread and message references, using ordinary attachment intake and send receipts. Linked peers negotiate v1 and stage a signed upload under the authenticated send key."
     },
     {
+      "id": "attention-notifications",
+      "tests": [
+        "packages/client-runtime/src/jones/attentionNotifications/answerDraftStore.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/attentionFocusScope.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/destructiveBatch.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/dismissedNotificationsStore.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/notificationKeys.test.ts",
+        "apps/web/src/jones/attentionNotifications/answerDraftBridge.test.ts",
+        "apps/web/src/jones/attentionNotifications/attentionStack.test.ts",
+        "apps/web/src/jones/attentionNotifications/attentionTombstones.test.ts",
+        "apps/web/src/jones/attentionNotifications/contextMessage.test.ts",
+        "apps/web/src/jones/attentionNotifications/AttentionContextDrawer.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/AttentionNotificationDock.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/DestructiveGuardHoldCard.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/InlinePendingUserInputPanel.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/PendingInputPanelOptions.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/ThreadNotificationCoordinator.requestKeys.browser.test.ts",
+        "apps/desktop/src/jones/attentionPanel/manager.test.ts",
+        "apps/desktop/src/jones/attentionPanel/policy.test.ts"
+      ],
+      "scope": "Questions an agent is blocked on appear in one notification stack (dock, always-on-top desktop pop-out, or in-page floating panel) next to the thread's own card. Every surface answers through the thread's own question panel and shares one draft per request, so an answer given anywhere closes the OS notification and leaves a copyable tombstone elsewhere. Destructive holds get a selective checklist card. Client-only: no contract or server change."
+    },
+    {
       "id": "scheduled-task-timing-reliability",
       "tests": [
         "apps/server/src/jones/scheduledTasks/dueDispatch.test.ts",

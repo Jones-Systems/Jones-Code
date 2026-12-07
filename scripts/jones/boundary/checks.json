@@ -7047,6 +7047,39 @@
       ]
     },
     {
+      "id": "jones-attention-notifications",
+      "tests": [
+        "packages/client-runtime/src/jones/attentionNotifications/answerDraftStore.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/attentionFocusScope.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/destructiveBatch.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/dismissedNotificationsStore.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/notificationKeys.test.ts",
+        "apps/web/src/jones/attentionNotifications/answerDraftBridge.test.ts",
+        "apps/web/src/jones/attentionNotifications/attentionStack.test.ts",
+        "apps/web/src/jones/attentionNotifications/attentionTombstones.test.ts",
+        "apps/web/src/jones/attentionNotifications/contextMessage.test.ts",
+        "apps/web/src/jones/attentionNotifications/AttentionContextDrawer.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/AttentionNotificationDock.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/DestructiveGuardHoldCard.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/InlinePendingUserInputPanel.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/PendingInputPanelOptions.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/ThreadNotificationCoordinator.requestKeys.browser.test.ts",
+        "apps/desktop/src/jones/attentionPanel/manager.test.ts",
+        "apps/desktop/src/jones/attentionPanel/policy.test.ts"
+      ],
+      "commands": [
+        "vp test run packages/client-runtime/src/jones/attentionNotifications/*.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/desktop/src/jones/attentionPanel/*.test.ts --maxWorkers=1 --no-file-parallelism",
+        "cd apps/web && vp test run --project unit src/jones/attentionNotifications/answerDraftBridge.test.ts src/jones/attentionNotifications/attentionStack.test.ts src/jones/attentionNotifications/attentionTombstones.test.ts src/jones/attentionNotifications/contextMessage.test.ts --maxWorkers=1 --no-file-parallelism",
+        "cd apps/web && vp test run --project browser src/jones/attentionNotifications/AttentionContextDrawer.browser.test.tsx src/jones/attentionNotifications/AttentionNotificationDock.browser.test.tsx src/jones/attentionNotifications/DestructiveGuardHoldCard.browser.test.tsx src/jones/attentionNotifications/InlinePendingUserInputPanel.browser.test.tsx src/jones/attentionNotifications/PendingInputPanelOptions.browser.test.tsx src/jones/attentionNotifications/ThreadNotificationCoordinator.requestKeys.browser.test.ts --maxWorkers=1 --no-file-parallelism",
+        "cd apps/web && vp test run --project unit src/reactCompilerCoverage.test.ts -t \"compiles apps/web/src/(jones/attentionNotifications/|components/chat/ComposerPendingUserInputPanel|components/ThreadNotificationCoordinator|routes/__root)\" --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/client-runtime typecheck",
+        "vp run --filter @t3tools/desktop typecheck",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-scheduled-task-timing-reliability",
       "tests": [
         "apps/server/src/jones/scheduledTasks/dueDispatch.test.ts",
