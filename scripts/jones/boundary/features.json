@@ -4,6 +4,15 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "mobile-thread-swipe-unread",
+      "tests": [
+        "apps/mobile/src/jones/threadSwipeUnread/policy.test.ts",
+        "apps/mobile/src/jones/threadSwipeUnread/row.test.tsx",
+        "apps/mobile/src/reactCompilerCoverage.test.ts"
+      ],
+      "scope": "Home and sidebar thread cards in Jones Code mobile opt into a leading swipe that marks a completed thread unread. The native pan supplies activation and release coordinates through the existing gesture-handler patch. The context menu and swipe share live permission, completion and duplicate checks."
+    },
+    {
       "id": "remove-thread-jump-shortcuts",
       "tests": [
         "apps/web/src/jones/navigation/threadJumpPolicy.test.ts",

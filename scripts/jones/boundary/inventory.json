@@ -8,6 +8,9 @@
   "baseline": "72d473b6e10d29d7fa96e45a23af687f78b4867d",
   "paths": {
     "scripts/jones/boundary/fragments/remove-thread-jump-shortcuts.json": "jones-owned",
+    "scripts/jones/boundary/fragments/mobile-thread-swipe-unread.json": "jones-owned",
+    "apps/mobile/src/reactCompilerCoverage.test.ts": "jones-tests-in-upstream",
+    "patches/react-native-gesture-handler@3.5.0.patch": "accepted-shared",
     "scripts/jones/boundary/fragments/focus-mode-shell.json": "jones-owned",
     "scripts/jones/boundary/fragments/jones-popout-threads.json": "jones-owned",
     "scripts/jones/boundary/fragments/scheduled-task-timing-reliability.json": "jones-owned",
