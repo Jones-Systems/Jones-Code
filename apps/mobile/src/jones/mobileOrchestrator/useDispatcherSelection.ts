@@ -212,12 +212,12 @@ export function useDispatcherSelection(
           },
         };
       }),
-    rotateOnHost: (environmentId: EnvironmentId) =>
+    rotateOnHost: (environmentId: EnvironmentId, observedRevision?: number) =>
       begin(environmentId, (host) => ({
         kind: "rotate",
         environmentId,
         input: {
-          ...(host.slot ? { expectedRevision: host.slot.revision } : {}),
+          ...(host.slot ? { expectedRevision: observedRevision ?? host.slot.revision } : {}),
           clientRequestId: makeTurnCommandMetadata().commandId,
         },
       })),

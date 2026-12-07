@@ -79,7 +79,7 @@ const host = (
 function useFixture() {
   const previous = localStorage.getItem(key);
   localStorage.removeItem(key);
-  vi.mocked(useDispatcherHosts).mockReturnValue([host(bound)]);
+  vi.mocked(useDispatcherHosts).mockReturnValue({ hosts: [host(bound)], isReady: true });
   vi.mocked(useRotateDispatcher).mockReturnValue(rotate);
   rotate.mockReset().mockResolvedValue({ kind: "result", result: AsyncResult.success(rotated) });
   open.mockReset();
@@ -120,9 +120,10 @@ it.each([
   { serviceTier: null, fastMode: true },
 ] as const)("reuses the single Composer bolt for Fast settings %j", async (speed) => {
   using _fixture = useFixture();
-  vi.mocked(useDispatcherHosts).mockReturnValue([
-    host({ ...bound, modelSummary: { ...bound.modelSummary, ...speed } }),
-  ]);
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [host({ ...bound, modelSummary: { ...bound.modelSummary, ...speed } })],
+    isReady: true,
+  });
   await using screen = await render(card());
   await expect.element(screen.getByRole("img", { name: "Fast", exact: true })).toBeVisible();
   expect(
@@ -142,19 +143,22 @@ it.each([
   "renders %s / %s with the actual label and color",
   async (status, issueReason, label, color) => {
     using _fixture = useFixture();
-    vi.mocked(useDispatcherHosts).mockReturnValue([
-      host({
-        ...bound,
-        status,
-        ...(issueReason ? { issueReason } : {}),
-        modelSummary: {
-          ...bound.modelSummary,
-          model: "Neon",
-          effort: "High",
-          serviceTier: "default",
-        },
-      }),
-    ]);
+    vi.mocked(useDispatcherHosts).mockReturnValue({
+      hosts: [
+        host({
+          ...bound,
+          status,
+          ...(issueReason ? { issueReason } : {}),
+          modelSummary: {
+            ...bound.modelSummary,
+            model: "Neon",
+            effort: "High",
+            serviceTier: "default",
+          },
+        }),
+      ],
+      isReady: true,
+    });
     await using screen = await render(card());
     const beam = screen.container.querySelector("[data-dispatcher-beam]")!;
     expect(beam).toHaveClass(color);
@@ -168,7 +172,10 @@ it.each(["ready", "routing"] as const)(
   "confirms a %s rotation, then uses the new binding",
   async (status) => {
     using _fixture = useFixture();
-    vi.mocked(useDispatcherHosts).mockReturnValue([host({ ...bound, status })]);
+    vi.mocked(useDispatcherHosts).mockReturnValue({
+      hosts: [host({ ...bound, status })],
+      isReady: true,
+    });
     await using screen = await render(card());
     const rotateButton = screen.getByRole("button", { name: "Start new dispatcher thread" });
     await userEvent.click(rotateButton);
@@ -198,16 +205,22 @@ it.each(["ready", "routing"] as const)(
 it("recovers a failure directly and replays the same request on the original host after failover", async () => {
   using _fixture = useFixture();
   const failure = host({ ...bound, status: "needs_reset", issueReason: "run_failed" });
-  vi.mocked(useDispatcherHosts).mockReturnValue([failure, host(bound, mini)]);
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [failure, host(bound, mini)],
+    isReady: true,
+  });
   rotate.mockRejectedValueOnce(new Error("lost connection"));
   await using screen = await render(card());
+  await expect.element(screen.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
+  await userEvent.click(page.getByRole("button", { name: /MacBook Pro Failure/ }));
   await userEvent.click(screen.getByRole("button", { name: "Start new dispatcher thread" }));
   await expect.element(screen.getByText(/rotation.*unconfirmed/i)).toBeVisible();
   expect(rotate).toHaveBeenCalledTimes(1);
-  vi.mocked(useDispatcherHosts).mockReturnValue([
-    { ...failure, available: false },
-    host(bound, mini),
-  ]);
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [{ ...failure, available: false }, host(bound, mini)],
+    isReady: true,
+  });
   await screen.rerender(card());
   await expect.element(screen.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -218,13 +231,14 @@ it("recovers a failure directly and replays the same request on the original hos
 it("starts from the card body when the slot is unbound and disables actions for older hosts", async () => {
   using _fixture = useFixture();
   const unbound = host({ ...bound, status: "unbound", binding: null, modelSummary: null });
-  vi.mocked(useDispatcherHosts).mockReturnValue([unbound]);
+  vi.mocked(useDispatcherHosts).mockReturnValue({ hosts: [unbound], isReady: true });
   await using screen = await render(card());
   await userEvent.click(screen.getByRole("button", { name: /Dispatcher Set up/ }));
   expect(rotate).toHaveBeenCalledTimes(1);
-  vi.mocked(useDispatcherHosts).mockReturnValue([
-    { ...unbound, available: false, slot: undefined },
-  ]);
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [{ ...unbound, available: false, slot: undefined }],
+    isReady: true,
+  });
   await screen.rerender(card());
   await expect
     .element(screen.getByRole("button", { name: /Dispatcher Unavailable/ }))
@@ -236,7 +250,10 @@ it("starts from the card body when the slot is unbound and disables actions for 
 
 it("inspects another host and persists the edited automatic priority across remounts", async () => {
   using _fixture = useFixture();
-  vi.mocked(useDispatcherHosts).mockReturnValue([host(bound), host(bound, mini)]);
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [host(bound), host(bound, mini)],
+    isReady: true,
+  });
   {
     await using screen = await render(card());
     await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));

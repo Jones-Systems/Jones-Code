@@ -66,6 +66,25 @@ describe("Dispatcher failover", () => {
     expect(resolveDispatcherHost([{ ...host, supported: true }], order, legacy).target).toBeNull();
   });
 
+  it("prefers a healthy first-party slot over both a broken primary and a legacy binding", () => {
+    const preferred = {
+      environmentId: laptop,
+      reachable: true,
+      supported: true,
+      slot: slot(laptopThread, "needs_reset"),
+    };
+    const legacy = { environmentId: vps, threadId: laptopThread };
+    const hosts = [
+      preferred,
+      { environmentId: vps, reachable: true, supported: false },
+      { environmentId: mini, reachable: true, supported: true, slot: slot(miniThread, "routing") },
+    ];
+    expect(resolveDispatcherHost(hosts, [laptop, vps, mini], legacy)).toEqual({
+      target: { environmentId: mini, threadId: miniThread },
+      setupEnvironmentId: laptop,
+    });
+  });
+
   it("follows a server-side rotation and offers setup for a failed binding", () => {
     const preferred = {
       environmentId: laptop,

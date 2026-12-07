@@ -890,6 +890,12 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("notification sound alert completion input approval desktop")],
   },
   {
+    id: "dispatcher-failure-notifications",
+    title: msg("Dispatcher failure alerts"),
+    to: "/settings/general",
+    searchTerms: [msg("dispatcher jarvis failure notification sound badge")],
+  },
+  {
     id: "in-app-notifications",
     title: msg("In-app notifications"),
     to: "/settings/general",

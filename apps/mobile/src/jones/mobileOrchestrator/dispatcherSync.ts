@@ -11,6 +11,7 @@ import {
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useMemo } from "react";
 
+import { appAtomRegistry } from "../../state/atom-registry";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import type { Preferences } from "../../persistence/mobile-preferences";
 import { environmentServerConfigsAtom } from "../../state/server";
@@ -35,6 +36,11 @@ export const rotateDispatcher = createEnvironmentRpcCommand(connectionAtomRuntim
   label: "mobile:rotate-dispatcher",
   tag: "jones.dispatcher.rotate",
 });
+
+export function readObservedDispatcherSlot(environmentId: EnvironmentId) {
+  const state = appAtomRegistry.get(subscribe({ environmentId, input: {} }));
+  return AsyncResult.isSuccess(state) && !state.waiting ? state.value : undefined;
+}
 
 export function useDispatcherSlots(
   environments: readonly WorkspaceEnvironment[],

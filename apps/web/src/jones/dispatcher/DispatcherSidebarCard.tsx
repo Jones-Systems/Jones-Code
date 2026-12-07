@@ -1,41 +1,29 @@
-import {
-  DispatcherSlotError,
-  EnvironmentId,
-  type DispatcherRotateInput,
-  type DispatcherSlotState,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import * as Schema from "effect/Schema";
 import { ArrowDownIcon, ArrowUpIcon, EllipsisIcon, RadioIcon, RotateCwIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { useState } from "react";
 
 import { FastBolt } from "../../components/chat/EffortGlyph";
 import { Button } from "../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../components/ui/popover";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
-import { cn, randomUUID } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { useEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/environments";
 import { dispatcherPresentation, orderDispatcherHosts, selectDispatcherHost } from "./model";
-import { useDispatcherHosts, useRotateDispatcher } from "./useDispatcherHosts";
+import { DispatcherNotificationCoordinator } from "./DispatcherNotificationCoordinator";
+import { useDispatcherHosts } from "./useDispatcherHosts";
+import { useDispatcherRotation } from "./useDispatcherRotation";
 
 const preferenceKey = "jones.dispatcher.failover-order";
 const preferenceSchema = Schema.Array(EnvironmentId);
 const emptyOrder: readonly EnvironmentId[] = [];
-const isSlotError = Schema.is(DispatcherSlotError);
 
 const tileColors = {
   ready: "border-success/25 bg-success/10 text-success",
   routing: "border-info/25 bg-info/10 text-info",
   issue: "border-destructive/25 bg-destructive/10 text-destructive",
   unavailable: "border-border bg-muted text-muted-foreground",
-};
-
-type Rotation = {
-  readonly environmentId: EnvironmentId;
-  readonly input: DispatcherRotateInput;
-  readonly hostLabel: string;
 };
 
 export function DispatcherSidebarCard({
@@ -47,27 +35,19 @@ export function DispatcherSidebarCard({
 }) {
   const gt = useGT();
   const messages = useMessages();
-  const hosts = useDispatcherHosts();
+  const { hosts, isReady } = useDispatcherHosts();
   const primary = usePrimaryEnvironmentId();
   const providers = useEnvironmentProviders();
-  const rotate = useRotateDispatcher();
+  const rotation = useDispatcherRotation(onOpenThread);
   const [preference, setPreference] = useLocalStorage(preferenceKey, emptyOrder, preferenceSchema);
   const [inspection, setInspection] = useState<EnvironmentId | null>(null);
   const [confirmation, setConfirmation] = useState<{
     environmentId: EnvironmentId;
     revision: number;
   } | null>(null);
-  const [receipt, setReceipt] = useState<{
-    environmentId: EnvironmentId;
-    slot: DispatcherSlotState;
-  } | null>(null);
-  const [retry, setRetry] = useState<Rotation | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const running = useRef(false);
-
   const ordered = orderDispatcherHosts(hosts, primary, preference);
   const host = selectDispatcherHost(ordered, inspection);
+  const { receipt, retry, busy, error } = rotation;
   const slot =
     host &&
     receipt?.environmentId === host.environmentId &&
@@ -118,61 +98,10 @@ export function DispatcherSidebarCard({
       ? gt`Fast`
       : null;
 
-  async function attemptRotation(request: Rotation): Promise<ScopedThreadRef | undefined> {
-    function markUnconfirmed() {
-      setRetry(request);
-      setError(
-        gt`Rotation on ${{ host: request.hostLabel }} is unconfirmed. Retry the same request.`,
-      );
-    }
-    try {
-      const outcome = await rotate(request);
-      if (outcome.kind === "unavailable") {
-        setError(
-          gt`${{ host: request.hostLabel }} is unavailable or cannot change its Dispatcher.`,
-        );
-      } else if (outcome.result._tag === "Success" && outcome.result.value.binding) {
-        setRetry(null);
-        setReceipt({ environmentId: request.environmentId, slot: outcome.result.value });
-        return {
-          environmentId: request.environmentId,
-          threadId: outcome.result.value.binding.threadId,
-        };
-      } else {
-        const failure =
-          outcome.result._tag === "Success" ? undefined : squashAtomCommandFailure(outcome.result);
-        if (isSlotError(failure) && failure.code !== "storage_unavailable") {
-          setRetry(null);
-          setError(failure.message);
-        } else {
-          markUnconfirmed();
-        }
-      }
-    } catch {
-      markUnconfirmed();
-    }
-  }
-
-  async function submitRotation(request: Rotation) {
-    if (running.current) return;
-    running.current = true;
-    setBusy(true);
-    setError(null);
-    const opened = await attemptRotation(request).finally(() => {
-      running.current = false;
-      setBusy(false);
-    });
-    if (opened) await onOpenThread(opened);
-  }
-
   function startRotation() {
     if (!host || !slot || !canRotate) return;
     setConfirmation(null);
-    void submitRotation({
-      environmentId: host.environmentId,
-      hostLabel: host.label,
-      input: { expectedRevision: slot.revision, clientRequestId: randomUUID() },
-    });
+    rotation.start(host, slot);
   }
 
   function moveHost(index: number, direction: -1 | 1) {
@@ -184,6 +113,12 @@ export function DispatcherSidebarCard({
 
   return (
     <div className="my-1 min-w-0" data-dispatcher-sidebar>
+      <DispatcherNotificationCoordinator
+        hosts={ordered}
+        ready={isReady}
+        onOpenThread={onOpenThread}
+        onRotate={rotation.start}
+      />
       <div
         className={cn(
           "flex min-w-0 items-center gap-0.5 rounded-lg border border-border/75 bg-card px-1 shadow-xs transition-colors hover:border-border hover:bg-accent/35",
@@ -311,6 +246,12 @@ export function DispatcherSidebarCard({
                     onClick={() => setInspection(item.environmentId)}
                   >
                     <span className="truncate">{item.label}</span>
+                    {item.environmentId !== host?.environmentId &&
+                      dispatcherPresentation(item.slot).label && (
+                        <span className="truncate text-muted-foreground">
+                          {messages(dispatcherPresentation(item.slot).label!)}
+                        </span>
+                      )}
                     {item.environmentId === host?.environmentId && (
                       <span className="text-muted-foreground">
                         <T>Active</T>
@@ -357,7 +298,7 @@ export function DispatcherSidebarCard({
               variant="outline"
               size="compact"
               disabled={busy}
-              onClick={() => void submitRotation(retry)}
+              onClick={rotation.retryRequest}
             >
               <T>Retry</T>
             </Button>

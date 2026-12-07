@@ -1,3 +1,5 @@
+import { DispatcherFailureRecoveryBanner } from "../jones/dispatcher/DispatcherFailureRecoveryBanner";
+import { useDispatcherHostForThread } from "../jones/dispatcher/useDispatcherHosts";
 import { usePendingSends } from "../jones/pendingSends/hooks";
 import { useAtomValue } from "@effect/atom-react";
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -158,6 +160,10 @@ export function ThreadRouteView({
     draftThreadExists: draftThread !== null || pendingThreadExists,
     environmentUnreachable,
   });
+  const missingDispatcher = useDispatcherHostForThread(
+    renderState === "missing" ? serverThreadRef : null,
+  );
+  const keepMissingDispatcher = missingDispatcher.host !== undefined || missingDispatcher.pending;
   const environmentHasAnyThreads = environmentThreadRefs.length > 0 || environmentHasDraftThreads;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending file drops and navigates the router home once a server thread is confirmed missing
@@ -169,7 +175,7 @@ export function ThreadRouteView({
       const { clearPendingFileDropsForThread } = useSidebarPendingFileDropStore.getState();
       clearPendingFileDropsForThread(target.threadRef);
       // A navigation under way, such as archive opening the project's draft, is not replaced.
-      if (environmentHasAnyThreads && !background && !navigating) {
+      if (environmentHasAnyThreads && !background && !navigating && !keepMissingDispatcher) {
         void navigate({ to: "/", replace: true });
       }
     }
@@ -179,6 +185,7 @@ export function ThreadRouteView({
     environmentHasAnyThreads,
     navigate,
     navigating,
+    keepMissingDispatcher,
     renderState,
     target,
   ]);
@@ -244,6 +251,8 @@ export function ThreadRouteView({
   } else if (offShellBlocked) {
     // Before the shell bootstraps, a listed visible thread can still look off-shell.
     if (bootstrapComplete && unlistedThread !== null) redirect = <Navigate to="/" replace />;
+  } else if (renderState === "missing" && missingDispatcher.host) {
+    view = <DispatcherFailureRecoveryBanner threadRef={target.threadRef} />;
   } else if (renderState === "ready" || (renderState === "loading" && serverThreadShell !== null)) {
     view = (
       <ChatView

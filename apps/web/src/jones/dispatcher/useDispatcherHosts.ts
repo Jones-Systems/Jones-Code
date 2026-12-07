@@ -7,9 +7,12 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   DISPATCHER_SLOT_VERSION,
+  type EnvironmentId,
+  type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { readEnvironment, useEnvironments } from "../../state/environments";
@@ -30,8 +33,12 @@ const rotate = createEnvironmentRpcCommand(connectionAtomRuntime, {
   tag: "jones.dispatcher.rotate",
 });
 
-export function useDispatcherHosts(): readonly DispatcherHost[] {
-  const { environments } = useEnvironments();
+export function useDispatcherHosts(onlyEnvironment?: EnvironmentId | null) {
+  const { environments: configured, isReady } = useEnvironments();
+  const environments =
+    onlyEnvironment === undefined
+      ? configured
+      : configured.filter(({ environmentId }) => environmentId === onlyEnvironment);
   const readable = useEnvironmentsWithScope(environments, AuthOrchestrationReadScope);
   const operable = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
   const subscribed = environments
@@ -44,16 +51,37 @@ export function useDispatcherHosts(): readonly DispatcherHost[] {
     .map(({ environmentId }) => environmentId);
   const slots = useAtomValue(subscriptions(environmentIdsKey(subscribed)));
   const byId = new Map(subscribed.map((id, index) => [id, slots[index]]));
-  return environments.map(({ environmentId, displayLabel }) => {
-    const state = byId.get(environmentId);
-    return {
-      environmentId,
-      label: displayLabel,
-      available: byId.has(environmentId),
-      canRotate: operable.has(environmentId),
-      slot: state && AsyncResult.isSuccess(state) && !state.waiting ? state.value : undefined,
-    };
-  });
+  const hosts: readonly DispatcherHost[] = environments.map(
+    ({ environmentId, displayLabel, connection, serverConfig }) => {
+      const state = byId.get(environmentId);
+      return {
+        environmentId,
+        label: displayLabel,
+        available: byId.has(environmentId),
+        canRotate: operable.has(environmentId),
+        pending:
+          connection.phase === "connected" &&
+          (!serverConfig ||
+            (state !== undefined && (AsyncResult.isInitial(state) || state.waiting))),
+        slot: state && AsyncResult.isSuccess(state) && !state.waiting ? state.value : undefined,
+      };
+    },
+  );
+  return { hosts, isReady };
+}
+
+export function useDispatcherHostForThread(ref: ScopedThreadRef | null) {
+  const { hosts } = useDispatcherHosts(ref?.environmentId ?? null);
+  const host = hosts[0];
+  return {
+    host: host?.slot?.binding?.threadId === ref?.threadId ? host : undefined,
+    pending: host?.pending === true,
+  };
+}
+
+export function readObservedDispatcherSlot(environmentId: EnvironmentId) {
+  const state = appAtomRegistry.get(subscribe({ environmentId, input: {} }));
+  return AsyncResult.isSuccess(state) && !state.waiting ? state.value : undefined;
 }
 
 export function useRotateDispatcher() {
