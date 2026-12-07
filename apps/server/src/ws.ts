@@ -1,4 +1,5 @@
 import { dispatcherRpcHandlers } from "./jones/dispatcher/ws.ts";
+import { attentionInboxRpcHandlers } from "./jones/attentionInbox/ws.ts";
 import * as PersonalWorkstreams from "./jones/workstreams/personal/service.ts";
 import { WorkstreamFleetWorker } from "./jones/workstreams/personal/fleetWorker.ts";
 import * as QueueCompatibility from "./orchestration-v2/QueueCompatibility.ts";
@@ -2376,6 +2377,7 @@ export const layerWsRpc = (
         [WS_METHODS.issueTrackersConnect]: (input) => issueTrackers.connect(input),
         [WS_METHODS.issueTrackersBindProject]: (input) => issueTrackers.bindProject(input),
         ...(yield* dispatcherRpcHandlers),
+        ...(yield* attentionInboxRpcHandlers(currentSession)),
         "workstreamsPersonal.subscribe": () => personalWorkstreams.changes,
         "workstreamsPersonal.members": ({ workstreamId }) =>
           personalWorkstreams.members(workstreamId),
@@ -2409,7 +2411,7 @@ export const layerWsRpc = (
                   startup
                     .enqueueCommand(
                       queueCompatibility
-                        .dispatch(command, "legacy_websocket")
+                        .dispatch(command, "legacy_websocket", { session: currentSession })
                         .pipe(withOwnerSelectionIngress),
                     )
                     .pipe(

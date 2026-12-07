@@ -1,4 +1,10 @@
 import {
+  AttentionInboxListRpc,
+  AttentionInboxSubscribeRpc,
+  GuardHoldListRpc,
+  GuardHoldResolveRpc,
+} from "./jones/attentionInboxRpc.ts";
+import {
   DispatcherGetRpc,
   DispatcherBindRpc,
   DispatcherRotateRpc,
@@ -3085,6 +3091,10 @@ export const WsRpcGroup = RpcGroup.make(
   DispatcherBindRpc,
   DispatcherRotateRpc,
   DispatcherSubscribeRpc,
+  AttentionInboxListRpc,
+  AttentionInboxSubscribeRpc,
+  GuardHoldListRpc,
+  GuardHoldResolveRpc,
   SubscribePersonalWorkstreamsRpc,
   PutPersonalWorkstreamRpc,
   ReadPersonalWorkstreamMembersRpc,
