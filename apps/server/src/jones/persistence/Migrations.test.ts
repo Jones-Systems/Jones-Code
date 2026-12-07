@@ -517,8 +517,9 @@ it.effect(
           [182, "WorkstreamRoutedUnseen"],
           [183, "UserResponseRequestCancellations"],
           [184, "WorktreePublish"],
-          [185, "AccountRoutingPolicies"],
-          [186, "AccountRoutingProvenance"],
+          [185, "DispatcherSlots"],
+          [186, "AccountRoutingPolicies"],
+          [187, "AccountRoutingProvenance"],
         ],
       );
       assert.deepStrictEqual(
@@ -785,8 +786,9 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [182, "WorkstreamRoutedUnseen"],
       [183, "UserResponseRequestCancellations"],
       [184, "WorktreePublish"],
-      [185, "AccountRoutingPolicies"],
-      [186, "AccountRoutingProvenance"],
+      [185, "DispatcherSlots"],
+      [186, "AccountRoutingPolicies"],
+      [187, "AccountRoutingProvenance"],
     ]);
     const proofs = yield* sql<{
       native_command_id: string;

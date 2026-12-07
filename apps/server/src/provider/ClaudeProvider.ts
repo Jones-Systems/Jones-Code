@@ -221,7 +221,7 @@ const CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES = [
  * mount that stops answering freezes the server. The server's spawner launches the CLI from the
  * process launcher and enters the cwd in the child.
  */
-export function spawnClaudeProbeThroughLauncher(launch: LaunchedChild.Spawn) {
+function spawnClaudeProbeThroughLauncher(launch: LaunchedChild.Spawn) {
   return ({ command, args, cwd, env, signal }: ClaudeSpawnOptions) =>
     // The probe ignores stderr.
     launch(command, args, { cwd, env, signal, stdio: ["pipe", "pipe", "ignore"] }) as ReturnType<
@@ -303,6 +303,8 @@ export type ClaudeCapabilitiesProbe = {
   /** Undefined means get_usage failed; absent windows on success mean no subscription windows, as with API keys. */
   readonly usage?: Pick<SDKControlGetUsageResponse, "rate_limits_available" | "rate_limits">;
   readonly usageCheckedAt?: string;
+  /** Only the strict routing probe retains its effective settings for route verification. */
+  readonly settingsForRouting?: ReadonlyArray<Readonly<Record<string, unknown>>>;
   /** Each settings source's `maxEffortLevel` caps; Claude Code clamps every higher effort. */
   readonly effortCapSources?: ReadonlyArray<ClaudeEffortCapSource>;
 };
@@ -315,6 +317,14 @@ type ClaudeSettingsQuery = {
     readonly sources?: unknown;
   }>;
 };
+
+const ProbeSettingsRecord = Schema.Record(Schema.String, Schema.Unknown);
+const RoutingProbeSettings = Schema.Struct({
+  effective: ProbeSettingsRecord,
+  sources: Schema.optionalKey(Schema.Array(Schema.Struct({ settings: ProbeSettingsRecord }))),
+});
+
+const decodeRoutingProbeSettings = Schema.decodeUnknownOption(RoutingProbeSettings);
 
 function parseClaudeMaxEffortLevel(value: unknown): ClaudeEffortLevel | undefined {
   return CLAUDE_EFFORT_LEVELS.find((level) => level === value);
@@ -487,20 +497,21 @@ export const readClaudeQueryUsage = Effect.fn("ClaudeProvider.readClaudeQueryUsa
 });
 
 /** A never-yielding prompt allows local initialization IPC without sending an Anthropic request. */
-const probeClaudeCapabilities = (
+const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(function* (
   claudeSettings: ClaudeSettings,
   environment?: NodeJS.ProcessEnv,
   cwd?: string,
   includeStatus: boolean | "usageOnly" = true,
   autoRouting = false,
-) => {
+) {
   const includeUsage = includeStatus !== false;
   const includeSettings = includeStatus === true;
+  // @effect-diagnostics-next-line abortControllerInEffect:off - SDK accepts a controller and its gateway grace can outlive this probe.
   const abort = new AbortController();
   const abortProbe = Effect.sync(() => {
     if (!abort.signal.aborted) abort.abort();
   });
-  return Effect.gen(function* () {
+  return yield* Effect.gen(function* () {
     const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
     const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
     if (autoRouting && managedMcpConfig) {
@@ -578,9 +589,18 @@ const probeClaudeCapabilities = (
             cause: "Effective settings were unavailable from the strict probe.",
           });
         }
-        const effortCapSources = parseClaudeEffortCapSources(
-          settingsResult && Result.isSuccess(settingsResult) ? settingsResult.success : undefined,
-        );
+        const settings =
+          settingsResult && Result.isSuccess(settingsResult) ? settingsResult.success : undefined;
+        const effortCapSources = parseClaudeEffortCapSources(settings);
+        const settingsForRouting = autoRouting
+          ? decodeRoutingProbeSettings(settings).pipe(
+              Option.map(({ effective, sources }) => [
+                effective,
+                ...(sources ?? []).map((source) => source.settings),
+              ]),
+              Option.getOrUndefined,
+            )
+          : undefined;
         const account = init.account;
         return {
           email: account?.email,
@@ -593,6 +613,7 @@ const probeClaudeCapabilities = (
           ...(init.models?.length ? { models: init.models } : {}),
           ...(usage ? { usage, usageCheckedAt } : {}),
           ...(effortCapSources ? { effortCapSources } : {}),
+          ...(settingsForRouting ? { settingsForRouting } : {}),
         } satisfies ClaudeCapabilitiesProbe;
       }).pipe(
         Effect.tap(() =>
@@ -607,7 +628,7 @@ const probeClaudeCapabilities = (
       Effect.logWarning("Claude capability probe failed.", { errorTag: error._tag }),
     ),
   );
-};
+});
 
 type ClaudeCapabilitiesProbeError = Effect.Error<ReturnType<typeof probeClaudeCapabilities>>;
 
@@ -652,9 +673,11 @@ export const probeClaudeWorkspaceSnapshot = Effect.fn("probeClaudeWorkspaceSnaps
   return {
     ...machineSnapshot,
     skills,
+    // With no answer from the workspace (a failed probe or a deleted worktree), the machine
+    // probe's commands are the best known list.
     slashCommands: dedupeSlashCommands([
       COMPACT_SLASH_COMMAND,
-      ...(capabilities?.slashCommands ?? []),
+      ...(capabilities?.slashCommands ?? machineSnapshot.slashCommands),
     ]),
     slashCommandsPending: cwdExists && !capabilities,
   };

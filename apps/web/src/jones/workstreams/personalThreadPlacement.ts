@@ -12,7 +12,6 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import {
   activeThreadAnchorTimestampMs,
   activeThreadSortKey,
-  sortActiveThreadsByOrderKey,
 } from "@t3tools/client-runtime/state/thread-sort";
 import { LEADING_ORDER_TIER } from "@t3tools/shared/pinOrderKey";
 
@@ -22,7 +21,7 @@ import {
   personalPlacementLanePositions,
 } from "./personalPlacementLanes";
 import { personalPlacementPending, runPersonalPlacement } from "./personalPlacementOperation";
-import { orderPersonalUnassignedThreads } from "./personalPresentation";
+import { orderPersonalActiveThreads, orderPersonalWorkstreamThreads } from "./personalPresentation";
 import { planWorkstreamThreadReorder } from "./personalThreadReorder";
 
 export interface PersonalThreadPlacementInput {
@@ -75,14 +74,13 @@ const SAFE_WRITE_ORDER_STATE_CAP = 2_048;
 
 /**
  * Replays a plan over every lane it can disturb, hidden rows included. Each prefix preserves
- * stationary order. Unassigned can move progressively while materializing keyless rows.
+ * stationary order. The moved row can move progressively while materializing keyless rows.
  */
 export function orderSafeWrites(input: {
   /** Every unsettled row, pinned and snoozed included; the moved row as it sorts once unpinned. */
   readonly roster: readonly EnvironmentThreadShell[];
   /** Lane ids a row belongs to, one per grouping (visible and saved). */
   readonly lanesOf: (row: EnvironmentThreadShell) => readonly string[];
-  readonly unassignedLanes?: ReadonlySet<string>;
   readonly movedId: string;
   readonly slot: {
     readonly lane: string;
@@ -98,19 +96,20 @@ export function orderSafeWrites(input: {
   if (plan.some((write) => !rosterIds.has(write.id))) return null;
   const lanes = new Map<string, EnvironmentThreadShell[]>();
   for (const row of input.roster) {
+    // Preserve a pin's saved plain-key position for unpinning.
+    if (
+      row.pinnedAt != null &&
+      shellKey(row) !== movedId &&
+      (row.activeOrderKey == null || row.activeOrderKey.startsWith(LEADING_ORDER_TIER))
+    )
+      continue;
     for (const lane of new Set(input.lanesOf(row))) {
-      if (input.unassignedLanes?.has(lane) && row.pinnedAt != null && shellKey(row) !== movedId)
-        continue;
       const rows = lanes.get(lane);
       if (rows) rows.push(row);
       else lanes.set(lane, [row]);
     }
   }
-  const orderAt = (
-    lane: string,
-    rows: readonly EnvironmentThreadShell[],
-    applied: ReadonlySet<number>,
-  ) => {
+  const orderAt = (rows: readonly EnvironmentThreadShell[], applied: ReadonlySet<number>) => {
     const projected = rows.map((row) => {
       const id = shellKey(row);
       const index = written.get(id);
@@ -119,10 +118,7 @@ export function orderSafeWrites(input: {
         ? { ...active, activeOrderKey: plan[index]!.orderKey }
         : active;
     });
-    const sort = input.unassignedLanes?.has(lane)
-      ? orderPersonalUnassignedThreads
-      : sortActiveThreadsByOrderKey;
-    return sort(projected).map(shellKey);
+    return orderPersonalActiveThreads(projected).map(shellKey);
   };
   const all = new Set(plan.keys());
   // Only lanes holding a written row can change.
@@ -133,8 +129,8 @@ export function orderSafeWrites(input: {
     .map(([lane, rows]) => ({
       lane,
       rows,
-      start: orderAt(lane, rows, new Set()),
-      final: orderAt(lane, rows, all),
+      start: orderAt(rows, new Set()),
+      final: orderAt(rows, all),
     }));
   const pinned = new Set(input.roster.filter((row) => row.pinnedAt != null).map(shellKey));
   const stationary = (ids: readonly string[]) => ids.filter((id) => id !== movedId).join("\n");
@@ -142,47 +138,41 @@ export function orderSafeWrites(input: {
     if (stationary(start) !== stationary(final)) return null;
     if (lane !== input.slot.lane) continue;
     const visible = final.filter((id) => id === movedId || input.slot.visible.has(id));
-    // Named groups append pins to the active rows. Their saved order still includes pin keys.
     const shown = [
-      ...visible.filter((id) => id === movedId || !pinned.has(id)),
       ...visible.filter((id) => id !== movedId && pinned.has(id)),
+      ...visible.filter((id) => id === movedId || !pinned.has(id)),
     ];
     const at = shown.indexOf(movedId);
     if (at === -1 || shown[at + (input.slot.after ? -1 : 1)] !== input.slot.neighborId) return null;
   }
   if (plan.length < 2) return plan;
 
-  const edges = bounds.map(({ lane, rows, start, final }) => {
+  const edges = bounds.map(({ rows, start, final }) => {
     const indices = [start.indexOf(movedId), final.indexOf(movedId)];
     return {
-      lane,
       rows,
       start: start.join("\n"),
       final: final.join("\n"),
       stationary: stationary(start),
       first: Math.min(...indices),
       last: Math.max(...indices),
-      materializing:
-        input.unassignedLanes?.has(lane) &&
-        rows.some(
-          (row) =>
-            written.has(shellKey(row)) &&
-            (row.activeOrderKey == null || row.activeOrderKey.startsWith(LEADING_ORDER_TIER)),
-        ),
+      materializing: rows.some(
+        (row) =>
+          written.has(shellKey(row)) &&
+          (row.activeOrderKey == null || row.activeOrderKey.startsWith(LEADING_ORDER_TIER)),
+      ),
     };
   });
   const valid = (applied: ReadonlySet<number>) =>
-    edges.every(
-      ({ lane, rows, start, final, stationary: original, first, last, materializing }) => {
-        const order = orderAt(lane, rows, applied);
-        if (materializing) {
-          const index = order.indexOf(movedId);
-          return index >= first && index <= last && stationary(order) === original;
-        }
-        const key = order.join("\n");
-        return key === start || key === final;
-      },
-    );
+    edges.every(({ rows, start, final, stationary: original, first, last, materializing }) => {
+      const order = orderAt(rows, applied);
+      if (materializing) {
+        const index = order.indexOf(movedId);
+        return index >= first && index <= last && stationary(order) === original;
+      }
+      const key = order.join("\n");
+      return key === start || key === final;
+    });
   // Validity depends on which writes landed, not their order: search subsets depth first,
   // trying the planner's own order first so a safe plan keeps it.
   const seen = new Set<string>();
@@ -250,10 +240,7 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
     );
     // Unpin preserves the active sort fields. Plan its resulting position before any writes.
     if (confirmUnpin) roster.push({ ...thread, pinnedAt: null });
-    const activeMembers =
-      destinationId === null
-        ? orderPersonalUnassignedThreads(roster)
-        : sortActiveThreadsByOrderKey(roster);
+    const activeMembers = orderPersonalWorkstreamThreads(roster);
     membersByKey = new Map(activeMembers.map((member) => [shellKey(member), member]));
     const grouping = groupPersonalThreads(input.state, activeMembers);
     const groupIdByKey = new Map(
@@ -277,15 +264,12 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
     );
     if (confirmUnpin) writable.add(movedId);
     if (!writable.has(movedId) || !writable.has(neighborId)) return false;
-    // At an Unassigned leading slot the planner materializes the affected tail with plain keys,
+    // At a leading slot the planner materializes the affected tail with plain keys,
     // leaving the leading tier available for keyless arrivals. Legacy leading keys join that tail.
     const keysById = new Map(input.activeKeysById);
     for (const [key, member] of membersByKey) {
       const sortKey = activeThreadSortKey(member);
-      keysById.set(
-        key,
-        destinationId === null && sortKey.startsWith(LEADING_ORDER_TIER) ? null : sortKey,
-      );
+      keysById.set(key, sortKey.startsWith(LEADING_ORDER_TIER) ? null : sortKey);
     }
     const plan = planWorkstreamThreadReorder({
       activeOrder: [...membersByKey.keys()],
@@ -308,10 +292,6 @@ export async function placePersonalThread(input: PersonalThreadPlacementInput): 
         ? null
         : orderSafeWrites({
             roster: [...savedRoster.filter((row) => shellKey(row) !== movedId), thread],
-            unassignedLanes: new Set([
-              personalPlacementLane("visible", null),
-              personalPlacementLane("saved", null),
-            ]),
             // Snoozing removes group definitions from the visible projection. On the complete
             // roster each saved lane is a subsequence of a visible lane, even when former
             // groups share the visible Unassigned lane.

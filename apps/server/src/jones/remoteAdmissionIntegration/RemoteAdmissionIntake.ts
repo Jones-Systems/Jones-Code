@@ -610,7 +610,7 @@ const make = Effect.gen(function* () {
       yield* Effect.yieldNow;
     }
   });
-  // Settle `unknown` non-launch outcomes that stored evidence now proves. Read-only against
+  // Settle unresolved non-launch outcomes that stored evidence now proves. Read-only against
   // receipts and the stored result: it never runs a handler, rewrites a result or notifies a peer.
   const reconcileDispatchOutcomes = Effect.fn("RemoteAdmissionIntake.reconcileDispatchOutcomes")(
     function* () {
@@ -622,9 +622,9 @@ const make = Effect.gen(function* () {
           ? sql`AND (a.created_at, a.id) > (${cursor.created_at}, ${cursor.id})`
           : sql``;
         const rows = yield* sql<Cursor>`SELECT a.id, a.created_at FROM jones_remote_admissions a
-          JOIN jones_remote_admission_extensions e ON e.admission_id = a.id
+          LEFT JOIN jones_remote_admission_extensions e ON e.admission_id = a.id
           JOIN jones_remote_admission_results r ON r.admission_id = a.id
-          WHERE a.status = 'dispatched' AND e.outcome = 'unknown'
+          WHERE a.status = 'dispatched' AND (e.outcome IS NULL OR e.outcome = 'unknown')
             AND json_extract(a.envelope_json, '$.operation') != 't3_thread_launch' ${after}
           ORDER BY a.created_at, a.id LIMIT ${PRUNE_BATCH_SIZE}`;
         for (const row of rows) {

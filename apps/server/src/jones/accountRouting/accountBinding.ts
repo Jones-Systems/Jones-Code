@@ -116,7 +116,7 @@ export const AutoLaunchIntent = Context.Reference<
   { readonly request: AutoLaunchRequest; readonly workspace?: AutoLaunchWorkspace } | undefined
 >("jones/accountRouting/AutoLaunchIntent", { defaultValue: () => undefined });
 
-export const accountIdentityDigest = (family: "codex" | "claudeAgent", identity: string): string =>
+export const accountIdentityDigest = (family: string, identity: string): string =>
   NodeCrypto.createHash("sha256")
     .update(JSON.stringify(["jones-native-account-v1", family, identity]))
     .digest("hex");

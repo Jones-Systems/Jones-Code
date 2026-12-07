@@ -52,6 +52,11 @@ vi.mock(
       },
     }) as never,
 );
+// The HTML preview theme mount rides along with the watermark wrapper; these tests exercise only the dwell leaf.
+vi.mock(
+  import("../../hooks/useHtmlRenderTheme"),
+  () => ({ useThreadHtmlPreviewTheme: () => undefined }) as never,
+);
 import { ThreadVisitWatermark } from "../../components/chat/ThreadVisitWatermark";
 import { useMarkThreadUnread } from "./useMarkThreadUnread";
 

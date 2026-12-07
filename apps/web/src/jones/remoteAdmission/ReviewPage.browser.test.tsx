@@ -1,6 +1,6 @@
 import { act, render } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import type {
   Item,
   Page,
@@ -21,11 +21,15 @@ vi.mock("../../state/environments", async (original) => ({
     environments: routedReceiver ? [{ environmentId: routedReceiver, displayLabel: "Laptop" }] : [],
   }),
 }));
-// A truthy shell makes every request's target thread "live"; tests reset it afterwards.
-let mockThreadShell: Record<string, unknown> | null = null;
+let mockThreadShell: { ref: ScopedThreadRef; hasPendingUserInput: boolean } | null = null;
 vi.mock("../../state/entities", async (original) => ({
   ...(await original<typeof import("../../state/entities")>()),
-  useThreadShell: () => mockThreadShell,
+  useThreadShell: (ref: ScopedThreadRef | null) =>
+    ref &&
+    mockThreadShell?.ref.environmentId === ref.environmentId &&
+    mockThreadShell.ref.threadId === ref.threadId
+      ? mockThreadShell
+      : null,
 }));
 vi.mock("../../components/Sidebar.logic", async (original) => ({
   ...(await original<typeof import("../../components/Sidebar.logic")>()),
@@ -170,6 +174,30 @@ it("requires fresh exact request readback after the owner connection changes", a
   await act(() => replacement.resolve(f.item));
   await expect.element(approve).toBeVisible();
   expect(f.client.lookup).toHaveBeenCalledTimes(2);
+  expect(f.client.mutate).not.toHaveBeenCalled();
+});
+
+it("clears controls when a previously selected request becomes unavailable", async () => {
+  const f = setup("review-exact-unavailable");
+  const controller = reviewControllerFor(f.environmentId)!;
+  f.client.lookup = vi.fn(async () => f.item);
+  await using screen = await render(
+    <TooltipProvider>
+      <ReviewPage
+        environmentId={f.environmentId}
+        label="Laptop"
+        search={{ request: f.item.record.id, binding: f.item.record.bindingDigest }}
+      />
+    </TooltipProvider>,
+  );
+  const approve = screen.getByRole("button", { name: "Approve", exact: true });
+  await expect.element(approve).toBeVisible();
+  vi.mocked(f.client.page).mockResolvedValue({ ...f.page, revision: "newer", records: [] });
+  vi.mocked(f.client.lookup).mockRejectedValue({ code: "item_unavailable" });
+  await act(() => controller.load());
+  await expect.element(screen.getByText("Exact request unavailable.")).toBeVisible();
+  expect(approve.query()).toBeNull();
+  expect(screen.getByRole("button", { name: "Deny", exact: true }).query()).toBeNull();
   expect(f.client.mutate).not.toHaveBeenCalled();
 });
 
@@ -890,9 +918,14 @@ const cardFor = (container: HTMLElement, title: string) =>
 
 it("shows a failed message as not delivered with its error, and labels the live thread separately", async () => {
   const f = setup("review-browser-send-failed");
-  Object.assign(f.item, settledFailure({ ...f.item, record: sendRecord("failed-send", "2") }));
+  const threadId = "failed-send-target";
+  const record = sendRecord("failed-send", "2", threadId);
+  Object.assign(f.item, settledFailure({ ...f.item, record, threadId }));
   f.page.counts = { ...f.page.counts, currentHeldAdmissions: 0, heldAdmissions: 0 };
-  mockThreadShell = { hasPendingUserInput: true };
+  mockThreadShell = {
+    ref: { environmentId: f.environmentId, threadId: ThreadId.make(threadId) },
+    hasPendingUserInput: true,
+  };
   try {
     await using screen = await render(
       <TooltipProvider>

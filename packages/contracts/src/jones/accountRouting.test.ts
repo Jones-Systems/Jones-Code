@@ -56,6 +56,10 @@ it("decodes family intent only at the launch boundary and keeps concrete legacy 
       options: { effort: "high" },
     }),
   ).toEqual({ family: "claudeAgent", model: "test-model", options });
+  expect(decodeRoutingLaunch({ driverKind: "antigravity", model: "test-model" })).toEqual({
+    family: "antigravity",
+    model: "test-model",
+  });
   expect(decodeRoutingLaunch({ ...familySelection, instanceId: "pinned-codex", options })).toEqual({
     instanceId: "pinned-codex",
     model: "test-model",
@@ -85,5 +89,7 @@ it("requires an expected revision and accepts only supported routing families", 
   expect(decodeUpdate(update)).toEqual(update);
   expect(() => decodeUpdate({ ...update, expectedRevision: -1 })).toThrow();
   expect(() => decodeUpdate({ ...update, expectedRevision: undefined })).toThrow();
-  expect(() => decodeUpdate({ ...update, family: "antigravity" })).toThrow();
+  const antigravityUpdate = { ...update, family: "antigravity" };
+  expect(decodeUpdate(antigravityUpdate)).toEqual(antigravityUpdate);
+  expect(() => decodeUpdate({ ...update, family: "cursor" })).toThrow();
 });

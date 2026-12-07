@@ -67,6 +67,7 @@ it("keeps the local device subtitle, propagates names and exposes attached workt
     settlementSupported: false,
     snoozeSupported: false,
     pinningSupported: false,
+    multiplePullRequestsSupported: true,
     isPinned: false,
     dropVerb: null,
     dragOverPinned: false,

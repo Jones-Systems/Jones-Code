@@ -14,6 +14,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Exit from "effect/Exit";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -33,6 +34,7 @@ import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { quoteRemoteArg, remoteDeviceEnvironment, remoteDeviceScript } from "./sshDeviceScript.ts";
 
 const UNHEALTHY_PROBE_LIMIT = 3;
+const FORWARDS_HELD = "t3-device-forwards-held";
 
 /** The host bootstrap failed on a host identified as Windows. */
 export class SshWindowsHostError extends Schema.TaggedError<SshWindowsHostError>()(
@@ -469,6 +471,10 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
               "ControlPersist=no",
               "-o",
               "ExitOnForwardFailure=yes",
+              // A user's config could clear the -L forwards, which ssh would then never bind
+              // while still running the command that prints the marker.
+              "-o",
+              "ClearAllForwardings=no",
               "-o",
               "ServerAliveInterval=10",
               "-o",
@@ -492,9 +498,9 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
               // and ssh exits once its forwarded connections close.
               "sh",
               "-c",
-              quoteRemoteArg("exec cat >/dev/null"),
+              quoteRemoteArg(`echo ${FORWARDS_HELD}; exec cat >/dev/null`),
             ],
-            { stdin: "pipe", stdout: "ignore", stderr: "pipe" },
+            { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
           ),
         )
         .pipe(
@@ -518,6 +524,32 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
         ),
         Effect.forkIn(scope),
       );
+      // The reserved ports were free only for a moment, and another OS account may listen on one
+      // now. OpenSSH binds every -L listener before it starts the remote command, and with
+      // ExitOnForwardFailure it exits instead when one cannot bind. So nothing, not even a
+      // readiness probe, reaches the ports until the remote command reports in.
+      const forwardsHeld = yield* child.stdout.pipe(
+        Stream.decodeText(),
+        Stream.splitLines,
+        Stream.filter((line) => line === FORWARDS_HELD),
+        Stream.runHead,
+        Effect.timeoutOption("15 seconds"),
+        Effect.map(Option.flatten),
+        Effect.orElseSucceed(Option.none),
+      );
+      if (Option.isNone(forwardsHeld)) {
+        return yield* new DeviceHost.DeviceHostError({
+          hostId: config.id,
+          step: "forwarding ports",
+          cause: new Error(stderr || "SSH did not confirm its forwarded ports."),
+        });
+      }
+      const forwardLost = () =>
+        new DeviceHost.DeviceHostError({
+          hostId: config.id,
+          step: "waiting for SSH forward",
+          cause: new Error(stderr || "SSH exited and released its forwarded ports."),
+        });
       const hubOrigin = `http://127.0.0.1:${hubPort}`;
       const next = {
         nodePath: remote.nodePath,
@@ -576,7 +608,17 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
               step: "waiting for SSH forward",
               cause: new Error(stderr || "Forwarded endpoint did not answer."),
             }),
-        }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+        }).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+          Effect.raceFirst(
+            child.exitCode.pipe(Effect.ignore, Effect.andThen(Effect.fail(forwardLost()))),
+          ),
+        );
+      // The marker vouches for the ports only while ssh holds them. Once it exits, whoever binds
+      // them next would receive the tokens that onReady and later requests send.
+      if (!(yield* child.isRunning.pipe(Effect.orElseSucceed(() => false)))) {
+        return yield* forwardLost();
+      }
       if (!(yield* gatewayHealth))
         return yield* new DeviceHost.DeviceHostError({
           hostId: config.id,

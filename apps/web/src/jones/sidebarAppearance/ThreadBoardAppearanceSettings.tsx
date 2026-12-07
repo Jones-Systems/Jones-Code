@@ -117,7 +117,7 @@ function ChoiceControl<Value extends string>({
           <Button
             size="xs"
             variant="ghost"
-            aria-label={gt("Reset {label}", { label: label.toLowerCase() })}
+            aria-label={gt`Reset ${{ label: label.toLowerCase() }}`}
             onClick={() => onChange(undefined)}
           >
             <T>Reset</T>
@@ -516,37 +516,35 @@ export function ThreadBoardAppearanceSettings() {
                   {title === "Workstream headers and filters" ? (
                     <>
                       <ChoiceControl
-                        label={gt("Workstream icon fit")}
+                        label={gt`Workstream icon fit`}
                         value={appearance.headerIconFit}
                         initial="tight"
                         options={[
-                          ["padded", gt("Padded")],
-                          ["tight", gt("Tight inset")],
-                          ["flush", gt("Flush tile")],
+                          ["padded", gt`Padded`],
+                          ["tight", gt`Tight inset`],
+                          ["flush", gt`Flush tile`],
                         ]}
                         onChange={(value) => set("headerIconFit", value)}
                       />
                       <ChoiceControl
-                        label={gt("Workstream title wrapping")}
-                        help={gt(
-                          "2-line wrapping uses the wrapped title size and wrapped vertical padding when a title wraps.",
-                        )}
+                        label={gt`Workstream title wrapping`}
+                        help={gt`2-line wrapping uses the wrapped title size and wrapped vertical padding when a title wraps.`}
                         value={appearance.headerTitleLines}
                         initial="1"
                         options={[
-                          ["1", gt("1 line")],
-                          ["2", gt("2 lines")],
-                          ["2-uniform", gt("2 lines (uniform)")],
+                          ["1", gt`1 line`],
+                          ["2", gt`2 lines`],
+                          ["2-uniform", gt`2 lines (uniform)`],
                         ]}
                         onChange={(value) => set("headerTitleLines", value)}
                       />
                       <ChoiceControl
-                        label={gt("Workstream icon alignment")}
+                        label={gt`Workstream icon alignment`}
                         value={appearance.headerIconAlign}
                         initial="center"
                         options={[
-                          ["center", gt("Center")],
-                          ["top", gt("Top")],
+                          ["center", gt`Center`],
+                          ["top", gt`Top`],
                         ]}
                         onChange={(value) => set("headerIconAlign", value)}
                       />

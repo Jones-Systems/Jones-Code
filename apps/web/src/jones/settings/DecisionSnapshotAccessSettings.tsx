@@ -47,7 +47,7 @@ export function DecisionSnapshotAccessSettings() {
         resetAction={
           enabled !== DEFAULT_SERVER_SETTINGS.enableAgentDecisionSnapshotAccess ? (
             <SettingResetButton
-              ariaLabel={gt("Reset default decision snapshot access to default")}
+              ariaLabel={gt`Reset default decision snapshot access to default`}
               onClick={() =>
                 updateSettings({
                   enableAgentDecisionSnapshotAccess:

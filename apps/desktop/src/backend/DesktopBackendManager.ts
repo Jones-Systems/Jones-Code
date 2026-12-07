@@ -44,6 +44,7 @@ import {
   type JonesColdBackendResult,
 } from "../jones/updates/jonesColdBackendCustody.ts";
 import * as BackendSupervision from "../jones/backendSupervision/backendSupervision.ts";
+import { holdBackendAppNapGuard } from "../jones/backendAppNap/backendAppNapGuard.ts";
 
 import type { JonesNativeWriterAdmission } from "@t3tools/shared/jones/nativeWriterFence";
 
@@ -1195,6 +1196,9 @@ export const makeBackendInstance = Effect.fn("makeBackendInstance")(function* (
               nextRunId: latest.nextRunId + 1,
             },
           ]);
+
+          // Timers stay on schedule while the backend runs; released with the run's scope.
+          yield* holdBackendAppNapGuard.pipe(Scope.provide(runScope));
 
           const finalizeRun = Effect.fn("desktop.backendInstance.finalizeRun")(function* (
             reason: string,

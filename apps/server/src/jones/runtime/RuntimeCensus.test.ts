@@ -97,6 +97,7 @@ const ports = (input: {
   readonly observation?: Effect.Effect<RuntimeObservation.ProviderRuntimeObservation>;
 }) =>
   Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, {
+    checkCompatible: () => Effect.void,
     isMcpCallerAttached: () => Effect.succeed(false),
     releaseUnlessBusy: () => Effect.die("Unexpected releaseUnlessBusy"),
     forgetLoadedProviderThread: () => Effect.die("Unexpected provider retirement"),

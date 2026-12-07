@@ -103,9 +103,12 @@ separate app sandbox, so pair again in this app. [Remote access](../user/remote-
 
 Open **Orchestrator** and choose your Jarvis chat or a dedicated dispatcher
 chat on a Jones Code server with a provider that loads its routing tools. Use
-Build mode. The app remembers your dispatcher. Use the same dispatcher to
-reach other environments through its links. Dictate or paste a request, then
-tap **Send**. The dispatcher is instructed to preserve settings on existing
+Build mode. Servers that support Dispatcher slots share their binding across
+clients. Older servers use the dispatcher selected on this device. In the
+dispatcher picker, use **Failover order** to rank paired environments. New
+requests use the highest-ranked reachable dispatcher with a healthy binding.
+Previously submitted requests keep their original environment and thread.
+Dictate or paste a request, then tap **Send**. The dispatcher is instructed to preserve settings on existing
 threads and use Gemini Mode for newly launched threads. Dispatch is held if
 the destination has no available Gemini provider.
 

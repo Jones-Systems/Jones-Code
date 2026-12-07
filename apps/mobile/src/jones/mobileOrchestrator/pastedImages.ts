@@ -38,9 +38,7 @@ export async function attachOrchestratorPastedImages(
       ...(rejected > 0
         ? [
             m(
-              msg("You can attach up to {max} attachments per message.", {
-                max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
-              }),
+              msg`You can attach up to ${{ max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }} attachments per message.`,
             ),
           ]
         : []),

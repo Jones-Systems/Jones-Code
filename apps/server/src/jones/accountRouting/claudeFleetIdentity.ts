@@ -1,0 +1,137 @@
+// @effect-diagnostics nodeBuiltinImport:off - matches the fleet's non-secret identity digest.
+import * as NodeCrypto from "node:crypto";
+
+import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import { ChildProcess } from "effect/process";
+
+const Binding = Schema.fromJsonString(
+  Schema.Struct({
+    schema: Schema.Literal("host-tooling.auth-fleet-binding/v1"),
+    home: Schema.String,
+    host_id: Schema.String,
+    accounts: Schema.Array(
+      Schema.Struct({
+        provider: Schema.String,
+        alias: Schema.String,
+        config_dir: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        metadata_path: Schema.optionalKey(Schema.String),
+      }),
+    ),
+  }),
+);
+const InspectRequest = Schema.fromJsonString(
+  Schema.Struct({
+    schema: Schema.Literal("host-tooling.auth-fleet-wire/v1"),
+    action: Schema.Literal("inspect"),
+    home: Schema.String,
+    host_id: Schema.String,
+    provider: Schema.Literal("claude"),
+    alias: Schema.String,
+    credential_mode: Schema.Literal("long_lived_token"),
+  }),
+);
+const Inspection = Schema.fromJsonString(
+  Schema.Struct({
+    state: Schema.Literal("inspected"),
+    credential_mode: Schema.Literal("long_lived_token"),
+    access_current: Schema.Literal(true),
+    verified: Schema.Literal(true),
+    identity_evidence: Schema.Literal("owner_attested"),
+    unresolved_operation: Schema.Null,
+    identity: Schema.String,
+  }),
+);
+
+const encodeInspectRequest = Schema.encodeEffect(InspectRequest);
+const decodeInspection = Schema.decodeEffect(Inspection);
+
+export const claudeFleetLauncherAlias = (binaryPath: string) =>
+  /(?:^|[/\\])claude-fleet-([a-z0-9][a-z0-9_-]*)$/.exec(binaryPath)?.[1];
+
+/** Read the local receiver's redacted identity. The receiver owns access to the credential. */
+export const readClaudeFleetIdentity = Effect.fn("AccountRouting.readClaudeFleetIdentity")(
+  function* (input: {
+    readonly binaryPath: string;
+    readonly environment: NodeJS.ProcessEnv;
+    readonly configDir: string;
+    readonly accountConfigPath: string;
+    readonly email: string;
+  }) {
+    const alias = claudeFleetLauncherAlias(input.binaryPath);
+    if (!alias) return false;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const hostEnv = yield* HostProcess.Environment;
+    const home = hostEnv.HOME ?? (yield* HostProcess.HomeDirectory);
+    const uid = yield* HostProcess.UserId;
+    const hostname = yield* HostProcess.Hostname;
+    if (uid === undefined || !path.isAbsolute(home) || (input.environment.HOME ?? home) !== home)
+      return false;
+    const canonicalHome = yield* fs.realPath(home);
+    const tooling = path.join(home, ".local", "share", "host-tooling");
+    const launcher = path.join(tooling, "auth-fleet", "bin", `claude-fleet-${alias}`);
+    if (input.binaryPath !== launcher) return false;
+    const receiver = path.join(tooling, "auth-fleet", "bin", "auth-fleet-node");
+    const bindingPath = path.join(tooling, "runtime", "auth-fleet-binding.json");
+    for (const file of [launcher, receiver, bindingPath]) {
+      if ((yield* fs.realPath(file)) !== path.join(canonicalHome, path.relative(home, file)))
+        return false;
+      const stat = yield* fs.stat(file);
+      if (
+        stat.type !== "File" ||
+        Option.getOrUndefined(stat.uid) !== uid ||
+        (stat.mode & 0o777) !== (file === bindingPath ? 0o600 : 0o700) ||
+        (file === bindingPath && Number(stat.size) > 128 * 1024)
+      )
+        return false;
+    }
+    const binding = yield* fs
+      .readFileString(bindingPath)
+      .pipe(Effect.flatMap(Schema.decodeEffect(Binding)));
+    if (binding.home !== home || binding.host_id !== hostname) return false;
+    const matches = binding.accounts.filter(
+      (account) => account.provider === "claude" && account.alias === alias,
+    );
+    const account = matches[0];
+    if (
+      matches.length !== 1 ||
+      !account ||
+      (account.config_dir ?? path.join(home, ".claude")) !== input.configDir ||
+      (account.metadata_path ?? path.join(account.config_dir ?? home, ".claude.json")) !==
+        input.accountConfigPath
+    )
+      return false;
+
+    const request = yield* encodeInspectRequest({
+      schema: "host-tooling.auth-fleet-wire/v1",
+      action: "inspect",
+      home,
+      host_id: hostname,
+      provider: "claude",
+      alias,
+      credential_mode: "long_lived_token",
+    });
+    const result = yield* spawnAndCollect(
+      receiver,
+      ChildProcess.make(receiver, ["--binding", bindingPath], {
+        env: { ...hostEnv, HOME: home },
+        stdin: Stream.make(new TextEncoder().encode(request)),
+      }),
+      { maxStdoutBytes: 16 * 1024 },
+    ).pipe(Effect.timeout("10 seconds"));
+    if (result.code !== 0) return false;
+    const receipt = yield* decodeInspection(result.stdout);
+    const emailDigest = NodeCrypto.createHash("sha256")
+      .update(input.email.trim().normalize("NFC").toLowerCase())
+      .digest("hex");
+    return receipt.identity === emailDigest;
+  },
+  Effect.orElseSucceed(() => false),
+);

@@ -84,6 +84,9 @@ export async function editPendingThreadMessage(message: QueuedThreadMessage): Pr
       ...(message.interactionMode && currentDraft.interactionMode === mergedDraft.interactionMode
         ? { interactionMode: message.interactionMode }
         : {}),
+      ...(message.freshContext && currentDraft.freshContext === mergedDraft.freshContext
+        ? { freshContext: true as const }
+        : {}),
     };
     const updated = updateComposerDraftSettings(draftKey, settings);
     rollback = {

@@ -106,12 +106,15 @@ test("routes directly runnable CI tests and leaves fixture suites with their dec
     "scripts/jones/ci/selection.node-test.cjs",
     "scripts/jones/worktree-setup/setup.node-test.mjs",
     "native/process-placement/build.test.mjs",
-    ".github\\scripts\\thread-transfer-report.test.cjs",
+    ".github/scripts/thread-transfer-report.test.cjs",
   ];
   const vitestTests = ["apps/desktop/src/jones/updates/installRetention.test.ts"];
   assert.deepEqual(
     splitTests([
-      ...nodeTests,
+      ...nodeTests.slice(0, -1),
+      // A Windows path names the same test as its slash form; it is reported once, with slashes.
+      ".github\\scripts\\thread-transfer-report.test.cjs",
+      ".github/scripts/thread-transfer-report.test.cjs",
       ...vitestTests,
       "scripts/jones/native-enrollment/sea-fixture.node-test.mjs",
       "scripts/jones/updates/install-retention.node-test.mjs",

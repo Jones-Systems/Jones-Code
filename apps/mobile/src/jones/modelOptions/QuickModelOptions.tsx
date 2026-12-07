@@ -37,8 +37,8 @@ export function QuickModelOption(props: {
           .filter((option) => !descriptor.promptInjectedValues?.includes(option.id))
           .map((option) => ({ value: option.id, label: option.label }))
       : [
-          { value: false, label: gt("Standard") },
-          { value: true, label: gt("Fast") },
+          { value: false, label: gt`Standard` },
+          { value: true, label: gt`Fast` },
         ];
   const preferred = descriptor.id === "serviceTier" ? SPEED_ORDER : EFFORT_ORDER;
   const primary = [
@@ -84,7 +84,7 @@ export function QuickModelOption(props: {
         {props.onMore && choices.length > primary.length ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={gt("More {option} options", { option: descriptor.label })}
+            accessibilityLabel={gt`More ${{ option: descriptor.label }} options`}
             onPress={props.onMore}
             className="size-11 items-center justify-center rounded-full bg-subtle-strong"
           >

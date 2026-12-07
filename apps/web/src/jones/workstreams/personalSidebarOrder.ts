@@ -15,7 +15,7 @@ import {
   subscribeLocalStorageKey,
   writeLocalStorageValue,
 } from "../../hooks/useLocalStorage";
-import { orderPersonalUnassignedThreads } from "./personalPresentation";
+import { orderPersonalWorkstreamThreads } from "./personalPresentation";
 import {
   isInPersonalThreadWindow,
   personalThreadLimitKey,
@@ -50,10 +50,13 @@ export function usePersonalSidebarActiveThreads(
   currentThread: PersonalThreadRef | null,
   activeThread: PersonalThreadRef | null = currentThread,
 ) {
-  const unassigned = orderPersonalUnassignedThreads(grouping.ungrouped);
+  const unassigned = orderPersonalWorkstreamThreads(grouping.ungrouped);
   const groups = [
     { id: null, threads: unassigned },
-    ...grouping.groups.map((group) => ({ id: group.workstream.id, threads: group.threads })),
+    ...grouping.groups.map((group) => ({
+      id: group.workstream.id,
+      threads: orderPersonalWorkstreamThreads(group.threads),
+    })),
   ];
   const keys = [
     personalNamedGroupsHiddenKey,
@@ -129,6 +132,7 @@ export function usePersonalSidebarActiveThreads(
   );
   return {
     unassigned,
+    groups,
     retainedPeek,
     clearRetainedPeek(ids: readonly string[]) {
       if (!activeKey || !activeGroupId || !ids.includes(activeGroupId)) return;

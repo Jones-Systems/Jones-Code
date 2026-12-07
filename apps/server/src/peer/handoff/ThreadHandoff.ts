@@ -417,10 +417,7 @@ const make = Effect.gen(function* () {
         cwd === undefined
           ? undefined
           : yield* git.pack({ cwd, handoffId: handoff.handoffId, outDir: tempDir }).pipe(
-              Effect.catchTags({
-                // A thread outside git moves with its conversation only.
-                HandoffNotARepositoryError: () => Effect.undefined,
-              }),
+              // A folder outside git is refused too: moving only the conversation leaves its files behind.
               Effect.mapError(
                 (error) => new ThreadHandoffError({ reason: "refused", message: error.message }),
               ),
@@ -899,12 +896,15 @@ const make = Effect.gen(function* () {
   /** A pending move whose turn ended departs; one a restart cut short is settled. */
   const settle = Effect.fn("ThreadHandoff.settle")(
     function* (threadId: ThreadId) {
-      const records = yield* threads.getThreadRecords(threadId, ["runs", "messages"], {
-        messageRoles: ["user"],
-      });
-      const handoff = records.thread.handoff;
-      if (handoff === undefined) return;
-      if (handoff.state === "pending") {
+      // Every ended turn settles its thread; read history only when a move is pending.
+      const shell = yield* threads.getThreadRecords(threadId, []);
+      if (shell.thread.handoff === undefined) return;
+      if (shell.thread.handoff.state === "pending") {
+        const records = yield* threads.getThreadRecords(threadId, ["runs", "messages"], {
+          messageRoles: ["user"],
+        });
+        const handoff = records.thread.handoff;
+        if (handoff?.state !== "pending") return;
         const live = records.runs.some(
           (run) =>
             run.status === "running" ||

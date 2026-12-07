@@ -33,6 +33,7 @@ import * as ProviderAdapterRegistry from "../../../../../orchestration-v2/Provid
 import * as ProviderSessionManager from "../../../../../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../../../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../../../../../project/ProjectService.ts";
+import * as WorkspaceFolders from "../../../../../workspace/WorkspaceFolders.ts";
 import * as PullRequestReviewGuideService from "../../../../../pullRequest/PullRequestReviewGuideService.ts";
 import * as PullRequestService from "../../../../../pullRequest/PullRequestService.ts";
 import * as EnvironmentTheme from "../../../../../environmentTheme.ts";
@@ -61,6 +62,7 @@ import * as HostResources from "../../../../../resourceTelemetry/HostResources.t
 import * as ThreadIssueService from "../../../../../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadSearch from "../../../../../orchestration-v2/ThreadSearch.ts";
 import * as PreviewManager from "../../../../../preview/Manager.ts";
+import * as McpSignIn from "../../../../../mcpApps/McpSignIn.ts";
 import * as SourceControlRepositoryService from "../../../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../../../vcs/GitVcsDriver.ts";
 import * as TaskFolders from "../../../../../workspace/TaskFolders.ts";
@@ -88,6 +90,7 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
       registerTurnAttachment: (attach) => Effect.sync(() => onAttachment(attach)),
     }),
     Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({}),
+    Layer.mock(WorkspaceFolders.WorkspaceFolders)({}),
     Layer.mock(PeerLinks.PeerLinks)({}),
     Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
     McpProviderSessions.layer,
@@ -143,6 +146,8 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
     Layer.mock(ThreadSearch.ThreadSearch)({}),
     Layer.mock(AgentWorkstreams.AgentWorkstreams)({}),
     Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
+    // Listing tools never starts an MCP sign-in.
+    Layer.mock(McpSignIn.McpSignIn)({}),
   );
 
 const ToolsListPayload = Schema.fromJsonString(

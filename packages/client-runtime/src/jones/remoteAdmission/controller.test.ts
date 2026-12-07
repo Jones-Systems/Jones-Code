@@ -310,6 +310,54 @@ const pageOf = (records: readonly Item[]): Page => ({
   nextCursor: null,
   recordCount: records.length,
 });
+
+it("keeps newer page evidence when an older exact read returns later", async () => {
+  const exact = Promise.withResolvers<Item>();
+  const client: ReviewClient = {
+    capabilities: async () => ({ canDecide: true, features: new Set(["reviewV2"]) }),
+    page: vi.fn().mockResolvedValue(pageOf([hold])),
+    lookup: vi.fn().mockResolvedValueOnce(hold).mockReturnValueOnce(exact.promise),
+    lookupAccess: vi.fn(),
+    mutate: vi.fn(),
+    head: vi.fn(),
+    changes: vi.fn(),
+  };
+  const controller = createReviewController(client);
+  const { id, bindingDigest } = hold.record;
+  await controller.load();
+  await controller.lookup(id, bindingDigest);
+  const delayed = controller.lookup(id, bindingDigest);
+  const settled: Item = { ...hold, record: { ...hold.record, status: "denied" } };
+  vi.mocked(client.page).mockResolvedValue({ ...pageOf([settled]), revision: "revision-2" });
+  await controller.load("done");
+  exact.resolve(hold);
+  expect(await delayed).toEqual(settled);
+  expect(controller.getSnapshot().page?.records).toEqual([settled]);
+  expect(controller.getSnapshot().selectedItem).toEqual(settled);
+});
+
+it("invalidates only the exact binding on a definitive item-unavailable response", async () => {
+  const other: Item = { ...hold, record: { ...hold.record, id: "other" } };
+  const unavailable = { code: "item_unavailable" };
+  const controller = createReviewController({
+    capabilities: async () => ({ canDecide: true, features: new Set(["reviewV2"]) }),
+    page: async () => pageOf([hold, other]),
+    lookup: vi.fn().mockResolvedValueOnce(hold).mockRejectedValueOnce(unavailable),
+    lookupAccess: vi.fn(),
+    mutate: vi.fn(),
+    head: vi.fn(),
+    changes: vi.fn(),
+  });
+  const { id, bindingDigest } = hold.record;
+  await controller.load();
+  await controller.lookup(id, bindingDigest);
+  await expect(controller.lookup(id, bindingDigest)).rejects.toBe(unavailable);
+  const state = controller.getSnapshot();
+  expect(state.selectedItem).toBeNull();
+  expect(state.unavailableItem).toEqual({ id, digest: bindingDigest });
+  expect(state.page?.records).toEqual([other]);
+  expect(state.incoming).toEqual([other]);
+});
 const unknownLaunch: Item = {
   ...hold,
   record: {
@@ -525,11 +573,10 @@ it("places each request in exactly the tab the receiver lists it under", () => {
   });
   expect(itemHomeView(withStatus("held"))).toBe("current");
   expect(itemHomeView(withStatus("held", { blocked: true }))).toBe("blocked");
-  for (const status of ["passed", "approved", "dispatching"] as const)
+  for (const status of ["evaluating", "passed", "approved", "dispatching"] as const)
     expect(itemHomeView(withStatus(status))).toBe("inflight");
   for (const status of ["denied", "cancelled"] as const)
     expect(itemHomeView(withStatus(status))).toBe("done");
-  expect(itemHomeView(withStatus("evaluating"))).toBeNull();
   expect(itemHomeView(unknownLaunch)).toBe("unresolved");
   expect(itemHomeView(createdLaunch)).toBe("done");
   expect(itemHomeView({ ...hold, record: { ...hold.record, status: "dispatched" } })).toBe(

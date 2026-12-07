@@ -59,7 +59,7 @@ export function PresentationOrderSettings() {
           sortOrder !== DEFAULT_CLIENT_SETTINGS.sidebarProjectSortOrder ||
           projectOrder.length > 0 ? (
             <SettingResetButton
-              ariaLabel={gt("Reset project order to default")}
+              ariaLabel={gt`Reset project order to default`}
               onClick={() => {
                 useUiStateStore.getState().setProjectOrder([]);
                 void persistClientSettingsPatch({
@@ -137,7 +137,7 @@ export function PresentationOrderSettings() {
         resetAction={
           environmentOrder.length > 0 ? (
             <SettingResetButton
-              ariaLabel={gt("Reset environment order to default")}
+              ariaLabel={gt`Reset environment order to default`}
               onClick={() => useUiStateStore.getState().setEnvironmentOrder([])}
             />
           ) : null

@@ -1,5 +1,5 @@
 import type { InstallPlanDeviceState } from "@t3tools/client-runtime/jones/install-plan";
-import { msg } from "gt-react";
+import { msg, part, plural } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { resolveJonesSourceCurrency } from "../fleetUpdates/sourceCurrency";
 
@@ -105,7 +105,7 @@ export function deviceStatusSummary(
 /** Runtime text for work that never began, such as "Not started · scheduling closed". */
 function neverStarted(text: string | undefined, resolve: MessageResolver) {
   const reason = text?.match(/^Not started · (.+)$/)?.[1];
-  if (reason !== undefined) return resolve(msg("Never started · {reason}"), { reason });
+  if (reason !== undefined) return resolve(msg`Never started · ${{ reason }}`);
   return text ?? resolve(msg("Never started"));
 }
 
@@ -178,7 +178,7 @@ function deviceSummary(input: DeviceStatusInput, resolve: MessageResolver): Stat
       detail:
         text === undefined
           ? resolve(msg("Recovery pending"))
-          : resolve(msg("{text} · Recovery pending"), { text }),
+          : resolve(msg`${{ text }} · Recovery pending`),
     };
   if (input.launcherOutcomeUnconfirmed)
     return {
@@ -373,7 +373,7 @@ function laptopSummary(input: LaptopStatusInput, resolve: MessageResolver): Stat
       detail:
         text === undefined
           ? resolve(msg("Recovery pending"))
-          : resolve(msg("{text} · Recovery pending"), { text }),
+          : resolve(msg`${{ text }} · Recovery pending`),
     };
   if (input.gateIssue?.phase === "gatePaused")
     return { tone: "warning", headline: resolve(msg("Paused")), detail: input.gateIssue.title };
@@ -504,14 +504,20 @@ export function canceledPlanSummary(
   const failed = count((s) => s.tone === "destructive");
   return [
     resolve(msg("Stopped early")),
-    ...(updated > 0 ? [resolve(msg("{count} updated"), { count: updated })] : []),
-    ...(skipped > 0 ? [resolve(msg("{count} didn't run"), { count: skipped })] : []),
-    ...(failed > 0 ? [resolve(msg("{count} didn't update"), { count: failed })] : []),
+    ...(updated > 0 ? [resolve(msg`${{ count: updated }} updated`)] : []),
+    ...(skipped > 0 ? [resolve(msg`${{ count: skipped }} didn't run`)] : []),
+    ...(failed > 0 ? [resolve(msg`${{ count: failed }} didn't update`)] : []),
     ...(review > 0
       ? [
-          resolve(msg("{count, plural, one {{count} needs review} other {{count} need review}}"), {
-            count: review,
-          }),
+          resolve(
+            msg`${plural(
+              { count: review },
+              {
+                one: part`${{ count: review }} needs review`,
+                other: part`${{ count: review }} need review`,
+              },
+            )}`,
+          ),
         ]
       : []),
   ].join(" · ");

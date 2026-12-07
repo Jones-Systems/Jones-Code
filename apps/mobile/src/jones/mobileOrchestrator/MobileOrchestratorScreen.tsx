@@ -67,6 +67,7 @@ import {
   type NewDispatcherSettings,
 } from "./NewDispatcherProjectPicker";
 import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
+import { useDispatcherSlots } from "./dispatcherSync";
 import { useDispatcherSelection } from "./useDispatcherSelection";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
@@ -123,9 +124,16 @@ export function MobileOrchestratorScreen() {
   const { environments, state: workspace } = useWorkspaceState();
   const permitted = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
   const retryEnvironment = useRetryEnvironment();
-  const savedTarget = AsyncResult.isSuccess(preferences)
-    ? preferences.value.mobileOrchestratorTarget
-    : undefined;
+  const savedPreferences = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
+  const dispatcher = useDispatcherSlots(environments, permitted, savedPreferences);
+  const savedTarget = dispatcher.target;
+  const setupHost = environments.find(
+    (item) => item.environmentId === dispatcher.setupEnvironmentId,
+  );
+  const dispatcherHostLabel = (id: EnvironmentIdType) =>
+    environments.find((item) => item.environmentId === id)?.environmentLabel ??
+    savedConnectionsById[id]?.environmentLabel ??
+    id;
   const replyDraftKey = selectedAnswerReplyDraftKey(drafts);
   const openedKey = replyDraftKey ?? openedDraftKey;
   const target = openedKey === null ? savedTarget : readOrchestratorDraftKey(openedKey);
@@ -137,7 +145,7 @@ export function MobileOrchestratorScreen() {
     : null;
   const draftKey = targetRef ? orchestratorDraftKey(targetRef) : UNASSIGNED_ORCHESTRATOR_DRAFT;
   const answers = useOrchestratorAnswers(targetRef);
-  const selection = useDispatcherSelection(draftKey, () => {
+  const selection = useDispatcherSelection(draftKey, dispatcher.hosts, dispatcher.order, () => {
     selectAnswerReplyDraft(null);
     setOpenedDraftKey(null);
     setFocusRequest(null);
@@ -191,7 +199,9 @@ export function MobileOrchestratorScreen() {
   });
   const targetShell = useThreadShell(targetRef);
   const targetConnection = environments.find(
-    (item) => item.environmentId === target?.environmentId,
+    (item) =>
+      item.environmentId ===
+      (target?.environmentId ?? savedPreferences?.mobileOrchestratorTarget?.environmentId),
   );
   // Reduced server snapshots can omit an older, settled dispatcher until its family is loaded.
   const family = useEnvironmentQuery(
@@ -206,10 +216,12 @@ export function MobileOrchestratorScreen() {
   const setupMessage = targetRef
     ? null
     : loading
-      ? gt("Loading dispatcher…")
+      ? gt`Loading dispatcher…`
       : canAddEnvironment
-        ? gt("Pair with the Jones Code environment that will route your requests.")
-        : gt("Choose your Jarvis chat or create a dedicated chat to dispatch requests.");
+        ? gt`Pair with the Jones Code environment that will route your requests.`
+        : setupHost
+          ? gt`Set up a dispatcher on ${{ environment: setupHost.environmentLabel }}.`
+          : gt`Choose your Jarvis chat or create a dedicated chat to dispatch requests.`;
   const incompleteQueues =
     workspace.hasPendingShellSnapshot ||
     environments.some((item) => item.isEnabled && item.connectionState !== "connected");
@@ -221,13 +233,13 @@ export function MobileOrchestratorScreen() {
   const completionLabel = (thread: EnvironmentThreadShell) => {
     switch (thread.latestRun?.status) {
       case "failed":
-        return thread.source.lastErrorClass === "usage_limit" ? gt("Usage limit") : gt("Failed");
+        return thread.source.lastErrorClass === "usage_limit" ? gt`Usage limit` : gt`Failed`;
       case "interrupted":
-        return gt("Interrupted");
+        return gt`Interrupted`;
       case "cancelled":
-        return gt("Cancelled");
+        return gt`Cancelled`;
       case "rolled_back":
-        return gt("Rolled back");
+        return gt`Rolled back`;
       default:
         return undefined;
     }
@@ -254,9 +266,9 @@ export function MobileOrchestratorScreen() {
     const status =
       queue === "input"
         ? orchestratorNeedsApproval(thread)
-          ? gt("Approval")
-          : gt("Question")
-        : (completionIssue ?? gt("Done"));
+          ? gt`Approval`
+          : gt`Question`
+        : (completionIssue ?? gt`Done`);
     return (
       <OrchestratorSwipeRow
         key={threadKey(thread)}
@@ -287,7 +299,7 @@ export function MobileOrchestratorScreen() {
 
   return (
     <View className="flex-1 bg-screen">
-      {Platform.OS === "android" ? <AppBar embedded title={gt("Orchestrator")} /> : null}
+      {Platform.OS === "android" ? <AppBar embedded title={gt`Orchestrator`} /> : null}
       {/* Hidden, not unmounted: the draft editor and a running dictation outlive a queue visit. */}
       <View className={view === "compose" ? "flex-1" : "hidden"}>
         <OrchestratorComposer
@@ -303,9 +315,7 @@ export function MobileOrchestratorScreen() {
           onRemoveReply={() => openOrdinaryDraft(draftKey, false, true)}
           onOpenOrdinaryDraft={() => openOrdinaryDraft(draftKey, true)}
           coveredHeight={footerHeight}
-          environmentLabel={
-            targetRef ? savedConnectionsById[targetRef.environmentId]?.environmentLabel : undefined
-          }
+          environmentLabel={targetRef ? dispatcherHostLabel(targetRef.environmentId) : undefined}
           onAddEnvironment={
             canAddEnvironment ? () => navigation.navigate("ConnectionsNew") : undefined
           }
@@ -339,30 +349,46 @@ export function MobileOrchestratorScreen() {
               onDismiss={() => answers.dismiss(answer)}
             />
           ))}
+          {!targetRef && setupHost && !selection.pendingStage ? (
+            <Button
+              label={gt`Start new dispatcher thread`}
+              size="compact"
+              disabled={selection.saving}
+              onPress={() => void selection.rotateOnHost(setupHost.environmentId)}
+            />
+          ) : !targetRef && selection.pendingStage ? (
+            <Button
+              label={gt`Retry dispatcher selection`}
+              size="compact"
+              disabled={selection.saving}
+              onPress={() => void selection.retrySelection()}
+            />
+          ) : null}
+          {!picker && selection.error ? <Notice message={selection.error} tone="danger" /> : null}
           {!routingThread &&
           targetConnection &&
           targetConnection.connectionState !== "connected" ? (
             <Button
-              label={gt("Reconnect dispatcher")}
+              label={gt`Reconnect dispatcher`}
               size="compact"
               onPress={() => void retryEnvironment(targetConnection.environmentId)}
             />
           ) : !routingThread && family.error ? (
-            <Button label={gt("Retry dispatcher")} size="compact" onPress={family.refresh} />
+            <Button label={gt`Retry dispatcher`} size="compact" onPress={family.refresh} />
           ) : null}
           {otherDrafts.length > 0 ? (
             <View className="gap-1">
               <Text className="font-t3-medium text-foreground">
-                {gt("Other dispatcher requests and drafts")}
+                {gt`Other dispatcher requests and drafts`}
               </Text>
               {otherDrafts.map(({ key, owner, thread, reply }, index) => (
                 <OrchestratorThreadRow
                   key={key}
                   title={
                     reply
-                      ? gt("Replying to {title}", { title: reply.originTitle })
+                      ? gt`Replying to ${{ title: reply.originTitle }}`
                       : (thread?.title ??
-                        (owner ? gt("Unavailable dispatcher") : gt("Unassigned draft")))
+                        (owner ? gt`Unavailable dispatcher` : gt`Unassigned draft`))
                   }
                   subtitle={reply?.excerpt}
                   thread={thread}
@@ -402,25 +428,23 @@ export function MobileOrchestratorScreen() {
                   accessibilityRole="header"
                   className="text-2xl font-t3-semibold text-foreground"
                 >
-                  {view === "done" ? gt("Done") : gt("Needs input")}
+                  {view === "done" ? gt`Done` : gt`Needs input`}
                 </Text>
               </View>
               {incompleteQueues ? (
-                <Notice message={gt("Some environments are offline or still syncing.")} />
+                <Notice message={gt`Some environments are offline or still syncing.`} />
               ) : null}
               <SwipeableScrollGateProvider enabled={swipeEnabled}>
                 {queues[view].visible.length === 0 && queues[view].hidden.length === 0 ? (
                   <EmptyState
                     variant="plain"
-                    title={
-                      view === "done" ? gt("No recent completions") : gt("No requests for input")
-                    }
+                    title={view === "done" ? gt`No recent completions` : gt`No requests for input`}
                     detail={
                       incompleteQueues
-                        ? gt("Check again when your environments are connected.")
+                        ? gt`Check again when your environments are connected.`
                         : view === "done"
-                          ? gt("Threads appear here for three hours after they finish.")
-                          : gt("Approvals and questions appear here when they need you.")
+                          ? gt`Threads appear here for three hours after they finish.`
+                          : gt`Approvals and questions appear here when they need you.`
                     }
                   />
                 ) : queues[view].visible.length > 0 ? (
@@ -462,9 +486,9 @@ export function MobileOrchestratorScreen() {
           variant="card"
           selected={view}
           options={[
-            { value: "done", label: gt("Done {count}", { count: queues.done.visible.length }) },
-            { value: "compose", label: gt("Composer") },
-            { value: "input", label: gt("Input {count}", { count: queues.input.visible.length }) },
+            { value: "done", label: gt`Done ${{ count: queues.done.visible.length }}` },
+            { value: "compose", label: gt`Composer` },
+            { value: "input", label: gt`Input ${{ count: queues.input.visible.length }}` },
           ]}
           onSelect={(next) => {
             if (next === view) return;
@@ -485,14 +509,20 @@ export function MobileOrchestratorScreen() {
           creating={picker === "new"}
           pendingStage={selection.pendingStage}
           createEnvironments={connectedForCreation}
-          preferredEnvironment={targetRef?.environmentId ?? null}
+          preferredEnvironment={targetRef?.environmentId ?? dispatcher.setupEnvironmentId}
+          failoverHosts={dispatcher.order.flatMap((id) =>
+            environments.some((item) => item.environmentId === id)
+              ? [{ id, label: dispatcherHostLabel(id) }]
+              : [],
+          )}
+          onOrderChange={(ids) => void selection.setHostOrder(ids)}
           onNew={() => {
             selection.clearError();
             setPicker("new");
           }}
           onBack={() => setPicker("threads")}
           onCreate={(project, settings) => void selection.create(project, settings)}
-          onRetryCreation={() => void selection.retryCreation()}
+          onRetrySelection={() => void selection.retrySelection()}
           onSelect={(thread) =>
             void selection.select({ environmentId: thread.environmentId, threadId: thread.id })
           }
@@ -513,7 +543,7 @@ function BackToSavedDispatcher(props: { readonly onPress: () => void }) {
   const afterEditorFlush = use(OrchestratorDraftSwitchContext);
   return (
     <Button
-      label={gt("Back to saved dispatcher")}
+      label={gt`Back to saved dispatcher`}
       tone="text"
       size="compact"
       onPress={() => {
@@ -622,7 +652,9 @@ function RoutingThreadPicker(props: {
   readonly onNew: () => void;
   readonly onBack: () => void;
   readonly onCreate: (project: EnvironmentProject, settings: NewDispatcherSettings) => void;
-  readonly onRetryCreation: () => void;
+  readonly onRetrySelection: () => void;
+  readonly failoverHosts: readonly { readonly id: EnvironmentIdType; readonly label: string }[];
+  readonly onOrderChange: (ids: readonly EnvironmentIdType[]) => void;
   readonly saving: boolean;
   readonly error: string | null;
   readonly onSelect: (thread: EnvironmentThreadShell) => void;
@@ -630,6 +662,7 @@ function RoutingThreadPicker(props: {
   const gt = useGT();
   const colors = useControlTheme().colors;
   const [query, setQuery] = useState("");
+  const [showOrder, setShowOrder] = useState(false);
   const search = query.trim().toLocaleLowerCase();
   const candidates = props.threads
     .filter(
@@ -659,27 +692,35 @@ function RoutingThreadPicker(props: {
                   accessibilityRole="header"
                   className="text-xl font-t3-semibold text-foreground"
                 >
-                  {props.creating ? gt("Choose project") : gt("Choose dispatcher")}
+                  {props.creating ? gt`Choose project` : gt`Choose dispatcher`}
                 </Text>
                 <View className="flex-row items-center gap-1">
                   <Button
-                    label={props.creating ? gt("Back") : gt("New Dispatcher")}
+                    label={props.creating ? gt`Back` : gt`New Dispatcher`}
                     size="compact"
                     onPress={props.creating ? props.onBack : props.onNew}
                     disabled={props.saving}
                   />
                   <Button
-                    label={gt("Close")}
+                    label={gt`Close`}
                     size="compact"
                     onPress={props.onClose}
                     disabled={props.saving}
                   />
                 </View>
               </View>
-              {!props.creating ? (
+              {!props.creating && props.failoverHosts.length > 1 ? (
+                <Button
+                  label={showOrder ? gt`Choose dispatcher` : gt`Failover order`}
+                  size="compact"
+                  onPress={() => setShowOrder(!showOrder)}
+                  disabled={props.saving || props.pendingStage !== null}
+                />
+              ) : null}
+              {!props.creating && !showOrder && !props.pendingStage ? (
                 <TextInput
-                  accessibilityLabel={gt("Search threads")}
-                  placeholder={gt("Search threads")}
+                  accessibilityLabel={gt`Search threads`}
+                  placeholder={gt`Search threads`}
                   placeholderTextColor={colors["--color-foreground-muted"]}
                   value={query}
                   onChangeText={setQuery}
@@ -688,28 +729,52 @@ function RoutingThreadPicker(props: {
               ) : null}
               {props.error ? <Notice message={props.error} tone="danger" /> : null}
             </View>
-            {props.creating ? (
-              props.pendingStage ? (
-                <View className="px-4">
-                  <Button
-                    label={
-                      props.pendingStage === "save"
-                        ? gt("Retry dispatcher selection")
-                        : gt("Retry dispatcher creation")
-                    }
-                    size="compact"
-                    onPress={props.onRetryCreation}
-                    disabled={props.saving}
-                  />
-                </View>
-              ) : (
-                <NewDispatcherProjectPicker
-                  permitted={props.createEnvironments}
-                  preferredEnvironment={props.preferredEnvironment}
-                  saving={props.saving}
-                  onCreate={props.onCreate}
+            {props.pendingStage ? (
+              <View className="px-4">
+                <Button
+                  label={
+                    props.pendingStage === "save"
+                      ? gt`Retry dispatcher selection`
+                      : gt`Retry dispatcher creation`
+                  }
+                  size="compact"
+                  onPress={props.onRetrySelection}
+                  disabled={props.saving}
                 />
-              )
+              </View>
+            ) : props.creating ? (
+              <NewDispatcherProjectPicker
+                permitted={props.createEnvironments}
+                preferredEnvironment={props.preferredEnvironment}
+                saving={props.saving}
+                onCreate={props.onCreate}
+              />
+            ) : showOrder ? (
+              <ScreenScrollView className="flex-1 px-4">
+                {props.failoverHosts.map(({ id, label }, index) => (
+                  <View
+                    key={id}
+                    className="min-h-[44px] flex-row items-center justify-between gap-3 border-b border-divider"
+                  >
+                    <Text className="flex-1 text-foreground">{label}</Text>
+                    {index === 0 ? (
+                      <Text className="text-foreground-muted">{gt`Primary`}</Text>
+                    ) : (
+                      <Button
+                        label={gt`Move ${{ environment: label }} up`}
+                        size="compact"
+                        disabled={props.saving}
+                        onPress={() => {
+                          const next = props.failoverHosts.map((host) => host.id);
+                          next.splice(index, 1);
+                          next.splice(index - 1, 0, id);
+                          props.onOrderChange(next);
+                        }}
+                      />
+                    )}
+                  </View>
+                ))}
+              </ScreenScrollView>
             ) : (
               // oxlint-disable-next-line t3code/require-registered-list-scroll -- The picker is a standalone page sheet.
               <LegendList
@@ -733,8 +798,8 @@ function RoutingThreadPicker(props: {
                 ListEmptyComponent={
                   <Text className="px-6 py-4 text-foreground-muted">
                     {search
-                      ? gt("No matching threads.")
-                      : gt("Choose an environment with send access and create a chat.")}
+                      ? gt`No matching threads.`
+                      : gt`Choose an environment with send access and create a chat.`}
                   </Text>
                 }
               />

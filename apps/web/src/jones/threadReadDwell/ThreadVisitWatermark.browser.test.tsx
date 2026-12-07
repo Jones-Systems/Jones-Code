@@ -4,6 +4,7 @@ import { RegistryContext } from "@effect/atom-react";
 import { expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { claimThreadOpen } from "@t3tools/client-runtime/state/thread-search";
 import {
   personalThreadKey,
   type PersonalWorkstreamsState,
@@ -46,19 +47,25 @@ vi.mock(
       },
     }) as never,
 );
+// The HTML preview theme mount rides along with the watermark wrapper; these tests exercise only the dwell leaf.
+vi.mock(
+  import("../../hooks/useHtmlRenderTheme"),
+  () => ({ useThreadHtmlPreviewTheme: () => undefined }) as never,
+);
 import { ThreadVisitWatermark } from "../../components/chat/ThreadVisitWatermark";
 
 // Each test's registry owns the connection sessions its environments have seen.
 const sessionGeneration = Atom.family((_environmentId: string) =>
   Atom.make(0).pipe(Atom.keepAlive),
 );
+// Kept alive so an arrival published before the view mounts survives until its first subscriber.
 const workstreams = Atom.make<PersonalWorkstreamsState>({
   workstreams: [],
   environments: [],
   assignmentsByThreadKey: new Map(),
   pendingThreadKeys: new Set<string>(),
   canCreate: false,
-});
+}).pipe(Atom.keepAlive);
 
 const updatedAt = "2026-10-17T12:00:00.000Z";
 const thread = makeThreadFixture({
@@ -207,6 +214,8 @@ it("cancels rapid navigation and gives the same thread ID in another environment
 });
 it("does not restart initial dwell for streaming updates and dispatches the newest watermark", async () => {
   await using _fixture = await setupTest();
+  // An earlier open already sent this thread's open, so its visit is a plain watermark advance.
+  claimThreadOpen(thread.environmentId, thread.id, Date.parse(updatedAt));
   await render();
   await advance(1000);
   await render({ ...thread, updatedAt: "2026-10-17T12:00:01.000Z" });

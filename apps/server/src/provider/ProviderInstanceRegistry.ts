@@ -1,4 +1,5 @@
 import {
+  PROVIDER_DISPLAY_NAMES,
   providerInstanceConfigEnabledFlag,
   ProviderInstanceId,
   type ProviderInstanceConfig,
@@ -13,6 +14,7 @@ import {
   withSettingsSecrets,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
@@ -31,6 +33,11 @@ import { buildUnavailableProviderSnapshot } from "./unavailableProviderSnapshot.
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import type { AnyProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
 
+import {
+  availableRoutingPolicyStore,
+  type makeRoutingPolicyStore,
+} from "../jones/accountRouting/routingPolicyStore.ts";
+
 export class ProviderInstanceRegistry extends Context.Service<
   ProviderInstanceRegistry,
   {
@@ -41,6 +48,10 @@ export class ProviderInstanceRegistry extends Context.Service<
     readonly getCatalogSource: (
       instanceId: ProviderInstanceId,
     ) => ProviderInstance | ServerProvider | undefined;
+    readonly accountRoutingPolicyStore?: Pick<
+      ReturnType<typeof makeRoutingPolicyStore>,
+      "evaluate"
+    >;
     readonly listInstances: Effect.Effect<ReadonlyArray<ProviderInstance>>;
     readonly listUnavailable: Effect.Effect<ReadonlyArray<ServerProvider>>;
     /** streamChanges subscribes on consumption; use subscribeChanges before forking to avoid missing the next publish. */
@@ -310,9 +321,12 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
       snapshot: yield* buildUnavailableProviderSnapshot({
         driverKind: entry.driver,
         instanceId,
-        displayName: entry.displayName,
+        displayName: entry.displayName ?? PROVIDER_DISPLAY_NAMES[entry.driver],
         accentColor: entry.accentColor,
-        reason: `Driver '${entry.driver}' is not registered in this build.`,
+        reason:
+          entry.driver === "grok"
+            ? "The legacy Grok Build ACP integration was retired. You can read existing threads and start new work with Grok Build."
+            : `Driver '${entry.driver}' is not registered in this build.`,
       }),
     };
   }
@@ -414,8 +428,16 @@ const buildEntry = Effect.fn("ProviderInstanceRegistry.buildEntry")(function* <R
     };
   }
 
+  // Added after the driver's finalizers so it runs first: sessions learn of teardown before
+  // their processes are stopped.
+  const retired = yield* Deferred.make<void>();
+  yield* Scope.addFinalizer(childScope, Deferred.done(retired, Exit.void));
+  const created = createResult.success;
   const { instance, setPresentation } = withLivePresentation(
-    createResult.success,
+    {
+      ...created,
+      orchestrationAdapter: { ...created.orchestrationAdapter, retired: Deferred.await(retired) },
+    },
     entry,
     driver.metadata.snapshotOmitsDisplayName ? undefined : driver.metadata.displayName,
   );
@@ -767,7 +789,9 @@ export const makeProviderInstanceRegistry = Effect.fn(
     }).pipe(Effect.provideContext(driverContext), Effect.forkScoped);
   }
 
+  const accountRoutingPolicyStore = yield* availableRoutingPolicyStore;
   const registry: ProviderInstanceRegistry["Service"] = {
+    ...(accountRoutingPolicyStore === undefined ? {} : { accountRoutingPolicyStore }),
     getInstance: (id) => Ref.get(entries).pipe(Effect.map((map) => map.get(id)?.instance)),
     getCatalogSource: (id) =>
       Ref.getUnsafe(entries).get(id)?.instance ?? Ref.getUnsafe(unavailable).get(id),
