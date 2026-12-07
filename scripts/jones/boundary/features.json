@@ -170,9 +170,11 @@
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/server/scripts/jones/currentFixtures.test.ts",
-        "apps/server/src/peer/PeerForwarding.test.ts"
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "packages/client-runtime/src/jones/historyMirror/model.test.ts",
+        "apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx"
       ],
-      "scope": "A source environment that grants a linked mirror (off by default) serves bounded, redacted thread history pages, tombstones and an inventory over peer-link routes. The mirror keeps them in a separate per-source SQLite replica outside qualified backups, purges on revocation, unlink or lease expiry, and answers thread list, search and read with read-only provenance only when the source is unreachable. A third peer reads a mirror only with a short-lived ticket the source signed for it."
+      "scope": "A source environment that grants a linked mirror (off by default) serves bounded, redacted thread history pages, tombstones and an inventory over peer-link routes. The mirror keeps them in a separate per-source SQLite replica outside qualified backups, purges on revocation, unlink or lease expiry, and answers thread list, search and read with read-only provenance only when the source is unreachable. A third peer reads a mirror only with a short-lived ticket the source signed for it. Settings → Connections shows the controls only for a server that advertises the mirror: inbound grants (sync and offline read, retention, excluded projects), each linked environment's mirror state with sync and purge, and the offline mirror route a third peer uses."
     },
     {
       "id": "workspace-inspection",
