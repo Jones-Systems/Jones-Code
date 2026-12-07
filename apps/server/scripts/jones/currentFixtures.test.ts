@@ -283,6 +283,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 183, name: "UserResponseRequestCancellations" },
           { id: 184, name: "WorktreePublish" },
           { id: 185, name: "DispatcherSlots" },
+          { id: 186, name: "IngressProvenanceGuardHolds" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);
