@@ -24,7 +24,7 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
 import { accountIdentityDigest, type AutoLaunchWorkspace } from "./accountBinding.ts";
-import { accountObserverFor, type AccountObservation } from "./accountObservation.ts";
+import { familyAdapterFor, type AccountObservation } from "./accountObservation.ts";
 import { readRoutingEvidence } from "./policy.ts";
 import { evaluateRoutingPolicy } from "./routingPolicy.ts";
 import type { makeRoutingPolicyStore } from "./routingPolicyStore.ts";
@@ -149,16 +149,11 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
   }
 
   const representative = yield* registry.getInstance(input.modelSelection.instanceId);
-  const driver =
-    representative?.driverKind === "codex"
-      ? "codex"
-      : representative?.driverKind === "claudeAgent"
-        ? "claudeAgent"
-        : undefined;
-  if (!representative || driver === undefined) {
+  const family = representative && familyAdapterFor(representative);
+  if (family === undefined) {
     return yield* new AccountAutoRoutingError({
       code: "unsupported_provider",
-      message: "Auto account routing requires a configured Codex or Claude provider instance.",
+      message: "Auto account routing requires a configured provider instance that supports it.",
     });
   }
 
@@ -173,7 +168,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     textGeneratorForSelection(settings, instanceId) === undefined;
   const candidates = (yield* registry.listInstances).filter(
     (instance) =>
-      instance.driverKind === driver &&
+      instance.driverKind === family.driverKind &&
       instance.enabled &&
       projectEnabled(instance.instanceId, initialSettings),
   );
@@ -187,8 +182,8 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
   const traversal = yield* Effect.forEach(
     candidates,
     Effect.fnUntraced(function* (instance, index) {
-      const observe = accountObserverFor(instance);
-      if (!observe) return;
+      const adapter = familyAdapterFor(instance);
+      if (!adapter) return;
       const snapshot = yield* instance.snapshot.getSnapshot;
       if (
         snapshot.availability === "unavailable" ||
@@ -196,7 +191,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
         (input.interactionMode === "plan" && snapshot.showInteractionModeToggle === false)
       )
         return;
-      const observation = yield* observe(physicalCwd, input.runtimeMode);
+      const observation = yield* adapter.observe(physicalCwd, input.runtimeMode, snapshot);
       if (observation === undefined) return;
       const limits = yield* instance.runtimeModeLimitsForCwd?.(physicalCwd) ?? Effect.succeed([]);
       if (limits.some((limit) => limit.mode === input.runtimeMode)) return;
@@ -261,7 +256,13 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
       members.push({
         instanceId: instance.instanceId,
         allowance,
-        accountIdentityDigest: accountIdentityDigest(driver, observation.accountIdentity),
+        accountIdentityDigest: accountIdentityDigest(
+          family.driverKind,
+          observation.accountIdentity,
+        ),
+        ...(observation.billingSafety === undefined
+          ? {}
+          : { billingSafety: observation.billingSafety }),
         allowanceKey: selection.model,
         ...(evidence === undefined ? {} : { evidence }),
         selection,
@@ -270,14 +271,15 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
   }
 
   const evaluationInput = {
-    family: representative.driverKind,
+    family: family.driverKind,
+    traits: family,
     candidates: members,
     ...(input.preferredInstanceId === undefined
       ? {}
       : { preferredInstanceId: input.preferredInstanceId }),
   };
   const evaluated = yield* (
-    input.routingPolicyStore
+    (input.routingPolicyStore ?? registry.accountRoutingPolicyStore)
       ?.evaluate(evaluationInput)
       .pipe(Effect.mapError(verificationUnavailable)) ?? Effect.void
   );
@@ -312,6 +314,13 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
       },
     };
   }
+  if (evaluation.candidates.length === 0 && winner.reason !== "ruleComplete") {
+    return yield* new AccountAutoRoutingError({
+      code: "no_verified_account",
+      message:
+        "Auto account routing could not verify an account for this model and launch mode. Check provider sign-in and project settings, or select an account explicitly.",
+    });
+  }
   const nextResetAt =
     winner.nextReset === null
       ? undefined
@@ -331,13 +340,11 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     });
   }
   return yield* new AccountAutoRoutingError({
-    code: evaluation.candidates.length === 0 ? "no_verified_account" : "no_available_allowance",
+    code: "no_available_allowance",
     message:
-      evaluation.candidates.length === 0
-        ? "No native subscription account could be verified for this model and launch mode. Check provider sign-in and project settings, or select an account explicitly."
-        : winner.nextReset === null
-          ? "No verified account has enough ordinary subscription allowance. Try after your provider limits reset or select an account explicitly."
-          : `No verified account has enough ordinary subscription allowance. The next known eligible reset is ${resetDisplay.format(winner.nextReset)}. Try after it resets or select an account explicitly.`,
+      winner.nextReset === null
+        ? "No verified account has enough ordinary subscription allowance. Try after your provider limits reset or select an account explicitly."
+        : `No verified account has enough ordinary subscription allowance. The next known eligible reset is ${resetDisplay.format(winner.nextReset)}. Try after it resets or select an account explicitly.`,
     ...(nextResetAt === undefined ? {} : { nextResetAt }),
   });
 });

@@ -33,6 +33,11 @@ import { buildUnavailableProviderSnapshot } from "./unavailableProviderSnapshot.
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
 import type { AnyProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
 
+import {
+  availableRoutingPolicyStore,
+  type makeRoutingPolicyStore,
+} from "../jones/accountRouting/routingPolicyStore.ts";
+
 export class ProviderInstanceRegistry extends Context.Service<
   ProviderInstanceRegistry,
   {
@@ -43,6 +48,10 @@ export class ProviderInstanceRegistry extends Context.Service<
     readonly getCatalogSource: (
       instanceId: ProviderInstanceId,
     ) => ProviderInstance | ServerProvider | undefined;
+    readonly accountRoutingPolicyStore?: Pick<
+      ReturnType<typeof makeRoutingPolicyStore>,
+      "evaluate"
+    >;
     readonly listInstances: Effect.Effect<ReadonlyArray<ProviderInstance>>;
     readonly listUnavailable: Effect.Effect<ReadonlyArray<ServerProvider>>;
     /** streamChanges subscribes on consumption; use subscribeChanges before forking to avoid missing the next publish. */
@@ -780,7 +789,9 @@ export const makeProviderInstanceRegistry = Effect.fn(
     }).pipe(Effect.provideContext(driverContext), Effect.forkScoped);
   }
 
+  const accountRoutingPolicyStore = yield* availableRoutingPolicyStore;
   const registry: ProviderInstanceRegistry["Service"] = {
+    ...(accountRoutingPolicyStore === undefined ? {} : { accountRoutingPolicyStore }),
     getInstance: (id) => Ref.get(entries).pipe(Effect.map((map) => map.get(id)?.instance)),
     getCatalogSource: (id) =>
       Ref.getUnsafe(entries).get(id)?.instance ?? Ref.getUnsafe(unavailable).get(id),

@@ -2,6 +2,23 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "account-routing-claude-antigravity",
+      "tests": [
+        "apps/server/src/jones/accountRouting/claudeEvidence.test.ts",
+        "apps/server/src/jones/accountRouting/policy.test.ts",
+        "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/provider/ClaudeCapabilitiesProbe.test.ts",
+        "apps/server/src/provider/Drivers/AntigravityDriver.test.ts"
+      ],
+      "commands": [
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/accountRouting/claudeEvidence.test.ts apps/server/src/jones/accountRouting/policy.test.ts apps/server/src/jones/accountRouting/selectAutoAccount.test.ts apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts apps/server/src/provider/ClaudeCapabilitiesProbe.test.ts apps/server/src/provider/Drivers/AntigravityDriver.test.ts",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-ingress-provenance-guard-holds",
       "tests": [
         "packages/contracts/src/jones/ingressProvenance.test.ts",

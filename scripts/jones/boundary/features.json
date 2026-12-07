@@ -4,6 +4,19 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "account-routing-claude-antigravity",
+      "tests": [
+        "apps/server/src/jones/accountRouting/claudeEvidence.test.ts",
+        "apps/server/src/jones/accountRouting/policy.test.ts",
+        "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/provider/ClaudeCapabilitiesProbe.test.ts",
+        "apps/server/src/provider/Drivers/AntigravityDriver.test.ts"
+      ],
+      "scope": "Separates Claude identity, billing safety and allowance. The configured fleet launcher and its local receiver bind an owner-attested token identity to native account metadata. The policy store rechecks account-bound 30-day billing attestations before a Claude prompt. Native usage rejection temporarily blocks all aliases of the selected account. The Antigravity driver registers isolated signed-in OAuth profiles with unknown allowance and the ACP adapter rechecks the profile at startup. The shared registry and provider adapters expose the hooks into Jones-owned routing."
+    },
+    {
       "id": "ingress-provenance-guard-holds",
       "tests": [
         "packages/contracts/src/jones/ingressProvenance.test.ts",
