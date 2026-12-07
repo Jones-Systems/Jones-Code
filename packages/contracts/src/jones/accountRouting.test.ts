@@ -48,6 +48,20 @@ describe("automatic account routing compatibility", () => {
 it("decodes family intent only at the launch boundary and keeps concrete legacy selections", () => {
   const familySelection = { family: "codex", model: "test-model" };
   expect(decodeRoutingLaunch(familySelection)).toEqual(familySelection);
+  const options = [{ id: "effort", value: "high" }];
+  expect(
+    decodeRoutingLaunch({
+      driverKind: "claudeAgent",
+      model: "test-model",
+      options: { effort: "high" },
+    }),
+  ).toEqual({ family: "claudeAgent", model: "test-model", options });
+  expect(decodeRoutingLaunch({ ...familySelection, instanceId: "pinned-codex", options })).toEqual({
+    instanceId: "pinned-codex",
+    model: "test-model",
+    options,
+  });
+  expect(() => decodeRoutingLaunch({ driverKind: "cursor", model: "test-model" })).toThrow();
   expect(() => decodeModel(familySelection)).toThrow();
   expect(decodeRoutingLaunch({ provider: "legacy-codex", model: "test-model" })).toEqual({
     instanceId: "legacy-codex",

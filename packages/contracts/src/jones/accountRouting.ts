@@ -1,4 +1,7 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as SchemaParser from "effect/SchemaParser";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import { ProjectId, TrimmedNonEmptyString } from "../baseSchemas.ts";
 import { ProviderOptionSelections } from "../model.ts";
 import { ModelSelection } from "../modelSelection.ts";
@@ -18,7 +21,26 @@ export const FamilyLaunchSelection = Schema.Struct({
   options: Schema.optionalKey(ProviderOptionSelections),
 });
 export type FamilyLaunchSelection = typeof FamilyLaunchSelection.Type;
-export const RoutingLaunchSelection = Schema.Union([ModelSelection, FamilyLaunchSelection]);
+const LaunchSelection = Schema.Union([ModelSelection, FamilyLaunchSelection]);
+const decodeLaunchSelection = SchemaParser.decodeUnknownEffect(LaunchSelection);
+
+export const RoutingLaunchSelection = Schema.Struct({
+  provider: Schema.optional(Schema.Unknown),
+  instanceId: Schema.optional(Schema.Unknown),
+  family: Schema.optional(AutoRoutingFamily),
+  driverKind: Schema.optional(ProviderDriverKind.annotate({ description: "Alias for family." })),
+  model: TrimmedNonEmptyString,
+  options: Schema.optional(Schema.NullOr(ProviderOptionSelections)),
+}).pipe(
+  Schema.decodeTo(
+    Schema.toType(LaunchSelection),
+    SchemaTransformation.transformEffect({
+      decode: ({ driverKind, family, ...selection }, options) =>
+        decodeLaunchSelection({ ...selection, family: family ?? driverKind }, options),
+      encode: (selection) => Effect.succeed(selection),
+    }),
+  ),
+);
 export type RoutingLaunchSelection = typeof RoutingLaunchSelection.Type;
 
 const AccountKey = Schema.NonEmptyString;

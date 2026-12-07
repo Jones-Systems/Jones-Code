@@ -81,6 +81,12 @@
     {
       "id": "account-auto-routing",
       "tests": [
+        "apps/server/scripts/jones/currentFixtures.test.ts",
+        "apps/server/src/cli/feedback.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
+        "apps/server/src/mcp/advertisedJsonSchema.test.ts",
+        "apps/server/src/peer/RemoteDelegation.test.ts",
+        "apps/server/src/provider/AgentContextBudget.test.ts",
         "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
         "apps/server/src/jones/accountRouting/policy.test.ts",
         "apps/server/src/jones/accountRouting/launchIngress.test.ts",

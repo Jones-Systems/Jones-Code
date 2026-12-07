@@ -140,7 +140,7 @@ export const OrchestratorMcpTarget = Schema.Struct({
   driverKind: Schema.optional(
     ProviderDriverKind.annotate({
       description:
-        "A Codex or Claude driver with an explicit model and no providerInstanceId uses the family routing policy for a fresh local task.",
+        "Without an instance ID: Codex or Claude plus model uses local account routing. Linked tasks resolve the driver on the destination.",
     }),
   ),
   model: Schema.optional(TrimmedNonEmptyString),
