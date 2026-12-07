@@ -217,11 +217,14 @@
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/server/scripts/jones/currentFixtures.test.ts",
-        "apps/server/src/peer/PeerForwarding.test.ts"
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "packages/client-runtime/src/jones/historyMirror/model.test.ts",
+        "apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx"
       ],
       "commands": [
         "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/historyMirror/ apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/updates/migrationPlan.test.ts apps/server/scripts/jones/currentFixtures.test.ts apps/server/src/peer/PeerForwarding.test.ts",
-        "vp run --filter t3 --filter @t3tools/contracts --filter @t3tools/client-runtime --concurrency-limit 1 typecheck",
+        "vp test run packages/client-runtime/src/jones/historyMirror/model.test.ts apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx",
+        "vp run --filter t3 --filter @t3tools/web --filter @t3tools/contracts --filter @t3tools/client-runtime --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },

@@ -1,3 +1,4 @@
+import { HistoryMirrorSettings } from "~/jones/historyMirror/HistoryMirrorSettings";
 import { InboundWorkspaceInspectionSettings } from "~/jones/workspaceInspection/InboundWorkspaceInspectionSettings";
 import { WorktreePublishSettings } from "~/jones/worktreePublish/WorktreePublishSettings";
 import { useAtomValue } from "@effect/atom-react";
@@ -158,6 +159,7 @@ export function LinkedEnvironmentsSettings({
       )}
       <InboundWorkspaceInspectionSettings environmentId={environmentId} />
       <WorktreePublishSettings environmentId={environmentId} />
+      <HistoryMirrorSettings environmentId={environmentId} links={links.data?.links ?? []} />
     </SettingsSection>
   );
 }
