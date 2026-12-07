@@ -3505,8 +3505,7 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
-        if (input.accountRouting !== undefined || familyOnlyDelegation(input.target))
-          return yield* localAccountRoutingRequired();
+        if (input.accountRouting !== undefined) return yield* localAccountRoutingRequired();
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const delegationLookup = yield* remoteDelegation.delegate(scope, {
           ...input,

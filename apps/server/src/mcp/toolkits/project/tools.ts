@@ -158,8 +158,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     modelSelection: Schema.optional(RoutingLaunchSelection),
     accountRouting: Schema.optional(
       AccountRouting.annotate({
-        description:
-          "For a fresh local launch, select an eligible account in the Codex or Claude family of the explicit modelSelection.",
+        description: "Route a fresh local launch within the requested Codex or Claude family.",
       }),
     ),
     runtimeMode: Schema.optional(RuntimeMode),

@@ -23,22 +23,21 @@ const settings = {
 export const toolkit = Toolkit.make(
   Tool.make("t3_account_routing_read", {
     ...settings,
-    description:
-      "Read a local provider family's account routing policy, revision, epoch and phase latches.",
+    description: "Read the local family's routing policy, revision, epoch and phase latches.",
     parameters: AccountRoutingReadInput,
     success: AccountRoutingStatus,
   }).annotate(Tool.Readonly, true),
   Tool.make("t3_account_routing_preview", {
     ...settings,
     description:
-      "Probe eligible accounts for a project and model under the current family policy. Does not start a launch or advance phase latches.",
+      "Check account eligibility for a project and model without launching or advancing phases.",
     parameters: AccountRoutingPreviewInput,
     success: AccountRoutingPreview,
   }).annotate(Tool.Readonly, true),
   Tool.make("t3_account_routing_update", {
     ...settings,
     description:
-      "Change the local family's routing policy using its current expectedRevision. Use burn, phases, exclude, off, rearm, or replace. Aliases are case-sensitive provider instance IDs or labels. Supply context to verify accounts that have no recorded binding.",
+      "Update a local routing policy using expectedRevision. Aliases match case-sensitive instance IDs or labels. Supply context to verify unbound accounts.",
     parameters: AccountRoutingUpdateInput,
     success: AccountRoutingStatus,
   }).annotate(Tool.Destructive, true),
