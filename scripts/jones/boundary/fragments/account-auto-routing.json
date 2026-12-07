@@ -21,7 +21,7 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
-      "to": "apps/server/src/jones/persistence/Migrations/186_JonesAccountRoutingPolicies.ts"
+      "to": "apps/server/src/jones/persistence/Migrations/187_JonesAccountRoutingPolicies.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.ts",

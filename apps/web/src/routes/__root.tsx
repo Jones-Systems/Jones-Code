@@ -5,6 +5,7 @@ import { SettlementNotificationCoordinator } from "../jones/settlementNotificati
 import { ProviderUpdateNotice } from "../jones/updates/ProviderUpdateNotice";
 import { RepoFreshnessNotice } from "../jones/repoFreshness/RepoFreshnessNotice";
 import { PendingSendsCoordinator } from "../jones/pendingSends/PendingSendsCoordinator";
+import { FocusShell } from "../jones/focusMode/FocusShell";
 import { type ServerLifecycleWelcomePayload } from "@t3tools/contracts";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
@@ -238,9 +239,11 @@ function RootRouteBranch() {
   const appShell = (
     <CommandPalette>
       {/* Setup starts with an empty workspace, so the Welcome page has no thread list. */}
-      <AppSidebarLayout showSidebar={!isWelcome}>
-        <Outlet />
-      </AppSidebarLayout>
+      <FocusShell>
+        <AppSidebarLayout showSidebar={!isWelcome}>
+          <Outlet />
+        </AppSidebarLayout>
+      </FocusShell>
     </CommandPalette>
   );
 
