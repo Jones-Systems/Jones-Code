@@ -8,6 +8,7 @@ import {
   ProviderInstanceId,
 } from "./providerInstance.ts";
 import {
+  ClientSettingsPatch,
   ClientSettingsSchema,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
@@ -21,6 +22,7 @@ import {
 } from "./settings.ts";
 
 const decodeClientSettings = Schema.decodeUnknownSync(ClientSettingsSchema);
+const decodeClientSettingsPatch = Schema.decodeSync(ClientSettingsPatch);
 const encodeClientSettings = Schema.encodeSync(ClientSettingsSchema);
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const encodeProviderInstanceEnvironment = Schema.encodeSync(ProviderInstanceEnvironment);
@@ -35,6 +37,19 @@ const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
 const encodeServerSettings = Schema.encodeSync(ServerSettings);
 const encodeServerSettingsPatch = Schema.encodeSync(ServerSettingsPatch);
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
+
+it("defaults Dispatcher failure alerts on independently of general thread notifications", () => {
+  expect(decodeClientSettings({})).toMatchObject({
+    notificationMode: "off",
+    inAppNotificationsEnabled: false,
+    dispatcherFailureNotifications: true,
+  });
+  const patch = decodeClientSettingsPatch({
+    dispatcherFailureNotifications: false,
+  });
+  const saved = decodeClientSettings(encodeClientSettings(decodeClientSettings(patch)));
+  expect(saved.dispatcherFailureNotifications).toBe(false);
+});
 
 it("round-trips project freshness opt-ins and leaves older settings off", () => {
   const id = ProjectId.make("repo-freshness");

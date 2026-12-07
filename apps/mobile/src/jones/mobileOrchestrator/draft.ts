@@ -1,3 +1,7 @@
+import {
+  mobileDispatcherRequestPrefix as REQUEST_PREFIX,
+  readMobileDispatcherEnvelope as readEnvelope,
+} from "@t3tools/client-runtime/jones/dispatcher";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
@@ -76,9 +80,6 @@ export function orchestratorOptionsKey(target: OrchestratorDraftTarget): string 
   return JSON.stringify(["mobile-orchestrator-options", target.environmentId, target.threadId]);
 }
 
-const ROUTING_HEADER = "Handle the following owner request as the Jones Code Orchestrator. ";
-const REQUEST_MARKER = "Jones mobile routing request v1: ";
-const REQUEST_PREFIX = `${ROUTING_HEADER}\n${REQUEST_MARKER}`;
 export const ORCHESTRATOR_ANSWER_HEADER = "## Jones mobile answer v1: ";
 const SHORT_PREAMBLE_START =
   "Dispatcher message for this established Jones Code Orchestrator thread. ";
@@ -138,17 +139,6 @@ export function orchestratorRequest(
       ? `Read and apply Codex V3 docs/design/mobile-dispatcher.md at verified revision ${verifiedGuidance.revision} (dispatcher guidance v1). If it is unavailable, hold dispatch and report the missing guidance.`
       : routing;
   return `${header}${guidance}\n${answerContract}\n${receipt}\n\n${text}`;
-}
-
-function readEnvelope(text: string) {
-  if (!text.startsWith(REQUEST_PREFIX)) return null;
-  const end = text.indexOf("\n", REQUEST_PREFIX.length);
-  if (end <= REQUEST_PREFIX.length) return null;
-  const separator = text.indexOf("\n\n", end);
-  if (separator <= end) return null;
-  const id = text.slice(REQUEST_PREFIX.length, end);
-  const preamble = text.slice(end + 1, separator);
-  return { id, preamble, body: text.slice(separator + 2) };
 }
 
 export function classifyOrchestratorPreamble(text: string): OrchestratorPreamble | null {

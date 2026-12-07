@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./jones/dispatcher": {
+      "types": "./src/jones/dispatcher/deriveDispatcherFailureRecovery.ts",
+      "default": "./src/jones/dispatcher/deriveDispatcherFailureRecovery.ts"
+    },
     "./jones/workspaceInspection": {
       "types": "./src/jones/workspaceInspection/state.ts",
       "import": "./src/jones/workspaceInspection/state.ts"

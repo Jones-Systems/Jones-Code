@@ -30,6 +30,7 @@ export function resolveDispatcherHost(
 ): { readonly target: ScopedThreadRef | null; readonly setupEnvironmentId: EnvironmentId | null } {
   const byId = new Map(hosts.map((host) => [host.environmentId, host]));
   let setupEnvironmentId: EnvironmentId | null = null;
+  let legacyTarget: ScopedThreadRef | null = null;
   for (const environmentId of order) {
     const host = byId.get(environmentId);
     if (!host?.reachable) continue;
@@ -41,11 +42,9 @@ export function resolveDispatcherHost(
           setupEnvironmentId,
         };
     }
-    if (host.supported === false && legacy?.environmentId === environmentId)
-      return {
-        target: { environmentId, threadId: ThreadId.make(legacy.threadId) },
-        setupEnvironmentId,
-      };
+    if (host.supported === false && legacy?.environmentId === environmentId) {
+      legacyTarget = { environmentId, threadId: ThreadId.make(legacy.threadId) };
+    }
   }
-  return { target: null, setupEnvironmentId };
+  return { target: legacyTarget, setupEnvironmentId };
 }

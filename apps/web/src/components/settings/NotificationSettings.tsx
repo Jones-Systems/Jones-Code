@@ -9,11 +9,21 @@ import {
   unlockNotificationAudio,
 } from "../../threadNotifications";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { DispatcherNotificationSettings } from "../../jones/dispatcher/DispatcherNotificationSettings";
 import { SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 
 export function NotificationSettings() {
+  return (
+    <>
+      <DispatcherNotificationSettings />
+      <ThreadNotificationSettings />
+    </>
+  );
+}
+
+function ThreadNotificationSettings() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();

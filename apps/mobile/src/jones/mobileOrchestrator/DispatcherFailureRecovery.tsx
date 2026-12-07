@@ -45,7 +45,9 @@ import {
   dispatcherRoutingOutcome,
   observeDispatcherRequest,
   type DispatcherRecovery,
+  type DispatcherRecoveryTarget,
 } from "./dispatcherFailure";
+import { ProjectedDispatcherFailure } from "./ProjectedDispatcherFailure";
 import { nextDispatcherPreamble } from "./dispatcherPreamble";
 import { updateDispatcherRecoveries } from "./dispatcherRecoveryStore";
 import { orchestratorRequest, recoverOrchestratorDraft } from "./draft";
@@ -66,6 +68,11 @@ interface RetryDispatcher extends ScopedThreadRef {
 
 interface RecoveryActions {
   readonly composerVisible?: boolean;
+  readonly recoveryTargets?: readonly DispatcherRecoveryTarget[] | undefined;
+  readonly rotationPending?: boolean | undefined;
+  readonly rotationBusy?: boolean | undefined;
+  readonly onRetryRotation?: (() => void) | undefined;
+  readonly onRotateDispatcher?: ((target: DispatcherRecoveryTarget) => void) | undefined;
   readonly retryDispatcher: () => RetryDispatcher | null;
   readonly onChangeModel: (ref: ScopedThreadRef) => void;
   readonly onChangeDispatcher: () => void;
@@ -78,17 +85,34 @@ export function DispatcherFailureRecovery(props: RecoveryActions) {
   const records = AsyncResult.isSuccess(preferences)
     ? (preferences.value.mobileDispatcherRecoveries ?? [])
     : [];
-  return records
-    .filter(
-      (record) =>
-        !record.dismissed &&
-        !outbox[scopedThreadKey(record.environmentId, record.threadId)]?.some(
-          (row) => row.messageId === record.messageId,
-        ),
-    )
-    .map((record) => (
-      <DispatcherFailureCard key={dispatcherRecoveryKey(record)} record={record} {...props} />
-    ));
+  return (
+    <>
+      {props.recoveryTargets?.map((target) => (
+        <ProjectedDispatcherFailure
+          key={scopedThreadKey(target.environmentId, target.threadId)}
+          target={target}
+          localRecords={records}
+          onChangeModel={props.onChangeModel}
+          onOpenDispatcher={props.onOpenDispatcher}
+          onRotateDispatcher={props.onRotateDispatcher}
+          rotationBusy={props.rotationBusy}
+          rotationPending={props.rotationPending}
+          onRetryRotation={props.onRetryRotation}
+        />
+      ))}
+      {records
+        .filter(
+          (record) =>
+            !record.dismissed &&
+            !outbox[scopedThreadKey(record.environmentId, record.threadId)]?.some(
+              (row) => row.messageId === record.messageId,
+            ),
+        )
+        .map((record) => (
+          <DispatcherFailureCard key={dispatcherRecoveryKey(record)} record={record} {...props} />
+        ))}
+    </>
+  );
 }
 
 function DispatcherFailureCard({
@@ -117,6 +141,10 @@ function DispatcherFailureCard({
   const runId = observation?.runId;
   const failure = observation?.failure;
   const attachments = observation?.message?.attachments;
+  const recoveryTarget = actions.recoveryTargets?.find(
+    (target) =>
+      target.environmentId === record.environmentId && target.threadId === record.threadId,
+  );
   const key = dispatcherRecoveryKey(record);
   const editRecord = useCallback(
     (
@@ -477,7 +505,20 @@ function DispatcherFailureCard({
         ...(displayedFailure
           ? [
               { label: gt`Change provider/model`, onPress: () => actions.onChangeModel(record) },
-              { label: gt`Change dispatcher`, onPress: actions.onChangeDispatcher },
+              ...(recoveryTarget?.canOperate && recoveryTarget.slot && actions.onRotateDispatcher
+                ? [
+                    {
+                      label: actions.rotationPending
+                        ? gt`Retry dispatcher change`
+                        : gt`Rotate Dispatcher`,
+                      disabled: actions.rotationBusy === true,
+                      onPress: () =>
+                        actions.rotationPending
+                          ? actions.onRetryRotation?.()
+                          : actions.onRotateDispatcher?.(recoveryTarget),
+                    },
+                  ]
+                : [{ label: gt`Change dispatcher`, onPress: actions.onChangeDispatcher }]),
             ]
           : []),
         { label: gt`Open dispatcher`, onPress: () => actions.onOpenDispatcher(record) },
@@ -497,6 +538,9 @@ function DispatcherFailureCard({
         void editRecord(dismissDispatcherRecovery).catch(() => setStorageError(true));
       }}
     >
+      {displayedFailure ? (
+        <Text className="text-xs text-foreground-muted">{gt`Mobile`}</Text>
+      ) : null}
       {record.attachmentNames.length > 0 ? (
         <Text className="text-sm text-foreground-muted">{record.attachmentNames.join(", ")}</Text>
       ) : null}

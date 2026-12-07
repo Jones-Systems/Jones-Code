@@ -75,6 +75,10 @@
       "tests": [
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
+        "apps/web/src/jones/dispatcher/dispatcherAlertTransitions.test.ts",
+        "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
+        "packages/contracts/src/settings.test.ts",
+        "apps/desktop/src/ipc/methods/notificationBadge.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx",
         "apps/web/src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
         "apps/server/src/peer/PeerForwarding.test.ts",
