@@ -1,5 +1,6 @@
 import { useFocusSidebarLayout } from "../jones/focusMode/useFocusSidebarLayout";
 import { markHistoryShortcutNavigation } from "../jones/navigation/historyShortcutFocus";
+import { WindowedPopoutDock } from "../jones/popoutThreads/WindowedPopoutDock";
 import { PanelFindProvider, PanelFindScope } from "../jones/panelFind/PanelFind";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
@@ -488,8 +489,11 @@ export function AppSidebarLayout({
         ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
         : {}
     ) as CSSProperties;
+  const sidebarRenderedWidth =
+    focusSidebar?.width ??
+    clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth);
   const sidebarProviderStyle = {
-    "--sidebar-width": `${focusSidebar?.width ?? clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
+    "--sidebar-width": `${sidebarRenderedWidth}px`,
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
     ...windowControlsInsetStyle,
   } as CSSProperties;
@@ -539,6 +543,7 @@ export function AppSidebarLayout({
           >
             {children}
           </PanelFindScope>
+          <WindowedPopoutDock sidebarWidth={showSidebar ? sidebarRenderedWidth : 0} />
           <BackgroundThreadAnnouncer />
           <SidebarControl showSidebar={showSidebar} />
           {isElectron ? <HistorySwipeNavigation /> : null}
