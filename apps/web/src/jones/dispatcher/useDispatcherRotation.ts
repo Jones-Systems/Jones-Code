@@ -47,6 +47,10 @@ export function useDispatcherRotation(
         gt`Rotation on ${{ host: request.hostLabel }} is unconfirmed. Retry the same request.`,
       );
     };
+    const clearBusy = () => {
+      running.current = false;
+      setBusy(false);
+    };
     try {
       const outcome = await rotate(request);
       if (outcome.kind === "unavailable") {
@@ -71,11 +75,14 @@ export function useDispatcherRotation(
         }
       }
     } catch {
-      markUnconfirmed();
-    } finally {
-      running.current = false;
-      setBusy(false);
+      try {
+        markUnconfirmed();
+      } catch (reportingError) {
+        clearBusy();
+        throw reportingError;
+      }
     }
+    clearBusy();
     if (opened) await onOpenThread(opened);
   }
 
