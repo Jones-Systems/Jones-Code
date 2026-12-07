@@ -164,6 +164,7 @@ export function DispatcherReceipt(
       composerVisible={props.composerVisible}
       tile={presentation.tile !== "clear"}
       notification={presentation.notification}
+      copyMessage={issue === "unconfirmed" || issue === "unknown"}
       detail={issue ? dispatcherIssueDetail(issue, failure, gt) : undefined}
       text={receipt.text}
       attachmentNames={receipt.attachments}

@@ -762,6 +762,7 @@ function DispatcherFailureCard({
       composerVisible={actions.composerVisible}
       tile={presentation.tile !== "clear"}
       notification={presentation.notification}
+      copyMessage={issue === "unconfirmed" || issue === "unknown"}
       detail={failureDetail}
       text={text}
       attachmentNames={record.attachmentNames}

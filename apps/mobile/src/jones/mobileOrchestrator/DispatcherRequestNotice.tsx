@@ -101,6 +101,7 @@ export function DispatcherRequestNotice(props: {
   readonly composerVisible?: boolean | undefined;
   readonly tile: boolean;
   readonly notification: "sent" | "failure" | null;
+  readonly copyMessage?: boolean;
   readonly text: string;
   readonly attachmentNames?: readonly string[] | undefined;
   readonly destinations?: readonly ScopedThreadRef[] | undefined;
@@ -192,6 +193,7 @@ export function DispatcherRequestNotice(props: {
             </Pressable>
           }
           text={props.text}
+          copyMessage={props.copyMessage === true}
           danger={props.detail !== undefined}
           detail={props.detail}
           actions={props.actions}

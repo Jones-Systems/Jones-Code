@@ -1,10 +1,12 @@
 import { useGT } from "gt-react-native";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Pressable, View, type ViewStyle } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
+import { Notice } from "../../components/ui/Notice";
+import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 
 export interface RecoveryAction {
   readonly label: string;
@@ -15,6 +17,7 @@ export interface RecoveryAction {
 export function OrchestratorRecoveryNotice(props: {
   readonly title: string;
   readonly text: string;
+  readonly copyMessage?: boolean;
   readonly detail?: string;
   readonly danger?: boolean;
   readonly heading?: ReactNode;
@@ -27,6 +30,20 @@ export function OrchestratorRecoveryNotice(props: {
 }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
+  const copyAttempt = useRef(0);
+  const [copyFeedback, setCopyFeedback] = useState<{
+    readonly text: string;
+    readonly copied: boolean;
+    readonly attempt: number;
+  }>();
+  const canCopy = props.copyMessage && props.text.trim().length > 0;
+  async function copyMessage() {
+    const text = props.text;
+    const attempt = ++copyAttempt.current;
+    setCopyFeedback(undefined);
+    const copied = await tryCopyTextWithHaptic(text, { target: "message" });
+    if (copyAttempt.current === attempt) setCopyFeedback({ text, copied, attempt });
+  }
   return (
     <View className="gap-2 rounded-2xl bg-grouped-card p-3" style={props.accentRail}>
       <View className="flex-row items-start gap-2">
@@ -103,7 +120,17 @@ export function OrchestratorRecoveryNotice(props: {
             onPress={action.onPress}
           />
         ))}
+        {canCopy ? (
+          <Button label={gt`Copy message`} tone="text" size="compact" onPress={copyMessage} />
+        ) : null}
       </View>
+      {canCopy && copyFeedback?.text === props.text ? (
+        <Notice
+          key={copyFeedback.attempt}
+          message={copyFeedback.copied ? gt`Copied` : gt`Could not copy`}
+          tone={copyFeedback.copied ? "default" : "danger"}
+        />
+      ) : null}
     </View>
   );
 }

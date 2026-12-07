@@ -119,6 +119,8 @@ const mocks = vi.hoisted(() => ({
   linkedReader: false,
   flushPendingInput: vi.fn(async () => {}),
   storeRequest: vi.fn<typeof import("./draftSubmission").storeOrchestratorRequest>(async () => {}),
+  copyText: vi.fn<typeof import("../../lib/copyTextWithHaptic").tryCopyTextWithHaptic>(),
+  loadHistory: vi.fn(),
   create: vi.fn(),
   prepare: vi.fn(),
   dispatchPrepared: vi.fn(),
@@ -411,8 +413,18 @@ vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () =
   useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 } }),
 }));
 vi.mock("../../components/ui/AppText", () => ({
-  AppText: ({ className, children }: { className?: string; children?: ReactNode }) => (
-    <span className={className}>{children}</span>
+  AppText: ({
+    className,
+    children,
+    numberOfLines,
+  }: {
+    className?: string;
+    children?: ReactNode;
+    numberOfLines?: number;
+  }) => (
+    <span className={className} data-number-of-lines={numberOfLines}>
+      {children}
+    </span>
   ),
   AppTextInput: ({
     accessibilityLabel,
@@ -446,6 +458,9 @@ vi.mock("../../components/ui/Notice", () => ({
       {message}
     </div>
   ),
+}));
+vi.mock("../../lib/copyTextWithHaptic", () => ({
+  tryCopyTextWithHaptic: mocks.copyText,
 }));
 vi.mock("../../components/ui/useControlTheme", () => ({
   useControlTheme: () => ({ colors: { "--color-screen": "#101010" } }),
@@ -795,6 +810,7 @@ vi.mock("../../state/threads", () => ({
     respondToUserInput: mocks.respond,
     prepareTurn: mocks.prepare,
     dispatchPreparedTurn: mocks.dispatchPrepared,
+    loadEarlierHistory: mocks.loadHistory,
   },
   environmentThreadDetails: { stateAtom: () => "origin-detail" },
   useEnvironmentThread: scopedThreadDetail,
@@ -982,6 +998,8 @@ beforeEach(() => {
   mocks.answerInput.mockReset();
   mocks.prepare.mockReset();
   mocks.dispatchPrepared.mockReset();
+  mocks.copyText.mockReset().mockResolvedValue(true);
+  mocks.loadHistory.mockReset().mockResolvedValue(AsyncResult.success({ _tag: "ok" }));
   mocks.connected = true;
   mocks.missingShell = false;
   mocks.replies = [];
@@ -2461,6 +2479,94 @@ describe("Dispatcher failure and selection", () => {
     const origin = mocks.origin!;
     return { origin, run: origin.runs[0] as OrchestrationV2Run };
   }
+
+  it("copies the full attempted message from a retained routing recovery and preserves the draft", async () => {
+    const attempted =
+      "Check the preview build.\n\n  Keep this indentation.\nInclude the last line.";
+    const record = {
+      ...target,
+      messageId: MessageId.make("unconfirmed-copy"),
+      routingRequestId: "copy-request",
+      text: orchestratorRequest(
+        orchestratorRequest(attempted, "older", undefined, undefined, "short"),
+        "copy-request",
+      ),
+      terminalStatus: "completed",
+      attention: "unconfirmed",
+      destinations: [routedTarget],
+      attachmentNames: [],
+    } satisfies DispatcherRecovery;
+    mocks.recoveries = [record];
+    mocks.hasEarlierHistory = true;
+    const draft = { text: "Separate unsent draft\nKeep this too", attachments: [image] };
+    drafts[draftKey] = draft;
+    using screen = mountScreen();
+    expect(button(screen.container, "Dispatcher routing unconfirmed")).toBeDefined();
+    expect(screen.container.querySelector('[data-number-of-lines="2"]')?.textContent).toBe(
+      attempted,
+    );
+    expect(button(screen.container, "Open routed thread routed")).toBeDefined();
+    expect(button(screen.container, "Open dispatcher")).toBeDefined();
+    expect(button(screen.container, "Check routing")).toBeDefined();
+
+    await act(async () => screen.click("Copy message"));
+    expect(mocks.copyText).toHaveBeenCalledExactlyOnceWith(attempted, { target: "message" });
+    expect(screen.container.querySelector('[role="status"]')?.textContent).toBe("Copied");
+    expect(button(screen.container, "Dispatcher routing unconfirmed")).toBeDefined();
+    expect(drafts[draftKey]).toBe(draft);
+    expect(screen.editor().value).toBe(draft.text);
+    expect(screen.container.textContent).toContain(image.name);
+    expect(mocks.recoveries).toEqual([record]);
+    expect(mocks.storeRequest).not.toHaveBeenCalled();
+    expect(mocks.dispatchPrepared).not.toHaveBeenCalled();
+    expect(mocks.loadHistory).not.toHaveBeenCalled();
+    expect(mocks.dismiss).not.toHaveBeenCalled();
+
+    mocks.copyText.mockResolvedValueOnce(false);
+    await act(async () => screen.click("Copy message"));
+    expect(screen.container.querySelector('[role="status"]')?.textContent).toBe("Could not copy");
+
+    await act(async () => screen.click("Check routing"));
+    expect(mocks.loadHistory).toHaveBeenCalledExactlyOnceWith({
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId, throughEntryId: record.messageId },
+    });
+  });
+
+  it("offers Copy message for an unconfirmed live receipt and removes it when routing is confirmed", async () => {
+    const { origin, run } = currentReceiptRun();
+    const attempted = "Open the preview.\n\nUse a separate thread.\nSend me the result.";
+    const routed = origin.turnItems![0]!;
+    if (routed.type !== "dynamic_tool") throw new Error("Expected a routing tool item.");
+    const receipt = {
+      ...origin,
+      messages: [
+        { ...origin.messages![0]!, text: orchestratorRequest(attempted, "routing-request") },
+      ],
+      runs: [{ ...run, status: "completed", completedAt: run.requestedAt }],
+      turnItems: [
+        routed,
+        {
+          ...routed,
+          id: TurnItemId.make("unknown-route"),
+          ordinal: 2,
+          input: { ...routedTarget, clientRequestId: "routing-request:another-send" },
+          output: { isError: true },
+        },
+      ],
+    } satisfies DispatcherFixture;
+    mocks.origin = receipt;
+    using screen = mountScreen();
+    expect(button(screen.container, "Dispatcher routing unconfirmed")).toBeDefined();
+    expect(button(screen.container, "Open routed thread routed")).toBeDefined();
+    await act(async () => screen.click("Copy message"));
+    expect(mocks.copyText).toHaveBeenCalledExactlyOnceWith(attempted, { target: "message" });
+
+    mocks.origin = { ...receipt, turnItems: [routed] };
+    screen.render();
+    expect(button(screen.container, "Dispatcher sent")).toBeDefined();
+    expect(button(screen.container, "Copy message")).toBeUndefined();
+  });
 
   it("shows a synced Mini with no phone connection and opens scoped pairing", () => {
     const mini = EnvironmentId.make("mini");

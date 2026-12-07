@@ -188,6 +188,10 @@ vi.mock("../../components/ui/Button", () => ({
     </button>
   ),
 }));
+vi.mock("../../components/ui/Notice", () => ({
+  Notice: ({ message }: { message: string }) => <div role="status">{message}</div>,
+}));
+vi.mock("../../lib/copyTextWithHaptic", () => ({ tryCopyTextWithHaptic: vi.fn() }));
 vi.mock("../../components/ui/ScreenScrollView", () => ({
   ScreenScrollView: ({
     children,
