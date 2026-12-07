@@ -14,6 +14,10 @@
       "to": "apps/web/src/jones/popoutThreads/windowedDockLayout.ts"
     },
     {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "apps/web/src/jones/popoutThreads/useThreadPaneDrop.tsx"
+    },
+    {
       "from": "apps/web/src/components/CommandPalette.tsx",
       "to": "apps/web/src/jones/popoutThreads/usePopoutCommandPaletteItems.tsx"
     },
