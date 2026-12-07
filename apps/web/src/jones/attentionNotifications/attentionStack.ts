@@ -105,6 +105,7 @@ export function deriveInboxEntries(
 ): ReadonlyArray<AttentionEntry> {
   const entries: AttentionEntry[] = [];
   for (const item of items) {
+    if (item.kind === "external_request") continue;
     const thread = context.threadOf(item.environmentId, item.threadId);
     if (thread?.archived === true) continue;
     const title =

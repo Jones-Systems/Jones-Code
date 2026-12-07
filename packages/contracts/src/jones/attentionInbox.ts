@@ -11,6 +11,7 @@ import {
   TurnItemId,
 } from "../baseSchemas.ts";
 import { ProviderRequestKind } from "../providerPolicy.ts";
+import { ExternalRequestSummary } from "./externalRequests.ts";
 import { DestructiveGuardHold, DestructiveGuardHoldStatus } from "./destructiveGuardHold.ts";
 
 /**
@@ -23,6 +24,7 @@ export const AttentionInboxItemKind = Schema.Literals([
   "tool_approval",
   "guard_hold",
   "secret_request",
+  "external_request",
 ]);
 export type AttentionInboxItemKind = typeof AttentionInboxItemKind.Type;
 
@@ -53,6 +55,7 @@ export const AttentionInboxToolApprovalItem = Schema.Struct({
   summary: Schema.String.check(Schema.isMaxLength(400)),
   /** The run that asked came from voice or another source short of an authenticated typed input. */
   voiceTainted: Schema.optionalKey(Schema.Boolean),
+  externalTainted: Schema.optionalKey(Schema.Boolean),
 });
 export type AttentionInboxToolApprovalItem = typeof AttentionInboxToolApprovalItem.Type;
 
@@ -75,11 +78,27 @@ export const AttentionInboxSecretRequestItem = Schema.Struct({
 });
 export type AttentionInboxSecretRequestItem = typeof AttentionInboxSecretRequestItem.Type;
 
+export const AttentionInboxExternalRequestItem = Schema.Struct({
+  environmentId: EnvironmentId,
+  itemId: itemIdentifier,
+  createdAt: IsoDateTime,
+  kind: Schema.Literal("external_request"),
+  request: ExternalRequestSummary,
+});
+export type AttentionInboxExternalRequestItem = typeof AttentionInboxExternalRequestItem.Type;
+
+export const AttentionInboxInput = Schema.Struct({
+  /** External requests are emitted only to clients that explicitly understand their item kind. */
+  acceptKinds: Schema.optionalKey(Schema.Array(AttentionInboxItemKind)),
+});
+export type AttentionInboxInput = typeof AttentionInboxInput.Type;
+
 export const AttentionInboxItem = Schema.Union([
   AttentionInboxUserInputItem,
   AttentionInboxToolApprovalItem,
   AttentionInboxGuardHoldItem,
   AttentionInboxSecretRequestItem,
+  AttentionInboxExternalRequestItem,
 ]);
 export type AttentionInboxItem = typeof AttentionInboxItem.Type;
 

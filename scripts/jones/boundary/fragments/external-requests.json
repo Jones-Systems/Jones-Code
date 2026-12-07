@@ -1,0 +1,61 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "external-requests",
+  "jonesOwnedPaths": ["apps/server/src/jones/externalRequests/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/externalRequests/registration.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/externalRequests/ws.ts"
+    },
+    {
+      "from": "apps/server/src/scheduledTasks/webhookRoute.ts",
+      "to": "apps/server/src/jones/externalRequests/ExternalRequestService.ts"
+    },
+    {
+      "from": "apps/server/src/scheduledTasks/webhookRoute.ts",
+      "to": "apps/server/src/jones/externalRequests/intake.ts"
+    },
+    {
+      "from": "apps/server/src/scheduledTasks/webhookRoute.test.ts",
+      "to": "apps/server/src/jones/externalRequests/ExternalRequestService.ts"
+    },
+    {
+      "from": "apps/server/src/scheduledTasks/webhookRoute.test.ts",
+      "to": "apps/server/src/jones/externalRequests/intake.ts"
+    },
+    {
+      "from": "apps/server/src/scheduledTasks/ScheduledTaskService.ts",
+      "to": "apps/server/src/jones/externalRequests/lineageCommit.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpToolAccess.ts",
+      "to": "apps/server/src/jones/ingressProvenance/IngressProvenanceService.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/Orchestrator.ts",
+      "to": "apps/server/src/jones/externalRequests/lineageCommit.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/EventSink.ts",
+      "to": "apps/server/src/jones/externalRequests/lineageCommit.ts"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/externalRequestsRpc.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/externalRequests.ts"
+    },
+    {
+      "from": "packages/contracts/src/clientRpcPermissions.ts",
+      "to": "packages/contracts/src/jones/externalRequestsRpc.ts"
+    }
+  ]
+}

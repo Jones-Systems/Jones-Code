@@ -82,6 +82,7 @@ export type DestructiveGuardHoldItem = typeof DestructiveGuardHoldItem.Type;
 export const DestructiveGuardHoldOrigin = Schema.Struct({
   channel: IngressChannel,
   originLabel: text(120),
+  externalRequestId: Schema.optionalKey(text(256)),
   isVoice: Schema.Boolean,
 });
 export type DestructiveGuardHoldOrigin = typeof DestructiveGuardHoldOrigin.Type;

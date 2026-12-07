@@ -11,6 +11,11 @@ import * as HttpTraceContext from "effect/http/HttpTraceContext";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import { ExternalRequestService } from "../jones/externalRequests/ExternalRequestService.ts";
+import {
+  EXTERNAL_REQUEST_HOOK_PREFIX,
+  handleExternalRequestHook,
+} from "../jones/externalRequests/intake.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Workflows from "../workflows/Workflows.ts";
@@ -40,6 +45,9 @@ export const layer = HttpApiBuilder.group(
   Effect.fnUntraced(function* (handlers) {
     const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
     const relayDeliveryProof = yield* RelayDeliveryProof.RelayDeliveryProof;
+    const externalRequests = Option.getOrUndefined(
+      yield* Effect.serviceOption(ExternalRequestService),
+    );
     const workflows = yield* Workflows.Workflows;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
     /**
@@ -54,6 +62,13 @@ export const layer = HttpApiBuilder.group(
       readonly params: { readonly hookId: string; readonly token: string };
       readonly request: HttpServerRequest.HttpServerRequest;
     }) {
+      if (params.hookId.startsWith(EXTERNAL_REQUEST_HOOK_PREFIX))
+        return yield* handleExternalRequestHook(
+          externalRequests?.receive,
+          params,
+          request,
+          relayDeliveryProof,
+        );
       // The router answers HEAD with the GET route; link checkers probe with HEAD.
       if (request.method === "HEAD") {
         return json(405, { error: "method_not_allowed" }, "method_not_allowed", {

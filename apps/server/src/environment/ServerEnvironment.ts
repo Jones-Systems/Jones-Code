@@ -255,6 +255,7 @@ export const make = Effect.gen(function* () {
       workQueueMetadata: true,
       dispatcherSlotVersion: DISPATCHER_SLOT_VERSION,
       supportsDestructiveGuardHolds: true,
+      supportsExternalRequests: true,
       supportsAttentionInbox: true,
       supportsIngressProvenance: true,
       workstreamsPersonal: { version: 1 },

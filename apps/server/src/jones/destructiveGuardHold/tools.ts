@@ -32,7 +32,14 @@ export const holdOriginFor = (
     };
   const isVoice = isVoiceIngressChannel(lineage.channel);
   return {
-    origin: { channel: lineage.channel, originLabel: lineage.originLabel, isVoice },
+    origin: {
+      channel: lineage.channel,
+      originLabel: lineage.originLabel,
+      isVoice,
+      ...(lineage.externalRequestId === undefined
+        ? {}
+        : { externalRequestId: lineage.externalRequestId }),
+    },
     transcriptExcerpt: isVoice ? lineage.provenance?.transcriptExcerpt : undefined,
   };
 };

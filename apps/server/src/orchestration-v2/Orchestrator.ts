@@ -342,6 +342,10 @@ import {
   hasPendingBackgroundSubagent,
   pendingBackgroundTurnItems,
 } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import {
+  ExternalDispatchTarget,
+  ExternalMcpLineage,
+} from "../jones/externalRequests/lineageCommit.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -22264,6 +22268,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       linkedMessage: yield* IncomingLinkedMessage,
       ownerSelection: yield* OwnerSelectionIngress,
       dispatcherRotation: yield* RotationCommit,
+      externalDispatchTarget: yield* ExternalDispatchTarget,
+      externalMcpLineage: yield* ExternalMcpLineage,
       accountLaunchIntent: yield* AccountLaunchIntent,
       accountLaunchWorkspaceIntent: yield* AccountLaunchWorkspaceIntent,
       autoLaunchIntent: yield* AutoLaunchIntent,
@@ -23144,6 +23150,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(remoteSend === undefined ? {} : { remoteSend }),
           ...(questionAnswer === undefined ? {} : { questionAnswer }),
           taskContinuation: captured.taskContinuation,
+          externalDispatchTarget: captured.externalDispatchTarget,
+          externalMcpLineage: captured.externalMcpLineage,
           idleWorktreeAdmission: captured.idleWorktreeAdmission,
           ownerSelection: ownerSelectionCommit(command, captured.ownerSelection, plan.events),
           ...(captured.dispatcherRotation?.commandId === command.commandId &&

@@ -117,6 +117,7 @@ import JonesMigration0185 from "./Migrations/185_JonesDispatcherSlots.ts";
 import JonesMigration0186 from "./Migrations/186_JonesIngressProvenanceGuardHolds.ts";
 import JonesMigration0187 from "./Migrations/187_JonesAccountRoutingPolicies.ts";
 import JonesMigration0188 from "./Migrations/188_JonesAccountRoutingProvenance.ts";
+import JonesMigration0189 from "./Migrations/189_JonesExternalRequests.ts";
 
 export const jonesMigrationEntries = [
   [1, "WorktreeOwnershipLeases", JonesMigration0001],
@@ -208,6 +209,7 @@ export const jonesMigrationEntries = [
   [186, "IngressProvenanceGuardHolds", JonesMigration0186],
   [187, "AccountRoutingPolicies", JonesMigration0187],
   [188, "AccountRoutingProvenance", JonesMigration0188],
+  [189, "ExternalRequests", JonesMigration0189],
 ] as const;
 
 export const runMigrations = Effect.fn("JonesMigrations.runMigrations")(function* () {

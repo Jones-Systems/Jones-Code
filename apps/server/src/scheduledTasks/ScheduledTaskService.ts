@@ -122,6 +122,10 @@ import {
   dedupeError,
 } from "./webhookDedupe.ts";
 import { describeFailedWebhookFilter, findFailedWebhookFilter } from "./webhookFilter.ts";
+import {
+  commitExternalScheduledLineage,
+  ExternalMcpLineage,
+} from "../jones/externalRequests/lineageCommit.ts";
 import { constantTimeEquals, verifyWebhookSignature } from "./webhookVerification.ts";
 import { withLocalTracing } from "@t3tools/shared/relayTracing";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -774,6 +778,14 @@ export const layer = Layer.effect(
               const current = yield* findTask(task.id);
               if (current?.enabled) yield* assertScheduledTarget(sql, current);
             }
+            const externalLineage = yield* ExternalMcpLineage;
+            if (externalLineage !== undefined)
+              yield* commitExternalScheduledLineage(externalLineage, task.id, task.updatedAt).pipe(
+                Effect.provideService(SqlClient.SqlClient, sql),
+                Effect.mapError((cause) =>
+                  taskError("Could not record task provenance.", { taskId: task.id, cause }),
+                ),
+              );
             return yield* sql<{ task_id: string }>`
         INSERT INTO scheduled_tasks (
           task_id,

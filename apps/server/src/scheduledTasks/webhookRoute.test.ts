@@ -31,6 +31,8 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as RelayDeliveryProof from "./RelayDeliveryProof.ts";
 import { WEBHOOK_MAX_BODY_BYTES } from "./webhookRoute.ts";
 import * as WebhookRoute from "./webhookRoute.ts";
+import { ExternalRequestService } from "../jones/externalRequests/ExternalRequestService.ts";
+import { EXTERNAL_REQUEST_MAX_BODY_BYTES } from "../jones/externalRequests/intake.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Workflows from "../workflows/Workflows.ts";
 
@@ -91,10 +93,12 @@ const handlerFor = (
     request: WebhookTriggerRequest,
   ) => Effect.Effect<WebhookTriggerResult, ScheduledTaskError>,
   secrets: ReadonlyMap<string, string> = linkedSecrets,
+  external: Layer.Layer<ExternalRequestService> | Layer.Layer<never> = Layer.empty,
 ) =>
   HttpRouter.toWebHandler(
     HttpApiBuilder.layer(WebhookTestApi).pipe(
       Layer.provide(WebhookRoute.layer),
+      Layer.provide(external),
       Layer.provide(RelayDeliveryProof.layer),
       Layer.provide(Layer.mock(ScheduledTaskService)({ triggerWebhook: trigger })),
       Layer.provide([hooks, ManagedPolicy.layerTest()]),
@@ -131,6 +135,40 @@ const post = (
 ) => new Request(`http://env.local${path}`, { method: "POST", body, headers });
 
 describe("webhook route", () => {
+  it.live("routes jxr deliveries to external intake with a smaller streaming body cap", () =>
+    Effect.gen(function* () {
+      const workflowsBefore = workflowDeliveries.length;
+      const { handler, dispose } = handlerFor(
+        () => Effect.die("A jxr hook must not reach scheduled tasks"),
+        linkedSecrets,
+        Layer.mock(ExternalRequestService)({
+          receive: (input) =>
+            input.readBody.pipe(
+              Effect.match({
+                onFailure: (kind) => ({ kind }),
+                onSuccess: (bytes) => {
+                  expect(new TextDecoder().decode(bytes)).toBe("raw body");
+                  return { kind: "accepted", deliveryId: "external-delivery", duplicate: false };
+                },
+              }),
+            ),
+        }),
+      );
+      const path = "/api/hooks/jxr-0123456789abcdef/token";
+      const accepted = yield* Effect.promise(() => handler(post(path, "raw body")));
+      expect(accepted.status).toBe(202);
+      expect(yield* Effect.promise(() => accepted.json())).toEqual({
+        deliveryId: "external-delivery",
+      });
+      const tooLarge = yield* Effect.promise(() =>
+        handler(post(path, "x".repeat(EXTERNAL_REQUEST_MAX_BODY_BYTES + 1))),
+      );
+      expect(tooLarge.status).toBe(413);
+      expect(workflowDeliveries).toHaveLength(workflowsBefore);
+      yield* Effect.promise(dispose);
+    }),
+  );
+
   it.live("a workflow's hook starts a run and never reaches the scheduled tasks", () =>
     Effect.gen(function* () {
       let tasks = 0;

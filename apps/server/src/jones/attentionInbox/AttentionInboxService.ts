@@ -26,6 +26,10 @@ import * as Stream from "effect/Stream";
 import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import { GuardHoldService } from "../destructiveGuardHold/GuardHoldService.ts";
+import {
+  ExternalRequestService,
+  type ExternalRequestActor,
+} from "../externalRequests/ExternalRequestService.ts";
 import { IngressProvenanceService } from "../ingressProvenance/IngressProvenanceService.ts";
 
 export class AttentionInbox extends Context.Service<
@@ -34,6 +38,10 @@ export class AttentionInbox extends Context.Service<
     readonly snapshot: Effect.Effect<AttentionInboxSnapshot, AttentionInboxError>;
     /** A snapshot, then only what changed. A client that falls behind resubscribes for a snapshot. */
     readonly events: Stream.Stream<AttentionInboxEvent, AttentionInboxError>;
+    readonly withExternalRequests?: (actor: ExternalRequestActor) => {
+      readonly snapshot: Effect.Effect<AttentionInboxSnapshot, AttentionInboxError>;
+      readonly events: Stream.Stream<AttentionInboxEvent, AttentionInboxError>;
+    };
   }
 >()("t3/jones/attentionInbox/AttentionInboxService/AttentionInbox") {}
 
@@ -90,27 +98,35 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStoreV2;
   const holds = yield* GuardHoldService;
   const provenance = yield* Effect.serviceOption(IngressProvenanceService);
+  const external = Option.getOrUndefined(yield* Effect.serviceOption(ExternalRequestService));
   const environmentId = yield* environment.getEnvironmentId;
   const storageError = () => new AttentionInboxError({ code: "storage_unavailable" });
 
-  // The revision rises only when the list does; it starts at the clock so a restart never goes back.
-  const state = yield* Ref.make<{
-    readonly revision: number;
-    readonly items: ReadonlyArray<AttentionInboxItem>;
-  }>({ revision: yield* Clock.currentTimeMillis, items: [] });
+  // Each negotiated view compares only the items it can emit.
+  const initialRevision = yield* Clock.currentTimeMillis;
+  const newState = () =>
+    Ref.make<{
+      readonly revision: number;
+      readonly items: ReadonlyArray<AttentionInboxItem>;
+    }>({ revision: initialRevision, items: [] });
+  const state = yield* newState();
+  const externalState = yield* newState();
   const shellItems = yield* Ref.make<{
     readonly readAt: number;
     readonly items: ReadonlyArray<AttentionInboxItem>;
   }>({ readAt: Number.NEGATIVE_INFINITY, items: [] });
 
-  const voiceTainted = Effect.fn("AttentionInbox.voiceTainted")(function* (
+  const requestTaint = Effect.fn("AttentionInbox.requestTaint")(function* (
     threadId: ThreadId,
     requestId: RuntimeRequestId,
   ) {
-    if (Option.isNone(provenance)) return undefined;
+    if (Option.isNone(provenance)) return {};
     return yield* provenance.value.lineageForRequest(threadId, requestId).pipe(
-      Effect.map((lineage) => lineage !== undefined && isVoiceIngressChannel(lineage.channel)),
-      Effect.orElseSucceed(() => undefined),
+      Effect.map((lineage) => ({
+        voiceTainted: lineage !== undefined && isVoiceIngressChannel(lineage.channel),
+        ...(lineage?.externalRequestId === undefined ? {} : { externalTainted: true }),
+      })),
+      Effect.orElseSucceed(() => ({})),
     );
   });
 
@@ -145,14 +161,14 @@ const make = Effect.gen(function* () {
       // Dynamic tool calls and auth refreshes are not approvals the owner gives here.
       if (!isProviderRequestKind(kind)) return undefined;
       const prompt = context.item?.type === "approval_request" ? context.item.prompt : undefined;
-      const tainted = yield* voiceTainted(thread.id, request.id);
+      const taint = yield* requestTaint(thread.id, request.id);
       return {
         ...base,
         kind: "tool_approval",
         requestId: request.id,
         requestKind: kind,
         summary: excerpt(prompt ?? `Approve ${kind}`, 400),
-        ...(tainted === undefined ? {} : { voiceTainted: tainted }),
+        ...taint,
       } satisfies AttentionInboxItem;
     }
     // A card, not a runtime request: only a secret card is offered, and never as a question.
@@ -207,46 +223,65 @@ const make = Effect.gen(function* () {
         hold,
       });
     }
-    return items.toSorted(compareAttentionInboxItems);
+    return items;
   }).pipe(Effect.mapError(storageError));
 
-  const snapshot: AttentionInbox["Service"]["snapshot"] = Effect.gen(function* () {
-    const items = yield* collect;
-    const generatedAt = DateTime.formatIso(yield* DateTime.now);
-    const next = yield* Ref.modify(state, (current) => {
-      const revision = sameItems(current.items, items) ? current.revision : current.revision + 1;
-      const updated = { revision, items };
-      return [updated, updated] as const;
-    });
-    return { environmentId, revision: next.revision, generatedAt, items };
+  const view = (actor?: ExternalRequestActor) => {
+    const snapshot: AttentionInbox["Service"]["snapshot"] = Effect.gen(function* () {
+      const items = yield* collect;
+      if (actor !== undefined && external !== undefined) {
+        const requests = yield* external.list(actor, { statuses: ["pending"] });
+        for (const request of requests)
+          items.push({
+            environmentId,
+            kind: "external_request",
+            itemId: request.requestId,
+            createdAt: request.receivedAt,
+            request,
+          });
+      }
+      items.sort(compareAttentionInboxItems);
+      const generatedAt = DateTime.formatIso(yield* DateTime.now);
+      const next = yield* Ref.modify(actor === undefined ? state : externalState, (current) => {
+        const revision = sameItems(current.items, items) ? current.revision : current.revision + 1;
+        const updated = { revision, items };
+        return [updated, updated] as const;
+      });
+      return { environmentId, revision: next.revision, generatedAt, items };
+    }).pipe(Effect.mapError(storageError));
+
+    const events: AttentionInbox["Service"]["events"] = Stream.unwrap(
+      Effect.gen(function* () {
+        const first = yield* snapshot;
+        const last = yield* Ref.make(first);
+        const opening: AttentionInboxEvent = { type: "snapshot", snapshot: first };
+        const inboxTriggers = Stream.merge(holds.changes, Stream.tick(REFRESH_INTERVAL));
+        const triggers =
+          actor !== undefined && external !== undefined
+            ? Stream.merge(inboxTriggers, external.changes)
+            : inboxTriggers;
+        const deltas = triggers.pipe(
+          Stream.mapEffect(() =>
+            Effect.gen(function* () {
+              const next = yield* snapshot;
+              const previous = yield* Ref.getAndSet(last, next);
+              return next.revision === previous.revision
+                ? []
+                : diffAttentionInbox(previous.items, next.items, next.revision);
+            }),
+          ),
+          Stream.flattenIterable,
+        );
+        return Stream.concat(Stream.make(opening), deltas);
+      }),
+    );
+    return { snapshot, events };
+  };
+
+  return AttentionInbox.of({
+    ...view(),
+    withExternalRequests: view,
   });
-
-  const events: AttentionInbox["Service"]["events"] = Stream.unwrap(
-    Effect.gen(function* () {
-      const first = yield* snapshot;
-      const last = yield* Ref.make(first);
-      const opening: AttentionInboxEvent = { type: "snapshot", snapshot: first };
-      const triggers: Stream.Stream<void> = Stream.merge(
-        holds.changes,
-        Stream.tick(REFRESH_INTERVAL),
-      );
-      const deltas: Stream.Stream<AttentionInboxEvent, AttentionInboxError> = triggers.pipe(
-        Stream.mapEffect(() =>
-          Effect.gen(function* () {
-            const next = yield* snapshot;
-            const previous = yield* Ref.getAndSet(last, next);
-            return next.revision === previous.revision
-              ? []
-              : diffAttentionInbox(previous.items, next.items, next.revision);
-          }),
-        ),
-        Stream.flattenIterable,
-      );
-      return Stream.concat(Stream.make(opening), deltas);
-    }),
-  );
-
-  return AttentionInbox.of({ snapshot, events });
 });
 
 export const layer = Layer.effect(AttentionInbox, make);

@@ -146,7 +146,14 @@ export const effectiveIngressProvenance = (
     weakerIngressTrustTier(ingressTrustTierForChannel(channel), claimed.trustTier),
     ceiling,
   );
-  const { channel: _channel, trustTier: _trustTier, originLabel, ...rest } = claimed;
+  // External IDs are only written by the trusted delivery and lineage stores.
+  const {
+    channel: _channel,
+    trustTier: _trustTier,
+    originLabel,
+    externalRequestId: _externalRequestId,
+    ...rest
+  } = claimed;
   return allowed
     ? { ...rest, channel, trustTier, originLabel }
     : { channel, trustTier, originLabel: GENERIC_LABEL[channel] };
