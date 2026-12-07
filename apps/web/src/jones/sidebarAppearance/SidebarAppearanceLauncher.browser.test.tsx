@@ -7,6 +7,7 @@ import { SidebarContent, SidebarGroup, SidebarProvider } from "../../components/
 import { SidebarAppearanceLauncher } from "./SidebarAppearanceLauncher";
 import { SidebarAppearanceProvider, useSidebarAppearanceHost } from "./useSidebarAppearanceHost";
 import { SIDEBAR_APPEARANCE_STORAGE_KEY } from "./model";
+import { THREAD_BOARD_APPEARANCE_KEY } from "./threadBoardAppearance";
 import "~/index.css";
 
 function renderWithSidebar(ui: ReactNode) {
@@ -256,4 +257,27 @@ it("invalidates Compare on cross-tab changes without reviving an earlier compari
     .toBe(0.93);
   await expect.element(page.getByRole("button", { name: "Compare with Original" })).toBeVisible();
   expect(localStorage.getItem(SIDEBAR_APPEARANCE_STORAGE_KEY)).toBeNull();
+});
+
+it("exposes live status filter pill controls inside the floating sidebar appearance popover", async () => {
+  using _storage = appearanceStorage();
+  const previousBoard = localStorage.getItem(THREAD_BOARD_APPEARANCE_KEY);
+  localStorage.removeItem(THREAD_BOARD_APPEARANCE_KEY);
+  try {
+    await using screen = await renderWithSidebar(<Fixture />);
+    await screen.getByRole("button", { name: "Sidebar appearance", exact: true }).click();
+    await expect.element(page.getByRole("slider", { name: "Pill height" })).toBeVisible();
+    await page
+      .getByRole("group", { name: "Pinned filter style" })
+      .getByRole("button", { name: "Pin + live counts (P2)" })
+      .click();
+    expect(JSON.parse(localStorage.getItem(THREAD_BOARD_APPEARANCE_KEY)!)).toMatchObject({
+      statusPillPinnedStyle: "counts",
+    });
+    await page.getByRole("button", { name: "Reset status filter pills" }).click();
+    expect(localStorage.getItem(THREAD_BOARD_APPEARANCE_KEY)).toBeNull();
+  } finally {
+    if (previousBoard === null) localStorage.removeItem(THREAD_BOARD_APPEARANCE_KEY);
+    else localStorage.setItem(THREAD_BOARD_APPEARANCE_KEY, previousBoard);
+  }
 });

@@ -293,6 +293,14 @@ describe("personal Workstream header controls", () => {
     await using screen = await render(
       <>
         <Header width={420} />
+        <div data-header-pill>
+          <PersonalStatusPill
+            surface="header"
+            summary={{ running: 3, attention: 2, done: 8 }}
+            statusFilter={null}
+            onStatusFilterChange={() => {}}
+          />
+        </div>
         <div data-standard-pill>
           <ThreadStatusFilterPill
             counts={{ working: 3, input: 2, done: 8 }}
@@ -303,19 +311,57 @@ describe("personal Workstream header controls", () => {
       </>,
     );
     const group = pill(screen.container);
+    const headerPill = screen.container.querySelector<HTMLElement>(
+      "[data-header-pill] [data-personal-status-pill]",
+    )!;
     const standard = screen.container.querySelector<HTMLElement>("[data-standard-pill] button")!;
-    expect(group.getBoundingClientRect().height).toBe(24);
-    expect(getComputedStyle(group).fontSize).toBe("12px");
+    expect(group.getBoundingClientRect().height).toBe(20);
+    expect(headerPill.getBoundingClientRect().height).toBe(20);
+    expect(standard.getBoundingClientRect().height).toBe(20);
+    expect(getComputedStyle(group).fontSize).toBe("11px");
+    expect(getComputedStyle(standard).fontSize).toBe("11px");
     expect(getComputedStyle(group).fontWeight).toBe(getComputedStyle(standard).fontWeight);
-    expect(getComputedStyle(group).backgroundColor).toBe(
+    expect(getComputedStyle(headerPill).backgroundColor).toBe(
       getComputedStyle(standard).backgroundColor,
     );
-    expect(getComputedStyle(counter(screen.container, "Working")).paddingLeft).toBe("5px");
+    expect(getComputedStyle(counter(screen.container, "Working")).paddingLeft).toBe("4px");
     expect(group.querySelectorAll("button span.rounded-full")).toHaveLength(3);
+    expect(standard.querySelectorAll("[data-status-pill-dot]")).toHaveLength(3);
     expect(group.textContent).toBe("328");
+    expect(standard.textContent).toBe("328");
     const minimum = minimumLayout(screen.container);
-    expect(minimum.width).toBeGreaterThanOrEqual(52);
+    expect(minimum.width).toBeGreaterThanOrEqual(40);
     expect(minimum.width).toBeLessThan(68);
+  });
+
+  it("supports P2 pin-accent-plus-counts mode when configured in board appearance", async () => {
+    function P2Fixture() {
+      const [filter, setFilter] = useState<PersonalStatusFilter | null>("pinned");
+      return (
+        <>
+          <PersonalStatusPill
+            surface="header"
+            summary={{ running: 3, attention: 2, done: 8 }}
+            statusFilter={filter}
+            onStatusFilterChange={setFilter}
+            boardAppearance={{ statusPillPinnedStyle: "counts" }}
+          />
+          <output aria-label="P2 status">{filter ?? "inherit"}</output>
+        </>
+      );
+    }
+    await using screen = await render(<P2Fixture />);
+    const prefix = screen.container.querySelector<HTMLButtonElement>(
+      "[data-status-pill-pinned-prefix]",
+    )!;
+    expect(prefix).not.toBeNull();
+    expect(prefix.getAttribute("aria-pressed")).toBe("true");
+    expect(pill(screen.container).textContent).toBe("328");
+    await clickAt(prefix, 1000);
+    await expect
+      .element(page.getByRole("status", { name: "P2 status" }))
+      .toHaveTextContent("inherit");
+    expect(screen.container.querySelector("[data-status-pill-pinned-prefix]")).toBeNull();
   });
 
   it.each([undefined, "Arial", "monospace", "serif"])(

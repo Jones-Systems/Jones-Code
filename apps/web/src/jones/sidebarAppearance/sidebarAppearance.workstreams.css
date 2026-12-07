@@ -190,10 +190,7 @@
 }
 
 [data-jones-thread-board] [data-personal-status-pill] {
-  height: auto;
-  min-height: 1.5rem;
-  font-size: var(--jones-board-filter-size, 0.75rem);
-  line-height: 1.3333;
+  line-height: 1;
 }
 
 [data-jones-board-filter-spacing="fixed"] {

@@ -387,7 +387,7 @@ describe("Workstreams bulk controls", () => {
     }
     const sharedStyle = getComputedStyle(shared);
     const groupStyle = getComputedStyle(group);
-    expect(shared.getBoundingClientRect().height).toBe(24);
+    expect(shared.getBoundingClientRect().height).toBe(20);
     for (const property of ["borderRadius", "fontSize", "gap"] as const) {
       expect(sharedStyle[property]).toBe(groupStyle[property]);
     }
