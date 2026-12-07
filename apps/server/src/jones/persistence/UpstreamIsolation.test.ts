@@ -481,6 +481,7 @@ it.effect(
         [187, "AccountRoutingPolicies"],
         [188, "AccountRoutingProvenance"],
         [189, "DispatcherFailover"],
+        [190, "UsageLimitRecovery"],
         [191, "HistoryMirrorControlPlane"],
       ]);
       assert.deepStrictEqual(

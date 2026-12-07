@@ -522,6 +522,7 @@ it.effect(
           [187, "AccountRoutingPolicies"],
           [188, "AccountRoutingProvenance"],
           [189, "DispatcherFailover"],
+          [190, "UsageLimitRecovery"],
           [191, "HistoryMirrorControlPlane"],
         ],
       );
@@ -794,6 +795,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [187, "AccountRoutingPolicies"],
       [188, "AccountRoutingProvenance"],
       [189, "DispatcherFailover"],
+      [190, "UsageLimitRecovery"],
       [191, "HistoryMirrorControlPlane"],
     ]);
     const proofs = yield* sql<{
