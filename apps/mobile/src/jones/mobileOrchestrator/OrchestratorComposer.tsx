@@ -102,6 +102,7 @@ import { clarificationReplyKey } from "./clarificationReply";
 import { dismissClarificationReply } from "./clarificationReplyStore";
 import { queuedThreadDeliveryStatus } from "../threadConfiguration/outboxDelivery";
 import type { DispatcherRecoveryTarget } from "./dispatcherFailure";
+import type { AnswerNotice } from "./answerNotices";
 import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
 import {
   SwipeableScrollGateProvider,
@@ -154,6 +155,8 @@ export function OrchestratorComposer(props: {
   /** Height of the screen's rows under this layout; the keyboard covers them with the options. */
   readonly coveredHeight: number;
   readonly answerReplyDraftKey?: string | undefined;
+  readonly answers?: readonly AnswerNotice[];
+  readonly renderAnswer?: (answer: AnswerNotice) => ReactNode;
   readonly recoveryTargets?: readonly DispatcherRecoveryTarget[];
   readonly rotationPending?: boolean;
   readonly rotationBusy?: boolean;
@@ -651,6 +654,8 @@ export function OrchestratorComposer(props: {
               ) : null}
               {props.children}
               <DispatcherFailureRecovery
+                answers={props.answers}
+                renderAnswer={props.renderAnswer}
                 composerVisible={!props.hidden}
                 receipt={
                   target

@@ -1,15 +1,18 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
-import type { EnvironmentId, MessageId, ScopedThreadRef } from "@t3tools/contracts";
-import * as Option from "effect/Option";
+import type {
+  EnvironmentId,
+  MessageId,
+  OrchestrationV2ThreadProjection,
+  ScopedThreadRef,
+} from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useMemo } from "react";
 
 import { orchestrationEnvironment } from "../../state/orchestration";
-import { useEnvironmentThread } from "../../state/threads";
-import { dispatcherNoticeKey, dispatcherNoticePresentation } from "./dispatcherNoticePresentation";
+import { dispatcherNoticePresentation } from "./dispatcherNoticePresentation";
 import {
   DispatcherRequestNotice,
   dispatcherIssueDetail,
@@ -23,7 +26,10 @@ import {
   type RoutingEvidence,
 } from "./receipts";
 
-type RoutingEntries = NonNullable<ReturnType<typeof recentOrchestratorReceipt>>["entries"];
+import { resolveRequestIdentity } from "./requestIdentity";
+
+type Receipt = NonNullable<ReturnType<typeof recentOrchestratorReceipt>>;
+type RoutingEntries = Receipt["entries"];
 
 const NO_ROUTING = Atom.make<readonly (RoutingEvidence | null)[]>([]);
 
@@ -114,33 +120,16 @@ export function dispatcherFallbackAction(
 
 export function DispatcherReceipt(
   props: DispatcherReceiptProps & {
-    readonly excludedRequestKeys?: ReadonlySet<string>;
-    readonly outboxMessageIds?: ReadonlySet<MessageId>;
+    readonly receipt: Receipt;
+    readonly projection: OrchestrationV2ThreadProjection | undefined;
   },
 ) {
   const gt = useGT();
+  const m = useMessages();
   const { environmentId, id } = props.thread;
-  const detail = useEnvironmentThread(environmentId, id);
-  const projection = Option.getOrUndefined(detail.data);
-  const { latestSubmitted } = props;
-  const receipt = useMemo(
-    () => recentOrchestratorReceipt(environmentId, projection, latestSubmitted, "request"),
-    [environmentId, projection, latestSubmitted],
-  );
-  const request = receipt && { environmentId, threadId: id, requestId: receipt.requestId };
-  const key = request && dispatcherNoticeKey(request);
-  const hidden =
-    receipt &&
-    key &&
-    (props.excludedRequestKeys?.has(key) || props.outboxMessageIds?.has(receipt.messageId));
-  const entries = receipt?.entries;
-  const routing = useRoutingOutcomes(
-    environmentId,
-    receipt?.requestId,
-    hidden ? undefined : entries,
-  );
-  if (!receipt || !request || !key || hidden) return null;
-
+  const { receipt, projection } = props;
+  const request = { environmentId, threadId: id, requestId: receipt.requestId };
+  const routing = useRoutingOutcomes(environmentId, receipt.requestId, receipt.entries);
   const destinations = confirmedDestinations(routing);
   const presentation = dispatcherNoticePresentation({
     status: receipt.status,
@@ -161,8 +150,12 @@ export function DispatcherReceipt(
     receipt.failure ?? dispatcherProviderFailure(receipt.run, [], props.thread.source).reason;
   return (
     <DispatcherRequestNotice
-      key={key}
       request={request}
+      identity={resolveRequestIdentity(
+        { ...request, sourceMessageId: receipt.messageId },
+        projection?.thread.id === id ? { ...request, messages: projection.messages } : undefined,
+        m,
+      )}
       environmentId={environmentId}
       title={title}
       subtitle={props.thread.title}

@@ -6,7 +6,7 @@ import {
 } from "@t3tools/client-runtime/jones/dispatcher";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState, type ReactNode } from "react";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -38,6 +38,7 @@ import {
 } from "./dispatcherNoticePresentation";
 import { observedRoutingEvidence } from "./receipts";
 import { confirmedDestinations } from "./DispatcherReceipt";
+import { resolveRequestIdentity, type RequestIdentity } from "./requestIdentity";
 
 interface Actions {
   readonly target: DispatcherRecoveryTarget;
@@ -50,14 +51,20 @@ interface Actions {
   readonly onRetryRotation: (() => void) | undefined;
 }
 
+export interface ProjectedDispatcherNotice {
+  readonly requestKey: string | undefined;
+  readonly card: ReactNode;
+}
+
 export function ProjectedDispatcherFailure({
   localRecords,
   renderRequests,
   ...actions
 }: Actions & {
   readonly localRecords: readonly DispatcherRecovery[];
-  readonly renderRequests: (claimedKey?: string) => ReactNode;
+  readonly renderRequests: (notice?: ProjectedDispatcherNotice) => ReactNode;
 }) {
+  const m = useMessages();
   const { target } = actions;
   const shell = useThreadShell(target);
   const kind = dispatcherSlotFailure(target.slot);
@@ -87,20 +94,31 @@ export function ProjectedDispatcherFailure({
       (record) => dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record)) === key,
     );
   const projected = recovery && !claimedLocally ? recovery : null;
-  return (
-    <>
-      {projected ? (
-        <ProjectedRecoveryCard
-          key={key ?? projected.runId ?? projected.kind}
-          {...actions}
-          request={request}
-          text={envelope?.text ?? projected.preview ?? ""}
-          recovery={projected}
-          shell={shell}
-        />
-      ) : null}
-      {renderRequests(projected ? key : undefined)}
-    </>
+  return renderRequests(
+    projected
+      ? {
+          requestKey: key,
+          card: (
+            <ProjectedRecoveryCard
+              key={key ?? projected.runId ?? projected.kind}
+              {...actions}
+              request={request}
+              identity={
+                request && original
+                  ? resolveRequestIdentity(
+                      { ...request, sourceMessageId: original.id },
+                      { ...request, messages: [original] },
+                      m,
+                    )
+                  : undefined
+              }
+              text={envelope?.text ?? projected.preview ?? ""}
+              recovery={projected}
+              shell={shell}
+            />
+          ),
+        }
+      : undefined,
   );
 }
 
@@ -157,6 +175,7 @@ function DeferredDestination({
 function ProjectedRecoveryCard({
   recovery,
   request,
+  identity,
   text,
   target,
   shell,
@@ -164,6 +183,7 @@ function ProjectedRecoveryCard({
 }: Actions & {
   readonly recovery: DispatcherFailureRecovery;
   readonly request: DispatcherNoticeRequest | undefined;
+  readonly identity: RequestIdentity | undefined;
   readonly text: string;
   readonly shell: ReturnType<typeof useThreadShell>;
 }) {
@@ -266,6 +286,7 @@ function ProjectedRecoveryCard({
   return (
     <DispatcherRequestNotice
       request={request}
+      identity={identity}
       environmentId={target.environmentId}
       composerVisible={actions.composerVisible}
       tile

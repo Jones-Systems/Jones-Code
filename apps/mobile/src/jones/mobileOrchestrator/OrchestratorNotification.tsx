@@ -8,6 +8,8 @@ import { useControlTheme } from "../../components/ui/useControlTheme";
 import { themeAccentWithContrast } from "../../lib/mobileTheme";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { RequestIdentityCue, requestAccentRail } from "./RequestCardHeading";
+import type { RequestIdentity } from "./requestIdentity";
 import { DismissibleOrchestratorNotice } from "./DismissibleOrchestratorNotice";
 import {
   dismissDispatcherNotice,
@@ -19,9 +21,11 @@ import {
 export function OrchestratorNotification({
   notice,
   onOpen,
+  identity,
 }: {
   readonly notice: DispatcherNoticeDismissal;
   readonly onOpen: () => void;
+  readonly identity?: RequestIdentity | undefined;
 }) {
   const gt = useGT();
   const { colors } = useControlTheme();
@@ -51,6 +55,7 @@ export function OrchestratorNotification({
     <DismissibleOrchestratorNotice
       noticeKey={`${notice.kind}:${dispatcherNoticeKey(notice)}`}
       title={label}
+      accentRail={requestAccentRail(identity)}
       dismissLabel={dismissLabel}
       onDismiss={() => {
         void save({
@@ -73,6 +78,7 @@ export function OrchestratorNotification({
             onOpen();
           }}
         >
+          {identity ? <RequestIdentityCue identity={identity} /> : null}
           <Text
             accessibilityLiveRegion="polite"
             className={

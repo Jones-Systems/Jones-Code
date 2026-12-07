@@ -12,7 +12,14 @@ import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { observedRoutingEvidence, resolveDispatcherReply, routingReceiptEntries } from "./receipts";
+import { orchestratorRequest } from "./draft";
+import {
+  observedRoutingEvidence,
+  recentOrchestratorReceipt,
+  resolveDispatcherReply,
+  routingReceiptEntries,
+} from "./receipts";
+import { resolveRequestIdentity } from "./requestIdentity";
 
 const dispatcher = EnvironmentId.make("dispatcher");
 const target = {
@@ -164,6 +171,43 @@ describe("dispatcher reader replies", () => {
     streaming: false,
   } satisfies OrchestrationV2TurnItem;
   const thread = { id: request.threadId };
+
+  it("reads a retry receipt by its exact message while preserving the request identity", () => {
+    const original = {
+      ...assistant,
+      id: request.messageId,
+      role: "user",
+      createdBy: "user",
+      creationSource: "mobile",
+      text: orchestratorRequest("Review the build.", request.requestId),
+    } as const;
+    const retry = { ...original, id: MessageId.make("retry") };
+    const unrelated = {
+      ...original,
+      id: MessageId.make("unrelated"),
+      text: orchestratorRequest("Review the build.", "request-10"),
+    };
+    const messages = [retry, original, unrelated];
+    const projection = {
+      thread,
+      messages,
+      runs: [],
+      turnItems: [],
+      runtimeRequests: [],
+    } as unknown as NonNullable<Parameters<typeof recentOrchestratorReceipt>[1]>;
+    const evidence = { environmentId: dispatcher, threadId: thread.id, messages };
+    const identities = [original, retry, unrelated].map((entry) => {
+      const receipt = recentOrchestratorReceipt(dispatcher, projection, entry.id)!;
+      expect(receipt.messageId).toBe(entry.id);
+      return resolveRequestIdentity(
+        { ...evidence, requestId: receipt.requestId, sourceMessageId: receipt.messageId },
+        evidence,
+      );
+    });
+    expect(identities[0]).toEqual(identities[1]);
+    expect(identities[0]?.shortTitle).toBe(identities[2]?.shortTitle);
+    expect(identities[0]?.key).not.toBe(identities[2]?.key);
+  });
 
   it("prefers the bound final reply over later commentary, async and partial items", () => {
     const extras = [

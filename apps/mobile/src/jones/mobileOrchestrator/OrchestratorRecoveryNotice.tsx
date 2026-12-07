@@ -1,6 +1,6 @@
 import { useGT } from "gt-react-native";
 import { useState, type ReactNode } from "react";
-import { Pressable, View } from "react-native";
+import { Pressable, View, type ViewStyle } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -18,6 +18,7 @@ export function OrchestratorRecoveryNotice(props: {
   readonly detail?: string;
   readonly danger?: boolean;
   readonly heading?: ReactNode;
+  readonly accentRail?: ViewStyle | undefined;
   readonly actions: ReadonlyArray<RecoveryAction>;
   readonly children?: ReactNode;
   readonly onOpen?: () => void;
@@ -27,7 +28,7 @@ export function OrchestratorRecoveryNotice(props: {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   return (
-    <View className="gap-2 rounded-2xl bg-grouped-card p-3">
+    <View className="gap-2 rounded-2xl bg-grouped-card p-3" style={props.accentRail}>
       <View className="flex-row items-start gap-2">
         <View className="min-w-0 flex-1">
           {props.heading}

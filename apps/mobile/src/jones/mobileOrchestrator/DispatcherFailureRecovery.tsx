@@ -7,8 +7,10 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
 import {
   CommandId,
+  EnvironmentId,
   MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  ThreadId,
   type ModelSelection,
   type ProviderInteractionMode,
   type RuntimeMode,
@@ -16,8 +18,17 @@ import {
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
-import { useGT } from "gt-react-native";
-import { Fragment, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useGT, useMessages } from "gt-react-native";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Notice } from "../../components/ui/Notice";
@@ -44,7 +55,12 @@ import {
   type DispatcherRecovery,
   type DispatcherRecoveryTarget,
 } from "./dispatcherFailure";
-import { ProjectedDispatcherFailure } from "./ProjectedDispatcherFailure";
+import {
+  ProjectedDispatcherFailure,
+  type ProjectedDispatcherNotice,
+} from "./ProjectedDispatcherFailure";
+import { answerNoticeKey, type AnswerNotice } from "./answerNotices";
+import { resolveRequestIdentity } from "./requestIdentity";
 import { nextDispatcherPreamble } from "./dispatcherPreamble";
 import { updateDispatcherRecoveries } from "./dispatcherRecoveryStore";
 import { orchestratorRequest, recoverOrchestratorDraft } from "./draft";
@@ -95,14 +111,28 @@ interface RecoveryActions {
 export function DispatcherFailureRecovery(
   props: RecoveryActions & {
     readonly receipt?: DispatcherReceiptProps | undefined;
+    readonly answers?: readonly AnswerNotice[] | undefined;
+    readonly renderAnswer?: ((answer: AnswerNotice) => ReactNode) | undefined;
   },
 ) {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const outbox = useThreadOutboxMessages();
   if (!AsyncResult.isSuccess(preferences)) return null;
 
-  const recordsByScope = new Map<string, DispatcherRecovery[]>();
   const scopes = new Set<string>();
+  const answersByScope = new Map<string, AnswerNotice[]>();
+  for (const answer of props.answers ?? []) {
+    const scope = scopedThreadKey(
+      EnvironmentId.make(answer.environmentId),
+      ThreadId.make(answer.threadId),
+    );
+    scopes.add(scope);
+    const scopedAnswers = answersByScope.get(scope);
+    if (scopedAnswers) scopedAnswers.push(answer);
+    else answersByScope.set(scope, [answer]);
+  }
+
+  const recordsByScope = new Map<string, DispatcherRecovery[]>();
   for (const record of latestDispatcherRecoveries(
     preferences.value.mobileDispatcherRecoveries ?? [],
   )) {
@@ -123,45 +153,24 @@ export function DispatcherFailureRecovery(
   const receiptScope = receipt
     ? scopedThreadKey(receipt.thread.environmentId, receipt.thread.id)
     : null;
-  if (receipt && receiptScope) {
-    scopes.add(receiptScope);
-  }
+  if (receiptScope) scopes.add(receiptScope);
+
   return [...scopes].map((scope) => {
     const records = recordsByScope.get(scope) ?? [];
     const target = projectedTargets.get(scope);
     const scopedReceipt = receiptScope === scope ? receipt : undefined;
-    const outboxIds = new Set(outbox[scope]?.map((row) => row.messageId));
-    const renderRequests = (projectedKey?: string) => {
-      const excluded = new Set(
-        records.map((record) => dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record))),
-      );
-      if (projectedKey) excluded.add(projectedKey);
-      return (
-        <>
-          {records
-            .filter((record) => !record.dismissed)
-            .map((record) => (
-              <DispatcherFailureCard
-                key={dispatcherRecoveryKey(record)}
-                record={record}
-                {...props}
-                receipt={scopedReceipt}
-                suppressPresentation={
-                  outboxIds.has(record.messageId) ||
-                  projectedKey === dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record))
-                }
-              />
-            ))}
-          {scopedReceipt ? (
-            <DispatcherReceipt
-              {...scopedReceipt}
-              excludedRequestKeys={excluded}
-              outboxMessageIds={outboxIds}
-            />
-          ) : null}
-        </>
-      );
-    };
+    const renderRequests = (projected?: ProjectedDispatcherNotice) => (
+      <DispatcherScopeRequests
+        actions={props}
+        answers={answersByScope.get(scope) ?? []}
+        records={records}
+        receipt={scopedReceipt}
+        projected={projected}
+        outboxIds={new Set(outbox[scope]?.map((row) => row.messageId))}
+        renderAnswer={props.renderAnswer}
+      />
+    );
+
     return target ? (
       <ProjectedDispatcherFailure
         key={scope}
@@ -182,6 +191,101 @@ export function DispatcherFailureRecovery(
   });
 }
 
+function DispatcherScopeRequests({
+  actions,
+  answers,
+  records,
+  receipt,
+  projected,
+  outboxIds,
+  renderAnswer,
+}: {
+  readonly actions: RecoveryActions;
+  readonly answers: readonly AnswerNotice[];
+  readonly records: readonly DispatcherRecovery[];
+  readonly receipt: DispatcherReceiptProps | undefined;
+  readonly projected: ProjectedDispatcherNotice | undefined;
+  readonly outboxIds: ReadonlySet<MessageId>;
+  readonly renderAnswer: ((answer: AnswerNotice) => ReactNode) | undefined;
+}) {
+  const environmentId = receipt?.thread.environmentId;
+  const threadId = receipt?.thread.id;
+  const detail = useEnvironmentThread(environmentId ?? null, threadId ?? null);
+  const projection = Option.getOrUndefined(detail.data);
+  const groups = new Map<string, ReactNode[]>();
+  for (const answer of answers) {
+    groups.set(answerNoticeKey(answer), [
+      <Fragment key="answer">{renderAnswer?.(answer)}</Fragment>,
+    ]);
+  }
+
+  function addDispatcher(key: string, node: ReactNode) {
+    const group = groups.get(key);
+    if (group) group.push(node);
+    else groups.set(key, [node]);
+  }
+
+  if (projected?.requestKey) addDispatcher(projected.requestKey, projected.card);
+  const claimed = new Set(projected?.requestKey ? [projected.requestKey] : []);
+  for (const record of records) {
+    const key = dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record));
+    claimed.add(key);
+    if (!record.dismissed) {
+      addDispatcher(
+        key,
+        <DispatcherFailureCard
+          key={dispatcherRecoveryKey(record)}
+          record={record}
+          {...actions}
+          receipt={receipt}
+          suppressPresentation={outboxIds.has(record.messageId) || projected?.requestKey === key}
+        />,
+      );
+    }
+  }
+
+  if (receipt && environmentId && threadId && projection?.thread.id === threadId) {
+    const latest = recentOrchestratorReceipt(
+      environmentId,
+      projection,
+      receipt.latestSubmitted,
+      "request",
+    );
+    function addReceipt(candidate: typeof latest) {
+      if (!candidate || !receipt || !environmentId || !threadId) return;
+      const key = dispatcherNoticeKey({ environmentId, threadId, requestId: candidate.requestId });
+      if (claimed.has(key) || outboxIds.has(candidate.messageId)) return;
+      claimed.add(key);
+      addDispatcher(
+        key,
+        <DispatcherReceipt
+          key="receipt"
+          {...receipt}
+          receipt={candidate}
+          projection={projection}
+        />,
+      );
+    }
+    addReceipt(latest);
+    for (const answer of answers) {
+      if (!claimed.has(answerNoticeKey(answer))) {
+        addReceipt(
+          recentOrchestratorReceipt(environmentId, projection, null, "request", answer.requestId),
+        );
+      }
+    }
+  }
+
+  return (
+    <>
+      {projected && !projected.requestKey ? projected.card : null}
+      {[...groups].map(([key, nodes]) => (
+        <Fragment key={key}>{nodes}</Fragment>
+      ))}
+    </>
+  );
+}
+
 function DispatcherFailureCard({
   record,
   receipt: fallback,
@@ -193,6 +297,7 @@ function DispatcherFailureCard({
   readonly suppressPresentation: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const thread = useThreadShell(record);
   const state = useEnvironmentThread(record.environmentId, record.threadId);
   const projection = Option.getOrUndefined(state.data);
@@ -594,6 +699,15 @@ function DispatcherFailureCard({
   return (
     <DispatcherRequestNotice
       request={request}
+      identity={resolveRequestIdentity(
+        { ...request, sourceMessageId: record.messageId },
+        state.status !== "deleted" &&
+          state.error?._tag !== "Some" &&
+          (projection?.thread.id === request.threadId || (projection === undefined && thread))
+          ? { ...request, messages: projection?.messages, recoveries: [record] }
+          : undefined,
+        m,
+      )}
       environmentId={record.environmentId}
       title={title}
       subtitle={thread?.title}

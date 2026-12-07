@@ -10,6 +10,7 @@ import {
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   EnvironmentId,
   resolveEnvironmentMachineKind,
   ThreadId,
@@ -58,8 +59,11 @@ import { useEnvironmentsWithScope } from "../../state/session";
 import { startOpeningEnvironmentThread, threadFamilies } from "../../state/threads";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useWorkspaceState } from "../../state/workspace";
-import { answerNoticeKey } from "./answerNotices";
-import { selectAnswerReplyDraft, selectedAnswerReplyDraftKey } from "./answerReplyDrafts";
+import {
+  existingAnswerReplyDraftBinding,
+  selectAnswerReplyDraft,
+  selectedAnswerReplyDraftKey,
+} from "./answerReplyDrafts";
 import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
 import { restingFooterClearance } from "./composeLayout";
 import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./directThreadNavigation";
@@ -130,6 +134,7 @@ export function MobileOrchestratorScreen() {
   const [footerHeight, setFooterHeight] = useState(0);
   const { environments, state: workspace } = useWorkspaceState();
   const permitted = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
+  const readable = useEnvironmentsWithScope(environments, AuthOrchestrationReadScope);
   const retryEnvironment = useRetryEnvironment();
   const savedPreferences = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   const dispatcher = useDispatcherSlots(environments, permitted, savedPreferences);
@@ -182,7 +187,8 @@ export function MobileOrchestratorScreen() {
     setFocusRequest(null);
     setPicker(null);
   });
-  function openReply(reply: AnswerReply) {
+  function openReply(answer: AnswerReply) {
+    const reply = existingAnswerReplyDraftBinding(drafts, answer);
     selectAnswerReplyDraft(reply);
     const key = orchestratorDraftKey(reply);
     setOpenedDraftKey(savedTarget && orchestratorDraftKey(savedTarget) === key ? null : key);
@@ -361,6 +367,17 @@ export function MobileOrchestratorScreen() {
           hidden={!composerVisible}
           keepStatusMounted={composerActive && directThreadOpen}
           answerReplyDraftKey={replyDraftKey}
+          answers={answers.notices}
+          renderAnswer={(answer) => (
+            <OrchestratorAnswerNotice
+              answer={answer}
+              canReadOriginal={readable.has(EnvironmentId.make(answer.environmentId))}
+              composerVisible={composerVisible}
+              replyEnabled={draftsLoaded}
+              onReply={openReply}
+              onDismiss={() => answers.dismiss(answer)}
+            />
+          )}
           recoveryTargets={recoveryTargets}
           rotationPending={selection.pendingStage !== null}
           rotationBusy={selection.saving}
@@ -398,16 +415,6 @@ export function MobileOrchestratorScreen() {
             ) : undefined
           }
         >
-          {answers.notices.map((answer) => (
-            <OrchestratorAnswerNotice
-              key={answerNoticeKey(answer)}
-              answer={answer}
-              composerVisible={composerVisible}
-              replyEnabled={draftsLoaded}
-              onReply={openReply}
-              onDismiss={() => answers.dismiss(answer)}
-            />
-          ))}
           {!targetRef &&
           setupHost &&
           !selection.pendingStage &&

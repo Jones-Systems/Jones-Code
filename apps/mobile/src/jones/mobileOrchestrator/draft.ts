@@ -20,6 +20,8 @@ export const AnswerReplySchema = Schema.Struct({
   originTitle: Schema.NonEmptyString,
   origin: Schema.optional(Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId })),
   excerpt: Schema.String.check(Schema.isMaxLength(ANSWER_REPLY_EXCERPT_LIMIT)),
+  // Retain the key of drafts saved during the layout review.
+  matchingVariant: Schema.optionalKey(Schema.Literal("tabs")),
 });
 export type AnswerReply = typeof AnswerReplySchema.Type;
 
@@ -31,7 +33,13 @@ export const AnswerReplyDraftSchema = Schema.Struct({
 export function answerReplyDraftKey(reply: AnswerReply): string {
   return (
     SCOPED_DRAFT_PREFIX +
-    JSON.stringify([reply.environmentId, reply.threadId, ANSWER_REPLY_KEY, reply.requestId])
+    JSON.stringify([
+      reply.environmentId,
+      reply.threadId,
+      ANSWER_REPLY_KEY,
+      reply.requestId,
+      ...(reply.matchingVariant ? [reply.matchingVariant] : []),
+    ])
   );
 }
 
@@ -59,7 +67,7 @@ export function readOrchestratorDraftKey(key: string): ScopedThreadRef | null {
       (pair.length !== 2 &&
         !(pair.length === 3 && pair[2] === "recovery") &&
         !(
-          pair.length === 4 &&
+          (pair.length === 4 || (pair.length === 5 && pair[4] === "tabs")) &&
           pair[2] === ANSWER_REPLY_KEY &&
           typeof pair[3] === "string" &&
           pair[3] !== ""
@@ -83,6 +91,8 @@ export function orchestratorOptionsKey(target: OrchestratorDraftTarget): string 
 export const ORCHESTRATOR_ANSWER_HEADER = "## Jones mobile answer v1: ";
 const SHORT_PREAMBLE_START =
   "Dispatcher message for this established Jones Code Orchestrator thread. ";
+const MOBILE_ANSWER_FORMAT =
+  "Start with a short lead-in, then use concise Markdown bullet points for a scannable mobile answer. ";
 const ANSWER_REPLY_CONTEXT = "The owner is following up on this particular answer. ";
 export type OrchestratorPreamble = "full" | "short";
 
@@ -109,13 +119,14 @@ export function orchestratorRequest(
       header +
       SHORT_PREAMBLE_START +
       "Follow the standing routing, receipt, and answer rules from the earlier full preamble in this thread (or read Codex V3 docs/design/mobile-dispatcher.md if needed). " +
-      `For an explicit answer request, use \`${ORCHESTRATOR_ANSWER_HEADER}${requestId}\` (without backticks).\n\n${text}`
+      `For an explicit answer request, use \`${ORCHESTRATOR_ANSWER_HEADER}${requestId}\` (without backticks). ${MOBILE_ANSWER_FORMAT.trimEnd()}\n\n${text}`
     );
   }
   const answerContract =
     "For an explicit owner request for an answer, give it directly, or send the research with t3_thread_send and awaitResult: true. " +
     "Include the original mobile request ID in that send and have the receiving thread answer with t3_thread_request_fulfill. " +
     "On the result wake, relay the answer here, or report the actual terminal outcome if there is no answer. In either case, put the full result under one unquoted, unfenced Markdown level-two heading, with level-three or deeper subheadings. " +
+    MOBILE_ANSWER_FORMAT +
     `Use exactly \`${ORCHESTRATOR_ANSWER_HEADER}${requestId}\` (without backticks). Keep this ID on the result wake, even after newer requests. Never emit this heading for a routing-only receipt, provisional update, or quoted example.`;
   const routing =
     "Verify the exact destination environment, thread, and permissions with Jones Code tools. For a Workstream, verify its ID and the thread's current membership. " +
