@@ -23,7 +23,7 @@ import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import { threadSlot } from "./popoutSlots";
-import { setWindowedDockWidth } from "./windowedDockLayout";
+import { setDockedMainOutletWidth } from "./windowedDockLayout";
 
 // What the panes read from the app, held where the tests can change it. `navigate` moves the main
 // chat the way the router would, so a drop that opens a thread in main changes what is mounted.
@@ -389,7 +389,7 @@ function resetState() {
   harness.setMain(null);
   harness.navigate.mockClear();
   harness.composerDrops.length = 0;
-  setWindowedDockWidth(0);
+  setDockedMainOutletWidth(null);
 }
 
 /** A wide enough window that the chat column is much wider than the composer in it. */
