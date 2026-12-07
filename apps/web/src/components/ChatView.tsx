@@ -1,4 +1,5 @@
 import { resolveComposerProviderSelection } from "../jones/composer/providerSelection";
+import { useReportFocusRightPanel } from "../jones/focusMode/FocusModeLayoutContext";
 import {
   provenPendingThread,
   canSendAfterInitialMessageRejection,
@@ -2031,6 +2032,13 @@ export default function ChatView(props: ChatViewProps) {
   };
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const backgroundThread = use(BackgroundThreadContext);
+  // Tells the Focus Mode shell where the inline right panel is, so its gutter can host the panel.
+  useReportFocusRightPanel({
+    enabled:
+      !embedded && !backgroundThread && activeThreadRef !== null && !shouldUsePlanSidebarSheet,
+    occupied: rightPanelPresent && rightPanelOpen && !rightPanelMaximized,
+    maximized: rightPanelPresent && rightPanelMaximized,
+  });
   const composerEnvironmentConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const scriptKeybindings = composerEnvironmentConfig?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
   const openInEnvironmentId = activeThread?.environmentId ?? environmentId;
