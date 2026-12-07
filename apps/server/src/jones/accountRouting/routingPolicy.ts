@@ -1,4 +1,9 @@
-import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
+import type {
+  AccountKey,
+  FamilyRoutingPolicy,
+  ProviderDriverKind,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -6,14 +11,23 @@ import * as Schema from "effect/Schema";
 import {
   chooseAccount,
   currentObservation,
+  isPaidSafetyOff,
+  paidSafetyStatus,
   type AccountAllowance,
+  type FamilyRoutingTraits,
+  type ObservedPaidSafety,
   type AccountQuotaWindow,
   type RoutingAllowanceEvidence,
 } from "./policy.ts";
+import { reactiveAccountLimit } from "./reactiveAccountLimits.ts";
 
 export { FamilyRoutingPolicy } from "@t3tools/contracts";
-import type { AccountKey, FamilyRoutingPolicy } from "@t3tools/contracts";
 export type { AccountKey, AccountRoutingPhase, AccountRoutingRule } from "@t3tools/contracts";
+
+type BillingSafetyAttestation = NonNullable<
+  FamilyRoutingPolicy["billingSafetyAttestations"]
+>[number];
+const MAX_ATTESTATION_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 export const PhaseLatchReason = Schema.Literals(["weeklyZero", "accountWindowZero"]);
 export interface PhaseAccountLatch {
@@ -43,9 +57,40 @@ function timestamp(value: string | null | undefined, fallback: number): number {
   return Date.parse(value);
 }
 
+function validBillingAttestation(attestation: BillingSafetyAttestation): boolean {
+  const issuedAt = timestamp(attestation.issuedAt, NaN);
+  const expiresAt = timestamp(attestation.expiresAt, NaN);
+  return expiresAt > issuedAt && expiresAt - issuedAt <= MAX_ATTESTATION_AGE_MS;
+}
+
+export function hasActiveBillingAttestation(
+  policy: FamilyRoutingPolicy | undefined,
+  accountKey: string,
+  now: number,
+): boolean {
+  return (
+    policy?.family === "claudeAgent" &&
+    (policy.billingSafetyAttestations ?? []).some(
+      (attestation) =>
+        attestation.accountKey === accountKey &&
+        validBillingAttestation(attestation) &&
+        timestamp(attestation.issuedAt, NaN) <= now &&
+        now < timestamp(attestation.expiresAt, NaN),
+    )
+  );
+}
+
 export function validateRoutingPolicy(policy: FamilyRoutingPolicy): string | undefined {
   if (!Number.isFinite(timestamp(policy.updatedAt, NaN))) return "Invalid policy update time.";
   if (policy.revision < 0 || policy.epoch < 0) return "Invalid policy revision or epoch.";
+  const attestations = policy.billingSafetyAttestations ?? [];
+  if (
+    attestations.length > 0 &&
+    (policy.family !== "claudeAgent" ||
+      new Set(attestations.map(({ accountKey }) => accountKey)).size !== attestations.length ||
+      attestations.some((attestation) => !validBillingAttestation(attestation)))
+  )
+    return "Invalid Claude billing safety attestation.";
   const ruleIds = new Set<string>();
   const excluded = new Set(policy.exclude);
   for (const rule of policy.rules) {
@@ -69,6 +114,7 @@ export function validateRoutingPolicy(policy: FamilyRoutingPolicy): string | und
 export interface RoutingCandidate {
   readonly instanceId: ProviderInstanceId;
   readonly accountIdentityDigest?: AccountKey;
+  readonly billingSafety?: (now: number) => ObservedPaidSafety;
   readonly allowance: AccountAllowance;
   readonly evidence?: RoutingAllowanceEvidence;
   /** Allowance can be transferred only between instances probed for the same model. */
@@ -193,6 +239,7 @@ function nextReset(candidates: ReadonlyArray<RoutingCandidate>, now: number): nu
 export function evaluateRoutingPolicy(input: {
   readonly family: ProviderDriverKind;
   readonly policy?: FamilyRoutingPolicy;
+  readonly traits?: FamilyRoutingTraits;
   readonly candidates: ReadonlyArray<RoutingCandidate>;
   readonly latches?: ReadonlyArray<PhaseAccountLatch>;
   readonly preferredInstanceId?: ProviderInstanceId;
@@ -201,19 +248,54 @@ export function evaluateRoutingPolicy(input: {
   const { family, now } = input;
   const policy = input.policy?.family === family ? input.policy : undefined;
   const excluded = new Set(policy?.exclude);
-  const candidates = deduplicateCandidatesByAccount(
-    input.candidates,
-    input.preferredInstanceId,
-  ).filter(
-    ({ accountIdentityDigest }) => !accountIdentityDigest || !excluded.has(accountIdentityDigest),
+  const traits = input.traits ?? {};
+  const observed = input.candidates.map((candidate) => ({
+    candidate,
+    billing: candidate.billingSafety?.(now),
+  }));
+  const paidAccounts = new Set(
+    observed.flatMap(({ candidate, billing }) =>
+      billing?.status === "on" ? [candidate.accountIdentityDigest] : [],
+    ),
   );
+  const candidates = deduplicateCandidatesByAccount(
+    observed.flatMap(({ candidate, billing }) => {
+      const key = candidate.accountIdentityDigest;
+      if (key && excluded.has(key)) return [];
+      if (!traits.requiresPaidSafety) return [candidate];
+      return key !== undefined &&
+        !paidAccounts.has(key) &&
+        billing !== undefined &&
+        isPaidSafetyOff(paidSafetyStatus(billing, hasActiveBillingAttestation(policy, key, now)))
+        ? [candidate]
+        : [];
+    }),
+    input.preferredInstanceId,
+  ).map((candidate) => {
+    const key = candidate.accountIdentityDigest;
+    const blocked = key === undefined ? undefined : reactiveAccountLimit(family, key, now);
+    if (blocked === undefined) return candidate;
+    const { allowance, evidence } = candidate;
+    const resetsAt =
+      allowance.status === "blocked"
+        ? allowance.resetsAt === null || blocked.resetsAt === null
+          ? null
+          : Math.max(allowance.resetsAt, blocked.resetsAt)
+        : blocked.resetsAt;
+    const combined = { status: "blocked" as const, resetsAt };
+    return {
+      ...candidate,
+      allowance: combined,
+      ...(evidence === undefined ? {} : { evidence: { ...evidence, zeroAllowance: combined } }),
+    };
+  });
   const rule = policy && activeRoutingRule(policy, now);
   const base = { candidates, ruleId: rule?.id ?? null };
   const newLatches: Array<PhaseLatchCandidate> = [];
   let completedPhase = false;
 
   const baseline = (phaseIndex: number | null): RoutingPolicyEvaluation => {
-    const selection = chooseAccount(family, candidates, now);
+    const selection = chooseAccount(traits, candidates, now);
     return {
       ...base,
       decision:
@@ -310,17 +392,27 @@ export function evaluateRoutingPolicy(input: {
           : member,
       ];
     });
-    const launchable = remaining.filter(({ allowance }) => allowance.status === "eligible");
+    const launchable = remaining.filter(
+      ({ allowance }) =>
+        allowance.status === "eligible" ||
+        (traits.allowUnknownInRules && allowance.status === "unknown"),
+    );
     const ordered = launchable[0];
     if (ordered) {
       const decision =
         phase.strategy === "ordered"
           ? { instanceId: ordered.instanceId }
-          : chooseAccount(family, launchable, now);
+          : chooseAccount(traits, launchable, now);
       if ("instanceId" in decision)
         return {
           ...base,
-          decision: { ...decision, allowanceVerified: true },
+          decision: {
+            ...decision,
+            allowanceVerified: launchable.some(
+              ({ instanceId, allowance }) =>
+                instanceId === decision.instanceId && allowance.status === "eligible",
+            ),
+          },
           preferredAccounts,
           launchCandidates: remaining,
           phaseIndex,

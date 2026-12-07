@@ -1,7 +1,7 @@
 import {
   resolveProjectProviderInstanceEnabled,
   textGeneratorForSelection,
-  ProviderDriverKind,
+  type RoutingLaunchSelection,
   type ModelSelection,
   type ProjectId,
   type ProviderInteractionMode,
@@ -25,11 +25,10 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
 import { accountIdentityDigest, type AutoLaunchWorkspace } from "./accountBinding.ts";
-import { accountObserverFor, type AccountObservation } from "./accountObservation.ts";
+import { familyAdapterFor, type AccountObservation } from "./accountObservation.ts";
 import { readRoutingEvidence } from "./policy.ts";
 import { evaluateRoutingPolicy } from "./routingPolicy.ts";
 import { RoutingPolicyStore, type makeRoutingPolicyStore } from "./routingPolicyStore.ts";
-import { AutoRoutingFamily, type RoutingLaunchSelection } from "@t3tools/contracts";
 
 export class AccountAutoRoutingError extends Schema.TaggedError<AccountAutoRoutingError>()(
   "AccountAutoRoutingError",
@@ -60,8 +59,6 @@ const verificationUnavailable = () =>
     message:
       "Auto account routing could not verify current launch settings. Try again or select a specific account.",
   });
-
-const isAutoRoutingFamily = Schema.is(AutoRoutingFamily);
 
 const resetDisplay = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York",
@@ -153,14 +150,21 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
   }
 
   const { modelSelection } = input;
-  const driver =
+  const instances = yield* registry.listInstances;
+  const requestedInstance =
+    "instanceId" in modelSelection
+      ? yield* registry.getInstance(modelSelection.instanceId)
+      : undefined;
+  const family =
     "family" in modelSelection
-      ? modelSelection.family
-      : (yield* registry.getInstance(modelSelection.instanceId))?.driverKind;
-  if (!isAutoRoutingFamily(driver)) {
+      ? instances
+          .map(familyAdapterFor)
+          .find((adapter) => adapter?.driverKind === modelSelection.family)
+      : requestedInstance && familyAdapterFor(requestedInstance);
+  if (family === undefined) {
     return yield* new AccountAutoRoutingError({
       code: "unsupported_provider",
-      message: "Auto account routing requires a configured Codex or Claude family.",
+      message: "Auto account routing requires a configured provider family that supports it.",
     });
   }
 
@@ -173,9 +177,9 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
   ) =>
     resolveProjectProviderInstanceEnabled(settings, input.projectId, instanceId) &&
     textGeneratorForSelection(settings, instanceId) === undefined;
-  const candidates = (yield* registry.listInstances).filter(
+  const candidates = instances.filter(
     (instance) =>
-      instance.driverKind === driver &&
+      instance.driverKind === family.driverKind &&
       instance.enabled &&
       projectEnabled(instance.instanceId, initialSettings),
   );
@@ -189,8 +193,8 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
   const traversal = yield* Effect.forEach(
     candidates,
     Effect.fnUntraced(function* (instance, index) {
-      const observe = accountObserverFor(instance);
-      if (!observe) return;
+      const adapter = familyAdapterFor(instance);
+      if (!adapter) return;
       const snapshot = yield* instance.snapshot.getSnapshot;
       if (
         snapshot.availability === "unavailable" ||
@@ -198,7 +202,7 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
         (input.interactionMode === "plan" && snapshot.showInteractionModeToggle === false)
       )
         return;
-      const observation = yield* observe(physicalCwd, input.runtimeMode);
+      const observation = yield* adapter.observe(physicalCwd, input.runtimeMode, snapshot);
       if (observation === undefined) return;
       const limits = yield* instance.runtimeModeLimitsForCwd?.(physicalCwd) ?? Effect.succeed([]);
       if (limits.some((limit) => limit.mode === input.runtimeMode)) return;
@@ -245,7 +249,7 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
       auth: { status: "authenticated" },
       models: observation.models.filter((model) => !model.isCustom),
     };
-    const digest = accountIdentityDigest(driver, observation.accountIdentity);
+    const digest = accountIdentityDigest(family.driverKind, observation.accountIdentity);
     accounts.push({ instanceId: instance.instanceId, digest });
     const selection = input.selectionForCandidate?.(provider) ?? {
       instanceId: instance.instanceId,
@@ -269,6 +273,9 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
         instanceId: instance.instanceId,
         allowance,
         accountIdentityDigest: digest,
+        ...(observation.billingSafety === undefined
+          ? {}
+          : { billingSafety: observation.billingSafety }),
         allowanceKey: selection.model,
         ...(evidence === undefined ? {} : { evidence }),
         selection,
@@ -279,7 +286,8 @@ export const observeRoutingAccounts = Effect.fn("AccountRouting.observeRoutingAc
   return {
     accounts,
     members,
-    family: ProviderDriverKind.make(driver),
+    family: family.driverKind,
+    traits: family,
     deadlineReached,
     observedCount: observations.length,
     candidateCount: candidates.length,
@@ -300,6 +308,7 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
   const store = Option.getOrUndefined(service);
   const evaluationInput = {
     family: observed.family,
+    traits: observed.traits,
     candidates: observed.members,
     ...(input.agentPinHint === undefined ? {} : { agentPinHint: input.agentPinHint }),
     ...(input.preferredInstanceId === undefined
@@ -313,10 +322,13 @@ const assess = Effect.fn("AccountRouting.assess")(function* (
           Effect.mapError(verificationUnavailable),
         )
       : undefined;
+  const registry = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
   const live =
     mode === "launch"
       ? yield* (
-          (input.routingPolicyStore ?? store)?.evaluate(evaluationInput) ?? Effect.undefined
+          (input.routingPolicyStore ?? store ?? registry.accountRoutingPolicyStore)?.evaluate(
+            evaluationInput,
+          ) ?? Effect.undefined
         ).pipe(Effect.mapError(verificationUnavailable))
       : undefined;
   const evaluation =
@@ -368,6 +380,13 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
       workspace: observed.workspace,
     };
   }
+  if (evaluation.candidates.length === 0 && winner.reason !== "ruleComplete") {
+    return yield* new AccountAutoRoutingError({
+      code: "no_verified_account",
+      message:
+        "Auto account routing could not verify an account for this model and launch mode. Check provider sign-in and project settings, or select an account explicitly.",
+    });
+  }
   const nextResetAt =
     winner.nextReset === null
       ? undefined
@@ -387,13 +406,11 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     });
   }
   return yield* new AccountAutoRoutingError({
-    code: evaluation.candidates.length === 0 ? "no_verified_account" : "no_available_allowance",
+    code: "no_available_allowance",
     message:
-      evaluation.candidates.length === 0
-        ? "No native subscription account could be verified for this model and launch mode. Check provider sign-in and project settings, or select an account explicitly."
-        : winner.nextReset === null
-          ? "No verified account has enough ordinary subscription allowance. Try after your provider limits reset or select an account explicitly."
-          : `No verified account has enough ordinary subscription allowance. The next known eligible reset is ${resetDisplay.format(winner.nextReset)}. Try after it resets or select an account explicitly.`,
+      winner.nextReset === null
+        ? "No verified account has enough ordinary subscription allowance. Try after your provider limits reset or select an account explicitly."
+        : `No verified account has enough ordinary subscription allowance. The next known eligible reset is ${resetDisplay.format(winner.nextReset)}. Try after it resets or select an account explicitly.`,
     ...(nextResetAt === undefined ? {} : { nextResetAt }),
   });
 });

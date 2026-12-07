@@ -76,6 +76,7 @@
     "apps/web/src/jones/workstreams/personalSidebarOrder.ts",
     "apps/web/src/jones/workstreams/personalSidebarPlacement.browser.test.tsx",
     "apps/web/src/jones/workstreams/personalThreadDrag.browser.test.tsx",
+    "apps/web/src/jones/workstreams/personalThreadDrag.test.ts",
     "apps/web/src/jones/workstreams/personalThreadAssignmentMenu.ts",
     "apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx",
     "apps/web/src/jones/workstreams/useLinkedThreadWorkstreamMenu.tsx",

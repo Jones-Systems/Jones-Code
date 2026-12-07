@@ -49,6 +49,7 @@ function fixture(betaCount = 5, withPins = false) {
         environmentId,
         id: ThreadId.make(`thread-window-${prefix}-${index + 1}`),
         title: `${prefix} conversation ${index + 1}`,
+        createdAt: new Date(Date.UTC(2026, 10, 20 - index)).toISOString(),
         pinnedAt: null,
         archivedAt: null,
         settledAt: null,

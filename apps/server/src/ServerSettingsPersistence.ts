@@ -78,11 +78,41 @@ function readMcpServerSnippet(entry: unknown): unknown {
     const transport = { type: "stdio", command: entry.command, args, env: variables(env) };
     return { ...enabled, transport: withoutUndefined(transport) };
   }
-  if (typeof entry.url === "string") {
-    const transport = { type: "http", url: entry.url, headers: variables(entry.headers) };
+  // Google's docs and some editors write `serverUrl`.
+  const url = typeof entry.url === "string" ? entry.url : entry.serverUrl;
+  if (typeof url === "string") {
+    const { oauth } = entry;
+    const transport = {
+      type: "http",
+      url,
+      headers: variables(entry.headers),
+      oauth:
+        Predicate.isObject(oauth) && typeof oauth.clientSecret === "string"
+          ? { ...oauth, clientSecret: { value: oauth.clientSecret, sensitive: true } }
+          : oauth,
+    };
     return { ...enabled, transport: withoutUndefined(transport) };
   }
   return entry;
+}
+
+/** Drivers read `config.binaryPath` only, so one written beside `driver` moves into `config`. */
+function readInstanceBinaryPaths(file: unknown): unknown {
+  if (!Predicate.isObject(file) || !Predicate.isObject(file.providerInstances)) return file;
+  const providerInstances = Object.fromEntries(
+    Object.entries(file.providerInstances).map(([id, instance]) => {
+      if (!Predicate.isObject(instance) || typeof instance.binaryPath !== "string") {
+        return [id, instance];
+      }
+      const { binaryPath, ...rest } = instance;
+      const config = rest.config ?? {};
+      if (!Predicate.isObject(config) || Array.isArray(config) || config.binaryPath !== undefined) {
+        return [id, instance];
+      }
+      return [id, { ...rest, config: { ...config, binaryPath } }];
+    }),
+  );
+  return { ...file, providerInstances };
 }
 
 const withoutUndefined = (value: Record<string, unknown>) =>
@@ -134,8 +164,8 @@ export function decodePersistedServerSettings(
       ? parsed
       : decodeServerSettingsExit(
           managed === undefined
-            ? readMcpServerSnippets(parsed.value)
-            : managed.withDefaults(readMcpServerSnippets(parsed.value)),
+            ? readInstanceBinaryPaths(readMcpServerSnippets(parsed.value))
+            : managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(parsed.value))),
         );
   const legacy = decodeLegacySettingsJsonExit(raw);
   const settingsFileTrusted = decoded._tag === "Success" && legacy._tag === "Success";

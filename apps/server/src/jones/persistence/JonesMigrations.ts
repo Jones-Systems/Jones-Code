@@ -113,8 +113,10 @@ import JonesMigration0181 from "./Migrations/181_JonesSlotPools.ts";
 import JonesMigration0182 from "./Migrations/182_JonesWorkstreamRoutedUnseen.ts";
 import JonesMigration0183 from "./Migrations/183_JonesUserResponseRequestCancellations.ts";
 import JonesMigration0184 from "./Migrations/184_JonesWorktreePublish.ts";
-import JonesMigration0186 from "./Migrations/186_JonesAccountRoutingProvenance.ts";
-import JonesMigration0185 from "./Migrations/185_JonesAccountRoutingPolicies.ts";
+import JonesMigration0185 from "./Migrations/185_JonesDispatcherSlots.ts";
+import JonesMigration0186 from "./Migrations/186_JonesIngressProvenanceGuardHolds.ts";
+import JonesMigration0187 from "./Migrations/187_JonesAccountRoutingPolicies.ts";
+import JonesMigration0188 from "./Migrations/188_JonesAccountRoutingProvenance.ts";
 
 export const jonesMigrationEntries = [
   [1, "WorktreeOwnershipLeases", JonesMigration0001],
@@ -202,8 +204,10 @@ export const jonesMigrationEntries = [
   [182, "WorkstreamRoutedUnseen", JonesMigration0182],
   [183, "UserResponseRequestCancellations", JonesMigration0183],
   [184, "WorktreePublish", JonesMigration0184],
-  [185, "AccountRoutingPolicies", JonesMigration0185],
-  [186, "AccountRoutingProvenance", JonesMigration0186],
+  [185, "DispatcherSlots", JonesMigration0185],
+  [186, "IngressProvenanceGuardHolds", JonesMigration0186],
+  [187, "AccountRoutingPolicies", JonesMigration0187],
+  [188, "AccountRoutingProvenance", JonesMigration0188],
 ] as const;
 
 export const runMigrations = Effect.fn("JonesMigrations.runMigrations")(function* () {

@@ -65,10 +65,7 @@ export async function assignPersonalThreads<T extends AssignableThread>(input: {
   if (completed !== threads.length) {
     toastManager.add({
       type: "error",
-      title: m(msg("Completed {completed} of {count} thread moves"), {
-        completed,
-        count: threads.length,
-      }),
+      title: m(msg`Completed ${{ completed }} of ${{ count: threads.length }} thread moves`),
       description: m(msg("Check the Workstream and try again for any remaining threads.")),
     });
   }

@@ -18,6 +18,7 @@ import {
   resolveRuntimeMode,
 } from "../../mcp/delegatedTaskModes.ts";
 import {
+  modelCatalogSwitchedByOptions,
   requireAdvertisedModel,
   validateModelOptions,
   withWorkspaceModels,
@@ -45,8 +46,21 @@ const validateProviderSelection = Effect.fn("mcp.validateProviderSelection")(fun
 ) {
   yield* refuseAgentModePick(optionAuthority(caller, provider, selection));
   if (provider === undefined) return selection;
-  yield* requireAdvertisedModel(provider, selection.model);
-  const options = yield* validateModelOptions(provider, selection.model, selection.options);
+  // On the generic ACP driver an unlisted model can belong to the catalog another option picks.
+  const optionCatalogModel = modelCatalogSwitchedByOptions(
+    provider,
+    selection.model,
+    selection.options,
+  );
+  if (optionCatalogModel === undefined) {
+    yield* requireAdvertisedModel(provider, selection.model);
+  }
+  const options = yield* validateModelOptions(
+    provider,
+    selection.model,
+    selection.options,
+    optionCatalogModel,
+  );
   return options === undefined || options === selection.options
     ? selection
     : { ...selection, options };

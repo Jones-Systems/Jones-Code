@@ -149,8 +149,8 @@ export function hasOneClickUpdateProviderCandidate(
     current !== undefined &&
     current.driver === candidate.driver &&
     isProviderUpdateCandidate(current) &&
-    current.versionAdvisory.canUpdate === true &&
-    current.versionAdvisory.updateCommand !== null
+    // A null command is an installer T3 Code runs itself, such as a managed runtime.
+    current.versionAdvisory.canUpdate === true
   );
 }
 

@@ -1,6 +1,6 @@
 /* oxlint-disable react/no-array-index-key -- Text spans retain their order within an immutable page. */
 /* oxlint-disable react/no-unstable-nested-components -- These callbacks return overlays, and are invoked as render functions. */
-import { msg } from "gt-react";
+import { msg, plural, part } from "gt-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { m } from "~/i18n/messages";
 import { FileSurfaceLoading, selectRenderedContentOnSelectAll } from "../fileSurfaceChrome";
@@ -37,6 +37,15 @@ export default function WordDocument(props: {
   const { onError, bytes, onDetails } = props;
   const [opened, setOpened] = useState<Opened>();
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
+  const view = useRef<HTMLDivElement>(null);
+  // The latest followed bookmark; one followed before layout reaches its page is retried once layout finishes,
+  // unless the reader moves from where they followed it (`top`), even if they later return there.
+  const following = useRef<{
+    request: number;
+    laidOut: boolean;
+    pending?: string | undefined;
+    top?: number | undefined;
+  }>({ request: 0, laidOut: false });
   const started = useRef<Started | undefined>(undefined);
   // The worker starts with the viewer, not with the bytes, so its engine compiles while the file is fetched and
   // prepared. Effects run in declaration order, so the effect that opens the bytes finds it started.
@@ -92,6 +101,11 @@ export default function WordDocument(props: {
     if (!bytes || !ready) return;
     const { worker, engine, paint } = ready;
     const controller = new AbortController();
+    // A new document starts with no followed bookmark and no layout.
+    const bookmarks = following.current;
+    bookmarks.request++;
+    bookmarks.laidOut = false;
+    bookmarks.pending = undefined;
     // Let file preparation handle its own failures and password prompts. The RPC client retains any earlier worker
     // failure and returns it when the prepared bytes are sent.
     const fail = (error: unknown) => {
@@ -107,13 +121,18 @@ export default function WordDocument(props: {
         setOpened({ pages: first.pages, paint, engine });
         onDetails(
           first.loading
-            ? m(msg("{count}+ pages", { count: String(first.pages.length) }))
+            ? m(msg`${{ count: String(first.pages.length) }}+ pages`)
             : m(
-                msg("{count, plural, one {{count} page} other {{count} pages}}", {
-                  count: first.pages.length,
-                }),
+                msg`${plural(
+                  { count: first.pages.length },
+                  {
+                    one: part`${{ count: first.pages.length }} page`,
+                    other: part`${{ count: first.pages.length }} pages`,
+                  },
+                )}`,
               ),
         );
+        bookmarks.laidOut = !first.loading;
         if (!first.loading) return;
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         while (!controller.signal.aborted) {
@@ -123,11 +142,22 @@ export default function WordDocument(props: {
           setOpened({ pages: step.pages, paint, engine });
           onDetails(
             m(
-              msg("{count, plural, one {{count} page} other {{count} pages}}", {
-                count: step.pages.length,
-              }),
+              msg`${plural(
+                { count: step.pages.length },
+                {
+                  one: part`${{ count: step.pages.length }} page`,
+                  other: part`${{ count: step.pages.length }} pages`,
+                },
+              )}`,
             ),
           );
+          bookmarks.laidOut = true;
+          const { pending, request } = bookmarks;
+          bookmarks.pending = undefined;
+          if (pending === undefined) break;
+          const target = await engine.call("bookmark", { name: pending });
+          if (target && request === bookmarks.request && bookmarks.top === scrollTop(view.current))
+            scroll.current?.(target.index, target.y);
           break;
         }
       })
@@ -140,18 +170,40 @@ export default function WordDocument(props: {
       window.open(link.url, "_blank", "noopener,noreferrer");
       return;
     }
-    void opened.engine
-      .call("bookmark", { name: link.bookmark })
-      .then((target) => {
-        if (target) scroll.current?.(target.index, target.y);
+    const bookmarks = following.current;
+    const request = ++bookmarks.request;
+    bookmarks.pending = undefined;
+    bookmarks.top = scrollTop(view.current);
+    const find = () => opened.engine.call("bookmark", { name: link.bookmark });
+    const laidOut = bookmarks.laidOut;
+    void find()
+      .then(async (found) => {
+        if (request !== bookmarks.request) return;
+        if (!found && !bookmarks.laidOut) {
+          bookmarks.pending = link.bookmark;
+          return;
+        }
+        // Layout finished while this lookup waited, so the destination may be laid out now.
+        const target = found ?? (laidOut ? undefined : await find());
+        if (target && request === bookmarks.request && bookmarks.top === scrollTop(view.current))
+          scroll.current?.(target.index, target.y);
       })
       .catch(onError);
   };
+  // Scroll events reach this capture listener from the pages scroller, including native scrollbar drags.
+  const cancelFollowingOnMove = () => {
+    const bookmarks = following.current;
+    if (scrollTop(view.current) === bookmarks.top) return;
+    bookmarks.request++;
+    bookmarks.pending = undefined;
+  };
   return (
     <div
+      ref={view}
       tabIndex={-1}
       className="flex min-h-0 flex-1 flex-col outline-none"
       onKeyDown={selectRenderedContentOnSelectAll}
+      onScrollCapture={cancelFollowingOnMove}
     >
       <OfficePages
         pages={opened.pages}
@@ -171,6 +223,9 @@ export default function WordDocument(props: {
     </div>
   );
 }
+
+const scrollTop = (view: HTMLElement | null) =>
+  view?.querySelector("[data-office-pages]")?.scrollTop;
 
 function WordTextLayer(props: {
   engine: Opened["engine"];

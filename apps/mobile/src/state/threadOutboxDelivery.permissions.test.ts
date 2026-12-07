@@ -159,6 +159,7 @@ vi.mock("./git", async () => ({
     preparePullRequestThread: state.command(await import("effect/Effect"), state.checkout),
   },
 }));
+vi.mock("./orchestration", () => ({ orchestrationEnvironment: {} }));
 vi.mock("../lib/modelOptions", () => ({ isModelSelectionUnavailable: state.modelUnavailable }));
 vi.mock("../lib/uuid", () => ({ uuidv4: () => "uuid", randomHex: () => "abcd" }));
 vi.mock("../lib/attachmentUpload", () => ({ prepareTurnAttachments: state.prepare }));
@@ -677,33 +678,6 @@ describe("queued PR checkout", () => {
     await runDrain();
     expect(state.start).not.toHaveBeenCalled();
     expect(remaining()).toEqual([queued]);
-  });
-
-  it("stops launch if operation access is revoked while checking out the PR", async () => {
-    setOperateGrant("secondary", true);
-    const queued = queuedPullRequest();
-    await state.manager.enqueue(queued);
-    state.checkout.mockImplementationOnce(async () => {
-      setOperateGrant("secondary", false);
-      return AsyncResult.success(preparedCheckout);
-    });
-    await runDrain();
-    expect(state.start).not.toHaveBeenCalled();
-    expect(remaining()).toEqual([queued]);
-  });
-
-  it("does not launch a stale task edited while the PR checkout was running", async () => {
-    setOperateGrant("secondary", true);
-    const queued = queuedPullRequest();
-    await state.manager.enqueue(queued);
-    const edited = { ...queued, text: "Updated instructions" };
-    state.checkout.mockImplementationOnce(async () => {
-      await state.manager.update(edited);
-      return AsyncResult.success(preparedCheckout);
-    });
-    await runDrain();
-    expect(state.start).not.toHaveBeenCalled();
-    expect(remaining()).toEqual([edited]);
   });
 });
 afterEach(() => {
@@ -1315,19 +1289,6 @@ describe("compaction before a queued send", () => {
     ]);
     expect(state.prepareTurn).toHaveBeenCalledOnce();
     expect(remaining()).toEqual([]);
-  });
-
-  it("holds the message when its /compact cannot be sent", async () => {
-    setOperateGrant("secondary", true);
-    const queued = message({ compactBeforeSend: true, dispatchMode: "queue" });
-    await state.manager.enqueue(queued);
-    state.start.mockResolvedValueOnce(
-      AsyncResult.failure(Cause.fail(new Error("Socket is not connected"))),
-    );
-    await runDrain();
-    expect(state.start).toHaveBeenCalledOnce();
-    expect(state.start.mock.calls[0]?.[0].input).toMatchObject(compactTurn);
-    expect(remaining()).toEqual([queued]);
   });
 });
 

@@ -1,7 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
-  EventId,
   MessageId,
   type ModelSelection,
   type OrchestrationV2ProviderCapabilities,
@@ -11,12 +10,13 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
-  ProviderSessionId,
   ProviderThreadId,
   ProviderTurnId,
   type RunId,
   ThreadId,
   TurnItemId,
+  EventId,
+  ProviderSessionId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -51,6 +51,7 @@ const seedSelection = {
   instanceId: providerInstanceId,
   model: "seed-model",
 } satisfies ModelSelection;
+
 const modelSwitches = (projection: OrchestrationV2ThreadProjection) =>
   projection.turnItems.flatMap((item) =>
     item.type === "user_message" && item.modelSwitch !== undefined ? [item.modelSwitch] : [],

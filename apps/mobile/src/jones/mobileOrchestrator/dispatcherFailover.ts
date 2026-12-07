@@ -1,0 +1,51 @@
+import {
+  EnvironmentId,
+  ThreadId,
+  type DispatcherSlotState,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+
+export interface DispatcherHost {
+  readonly environmentId: EnvironmentId;
+  readonly reachable: boolean;
+  /** Undefined until capability negotiation has completed on this connection. */
+  readonly supported: boolean | undefined;
+  readonly slot?: DispatcherSlotState | undefined;
+}
+
+export function dispatcherHostOrder(
+  ordered: readonly string[] | undefined,
+  primary: string | undefined,
+  known: readonly EnvironmentId[],
+): readonly EnvironmentId[] {
+  return [...new Set([...(ordered ?? []), ...(primary ? [primary] : []), ...known])].map((id) =>
+    EnvironmentId.make(id),
+  );
+}
+
+export function resolveDispatcherHost(
+  hosts: readonly DispatcherHost[],
+  order: readonly EnvironmentId[],
+  legacy: { readonly environmentId: string; readonly threadId: string } | undefined,
+): { readonly target: ScopedThreadRef | null; readonly setupEnvironmentId: EnvironmentId | null } {
+  const byId = new Map(hosts.map((host) => [host.environmentId, host]));
+  let setupEnvironmentId: EnvironmentId | null = null;
+  for (const environmentId of order) {
+    const host = byId.get(environmentId);
+    if (!host?.reachable) continue;
+    if (host.supported === true && host.slot) {
+      setupEnvironmentId ??= environmentId;
+      if (host.slot.binding && (host.slot.status === "ready" || host.slot.status === "routing"))
+        return {
+          target: { environmentId, threadId: host.slot.binding.threadId },
+          setupEnvironmentId,
+        };
+    }
+    if (host.supported === false && legacy?.environmentId === environmentId)
+      return {
+        target: { environmentId, threadId: ThreadId.make(legacy.threadId) },
+        setupEnvironmentId,
+      };
+  }
+  return { target: null, setupEnvironmentId };
+}

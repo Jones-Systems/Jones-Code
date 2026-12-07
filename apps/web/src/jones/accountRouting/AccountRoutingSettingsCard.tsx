@@ -153,12 +153,12 @@ export function AccountRoutingSettingsCard({
   const destinations = targets.filter((target) => scope === null || scope.includes(target.id));
   const destinationLabel =
     scope === null
-      ? gt("All environments")
+      ? gt`All environments`
       : destinations.length === 1 && destinations[0]?.id === environmentId
-        ? gt("Current environment · {host}", { host: environment.label })
+        ? gt`Current environment · ${{ host: environment.label }}`
         : destinations.length === 1
           ? destinations[0]!.label
-          : gt("{count} environments selected", { count: destinations.length });
+          : gt`${{ count: destinations.length }} environments selected`;
 
   const apply = async (action: RoutingAction, fanOut = false, draftRevision?: number) => {
     if (writing.current || !canWrite || !status) return;
@@ -225,16 +225,16 @@ export function AccountRoutingSettingsCard({
   const keyFor = (id: string) => routingAccountKey(preview, id) ?? id;
   const labelFor = (id: string) => {
     const account = accounts.find((account) => account.id === id || keyFor(account.id) === id);
-    return account?.label ?? gt("Saved account {key}", { key: id.slice(0, 8) });
+    return account?.label ?? gt`Saved account ${{ key: id.slice(0, 8) }}`;
   };
   const policy = status?.policy;
   const excluded = new Set(policy?.exclude);
   const accountState = (account: RoutingAccount) =>
     account.state === "enabled"
-      ? gt("Enabled")
+      ? gt`Enabled`
       : account.state === "disabled"
-        ? gt("Disabled")
-        : gt("Offline");
+        ? gt`Disabled`
+        : gt`Offline`;
   const accountChoices = (selected: readonly string[]): readonly RoutingPick[] => {
     const picks = new Map<string, RoutingPick>();
     for (const account of accounts) {
@@ -244,7 +244,7 @@ export function AccountRoutingSettingsCard({
         account.state !== "enabled"
           ? accountState(account)
           : excluded.has(key)
-            ? gt("Excluded")
+            ? gt`Excluded`
             : undefined;
       const existing = picks.get(key);
       if (existing && (existing.blocked === undefined || blocked !== undefined)) continue;
@@ -254,7 +254,7 @@ export function AccountRoutingSettingsCard({
       ...picks.values(),
       ...selected
         .filter((id) => ![...picks.values()].some((pick) => pick.id === id))
-        .map((id) => ({ id, label: labelFor(id), blocked: gt("Unverified") })),
+        .map((id) => ({ id, label: labelFor(id), blocked: gt`Unverified` })),
     ];
   };
   const validAccounts = (selected: readonly string[]) =>
@@ -293,8 +293,8 @@ export function AccountRoutingSettingsCard({
     if (!value.valid || !canBurn) return;
     const rule = {
       label: phases
-        ? active?.label || gt("Account burn-down")
-        : gt("Burn down {accounts}", { accounts: selectedAccounts.map(labelFor).join(", ") }),
+        ? active?.label || gt`Account burn-down`
+        : gt`Burn down ${{ accounts: selectedAccounts.map(labelFor).join(", ") }}`,
       onComplete,
       ...(value.expiresAt === undefined ? {} : { expiresAt: value.expiresAt }),
     };
@@ -331,27 +331,25 @@ export function AccountRoutingSettingsCard({
   const writeLabel = (result: RoutingWriteResult) => {
     switch (result.state) {
       case "applying":
-        return gt("Applying…");
+        return gt`Applying…`;
       case "applied":
-        return gt("Applied · revision {revision}", { revision: result.status.revision });
+        return gt`Applied · revision ${{ revision: result.status.revision }}`;
       case "conflict":
         return result.revision === undefined
-          ? gt("Conflict · policy changed")
-          : gt("Conflict · revision {revision}", { revision: result.revision });
+          ? gt`Conflict · policy changed`
+          : gt`Conflict · revision ${{ revision: result.revision }}`;
       case "unreachable":
-        return result.writeIssued
-          ? gt("Unreachable · write outcome unconfirmed")
-          : gt("Unreachable");
+        return result.writeIssued ? gt`Unreachable · write outcome unconfirmed` : gt`Unreachable`;
       case "rejected":
         return result.message;
       case "readOnly":
-        return gt("Read-only access");
+        return gt`Read-only access`;
       case "unsupported":
-        return gt("Routing controls unavailable");
+        return gt`Routing controls unavailable`;
       case "missingContext":
-        return gt("No eligible project and model");
+        return gt`No eligible project and model`;
       case "unverifiedAccount":
-        return gt("Could not verify the same accounts on both environments");
+        return gt`Could not verify the same accounts on both environments`;
     }
   };
 
@@ -363,15 +361,15 @@ export function AccountRoutingSettingsCard({
       <header className="grid gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 id={headingId} className="text-sm font-semibold">
-            {gt("{family} account routing", { family: label })}
+            {gt`${{ family: label }} account routing`}
           </h3>
           {status ? (
             <div className="flex min-w-0 flex-wrap items-center gap-2">
               <Badge variant={active ? "warning" : "secondary"}>
-                {active?.label || (active ? gt("Account burn-down") : gt("Balanced"))}
+                {active?.label || (active ? gt`Account burn-down` : gt`Balanced`)}
               </Badge>
               <span className="text-xs text-muted-foreground">
-                {gt("Epoch #{number}", { number: status.epoch })}
+                {gt`Epoch #${{ number: status.epoch }}`}
               </span>
             </div>
           ) : null}
@@ -379,18 +377,15 @@ export function AccountRoutingSettingsCard({
         {active ? (
           <p className="text-xs text-muted-foreground">
             {currentPhase !== null && currentPhase !== undefined && currentPhase >= 0
-              ? gt("Phase {number} of {total}", {
-                  number: currentPhase + 1,
-                  total: active.phases.length,
-                })
+              ? gt`Phase ${{ number: currentPhase + 1 }} of ${{ total: active.phases.length }}`
               : preview?.reason === "ruleComplete" ||
                   (preview === undefined && active.onComplete === "hold")
-                ? gt("Rule complete · holding")
-                : gt("Rule complete · Balanced fallback")}
+                ? gt`Rule complete · holding`
+                : gt`Rule complete · Balanced fallback`}
             {" · "}
             {active.expiresAt
-              ? gt("Expires {time}", { time: routingLocalTime(active.expiresAt) })
-              : gt("No expiry")}
+              ? gt`Expires ${{ time: routingLocalTime(active.expiresAt) }}`
+              : gt`No expiry`}
           </p>
         ) : null}
         {AsyncResult.isFailure(read) || (latestPreview && !preview && !previewRead.waiting) ? (
@@ -398,17 +393,17 @@ export function AccountRoutingSettingsCard({
             <p role="alert" className="text-xs text-destructive">
               {AsyncResult.isFailure(read)
                 ? (Option.getOrNull(Cause.findErrorOption(read.cause)) ??
-                  gt("Could not read the routing policy."))
-                : gt("The policy changed. Refresh to compare it with the preview.")}
+                  gt`Could not read the routing policy.`)
+                : gt`The policy changed. Refresh to compare it with the preview.`}
             </p>
             <Button size="xs" variant="outline" onClick={refreshStatus}>
-              {gt("Refresh policy")}
+              {gt`Refresh policy`}
             </Button>
           </div>
         ) : !status ? (
-          <p className="text-xs text-muted-foreground">{gt("Loading routing policy…")}</p>
+          <p className="text-xs text-muted-foreground">{gt`Loading routing policy…`}</p>
         ) : null}
-        <ul className="flex flex-wrap gap-1.5" aria-label={gt("Provider accounts")}>
+        <ul className="flex flex-wrap gap-1.5" aria-label={gt`Provider accounts`}>
           {accounts.map((account) => (
             <li key={account.id}>
               <Badge variant={account.state === "enabled" ? "outline" : "secondary"}>
@@ -422,10 +417,10 @@ export function AccountRoutingSettingsCard({
       <fieldset disabled={busy || !canWrite} className="grid min-w-0 gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-sm font-medium">
-            {phases ? gt("Burn-down phases") : gt("Burn-down preset")}
+            {phases ? gt`Burn-down phases` : gt`Burn-down preset`}
           </h4>
           <Button size="xs" variant="ghost" onClick={editPhases}>
-            {phases ? gt("Use preset") : gt("Edit phases")}
+            {phases ? gt`Use preset` : gt`Edit phases`}
           </Button>
         </div>
         {phases ? (
@@ -459,14 +454,14 @@ export function AccountRoutingSettingsCard({
         />
         {expiryError ? (
           <p className="text-xs text-destructive">
-            {gt("Enter a future ISO timestamp with a timezone.")}
+            {gt`Enter a future ISO timestamp with a timezone.`}
           </p>
         ) : null}
         <div className="flex flex-wrap items-center gap-2">
           <Menu>
             <MenuTrigger
               render={<Button size="xs" variant="outline" />}
-              aria-label={gt("Apply to {destination}", { destination: destinationLabel })}
+              aria-label={gt`Apply to ${{ destination: destinationLabel }}`}
               disabled={busy || readOnly}
             >
               {destinationLabel}
@@ -478,7 +473,7 @@ export function AccountRoutingSettingsCard({
                 closeOnClick={false}
                 onCheckedChange={(checked) => setScope(checked ? null : [environmentId])}
               >
-                {gt("All environments")}
+                {gt`All environments`}
               </MenuCheckboxItem>
               <MenuSeparator />
               {targets.map((target) => (
@@ -494,14 +489,14 @@ export function AccountRoutingSettingsCard({
                   }}
                 >
                   {target.label}
-                  {target.id === environmentId ? gt(" · Current") : null}
-                  {!target.connected ? gt(" · Offline") : null}
+                  {target.id === environmentId ? gt` · Current` : null}
+                  {!target.connected ? gt` · Offline` : null}
                 </MenuCheckboxItem>
               ))}
             </MenuPopup>
           </Menu>
           <Button size="xs" disabled={!canBurn || busy || readOnly} onClick={burn}>
-            {phases ? gt("Apply phases") : gt("Burn down account")}
+            {phases ? gt`Apply phases` : gt`Burn down account`}
           </Button>
           <Button
             size="xs"
@@ -509,7 +504,7 @@ export function AccountRoutingSettingsCard({
             disabled={destinations.length === 0 || busy || readOnly}
             onClick={() => void apply({ type: "off" }, true)}
           >
-            {gt("Off / Reset to Balanced")}
+            {gt`Off / Reset to Balanced`}
           </Button>
         </div>
       </fieldset>
@@ -548,7 +543,7 @@ export function AccountRoutingSettingsCard({
         error={
           AsyncResult.isFailure(previewRead)
             ? (Option.getOrNull(Cause.findErrorOption(previewRead.cause)) ??
-              gt("Could not preview the next launch."))
+              gt`Could not preview the next launch.`)
             : undefined
         }
       />
@@ -556,15 +551,15 @@ export function AccountRoutingSettingsCard({
       {status ? (
         <details className="border-t border-border pt-3">
           <summary className="cursor-pointer text-xs font-medium">
-            {gt("Exclusions and agent pins · {host}", { host: environment.label })}
+            {gt`Exclusions and agent pins · ${{ host: environment.label }}`}
           </summary>
           <fieldset disabled={busy || !canWrite} className="grid min-w-0 gap-3 pt-3">
             <div className="flex flex-wrap items-end gap-3">
               <label className="grid gap-1 text-xs text-muted-foreground">
-                {gt("Agent pins")}
+                {gt`Agent pins`}
                 <select
                   className={routingSelectClass}
-                  aria-label={gt("Agent pins")}
+                  aria-label={gt`Agent pins`}
                   value={policy?.agentPins ?? "honor"}
                   onChange={(event) =>
                     void apply({
@@ -575,12 +570,12 @@ export function AccountRoutingSettingsCard({
                     })
                   }
                 >
-                  <option value="honor">{gt("Honor explicit agent pins")}</option>
+                  <option value="honor">{gt`Honor explicit agent pins`}</option>
                   <option value="reroute_during_rules">
-                    {gt("Reroute agent pins during active rules")}
+                    {gt`Reroute agent pins during active rules`}
                   </option>
                   {policy?.agentPins === "always_reroute" ? (
-                    <option value="always_reroute">{gt("Always reroute agent pins")}</option>
+                    <option value="always_reroute">{gt`Always reroute agent pins`}</option>
                   ) : null}
                 </select>
               </label>
@@ -591,15 +586,15 @@ export function AccountRoutingSettingsCard({
                   disabled={busy || readOnly}
                   onClick={() => void apply({ type: "rearm", ruleId: active.id })}
                 >
-                  {gt("Rearm latches")}
+                  {gt`Rearm latches`}
                 </Button>
               ) : null}
             </div>
             <div className="grid gap-1.5">
-              <p className="text-xs font-medium">{gt("Exclude from automatic routing")}</p>
+              <p className="text-xs font-medium">{gt`Exclude from automatic routing`}</p>
               {preview?.candidates === undefined ? (
                 <p className="text-xs text-muted-foreground">
-                  {gt("Run preview to identify accounts for exclusions.")}
+                  {gt`Run preview to identify accounts for exclusions.`}
                 </p>
               ) : null}
               {[...exclusionKeys].map((key) => (
@@ -618,7 +613,7 @@ export function AccountRoutingSettingsCard({
                   />
                   {labelFor(key)}
                   {enabledRuleAccounts.has(key) ? (
-                    <span className="text-muted-foreground">{gt("In an enabled rule")}</span>
+                    <span className="text-muted-foreground">{gt`In an enabled rule`}</span>
                   ) : null}
                 </label>
               ))}

@@ -54,13 +54,13 @@ export function WorktreePublishSettings({
   const policyModeLabel = (mode: WorktreePublishPolicyMode): string => {
     switch (mode) {
       case "deny":
-        return gt("Deny all publish requests");
+        return gt`Deny all publish requests`;
       case "ask_owner":
-        return gt("Ask owner for approval (recommended)");
+        return gt`Ask owner for approval (recommended)`;
       case "auto_clean":
-        return gt("Auto-publish clean branches (non-default, no secrets)");
+        return gt`Auto-publish clean branches (non-default, no secrets)`;
       case "auto_clean_and_wip":
-        return gt("Auto-publish clean + tracked WIP (private remotes only)");
+        return gt`Auto-publish clean + tracked WIP (private remotes only)`;
     }
   };
 
@@ -72,7 +72,7 @@ export function WorktreePublishSettings({
       setError(null);
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : gt("Could not load worktree publish policy."),
+        cause instanceof Error ? cause.message : gt`Could not load worktree publish policy.`,
       );
     }
   };
@@ -92,7 +92,7 @@ export function WorktreePublishSettings({
       .catch((cause) => {
         if (!controller.signal.aborted) {
           setError(
-            cause instanceof Error ? cause.message : gt("Could not load worktree publish policy."),
+            cause instanceof Error ? cause.message : gt`Could not load worktree publish policy.`,
           );
         }
       });
@@ -115,9 +115,7 @@ export function WorktreePublishSettings({
       });
       setSnapshot(updated);
     } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : gt("Could not update auto-publish setting."),
-      );
+      setError(cause instanceof Error ? cause.message : gt`Could not update auto-publish setting.`);
       await refresh();
     }
     setBusy(false);
@@ -141,9 +139,7 @@ export function WorktreePublishSettings({
       });
       setSnapshot(updated);
     } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : gt("Could not update link publish policy."),
-      );
+      setError(cause instanceof Error ? cause.message : gt`Could not update link publish policy.`);
       await refresh();
     }
     setBusy(false);
@@ -160,7 +156,7 @@ export function WorktreePublishSettings({
       });
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : gt("Could not reclaim branch ownership."));
+      setError(cause instanceof Error ? cause.message : gt`Could not reclaim branch ownership.`);
     }
     setBusy(false);
   };
@@ -202,7 +198,7 @@ export function WorktreePublishSettings({
             <Switch
               checked={snapshot.autoPublishEnabled}
               disabled={busy}
-              aria-label={gt("Allow automatic worktree publishing")}
+              aria-label={gt`Allow automatic worktree publishing`}
               onCheckedChange={(checked) => {
                 void toggleEnvironmentAuto(checked);
               }}
@@ -222,7 +218,7 @@ export function WorktreePublishSettings({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-medium">{policy.label}</span>
                   <select
-                    aria-label={gt("Worktree publish policy for {label}", { label: policy.label })}
+                    aria-label={gt`Worktree publish policy for ${{ label: policy.label }}`}
                     className="rounded-md border border-input bg-background px-2 py-1 text-xs"
                     value={policy.mode}
                     disabled={busy}

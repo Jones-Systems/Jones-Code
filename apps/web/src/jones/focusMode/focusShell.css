@@ -1,0 +1,16 @@
+/*
+ * While the inline right panel sits in the right gutter, the workspace spans into that gutter and
+ * the panel is pinned to the gutter's width. Opening or closing must not move the chat column, and
+ * the workspace's track changes in the same frame as the panel's presence, so the panel's own
+ * width transition (which would widen the chat for its duration) is switched off, and the panel's
+ * width is fixed, so its drag handle has nothing to resize.
+ */
+[data-focus-core][data-focus-right-panel="gutter"] [data-preview-panel-mode="inline"] {
+  transition: none !important;
+}
+
+[data-focus-core][data-focus-right-panel="gutter"]
+  [data-preview-panel-mode="inline"]
+  > [role="separator"] {
+  display: none;
+}

@@ -1,5 +1,6 @@
 import { formatPercent, formatTokens, formatUsd } from "@t3tools/shared/usageFormat";
 import { isModelCostUnknown, type ModelTotals } from "@t3tools/shared/usageMerge";
+import { useLocale } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
 
 import { ProviderInstanceIcon } from "../../components/chat/ProviderInstanceIcon";
@@ -27,12 +28,13 @@ export function UsageModelRow({
   readonly onSelect: () => void;
   readonly onToggle: () => void;
 }) {
+  const locale = useLocale();
   const key = `${model.provider}:${model.model}`;
   const detailId = `usage-model-${encodeURIComponent(key)}`;
   const value = metric === "tokens" ? model.totalTokens : model.costUsd;
   const costShare = modelShare(model, "cost");
-  const costPercent = costShare === null ? "N/A" : formatPercent(costShare);
-  const tokenPercent = formatPercent(model.tokenShare);
+  const costPercent = costShare === null ? "N/A" : formatPercent(costShare, undefined, locale);
+  const tokenPercent = formatPercent(model.tokenShare, undefined, locale);
   const rowFigures = cn("transition-opacity", loading && "opacity-40 delay-150");
   const presentation = PROVIDER_PRESENTATION[model.provider];
   return (

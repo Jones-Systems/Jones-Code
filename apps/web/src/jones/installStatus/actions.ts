@@ -1004,7 +1004,7 @@ export async function refreshDeviceEvidence(
     operationOutstanding(operation);
   if (!canRead())
     return explain
-      ? m(msg("Read permission is required to check the exact receipt on {label}."), { label })
+      ? m(msg`Read permission is required to check the exact receipt on ${{ label }}.`)
       : undefined;
   const liveStatus = wantsLauncherCheck ? authority() : undefined;
   const checkLauncher =

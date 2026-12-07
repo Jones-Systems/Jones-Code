@@ -1,4 +1,5 @@
 import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
+import { scanAndSettle } from "./dueDispatch.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
 import { ScheduledTaskUpsertInput, ThreadId } from "@t3tools/contracts";
@@ -92,7 +93,7 @@ it.effect("coalesces timer wakes by task and thread until the queued run clears"
         }).pipe(Effect.flatMap(service.upsert));
       yield* create("task:a");
       const fire = (time: number) =>
-        TestClock.setTime(time).pipe(Effect.andThen(Effect.suspend(() => tick)));
+        TestClock.setTime(time).pipe(Effect.andThen(Effect.suspend(() => scanAndSettle(tick))));
       yield* fire(60_000);
       yield* fire(120_000);
       expect(deliveries).toHaveLength(1);

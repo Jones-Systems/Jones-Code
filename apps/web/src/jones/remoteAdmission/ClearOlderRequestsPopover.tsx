@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { T, useGT } from "gt-react";
+import { part, plural, T, useGT } from "gt-react";
 import type {
   ClearOlderResult,
   Item,
@@ -107,7 +107,7 @@ export function ClearOlderRequestsPopover({
       {open ? (
         <div
           role="dialog"
-          aria-label={gt("Clear older requests")}
+          aria-label={gt`Clear older requests`}
           className="absolute right-0 top-full z-40 mt-2 w-72 rounded-lg border bg-popover p-3 text-popover-foreground shadow-lg/10"
         >
           <p className="text-xs font-medium">
@@ -137,36 +137,42 @@ export function ClearOlderRequestsPopover({
               type="number"
               min="1"
               step="1"
-              aria-label={gt("Age amount")}
+              aria-label={gt`Age amount`}
               disabled={running}
               value={amountInput}
               onChange={(event) => setAmountInput(event.target.value)}
               className="h-8 w-20 rounded-md border bg-background px-2 text-xs tabular-nums focus-visible:outline-2 focus-visible:outline-ring"
             />
             <select
-              aria-label={gt("Age unit")}
+              aria-label={gt`Age unit`}
               disabled={running}
               value={unit}
               onChange={(event) => setUnit(event.target.value as AgeUnit)}
               className="h-8 flex-1 rounded-md border bg-background px-2 text-xs focus-visible:outline-2 focus-visible:outline-ring"
             >
-              <option value="minutes">{gt("minutes")}</option>
-              <option value="hours">{gt("hours")}</option>
-              <option value="days">{gt("days")}</option>
+              <option value="minutes">{gt`minutes`}</option>
+              <option value="hours">{gt`hours`}</option>
+              <option value="days">{gt`days`}</option>
             </select>
           </div>
           <p className="mt-2 text-xs text-muted-foreground">
             {validAmount
               ? hasMorePages
-                ? gt(
-                    "{count, plural, one {{count} loaded request matches} other {{count} loaded requests match}}; older unloaded pages will also be checked.",
+                ? gt`${plural(
                     { count: loadedMatchCount },
-                  )
-                : gt(
-                    "{count, plural, one {{count} held request} other {{count} held requests}} older than {label}.",
-                    { count: loadedMatchCount, label },
-                  )
-              : gt("Enter a positive age.")}
+                    {
+                      one: part`${{ count: loadedMatchCount }} loaded request matches; older unloaded pages will also be checked.`,
+                      other: part`${{ count: loadedMatchCount }} loaded requests match; older unloaded pages will also be checked.`,
+                    },
+                  )}`
+                : gt`${plural(
+                    { count: loadedMatchCount },
+                    {
+                      one: part`${{ count: loadedMatchCount }} held request older than ${{ label }}.`,
+                      other: part`${{ count: loadedMatchCount }} held requests older than ${{ label }}.`,
+                    },
+                  )}`
+              : gt`Enter a positive age.`}
           </p>
           <div className="mt-3 flex justify-end gap-2">
             <Button
@@ -183,7 +189,7 @@ export function ClearOlderRequestsPopover({
               disabled={!validAmount || running || (!hasMorePages && loadedMatchCount === 0)}
               onClick={handleConfirm}
             >
-              {running ? gt("Denying…") : gt("Deny older")}
+              {running ? gt`Denying…` : gt`Deny older`}
             </Button>
           </div>
         </div>

@@ -19,6 +19,7 @@ import {
 import {
   claudeAutoAccountIdentity,
   claudeAutoModels,
+  claudeObservedPaidSafety,
   claudeProbeAllowance,
   hasClaudeSubscription,
 } from "./claudeEvidence.ts";
@@ -82,7 +83,7 @@ describe("account routing policy", () => {
     const scoped = claude(session(30), weekly(40, 2 * day), weekly(80, 2 * day));
     expect(
       chooseAccount(
-        "claudeAgent",
+        { shortResetSessionDetour: true },
         [
           { instanceId: a, allowance: slow },
           { instanceId: b, allowance: fast },
@@ -92,7 +93,7 @@ describe("account routing policy", () => {
     ).toEqual({ instanceId: b });
     expect(
       chooseAccount(
-        "claudeAgent",
+        { shortResetSessionDetour: true },
         [
           { instanceId: a, allowance: slow },
           { instanceId: b, allowance: scoped },
@@ -119,21 +120,31 @@ describe("account routing policy", () => {
       instanceId: b,
       allowance: claude(session(used, resetIn), week),
     });
-    expect(chooseAccount("claudeAgent", [normal, alternate(60, weekly(55))], now)).toEqual({
+    expect(
+      chooseAccount({ shortResetSessionDetour: true }, [normal, alternate(60, weekly(55))], now),
+    ).toEqual({
       instanceId: b,
     });
-    expect(chooseAccount("claudeAgent", [normal, alternate(60.1, weekly(55))], now)).toEqual({
-      instanceId: a,
-    });
-    expect(chooseAccount("claudeAgent", [normal, alternate(50, weekly(89, 5 * day))], now)).toEqual(
-      { instanceId: a },
-    );
-    expect(chooseAccount("claudeAgent", [normal, alternate(50, weekly(55), 0)], now)).toEqual({
+    expect(
+      chooseAccount({ shortResetSessionDetour: true }, [normal, alternate(60.1, weekly(55))], now),
+    ).toEqual({
       instanceId: a,
     });
     expect(
       chooseAccount(
-        "claudeAgent",
+        { shortResetSessionDetour: true },
+        [normal, alternate(50, weekly(89, 5 * day))],
+        now,
+      ),
+    ).toEqual({ instanceId: a });
+    expect(
+      chooseAccount({ shortResetSessionDetour: true }, [normal, alternate(50, weekly(55), 0)], now),
+    ).toEqual({
+      instanceId: a,
+    });
+    expect(
+      chooseAccount(
+        { shortResetSessionDetour: true },
         [
           { ...normal, allowance: claude(session(50), weekly(20, 11 * hour)) },
           alternate(50, weekly(55)),
@@ -148,7 +159,7 @@ describe("account routing policy", () => {
     const blocked = claude(session(80), weekly(97));
     expect(
       chooseAccount(
-        "claudeAgent",
+        { shortResetSessionDetour: true },
         [
           { instanceId: a, allowance: blocked },
           { instanceId: c, allowance: unknown },
@@ -157,10 +168,16 @@ describe("account routing policy", () => {
         now,
       ),
     ).toEqual({ instanceId: b });
-    expect(chooseAccount("claudeAgent", [{ instanceId: a, allowance: blocked }], now)).toEqual({
+    expect(
+      chooseAccount(
+        { shortResetSessionDetour: true },
+        [{ instanceId: a, allowance: blocked }],
+        now,
+      ),
+    ).toEqual({
       nextReset: now + 2 * day,
     });
-    expect(chooseAccount("claudeAgent", [], now)).toEqual({ nextReset: null });
+    expect(chooseAccount({ shortResetSessionDetour: true }, [], now)).toEqual({ nextReset: null });
   });
 });
 
@@ -402,32 +419,34 @@ describe("Claude contextual evidence", () => {
     expect(softBlock && readRoutingEvidence(softBlock)?.zeroAllowance?.status).toBe("eligible");
   });
 
-  it("requires paid fallback disabled even when the subscription windows are complete", () => {
+  it("keeps paid fallback evidence independent from readable quota windows", () => {
     const usageWith = (fields: Record<string, unknown>): ClaudeCapabilitiesProbe => ({
       ...probe,
       usage: { ...probe.usage, rate_limits: { ...probe.usage.rate_limits, ...fields } },
     });
     const unreadableSonnet = { seven_day_sonnet: { utilization: null, resets_at: resetAt } };
-    for (const paid of [
-      { extra_usage: { is_enabled: true } },
-      { extra_usage: undefined },
-      { extra_usage: { is_enabled: "false" } },
-      { spend: { enabled: true } },
-    ]) {
-      const complete = usageWith(paid);
-      expect(claudeProbeAllowance(complete, "claude-sonnet-4-6", now, now)).toBeUndefined();
-      expect(claudeProbeAllowance(complete, "claude-opus-4-6", now, now)).toBeUndefined();
-      const incomplete = usageWith({ ...unreadableSonnet, ...paid });
-      expect(claudeProbeAllowance(incomplete, "claude-sonnet-4-6", now, now)).toBeUndefined();
+    for (const [fields, status] of [
+      [{ extra_usage: { is_enabled: true } }, "on"],
+      [{ extra_usage: undefined }, "unknown"],
+      [{ extra_usage: { is_enabled: "false" } }, "unknown"],
+      [{ spend: { enabled: true } }, "on"],
+      [{ spend: { enabled: false } }, "verified_off"],
+    ] as const) {
+      const complete = usageWith(fields);
+      expect(claudeObservedPaidSafety(complete.usage).status).toBe(status);
+      expect(claudeProbeAllowance(complete, "claude-sonnet-4-6", now, now)?.status).toBe(
+        "eligible",
+      );
+      expect(claudeProbeAllowance(complete, "claude-opus-4-6", now, now)?.status).toBe("blocked");
+      expect(
+        claudeProbeAllowance(
+          usageWith({ ...unreadableSonnet, ...fields }),
+          "claude-sonnet-4-6",
+          now,
+          now,
+        ),
+      ).toEqual({ status: "unknown" });
     }
-    expect(
-      claudeProbeAllowance(
-        usageWith({ ...unreadableSonnet, extra_usage: undefined, spend: { enabled: false } }),
-        "claude-sonnet-4-6",
-        now,
-        now,
-      ),
-    ).toEqual({ status: "unknown" });
     const malformedScope = usageWith({
       model_scoped: [{ utilization: 1 }],
     });
@@ -496,17 +515,27 @@ describe("Claude contextual evidence", () => {
     ).toBeUndefined();
   });
 
-  it("requires readable subscription usage and current account evidence", () => {
+  it("reports unreadable quota independently of identity and distinguishes unsupported usage from failed IPC", () => {
     const { usage: _usage, ...withoutUsage } = probe;
-    expect(claudeProbeAllowance(withoutUsage, "claude-opus-4-6", now, now)).toBeUndefined();
+    const unsupported = { rate_limits_available: false, rate_limits: null };
+    expect(claudeProbeAllowance(withoutUsage, "claude-opus-4-6", now, now)).toEqual({
+      status: "unknown",
+    });
     expect(
-      claudeProbeAllowance(
-        { ...probe, usage: { ...probe.usage, rate_limits_available: false } },
-        "claude-sonnet-4-6",
-        now,
-        now,
-      ),
-    ).toBeUndefined();
+      claudeProbeAllowance({ ...probe, usage: unsupported }, "claude-sonnet-4-6", now, now),
+    ).toEqual({ status: "unknown" });
+    expect(claudeObservedPaidSafety(unsupported)).toEqual({
+      status: "unknown",
+      attestationAllowed: true,
+    });
+    expect(claudeObservedPaidSafety(undefined)).toEqual({
+      status: "unknown",
+      attestationAllowed: false,
+    });
+    expect(claudeObservedPaidSafety({ ...probe.usage, rate_limits_available: false })).toEqual({
+      status: "unknown",
+      attestationAllowed: false,
+    });
     expect(hasClaudeSubscription(probe)).toBe(true);
     for (const patch of [
       { email: undefined },
@@ -517,9 +546,6 @@ describe("Claude contextual evidence", () => {
       { subscriptionType: undefined },
     ]) {
       expect(hasClaudeSubscription({ ...probe, ...patch })).toBe(false);
-      expect(
-        claudeProbeAllowance({ ...probe, ...patch }, "claude-opus-4-6", now, now),
-      ).toBeUndefined();
     }
     expect(claudeProbeAllowance(probe, "claude-sonnet-4-6", now, now + 120_001)).toBeUndefined();
   });

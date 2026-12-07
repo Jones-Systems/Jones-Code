@@ -1,6 +1,6 @@
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 import type { ComposerThreadItem } from "../composerThreadItems.ts";
 
 export interface JonesComposerThreadCandidate {
@@ -63,7 +63,7 @@ function rankComposerThreadCandidates<
 
 export function matchJonesComposerThreadItems(
   input: JonesComposerThreadMatchInput,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): ComposerThreadItem[] {
   const referenceEnvironments = input.referenceEnvironments ?? input.linkedEnvironments;
   return rankComposerThreadCandidates(
@@ -90,8 +90,8 @@ export function matchJonesComposerThreadItems(
         label: shell.title,
         description:
           machine === undefined
-            ? resolve(msg("Thread", { $context: "noun, search result type" }))
-            : resolve(msg("Thread on {machine}", { machine })),
+            ? resolve(msg({ context: "noun, search result type" })`Thread`)
+            : resolve(msg`Thread on ${{ machine }}`),
       };
     });
 }

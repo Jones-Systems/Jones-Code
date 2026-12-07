@@ -53,7 +53,7 @@ export function RoutingAccountPicks({
         );
       })}
       {accounts.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{gt("No accounts are configured.")}</p>
+        <p className="text-xs text-muted-foreground">{gt`No accounts are configured.`}</p>
       ) : null}
     </div>
   );
@@ -86,15 +86,15 @@ export function RoutingPhaseEditor({
         return (
           <fieldset key={phase.id} className="space-y-2 rounded-md border border-border px-3 pb-3">
             <legend className="px-1 text-xs font-medium">
-              {gt("Phase {number}", { number: index + 1 })}
+              {gt`Phase ${{ number: index + 1 }}`}
             </legend>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap gap-2">
                 <label className="grid gap-1 text-xs text-muted-foreground">
-                  {gt("Strategy")}
+                  {gt`Strategy`}
                   <select
                     className={routingSelectClass}
-                    aria-label={gt("Strategy")}
+                    aria-label={gt`Strategy`}
                     value={phase.strategy}
                     onChange={(event) =>
                       update({
@@ -102,15 +102,15 @@ export function RoutingPhaseEditor({
                       })
                     }
                   >
-                    <option value="ordered">{gt("Ordered")}</option>
-                    <option value="balanced">{gt("Balanced")}</option>
+                    <option value="ordered">{gt`Ordered`}</option>
+                    <option value="balanced">{gt`Balanced`}</option>
                   </select>
                 </label>
                 <label className="grid gap-1 text-xs text-muted-foreground">
-                  {gt("Advance when all reach")}
+                  {gt`Advance when all reach`}
                   <select
                     className={routingSelectClass}
-                    aria-label={gt("Advance when all reach")}
+                    aria-label={gt`Advance when all reach`}
                     value={phase.until}
                     onChange={(event) =>
                       update({
@@ -121,8 +121,8 @@ export function RoutingPhaseEditor({
                       })
                     }
                   >
-                    <option value="allHitWeeklyZero">{gt("Weekly limit")}</option>
-                    <option value="allHitAnyAccountWindowZero">{gt("Any account limit")}</option>
+                    <option value="allHitWeeklyZero">{gt`Weekly limit`}</option>
+                    <option value="allHitAnyAccountWindowZero">{gt`Any account limit`}</option>
                   </select>
                 </label>
               </div>
@@ -130,7 +130,7 @@ export function RoutingPhaseEditor({
                 <Button
                   size="icon-xs"
                   variant="ghost"
-                  aria-label={gt("Move phase {number} up", { number: index + 1 })}
+                  aria-label={gt`Move phase ${{ number: index + 1 }} up`}
                   disabled={index === 0}
                   onClick={() => move(index, index - 1)}
                 >
@@ -139,7 +139,7 @@ export function RoutingPhaseEditor({
                 <Button
                   size="icon-xs"
                   variant="ghost"
-                  aria-label={gt("Move phase {number} down", { number: index + 1 })}
+                  aria-label={gt`Move phase ${{ number: index + 1 }} down`}
                   disabled={index === phases.length - 1}
                   onClick={() => move(index, index + 1)}
                 >
@@ -148,7 +148,7 @@ export function RoutingPhaseEditor({
                 <Button
                   size="icon-xs"
                   variant="ghost"
-                  aria-label={gt("Remove phase {number}", { number: index + 1 })}
+                  aria-label={gt`Remove phase ${{ number: index + 1 }}`}
                   disabled={phases.length === 1}
                   onClick={() => onChange(phases.filter((item) => item.id !== phase.id))}
                 >
@@ -168,7 +168,7 @@ export function RoutingPhaseEditor({
       <div>
         <Button size="xs" variant="outline" onClick={addPhase}>
           <PlusIcon />
-          {gt("Add phase")}
+          {gt`Add phase`}
         </Button>
       </div>
     </div>
@@ -194,24 +194,24 @@ export function RoutingRuleOptions({
   return (
     <div className="flex flex-wrap items-end gap-3">
       <label className="grid gap-1 text-xs text-muted-foreground">
-        {gt("Expires")}
+        {gt`Expires`}
         <select
           className={routingSelectClass}
-          aria-label={gt("Expires")}
+          aria-label={gt`Expires`}
           value={expiry}
           onChange={(event) => onExpiryChange(event.target.value as RoutingExpiry)}
         >
-          <option value="none">{gt("No expiry")}</option>
-          <option value="six-hours">{gt("In 6 hours")}</option>
-          <option value="tonight">{gt("Tonight (local midnight)")}</option>
-          <option value="custom">{gt("Custom ISO time")}</option>
+          <option value="none">{gt`No expiry`}</option>
+          <option value="six-hours">{gt`In 6 hours`}</option>
+          <option value="tonight">{gt`Tonight (local midnight)`}</option>
+          <option value="custom">{gt`Custom ISO time`}</option>
         </select>
       </label>
       {expiry === "custom" ? (
         <label className="grid gap-1 text-xs text-muted-foreground">
-          {gt("Expiry with timezone")}
+          {gt`Expiry with timezone`}
           <Input
-            aria-label={gt("Expiry with timezone")}
+            aria-label={gt`Expiry with timezone`}
             value={customExpiry}
             placeholder="2026-12-06T23:00:00-05:00"
             onChange={(event) => onCustomExpiryChange(event.target.value)}
@@ -219,17 +219,17 @@ export function RoutingRuleOptions({
         </label>
       ) : null}
       <label className="grid gap-1 text-xs text-muted-foreground">
-        {gt("When drained")}
+        {gt`When drained`}
         <select
           className={routingSelectClass}
-          aria-label={gt("When drained")}
+          aria-label={gt`When drained`}
           value={onComplete}
           onChange={(event) =>
             onCompleteChange(event.target.value === "hold" ? "hold" : "baseline")
           }
         >
-          <option value="baseline">{gt("Fall back to Balanced")}</option>
-          <option value="hold">{gt("Hold new launches")}</option>
+          <option value="baseline">{gt`Fall back to Balanced`}</option>
+          <option value="hold">{gt`Hold new launches`}</option>
         </select>
       </label>
     </div>

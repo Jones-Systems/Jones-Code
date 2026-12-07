@@ -77,40 +77,47 @@ export function personalSidebarRoster(
   return {
     pinnedThreads: [],
     activeThreads: [
-      ...partition.activeThreads,
       ...partition.pinnedThreads,
+      ...partition.activeThreads,
       ...partition.workingThreads.filter(assigned),
     ],
     workingThreads: partition.workingThreads.filter((thread) => !assigned(thread)),
   };
 }
 
-export function orderPersonalUnassignedThreads<
-  T extends Pick<
-    EnvironmentThreadShell,
-    | "id"
-    | "environmentId"
-    | "createdAt"
-    | "unsettledAt"
-    | "activeOrderKey"
-    | "pinnedAt"
-    | "pinOrderKey"
-  >,
->(threads: readonly T[]): T[] {
-  const pins: T[] = [];
+type ActiveOrderFields = Pick<
+  EnvironmentThreadShell,
+  "id" | "environmentId" | "createdAt" | "unsettledAt" | "activeOrderKey"
+>;
+type WorkstreamOrderFields = ActiveOrderFields &
+  Pick<EnvironmentThreadShell, "pinnedAt" | "pinOrderKey">;
+
+export function orderPersonalActiveThreads<T extends ActiveOrderFields>(
+  threads: readonly T[],
+): T[] {
   const keyless: T[] = [];
   const arranged: T[] = [];
   for (const thread of threads) {
-    if (thread.pinnedAt != null) pins.push(thread);
-    else if (thread.activeOrderKey == null) keyless.push(thread);
+    if (thread.activeOrderKey == null) keyless.push(thread);
     else arranged.push(thread);
   }
   // Older manual moves can have leading-tier keys. They still follow truly keyless arrivals.
+  return [...sortActiveThreadsByOrderKey(keyless), ...sortActiveThreadsByOrderKey(arranged)];
+}
+
+export function orderPersonalWorkstreamThreads<T extends WorkstreamOrderFields>(
+  threads: readonly T[],
+): T[] {
   return [
-    ...sortPinnedThreadsByOrderKey(pins),
-    ...sortActiveThreadsByOrderKey(keyless),
-    ...sortActiveThreadsByOrderKey(arranged),
+    ...sortPinnedThreadsByOrderKey(threads.filter((thread) => thread.pinnedAt != null)),
+    ...orderPersonalActiveThreads(threads.filter((thread) => thread.pinnedAt == null)),
   ];
+}
+
+export function orderPersonalUnassignedThreads<T extends WorkstreamOrderFields>(
+  threads: readonly T[],
+): T[] {
+  return orderPersonalWorkstreamThreads(threads);
 }
 
 export function personalSidebarSummaryThreads(

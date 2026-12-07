@@ -307,7 +307,16 @@ const make = Effect.gen(function* () {
     }
     return yield* store
       .save(
-        { schemaVersion: 1, family: driver, agentPins, exclude, rules },
+        {
+          schemaVersion: 1,
+          family: driver,
+          agentPins,
+          exclude,
+          rules,
+          ...(previous?.billingSafetyAttestations === undefined
+            ? {}
+            : { billingSafetyAttestations: previous.billingSafetyAttestations }),
+        },
         expectedRevision,
         yield* Clock.currentTimeMillis,
       )

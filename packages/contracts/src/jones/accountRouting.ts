@@ -12,7 +12,7 @@ import { ProviderInteractionMode, RuntimeMode } from "../providerPolicy.ts";
 export const AccountRouting = Schema.Struct({ mode: Schema.Literal("auto") });
 export type AccountRouting = typeof AccountRouting.Type;
 
-export const AutoRoutingFamily = Schema.Literals(["codex", "claudeAgent"]);
+export const AutoRoutingFamily = Schema.Literals(["codex", "claudeAgent", "antigravity"]);
 export type AutoRoutingFamily = typeof AutoRoutingFamily.Type;
 
 export const FamilyLaunchSelection = Schema.Struct({
@@ -86,6 +86,13 @@ export const AccountRoutingRule = Schema.Struct({
 });
 export type AccountRoutingRule = typeof AccountRoutingRule.Type;
 
+const BillingSafetyAttestation = Schema.Struct({
+  accountKey: AccountKey,
+  paidSafety: Schema.Literal("owner_attested_off"),
+  issuedAt: Schema.String,
+  expiresAt: Schema.String,
+});
+
 export const FamilyRoutingPolicy = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   family: ProviderDriverKind,
@@ -94,6 +101,7 @@ export const FamilyRoutingPolicy = Schema.Struct({
   updatedAt: Schema.String,
   agentPins: AgentPinMode,
   exclude: Schema.Array(AccountKey),
+  billingSafetyAttestations: Schema.optionalKey(Schema.Array(BillingSafetyAttestation)),
   rules: Schema.Array(AccountRoutingRule),
 });
 export type FamilyRoutingPolicy = typeof FamilyRoutingPolicy.Type;

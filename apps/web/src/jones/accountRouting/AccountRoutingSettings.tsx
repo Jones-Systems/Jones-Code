@@ -50,7 +50,7 @@ export function AccountRoutingSettings({
   if (families.length === 0) return null;
 
   return (
-    <SettingsSection title={gt("Automatic account routing")} variant="plain">
+    <SettingsSection title={gt`Automatic account routing`} variant="plain">
       <div className="grid gap-3">
         {families.map(({ family, accounts }) => (
           <AccountRoutingSettingsCard

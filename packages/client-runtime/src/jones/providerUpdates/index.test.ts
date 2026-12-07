@@ -101,16 +101,20 @@ describe("provider update instance selection", () => {
     },
   );
 
-  it("does not offer an update when the command is absent", () => {
-    const snapshot = provider("manual");
+  it("offers a managed runtime that has no update command, but not a manual one", () => {
+    const snapshot = provider("managed");
+    const manual = provider("manual", {
+      versionAdvisory: { ...snapshot.versionAdvisory, canUpdate: false, updateCommand: null },
+    });
     expect(
       targets([
         {
           ...snapshot,
           versionAdvisory: { ...snapshot.versionAdvisory, updateCommand: null },
         },
+        manual,
       ]),
-    ).toEqual([]);
+    ).toEqual(["managed"]);
   });
 
   it.each([false, true])("uses the newest snapshot before filtering (reverse=%s)", (reverse) => {

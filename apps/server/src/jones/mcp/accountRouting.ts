@@ -34,7 +34,7 @@ export const DelegateTaskInput = Schema.Struct({
   ...OrchestratorMcpDelegateTaskInput.fields,
   accountRouting: Schema.optional(
     AccountRouting.annotate({
-      description: "Route a fresh local child within the requested Codex or Claude family.",
+      description: "Route a fresh local child within the requested provider family.",
     }),
   ),
 });

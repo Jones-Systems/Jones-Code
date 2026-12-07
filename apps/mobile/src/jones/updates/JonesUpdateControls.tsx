@@ -158,11 +158,11 @@ export function JonesUpdateControls({
   const preflightTarget =
     state?.stagedHandle !== undefined
       ? downloadedBuild === undefined
-        ? gt("Downloaded build")
-        : gt("Downloaded {build}", { build: downloadedBuild })
+        ? gt`Downloaded build`
+        : gt`Downloaded ${{ build: downloadedBuild }}`
       : outcome === undefined
         ? undefined
-        : gt("Last update target {version}", { version: outcome.targetVersion });
+        : gt`Last update target ${{ version: outcome.targetVersion }}`;
   const replacement = resolveJonesAlternativeAction({
     environmentId,
     observation,
@@ -272,10 +272,7 @@ export function JonesUpdateControls({
         ) : null}
         {migrationPlan !== undefined ? (
           <Text className="text-sm text-foreground-muted">
-            {gt("Pending at preflight: {upstream} upstream, {jones} Jones", {
-              upstream: migrationPlan.pendingUpstream.length,
-              jones: migrationPlan.pendingJones.length,
-            })}
+            {gt`Pending at preflight: ${{ upstream: migrationPlan.pendingUpstream.length }} upstream, ${{ jones: migrationPlan.pendingJones.length }} Jones`}
             {preflightTarget === undefined ? null : ` · ${preflightTarget}`}
           </Text>
         ) : null}

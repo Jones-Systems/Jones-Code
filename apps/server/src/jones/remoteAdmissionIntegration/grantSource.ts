@@ -1,7 +1,27 @@
 import * as Effect from "effect/Effect";
+import type { RemoteAdmissionRecord } from "@t3tools/contracts";
+import type { RemoteAdmissionAccessBinding } from "@t3tools/contracts/jones/remoteAdmissionReview";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Admission from "../remoteAdmission/RemoteAdmission.ts";
 import type { Grant } from "../remoteAdmission/ReceiverAccess.ts";
+
+/** Keep the verified invocation and check current authority against the actual grant target. */
+export const withGrantDestination = (
+  record: RemoteAdmissionRecord,
+  binding: RemoteAdmissionAccessBinding,
+  threadId: string,
+): RemoteAdmissionRecord => ({
+  ...record,
+  envelope: {
+    ...record.envelope,
+    target: {
+      ...record.envelope.target,
+      threadId,
+      runtimeMode: binding.runtimeMode,
+      interactionMode: binding.interactionMode,
+    },
+  },
+});
 /** Follow exact retained restore lineage to its verified invocation, never another admission from the session. */
 export const findGrantSourceAdmission = Effect.fn("AdmissionReview.findGrantSourceAdmission")(
   function* (

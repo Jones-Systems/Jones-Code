@@ -34,3 +34,20 @@ it("does not remove equal text from another route, question or edited ordinary d
     "edited\n\nanswer\n\nlater",
   );
 });
+
+it("returns the attachments set aside with an answer, even when the draft text cannot be restored", () => {
+  const ledger = new DisplacedAnswerLedger();
+  ledger.record("draft", "request:q1", "answer", "ordinary", "ordinary\n\nanswer", ["image-1"]);
+  expect(ledger.withdrawEntry("draft", "request:q1", "answer", "edited\n\nanswer")).toEqual({
+    prompt: "edited\n\nanswer",
+    attachmentIds: ["image-1"],
+  });
+  expect(ledger.withdrawEntry("draft", "request:q1", "answer", "ordinary\n\nanswer")).toEqual({
+    prompt: "ordinary",
+    attachmentIds: ["image-1"],
+  });
+  expect(ledger.withdrawEntry("draft", "request:q1", "answer", "ordinary")).toEqual({
+    prompt: "ordinary",
+    attachmentIds: [],
+  });
+});
