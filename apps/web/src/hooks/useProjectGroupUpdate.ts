@@ -58,11 +58,7 @@ export function useProjectGroupUpdate() {
         failureTitle,
         unavailable.environmentLabel == null
           ? m(msg("Connect the selected environment and try again."))
-          : m(
-              msg("Connect {environment} and try again.", {
-                environment: unavailable.environmentLabel,
-              }),
-            ),
+          : m(msg`Connect ${{ environment: unavailable.environmentLabel }} and try again.`),
       );
     }
     for (const member of members) {
@@ -83,13 +79,8 @@ export function useProjectGroupUpdate() {
         reportProjectFailure(
           members.length > 1
             ? member.environmentLabel == null
-              ? m(msg("{title} on the current environment", { title: failureTitle }))
-              : m(
-                  msg("{title} on {environment}", {
-                    title: failureTitle,
-                    environment: member.environmentLabel,
-                  }),
-                )
+              ? m(msg`${{ title: failureTitle }} on the current environment`)
+              : m(msg`${{ title: failureTitle }} on ${{ environment: member.environmentLabel }}`)
             : failureTitle,
           result,
         );
@@ -134,9 +125,20 @@ export function useProjectPin() {
       pinned ? m(msg("Failed to pin project")) : m(msg("Failed to unpin project")),
     );
   };
+  const setProjectGroupArchived = (
+    group: { readonly memberProjects: ReadonlyArray<ProjectGroupMember> },
+    archived: boolean,
+  ) => {
+    void updateProjectGroup(
+      group.memberProjects,
+      { archived },
+      archived ? m(msg("Failed to hide project")) : m(msg("Failed to unhide project")),
+    );
+  };
   return {
     canPinProjectGroup,
     setProjectGroupPinned,
+    setProjectGroupArchived,
     toggleProjectGroupPin: (group: PinnableGroup) => setProjectGroupPinned(group, !group.pinned),
   };
 }
@@ -155,9 +157,7 @@ export function checkProjectAccess(
         denied.environmentLabel == null
           ? m(msg("This connection cannot change projects in this environment."))
           : m(
-              msg("This connection cannot change projects in {environment}.", {
-                environment: denied.environmentLabel,
-              }),
+              msg`This connection cannot change projects in ${{ environment: denied.environmentLabel }}.`,
             ),
       )
     : null;

@@ -32,6 +32,7 @@ import {
 } from "./ComposerModelEffort";
 import type { useComposerProviderModel } from "./useComposerProviderModel";
 import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
+import type { ComposerAccountRoutingPicker } from "../../jones/accountRouting/composerAccountRouting";
 
 /**
  * The composer footer controls: the model picker (which also holds effort, speed and
@@ -85,6 +86,7 @@ export function ComposerControlsBar(props: {
   providerInstanceEntries: ReadonlyArray<ProviderInstanceEntry>;
   keybindings: ChatComposerProps["keybindings"];
   modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<AppModelOption>>;
+  accountRouting?: ComposerAccountRoutingPicker | undefined;
   terminalOpen: boolean;
   modelPickerOpen: boolean;
   onModelPickerOpenChange: (open: boolean) => void;
@@ -218,6 +220,7 @@ export function ComposerControlsBar(props: {
       instanceEntries={providerInstanceEntries}
       keybindings={keybindings}
       modelOptionsByInstance={modelOptionsByInstance}
+      accountRouting={props.accountRouting}
       size={controlSize}
       triggerClassName={cn(
         "group/model-trigger",
@@ -257,7 +260,7 @@ export function ComposerControlsBar(props: {
     <>
       <ComposerControl
         type="button"
-        aria-label={providerSetupInstanceId ? gt("Open provider settings") : undefined}
+        aria-label={providerSetupInstanceId ? gt`Open provider settings` : undefined}
         disabled={!providerSetupInstanceId}
         onClick={() => {
           if (providerSetupInstanceId) {
@@ -268,7 +271,7 @@ export function ComposerControlsBar(props: {
         className="shrink-0"
       >
         <CircleAlertIcon className="size-4" />
-        {providerSetupInstanceId ? gt("Provider unavailable") : gt("No provider available")}
+        {providerSetupInstanceId ? gt`Provider unavailable` : gt`No provider available`}
       </ComposerControl>
       {composerModelPicker}
     </>

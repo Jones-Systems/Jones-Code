@@ -1,6 +1,7 @@
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as PersonalForward from "../jones/mcp/workstreams/personalForward.ts";
 import * as RemoteAdmissionMcp from "../jones/remoteAdmissionIntegration/mcp.ts";
+import * as IngressProvenanceMcp from "../jones/ingressProvenance/mcp.ts";
 import {
   type EnvironmentId,
   type OrchestrationV2LinkOrigin,
@@ -15,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
 import type * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
@@ -154,11 +156,12 @@ const assertCheckoutAttached = Effect.fn("McpToolAccess.assertCheckoutAttached")
     );
 });
 
-const writingCaller = refuseReadOnlyClient.pipe(
+const writingCallerBase = refuseReadOnlyClient.pipe(
   Effect.andThen(loadCaller()),
   Effect.tap(assertLiveCaller),
-  Effect.tap(assertCheckoutAttached),
 );
+
+const writingCaller = writingCallerBase.pipe(Effect.tap(assertCheckoutAttached));
 
 const orchestratingCaller = refuseReadOnlyClient.pipe(
   Effect.andThen(readCaller()),
@@ -174,6 +177,14 @@ export const reads = <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   beforeForwarding?: RemoteCheck<P>,
 ) => declare((params: P) => handle(params), beforeForwarding ?? (() => Effect.void));
+
+// Each of these reads holds one of the server's four SQLite readers for seconds on a large
+// database. A burst of agents reading history took every reader, and UI reads waited behind them.
+const historyReads = Semaphore.makeUnsafe(2);
+
+/** A read over many threads or a whole timeline. Only two run at once; the rest wait their turn. */
+export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+  reads((params: P) => historyReads.withPermits(1)(handle(params)));
 
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
@@ -210,15 +221,20 @@ export const actsAsCallerWithReceipt = <P, A, E, R>(
     undefined,
   );
 
-export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
-  declare(
+export const actsAsCaller = <P, A, E, R>(
+  handle: (params: P) => Effect.Effect<A, E, R>,
+  options?: { readonly allowUnattachedConversation?: true },
+) => {
+  const callerCheck = options?.allowUnattachedConversation ? writingCallerBase : writingCaller;
+  return declare(
     (params: P) =>
       requireThreadCaller.pipe(
-        Effect.andThen(writingCaller),
+        Effect.andThen(callerCheck),
         Effect.flatMap(() => handle(params)),
       ),
     undefined,
   );
+};
 
 /**
  * Changes something that belongs to no thread, such as a pending upload or a
@@ -277,11 +293,13 @@ export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.E
 export const writesThreads = <P, A, E, R>(
   threads: (params: P) => ReadonlyArray<ThreadId | undefined>,
   handle: (params: P) => Effect.Effect<A, E, R>,
-) =>
-  declare(
+  options?: { readonly allowUnattachedConversation?: true },
+) => {
+  const callerCheck = options?.allowUnattachedConversation ? writingCallerBase : writingCaller;
+  return declare(
     (params: P) =>
       Effect.gen(function* () {
-        const caller = yield* writingCaller;
+        const caller = yield* callerCheck;
         for (const threadId of threads(params)) {
           if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
           const target = yield* caller.threads
@@ -305,8 +323,9 @@ export const writesThreads = <P, A, E, R>(
           ),
         );
       }),
-    () => writingCaller,
+    () => callerCheck,
   );
+};
 
 /** Inspection stays readable; mutations use the same caller, mode and link checks as thread writes. */
 export const readsOrWritesThreads = <P, A, E, R>(
@@ -395,6 +414,7 @@ export const startsOrContinuesThreads = <P, A, E, R>(
   },
   handle: (params: P, gate: ThreadStartGate) => Effect.Effect<A, E, R>,
   linked: "stamped" | { readonly refused: string },
+  checkForwarding?: (params: P) => Effect.Effect<void, OrchestratorMcpFailure>,
 ) => {
   const started = Effect.fn("McpToolAccess.startsOrContinuesThreads.started")(function* (
     caller: Caller,
@@ -439,7 +459,10 @@ export const startsOrContinuesThreads = <P, A, E, R>(
         };
         return yield* handle(params, gate);
       }),
-    (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
+    (params: P) =>
+      Effect.flatMap(writingCaller, (caller) => started(caller, params)).pipe(
+        Effect.tap(() => checkForwarding?.(params) ?? Effect.void),
+      ),
   );
 };
 
@@ -598,6 +621,12 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       tool,
       handlers[name] as (params: object) => Effect.Effect<unknown, OrchestratorMcpFailure>,
     );
+    // Jones: a tainted run's lineage follows what it starts, and voice-raised answers are refused.
+    if (IngressProvenanceMcp.wrapsTool(tool))
+      handlers[name] = yield* IngressProvenanceMcp.wrap(
+        tool,
+        handlers[name] as (params: object) => Effect.Effect<unknown, OrchestratorMcpFailure>,
+      );
     const remote = remoteCheckOf(declaration);
     if (
       remote === undefined &&

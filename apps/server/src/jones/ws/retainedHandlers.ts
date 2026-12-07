@@ -1,3 +1,4 @@
+import { workspaceInspectionRpcHandlers } from "../workspaceInspection/rpcHandlers.ts";
 import {
   CurrentRuntimeStopRequestError,
   EnvironmentAuthenticatedPrincipal,
@@ -5,6 +6,7 @@ import {
   NativeCreationRejectionCode,
   ORCHESTRATION_V2_WS_METHODS,
   ProviderConversationReselectionError,
+  WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -24,6 +26,8 @@ const isProviderConversationReselectionError = Schema.is(ProviderConversationRes
 const isNativeCreationRejectionCode = Schema.is(NativeCreationRejectionCode);
 
 type RetainedMethod =
+  | typeof WS_METHODS.peerLinksGetSourceReadGrants
+  | typeof WS_METHODS.peerLinksSetSourceReadGrant
   | typeof ORCHESTRATION_V2_WS_METHODS.listLinkedThreads
   | typeof ORCHESTRATION_V2_WS_METHODS.linkThreads
   | typeof ORCHESTRATION_V2_WS_METHODS.unlinkThreads
@@ -78,6 +82,7 @@ export const make = Effect.fn("RetainedWsHandlers.make")(function* (
     Effect.provideService(ServerEnvironment.ServerEnvironment, serverEnvironment),
   );
   return {
+    ...workspaceInspectionRpcHandlers(sql),
     [ORCHESTRATION_V2_WS_METHODS.listLinkedThreads]: (input) =>
       linkedThreads.pipe(Effect.flatMap((owner) => owner.list({ type: "user" }, input))),
     [ORCHESTRATION_V2_WS_METHODS.linkThreads]: (input) =>

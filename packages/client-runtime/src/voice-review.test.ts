@@ -16,6 +16,7 @@ import {
   VoiceReviewNotDispatchedError,
   fetchVoiceReviewRecent,
   fetchThreadRegistrySnapshot,
+  fetchThreadRegistrySnapshotPages,
   fetchThreadRegistryWorkstreams,
   fetchVoiceReviewDiagnostics,
   correctThreadRegistryAssociation,
@@ -243,9 +244,179 @@ it.effect(
         payload: { expected_revision: 2, workstream_id: null, edit_handle: "h".repeat(4097) },
       }).pipe(Effect.flip, Effect.provide(layer));
       expect(error).toBeInstanceOf(VoiceReviewNotDispatchedError);
-      expect(error).toMatchObject({ _tag: "VoiceReviewNotDispatchedError" });
+      expect(error).toMatchObject({
+        _tag: "VoiceReviewNotDispatchedError",
+        reason: "invalid-payload",
+      });
       expect(calls).toBe(0);
     }),
+);
+
+it.effect(
+  "maps a locally invalid edit-save and edit-cancel payload to not dispatched without a request",
+  () =>
+    Effect.gen(function* () {
+      let calls = 0;
+      const layer = layerRemoteHttpClient(async () => {
+        calls++;
+        return Response.json({ draft, edit_handle: null });
+      });
+      const input = { prepared, signer: Option.none<ManagedRelayDpopSigner["Service"]>() };
+      const oversized = "h".repeat(4097);
+      for (const action of ["edit-save", "edit-cancel"] as const) {
+        const error = yield* mutateVoiceReviewDraft({
+          ...input,
+          id: "capture",
+          action,
+          payload: { expected_revision: 2, text: "edited", edit_handle: oversized },
+        }).pipe(Effect.flip, Effect.provide(layer));
+        expect(error).toBeInstanceOf(VoiceReviewNotDispatchedError);
+        expect(error).toMatchObject({ reason: "invalid-payload" });
+      }
+      const correction = yield* correctThreadRegistryAssociation({
+        ...input,
+        payload: {
+          schema: "voice.association-mutation/v1",
+          subject: "not-a-subject",
+          workstream_ref: "inferred:fixture",
+          state: "active",
+          expected_revision: 0,
+          request_id: "request:fixture",
+        },
+      }).pipe(Effect.flip, Effect.provide(layer));
+      expect(correction).toBeInstanceOf(VoiceReviewNotDispatchedError);
+      expect(correction).toMatchObject({ reason: "invalid-payload" });
+      expect(calls).toBe(0);
+    }),
+);
+
+const registryPage = (
+  revision: number,
+  keys: readonly string[],
+  next_cursor: string | null,
+  unavailable: readonly string[] = [],
+) => ({
+  schema: "voice.registry-read/v1",
+  snapshot_revision: revision,
+  next_cursor,
+  partial: false,
+  unavailable,
+  threads: keys.map((thread_key) => ({
+    thread_key,
+    registration: null,
+    summary: null,
+    activity: null,
+    associations: [],
+    freshness: {},
+    native_memberships: [],
+  })),
+});
+
+const registryLayer = (pages: (cursor: string | null) => unknown) => {
+  const cursors: Array<string | null> = [];
+  const layer = layerRemoteHttpClient(async (url) => {
+    const cursor = new URL(String(url)).searchParams.get("cursor");
+    cursors.push(cursor);
+    return Response.json(pages(cursor));
+  });
+  return { cursors, layer };
+};
+
+it.effect("follows the registry cursor up to five pages under one snapshot revision", () =>
+  Effect.gen(function* () {
+    const input = { prepared, signer: Option.none<ManagedRelayDpopSigner["Service"]>() };
+    const complete = registryLayer((cursor) =>
+      cursor === null
+        ? registryPage(7, ["a"], "c1")
+        : cursor === "c1"
+          ? registryPage(7, ["b"], "c2", ["summaries"])
+          : registryPage(7, ["c"], null),
+    );
+    const read = yield* fetchThreadRegistrySnapshotPages({ ...input, limit: 200 }).pipe(
+      Effect.provide(complete.layer),
+    );
+    expect(complete.cursors).toEqual([null, "c1", "c2"]);
+    expect(read.threads.map(({ thread_key }) => thread_key)).toEqual(["a", "b", "c"]);
+    expect(read).toMatchObject({
+      snapshot_revision: 7,
+      next_cursor: null,
+      partial: false,
+      unavailable: ["summaries"],
+    });
+
+    const endless = registryLayer((cursor) =>
+      registryPage(7, [cursor ?? "first"], `${cursor ?? "c"}+`),
+    );
+    const capped = yield* fetchThreadRegistrySnapshotPages({ ...input, limit: 200 }).pipe(
+      Effect.provide(endless.layer),
+    );
+    expect(endless.cursors).toHaveLength(5);
+    expect(capped.threads).toHaveLength(5);
+    expect(capped.partial).toBe(true);
+    expect(capped.next_cursor).not.toBeNull();
+  }),
+);
+
+it.effect("restarts once when the registry revision changes, then returns partial", () =>
+  Effect.gen(function* () {
+    const input = { prepared, signer: Option.none<ManagedRelayDpopSigner["Service"]>() };
+    let firstPages = 0;
+    const once = registryLayer((cursor) => {
+      if (cursor === null) return registryPage(++firstPages === 1 ? 7 : 8, ["a"], "c1");
+      return registryPage(8, ["b"], null);
+    });
+    const restarted = yield* fetchThreadRegistrySnapshotPages({ ...input, limit: 200 }).pipe(
+      Effect.provide(once.layer),
+    );
+    expect(once.cursors).toEqual([null, "c1", null, "c1"]);
+    expect(restarted).toMatchObject({ snapshot_revision: 8, partial: false });
+    expect(restarted.threads.map(({ thread_key }) => thread_key)).toEqual(["a", "b"]);
+
+    let revision = 0;
+    const moving = registryLayer(() => registryPage(++revision, [`t${revision}`], "next"));
+    const partial = yield* fetchThreadRegistrySnapshotPages({ ...input, limit: 200 }).pipe(
+      Effect.provide(moving.layer),
+    );
+    expect(moving.cursors).toEqual([null, "next", null, "next"]);
+    expect(partial.partial).toBe(true);
+    expect(partial.next_cursor).toBeNull();
+    expect(partial.threads.map(({ thread_key }) => thread_key)).toEqual(["t3"]);
+  }),
+);
+
+it.effect("keeps the registry pages already read when a later page fails", () =>
+  Effect.gen(function* () {
+    const input = { prepared, signer: Option.none<ManagedRelayDpopSigner["Service"]>() };
+    const failingAt = (failing: string | null) => {
+      const cursors: Array<string | null> = [];
+      const layer = layerRemoteHttpClient(async (url) => {
+        const cursor = new URL(String(url)).searchParams.get("cursor");
+        cursors.push(cursor);
+        if (cursor === failing)
+          return Response.json({ _tag: "VoiceReviewNotConfiguredError" }, { status: 503 });
+        return Response.json(
+          cursor === null ? registryPage(7, ["a"], "c1") : registryPage(7, ["b"], "c2"),
+        );
+      });
+      return { cursors, layer };
+    };
+    const third = failingAt("c2");
+    const read = yield* fetchThreadRegistrySnapshotPages({ ...input, limit: 200 }).pipe(
+      Effect.provide(third.layer),
+    );
+    expect(third.cursors).toEqual([null, "c1", "c2"]);
+    expect(read.threads.map(({ thread_key }) => thread_key)).toEqual(["a", "b"]);
+    expect(read).toMatchObject({ snapshot_revision: 7, partial: true, next_cursor: "c2" });
+
+    // Without a first page there is nothing to show, so the read fails.
+    const first = failingAt(null);
+    const error = yield* fetchThreadRegistrySnapshotPages({ ...input, limit: 200 }).pipe(
+      Effect.flip,
+      Effect.provide(first.layer),
+    );
+    expect(error).toBeInstanceOf(VoiceReviewNotConfiguredError);
+    expect(first.cursors).toEqual([null]);
+  }),
 );
 
 it.effect("signs the exact encoded Voice Review and registry request URLs", () =>

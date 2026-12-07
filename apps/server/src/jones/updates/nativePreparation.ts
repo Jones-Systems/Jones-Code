@@ -21,6 +21,39 @@ const decodeManifest = Schema.decodeUnknownSync(Schema.fromJsonString(Manifest))
 /** A refusal before dispatch; its fixed message is safe to show and record. */
 export class NativePreparationRefusal extends Error {}
 
+const matching = (value: unknown, pattern: RegExp) =>
+  typeof value === "string" && pattern.test(value) ? value : undefined;
+const errorTag = /^[A-Za-z][A-Za-z0-9]{0,63}$/;
+
+/**
+ * Names each error in a continuation preparation failure's cause chain, such as
+ * `EventSinkWriteError` then `CheckoutError(unavailable)`, for diagnostic logs.
+ * It keeps error tags, lowercase literal reasons and errno-style codes; messages,
+ * payloads and any other reason text are dropped.
+ */
+export function preparationFailureChain(failure: unknown): ReadonlyArray<string> {
+  const chain: string[] = [];
+  let current = failure;
+  while (chain.length < 8 && typeof current === "object" && current !== null) {
+    const error = current as {
+      readonly _tag?: unknown;
+      readonly name?: unknown;
+      readonly reason?: unknown;
+      readonly code?: unknown;
+      readonly cause?: unknown;
+    };
+    const name = matching(error._tag, errorTag) ?? matching(error.name, errorTag) ?? "Unknown";
+    const detail =
+      (typeof error.reason === "object" && error.reason !== null && "_tag" in error.reason
+        ? matching(error.reason._tag, errorTag)
+        : matching(error.reason, /^[a-z][a-z_-]{0,31}$/)) ??
+      matching(error.code, /^[A-Z][A-Z0-9_]{0,31}$/);
+    chain.push(detail === undefined ? name : `${name}(${detail})`);
+    current = error.cause;
+  }
+  return chain;
+}
+
 /**
  * Records that this backend refused the claim before dispatch. The desktop
  * helper accepts it as proof that this claim's one request created no effect.

@@ -1,6 +1,6 @@
 /* oxlint-disable react/no-array-index-key -- Text spans retain their order within an immutable page. */
 /* oxlint-disable react/no-unstable-nested-components -- These callbacks return overlays, and are invoked as render functions. */
-import { msg } from "gt-react";
+import { msg, plural, part } from "gt-react";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { m } from "~/i18n/messages";
 import { FileSurfaceLoading, selectRenderedContentOnSelectAll } from "../fileSurfaceChrome";
@@ -17,31 +17,42 @@ import {
 } from "./word-protocol";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 
+type Engine = ReturnType<typeof createWorkerClient<WordMethods>>;
+
 type Opened = {
   pages: readonly WordPageSize[];
   paint: PaintPage;
-  engine: ReturnType<typeof createWorkerClient<WordMethods>>;
+  engine: Engine;
 };
 
+/** The document worker, started before the file's bytes arrive, with the paint calls it serves. */
+type Started = { worker: Worker; engine: Engine; paint: PaintPage };
+
 export default function WordDocument(props: {
-  bytes: ArrayBuffer;
+  /** The prepared file. Absent while the file is still being fetched and prepared, when only the engine starts. */
+  bytes: ArrayBuffer | undefined;
   onDetails: (text: string) => void;
   onError: (cause: unknown) => void;
 }) {
   const { onError, bytes, onDetails } = props;
   const [opened, setOpened] = useState<Opened>();
   const scroll = useRef<((index: number, y?: number) => void) | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the document worker and cancel its layout and painting requests when the document changes or unmounts.
+  const view = useRef<HTMLDivElement>(null);
+  // The latest followed bookmark; one followed before layout reaches its page is retried once layout finishes,
+  // unless the reader moves from where they followed it (`top`), even if they later return there.
+  const following = useRef<{
+    request: number;
+    laidOut: boolean;
+    pending?: string | undefined;
+    top?: number | undefined;
+  }>({ request: 0, laidOut: false });
+  const started = useRef<Started | undefined>(undefined);
+  // The worker starts with the viewer, not with the bytes, so its engine compiles while the file is fetched and
+  // prepared. Effects run in declaration order, so the effect that opens the bytes finds it started.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the document worker and its paint requests, and close them when the viewer unmounts.
   useEffect(() => {
-    const controller = new AbortController();
     const worker = new Worker(new URL("./document.worker.ts", import.meta.url), { type: "module" });
     const engine = createWorkerClient<WordMethods>(worker);
-    const fail = (error: unknown) => {
-      if (!controller.signal.aborted) onError(error);
-    };
-    worker.addEventListener("error", fail);
-    worker.addEventListener("messageerror", fail);
-    const buffer = bytes.slice(0);
     const paint = async (
       index: number,
       canvas: HTMLCanvasElement,
@@ -78,6 +89,31 @@ export default function WordDocument(props: {
       });
       if (!signal.aborted) await paint(index, canvas, scale, signal, true);
     };
+    started.current = { worker, engine, paint };
+    return () => {
+      started.current = undefined;
+      engine.close();
+    };
+  }, []);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Open the prepared bytes in the started worker and lay out the rest of the document, cancelling when the bytes change or the viewer unmounts.
+  useEffect(() => {
+    const ready = started.current;
+    if (!bytes || !ready) return;
+    const { worker, engine, paint } = ready;
+    const controller = new AbortController();
+    // A new document starts with no followed bookmark and no layout.
+    const bookmarks = following.current;
+    bookmarks.request++;
+    bookmarks.laidOut = false;
+    bookmarks.pending = undefined;
+    // Let file preparation handle its own failures and password prompts. The RPC client retains any earlier worker
+    // failure and returns it when the prepared bytes are sent.
+    const fail = (error: unknown) => {
+      if (!controller.signal.aborted) onError(error);
+    };
+    worker.addEventListener("error", fail, { signal: controller.signal });
+    worker.addEventListener("messageerror", fail, { signal: controller.signal });
+    const buffer = bytes.slice(0);
     void engine
       .call("open", { bytes: buffer }, { transfer: [buffer], signal: controller.signal })
       .then(async (first) => {
@@ -85,13 +121,18 @@ export default function WordDocument(props: {
         setOpened({ pages: first.pages, paint, engine });
         onDetails(
           first.loading
-            ? m(msg("{count}+ pages", { count: String(first.pages.length) }))
+            ? m(msg`${{ count: String(first.pages.length) }}+ pages`)
             : m(
-                msg("{count, plural, one {{count} page} other {{count} pages}}", {
-                  count: first.pages.length,
-                }),
+                msg`${plural(
+                  { count: first.pages.length },
+                  {
+                    one: part`${{ count: first.pages.length }} page`,
+                    other: part`${{ count: first.pages.length }} pages`,
+                  },
+                )}`,
               ),
         );
+        bookmarks.laidOut = !first.loading;
         if (!first.loading) return;
         await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         while (!controller.signal.aborted) {
@@ -101,19 +142,27 @@ export default function WordDocument(props: {
           setOpened({ pages: step.pages, paint, engine });
           onDetails(
             m(
-              msg("{count, plural, one {{count} page} other {{count} pages}}", {
-                count: step.pages.length,
-              }),
+              msg`${plural(
+                { count: step.pages.length },
+                {
+                  one: part`${{ count: step.pages.length }} page`,
+                  other: part`${{ count: step.pages.length }} pages`,
+                },
+              )}`,
             ),
           );
+          bookmarks.laidOut = true;
+          const { pending, request } = bookmarks;
+          bookmarks.pending = undefined;
+          if (pending === undefined) break;
+          const target = await engine.call("bookmark", { name: pending });
+          if (target && request === bookmarks.request && bookmarks.top === scrollTop(view.current))
+            scroll.current?.(target.index, target.y);
           break;
         }
       })
       .catch(fail);
-    return () => {
-      controller.abort();
-      engine.close();
-    };
+    return () => controller.abort();
   }, [bytes, onDetails, onError]);
   if (!opened) return <FileSurfaceLoading />;
   const follow = (link: WordLink) => {
@@ -121,18 +170,40 @@ export default function WordDocument(props: {
       window.open(link.url, "_blank", "noopener,noreferrer");
       return;
     }
-    void opened.engine
-      .call("bookmark", { name: link.bookmark })
-      .then((target) => {
-        if (target) scroll.current?.(target.index, target.y);
+    const bookmarks = following.current;
+    const request = ++bookmarks.request;
+    bookmarks.pending = undefined;
+    bookmarks.top = scrollTop(view.current);
+    const find = () => opened.engine.call("bookmark", { name: link.bookmark });
+    const laidOut = bookmarks.laidOut;
+    void find()
+      .then(async (found) => {
+        if (request !== bookmarks.request) return;
+        if (!found && !bookmarks.laidOut) {
+          bookmarks.pending = link.bookmark;
+          return;
+        }
+        // Layout finished while this lookup waited, so the destination may be laid out now.
+        const target = found ?? (laidOut ? undefined : await find());
+        if (target && request === bookmarks.request && bookmarks.top === scrollTop(view.current))
+          scroll.current?.(target.index, target.y);
       })
       .catch(onError);
   };
+  // Scroll events reach this capture listener from the pages scroller, including native scrollbar drags.
+  const cancelFollowingOnMove = () => {
+    const bookmarks = following.current;
+    if (scrollTop(view.current) === bookmarks.top) return;
+    bookmarks.request++;
+    bookmarks.pending = undefined;
+  };
   return (
     <div
+      ref={view}
       tabIndex={-1}
       className="flex min-h-0 flex-1 flex-col outline-none"
       onKeyDown={selectRenderedContentOnSelectAll}
+      onScrollCapture={cancelFollowingOnMove}
     >
       <OfficePages
         pages={opened.pages}
@@ -152,6 +223,9 @@ export default function WordDocument(props: {
     </div>
   );
 }
+
+const scrollTop = (view: HTMLElement | null) =>
+  view?.querySelector("[data-office-pages]")?.scrollTop;
 
 function WordTextLayer(props: {
   engine: Opened["engine"];

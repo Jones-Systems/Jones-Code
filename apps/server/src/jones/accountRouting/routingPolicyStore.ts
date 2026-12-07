@@ -1,0 +1,270 @@
+import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as Option from "effect/Option";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import {
+  makeJonesTablePresence,
+  type JonesTablePresence,
+} from "../persistence/JonesTablePresence.ts";
+import type { FamilyRoutingTraits } from "./policy.ts";
+import {
+  activeRoutingRule,
+  evaluateRoutingPolicy,
+  FamilyRoutingPolicy,
+  PhaseLatchReason,
+  validateRoutingPolicy,
+  type AccountRoutingRule,
+  hasActiveBillingAttestation,
+  type PhaseAccountLatch,
+  type RoutingCandidate,
+} from "./routingPolicy.ts";
+
+class RoutingPolicyRevisionConflict extends Schema.TaggedError<
+  RoutingPolicyRevisionConflict,
+  { readonly brand: unique symbol }
+>()("RoutingPolicyRevisionConflict", {
+  expectedRevision: Schema.Int,
+  actualRevision: Schema.Int,
+}) {}
+
+class InvalidRoutingPolicy extends Schema.TaggedError<
+  InvalidRoutingPolicy,
+  { readonly brand: unique symbol }
+>()("InvalidRoutingPolicy", { message: Schema.String }) {}
+
+const PolicyJson = Schema.fromJsonString(FamilyRoutingPolicy);
+const decodePolicyEdit = Schema.decodeEffect(FamilyRoutingPolicy);
+const decodePolicy = Schema.decodeEffect(PolicyJson);
+const encodePolicy = Schema.encodeEffect(PolicyJson);
+const LatchEvidenceJson = Schema.fromJsonString(
+  Schema.Struct({
+    reason: PhaseLatchReason,
+    observedAt: Schema.Number,
+    scope: Schema.Literals(["weekly", "account"]),
+    usedPercent: Schema.Number,
+    durationMs: Schema.Number,
+    resetsAt: Schema.Number,
+  }),
+);
+const decodeLatchEvidence = Schema.decodeEffect(LatchEvidenceJson);
+const encodeLatchEvidence = Schema.encodeEffect(LatchEvidenceJson);
+
+type PolicyEdit = Omit<FamilyRoutingPolicy, "revision" | "epoch" | "updatedAt">;
+interface PolicyRow {
+  readonly policy_json: string;
+  readonly active_rule_id: string | null;
+}
+interface LatchRow {
+  readonly rule_id: string;
+  readonly phase_index: number;
+  readonly account_key: string;
+  readonly hit_at: string;
+  readonly evidence_json: string;
+}
+
+function samePhaseProgress(previous: AccountRoutingRule, next: AccountRoutingRule): boolean {
+  return (
+    previous.phases.length === next.phases.length &&
+    previous.phases.every((phase, index) => {
+      const other = next.phases[index];
+      return (
+        other?.id === phase.id &&
+        other.until === phase.until &&
+        other.accounts.length === phase.accounts.length &&
+        other.accounts.every((account) => phase.accounts.includes(account))
+      );
+    })
+  );
+}
+
+export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTablePresence) => {
+  const available = tables("jones_account_routing_policies");
+
+  const readPolicy = Effect.fn("RoutingPolicyStore.readPolicy")(function* (
+    family: ProviderDriverKind,
+  ) {
+    const [row] = yield* sql<PolicyRow>`SELECT policy_json, active_rule_id
+      FROM jones_account_routing_policies WHERE family = ${family}`;
+    if (!row) return undefined;
+    const policy = yield* decodePolicy(row.policy_json);
+    const invalid = validateRoutingPolicy(policy);
+    if (invalid) return yield* new InvalidRoutingPolicy({ message: invalid });
+    if (policy.family !== family)
+      return yield* new InvalidRoutingPolicy({
+        message: "Stored policy belongs to another family.",
+      });
+    return { policy, activeRuleId: row.active_rule_id };
+  });
+
+  const readLatches = Effect.fn("RoutingPolicyStore.readLatches")(function* (
+    family: ProviderDriverKind,
+  ) {
+    const rows =
+      yield* sql<LatchRow>`SELECT rule_id, phase_index, account_key, hit_at, evidence_json
+      FROM jones_account_routing_latches WHERE family = ${family}
+      ORDER BY rule_id, phase_index, account_key`;
+    return yield* Effect.forEach(
+      rows,
+      Effect.fnUntraced(function* (row): Effect.fn.Return<PhaseAccountLatch, Schema.SchemaError> {
+        const { reason, resetsAt } = yield* decodeLatchEvidence(row.evidence_json);
+        return {
+          ruleId: row.rule_id,
+          phaseIndex: row.phase_index,
+          accountKey: row.account_key,
+          hitAt: row.hit_at,
+          reason,
+          resetsAt,
+        };
+      }),
+    );
+  });
+
+  const writePolicy = Effect.fn("RoutingPolicyStore.writePolicy")(function* (
+    policy: FamilyRoutingPolicy,
+    activeRuleId: string | null,
+  ) {
+    const json = yield* encodePolicy(policy);
+    yield* sql`INSERT INTO jones_account_routing_policies (family, revision, epoch, policy_json, updated_at, active_rule_id)
+      VALUES (${policy.family}, ${policy.revision}, ${policy.epoch}, ${json},
+        ${policy.updatedAt}, ${activeRuleId})
+      ON CONFLICT(family) DO UPDATE SET revision = excluded.revision, epoch = excluded.epoch,
+        policy_json = excluded.policy_json, updated_at = excluded.updated_at,
+        active_rule_id = excluded.active_rule_id`;
+  });
+
+  const clearRule = (family: ProviderDriverKind, ruleId: string) =>
+    sql`DELETE FROM jones_account_routing_latches WHERE family = ${family} AND rule_id = ${ruleId}`;
+
+  const readForEdit = Effect.fn("RoutingPolicyStore.readForEdit")(function* (
+    family: ProviderDriverKind,
+    expectedRevision: number,
+  ) {
+    if (!(yield* available))
+      return yield* new InvalidRoutingPolicy({ message: "Routing policy storage is unavailable." });
+    const saved = yield* readPolicy(family);
+    const actualRevision = saved?.policy.revision ?? 0;
+    if (actualRevision !== expectedRevision)
+      return yield* new RoutingPolicyRevisionConflict({ expectedRevision, actualRevision });
+    return saved?.policy;
+  });
+
+  const save = Effect.fn("RoutingPolicyStore.save")(function* (
+    edit: PolicyEdit,
+    expectedRevision: number,
+    now: number,
+  ) {
+    const previous = yield* readForEdit(edit.family, expectedRevision);
+    const policy = yield* decodePolicyEdit({
+      ...edit,
+      revision: expectedRevision + 1,
+      epoch: (previous?.epoch ?? 0) + 1,
+      updatedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+    });
+    const invalid = validateRoutingPolicy(policy);
+    if (invalid) return yield* new InvalidRoutingPolicy({ message: invalid });
+
+    for (const rule of previous?.rules ?? []) {
+      const replacement = policy.rules.find(({ id }) => id === rule.id);
+      if (!replacement || !samePhaseProgress(rule, replacement))
+        yield* clearRule(policy.family, rule.id);
+    }
+    yield* writePolicy(policy, activeRoutingRule(policy, now)?.id ?? null);
+    return policy;
+  }, sql.withTransaction);
+
+  const rearm = Effect.fn("RoutingPolicyStore.rearm")(function* (
+    family: ProviderDriverKind,
+    ruleId: string,
+    expectedRevision: number,
+    now: number,
+  ) {
+    const previous = yield* readForEdit(family, expectedRevision);
+    if (!previous?.rules.some(({ id }) => id === ruleId))
+      return yield* new InvalidRoutingPolicy({ message: "Routing rule does not exist." });
+    const policy = {
+      ...previous,
+      revision: previous.revision + 1,
+      epoch: previous.epoch + 1,
+      updatedAt: DateTime.formatIso(DateTime.makeUnsafe(now)),
+    };
+    yield* clearRule(family, ruleId);
+    yield* writePolicy(policy, activeRoutingRule(policy, now)?.id ?? null);
+    return policy;
+  }, sql.withTransaction);
+
+  const read = Effect.fn("RoutingPolicyStore.read")(function* (
+    family: ProviderDriverKind,
+    now: number,
+  ) {
+    if (!(yield* available)) return undefined;
+    const saved = yield* readPolicy(family);
+    if (!saved) return undefined;
+    const activeRuleId = activeRoutingRule(saved.policy, now)?.id ?? null;
+    const policy =
+      activeRuleId === saved.activeRuleId
+        ? saved.policy
+        : { ...saved.policy, epoch: saved.policy.epoch + 1 };
+    if (policy !== saved.policy) yield* writePolicy(policy, activeRuleId);
+    return { policy, latches: yield* readLatches(family) };
+  }, sql.withTransaction);
+
+  const hasClaudeBillingAttestation = Effect.fn("RoutingPolicyStore.hasClaudeBillingAttestation")(
+    function* (accountKey: string) {
+      if (!(yield* available)) return false;
+      const saved = yield* readPolicy(ProviderDriverKind.make("claudeAgent"));
+      return hasActiveBillingAttestation(saved?.policy, accountKey, yield* Clock.currentTimeMillis);
+    },
+  );
+
+  const evaluate = Effect.fn("RoutingPolicyStore.evaluate")(function* (input: {
+    readonly family: ProviderDriverKind;
+    readonly traits?: FamilyRoutingTraits;
+    readonly candidates: ReadonlyArray<RoutingCandidate>;
+    readonly preferredInstanceId?: ProviderInstanceId;
+  }) {
+    if (!(yield* available)) return undefined;
+    const saved = yield* readPolicy(input.family);
+    if (!saved) return undefined;
+    // Read and evaluate under the same transaction as the latch writes so concurrent
+    // edits and admissions cannot commit results calculated for a different phase.
+    const latches = yield* readLatches(input.family);
+    const evaluation = evaluateRoutingPolicy({
+      ...input,
+      policy: saved.policy,
+      latches,
+      now: yield* Clock.currentTimeMillis,
+    });
+    for (const {
+      ruleId,
+      phaseIndex,
+      accountKey,
+      hitAt,
+      reason,
+      evidence,
+    } of evaluation.newLatches) {
+      const evidenceJson = yield* encodeLatchEvidence({ reason, ...evidence });
+      yield* sql`INSERT INTO jones_account_routing_latches
+          (family, rule_id, phase_index, account_key, hit_at, evidence_json)
+          VALUES (${input.family}, ${ruleId}, ${phaseIndex}, ${accountKey}, ${hitAt},
+            ${evidenceJson})`;
+    }
+    const epoch =
+      saved.policy.epoch +
+      Number(evaluation.ruleId !== saved.activeRuleId) +
+      Number(evaluation.completedPhase);
+    if (epoch !== saved.policy.epoch)
+      yield* writePolicy({ ...saved.policy, epoch }, evaluation.ruleId);
+    return evaluation;
+  }, sql.withTransaction);
+
+  return { read, save, rearm, evaluate, hasClaudeBillingAttestation };
+};
+
+export const availableRoutingPolicyStore = Effect.serviceOption(SqlClient.SqlClient).pipe(
+  Effect.map(Option.map((sql) => makeRoutingPolicyStore(sql, makeJonesTablePresence(sql)))),
+  Effect.map(Option.getOrUndefined),
+);

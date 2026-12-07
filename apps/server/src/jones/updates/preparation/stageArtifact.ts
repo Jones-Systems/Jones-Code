@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off globalTimers:off
 // Qualified staging of one downloaded artifact. It runs only inside the preparation worker,
 // so extraction, tree hashes and candidate validation never use the serving event loop.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -237,7 +238,9 @@ export async function stageQualifiedArtifact(input: {
   readonly scratchParent: string;
   readonly privateStageHandle?: string;
   readonly signal?: AbortSignal;
-  readonly onNativeEffects?: (phase: "native-effects" | "clean") => Promise<void>;
+  readonly onNativeEffects?: (phase: "native-effects" | "clean", device?: string) => Promise<void>;
+  /** The supervisor admitted this job only after every earlier preparation proved its release. */
+  readonly reclaimOrphanedAttachment?: boolean;
 }): Promise<QualifiedArtifactStage> {
   const { host, signal } = input;
   const options = {
@@ -264,7 +267,7 @@ export async function stageQualifiedArtifact(input: {
   );
   if (binding.dbPath !== (await NodeFSP.realpath(input.dbPath)))
     throw new Error("This qualified staging binding does not match the running database.");
-  await NodeFSP.mkdir(NodePath.join(binding.baseDir, "runtime"), { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(NodePath.join(binding.baseDir, "runtime"), { recursive: true });
   // Scratch removal can fail after the stage is durable; the stage then stands and the leftover
   // is reported instead of failing a valid Download.
   return await withOwnedScratch(input.scratchParent, ".jones-extract-", async (scratch) => {
@@ -275,6 +278,8 @@ export async function stageQualifiedArtifact(input: {
         payloadVerification: "staging",
         baseDir: binding.baseDir,
         beforeAttach: async () => input.onNativeEffects?.("native-effects"),
+        onAttached: async (device) => input.onNativeEffects?.("native-effects", device),
+        ...(input.reclaimOrphanedAttachment === true ? { reclaimOrphanedAttachment: true } : {}),
         onCleanupProved: async () => input.onNativeEffects?.("clean"),
         ...(signal === undefined ? {} : { signal }),
         run: async (command) => {

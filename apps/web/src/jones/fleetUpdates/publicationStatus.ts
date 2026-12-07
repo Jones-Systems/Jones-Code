@@ -120,6 +120,7 @@ export function describePublicationReceipt(
 ): string {
   if (receipt === undefined) return `${label}: host report unknown; not reached yet.`;
   const follower = receipt.follower;
+  const directive = follower?.planDirective;
   const reported =
     follower?.leaderSource == null
       ? "last reported laptop build unknown"
@@ -128,6 +129,12 @@ export function describePublicationReceipt(
             ? "time unknown"
             : formatTime(follower.leaderPublishedAt)
         }`;
+  const directiveSummary =
+    directive === undefined
+      ? "manual review directive retained"
+      : `manual review directive ${receipt.outcome === "unknown" ? "last reported" : "retained"} for ${shortJonesSource(directive.targetSource)}, issued ${formatTime(directive.issuedAt)}`;
+  const directiveNote =
+    directive !== undefined && receipt.outcome !== "directive-held" ? ` · ${directiveSummary}` : "";
   const outcome =
     receipt.outcome === "unknown"
       ? receipt.failure === "unreachable"
@@ -135,7 +142,7 @@ export function describePublicationReceipt(
         : "latest host acknowledgement could not be confirmed"
       : {
           following: "publication acknowledged",
-          "directive-held": "manual review directive retained",
+          "directive-held": directiveSummary,
           "plan-held": "publication waits for this host's plan",
           legacy: "host uses laptop campaigns",
           observed: "host status observed",
@@ -143,8 +150,7 @@ export function describePublicationReceipt(
   const mismatch =
     receipt.outcome !== "unknown" &&
     receipt.outcome !== "plan-held" &&
-    (receipt.outcome !== "directive-held" ||
-      follower?.planDirective?.targetSource !== runningSource) &&
+    (receipt.outcome !== "directive-held" || directive?.targetSource !== runningSource) &&
     runningSource !== undefined &&
     follower?.leaderSource != null &&
     follower.leaderSource !== runningSource
@@ -154,5 +160,5 @@ export function describePublicationReceipt(
     receipt.publicationAcknowledged === true && receipt.outcome === "directive-held"
       ? " · publication acknowledged"
       : "";
-  return `${label}: ${reported}${mismatch}${acknowledged} · ${outcome}.`;
+  return `${label}: ${reported}${mismatch}${acknowledged} · ${outcome}${directiveNote}.`;
 }

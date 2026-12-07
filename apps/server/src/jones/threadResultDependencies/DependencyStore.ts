@@ -454,10 +454,12 @@ export function makeDependencyStore(
     threadId: ThreadId,
     outcome: "dropped" | "withdrawn",
     messageId?: string,
+    /** Why this request ended, when the default text would hide the cause from the requester. */
+    reason?: string,
   ) {
     if (!(yield* available)) return;
     const rows =
-      yield* sql<RequestRow>`UPDATE jones_thread_result_requests SET state = ${outcome}, result_text = ${outcome === "withdrawn" ? "The queued request was withdrawn before delivery." : "The receiver disposed of the request without an explicit answer."}, revision = revision + 1, changed_sequence = ${yield* sequence}, updated_at = ${yield* now}
+      yield* sql<RequestRow>`UPDATE jones_thread_result_requests SET state = ${outcome}, result_text = ${reason ?? (outcome === "withdrawn" ? "The queued request was withdrawn before delivery." : "The receiver disposed of the request without an explicit answer.")}, revision = revision + 1, changed_sequence = ${yield* sequence}, updated_at = ${yield* now}
       WHERE target_thread_id = ${threadId} AND state = 'pending' AND (${messageId ?? null} IS NULL OR message_id = ${messageId ?? null}) RETURNING *`;
     if (rows.length > 0) yield* changed(threadId);
     for (const row of rows) {

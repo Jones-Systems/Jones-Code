@@ -89,6 +89,8 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    * it; adapters use it to refuse native mode choices a user makes beside T3 Code's own.
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
+  /** Server-owned digest of the native login chosen at automatic account admission. */
+  autoAccountDigest: Schema.optionalKey(Schema.String),
   workspace: Schema.optional(ProviderAdapterV2RuntimeWorkspace),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
@@ -943,6 +945,8 @@ export interface ProviderAdapterV2ForkThreadInput {
   readonly sourceProviderThread: OrchestrationV2ProviderThread;
   readonly sourceProviderTurns?: ReadonlyArray<OrchestrationV2ProviderTurn>;
   readonly providerTurnId?: ProviderTurnId;
+  /** The message that started the run `providerTurnId` belongs to. */
+  readonly message?: Pick<OrchestrationV2ConversationMessage, "role" | "text" | "attachments">;
   readonly targetThreadId: ThreadId;
   /** The durable destination when a provider start owns the fork. */
   readonly targetProviderThread?: OrchestrationV2ProviderThread;
@@ -1063,6 +1067,14 @@ export interface ProviderAdapterV2McpSignIn {
     readonly server: string;
     readonly callbackUrl: string;
   }) => Effect.Effect<void, ProviderMcpSignInError | ProviderAdapterV2Error>;
+  /**
+   * Connects a server again in the live session, after T3 signed it in for the gateway. A
+   * provider without it reopens the session instead.
+   */
+  readonly reconnect?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly server: string;
+  }) => Effect.Effect<void, ProviderMcpSignInError | ProviderAdapterV2Error>;
 }
 
 export type ProviderAdapterV2SubagentOutcome = {
@@ -1134,9 +1146,10 @@ export interface ProviderAdapterV2SessionRuntime {
   }) => Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapterV2Error>;
   /** False means the native protocol explicitly does not support history injection. */
   readonly injectHistory?: (
-    input: ProviderAdapterV2HistoricalContext & {
-      readonly providerThread: OrchestrationV2ProviderThread;
-    },
+    input: ProviderAdapterV2HistoricalContext &
+      Partial<Pick<ProviderAdapterV2TurnInput, "runtimePolicy" | "revalidateStartAdmission">> & {
+        readonly providerThread: OrchestrationV2ProviderThread;
+      },
   ) => Effect.Effect<boolean, ProviderAdapterV2Error>;
   readonly startTurn: (
     input: ProviderAdapterV2TurnInput,
@@ -1163,6 +1176,13 @@ export interface ProviderAdapterV2SessionRuntime {
     readonly providerThread: OrchestrationV2ProviderThread;
     readonly modelSelection: ModelSelection;
   }) => Effect.Effect<void, ProviderAdapterV2Error>;
+  readonly applyLiveServiceTier?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+    readonly runId: RunId;
+    readonly attemptId: RunAttemptId;
+    readonly serviceTier: string;
+    readonly configurationRevision: number;
+  }) => Effect.Effect<"confirmed" | "unsupported" | "unconfirmed" | "stale">;
   /** Renames the provider's native session while its process is running; otherwise the next turn does. */
   readonly applyThreadTitle?: (input: {
     readonly providerThread: OrchestrationV2ProviderThread;
@@ -1260,6 +1280,11 @@ export class ProviderAdapterV2 extends Context.Service<
      * skips its own check, which only knows the version from the last status probe.
      */
     readonly checksVersionAtHandshake?: boolean;
+    /**
+     * Completes once the provider instance behind this adapter is torn down (settings change,
+     * disable, removal). Sessions it opened are dead from then on and must not be reused.
+     */
+    readonly retired?: Effect.Effect<void>;
     readonly getCapabilities: () => Effect.Effect<
       OrchestrationV2ProviderCapabilities,
       ProviderAdapterV2Error
@@ -1267,6 +1292,14 @@ export class ProviderAdapterV2 extends Context.Service<
     readonly planSelectionTransition: (
       input: ProviderSelectionTransitionInput,
     ) => Effect.Effect<ProviderSelectionTransitionPlan, ProviderAdapterV2Error>;
+    /**
+     * True when `steerTurn` on the provider thread's running turn would decline this text, so
+     * promoting it can only run it next. Runs inside a command decision, so it must not do I/O.
+     */
+    readonly needsOwnTurn?: (input: {
+      readonly text: string;
+      readonly providerThreadId: ProviderThreadId;
+    }) => Effect.Effect<boolean>;
     readonly openSession: (
       input: ProviderAdapterV2OpenSessionInput,
     ) => Effect.Effect<ProviderAdapterV2SessionRuntime, ProviderAdapterV2Error, Scope.Scope>;

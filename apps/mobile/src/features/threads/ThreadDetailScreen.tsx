@@ -1,3 +1,5 @@
+import { approvalRedirectTarget } from "../../jones/questionAnswer/composerDispatch";
+import type { InputRequestPager } from "../../jones/questionAnswer/requestSelection";
 import { undoSettleThread } from "../../jones/settlementRestore/runtime";
 import { settlementRestoreMenuItems } from "../../jones/settlementRestore/menu";
 import { ChildThreadApprovals } from "./ChildThreadApprovals";
@@ -16,6 +18,7 @@ import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { createMobileThreadVisitTracker } from "../../jones/threadVisits/tracker";
+import { useFocusedRoutedArrivalDwell } from "../../jones/threadVisits/useFocusedRoutedArrivalDwell";
 import { useDescendantApproval } from "../../jones/descendantApproval/useDescendantApproval";
 import { DescendantApprovalCard } from "../../jones/descendantApproval/DescendantApprovalCard";
 import {
@@ -28,6 +31,8 @@ import {
   useThreadReportedModelSelection,
 } from "../../state/entities";
 import { useAppActive } from "../../lib/appState";
+import { MissingWorkspaceCard } from "./ThreadWorkspaceSheet";
+import type { useMissingWorkspace } from "./useThreadWorkspace";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
@@ -85,6 +90,7 @@ import {
   limitRecoveryOwnsSnooze,
   presentPendingBackgroundWork,
   presentProviderGoal,
+  providerGoalControls,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { resolveSubagentPillSegment } from "@t3tools/client-runtime/state/thread-subagents";
 import {
@@ -105,7 +111,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { useGT, useMessages } from "gt-react-native";
+import { useGT, useMessages, plural, part } from "gt-react-native";
 import { m } from "../../i18n/messages";
 import {
   AppState,
@@ -153,6 +159,7 @@ import {
   insertComposerDraftText,
 } from "../../state/use-composer-drafts";
 import { assistantCitationDraftWithinLimit } from "../../lib/composerContext";
+import type { AttachPreviewFile } from "../../lib/mediaActionsSource";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import type { AssistantCitation } from "@t3tools/contracts";
 import { RenderErrorBoundary, RenderFailureView } from "../../components/RenderErrorBoundary";
@@ -195,7 +202,8 @@ import type {
   PendingUserInput,
   ThreadFeedEntry,
   ThreadFeedLatestRun,
-} from "../../lib/threadActivity";
+} from "@t3tools/client-runtime/work-log/thread-feed";
+import { threadFeedEntryMatchesSource } from "@t3tools/client-runtime/work-log/thread-feed";
 import { PendingApprovalCard } from "./PendingApprovalCard";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
@@ -240,6 +248,7 @@ import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useGlobalVoiceInput } from "../voice-input/VoiceInputProvider";
 import type { OrchestrationV2ProviderSession } from "@t3tools/contracts";
 import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input";
+import { McpServerIconsProvider } from "./McpServerIconsContext";
 
 export interface ThreadDetailScreenProps {
   readonly draftMode?: {
@@ -250,6 +259,7 @@ export interface ThreadDetailScreenProps {
       viewportHeight: number,
     ) => React.ReactNode;
     readonly controls: (viewportHeight: number) => React.ReactNode;
+    readonly automaticAccountLabel?: string | undefined;
     readonly editorRef: React.RefObject<ComposerEditorHandle | null>;
     readonly sendBlockedReason: string | null;
     readonly interactionLocked: boolean;
@@ -286,10 +296,13 @@ export interface ThreadDetailScreenProps {
   readonly activePendingApproval: PendingApproval | null;
   readonly activePendingApprovals: ReadonlyArray<PendingApproval>;
   readonly respondingApprovalId: RuntimeRequestId | null;
+  readonly activeApprovalError?: string | undefined;
   readonly activePendingUserInput: PendingUserInput | null;
+  readonly userInputPager?: InputRequestPager | null;
   readonly activePendingUserInputDrafts: Record<string, PendingUserInputDraftAnswer>;
   readonly activePendingUserInputAnswers: Record<string, string | ReadonlyArray<string>> | null;
   readonly respondingUserInputId: RuntimeRequestId | null;
+  readonly activeUserInputError?: string | undefined;
   readonly connectionStateLabel: EnvironmentConnectionPhase;
   readonly historyControls?: ThreadFeedHistoryControls;
   readonly activeThreadBusy: boolean;
@@ -316,11 +329,13 @@ export interface ThreadDetailScreenProps {
   readonly onPickDraftMedia: () => Promise<void>;
   readonly onPickDraftFiles: () => Promise<void>;
   readonly onNativePasteImages: (uris: ReadonlyArray<string>) => Promise<boolean>;
+  readonly onAttachPreviewFile?: AttachPreviewFile;
   readonly onNativePasteText: (paste: ComposerTextPaste) => Promise<void>;
   readonly onRemoveDraftImage: (imageId: string) => void;
   readonly onStopThread: () => void;
   /** Present while the thread's queue is held. */
   readonly onResumeQueue: (() => Promise<void>) | null;
+  readonly missingWorkspace?: ReturnType<typeof useMissingWorkspace>;
   readonly offersSideChat: boolean;
   readonly onSendMessage: (
     followUp?: ActiveTurnComposerAction,
@@ -345,8 +360,8 @@ export interface ThreadDetailScreenProps {
     questionId: string,
     customAnswer: string,
   ) => void;
-  readonly onSubmitUserInput: () => Promise<unknown>;
-  readonly onDismissUserInput: () => Promise<unknown>;
+  readonly onSubmitUserInput: (requestId: RuntimeRequestId) => Promise<unknown>;
+  readonly onDismissUserInput: (requestId: RuntimeRequestId) => Promise<unknown>;
   readonly showContent?: boolean;
 }
 
@@ -635,20 +650,24 @@ function ThreadDetailBody(
     });
     setForceStoppingKey((current) => (current === threadKey ? null : current));
     if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) Dialog.alert(gt("Could not force stop the agent"));
+      if (!isAtomCommandInterrupted(result)) Dialog.alert(gt`Could not force stop the agent`);
       return;
     }
     const others = result.value.sharedWithThreadIds.length;
     if (result.value.outcome === "releasing") {
-      Dialog.alert(gt("Turn stopped; the agent is still shutting down"));
+      Dialog.alert(gt`Turn stopped; the agent is still shutting down`);
     }
     if (result.value.outcome === "shared") {
       Dialog.alert(
-        gt("Turn stopped; the agent process kept running"),
-        gt(
-          "{count, plural, =0 {It is shared with other working threads. Stop those to free it.} one {It is shared with {count} working thread. Stop that thread to free it.} other {It is shared with {count} working threads. Stop those to free it.}}",
+        gt`Turn stopped; the agent process kept running`,
+        gt`${plural(
           { count: others },
-        ),
+          {
+            "=0": "It is shared with other working threads. Stop those to free it.",
+            one: part`It is shared with ${{ count: others }} working thread. Stop that thread to free it.`,
+            other: part`It is shared with ${{ count: others }} working threads. Stop those to free it.`,
+          },
+        )}`,
       );
     }
   };
@@ -789,10 +808,7 @@ function ThreadDetailBody(
     );
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
-      Dialog.alert(
-        gt("Could not update thread"),
-        errorDisplayMessage(error, m) ?? gt("Try again."),
-      );
+      Dialog.alert(gt`Could not update thread`, errorDisplayMessage(error, m) ?? gt`Try again.`);
     }
   };
   const [goalCommandPending, setGoalCommandPending] = useState(false);
@@ -804,8 +820,8 @@ function ThreadDetailBody(
       await props.onSendCommand(command);
     } catch (error) {
       Dialog.alert(
-        gt("Could not update goal"),
-        error instanceof Error ? error.message : gt("Try again."),
+        gt`Could not update goal`,
+        error instanceof Error ? error.message : gt`Try again.`,
       );
     }
     setGoalCommandPending(false);
@@ -838,8 +854,8 @@ function ThreadDetailBody(
         });
       },
       action: {
-        label: statusPending ? gt("Stopping...") : gt("Stop", { $context: "verb, button" }),
-        accessibilityLabel: gt("Stop background work"),
+        label: statusPending ? gt`Stopping...` : gt({ context: "verb, button" })`Stop`,
+        accessibilityLabel: gt`Stop background work`,
         disabled: !props.canOperateThread || statusPending,
         onPress: () => void runStatusAction("stop"),
       },
@@ -849,12 +865,12 @@ function ThreadDetailBody(
     if (contentPresentationKind !== "ready" || !(lifecycleSnoozed || settled || woke)) return null;
     const restoreAvailable = !lifecycleSnoozed && settled && restoreMenuItems.length > 0;
     const actionLabel = lifecycleSnoozed
-      ? gt("Wake now")
+      ? gt`Wake now`
       : restoreAvailable
-        ? gt("Actions")
+        ? gt`Actions`
         : settled
-          ? gt("Un-settle", { $context: "verb, thread action" })
-          : gt("Dismiss");
+          ? gt({ context: "verb, thread action" })`Un-settle`
+          : gt`Dismiss`;
     const wake =
       lifecycleSnoozed &&
       snoozedUntil !== null &&
@@ -867,18 +883,18 @@ function ThreadDetailBody(
       icon: settled && !lifecycleSnoozed ? "checkmark.circle" : "alarm",
       label: lifecycleSnoozed
         ? wake === null
-          ? gt("Snoozed", { $context: "thread state" })
-          : gt("Snoozed, {time} left", { time: wake })
+          ? gt({ context: "thread state" })`Snoozed`
+          : gt`Snoozed, ${{ time: wake }} left`
         : settled
-          ? gt("Settled", { $context: "thread state" })
-          : gt("Woke from snooze"),
+          ? gt({ context: "thread state" })`Settled`
+          : gt`Woke from snooze`,
       action: {
         label: statusPending
           ? lifecycleSnoozed
-            ? gt("Waking...")
+            ? gt`Waking...`
             : settled
-              ? gt("Un-settling...")
-              : gt("Dismissing...")
+              ? gt`Un-settling...`
+              : gt`Dismissing...`
           : actionLabel,
         accessibilityLabel: actionLabel,
         disabled:
@@ -887,13 +903,13 @@ function ThreadDetailBody(
         onPress: () => {
           if (restoreAvailable) {
             Dialog.alert(
-              gt("Settled thread"),
-              gt("Undo settle restores the position saved by the server."),
+              gt`Settled thread`,
+              gt`Undo settle restores the position saved by the server.`,
               [
-                { text: gt("Cancel"), style: "cancel" },
-                { text: gt("Undo settle"), onPress: () => void runUndoSettle() },
+                { text: gt`Cancel`, style: "cancel" },
+                { text: gt`Undo settle`, onPress: () => void runUndoSettle() },
                 {
-                  text: gt("Un-settle", { $context: "verb, thread action" }),
+                  text: gt({ context: "verb, thread action" })`Un-settle`,
                   onPress: () => void runStatusAction("unsettle"),
                 },
               ],
@@ -925,23 +941,19 @@ function ThreadDetailBody(
       return {
         kind: "stop",
         unresponsive,
-        label: unresponsive ? gt("Not responding to Stop") : gt("Stopping…"),
+        label: unresponsive ? gt`Not responding to Stop` : gt`Stopping…`,
         action:
           unresponsive && canForceStop
             ? {
                 label:
-                  forceStoppingKey === selectedThreadKey
-                    ? gt("Force stopping...")
-                    : gt("Force stop"),
-                accessibilityLabel: gt("Force stop the agent"),
+                  forceStoppingKey === selectedThreadKey ? gt`Force stopping...` : gt`Force stop`,
+                accessibilityLabel: gt`Force stop the agent`,
                 disabled: forceStoppingKey === selectedThreadKey,
                 onPress: () =>
                   Dialog.confirm({
-                    title: gt("Force stop the agent?"),
-                    message: gt(
-                      "It has not answered Stop. Force stop ends the turn and kills the agent's processes, unless other working threads share them.",
-                    ),
-                    confirmText: gt("Force stop"),
+                    title: gt`Force stop the agent?`,
+                    message: gt`It has not answered Stop. Force stop ends the turn and kills the agent's processes, unless other working threads share them.`,
+                    confirmText: gt`Force stop`,
                     destructive: true,
                     onConfirm: () => void forceStop(runStop.runId),
                   }),
@@ -955,7 +967,7 @@ function ThreadDetailBody(
     if (props.creationState?.kind === "preparing") {
       // The feed shows worktree setup in place, so only a plain start needs the pill.
       if (props.worktreeSetup || props.creationState.preparingWorktree) return null;
-      return { kind: "preparing", label: gt("Starting…") };
+      return { kind: "preparing", label: gt`Starting…` };
     }
     if (props.creationState?.kind === "failed") {
       return null;
@@ -964,8 +976,10 @@ function ThreadDetailBody(
     if (childInput && contentPresentationKind === "ready") {
       return {
         kind: "child-input",
-        label: childThreadInputsTitle(floatingChildThreadInputs),
-        accessibilityLabel: `Open ${childInput.hasPendingApprovals ? "approval" : "question"} from ${childInput.title}`,
+        label: childThreadInputsTitle(floatingChildThreadInputs, messages),
+        accessibilityLabel: childInput.hasPendingApprovals
+          ? gt`Open approval from ${{ title: childInput.title }}`
+          : gt`Open question from ${{ title: childInput.title }}`,
         onPress: () => {
           Keyboard.dismiss();
           openLinkedThread({ environmentId: childInput.environmentId, threadId: childInput.id });
@@ -974,9 +988,13 @@ function ThreadDetailBody(
     }
     if (props.selectedThread.goal !== null && contentPresentationKind === "ready") {
       const goal = presentProviderGoal(props.selectedThread.goal, false, messages);
-      const goalDriver = props.serverConfig?.providers.find(
-        (provider) => provider.instanceId === props.selectedThread.modelSelection.instanceId,
-      )?.driver;
+      const goalControls = providerGoalControls({
+        goal: props.selectedThread.goal,
+        driver: props.serverConfig?.providers.find(
+          (provider) => provider.instanceId === props.selectedThread.modelSelection.instanceId,
+        )?.driver,
+        busy: props.activeThreadBusy,
+      });
       const goalAction = (
         label: string,
         accessibilityLabel: string,
@@ -987,22 +1005,16 @@ function ThreadDetailBody(
         disabled: !props.canOperateThread || goalCommandPending,
         onPress: () => void runGoalCommand(command),
       });
-      // The server rejects Antigravity goal controls and Claude resume. Resume would stop
-      // unrelated work, so it waits for the thread to go idle.
-      const goalActions =
-        goalDriver === "antigravity"
-          ? []
-          : [
-              ...(goal.canResume && goalDriver !== "claudeAgent" && !props.activeThreadBusy
-                ? [goalAction(gt("Resume"), gt("Resume goal"), "/goal resume")]
-                : []),
-              goalAction(gt("Clear"), gt("Clear goal"), "/goal clear"),
-            ];
       return {
         kind: "goal",
         label: goal.title,
         accessibilityLabel: `${goal.title}: ${goal.objective}`,
-        actions: goalActions,
+        actions: [
+          ...(goalControls.canResume
+            ? [goalAction(gt`Resume`, gt`Resume goal`, "/goal resume")]
+            : []),
+          ...(goalControls.canClear ? [goalAction(gt`Clear`, gt`Clear goal`, "/goal clear")] : []),
+        ],
       };
     }
     if (extensionStatus !== null && contentPresentationKind === "ready") {
@@ -1025,18 +1037,22 @@ function ThreadDetailBody(
   );
   const jumpMessageLoaded =
     jumpMessageId !== null &&
-    selectedThreadFeed.some((entry) => entry.type === "message" && entry.id === jumpMessageId);
+    selectedThreadFeed.some((entry) => threadFeedEntryMatchesSource(entry, jumpMessageId));
   const historyForJump = props.historyControls;
   // History down to the message in one request; another page if it is not
   // there yet.
   const loadEarlierForJump = useEffectEvent(() => {
     if (jumpMessageId !== null) historyForJump?.onLoadThrough(jumpMessageId);
   });
+  // A message the feed lacks is above its top or in a gap an earlier jump left.
+  const jumpHistoryUnloaded =
+    historyForJump !== undefined &&
+    (historyForJump.hasMoreHistory || historyForJump.gaps.length > 0);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- requests earlier history from the server until the jump target message loads, or ends the jump
   useEffect(() => {
     if (jumpMessageId === null || jumpMessageLoaded || contentPresentationKind !== "ready") return;
     if (historyForJump?.loading) return;
-    if (!historyForJump?.hasMoreHistory || historyForJump.error !== null) {
+    if (!jumpHistoryUnloaded || historyForJump?.error !== null) {
       finishThreadMessageJump(selectedThreadKey);
       return;
     }
@@ -1044,8 +1060,8 @@ function ThreadDetailBody(
   }, [
     contentPresentationKind,
     historyForJump?.error,
-    historyForJump?.hasMoreHistory,
     historyForJump?.loading,
+    jumpHistoryUnloaded,
     jumpMessageId,
     jumpMessageLoaded,
     selectedThreadKey,
@@ -1081,6 +1097,14 @@ function ThreadDetailBody(
   } | null>(null);
   const activeUserInputRequestId = props.activePendingUserInput?.requestId ?? null;
   const questionInFlow = Platform.OS === "android" && activeUserInputRequestId !== null;
+  const stackPendingRequests =
+    descendantApproval.state !== null ||
+    (activeUserInputRequestId !== null && props.activePendingApproval !== null);
+  const redirectApproval = approvalRedirectTarget(
+    props.activePendingApprovals,
+    activeUserInputRequestId !== null,
+  );
+  const redirectsApproval = redirectApproval !== null;
   const composerSlotHidden =
     props.creationState?.kind === "failed" ||
     threadHandoffClosesComposer(props.selectedThread.handoff);
@@ -1195,7 +1219,7 @@ function ThreadDetailBody(
     maxHeight: pendingUserInputMaxHeight.value + questionBottomInset,
     flexGrow: 0,
   }));
-  // Questions overlay the composer on iOS; an approval sits above it, so it gives up its height.
+  // A standalone approval scrolls within the space above the composer.
   const approvalHeightStyle = useAnimatedStyle(() => ({
     maxHeight: derivePendingUserInputMaxHeight({
       windowHeight: screenAreaHeight,
@@ -1210,6 +1234,7 @@ function ThreadDetailBody(
       canOperateThread={props.canOperateThread}
       approval={props.activePendingApproval}
       respondingApprovalId={props.respondingApprovalId}
+      responseError={props.activeApprovalError}
       onRespond={props.onRespondToApproval}
     />
   ) : null;
@@ -1279,7 +1304,7 @@ function ThreadDetailBody(
     [floatingCoverageTarget],
   );
   const userInputCoverageApplies =
-    Platform.OS === "ios" && activeUserInputRequestId !== null && descendantApproval.state === null;
+    Platform.OS === "ios" && activeUserInputRequestId !== null && !stackPendingRequests;
   const questionStatusSpace = useAnimatedStyle(() => ({ height: floatingControlCoverage.value }));
   const combinedContentInsetEndAdjustment = useSharedValue(estimatedOverlayHeight);
   useAnimatedReaction(
@@ -1339,22 +1364,14 @@ function ThreadDetailBody(
   };
   const showContent = props.showContent ?? true;
   const focused = useIsFocused();
-  const [appActive, setAppActive] = useState(AppState.currentState === "active");
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe read dwell ownership to native app visibility.
-  useEffect(() => {
-    const subscription = AppState.addEventListener("change", (state) =>
-      setAppActive(state === "active"),
-    );
-    return () => subscription.remove();
-  }, []);
+  const appActive = useAppActive();
+  const threadRef = props.draftMode
+    ? null
+    : { environmentId: props.environmentId, threadId: props.selectedThread.id };
+  const threadVisible = showContent && focused && appActive;
   // Showing the thread counts as viewing it, before its live shell arrives too.
-  useAtomMount(
-    threadVisitTracker(
-      showContent && focused && appActive && !props.draftMode
-        ? { environmentId: props.environmentId, threadId: props.selectedThread.id }
-        : null,
-    ),
-  );
+  useAtomMount(threadVisitTracker(threadVisible ? threadRef : null));
+  useFocusedRoutedArrivalDwell(threadRef, showContent && focused);
   const layoutVariant = props.layoutVariant ?? "compact";
   const isSplitLayout = layoutVariant !== "compact";
   const contentMaxWidth =
@@ -1424,39 +1441,37 @@ function ThreadDetailBody(
     // Runs only once the send path has validated the draft and is about to deliver it, so an
     // empty submit, a queued-message edit, or `/feedback` leaves approvals alone.
     const approvalsToDecline = props.activePendingApprovals;
-    const declineBeforeDispatch =
-      approvalsToDecline.length > 0 && props.activePendingUserInput === null
-        ? async (text: string, hasAttachmentsOrContext: boolean) => {
-            if (scope.aborted || stillSendable?.() === false || props.respondingApprovalId !== null)
+    const declineBeforeDispatch = redirectApproval
+      ? async (text: string, hasAttachmentsOrContext: boolean) => {
+          if (scope.aborted || stillSendable?.() === false || props.respondingApprovalId !== null)
+            return false;
+          if (redirectApproval.supportsFeedback) {
+            if (hasAttachmentsOrContext) {
+              Dialog.alert(
+                gt`Approval feedback`,
+                gt`Send approval feedback without attachments or added context.`,
+              );
               return false;
-            const feedbackTarget = approvalsToDecline[0];
-            if (feedbackTarget?.supportsFeedback) {
-              if (hasAttachmentsOrContext) {
-                Dialog.alert(
-                  gt("Approval feedback"),
-                  gt("Send approval feedback without attachments or added context."),
-                );
-                return false;
-              }
-              return (await sendApprovalFeedback(feedbackTarget, text, props.onRespondToApproval))
-                ? ("responded" as const)
-                : false;
             }
-            return (
-              props.respondingApprovalId === null &&
-              (await declinePendingApprovals(approvalsToDecline, props.onRespondToApproval)) &&
-              !scope.aborted &&
-              // A draft edited or pasted into during the decline isn't what the user sent.
-              stillSendable?.() !== false &&
-              // An approval that arrived during the decline would block the redirect; the draft
-              // stays so the next send declines it too.
-              !currentPendingApprovals().some(
-                (approval) =>
-                  !approvalsToDecline.some((declined) => declined.requestId === approval.requestId),
-              )
-            );
+            return (await sendApprovalFeedback(redirectApproval, text, props.onRespondToApproval))
+              ? ("responded" as const)
+              : false;
           }
-        : undefined;
+          return (
+            props.respondingApprovalId === null &&
+            (await declinePendingApprovals(approvalsToDecline, props.onRespondToApproval)) &&
+            !scope.aborted &&
+            // A draft edited or pasted into during the decline isn't what the user sent.
+            stillSendable?.() !== false &&
+            // An approval that arrived during the decline would block the redirect; the draft
+            // stays so the next send declines it too.
+            !currentPendingApprovals().some(
+              (approval) =>
+                !approvalsToDecline.some((declined) => declined.requestId === approval.requestId),
+            )
+          );
+        }
+      : undefined;
     let dismissingKeyboard = false;
     const messageId = await props.onSendMessage(followUp, declineBeforeDispatch, () => {
       if (
@@ -1513,8 +1528,8 @@ function ThreadDetailBody(
     if (AsyncResult.isFailure(edited)) {
       const error = squashAtomCommandFailure(edited);
       Dialog.alert(
-        gt("Could not edit message"),
-        errorDisplayMessage(error, m) ?? gt("Please try again."),
+        gt`Could not edit message`,
+        errorDisplayMessage(error, m) ?? gt`Please try again.`,
       );
       return;
     }
@@ -1549,10 +1564,8 @@ function ThreadDetailBody(
     const text = target.text.slice(0, target.start) + value + target.text.slice(target.end);
     if (!assistantCitationDraftWithinLimit(text)) {
       Dialog.alert(
-        gt("Could not add quote"),
-        gt(
-          "This quote would make the message too long to send. Shorten the draft or select less text.",
-        ),
+        gt`Could not add quote`,
+        gt`This quote would make the message too long to send. Shorten the draft or select less text.`,
       );
       return;
     }
@@ -1644,68 +1657,87 @@ function ThreadDetailBody(
             renderFallback={(fallback) => (
               <RenderFailureView
                 {...fallback}
-                title={gt("The conversation couldn't be displayed")}
+                title={gt`The conversation couldn't be displayed`}
                 bottomInset={estimatedOverlayHeight}
               />
             )}
           >
             <WorkspaceMutationIdProvider threadRef={props.selectedThreadDetailRef}>
               <ColumnWidth width={columnWidth}>
-                <ThreadFeed
-                  toolCallVisibility={toolCallVisibility}
-                  environmentId={props.environmentId}
-                  threadId={props.selectedThread.id}
-                  detailRef={props.selectedThreadDetailRef}
-                  workspaceRoot={props.threadCwd}
-                  feed={props.selectedThreadFeed}
-                  pendingHandoff={props.pendingHandoff}
-                  statusLines={statusLines}
-                  worktreeSetup={props.worktreeSetup}
-                  preparingWorktree={
-                    props.creationState?.kind === "preparing" &&
-                    props.creationState.preparingWorktree &&
-                    !props.worktreeSetup
-                  }
-                  queuedMessages={props.queuedMessages}
-                  dispatchingMessageId={props.dispatchingMessageId}
-                  // A native subagent has no composer to edit a pending message in;
-                  // Cancel on the edit banner would discard it.
-                  onEditPendingMessage={
-                    isProviderSubagent || pendingMessageEditBlocked
-                      ? null
-                      : handleEditPendingMessage
-                  }
-                  contentPresentation={props.contentPresentation}
-                  threadTitle={props.selectedThread.title}
-                  latestRun={props.activityRun}
-                  activeWorkStartedAt={props.activeWorkStartedAt}
-                  runlessWorkActive={props.runlessWorkActive ?? false}
-                  listRef={listRef}
-                  freeze={freeze}
-                  anchorMessageId={anchorMessageId}
-                  jumpToMessageId={jumpMessageLoaded ? jumpMessageId : null}
-                  onJumpedToMessage={() => finishThreadMessageJump(selectedThreadKey)}
-                  contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
-                  keyboardOffset={composerKeyboardOffset}
-                  sendingWithKeyboard={sendingWithKeyboard}
-                  fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
-                  contentBottomInset={
-                    questionInFlow
-                      ? 0
-                      : estimatedOverlayHeight +
-                        (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP)
-                  }
-                  contentMaxWidth={contentMaxWidth}
-                  historyControls={props.historyControls}
-                  contentSideInsets={deriveContentSideInsets(nativeMetrics)}
-                  layoutVariant={layoutVariant}
-                  usesAutomaticContentInsets={props.usesAutomaticContentInsets}
-                  onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
-                  onIsAtEndChange={setIsAtEnd}
-                  skills={selectedProviderSkills}
-                  onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
-                  onUseArtifactTemplate={handleUseArtifactTemplate}
-                />
+                <McpServerIconsProvider environmentId={props.environmentId}>
+                  <ThreadFeed
+                    toolCallVisibility={toolCallVisibility}
+                    environmentId={props.environmentId}
+                    threadId={props.selectedThread.id}
+                    detailRef={props.selectedThreadDetailRef}
+                    workspaceRoot={props.threadCwd}
+                    feed={props.selectedThreadFeed}
+                    pendingHandoff={props.pendingHandoff}
+                    statusLines={statusLines}
+                    footer={
+                      props.missingWorkspace ? (
+                        <MissingWorkspaceCard
+                          thread={props.selectedThread}
+                          workspace={props.missingWorkspace}
+                        />
+                      ) : null
+                    }
+                    worktreeSetup={props.worktreeSetup}
+                    preparingWorktree={
+                      props.creationState?.kind === "preparing" &&
+                      props.creationState.preparingWorktree &&
+                      !props.worktreeSetup
+                    }
+                    queuedMessages={props.queuedMessages}
+                    dispatchingMessageId={props.dispatchingMessageId}
+                    // A native subagent has no composer to edit a pending message in;
+                    // Cancel on the edit banner would discard it.
+                    onEditPendingMessage={
+                      isProviderSubagent || pendingMessageEditBlocked
+                        ? null
+                        : handleEditPendingMessage
+                    }
+                    contentPresentation={props.contentPresentation}
+                    threadTitle={props.selectedThread.title}
+                    latestRun={props.activityRun}
+                    activeWorkStartedAt={props.activeWorkStartedAt}
+                    runlessWorkActive={props.runlessWorkActive ?? false}
+                    listRef={listRef}
+                    freeze={freeze}
+                    anchorMessageId={anchorMessageId}
+                    jumpToMessageId={jumpMessageLoaded ? jumpMessageId : null}
+                    onJumpedToMessage={() => finishThreadMessageJump(selectedThreadKey)}
+                    contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
+                    keyboardOffset={composerKeyboardOffset}
+                    sendingWithKeyboard={sendingWithKeyboard}
+                    fitShortFeedToViewport={questionInFlow && !isKeyboardVisible}
+                    contentBottomInset={
+                      questionInFlow
+                        ? 0
+                        : estimatedOverlayHeight +
+                          (showFloatingStatus ? FLOATING_WORKING_CONTROL_COVERAGE : FEED_END_GAP)
+                    }
+                    contentMaxWidth={contentMaxWidth}
+                    historyControls={props.historyControls}
+                    contentSideInsets={deriveContentSideInsets(nativeMetrics)}
+                    layoutVariant={layoutVariant}
+                    usesAutomaticContentInsets={props.usesAutomaticContentInsets}
+                    onHeaderMaterialVisibilityChange={props.onHeaderMaterialVisibilityChange}
+                    onIsAtEndChange={setIsAtEnd}
+                    skills={selectedProviderSkills}
+                    onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
+                    onAttachPreviewFile={
+                      props.canOperateThread &&
+                      !isProviderSubagent &&
+                      !composerSlotHidden &&
+                      !props.isSavingQueuedEdit &&
+                      props.composerDraftKey !== null
+                        ? props.onAttachPreviewFile
+                        : undefined
+                    }
+                    onUseArtifactTemplate={handleUseArtifactTemplate}
+                  />
+                </McpServerIconsProvider>
               </ColumnWidth>
             </WorkspaceMutationIdProvider>
           </RenderErrorBoundary>
@@ -1960,7 +1992,7 @@ function ThreadDetailBody(
                         exiting={FadeOut.duration(140)}
                       >
                         <PendingApprovalStack
-                          enabled={descendantApproval.state !== null}
+                          enabled={stackPendingRequests}
                           maxHeight={pendingApprovalStackMaxHeight}
                         >
                           {descendantApproval.state ? (
@@ -1972,7 +2004,7 @@ function ThreadDetailBody(
                             />
                           ) : null}
                           {props.activePendingApproval ? (
-                            descendantApproval.state !== null ? (
+                            stackPendingRequests ? (
                               pendingApprovalCard
                             ) : (
                               // The stack scrolls when a descendant approval is also pending; alone,
@@ -1994,9 +2026,10 @@ function ThreadDetailBody(
                               workspaceRoot={props.threadCwd}
                               canOperateThread={props.canOperateThread}
                               pendingUserInput={props.activePendingUserInput}
+                              pager={props.userInputPager ?? null}
                               maxHeight={pendingUserInputMaxHeight}
                               collapsed={userInputCollapsed}
-                              expandedInFlow={descendantApproval.state !== null}
+                              expandedInFlow={stackPendingRequests}
                               onToggleCollapsed={handleToggleUserInputCollapsed}
                               onStopThread={props.onStopThread}
                               cardProgress={userInputCardProgress}
@@ -2005,6 +2038,7 @@ function ThreadDetailBody(
                               drafts={props.activePendingUserInputDrafts}
                               answers={props.activePendingUserInputAnswers}
                               respondingUserInputId={props.respondingUserInputId}
+                              responseError={props.activeUserInputError}
                               onSelectOption={props.onSelectUserInputOption}
                               onChangeCustomAnswer={props.onChangeUserInputCustomAnswer}
                               onSubmit={props.onSubmitUserInput}
@@ -2066,15 +2100,16 @@ function ThreadDetailBody(
                     <>
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}
+                        automaticAccountLabel={props.draftMode?.automaticAccountLabel}
                         canOperateThread={props.canOperateThread}
                         reportedModelSelection={reportedModelSelection}
                         editorRef={composerEditorRef}
                         placeholder={
-                          props.activePendingApproval
-                            ? props.activePendingApproval.supportsFeedback
-                              ? gt("Send feedback to decline this request")
-                              : gt("Send a message to decline and redirect the agent")
-                            : gt("Ask anything")
+                          redirectApproval
+                            ? redirectApproval.supportsFeedback
+                              ? gt`Send feedback to decline this request`
+                              : gt`Send a message to decline and redirect the agent`
+                            : gt`Ask anything`
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}
@@ -2101,10 +2136,7 @@ function ThreadDetailBody(
                         serverConfig={props.serverConfig}
                         queueCount={props.selectedThreadQueueCount}
                         activeThreadBusy={props.activeThreadBusy}
-                        redirectsApproval={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
-                        }
+                        redirectsApproval={redirectsApproval}
                         canStopThread={props.canStopThread}
                         environmentId={props.environmentId}
                         projectCwd={props.threadCwd ?? props.projectWorkspaceRoot}
@@ -2112,19 +2144,16 @@ function ThreadDetailBody(
                         sendBlockedReason={
                           props.draftMode
                             ? props.draftMode.sendBlockedReason
-                            : props.creationState?.kind === "preparing" &&
-                                !props.creationState.serverOwned
-                              ? gt("Starting the task…")
-                              : null
+                            : props.missingWorkspace && props.queuedRunEdit === null
+                              ? gt`Workspace folder missing`
+                              : props.creationState?.kind === "preparing" &&
+                                  !props.creationState.serverOwned
+                                ? gt`Starting the task…`
+                                : null
                         }
                         interactionLocked={props.draftMode?.interactionLocked}
                         draftKey={props.composerDraftKey ?? undefined}
-                        followUpBehavior={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
-                            ? "steer"
-                            : props.followUpBehavior
-                        }
+                        followUpBehavior={redirectsApproval ? "steer" : props.followUpBehavior}
                         canSteerActiveTurn={props.canSteerActiveTurn}
                         hidden={composerSlotHidden}
                         queuedEdit={

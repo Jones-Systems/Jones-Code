@@ -1,0 +1,87 @@
+import { EnvironmentId, ProjectId, ThreadId, type DispatcherSlotState } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import { dispatcherHostOrder, resolveDispatcherHost } from "./dispatcherFailover";
+
+const laptop = EnvironmentId.make("laptop");
+const mini = EnvironmentId.make("mini");
+const vps = EnvironmentId.make("vps");
+const testServer = EnvironmentId.make("test-server");
+const miniThread = ThreadId.make("mini-dispatcher");
+const laptopThread = ThreadId.make("laptop-dispatcher");
+const slot = (
+  threadId: ThreadId,
+  status: DispatcherSlotState["status"] = "ready",
+): DispatcherSlotState => ({
+  slot: "primary",
+  revision: 1,
+  status,
+  binding: {
+    threadId,
+    projectId: ProjectId.make("fixture"),
+    threadCreatedAt: "2026-01-01",
+    updatedAt: "2026-01-01",
+  },
+  previousThreadId: null,
+  modelSummary: null,
+});
+
+describe("Dispatcher failover", () => {
+  it("selects the next reachable server in the saved order and returns to the primary", () => {
+    const order = dispatcherHostOrder([laptop, mini, vps, testServer], undefined, [vps, laptop]);
+    const preferred = {
+      environmentId: laptop,
+      reachable: false,
+      supported: true,
+      slot: slot(laptopThread),
+    };
+    const alternate = {
+      environmentId: mini,
+      reachable: true,
+      supported: true,
+      slot: slot(miniThread, "routing"),
+    };
+    expect(order).toEqual([laptop, mini, vps, testServer]);
+    expect(resolveDispatcherHost([alternate, preferred], order, undefined).target).toEqual({
+      environmentId: mini,
+      threadId: miniThread,
+    });
+    expect(
+      resolveDispatcherHost([alternate, { ...preferred, reachable: true }], order, undefined)
+        .target,
+    ).toEqual({
+      environmentId: laptop,
+      threadId: laptopThread,
+    });
+  });
+
+  it("uses the local preference only for a connected server known to predate slots", () => {
+    const legacy = { environmentId: laptop, threadId: laptopThread };
+    const host = { environmentId: laptop, reachable: true, supported: false };
+    const order = dispatcherHostOrder(undefined, legacy.environmentId, [mini, laptop]);
+    expect(resolveDispatcherHost([host], order, legacy).target).toEqual(legacy);
+    expect(
+      resolveDispatcherHost([{ ...host, supported: undefined }], order, legacy).target,
+    ).toBeNull();
+    expect(resolveDispatcherHost([{ ...host, supported: true }], order, legacy).target).toBeNull();
+  });
+
+  it("follows a server-side rotation and offers setup for a failed binding", () => {
+    const preferred = {
+      environmentId: laptop,
+      reachable: true,
+      supported: true,
+      slot: slot(laptopThread, "needs_reset"),
+    };
+    const order = [laptop, mini];
+    expect(resolveDispatcherHost([preferred], order, undefined)).toEqual({
+      target: null,
+      setupEnvironmentId: laptop,
+    });
+    const nextThread = ThreadId.make("rotated-dispatcher");
+    const rotated = { ...slot(nextThread), revision: 2, previousThreadId: laptopThread };
+    expect(
+      resolveDispatcherHost([{ ...preferred, slot: rotated }], order, undefined).target?.threadId,
+    ).toBe(nextThread);
+  });
+});

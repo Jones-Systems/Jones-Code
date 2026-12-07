@@ -40,7 +40,9 @@ The [host-status companion entry](host-status.md) covers telemetry continuity
 across thread, draft, panel and Settings navigation, with focused runtime evidence.
 
 The desktop sidebar's [Install status](../user/updating.md#install-status)
-opens from the update pill and offers All and single-device views. In the
+opens from the update pill and offers All and single-device views. Its expand
+button opens the same plan at `/install-status`, a utility route that hides the
+sidebar panel and returns to the last thread. In the
 isolated [install renderer fixture](../../apps/web/jones-install-fixture.html),
 choose **Show manual install recovery**, switch to a device and back, then use
 **I installed manually**. The stale plan closes and **Last update** retains the

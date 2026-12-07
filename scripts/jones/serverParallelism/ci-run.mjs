@@ -8,7 +8,21 @@ import * as NodePath from "node:path";
 import * as NodeModule from "node:module";
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
-import { qualificationDecision, nativeBlockMatrixDecision } from "./qualificationResult.mjs";
+import {
+  aggregateQualification,
+  commandsSucceeded,
+  nativeBlockMatrixDecision,
+  outcomePredicate,
+  qualificationDecision,
+  requiredNativePredicates,
+} from "./qualificationResult.mjs";
+import {
+  calibrationGatingPredicates,
+  calibrationMatrix,
+  calibrationMatrixBaselines,
+  interpretCandidatePredicates,
+  scoreCalibration,
+} from "./calibration.mjs";
 const [output, installedRoot, scope = "full", priorDirectory] = process.argv.slice(2);
 const diagnosticModes =
   scope === "observer-cadence"
@@ -20,6 +34,8 @@ const diagnosticModes =
         : [];
 const diagnosticScope = diagnosticModes.length > 0;
 const writerTiming = scope === "writer-timing";
+// A/A matrix only: six unchanged baselines per profile, every ordered pairing scored.
+const calibrationScope = scope === "calibration";
 if (
   diagnosticScope &&
   (HostProcess.Platform.defaultValue() !== (scope === "observer-cadence" ? "darwin" : "linux") ||
@@ -33,7 +49,18 @@ if (
     process.env.GITHUB_EVENT_NAME !== "workflow_dispatch")
 )
   throw new Error("Writer timing requires an explicitly dispatched Linux job");
-if (!writerTiming && !diagnosticScope && !["full", "source-evidence"].includes(scope))
+if (
+  calibrationScope &&
+  (HostProcess.Platform.defaultValue() !== "linux" ||
+    process.env.GITHUB_EVENT_NAME !== "workflow_dispatch")
+)
+  throw new Error("Calibration requires an explicitly dispatched Linux job");
+if (
+  !writerTiming &&
+  !diagnosticScope &&
+  !calibrationScope &&
+  !["full", "source-evidence"].includes(scope)
+)
   throw new Error("Unknown qualification scope");
 if (!NodePath.isAbsolute(output ?? "") || !NodePath.isAbsolute(installedRoot ?? ""))
   throw new Error("ci-run.mjs <absolute reports directory> <absolute extracted archive directory>");
@@ -55,10 +82,15 @@ const env = {
 };
 const blockReceipts = [],
   blockExpected = [];
+const profiles = ["laptop", "vps"];
+const forms = scope === "full" ? ["source", "bundle", "electron", "sea"] : ["source"];
 const results = [],
   reports = [],
-  predicates = {};
+  predicates = {},
+  calibrationScores = {},
+  calibrationMatrices = [];
 let diagnosticComplete = false;
+let deterministicSucceeded = false;
 let active,
   cancelled = false,
   admissionClosed = false;
@@ -147,9 +179,11 @@ async function report(name, path) {
       path,
       outcome: value.outcome ?? "unknown",
       cleanupProved: value.cleanupProved ?? null,
+      ...(value.informationalPredicates
+        ? { informationalPredicates: value.informationalPredicates }
+        : {}),
     });
-    predicates[name] =
-      value.outcome === "passed" ? true : value.outcome === "failed" ? false : "unknown";
+    predicates[name] = outcomePredicate(value.outcome);
   } catch (cause) {
     reports.push({ name, path, outcome: "unknown", error: String(cause) });
     predicates[name] = "unknown";
@@ -160,8 +194,14 @@ async function report(name, path) {
       name,
     );
 }
-async function runBaseline(profile, mode) {
-  const name = mode === "bounded-churn" ? `baseline-bounded-${profile}` : `baseline-${profile}`;
+async function runBaseline(profile, mode, index) {
+  // A calibration run is an unchanged baseline; only its name and its use differ.
+  const name =
+    mode === "bounded-churn"
+      ? `baseline-bounded-${profile}`
+      : mode === "calibration"
+        ? `baseline-calibration-${profile}${index === undefined ? "" : `-${index}`}`
+        : `baseline-${profile}`;
   const baseline = NodePath.join(output, `${name}.json`);
   await node(
     name,
@@ -172,7 +212,7 @@ async function runBaseline(profile, mode) {
       "scripts/jones/serverParallelism/baseline.mjs",
       baseline,
       profile,
-      ...(mode ? [mode] : []),
+      ...(mode === "bounded-churn" ? [mode] : []),
     ],
     writerTiming ? { JONES_SP_WRITER_TRACE: NodePath.join(output, "writer-baseline.json") } : {},
   );
@@ -180,6 +220,10 @@ async function runBaseline(profile, mode) {
     const original = await NodeFSP.readFile(baseline, "utf8"),
       value = JSON.parse(original),
       result = results.at(-1);
+    const samplerRequested = env.JONES_SP_MAC_RESOURCE_SAMPLER === "1";
+    const samplerExit = value.observer?.exit;
+    const samplerSucceeded =
+      !samplerRequested || (samplerExit?.code === 0 && samplerExit.signal === null);
     await NodeFSP.writeFile(NodePath.join(output, `${name}.initial.json`), original, {
       flag: "wx",
       mode: 0o600,
@@ -187,6 +231,8 @@ async function runBaseline(profile, mode) {
     let cleanupProved = false,
       cleanupError;
     try {
+      if (samplerRequested && samplerExit?.capturedExit !== true)
+        throw new Error("Unproved macOS baseline resource sampler exit");
       const parent = await NodeFSP.realpath(process.env.TMPDIR),
         scratch = value.scratch;
       if (
@@ -216,7 +262,9 @@ async function runBaseline(profile, mode) {
           cleanupProved,
           ...(cleanupError ? { cleanupError } : {}),
           outcome:
-            result.code === 0 && value.outcome === "passed" && cleanupProved ? "passed" : "failed",
+            result.code === 0 && value.outcome === "passed" && cleanupProved && samplerSucceeded
+              ? "passed"
+              : "failed",
         },
         null,
         2,
@@ -231,6 +279,71 @@ async function runBaseline(profile, mode) {
   }
   await report(name, baseline);
   return baseline;
+}
+
+// Score the second baseline as the candidate against the first. The gate result
+// joins the aggregate; the report itself is ineligible calibration evidence.
+async function calibrate(profile, referencePath, calibrationPath) {
+  const name = `calibration-${profile}`,
+    path = NodePath.join(output, `${name}.json`);
+  let score;
+  try {
+    const [reference, calibration] = await Promise.all(
+      [referencePath, calibrationPath].map(async (file) =>
+        JSON.parse(await NodeFSP.readFile(file, "utf8")),
+      ),
+    );
+    score = scoreCalibration(reference, calibration, { profile, source });
+  } catch (cause) {
+    score = { eligible: false, profile, gate: "unknown", error: String(cause) };
+  }
+  calibrationScores[profile] = score;
+  await NodeFSP.writeFile(path, JSON.stringify(score, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  reports.push({
+    name,
+    path,
+    eligible: false,
+    outcome: score.gate === true ? "passed" : score.gate === false ? "failed" : "unknown",
+  });
+  predicates[`aaCalibration-${profile}`] = score.gate;
+}
+
+// Reads the candidate report beside its run's A/A score. A comparative result
+// whose comparator failed A/A is inconclusive, not a pass or a regression. The
+// report-only fields carry owner decisions D1-D3 without changing any gate.
+async function interpretNative(name, path, profile) {
+  const entry = reports.findLast((value) => value.name === name);
+  if (!entry || entry.error !== undefined) return;
+  try {
+    const value = JSON.parse(await NodeFSP.readFile(path, "utf8"));
+    if (!value.predicates) return;
+    const interpreted = interpretCandidatePredicates(value.predicates, calibrationScores[profile]);
+    const decision = qualificationDecision(interpreted.predicates, requiredNativePredicates);
+    const absolute = Object.fromEntries(
+      Object.entries(value.predicates).filter(
+        ([predicate]) => !calibrationGatingPredicates.includes(predicate),
+      ),
+    );
+    entry.interpretation = {
+      outcome: decision.outcome,
+      failed: decision.failed,
+      inconclusive: decision.inconclusive,
+      unknown: decision.unknown,
+      // D2 candidate: absolute predicates only, as proposed for hosted macOS.
+      absoluteOnly: qualificationDecision(
+        absolute,
+        requiredNativePredicates.filter(
+          (predicate) => !calibrationGatingPredicates.includes(predicate),
+        ),
+      ).outcome,
+      // D1/D3 candidates: alternative statistic forms at the unchanged ratios.
+      comparisonForms: value.comparisonForms ?? null,
+    };
+    predicates[name] = outcomePredicate(decision.outcome);
+  } catch (cause) {
+    entry.interpretation = { outcome: "unknown", error: String(cause) };
+    predicates[name] = "unknown";
+  }
 }
 
 async function writerTraceVerified(filename, entry, prefix) {
@@ -279,12 +392,13 @@ try {
     NodePath.join(output, "source-build.patch"),
     NodeChildProcess.execFileSync("git", ["diff", "--binary"], { cwd: root }),
   );
-  await node("deterministic", [
+  deterministicSucceeded = await node("deterministic", [
     "--test",
     "--test-concurrency=1",
     "scripts/jones/serverParallelism/buildIdentity.node-test.mjs",
     "scripts/jones/serverParallelism/commandIdentity.node-test.mjs",
     "scripts/jones/serverParallelism/qualificationResult.node-test.mjs",
+    "scripts/jones/serverParallelism/calibration.node-test.mjs",
     "scripts/jones/serverParallelism/snapshotDecision.node-test.mjs",
     "scripts/jones/serverParallelism/native-block-proof.node-test.mjs",
     "scripts/jones/serverParallelism/observer-diagnostic.node-test.mjs",
@@ -415,9 +529,41 @@ try {
       );
     }
     if (scope === "observer-residency") await runBaseline("laptop", "bounded-churn");
+  } else if (calibrationScope) {
+    for (const profile of profiles) {
+      const paths = [];
+      for (let index = 0; index < calibrationMatrixBaselines; index++)
+        paths.push(await runBaseline(profile, "calibration", index));
+      const name = `calibration-matrix-${profile}`,
+        path = NodePath.join(output, `${name}.json`);
+      let matrix;
+      try {
+        const baselines = await Promise.all(
+          paths.map(async (file) => JSON.parse(await NodeFSP.readFile(file, "utf8"))),
+        );
+        matrix = calibrationMatrix(baselines, { profile, source });
+      } catch (cause) {
+        matrix = { eligible: false, profile, complete: false, error: String(cause) };
+      }
+      await NodeFSP.writeFile(path, JSON.stringify(matrix, null, 2) + "\n", {
+        flag: "wx",
+        mode: 0o600,
+      });
+      calibrationMatrices.push({
+        name,
+        path,
+        complete: matrix.complete === true,
+        usableBaselines: matrix.usableBaselines,
+        expectedPairings: matrix.expectedPairings,
+        predicates: matrix.predicates,
+        forms: matrix.forms,
+        recommendation: matrix.recommendation ?? null,
+      });
+    }
   } else {
-    for (const profile of ["laptop", "vps"]) {
+    for (const profile of profiles) {
       const baseline = await runBaseline(profile);
+      await calibrate(profile, baseline, await runBaseline(profile, "calibration"));
       for (const { form, path, available } of manifests) {
         if (!available) {
           const cases =
@@ -467,6 +613,7 @@ try {
           baseline,
         ]);
         await report(`native-${form}-${profile}`, native);
+        await interpretNative(`native-${form}-${profile}`, native, profile);
         // This bounded diagnosis stops before unrelated packaging/fault cohorts.
         // Full qualification remains explicitly unknown until the complete matrix runs.
         if (scope === "source-evidence") continue;
@@ -574,7 +721,41 @@ try {
   clearTimeout(deadline);
   process.removeListener("SIGINT", stop);
   process.removeListener("SIGTERM", stop);
-  if (writerTiming) {
+  if (calibrationScope) {
+    const cleanupProved =
+      !admissionClosed &&
+      reports.length === profiles.length * calibrationMatrixBaselines &&
+      reports.every((value) => value.cleanupProved === true);
+    const complete =
+      !cancelled &&
+      deterministicSucceeded &&
+      cleanupProved &&
+      calibrationMatrices.length === profiles.length &&
+      calibrationMatrices.every((matrix) => matrix.complete);
+    await NodeFSP.writeFile(
+      NodePath.join(output, "qualification.json"),
+      JSON.stringify(
+        {
+          schema: "jones.server-parallelism.calibration-ci/v1",
+          eligible: false,
+          passed: false,
+          outcome: complete ? "recorded" : "incomplete",
+          source,
+          sourceTree,
+          scope,
+          predicates: { cleanupProved },
+          matrices: calibrationMatrices,
+          results,
+          reports,
+          interpretation:
+            "Ineligible A/A matrix. Recommendations are evidence for owner decisions on statistic forms; they change no gate.",
+        },
+        null,
+        2,
+      ) + "\n",
+    );
+    if (!complete) process.exitCode = 1;
+  } else if (writerTiming) {
     const complete = diagnosticComplete && !cancelled && !admissionClosed;
     await NodeFSP.writeFile(
       NodePath.join(output, "qualification.json"),
@@ -634,25 +815,47 @@ try {
     );
     if (!complete) process.exitCode = 1;
   } else {
-    predicates.commandsSucceeded =
-      results.length > 0 && results.every((result) => result.outcome === "passed");
+    // A failed native or baseline exit is already its report's predicate.
+    predicates.commandsSucceeded = commandsSucceeded(results, reports);
     predicates.completed = !cancelled && !admissionClosed;
     predicates.nativeExecutionAtParentLoss ??= "unknown";
-    predicates.fullMatrix = scope === "full" ? blockExpected.length === 8 : "unknown";
-    const lifecycleReports = reports.filter((value) =>
-      /^(baseline|native|packaging)-/.test(value.name),
-    );
-    predicates.cleanupProved =
-      !admissionClosed &&
-      lifecycleReports.length === 18 &&
-      lifecycleReports.every((value) => value.cleanupProved === true) &&
-      blockReceipts.length === 8 &&
-      blockReceipts.every((value) => value.cleanupProved === true) &&
-      results.filter((value) => value.name.startsWith("fault-")).length === 8 &&
-      results
-        .filter((value) => value.name.startsWith("fault-"))
-        .every((value) => value.outcome === "passed" && value.capturedExit === true);
-    const decision = qualificationDecision(predicates);
+    const decision = aggregateQualification({
+      scope,
+      profiles,
+      forms,
+      predicates,
+      reports,
+      results,
+      blockReceipts,
+      blockExpected,
+      admissionClosed,
+    });
+    // D2 candidate (report only): hosted macOS gating on absolute predicates alone.
+    const hostedMacosAbsoluteOnly =
+      HostProcess.Platform.defaultValue() === "darwin"
+        ? aggregateQualification({
+            scope,
+            profiles,
+            forms,
+            predicates: {
+              ...Object.fromEntries(
+                Object.entries(predicates)
+                  .filter(([name]) => !name.startsWith("aaCalibration-"))
+                  .map(([name, value]) => {
+                    const absolute = reports.findLast((entry) => entry.name === name)
+                      ?.interpretation?.absoluteOnly;
+                    return [name, absolute === undefined ? value : outcomePredicate(absolute)];
+                  }),
+              ),
+              commandsSucceeded: commandsSucceeded(results, reports, { absoluteOnly: true }),
+            },
+            reports,
+            results,
+            blockReceipts,
+            blockExpected,
+            admissionClosed,
+          }).outcome
+        : null;
     const inputs = {};
     for (const name of [
       "package.json",
@@ -669,24 +872,24 @@ try {
         {
           schema: "jones.server-parallelism.ci/v1",
           ...decision,
+          ownerDecisionCandidates: {
+            meaning:
+              "Report only. Owner decisions D1-D3 (#853 R2): none of these values gates qualification.",
+            hostedMacosAbsoluteOnly,
+          },
           source,
           sourceTree,
           scope,
-          scopedCleanupProved:
-            !admissionClosed &&
-            lifecycleReports.length === (scope === "source-evidence" ? 6 : 18) &&
-            lifecycleReports.every((value) => value.cleanupProved === true),
           inputs,
           node: process.versions,
           platform: HostProcess.Platform.defaultValue(),
           architecture: HostProcess.Architecture.defaultValue(),
           availableParallelism: NodeOS.availableParallelism(),
           totalMemoryBytes: NodeOS.totalmem(),
-          predicates,
           results,
           reports,
           interpretation:
-            "Advisory source qualification; unknown is not passing evidence. No runtime adoption or deployment.",
+            "Advisory source qualification; unknown is not passing evidence. source-evidence gates on its own scope and reports full-matrix predicates as unknown; only scope full can qualify the matrix. No runtime adoption or deployment.",
         },
         null,
         2,

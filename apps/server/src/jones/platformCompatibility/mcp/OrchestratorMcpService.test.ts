@@ -4,12 +4,20 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   EnvironmentId,
   EventId,
+  MessageId,
   NodeId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   ThreadId,
+  TurnItemId,
+  type ChatAttachment,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadShell,
   type OrchestrationV2ServerCommand,
@@ -579,7 +587,7 @@ describe("Jones MCP provider compatibility", () => {
 });
 
 it.effect(
-  "serializes historical and blocked flags through actual MCP thread list and detail methods",
+  "serializes thread flags, requested and executed models, and attachments within the MCP timeline page budget",
   () =>
     Effect.gen(function* () {
       const providerInstanceId = ProviderInstanceId.make("codex");
@@ -613,18 +621,155 @@ it.effect(
           }),
           ...(blocked === undefined ? {} : { threadMessagesBlocked: blocked }),
         };
-        const projection = emptyProjection({
+        const empty = emptyProjection({
           type: "thread.created",
           id: EventId.make("fixture:mcp-block-serializer"),
           threadId,
           occurredAt: shell.createdAt,
           payload: { ...shell, lastVisitedAt: null },
         });
+        const sourceThreadId = ThreadId.make("thread:attachment-source");
+        const image = {
+          id: "image",
+          type: "image",
+          name: "snapshot.png",
+          mimeType: "image/png",
+          sizeBytes: 101,
+        } as const;
+        const file = {
+          id: "file",
+          type: "file",
+          name: "notes.txt",
+          mimeType: "text/plain",
+          sizeBytes: 202,
+        } as const;
+        const snapshot = {
+          ...image,
+          source: {
+            kind: "snap-shot",
+            capturedAt: "2026-10-04T00:00:00Z",
+            appName: "Test",
+            windowTitle: "Test",
+            accessibleText: "Private window contents",
+            appIconDataUrl: "data:image/png;base64,AA==",
+          },
+          dataUrl: "data:image/png;base64,AQ==",
+        } as const;
+        const enrichedFile = {
+          ...file,
+          name: "C:\\private\\notes.txt",
+          path: "/private/file",
+          url: "https://example.invalid/upload",
+          bytes: [0, 1],
+        };
+        const many = Array.from({ length: 100 }, (_, i) => ({
+          ...file,
+          id: `file-${i}`,
+          name: `${"界".repeat(240)}.txt`,
+        }));
+        const messageAttachments: ReadonlyArray<
+          readonly [ThreadId, ReadonlyArray<ChatAttachment>]
+        > = [
+          [sourceThreadId, [enrichedFile]],
+          [threadId, [snapshot]],
+          [threadId, []],
+          ...Array.from({ length: 5 }, () => [threadId, many] as const),
+        ];
+        const messages = messageAttachments.map(
+          ([owner, attachments], position): OrchestrationV2ConversationMessage => ({
+            id: MessageId.make(`message:attachment:${position}`),
+            threadId: owner,
+            runId: null,
+            nodeId: null,
+            role: "user",
+            createdBy: "user",
+            creationSource: "web",
+            attachments,
+            text: "message",
+            streaming: false,
+            createdAt: shell.createdAt,
+            updatedAt: shell.updatedAt,
+          }),
+        );
+        const timeline = messages.map((message, position): OrchestrationV2ProjectedTurnItem => {
+          const id = TurnItemId.make(`item:attachment:${position}`);
+          return {
+            position,
+            visibility: message.threadId === threadId ? "local" : "inherited",
+            sourceThreadId: message.threadId,
+            sourceItemId: id,
+            item: {
+              type: "user_message",
+              id,
+              messageId: message.id,
+              threadId: message.threadId,
+              runId: null,
+              nodeId: null,
+              status: "completed",
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              text: message.text,
+              inputIntent: "turn_start",
+              createdBy: "user",
+              creationSource: "web",
+              attachments: [],
+              ordinal: position,
+              title: null,
+              startedAt: null,
+              completedAt: null,
+              updatedAt: shell.updatedAt,
+            },
+          };
+        });
+        const timestamp = DateTime.makeUnsafe(shell.createdAt);
+        const providerThreadId = ProviderThreadId.make("provider-thread:mcp-model-evidence");
+        const runs: OrchestrationV2ThreadProjection["runs"] = [1, 2].map((ordinal) => ({
+          id: RunId.make(`run:mcp-model-evidence-${ordinal}`),
+          threadId,
+          ordinal,
+          providerInstanceId,
+          modelSelection: shell.modelSelection,
+          providerThreadId,
+          userMessageId: MessageId.make(`message:mcp-model-evidence-${ordinal}`),
+          rootNodeId: NodeId.make(`node:mcp-model-evidence-${ordinal}`),
+          activeAttemptId: RunAttemptId.make(`attempt:mcp-model-evidence-${ordinal}`),
+          status: "completed",
+          requestedAt: timestamp,
+          startedAt: timestamp,
+          completedAt: timestamp,
+          checkpointId: null,
+          contextHandoffId: null,
+        }));
+        const projection: OrchestrationV2ThreadProjection = {
+          ...empty,
+          runs,
+          providerTurns: runs.map((run) => ({
+            id: ProviderTurnId.make(`turn:mcp-model-evidence-${run.ordinal}`),
+            providerThreadId,
+            nodeId: run.rootNodeId!,
+            runAttemptId: run.activeAttemptId,
+            nativeTurnRef: null,
+            ordinal: run.ordinal,
+            status: "completed",
+            startedAt: timestamp,
+            completedAt: timestamp,
+            ...(run.ordinal === 1 ? { model: "native-model" } : {}),
+          })),
+        };
         const dependencies = Layer.mergeAll(
           Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
           ServerSettings.layerTest(),
           Layer.mock(ThreadManagementService.ThreadManagementService)({
-            getThreadRecords: () => Effect.succeed(projection),
+            getThreadRecords: (source, _fields, filter) =>
+              Effect.succeed({
+                ...projection,
+                messages: messages.filter(
+                  (message) =>
+                    message.threadId === source && filter?.messageIds?.includes(message.id),
+                ),
+              }),
             getThreadShell: () => Effect.succeed(shell),
             getProjectThreadRecords: () => Effect.succeed(projection),
             getRunCount: () => Effect.succeed(projection.runs.length),
@@ -646,8 +791,16 @@ it.effect(
                       backgroundStatus: "known" as const,
                     }),
                 }),
-            getTimelinePage: () =>
-              Effect.succeed({ items: [], totalItems: 0, hasMore: false, hasEarlier: false }),
+            getTimelinePage: (_id, options) =>
+              Effect.succeed({
+                items: timeline.filter(
+                  (row) =>
+                    options.beforePosition === undefined || row.position < options.beforePosition,
+                ),
+                totalItems: timeline.length,
+                hasMore: false,
+                hasEarlier: false,
+              }),
           }),
           Layer.mock(ProviderRegistry.ProviderRegistry)({}),
           Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({}),
@@ -659,7 +812,7 @@ it.effect(
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           const listed = yield* service.listThreads(scope, {});
-          const detail = yield* service.readThread(scope, { threadId });
+          const detail = yield* service.readThread(scope, { threadId, beforePosition: 3 });
           assert.equal(listed.threads[0]?.threadMessagesBlocked, blocked ?? false);
           assert.equal(listed.threads[0]?.status, shell.activityRunStatus ?? shell.status);
           assert.equal(
@@ -671,6 +824,21 @@ it.effect(
           assert.equal(detail.thread.threadId, threadId);
           assert.equal(listed.threads[0]?.title, "Serializer fixture");
           assert.equal(detail.thread.title, "Serializer fixture");
+          assert.deepEqual(
+            detail.recentRuns.map(({ model, executedModel }) => [model, executedModel]),
+            [
+              ["test-model", null],
+              ["test-model", "native-model"],
+            ],
+          );
+          assert.equal(detail.items[0]?.visibility, "inherited");
+          assert.deepEqual(detail.items[0]?.attachments, [file]);
+          assert.deepEqual(detail.items[1]?.attachments, [image]);
+          assert.isUndefined(detail.items[2]?.attachments);
+          const bounded = yield* service.readThread(scope, { threadId });
+          assert.isNotNull(bounded.earlierPosition);
+          assert.isBelow(Buffer.byteLength(JSON.stringify(bounded), "utf8"), 30_000);
+          assert.isTrue(bounded.items.at(-1)?.attachmentsTruncated);
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
       }
     }),

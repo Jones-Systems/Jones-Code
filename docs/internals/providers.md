@@ -39,9 +39,9 @@ See the [adapter](../../packages/provider-pi/src/server/adapter.ts).
 Antigravity separates account profiles per instance while sharing installed executables across the
 environment. It forces file-based credential storage because the native macOS keychain entry would
 otherwise be shared across instances. The launch environment removes ambient Google credentials,
-so an instance cannot silently use another account or billing project. The agent also resolves
-its user-global skill directories under that profile, so the profile links those two directories
-back to the user's real `~/.gemini`; MCP servers, hooks, and rules there stay out of the profile.
+so an instance cannot silently use another account or billing project. The profile shares
+user-global skills and rules from the server user's real `~/.gemini`. MCP server configuration,
+hooks, and credentials stay private to each profile.
 See [profile isolation](../../apps/server/src/provider/antigravityAuthSupport.ts).
 
 The [Antigravity installer](../../apps/server/src/provider/AntigravityInstallation.ts) outlives
@@ -174,6 +174,19 @@ changed since the advisory, and reports success only when the refreshed provider
 with a readable, current version.
 
 ## Protocol traps
+
+Save the Codex tier through thread configuration, then read the configuration
+revision and active run, attempt, and runtime generation. Pass that evidence
+to `t3_thread_apply_service_tier` on the server that owns the run. The action
+reports the saved tier, the live request outcome, and any tier Codex reported
+in `thread/settings/updated`. The run's captured selection remains its admission
+record.
+
+Choose `queue_continuation` to queue “Continue your work” at the ordinary turn
+boundary when Codex reports that the settings method is unsupported. The queue
+uses the captured saved selection and follows the thread's normal start and Stop
+rules. An ambiguous native outcome produces no fallback, and a queued receipt
+does not attest to the next run's effective tier.
 
 Restart recovery reuses the saved Codex conversation and sends the recorded
 continuation instruction as turn input. `thread/resume` alone does not establish

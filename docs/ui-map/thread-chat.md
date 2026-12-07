@@ -396,14 +396,28 @@ a long continuation note and one entry without notes. Never reuse live notices.
 The shared renderer's settlement coordinator and toast provider own this overlay;
 the native mobile overlay is a separate consumer.
 
-Expand **Show settled threads**. The toast fits its longest natural line between
-its initial width and twice that width, capped by the viewport gutters. With
-short content it stays at its initial width. Click a note-bearing row outside
-its title to hide or show that row's notes; use its chevron button for keyboard
-access. The title opens the thread independently. Close and reopen the list and
-publish another synthetic entry to check that row choices survive. Check the
-single-thread description and an ordinary expandable toast as shared-component
-regressions, then dismiss only the synthetic notification to reset.
+Expand **Show settled threads** or seed a single thread with notes. Both lists
+grow with their content up to 30 rem (480 px with the default font size) and
+scroll within the available viewport height. This is three times the ordinary
+expandable toast limit. Width can reach twice the initial width within the
+viewport gutters. Short content stays at its natural height.
+
+Check that a project icon precedes the linked title and that an assigned
+Workstream appears on the right. Selecting the Workstream focuses it in the
+sidebar. Notes start expanded and wrap across lines using the chat Markdown
+renderer. Try bold text, inline code, a thread link and a file chip. Opening a
+file in the panel also opens the settled thread when it is off-screen.
+
+Click the card background or non-interactive note text to toggle a row, or
+use the chevron from the keyboard. Selecting text and using links or buttons
+keeps the row's current state. Reopen the list and publish another synthetic
+entry to check that row choices survive. Check an ordinary expandable toast's
+height, then dismiss the synthetic notice.
+
+In the native overlay, check the viewport-limited scroll area, project icons,
+saved Workstream labels and multiline Markdown. Tap exposed card space or the
+chevron to toggle notes. Thread links open through mobile navigation and web
+links open externally.
 
 Record the candidate, viewport, theme, text stress, measured widths and interaction
 captures in the change's PR evidence. This local-storage fixture proves renderer

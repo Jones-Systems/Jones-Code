@@ -9,7 +9,6 @@ import {
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import { toastManager } from "../../components/ui/toast";
 import { Button } from "../../components/ui/button";
-import { useClientSettings } from "../../hooks/useSettings";
 import { useEnvironments } from "../../state/environments";
 import { admissionBindingKey, actionableAdmissions } from "./store";
 import { RequestReviewRow } from "./RequestReviewRow";
@@ -20,6 +19,7 @@ import { requestLink, threadLink } from "./navigation";
 import { admissionPresentation } from "./presentation";
 import { ReviewControls } from "./ReviewControls";
 import { RequestThreadTitle, RequestThreadStatus } from "./RequestThreadStatus";
+import { WorktreePublishNotifications } from "../worktreePublish/WorktreePublishNotifications";
 
 import {
   attentionRevision,
@@ -34,26 +34,54 @@ const canShowOwnerAttention = (state: ReviewState) =>
 
 // The explicit external revision invalidates compiler-cached persistence reads even
 // when the receiver's controller arrays have not changed (for example, dismissal).
+function undismissedResults(
+  receiver: EnvironmentId,
+  results: readonly Item[],
+  _attentionRevision: number,
+) {
+  return results.filter((item) => !dismissedResults.has(attentionKey(receiver, item)));
+}
+
 function receiverAttentionItems(
   receiver: EnvironmentId,
   incoming: readonly Item[],
   results: readonly Item[],
-  _attentionRevision: number,
+  attention: number,
 ) {
   return {
     hasIncoming: incoming.some((item) => !dismissedIncoming.has(attentionKey(receiver, item))),
-    results: results.filter((item) => !dismissedResults.has(attentionKey(receiver, item))),
+    results: undismissedResults(receiver, results, attention),
   };
 }
+
+function incomingStackAttention(
+  receiver: EnvironmentId,
+  incoming: readonly Item[],
+  _attentionRevision: number,
+) {
+  const records: Item[] = [];
+  let dismissedCount = 0;
+  for (const item of incoming) {
+    if (dismissedIncoming.has(attentionKey(receiver, item))) dismissedCount++;
+    else if (item.record.status === "held") records.push(item);
+  }
+  return { records, dismissedCount };
+}
+
 export function RemoteAdmissionNotifications() {
   const { environments } = useEnvironments();
-  return environments.map((environment) => (
-    <EnvironmentNotifications
-      key={environment.environmentId}
-      receiver={environment.environmentId}
-      label={environment.displayLabel}
-    />
-  ));
+  return (
+    <>
+      <WorktreePublishNotifications />
+      {environments.map((environment) => (
+        <EnvironmentNotifications
+          key={environment.environmentId}
+          receiver={environment.environmentId}
+          label={environment.displayLabel}
+        />
+      ))}
+    </>
+  );
 }
 function EnvironmentNotifications({ receiver, label }: { receiver: EnvironmentId; label: string }) {
   const controller = useReviewController(receiver);
@@ -66,8 +94,7 @@ function EnvironmentNotifications({ receiver, label }: { receiver: EnvironmentId
 function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; label: string }) {
   const state = useReview(receiver);
   const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
-  const inApp = useClientSettings((settings) => settings.inAppNotificationsEnabled);
-  const visible = inApp && canShowOwnerAttention(state);
+  const visible = canShowOwnerAttention(state);
   const { hasIncoming, results } = receiverAttentionItems(
     receiver,
     visible ? state.incoming : [],
@@ -94,8 +121,12 @@ function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; l
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile persistent attention with owned imperative incoming/result toasts; React renders their subscribed content while the toast manager owns their lifetime.
   useEffect(() => {
     if (hasIncoming && !incomingId.current) {
-      incomingId.current = toastManager.add({
+      let id: string | null = null;
+      id = toastManager.add({
         timeout: 0,
+        onRemove: () => {
+          if (incomingId.current === id) incomingId.current = null;
+        },
         data: {
           explicitDismissOnly: true,
           hideCopyButton: true,
@@ -109,20 +140,23 @@ function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; l
               receiver={receiver}
               label={label}
               dismiss={() => {
-                const current = state.controller.getSnapshot();
-                for (const item of current.incoming)
-                  dismissedIncoming.add(attentionKey(receiver, item));
-                if (incomingId.current) toastManager.close(incomingId.current);
+                if (id === null || incomingId.current !== id) return;
                 incomingId.current = null;
+                toastManager.close(id);
               }}
             />
           ),
         },
       });
+      incomingId.current = id;
     }
     if (results.length && !resultId.current) {
-      resultId.current = toastManager.add({
+      let id: string | null = null;
+      id = toastManager.add({
         timeout: 0,
+        onRemove: () => {
+          if (resultId.current === id) resultId.current = null;
+        },
         data: {
           explicitDismissOnly: true,
           hideCopyButton: true,
@@ -136,15 +170,15 @@ function ReceiverNotifications({ receiver, label }: { receiver: EnvironmentId; l
               receiver={receiver}
               label={label}
               dismiss={() => {
-                for (const item of state.controller.getSnapshot().results)
-                  dismissedResults.add(attentionKey(receiver, item));
-                if (resultId.current) toastManager.close(resultId.current);
+                if (id === null || resultId.current !== id) return;
                 resultId.current = null;
+                toastManager.close(id);
               }}
             />
           ),
         },
       });
+      resultId.current = id;
     }
     if (!visible) {
       if (incomingId.current) toastManager.close(incomingId.current);
@@ -169,13 +203,11 @@ function StackHeader({
   receiver,
   collapsed,
   toggle,
-  dismiss,
 }: {
   title: string;
   receiver: string;
   collapsed: boolean;
   toggle: () => void;
-  dismiss: () => void;
 }) {
   return (
     <div className="flex items-center gap-2">
@@ -188,15 +220,22 @@ function StackHeader({
       >
         {collapsed ? "▸" : "▾"} {title}
       </Button>
-      <Link className="mr-3 p-2 text-3xs" {...requestLink(receiver)} aria-label="Open Requests">
+      <Link className="p-2 text-3xs" {...requestLink(receiver)} aria-label="Open Requests">
         ↗
       </Link>
-      <Button size="sm" variant="ghost" aria-label="Dismiss stack" onClick={dismiss}>
-        ×
-      </Button>
     </div>
   );
 }
+
+function dismissRow(button: HTMLElement, dismiss: () => void) {
+  const focused = button.ownerDocument.activeElement;
+  // Clear the freeze's focus before the focused control is removed from the DOM.
+  if (focused instanceof HTMLElement && button.closest("article")?.contains(focused)) {
+    focused.blur();
+  }
+  dismiss();
+}
+
 function IncomingStack({
   receiver,
   label,
@@ -207,28 +246,23 @@ function IncomingStack({
   dismiss: () => void;
 }) {
   const state = useReview(receiver);
-  useSyncExternalStore(subscribeAttention, attentionRevision);
+  const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
   const [collapsed, setCollapsed] = useState(false);
   const visible = canShowOwnerAttention(state);
-  const records = state.incoming.filter(
-    (item) => item.record.status === "held" && !dismissedIncoming.has(attentionKey(receiver, item)),
-  );
+  const { records, dismissedCount } = incomingStackAttention(receiver, state.incoming, attention);
   const sorted = [...records].sort(
     (a, b) =>
       b.record.createdAt.localeCompare(a.record.createdAt) ||
       b.record.id.localeCompare(a.record.id),
   );
   const frozen = useFrozenRows(sorted.slice(0, 3), (item) => bindingKey(item.record));
-  const count = Math.max(
-    records.length,
-    state.currentHeldCount -
-      state.incoming.filter((item) => dismissedIncoming.has(attentionKey(receiver, item))).length,
-  );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the owned imperative incoming toast only after its frozen rows are empty and both pointer and focus have left; never remove an active target.
+  const count = Math.max(records.length, state.currentHeldCount - dismissedCount);
+  const empty = records.length === 0 && frozen.rows.length === 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the owned toast once no active or pinned rows remain.
   useEffect(() => {
-    if (visible && !frozen.frozen && frozen.rows.length === 0) dismiss();
-  }, [visible, frozen.frozen, frozen.rows.length, dismiss]);
-  if (!visible) return null;
+    if (visible && empty) dismiss();
+  }, [visible, empty, dismiss]);
+  if (!visible || empty) return null;
   return (
     <section aria-label={`Incoming approval requests on ${label}`} className="min-w-0 space-y-2">
       <StackHeader
@@ -236,7 +270,6 @@ function IncomingStack({
         receiver={receiver}
         collapsed={collapsed}
         toggle={() => setCollapsed(!collapsed)}
-        dismiss={dismiss}
       />
       {!collapsed ? (
         <div {...frozen.handlers} className="space-y-3">
@@ -246,6 +279,7 @@ function IncomingStack({
               (entry) => bindingKey(entry.record) === bindingKey(item.record),
             );
             const key = bindingKey(item.record);
+            const currentPolicyRevision = state.policyRevision ?? state.page?.policyRevision;
             const blocked = !current
               ? "Resolved · controls disabled"
               : state.loadFailed
@@ -256,16 +290,25 @@ function IncomingStack({
                     ? "Recording this decision…"
                     : state.uncertain.has(key)
                       ? "Outcome unknown · do not resend"
-                      : item.record.envelope.receiverPolicy.revision !== state.page?.policyRevision
-                        ? "Evaluator settings changed. Review in Requests."
-                        : null;
+                      : null;
+            const approveBlocked =
+              !blocked &&
+              currentPolicyRevision !== undefined &&
+              item.record.envelope.receiverPolicy.revision !== currentPolicyRevision
+                ? "Evaluator settings changed. Review in Requests."
+                : null;
             return (
               <IncomingRow
                 key={key}
                 item={item}
                 receiver={receiver}
                 disabled={blocked}
+                approveDisabled={approveBlocked}
                 grants={state.capabilities?.features.has("grants") ?? false}
+                dismiss={() => {
+                  dismissedIncoming.add(attentionKey(receiver, item));
+                  frozen.evict(key);
+                }}
                 decide={(input) => {
                   if (!reviewSupportKnownMissing(receiver)) void state.controller.mutate(input);
                 }}
@@ -286,13 +329,17 @@ function IncomingRow({
   item,
   receiver,
   disabled,
+  approveDisabled,
   grants,
+  dismiss,
   decide,
 }: {
   item: Item;
   receiver: EnvironmentId;
   disabled: string | null;
+  approveDisabled?: string | null | undefined;
   grants: boolean;
+  dismiss: () => void;
   decide: ComponentProps<typeof ReviewControls>["mutate"];
 }) {
   const [collapsed, setCollapsed] = useState(false);
@@ -345,12 +392,18 @@ function IncomingRow({
               size="compact"
               variant="ghost"
               aria-label="Dismiss request attention"
-              onClick={() => dismissedIncoming.add(attentionKey(receiver, item))}
+              onClick={(event) => dismissRow(event.currentTarget, dismiss)}
             >
               Dismiss
             </Button>
           ) : null}
-          <ReviewControls item={item} disabled={disabled} grantSupported={grants} mutate={decide} />
+          <ReviewControls
+            item={item}
+            disabled={disabled}
+            approveDisabled={approveDisabled}
+            grantSupported={grants}
+            mutate={decide}
+          />
         </>
       ) : null}
     </article>
@@ -380,11 +433,17 @@ function CreatedStack({
   dismiss: () => void;
 }) {
   const state = useReview(receiver);
-  useSyncExternalStore(subscribeAttention, attentionRevision);
+  const attention = useSyncExternalStore(subscribeAttention, attentionRevision);
   const [collapsed, setCollapsed] = useState(false);
-  const rows = state.results.filter((item) => !dismissedResults.has(attentionKey(receiver, item)));
+  const visible = canShowOwnerAttention(state);
+  const rows = undismissedResults(receiver, state.results, attention);
   const frozen = useFrozenRows(rows, (item) => attentionKey(receiver, item));
-  if (!canShowOwnerAttention(state)) return null;
+  const empty = rows.length === 0 && frozen.rows.length === 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the owned toast once no active or pinned rows remain.
+  useEffect(() => {
+    if (visible && empty) dismiss();
+  }, [visible, empty, dismiss]);
+  if (!visible || empty) return null;
   return (
     <section aria-label={`Thread creation results on ${label}`}>
       <StackHeader
@@ -392,18 +451,24 @@ function CreatedStack({
         receiver={receiver}
         collapsed={collapsed}
         toggle={() => setCollapsed(!collapsed)}
-        dismiss={dismiss}
       />
       {!collapsed ? (
         <div {...frozen.handlers}>
-          {frozen.rows.map((item) => (
-            <CreatedRow
-              key={attentionKey(receiver, item)}
-              receiver={receiver}
-              item={item}
-              label={label}
-            />
-          ))}
+          {frozen.rows.map((item) => {
+            const key = attentionKey(receiver, item);
+            return (
+              <CreatedRow
+                key={key}
+                receiver={receiver}
+                item={item}
+                label={label}
+                dismiss={() => {
+                  dismissedResults.add(key);
+                  frozen.evict(key);
+                }}
+              />
+            );
+          })}
         </div>
       ) : null}
     </section>
@@ -413,10 +478,12 @@ function CreatedRow({
   receiver,
   item,
   label,
+  dismiss,
 }: {
   receiver: EnvironmentId;
   item: Item;
   label: string;
+  dismiss: () => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const view = admissionPresentation(item.record);
@@ -489,7 +556,7 @@ function CreatedRow({
             size="compact"
             variant="ghost"
             aria-label="Dismiss result attention"
-            onClick={() => dismissedResults.add(attentionKey(receiver, item))}
+            onClick={(event) => dismissRow(event.currentTarget, dismiss)}
           >
             Dismiss
           </Button>
@@ -503,18 +570,21 @@ function CreatedRow({
 }
 function LegacyNotifications({ receiver, label }: { receiver: EnvironmentId; label: string }) {
   const state = useAdmission(receiver);
-  const enabled = useClientSettings((settings) => settings.inAppNotificationsEnabled);
   const toast = useRef<string | null>(null);
   const records = actionableAdmissions(state);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the legacy owner snapshot and notification preference with its imperative toast handle without changing admission decisions or dismissal keys.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the legacy owner snapshot with its imperative toast handle without changing admission decisions or dismissal keys.
   useEffect(() => {
     const unseen = records.some(
       (record) => !dismissedIncoming.has(JSON.stringify([receiver, admissionBindingKey(record)])),
     );
-    if (enabled && !state.loadFailed && unseen && !toast.current)
-      toast.current = toastManager.add({
+    if (!state.loadFailed && unseen && !toast.current) {
+      let id: string | null = null;
+      id = toastManager.add({
         timeout: 0,
         title: `${records.length} incoming approval request${records.length === 1 ? "" : "s"} · ${label}`,
+        onRemove: () => {
+          if (toast.current === id) toast.current = null;
+        },
         data: {
           explicitDismissOnly: true,
           hideCopyButton: true,
@@ -526,11 +596,13 @@ function LegacyNotifications({ receiver, label }: { receiver: EnvironmentId; lab
           bodyContent: <LegacyStack receiver={receiver} />,
         },
       });
-    if ((!enabled || state.loadFailed) && toast.current) {
+      toast.current = id;
+    }
+    if ((state.loadFailed || records.length === 0) && toast.current) {
       toastManager.close(toast.current);
       toast.current = null;
     }
-  }, [enabled, state.loadFailed, records, receiver, label]);
+  }, [state.loadFailed, records, receiver, label]);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the legacy notification owner's imperative toast handle on unmount.
   useEffect(() => {
     const owned = toast;

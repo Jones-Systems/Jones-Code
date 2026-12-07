@@ -75,6 +75,10 @@
     {
       "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
       "to": "apps/server/src/jones/workspaceRecreation/PreSessionFailure.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+      "to": "apps/server/src/jones/workspaceRecreation/BindingCommit.ts"
     }
   ]
 }

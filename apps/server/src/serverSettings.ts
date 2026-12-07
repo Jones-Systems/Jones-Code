@@ -5,8 +5,9 @@ import {
   type McpServerProjectOverride,
   ModelSelection,
   ProjectScript,
+  PROVIDER_DISPLAY_NAMES,
   ProjectSettingsOverrides,
-  type ProjectId,
+  ProjectId,
   type ProviderInstanceConfig,
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
@@ -19,6 +20,7 @@ import {
   ServerSettings,
   ServerSettingsError,
   type ServerSettingsPatch,
+  type ServerConfigIssue,
   type ManagedPolicySummary,
   globalIdleCompaction,
   isSecretReference,
@@ -46,6 +48,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import * as ServerConfig from "./config.ts";
 import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
@@ -60,6 +63,11 @@ import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { secretProviderDefinitions } from "./secrets/secretProviderDefinitions.ts";
 import { watchDirectoryReplacements } from "./watchDirectoryReplacements.ts";
+import { makeProviderContinuity } from "./jones/settingsHealth/ProviderContinuity.ts";
+import {
+  makeSettingsFileHealth,
+  type SettingsChange,
+} from "./jones/settingsHealth/SettingsFileHealth.ts";
 import {
   readSecretFieldValues,
   sourceControlHostSecretName,
@@ -95,7 +103,7 @@ const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 // Conflicting flags resolve to false to preserve user disables.
-const foldProviderInstanceEnabledFlags = (settings: ServerSettings): ServerSettings => {
+const normalizeProviderInstances = (settings: ServerSettings): ServerSettings => {
   let changed = false;
   const providerInstances: Record<string, ProviderInstanceConfig> = {};
   for (const [instanceId, instance] of Object.entries(settings.providerInstances)) {
@@ -133,12 +141,31 @@ const foldProviderInstanceEnabledFlags = (settings: ServerSettings): ServerSetti
   };
 };
 
+// Older builds named these providers "Cursor" and "Grok". The flag is saved with the next write,
+// so the rename happens once and users can pick those names again.
+function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
+  if (settings.providerDisplayNamesMigrated) return settings;
+  const providerInstances = Object.fromEntries(
+    Object.entries(settings.providerInstances).map(([instanceId, instance]) => [
+      instanceId,
+      (instance.driver === "cursor" && instance.displayName === "Cursor") ||
+      (instance.driver === "grok" && instance.displayName === "Grok")
+        ? {
+            ...instance,
+            displayName: PROVIDER_DISPLAY_NAMES[instance.driver] ?? instance.displayName,
+          }
+        : instance,
+    ]),
+  );
+  return { ...settings, providerInstances, providerDisplayNamesMigrated: true };
+}
+
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
   encodeServerSettings(settings).pipe(
     Effect.flatMap(decodeServerSettings),
-    Effect.map(foldProviderInstanceEnabledFlags),
+    Effect.map(normalizeProviderInstances),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
     Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
     Effect.mapError(
@@ -173,6 +200,7 @@ export function redactServerSettingsForClient(
       );
   return redactMcpServerSecrets({
     ...shaped,
+    observability: mapObservabilityUrls(shaped.observability, redactConfiguredUrl),
     secretProviders: withoutUnknownSecretProviderConfigs(shaped),
     // Older clients decode only "cliproxy" sources and reject the whole settings payload otherwise.
     usageLimitSources: client.httpUsageLimitSources
@@ -183,6 +211,29 @@ export function redactServerSettingsForClient(
           ),
         ),
   });
+}
+
+const mapObservabilityUrls = (
+  observability: ServerSettings["observability"],
+  f: (url: string, key: keyof ServerSettings["observability"]) => string,
+): ServerSettings["observability"] => ({
+  otlpTracesUrl: f(observability.otlpTracesUrl, "otlpTracesUrl"),
+  otlpMetricsUrl: f(observability.otlpMetricsUrl, "otlpMetricsUrl"),
+  otlpLogsUrl: f(observability.otlpLogsUrl, "otlpLogsUrl"),
+});
+
+/** A client shown a saved OTLP URL redacted can send that form back; it keeps the saved URL. */
+function withEchoedObservabilityUrls(
+  current: ServerSettings,
+  next: ServerSettings,
+): ServerSettings {
+  return {
+    ...next,
+    observability: mapObservabilityUrls(next.observability, (url, key) => {
+      const saved = current.observability[key];
+      return url !== saved && url === redactConfiguredUrl(saved) ? saved : url;
+    }),
+  };
 }
 
 /** A client shown a reference as a saved secret sends that marker back; it keeps the reference. */
@@ -218,10 +269,22 @@ export function applyProviderInstanceMutation(
   const providerInstances = { ...settings.providerInstances };
   if (mutation.operation === "upsert" || mutation.operation === "create") {
     providerInstances[mutation.instanceId] = mutation.instance;
-  } else {
-    delete providerInstances[mutation.instanceId];
+    return { ...settings, providerInstances };
   }
-  return { ...settings, providerInstances };
+  const driver = providerInstances[mutation.instanceId]?.driver;
+  delete providerInstances[mutation.instanceId];
+  // Resetting a built-in default keeps its per-project switches; a custom id may be reused.
+  if (driver === undefined || mutation.instanceId === defaultInstanceIdForDriver(driver)) {
+    return { ...settings, providerInstances };
+  }
+  // A new instance given the same id must not inherit the removed one's per-project switch.
+  const projectSettingsOverrides = { ...settings.projectSettingsOverrides };
+  for (const [projectId, entry] of Object.entries(settings.projectSettingsOverrides)) {
+    if (entry?.providerInstances?.[mutation.instanceId] === undefined) continue;
+    const { [mutation.instanceId]: _removed, ...others } = entry.providerInstances;
+    projectSettingsOverrides[ProjectId.make(projectId)] = { ...entry, providerInstances: others };
+  }
+  return { ...settings, providerInstances, projectSettingsOverrides };
 }
 
 /** `settings` with one server in a project's overrides set, or removed with `null`; the rest is kept. */
@@ -345,6 +408,26 @@ export class ServerSettingsService extends Context.Service<
 
     /** Subscribe before reading a snapshot to retain changes before lazy stream startup. */
     readonly subscribeChanges: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
+
+    /** Problems with the settings file as of the last load, for clients' config issues. */
+    readonly issues?: Effect.Effect<ReadonlyArray<ServerConfigIssue>>;
+
+    /**
+     * `subscribeChanges`, with the settings file's issues as they stood when each change was
+     * published, so a slow consumer never pairs one revision's settings with another's health.
+     */
+    readonly subscribeChangesWithIssues?: Effect.Effect<
+      Stream.Stream<SettingsChange>,
+      never,
+      Scope.Scope
+    >;
+
+    /**
+     * Settings for a client's config snapshot: while the file is unreadable, the last settings
+     * this process loaded, so the snapshot can carry the issue. Fails like `getSettings` when
+     * there are none; never falls back to defaults.
+     */
+    readonly getSettingsForClients?: Effect.Effect<ServerSettings, ServerSettingsError>;
   }
 >()("t3/serverSettings/ServerSettingsService") {
   static readonly layerTest = (
@@ -505,7 +588,7 @@ function migrateLegacySourceControlSettings(
 }
 
 const HISTORY_RESTORED_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
-  ["cursor", "grok", "opencode"].map((driver) => ProviderDriverKind.make(driver)),
+  ["cursor", "opencode"].map((driver) => ProviderDriverKind.make(driver)),
 );
 
 function migrateLegacyProviderSettings(
@@ -544,9 +627,20 @@ function migrateLegacyProviderSettings(
     if (Array.isArray(blob)) continue;
     const driver = kind;
     const instanceId = defaultInstanceIdForDriver(driver);
-    if (Object.hasOwn(providerInstances, instanceId)) continue;
-
     const { enabled: rawEnabled, ...config } = blob as Record<string, unknown>;
+    const existing = providerInstances[instanceId];
+    if (existing !== undefined) {
+      // Older builds saved enabled-only default instances and still read config from the legacy blob.
+      if (
+        existing.config === undefined &&
+        existing.driver === driver &&
+        Object.keys(config).length > 0
+      ) {
+        providerInstances[instanceId] = { ...existing, config };
+      }
+      continue;
+    }
+
     const explicitEnabled = typeof rawEnabled === "boolean" ? rawEnabled : undefined;
     const enabled =
       explicitEnabled ??
@@ -789,6 +883,9 @@ function foldLegacyProjectSettings(
 
 const compiledMain3acaCodec29 = Schema.is(ServerSettingsError);
 
+const isFileReadOperation = (operation: ServerSettingsError["operation"]) =>
+  operation === "read-file" || operation === "check-exists";
+
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -807,14 +904,22 @@ const make = Effect.gen(function* () {
     resolveTextGenerationProvider(applyPolicy(settings), managedProviders.isDriverAllowed);
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
-  const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
+  const changesPubSub = yield* PubSub.unbounded<SettingsChange>();
   const startedRef = yield* Ref.make(false);
   const startedDeferred = yield* Deferred.make<void, ServerSettingsError>();
   const watcherScope = yield* Scope.make("sequential");
   yield* Effect.addFinalizer(() => Scope.close(watcherScope, Exit.void));
 
+  const settingsHealth = makeSettingsFileHealth(settingsPath);
+  const providerContinuity = makeProviderContinuity();
+  // Every change carries the file's issues as they stand when it is published.
   const emitChange = (settings: ServerSettings) =>
-    PubSub.publish(changesPubSub, settings).pipe(Effect.asVoid);
+    settingsHealth.publishedIssues.pipe(
+      Effect.flatMap((issues) => PubSub.publish(changesPubSub, { settings, issues })),
+      Effect.asVoid,
+    );
+  // Set once the watcher's revalidation exists; a read that recovers an unreadable file runs it.
+  let publishRecovery: Effect.Effect<void> = Effect.void;
 
   const readConfigExists = fs.exists(settingsPath).pipe(
     Effect.mapError(
@@ -924,8 +1029,14 @@ const make = Effect.gen(function* () {
   );
 
   const loadSettingsFromDisk = Effect.gen(function* () {
-    const raw = (yield* readConfigExists) ? yield* readRawConfig : undefined;
+    const raw = yield* Effect.flatMap(readConfigExists, (exists) =>
+      exists ? readRawConfig : Effect.undefined,
+    ).pipe(Effect.tapError((error) => settingsHealth.recordReadFailure(error.cause)));
     const decoded = decodeSettingsFile(raw, managed);
+    const endedUnreadable = yield* settingsHealth.recordRead(raw, decoded.cause);
+    // A permission fix can arrive without a watcher event; tell subscribers the issue cleared.
+    // A revalidation or save that is already publishing carries it, and the fork then does nothing.
+    if (endedUnreadable) yield* Effect.forkIn(publishRecovery, watcherScope);
     const legacyProviders = decoded.legacy.providers;
     const legacySourceControl = decoded.legacy;
     const settingsFileTrusted = decoded.settingsFileTrusted;
@@ -950,13 +1061,13 @@ const make = Effect.gen(function* () {
         provider_name AS "providerName",
         provider_instance_id AS "providerInstanceId"
       FROM projection_thread_sessions
-      WHERE provider_name IN ('cursor', 'grok', 'opencode')
+      WHERE provider_name IN ('cursor', 'opencode')
       UNION
       SELECT DISTINCT
         provider_name AS "providerName",
         provider_instance_id AS "providerInstanceId"
       FROM provider_session_runtime
-      WHERE provider_name IN ('cursor', 'grok', 'opencode')
+      WHERE provider_name IN ('cursor', 'opencode')
     `.pipe(
       NodeSqliteClient.readOnly,
       Effect.mapError(
@@ -993,10 +1104,12 @@ const make = Effect.gen(function* () {
             ),
           );
 
-    const loaded = foldProviderInstanceEnabledFlags(
-      legacyProviders === undefined
-        ? settings
-        : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
+    const loaded = migrateProviderDisplayNames(
+      normalizeProviderInstances(
+        legacyProviders === undefined
+          ? settings
+          : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
+      ),
     );
     const folded = settingsFileTrusted
       ? foldLegacyProjectSettings(loaded, legacyProjectRows)
@@ -1039,7 +1152,11 @@ const make = Effect.gen(function* () {
         yield* secretStore.remove(move.from).pipe(Effect.ignore);
       }
     }
-    return { settings: migrated, parseFailure };
+    // A file that cannot be trusted keeps the provider accounts the server was running on.
+    return {
+      settings: yield* providerContinuity.settle(migrated, settingsFileTrusted),
+      parseFailure,
+    };
   });
 
   const settingsCache = yield* Cache.makeWith((_key: typeof cacheKey) => loadSettingsFromDisk, {
@@ -1348,19 +1465,37 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
-        const { settings: current, parseFailure } = yield* reloadSettings;
+        const { settings: current, parseFailure } = yield* reloadSettings.pipe(
+          Effect.mapError((error) =>
+            settingsHealth.unreadable && isFileReadOperation(error.operation)
+              ? new ServerSettingsError({
+                  settingsPath,
+                  operation: error.operation,
+                  settingsFileProblem: "unreadable",
+                  cause: error.cause,
+                })
+              : error,
+          ),
+        );
         if (Option.isSome(parseFailure)) {
+          // Parse and schema errors can quote the file (values, or keys in a path), which can hold
+          // credentials, and this error reaches clients. Send only the failure class; the load
+          // already logged the detail on the server.
           return yield* new ServerSettingsError({
             settingsPath,
             operation: "read-file",
-            cause: parseFailure.value,
+            settingsFileProblem: settingsHealth.malformedReason,
+            cause: new Error(`settings.json is unusable: ${settingsHealth.malformedReason}`),
           });
         }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
         const updated = withoutRedirectedSecrets(
           current,
-          withEchoedSecretReferences(current, yield* update(current)),
+          withEchoedObservabilityUrls(
+            current,
+            withEchoedSecretReferences(current, yield* update(current)),
+          ),
         );
         // Vet before secrets: a variable the policy hides from clients is not one they removed.
         const vetted = managed.vetWrite(current, yield* normalizeServerSettings(updated), patch);
@@ -1419,6 +1554,7 @@ const make = Effect.gen(function* () {
               settings: next,
               parseFailure: Option.none(),
             });
+            yield* providerContinuity.remember(next);
             materialized = { source: next, value: toEffective(materializedExit.value) };
             return materialized.value;
           }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
@@ -1438,22 +1574,54 @@ const make = Effect.gen(function* () {
   const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
     writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
 
+  const emitLoaded = (settings: ServerSettings) =>
+    getMaterializedSettings.pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("failed to materialize settings secrets", {
+          operation: error.operation,
+          providerInstanceId: error.providerInstanceId,
+          environmentVariable: error.environmentVariable,
+          cause: error.cause,
+        }).pipe(Effect.as(toEffective(settings))),
+      ),
+      Effect.flatMap(emitChange),
+    );
+
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
     Effect.gen(function* () {
-      const { settings } = yield* reloadSettings;
-      const value = yield* getMaterializedSettings.pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("failed to materialize settings secrets", {
-            operation: error.operation,
-            providerInstanceId: error.providerInstanceId,
-            environmentVariable: error.environmentVariable,
-            cause: error.cause,
-          }).pipe(Effect.as(toEffective(settings))),
+      // A file that became unreadable re-sends the last snapshot so clients pick up its issue.
+      const { settings } = yield* reloadSettings.pipe(
+        Effect.tapError(() =>
+          settingsHealth.unreadable && materialized !== null
+            ? emitChange(materialized.value)
+            : Effect.void,
         ),
       );
-      yield* emitChange(value);
+      yield* emitLoaded(settings);
     }),
+  );
+
+  // A read that ended an unreadable state publishes it, once: a revalidation or save that ran
+  // meanwhile already carried the new health, and only a state still unannounced is sent.
+  publishRecovery = writeSemaphore
+    .withPermits(1)(
+      Effect.suspend(() =>
+        settingsHealth.recoveryUnpublished
+          ? Cache.get(settingsCache, cacheKey).pipe(
+              Effect.flatMap((loaded) => emitLoaded(loaded.settings)),
+            )
+          : Effect.void,
+      ),
+    )
+    .pipe(Effect.ignoreCause({ log: true }));
+
+  const getSettingsForClients = getMaterializedSettings.pipe(
+    Effect.catchIf(
+      (error) =>
+        settingsHealth.unreadable && isFileReadOperation(error.operation) && materialized !== null,
+      () => Effect.succeed(materialized!.value),
+    ),
   );
 
   // `ready` completes once the watch is registered, or once it fails to be.
@@ -1628,10 +1796,19 @@ const make = Effect.gen(function* () {
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
       ),
     withSettingsSnapshot,
+    issues: settingsHealth.issues,
+    getSettingsForClients,
     get streamChanges() {
-      return Stream.fromPubSub(changesPubSub);
+      return Stream.fromPubSub(changesPubSub).pipe(Stream.map((change) => change.settings));
     },
     get subscribeChanges() {
+      return PubSub.subscribe(changesPubSub).pipe(
+        Effect.map((subscription) =>
+          Stream.fromSubscription(subscription).pipe(Stream.map((change) => change.settings)),
+        ),
+      );
+    },
+    get subscribeChangesWithIssues() {
       return PubSub.subscribe(changesPubSub).pipe(
         Effect.map((subscription) => Stream.fromSubscription(subscription)),
       );

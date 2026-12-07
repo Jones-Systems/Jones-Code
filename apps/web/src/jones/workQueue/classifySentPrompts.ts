@@ -12,7 +12,24 @@ export function classifySentPrompts(
 ) {
   const sent: ConfirmedSentPrompt[] = [];
   const confirmedRequests = new Set<string>();
-  const matchedDeliveries = new Set<string>();
+  const matchedDeliveries = new Set<VoiceReviewQueueDelivery>();
+  const matchedVoice = new Map<
+    string,
+    { entry: VoiceReviewRecentEntry; delivery: VoiceReviewQueueDelivery }
+  >();
+  const entries = voice.map((entry): VoiceReviewRecentEntry => {
+    const links = entry.queue_delivery_links;
+    if (
+      links?.status !== "ready" ||
+      new Set(links.deliveries.map((delivery) => delivery.delivery_id)).size ===
+        links.deliveries.length
+    )
+      return entry;
+    return {
+      ...entry,
+      queue_delivery_links: { status: "unavailable", reason: "invalid_receipt", deliveries: [] },
+    };
+  });
   const remainingVoice: VoiceReviewRecentEntry[] = [];
   const sourceBound =
     snapshot !== null &&
@@ -23,7 +40,7 @@ export function classifySentPrompts(
     { entry: VoiceReviewRecentEntry; delivery: VoiceReviewQueueDelivery }[]
   >();
   if (sourceBound) {
-    for (const entry of voice) {
+    for (const entry of entries) {
       if (entry.queue_delivery_links?.status !== "ready") continue;
       for (const delivery of entry.queue_delivery_links.deliveries) {
         const links = linksByRequest.get(delivery.queue_request_id) ?? [];
@@ -76,7 +93,10 @@ export function classifySentPrompts(
             )
           : [];
       const match = candidates.length === 1 ? candidates[0] : undefined;
-      if (match) matchedDeliveries.add(`${match.entry.draft.id}\0${match.delivery.delivery_id}`);
+      if (match) {
+        matchedDeliveries.add(match.delivery);
+        matchedVoice.set(item.request_id, match);
+      }
       sent.push({
         id: item.request_id,
         text: match?.entry.text_state === "available" ? match.entry.text : null,
@@ -96,15 +116,13 @@ export function classifySentPrompts(
       });
     }
   }
-  for (const entry of voice) {
+  for (const entry of entries) {
     const links = entry.queue_delivery_links;
     if (links?.status !== "ready" || links.deliveries.length === 0) {
       remainingVoice.push(entry);
       continue;
     }
-    const deliveries = links.deliveries.filter(
-      (delivery) => !matchedDeliveries.has(`${entry.draft.id}\0${delivery.delivery_id}`),
-    );
+    const deliveries = links.deliveries.filter((delivery) => !matchedDeliveries.has(delivery));
     // Older servers cannot prove the linked deliveries cover every sibling.
     if (deliveries.length > 0 || links.unlinked_delivery_count !== 0)
       remainingVoice.push({
@@ -112,5 +130,5 @@ export function classifySentPrompts(
         queue_delivery_links: { ...links, deliveries },
       });
   }
-  return { sent, confirmedRequests, remainingVoice, sourceBound };
+  return { sent, confirmedRequests, matchedVoice, remainingVoice, sourceBound };
 }

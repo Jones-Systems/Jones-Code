@@ -89,19 +89,69 @@ describe("sidebar pointer lifecycle", () => {
     expect(press.onCancel).not.toHaveBeenCalled();
     expect(onClick).toHaveBeenCalledOnce();
   });
+});
 
-  // regression: #17373 a zero-button release outside a drop target must cancel, not reorder
-  it("cancels a missed sidebar release without committing a reorder", () => {
+describe("sidebar pointer viewport boundaries", () => {
+  const leaveDocument = () => document.documentElement.dispatchEvent(pointer("pointerleave"));
+
+  it("cancels a release outside the viewport when cancelOnViewportExit is set", () => {
     using _environment = setup();
-    const onDrop = vi.fn((point: { x: number; y: number }) => point.x > 50);
-    const drag = gesture({ onMove: (point) => point.x > 50, onDrop });
-    document.dispatchEvent(pointer("pointermove", { clientX: 90, clientY: 30 }));
-    document.dispatchEvent(pointer("pointermove", { buttons: 0, clientX: 30, clientY: 40 }));
-    document.dispatchEvent(pointer("pointerup", { buttons: 0, clientX: 30, clientY: 40 }));
+    const onDrop = vi.fn(() => true);
+    const drag = gesture({ cancelOnViewportExit: () => true, onDrop });
+    document.dispatchEvent(pointer("pointermove", { clientY: 20 }));
+    expect(drag.onStart).toHaveBeenCalledOnce();
+    document.dispatchEvent(pointer("pointerup", { buttons: 0, clientX: -1, clientY: 20 }));
 
-    expect(onDrop).toHaveBeenCalledExactlyOnceWith({ x: 30, y: 40 });
+    expect(onDrop).not.toHaveBeenCalled();
     expect(drag.onCancel).toHaveBeenCalledOnce();
     expect(drag.onEnd).not.toHaveBeenCalled();
+    expect(drag.onFinish).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("cancels a pending press that leaves the viewport and suppresses its click", () => {
+    using _environment = setup();
+    const press = gesture({ cancelOnViewportExit: () => true });
+    leaveDocument();
+    const onClick = vi.fn();
+    document.body.addEventListener("click", onClick);
+    document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    document.body.removeEventListener("click", onClick);
+
+    expect(press.onStart).not.toHaveBeenCalled();
+    expect(press.onAbort).toHaveBeenCalledOnce();
+    expect(press.onCancel).toHaveBeenCalledOnce();
+    expect(press.onFinish).toHaveBeenCalledExactlyOnceWith(false);
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
+  it("ignores viewport exits when cancelOnViewportExit is unset", () => {
+    using _environment = setup();
+    const drag = gesture();
+    document.dispatchEvent(pointer("pointermove", { clientY: 20 }));
+    leaveDocument();
+    document.dispatchEvent(pointer("lostpointercapture"));
+    document.dispatchEvent(pointer("pointermove", { clientX: -1, clientY: 20 }));
+    expect(drag.onCancel).not.toHaveBeenCalled();
+    expect(drag.onFinish).not.toHaveBeenCalled();
+    expect(drag.onMove).toHaveBeenLastCalledWith({ x: -1, y: 20 });
+
+    document.dispatchEvent(pointer("pointerup", { buttons: 0, clientY: 30 }));
+    expect(drag.onCancel).not.toHaveBeenCalled();
+    expect(drag.onEnd).toHaveBeenCalledOnce();
+    expect(drag.onFinish).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
+  it("removes the boundary listeners after finishing", () => {
+    using _environment = setup();
+    const drag = gesture({ cancelOnViewportExit: () => true });
+    document.dispatchEvent(pointer("pointermove", { clientY: 20 }));
+    document.dispatchEvent(pointer("pointerup", { buttons: 0, clientY: 30 }));
+    expect(drag.onEnd).toHaveBeenCalledOnce();
+
+    leaveDocument();
+    document.dispatchEvent(pointer("lostpointercapture"));
+    expect(drag.onCancel).not.toHaveBeenCalled();
+    expect(drag.onEnd).toHaveBeenCalledOnce();
     expect(drag.onFinish).toHaveBeenCalledExactlyOnceWith(true);
   });
 });
@@ -306,7 +356,7 @@ describe("pinned Workstream viewport pointer drops", () => {
     const cancelled = gesture(options);
     document.dispatchEvent(pointer("pointermove", { clientY: 100 }));
     expect(preview).toEqual({ x: 10, y: 100 });
-    document.dispatchEvent(new KeyboardEvent("keydown", { code: "Escape" }));
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape" }));
     expect(preview).toBeNull();
     document.dispatchEvent(pointer("pointerup", { clientY: 110, buttons: 0 }));
     expect(assigned).toEqual([]);

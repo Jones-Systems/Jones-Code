@@ -17,17 +17,22 @@ import {
 } from "../../components/ui/dialog";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { showPersonalFailure } from "./personalNotifications";
 import { assignPersonalThreads } from "./personalThreadAssignmentMenu";
+import type { WorkstreamNameIconProject } from "./WorkstreamNameIconPicker";
+import { findWorkstreamNameIconProject } from "./workstreamNameIconMenuImages";
 
 export function WorkstreamPicker({
   controller,
+  nameIconProjects = [],
   thread,
   additionalThreads = [],
   canOperate = () => true,
   onClose,
 }: {
   controller: PersonalWorkstreamsController;
+  nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
   thread: PersonalThreadRef;
   additionalThreads?: readonly PersonalThreadRef[];
   canOperate?: () => boolean;
@@ -94,8 +99,8 @@ export function WorkstreamPicker({
         <DialogHeader>
           <DialogTitle>
             {bulk
-              ? gt("Move {count} threads to Workstream", { count: threads.length })
-              : gt("Move to Workstream")}
+              ? gt`Move ${{ count: threads.length }} threads to Workstream`
+              : gt`Move to Workstream`}
           </DialogTitle>
           {!bulk && historicalWorkstream ? (
             <DialogDescription>
@@ -118,16 +123,22 @@ export function WorkstreamPicker({
         <div className="grid gap-1 py-3">
           {openPersonalWorkstreams(state)
             .filter((item) => item.name.toLowerCase().includes(query.toLowerCase()))
-            .map((item) => (
-              <Button
-                key={item.id}
-                variant="ghost"
-                disabled={busy || !canAssign()}
-                onClick={() => void choose(item.id)}
-              >
-                {item.name}
-              </Button>
-            ))}
+            .map((item) => {
+              const iconProject = findWorkstreamNameIconProject(nameIconProjects, item);
+              return (
+                <Button
+                  key={item.id}
+                  variant="ghost"
+                  disabled={busy || !canAssign()}
+                  onClick={() => void choose(item.id)}
+                >
+                  {iconProject ? (
+                    <ProjectFavicon project={iconProject} className="size-3.5 shrink-0" />
+                  ) : null}
+                  {item.name}
+                </Button>
+              );
+            })}
           <Button variant="ghost" disabled={busy || !canAssign()} onClick={() => void choose(null)}>
             {!bulk && historicalWorkstream ? "Remove saved Workstream" : "Unassigned"}
           </Button>

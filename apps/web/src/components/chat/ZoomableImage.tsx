@@ -62,6 +62,9 @@ export function ZoomableImage({
   name,
   mimeType,
   onError,
+  onDecodeError,
+  onImageLoad,
+  allowLargeFile = false,
   overlay,
   ref,
   layout = "dialog",
@@ -72,6 +75,11 @@ export function ZoomableImage({
   name: string;
   mimeType?: string | undefined;
   onError: () => void;
+  /** A decode failure with its cause, so a size refusal can offer to load the file anyway. */
+  onDecodeError?: ((cause: unknown) => void) | undefined;
+  /** The loaded element, for callers that need the URL the browser actually displayed. */
+  onImageLoad?: ((image: HTMLImageElement) => void) | undefined;
+  allowLargeFile?: boolean | undefined;
   /** Covers the image at its fitted size; zoom and pan are off while it is shown. */
   overlay?: ReactNode;
   ref?: Ref<ZoomableImageHandle>;
@@ -105,7 +113,12 @@ export function ZoomableImage({
   } | null>(null);
   const suppressClickRef = useRef(false);
   const [dragging, setDragging] = useState(false);
-  const maxHeight = Math.max(1, Math.min(viewerSize.height * 0.86, viewerSize.height - 160));
+  // In short windows, move the image down to make room for the toolbar without shrinking it as much.
+  const toolbarSpace = overlay && viewerSize.width < 768 ? 128 : 0;
+  const availableHeight = viewerSize.height - 160 - toolbarSpace;
+  const toolbarOffset = Math.min(toolbarSpace, Math.max(0, 100 - availableHeight));
+  const fittedHeight = Math.min(viewerSize.height * 0.86, availableHeight + toolbarOffset);
+  const maxHeight = Math.max(1, fittedHeight);
   const fit = imageFit({ naturalSize, viewerSize, panelSize, layout, mimeType, maxHeight });
   const width = naturalSize.width * fit * zoom;
   const height = naturalSize.height * fit * zoom;
@@ -228,6 +241,7 @@ export function ZoomableImage({
           ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
           : "min-w-0 max-w-[var(--media-width)]"
       }
+      style={layout === "panel" ? undefined : { marginTop: toolbarOffset }}
     >
       {layout === "panel" && controls && (
         <div
@@ -374,6 +388,7 @@ export function ZoomableImage({
               name={name}
               mimeType={mimeType}
               src={src}
+              allowLargeFile={allowLargeFile}
               alt={name}
               draggable={false}
               className="block max-w-none select-none"
@@ -394,14 +409,16 @@ export function ZoomableImage({
                   width: event.currentTarget.naturalWidth,
                   height: event.currentTarget.naturalHeight,
                 });
+                onImageLoad?.(event.currentTarget);
               }}
               onError={onError}
+              {...(onDecodeError ? { onDecodeError } : {})}
             />
           </div>
         </div>
       </div>
       <span className="sr-only" aria-live="polite">
-        {gt("{percent}% zoom", { percent: Math.round(zoom * 100) })}
+        {gt`${{ percent: Math.round(zoom * 100) }}% zoom`}
       </span>
       {overlay && naturalSize.width ? (
         <ZoomableImageNaturalSize value={naturalSize}>{overlay}</ZoomableImageNaturalSize>

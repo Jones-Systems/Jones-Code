@@ -1,8 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - Synchronous fixtures verify source hashes and literal filesystem paths.
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 import { describe, expect, it } from "vite-plus/test";
 import {
   boundaryExit,
@@ -491,6 +493,8 @@ describe("Jones boundary", () => {
     const webTest = "apps/web/src/jones/usage/view.test.ts";
     const nodeTest = "scripts/jones/usage.node-test.mjs";
     const webPackage = "apps/web/package.json";
+    const mobilePackage = "apps/mobile/package.json";
+    const relayTest = "infra/relay/src/relay.test.ts";
     function registry(tests: string[], commands: string[]) {
       return parseRegistry(
         {
@@ -515,6 +519,9 @@ describe("Jones boundary", () => {
         [webTest, ""],
         [nodeTest, ""],
         [webPackage, JSON.stringify({ name: "@t3tools/web" })],
+        [mobilePackage, JSON.stringify({ name: "@t3tools/mobile" })],
+        ["infra/relay/package.json", JSON.stringify({ name: "t3code-relay" })],
+        [relayTest, ""],
       ]);
       return checkBoundary(
         inventory(),
@@ -523,7 +530,7 @@ describe("Jones boundary", () => {
         new Set([hook]),
         [],
         [],
-        registry(tests, commands),
+        registry([...new Set([webTest, ...tests])], commands),
       ).violations;
     }
     it("accepts registered tests and command paths that exist", () => {
@@ -534,17 +541,34 @@ describe("Jones boundary", () => {
             `vp test run ${webTest} -t 'usage view' --maxWorkers=1`,
             `node --test --test-concurrency=1 ${nodeTest}`,
             "cd apps/web && vp test run --project unit src/jones/usage/view.test.ts",
-            "cd apps/web '&&' vp test run src/jones/usage/view.test.ts",
             "vp run --filter @t3tools/web test src/jones/usage/view.test.ts",
+            "vp run --filter=t3code-relay test src/relay.test.ts",
             "vp test run --root apps/web --config vite.config.ts src/jones/usage/view.test.ts",
-            // Vitest file arguments are filters, so a root-relative suffix still selects the file.
-            "vp test run src/jones/usage/view.test.ts",
+            "vp test run --root apps/web usage/view.test.ts",
             "node --test scripts/jones/*.node-test.mjs",
             "node scripts/jones/check-boundary.ts --strict",
           ],
         ),
       ).toEqual([]);
     });
+    it("lets an unscoped Vitest recipe select a test by its path suffix", () => {
+      expect(run([], ["vp test run src/jones/usage/view.test.ts"])).toEqual([]);
+    });
+    it.each([
+      "-t 'does not resolve a scoped --filter recipe to another package'",
+      String.raw`-t "matches \"quoted --filter recipe gone.test.ts example\" text"`,
+      "-t '--filter'",
+      "-t --filter",
+      "'-t' '--filter'",
+    ])("keeps the test title out of file and workspace selection: %s", (title) => {
+      expect(run([], [`vp test run ${title} src/jones/usage/view.test.ts`])).toEqual([]);
+    });
+    it.each(["cd apps/web/ && vp test run", "vp test run --root apps/web/"])(
+      "accepts a trailing slash in a scoped recipe: %s",
+      (command) => {
+        expect(run([], [`${command} src/jones/usage/view.test.ts`])).toEqual([]);
+      },
+    );
     it("reports a registered test that is no longer in the tree", () => {
       const gone = "packages/shared/src/gone.test.ts";
       expect(run([webTest, gone], [])).toEqual([
@@ -561,6 +585,22 @@ describe("Jones boundary", () => {
       ]);
     });
     it.each([
+      ["single quoted", "cd apps/web '&&'"],
+      ["double quoted", '"cd" apps/web "&&"'],
+      ["split quoted", "cd apps/web '&''&'"],
+      ["backslash escaped", String.raw`cd apps/web \&\&`],
+    ])("rejects a %s cd separator", (_label, command) => {
+      const violations = run([], [`${command} vp test run ${webTest}`]);
+      expect(violations).toEqual([
+        {
+          code: "invalid-check-command",
+          path: "scripts/jones/boundary/checks.json",
+          detail: expect.stringContaining("jones-usage command must use an unquoted && after cd"),
+        },
+      ]);
+      expect(boundaryExit(true, violations)).toBe(1);
+    });
+    it.each([
       ["a root path", "vp test run packages/shared/src/gone.test.ts --maxWorkers=1"],
       ["a path after cd", "cd apps/web && vp test run src/jones/usage/gone.test.ts"],
       ["a package path", "vp run --filter @t3tools/web test src/jones/usage/gone.test.ts"],
@@ -572,6 +612,112 @@ describe("Jones boundary", () => {
         ["registered-test-missing", "checks.json jones-usage command"],
       ]);
     });
+    it.each([
+      ["cd", "cd apps/mobile && vp test run"],
+      ["quoted cd", "'cd' apps/mobile && vp test run"],
+      ["--root", "vp test run --root apps/mobile"],
+      ["quoted --root", "vp test run '--root' apps/mobile"],
+      ["--filter", "vp run --filter @t3tools/mobile test"],
+      ["quoted --filter", "vp run '--filter' @t3tools/mobile test"],
+      ["quoted --filter with an inline value", "vp run '--filter=@t3tools/mobile' test"],
+      ["--filter with a quoted value", 'vp run --filter="@t3tools/mobile" test'],
+      ["--filter for infra", "vp run --filter t3code-relay test"],
+      ["--filter for an unknown package", "vp run --filter=t3code-realy test"],
+    ])("does not resolve a scoped %s recipe to another package", (_label, command) => {
+      for (const file of [
+        "src/jones/usage/view.test.ts",
+        webTest,
+        "../web/src/jones/usage/view.test.ts",
+      ]) {
+        expect(run([], [`${command} ${file}`])).toEqual([
+          {
+            code: "registered-test-missing",
+            path: file,
+            detail: "checks.json jones-usage command",
+          },
+        ]);
+      }
+    });
+    // Cold server transforms run alongside other workspace suites in the hosted Test job.
+    const titleCollectionTimeout = 150_000;
+    it(
+      "resolves the restored title filters against tests collected from their own files",
+      async () => {
+        const root = NodePath.resolve(import.meta.dirname, "../..");
+        const registry = parseRegistry(
+          JSON.parse(
+            NodeFS.readFileSync(new URL("./boundary/features.json", import.meta.url), "utf8"),
+          ),
+          JSON.parse(
+            NodeFS.readFileSync(new URL("./boundary/checks.json", import.meta.url), "utf8"),
+          ),
+        );
+        const titleRecipes = [
+          [
+            "jones-delegated-task-workspace",
+            "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
+          ],
+          [
+            "jones-delegated-task-workspace",
+            "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts",
+          ],
+          [
+            "jones-watcher-restart-survival",
+            "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
+          ],
+        ] as const;
+        const parameterizedFile = "apps/server/src/jones/mcp/registrationInventory.test.ts";
+        const server = NodePath.join(root, "apps/server");
+        const selectedFiles = [...titleRecipes.map(([, file]) => file), parameterizedFile];
+        // Runtime collection expands parameterized titles without executing test bodies.
+        const { stdout } = await NodeUtil.promisify(NodeChildProcess.execFile)(
+          "vp",
+          [
+            "test",
+            "list",
+            ...selectedFiles.map((file) => NodePath.relative(server, NodePath.join(root, file))),
+            "--maxWorkers=1",
+            "--no-file-parallelism",
+            "--no-static-parse",
+            "--json",
+          ],
+          { cwd: server, timeout: titleCollectionTimeout },
+        ).catch((error: NodeChildProcess.ExecException) => {
+          if (error.killed && error.signal === "SIGTERM") {
+            throw new Error(
+              `Vitest title collection timed out after ${titleCollectionTimeout} ms`,
+              {
+                cause: error,
+              },
+            );
+          }
+          throw error;
+        });
+        const collected = JSON.parse(stdout) as { file: string; name: string }[];
+        const matches = (file: string, pattern: RegExp) =>
+          collected.some(
+            (test) =>
+              NodePath.resolve(test.file) === NodePath.join(root, file) &&
+              pattern.test(test.name.replaceAll(" > ", " ")),
+          );
+        for (const [id, file] of titleRecipes) {
+          const prefix = `vp test run ${file} -t `;
+          const recipes =
+            registry.groups
+              .find((group) => group.id === id)
+              ?.commands.filter((command) => command.startsWith(prefix)) ?? [];
+          expect(recipes, `${id} title recipe for ${file}`).toHaveLength(1);
+          const pattern = /^(["'])(.*?)\1(?: |$)/.exec(recipes[0]!.slice(prefix.length))?.[2];
+          expect(pattern, `quoted title pattern for ${file}`).toBeTruthy();
+          expect(matches(file, new RegExp(pattern!)), recipes[0]).toBe(true);
+        }
+        const generatedTitle = /keeps the layerWorkstreamToolkit registration$/;
+        expect(matches(parameterizedFile, /a title absent from every file/)).toBe(false);
+        expect(matches(titleRecipes[0][1], generatedTitle)).toBe(false);
+        expect(matches(parameterizedFile, generatedTitle)).toBe(true);
+      },
+      titleCollectionTimeout + 15_000,
+    );
     it("reports a missing hook, and accepts it once moved to tombstones", () => {
       const removed = "apps/web/src/components/RemovedNotice.tsx";
       const inv = inventory();
@@ -599,6 +745,91 @@ describe("Jones boundary", () => {
     it("rejects malformed registries instead of skipping them", () => {
       expect(() => parseRegistry({ schema: "jones.boundary-features/v1" }, {})).toThrow("exactly");
       expect(() => registry(["../outside.test.ts"], [])).toThrow("Unsafe repository path");
+    });
+  });
+
+  describe("owned test registration", () => {
+    const exact = "packages/client-runtime/src/conversations/model.test.ts";
+    const directory = "apps/web/src/jones/usage/";
+    const nested = `${directory}nested/view.browser.test.tsx`;
+    const shared = `${directory}shared.test.ts`;
+    const helper = `${directory}view.testkit.ts`;
+    const overriddenByHook = "packages/client-runtime/src/state/view.test.ts";
+
+    it.each([
+      { inFeatures: false, inChecks: true, missing: ["features.json"] },
+      { inFeatures: true, inChecks: false, missing: ["checks.json"] },
+      { inFeatures: false, inChecks: false, missing: ["features.json", "checks.json"] },
+      { inFeatures: true, inChecks: true, missing: [] },
+    ])(
+      "checks effective ownership with inFeatures=$inFeatures and inChecks=$inChecks",
+      ({ inFeatures, inChecks, missing }) => {
+        const inv = inventory();
+        inv.paths[exact] = "jones-owned";
+        inv.paths[shared] = "jones-tests-in-upstream";
+        inv.paths[overriddenByHook] = "jones-owned";
+        const owner = { ...fragment(), hookPaths: [hook, overriddenByHook] };
+        const tree = new Map(
+          [hook, exact, nested, shared, helper, overriddenByHook].map((file) => [file, ""]),
+        );
+        const tests = [exact, nested];
+        const result = checkBoundary(
+          inv,
+          [owner],
+          tree,
+          new Set([hook, overriddenByHook]),
+          [],
+          [],
+          {
+            features: [{ id: "fixture", tests: inFeatures ? tests : [] }],
+            groups: [{ id: "jones-fixture", tests: inChecks ? tests : [], commands: [] }],
+          },
+        );
+        expect(result.violations).toEqual(
+          tests.flatMap((path) =>
+            missing.map((name) => ({
+              code: "owned-test-unregistered",
+              path,
+              detail: `Jones-owned test is missing from ${name}`,
+            })),
+          ),
+        );
+        expect(boundaryExit(false, result.violations)).toBe(0);
+        expect(boundaryExit(true, result.violations)).toBe(missing.length ? 1 : 0);
+      },
+    );
+
+    it("checks both the registration and the command path for a manual source probe", () => {
+      const probe = "apps/server/src/jones/workspaceRetirement/CrossRuntime.source-test.mjs";
+      const inv = inventory();
+      inv.jonesOwnedPaths = [probe];
+      const run = (script: string, tests: string[]) =>
+        checkBoundary(inv, [], new Map([[probe, ""]]), new Set(), [], [], {
+          features: [{ id: "workspace-retirement-settlement", tests: [probe] }],
+          groups: [
+            {
+              id: "jones-workspace-retirement-cross-runtime-manual",
+              tests,
+              commands: [`node ${script} "$V3_SOURCE_REPOSITORY" "$QUALIFIED_PYTHON"`],
+            },
+          ],
+        }).violations;
+      expect(run(probe, [probe])).toEqual([]);
+      expect(run(probe, [])).toEqual([
+        {
+          code: "owned-test-unregistered",
+          path: probe,
+          detail: "Jones-owned test is missing from checks.json",
+        },
+      ]);
+      const wrong = probe.replace("CrossRuntime", "Missing");
+      expect(run(wrong, [probe])).toEqual([
+        {
+          code: "registered-test-missing",
+          path: wrong,
+          detail: "checks.json jones-workspace-retirement-cross-runtime-manual command",
+        },
+      ]);
     });
   });
 });

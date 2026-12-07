@@ -28,6 +28,7 @@ import { voiceReviewConfigFromEnv } from "../../../src/voiceReview/config.ts";
 import * as WorkQueue from "../../../src/jones/workQueueMetadata/WorkQueueMetadataService.ts";
 import {
   FixtureGuardError,
+  FIXTURE_DIAGNOSTICS_EXCERPT,
   FIXTURE_SOURCE_ID,
   FIXTURE_TEXT_PREFIX,
   liveUserHomes,
@@ -177,6 +178,21 @@ describe("voice review fixture against the real bridge", () => {
       await expect(
         bridge.sendReviewed(principal, "fx-held", { expected_revision: 1, workstream_id: null }),
       ).rejects.toThrow();
+    }));
+
+  it("never returns the seeded diagnostics excerpt through the real bridge", async () =>
+    withHarness(async (harness) => {
+      const raw = await harness.call("/v1/prompt-review/drafts/fx-held/diagnostics");
+      expect(JSON.stringify(raw.json)).toContain(FIXTURE_DIAGNOSTICS_EXCERPT);
+      const bridge = makeVoiceReviewBridge(harness.config(), fetch, undefined, () => sampledAt);
+      const diagnostics = await bridge.diagnostics(principal, "fx-held");
+      expect(JSON.stringify(diagnostics)).not.toContain(FIXTURE_DIAGNOSTICS_EXCERPT);
+      expect(diagnostics.jobs[0]).toMatchObject({
+        input_digest: "fx-digest-held",
+        manifest: { attempt: 1, retried: false, model: "fixture-classifier" },
+        usage: { input_tokens: 42, output_tokens: 7 },
+      });
+      expect(diagnostics.unavailable).toEqual(["manifest_detail", "usage_detail"]);
     }));
 
   it("runs the generic mutation handler and auto-releases a held draft on the injected clock", async () =>

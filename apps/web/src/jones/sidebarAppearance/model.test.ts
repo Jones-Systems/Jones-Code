@@ -30,6 +30,8 @@ describe("sidebar appearance schema", () => {
       workstreamSpacing: "roomy",
       workstreamTitleWeight: "medium",
       workstreamTitleBrightness: "muted",
+      workstreamFilterButtons: "hidden",
+      workstreamAccentLine: "visible",
       pillBackgroundOpacity: 4,
       threadTitleBrightnessBoost: 50,
       countStyle: "numeric-right",
@@ -65,6 +67,8 @@ describe("sidebar appearance schema", () => {
     { workstreamSpacing: "wide" },
     { workstreamTitleWeight: 500 },
     { workstreamTitleBrightness: 0.88 },
+    { workstreamFilterButtons: "auto" },
+    { workstreamAccentLine: false },
     { pillBackgroundOpacity: 8 },
     { countStyle: "fraction" },
     { deviceLabel: "none" },
@@ -214,6 +218,8 @@ describe("presets and scoped presentation", () => {
         "data-jones-ws-spacing": "default",
         "data-jones-ws-title-weight": "default",
         "data-jones-ws-title-brightness": "default",
+        "data-jones-ws-filter-buttons": "visible",
+        "data-jones-ws-accent-line": "visible",
         "data-jones-pill-bg": "30",
       },
       variables: {},
@@ -221,6 +227,27 @@ describe("presets and scoped presentation", () => {
     expect(
       sidebarAppearanceScope(DEFAULT_SIDEBAR_APPEARANCE).attributes["data-jones-card-scale"],
     ).toBe("0.93");
+  });
+
+  it("scopes default and customized Workstream header controls", () => {
+    expect(sidebarAppearanceScope(DEFAULT_SIDEBAR_APPEARANCE).attributes).toMatchObject({
+      "data-jones-ws-filter-buttons": "hidden",
+      "data-jones-ws-accent-line": "visible",
+    });
+    const stored = patchSidebarAppearance(null, {
+      workstreamFilterButtons: "visible",
+      workstreamAccentLine: "hidden",
+    });
+    expect(stored).toMatchObject({
+      workstreamFilterButtons: "visible",
+      workstreamAccentLine: "hidden",
+    });
+    const customized = resolveSidebarAppearance(stored);
+    expect(sidebarAppearancePresetName(customized)).toBeNull();
+    expect(sidebarAppearanceScope(customized).attributes).toMatchObject({
+      "data-jones-ws-filter-buttons": "visible",
+      "data-jones-ws-accent-line": "hidden",
+    });
   });
 
   it("emits only allowlisted scope values and bounds the inline boost", () => {

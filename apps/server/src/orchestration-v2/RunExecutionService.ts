@@ -6,6 +6,7 @@ import {
   recoverAcceptedTerminal,
 } from "../jones/orchestration/AcceptedTerminalRecovery.ts";
 import { appFailureCodeFromCause } from "../jones/orchestration/appFailureReason.ts";
+import { routedCodexUsageFailure } from "../jones/accountRouting/codexEvidence.ts";
 import type { NativeProviderExecutionGuard } from "../jones/nativeCreation/NativeCreationProviderGuard.ts";
 import { findEffectClaimLost, guardClaim } from "../jones/workspaceLifecycle/ActiveEffectClaim.ts";
 import type { GoalContinuityContext } from "@t3tools/provider-core/server/jones/GoalContinuityContext";
@@ -2402,7 +2403,21 @@ export const layer: Layer.Layer<
               if (yield* agentTurnsSettled) yield* endPreviewActivity;
               return yield* shouldStopProviderEventIngestion;
             }),
-            Ref.get(rootTerminalSeen).pipe(Effect.map((seen) => !seen)),
+            // A streamed snapshot the filter will hold back writes nothing, so it stays out of
+            // the shared commit. Only a hint: ingestion decides again when the snapshot runs.
+            // Untraced: it runs for every snapshot.
+            Effect.fnUntraced(function* (
+              event: ProviderAdapter.ProviderAdapterV2Event | { readonly type: "idle_flush" },
+            ) {
+              if (event.type === "idle_flush" || (yield* Ref.get(rootTerminalSeen))) return false;
+              // The first held snapshot of a turn item still reserves its position.
+              if (
+                event.type === "turn_item.updated" &&
+                !reservedHeldTurnItemIds.has(event.turnItem.id)
+              )
+                return true;
+              return !assistantStreaming.holds(event, DateTime.toEpochMillis(yield* DateTime.now));
+            }),
             { threadId: input.run.threadId, delegated: isDelegatedAppThread(input.appThread) },
           )
           .pipe(
@@ -2771,8 +2786,9 @@ export const layer: Layer.Layer<
               Effect.forkDetach,
             ),
           ),
-          Effect.catchCause((cause) =>
-            Effect.logError("orchestration V2 provider turn start failed", {
+          Effect.catchCause((cause) => {
+            const usageLimit = routedCodexUsageFailure(cause);
+            return Effect.logError("orchestration V2 provider turn start failed", {
               runId: input.run.id,
               cause,
             }).pipe(
@@ -2797,8 +2813,17 @@ export const layer: Layer.Layer<
                           terminal: makeFailedTerminalEvent(
                             makeProviderFailure({
                               cause: Cause.squash(cause),
-                              code: appFailureCodeFromCause(cause),
-                              class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
+                              code:
+                                usageLimit === undefined
+                                  ? appFailureCodeFromCause(cause)
+                                  : "usageLimitExceeded",
+                              message: usageLimit?.message,
+                              class:
+                                usageLimit !== undefined
+                                  ? "usage_limit"
+                                  : Exit.isFailure(shouldStart)
+                                    ? "unknown"
+                                    : "provider_error",
                             }),
                             latestItemOrdinal + 1,
                           ),
@@ -2831,8 +2856,8 @@ export const layer: Layer.Layer<
                       }),
                     ),
               ),
-            ),
-          ),
+            );
+          }),
         );
       }),
     } satisfies RunExecutionServiceV2Shape);

@@ -1,4 +1,6 @@
-import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import * as Context from "effect/Context";
+import * as Fiber from "effect/Fiber";
+import { McpInvocationContext, type McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { CommandId, type ProjectId, type ThreadId } from "@t3tools/contracts";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import * as Effect from "effect/Effect";
@@ -8,6 +10,16 @@ import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import type { DelegatedLaunchOrigin } from "./LaunchEvidence.ts";
 
 const table = "jones_delegated_launch_fences";
+
+export const enabledForTaskPeer = () => {
+  const fiber = Fiber.getCurrent();
+  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
+  return (
+    scope?.client?.linked === true &&
+    scope.thread === undefined &&
+    scope.client.access !== "read-only"
+  );
+};
 
 export const delegatedPeerOrigin = (scope: McpInvocationScope) => {
   const { client } = scope;
@@ -56,6 +68,15 @@ export function makeDelegatedLaunchFences(sql: SqlClient.SqlClient) {
     row.origin_thread_id === origin.threadId &&
     row.project_id === projectId;
   return {
+    hasCreationFence: Effect.fn("RemoteDelegation.hasCreationFence")(function* (
+      commandId: CommandId,
+      origin: DelegatedLaunchOrigin,
+      projectId: ProjectId,
+    ) {
+      if (!(yield* present)) return false;
+      const [row] = yield* read(commandId);
+      return row !== undefined && matches(row, origin, projectId);
+    }),
     blocksAdmission: Effect.fn("RemoteDelegation.blocksLaunchAdmission")(function* (
       ids: ReadonlyArray<CommandId>,
       origin: DelegatedLaunchOrigin,

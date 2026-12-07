@@ -10,6 +10,7 @@ import {
   type ThreadJumpKeybindingCommand,
 } from "@t3tools/contracts";
 import {
+  duplicateSymbolLetterKey,
   isMacPlatform,
   matchesKeybindingShortcut,
   matchesKeybindingShortcutModifiers,
@@ -24,15 +25,20 @@ import { isElectron } from "./env";
 import { isEditableFocused } from "./lib/editableFocus";
 import { projectScriptIdFromCommand } from "./projectScripts";
 import { getKeyboardLayoutMap } from "./keyboardLayout";
+import { SIDEBAR_THREAD_JUMP_ENABLED } from "./jones/navigation/threadJumpPolicy";
 
 export type { ShortcutModifierStateLike } from "@t3tools/shared/keybindings";
 export function shortcutKeyFromEvent(
   event: Pick<ShortcutEventLike, "key" | "code" | "shiftKey" | "altKey">,
   platform: string,
 ) {
-  return sharedShortcutKeyFromEvent(
-    event,
-    isMacPlatform(platform) && event.altKey ? getKeyboardLayoutMap() : undefined,
+  const keyboardLayoutMap = getKeyboardLayoutMap();
+  return (
+    duplicateSymbolLetterKey(event, keyboardLayoutMap) ??
+    sharedShortcutKeyFromEvent(
+      event,
+      isMacPlatform(platform) && event.altKey ? keyboardLayoutMap : undefined,
+    )
   );
 }
 
@@ -132,7 +138,8 @@ export function shortcutForContext(
   if (
     context.composerRequiresModifier &&
     (binding.command === "composer.sendAlternate" ||
-      binding.command === "composer.sendBackground") &&
+      binding.command === "composer.sendBackground" ||
+      binding.command === "composer.sendAndNextThread") &&
     shortcut.key === "enter" &&
     shortcut.modKey &&
     !shortcut.metaKey &&
@@ -197,6 +204,16 @@ export function resolveShortcutCommand(
   keybindings: ResolvedKeybindingsConfig,
   options?: ShortcutMatchOptions,
 ): KeybindingCommand | null {
+  const match = (fallback: boolean) => matchShortcutCommand(event, keybindings, options, fallback);
+  return match(false) ?? (event.key.toLowerCase() === "i\u0307" ? match(true) : null);
+}
+
+function matchShortcutCommand(
+  event: ShortcutEventLike,
+  keybindings: ResolvedKeybindingsConfig,
+  options: ShortcutMatchOptions | undefined,
+  allowDottedIFallback: boolean,
+): KeybindingCommand | null {
   const platform = resolvePlatform(options);
   const context = resolveContext(options);
   if (options?.context?.editableFocus === undefined && typeof document !== "undefined") {
@@ -213,6 +230,7 @@ export function resolveShortcutCommand(
         shortcutForContext(binding, context),
         platform,
         options?.keyboardLayoutMap ?? getKeyboardLayoutMap(),
+        allowDottedIFallback,
       )
     )
       continue;
@@ -317,7 +335,7 @@ export function isThreadNavigationShortcut(
   const command = resolveShortcutCommand(event, keybindings, options);
   return (
     threadTraversalDirectionFromCommand(command) !== null ||
-    threadJumpIndexFromCommand(command ?? "") !== null
+    (SIDEBAR_THREAD_JUMP_ENABLED && threadJumpIndexFromCommand(command ?? "") !== null)
   );
 }
 

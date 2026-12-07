@@ -1,5 +1,6 @@
 import { resolveDefaultWorktreeBaseBranch } from "@t3tools/shared/git";
 import { requireMonitorGuardedSettle } from "../jones/threadMonitor/guardedSettle.ts";
+import type { ActiveThreadExpectedPosition } from "@t3tools/contracts/jones/activeThreadExpectedPosition";
 import type { GuardedThreadSettlement } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import { requireQueuedRunStart } from "../jones/queue/commands.ts";
 export { promoteQueuedBatch, type PromoteQueuedBatchInput } from "../jones/queue/commands.ts";
@@ -13,6 +14,7 @@ import {
   OrchestrationV2CheckpointUnavailableError,
   OrchestrationDispatchCommandError,
   WS_METHODS,
+  type AccountRouting,
   type ChatAttachment,
   MessageId,
   type ModelSelection,
@@ -40,7 +42,7 @@ import {
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as Cause from "effect/Cause";
+import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
@@ -53,13 +55,14 @@ import {
   currentSession,
   EnvironmentRpcUnavailableError,
   getInitialServerConfig,
-  isRpcClientError,
+  isLostTransportCause,
   request,
+  requestGuarded,
   requestInSession,
 } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
 import { freezePreparedTurnRequest } from "./jonesPreparedTurn.ts";
-import { translatableMessage } from "../errors/translatable.ts";
+import { translatableMessage, type MarkedText } from "../errors/translatable.ts";
 import { msg } from "gt-i18n";
 import { repositoryCheckpointScopeIds } from "../state/threadRepositories.ts";
 
@@ -144,6 +147,7 @@ export interface ReorderPinnedThreadInput extends ThreadCommandInput {
 
 export interface ReorderActiveThreadInput extends ThreadCommandInput {
   readonly orderKey: string;
+  readonly expectedPosition?: ActiveThreadExpectedPosition;
 }
 
 export interface SnoozeThreadInput extends ThreadCommandInput {
@@ -214,6 +218,9 @@ interface StartThreadBootstrap {
 }
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
+  readonly accountRouting?: AccountRouting;
+  /** Capability of the environment receiving this fresh launch. */
+  readonly serverSupportsAccountAutoRouting?: boolean;
   /** Client-only capability hint; never sent in the launch payload. */
   readonly serverResolvesWorktreeBase?: boolean;
   readonly manualContinuationOfRunId?: RunId;
@@ -239,6 +246,11 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly freshContext?: boolean;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
   readonly resendAfterSocketLoss?: boolean;
+  /**
+   * Resends a send whose reply was lost on every new socket until the server answers, for a
+   * caller that cannot otherwise learn whether it landed. Stops when the connection stops trying.
+   */
+  readonly resendUntilAnswered?: boolean;
 }
 
 export interface InterruptThreadTurnInput extends ThreadCommandInput {
@@ -356,12 +368,15 @@ export function withCommandDispatch<A, E, R, D>(
   });
 }
 
-const dispatch = Effect.fnUntraced(function* (command: OrchestrationV2Command) {
+const dispatch = Effect.fnUntraced(function* (
+  command: OrchestrationV2Command,
+  negotiatedSession?: RpcSession,
+) {
   const observe = yield* CommandDispatchObserver;
-  if (observe === undefined)
+  if (negotiatedSession === undefined && observe === undefined)
     return yield* request(ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command);
-  const session = yield* currentSession();
-  observe(session);
+  const session = negotiatedSession ?? (yield* currentSession());
+  observe?.(session);
   return yield* requestInSession(session, ORCHESTRATION_V2_WS_METHODS.dispatchCommand, command);
 });
 
@@ -379,17 +394,13 @@ const resendAfterSocketLoss = Effect.fn("EnvironmentCommands.resendAfterSocketLo
   A,
   E,
   R,
->(attempt: Effect.Effect<A, E, R>) {
+>(attempt: Effect.Effect<A, E, R>, maxResends = MAX_LOST_TRANSPORT_RESENDS) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   for (let resends = 0; ; resends += 1) {
     const attemptSession = yield* SubscriptionRef.get(supervisor.session);
     const exit = yield* Effect.exit(attempt);
     if (Exit.isSuccess(exit)) return exit.value;
-    // Closing the session interrupts the request, which can beat the protocol error.
-    const lostTransport =
-      Cause.hasInterruptsOnly(exit.cause) ||
-      exit.cause.reasons.some((reason) => reason._tag === "Fail" && isRpcClientError(reason.error));
-    if (!lostTransport || resends >= MAX_LOST_TRANSPORT_RESENDS) return yield* exit;
+    if (!isLostTransportCause(exit.cause) || resends >= maxResends) return yield* exit;
     const replacement = yield* Effect.raceFirst(
       SubscriptionRef.changes(supervisor.session).pipe(
         Stream.filter(
@@ -408,10 +419,12 @@ const resendAfterSocketLoss = Effect.fn("EnvironmentCommands.resendAfterSocketLo
     if (Option.isNone(replacement)) return yield* exit;
   }
 });
+export { resendAfterSocketLoss };
 
 const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(function* (
   command: Extract<OrchestrationV2Command, { type: "message.dispatch" }>,
   resend: boolean,
+  maxResends?: number,
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const attempt = dispatch(command).pipe(
@@ -422,15 +435,13 @@ const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(functio
           new EnvironmentRpcUnavailableError({
             environmentId: supervisor.target.environmentId,
             ...translatableMessage(
-              msg("{host} did not confirm the message within 60 seconds.", {
-                host: supervisor.target.label,
-              }),
+              msg`${{ host: supervisor.target.label }} did not confirm the message within 60 seconds.`,
             ),
           }),
         ),
     }),
   );
-  return yield* resend ? resendAfterSocketLoss(attempt) : attempt;
+  return yield* resend ? resendAfterSocketLoss(attempt, maxResends) : attempt;
 });
 
 const getProjection = (threadId: ThreadId) =>
@@ -706,12 +717,27 @@ export const reorderPinnedThread = Effect.fn("EnvironmentCommands.reorderPinnedT
 export const reorderActiveThread = Effect.fn("EnvironmentCommands.reorderActiveThread")(function* (
   input: ReorderActiveThreadInput,
 ) {
-  return yield* dispatch({
-    type: "thread.active.reorder",
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-    orderKey: input.orderKey,
-  });
+  // Use the same session for negotiation and dispatch, including during reconnect.
+  const session = input.expectedPosition === undefined ? undefined : yield* currentSession();
+  if (
+    session !== undefined &&
+    (yield* session.initialConfig).environment.capabilities.threadActiveReorderExpectedPosition !==
+      true
+  ) {
+    return yield* new OrchestrationDispatchCommandError({
+      message: "This environment does not support guarded thread positioning.",
+    });
+  }
+  return yield* dispatch(
+    {
+      type: "thread.active.reorder",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      orderKey: input.orderKey,
+      ...(input.expectedPosition === undefined ? {} : { expectedPosition: input.expectedPosition }),
+    },
+    session,
+  );
 });
 
 export const unpinThread = Effect.fn("EnvironmentCommands.unpinThread")(function* (
@@ -853,10 +879,34 @@ export const setThreadInteractionMode = Effect.fn("EnvironmentCommands.setThread
 
 const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
 
+const accountAutoRoutingUnavailableMessage = () =>
+  translatableMessage(msg("This environment does not support automatic account selection."));
+
+/** The selected session lacks Auto support. No launch RPC was issued on it. */
+export class AccountAutoRoutingSessionError extends Data.TaggedError(
+  "AccountAutoRoutingSessionError",
+)<{
+  readonly message: string;
+  readonly i18nMessage?: MarkedText;
+}> {}
+
 export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTurn")(function* (
   input: StartThreadTurnInput,
 ) {
   input = structuredClone(input);
+  const bootstrap = input.bootstrap?.createThread;
+  if (
+    input.accountRouting !== undefined &&
+    (bootstrap === undefined || input.serverSupportsAccountAutoRouting !== true)
+  ) {
+    return yield* bootstrap === undefined
+      ? new OrchestrationDispatchCommandError(
+          translatableMessage(
+            msg("Automatic account selection is available only when starting a new thread."),
+          ),
+        )
+      : new OrchestrationDispatchCommandError(accountAutoRoutingUnavailableMessage());
+  }
   const commandId = yield* allocateCommandId(input);
   const attachments = yield* persistAttachments(
     input.threadId,
@@ -868,7 +918,6 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
     input.message.attachments,
     attachments,
   );
-  const bootstrap = input.bootstrap?.createThread;
   const conversation = input.bootstrap?.conversation;
   let prepareWorktree = input.bootstrap?.prepareWorktree;
   if (
@@ -940,6 +989,7 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
         title: input.titleSeed ?? thread.title,
         generateTitle: input.titleSeed !== undefined,
         modelSelection: input.modelSelection ?? thread.modelSelection,
+        ...(input.accountRouting === undefined ? {} : { accountRouting: input.accountRouting }),
         runtimeMode: input.runtimeMode,
         interactionMode: input.interactionMode,
         workspaceStrategy,
@@ -1081,6 +1131,20 @@ export const dispatchPreparedThreadTurn = Effect.fn(
   "EnvironmentCommands.dispatchPreparedThreadTurn",
 )(function* (prepared: PreparedThreadTurn) {
   if (prepared.method === ORCHESTRATION_V2_WS_METHODS.launchThread) {
+    if (prepared.payload.accountRouting !== undefined) {
+      return yield* requestGuarded(prepared.method, prepared.payload, {
+        validateSession: (session) =>
+          session.initialConfig.pipe(
+            Effect.flatMap((config) =>
+              config.environment.capabilities.accountAutoRouting === true
+                ? Effect.void
+                : Effect.fail(
+                    new AccountAutoRoutingSessionError(accountAutoRoutingUnavailableMessage()),
+                  ),
+            ),
+          ),
+      });
+    }
     return yield* request(prepared.method, prepared.payload);
   }
   return yield* request(prepared.method, prepared.payload);
@@ -1094,10 +1158,16 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     prepared.method === ORCHESTRATION_V2_WS_METHODS.dispatchCommand &&
     prepared.payload.type === "message.dispatch"
   ) {
-    return yield* dispatchMessage(prepared.payload, input.resendAfterSocketLoss ?? true);
+    return yield* dispatchMessage(
+      prepared.payload,
+      input.resendAfterSocketLoss ?? true,
+      input.resendUntilAnswered ? Infinity : undefined,
+    );
   }
   const send = dispatchPreparedThreadTurn(prepared);
-  return yield* input.resendAfterSocketLoss === false ? send : resendAfterSocketLoss(send);
+  return yield* input.resendAfterSocketLoss === false
+    ? send
+    : resendAfterSocketLoss(send, input.resendUntilAnswered ? Infinity : undefined);
 });
 
 export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThreadTurn")(function* (
@@ -1319,21 +1389,26 @@ export const forkThreadFromRun = Effect.fn("EnvironmentCommands.forkThreadFromRu
   });
 });
 
-/** Forks the thread's latest stable point into a hidden side chat; works while it runs. */
+/**
+ * Forks the thread's latest stable point into a hidden side chat; works while it runs. A fork
+ * lost to the socket is resent, so a retry cannot leave the first, empty side chat behind.
+ */
 export const forkSideChat = Effect.fn("EnvironmentCommands.forkSideChat")(function* (
   input: ForkSideChatInput,
 ) {
-  return yield* dispatch({
-    type: "thread.fork",
-    commandId: yield* allocateCommandId(input),
-    createdBy: "user",
-    creationSource: input.creationSource ?? "web",
-    sourceThreadId: input.sourceThreadId,
-    targetThreadId: input.targetThreadId,
-    sourcePoint: { type: "latest_stable" },
-    sideChat: true,
-    ...(input.title === undefined ? {} : { title: input.title }),
-  });
+  return yield* resendAfterSocketLoss(
+    dispatch({
+      type: "thread.fork",
+      commandId: yield* allocateCommandId(input),
+      createdBy: "user",
+      creationSource: input.creationSource ?? "web",
+      sourceThreadId: input.sourceThreadId,
+      targetThreadId: input.targetThreadId,
+      sourcePoint: { type: "latest_stable" },
+      sideChat: true,
+      ...(input.title === undefined ? {} : { title: input.title }),
+    }),
+  );
 });
 
 export const mergeThreadBack = Effect.fn("EnvironmentCommands.mergeThreadBack")(function* (

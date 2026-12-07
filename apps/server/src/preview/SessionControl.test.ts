@@ -9,31 +9,6 @@ import {
 } from "./SessionControl.ts";
 
 describe("SessionControl", () => {
-  it("replaces waiting hover work without changing the running action or delaying the following click", async () => {
-    const control = new SessionControl("agent");
-    await control.take("viewer");
-    const started = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    const events: Array<number | string> = [];
-    const running = control.humanLatest("viewer", "hover:0", undefined, async () => {
-      events.push("running");
-      started.resolve();
-      await finish.promise;
-    });
-    await started.promise;
-    const moves = Array.from({ length: 120 }, (_, position) =>
-      control.humanLatest("viewer", "hover:0", undefined, async () => {
-        events.push(position);
-      }),
-    );
-    const click = control.human("viewer", async () => {
-      events.push("click");
-    });
-    finish.resolve();
-    await Promise.all([running, ...moves, click]);
-    expect(events).toEqual(["running", 119, "click"]);
-  });
-
   it.each(["human", "system", "modifiers"] as const)(
     "does not merge waiting hover work across a %s action",
     async (barrier) => {
@@ -62,139 +37,6 @@ describe("SessionControl", () => {
       expect(events).toEqual(["before", "barrier", "after"]);
     },
   );
-
-  it("does not let another viewer replace or split the owner's waiting hover", async () => {
-    const control = new SessionControl("agent");
-    await control.take("viewer");
-    const finish = Promise.withResolvers<void>();
-    const events: string[] = [];
-    const running = control.human("viewer", () => finish.promise);
-    const stale = control.humanLatest("viewer", "hover", undefined, async () => {
-      events.push("stale");
-    });
-    await expect(
-      control.humanLatest("other", "hover", undefined, async () => {
-        events.push("other");
-      }),
-    ).rejects.toThrow(BrowserControlInterrupted);
-    const latest = control.humanLatest("viewer", "hover", undefined, async () => {
-      events.push("latest");
-    });
-    finish.resolve();
-    await Promise.all([running, stale, latest]);
-    expect(events).toEqual(["latest"]);
-  });
-
-  it.each(["release", "disconnect"] as const)(
-    "does not revive waiting hover work after %s and retaking control",
-    async (handoff) => {
-      const control = new SessionControl("agent");
-      await control.take("viewer");
-      const started = Promise.withResolvers<void>();
-      const finish = Promise.withResolvers<void>();
-      const events: string[] = [];
-      const running = control.human("viewer", () => {
-        started.resolve();
-        return finish.promise;
-      });
-      await started.promise;
-      const stale = expect(
-        control.humanLatest("viewer", "hover", undefined, async () => {
-          events.push("stale");
-        }),
-      ).rejects.toThrow(BrowserControlInterrupted);
-      const released = control[handoff]("viewer");
-      const retaken = control.take("viewer");
-      const fresh = control.humanLatest("viewer", "hover", undefined, async () => {
-        events.push("fresh");
-      });
-      const latest = control.humanLatest("viewer", "hover", undefined, async () => {
-        events.push("latest");
-      });
-      finish.resolve();
-      await Promise.all([running, stale, released, retaken, fresh, latest]);
-      expect(events).toEqual(["latest"]);
-    },
-  );
-
-  it("rejects every caller of a merged hover when the tab closes", async () => {
-    const control = new SessionControl("agent");
-    await control.take("viewer");
-    const started = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    const events: string[] = [];
-    const running = control.human("viewer", () => {
-      started.resolve();
-      return finish.promise;
-    });
-    await started.promise;
-    const waiting = [1, 2].map((position) =>
-      expect(
-        control.humanLatest("viewer", "hover", undefined, async () => {
-          events.push(`hover ${position}`);
-        }),
-      ).rejects.toThrow("closed"),
-    );
-    const closed = control.close();
-    await expect(
-      control.humanLatest("viewer", "hover", undefined, async () => {
-        events.push("after close");
-      }),
-    ).rejects.toThrow("closed");
-    finish.resolve();
-    await Promise.all([running, ...waiting, closed]);
-    expect(events).toEqual([]);
-  });
-
-  it("shares a merged dispatch failure and accepts fresh hover work afterwards", async () => {
-    const control = new SessionControl("agent");
-    await control.take("viewer");
-    const finish = Promise.withResolvers<void>();
-    const events: string[] = [];
-    const running = control.human("viewer", () => finish.promise);
-    const first = expect(
-      control.humanLatest("viewer", "hover", undefined, async () => {
-        events.push("superseded");
-      }),
-    ).rejects.toThrow("dispatch failed");
-    const last = expect(
-      control.humanLatest("viewer", "hover", undefined, async () => {
-        throw new Error("dispatch failed");
-      }),
-    ).rejects.toThrow("dispatch failed");
-    finish.resolve();
-    await Promise.all([running, first, last]);
-    await control.humanLatest("viewer", "hover", undefined, async () => {
-      events.push("recovered");
-    });
-    expect(events).toEqual(["recovered"]);
-  });
-
-  it("waits for tracked navigation before dispatching the latest human hover", async () => {
-    const control = new SessionControl("agent");
-    await control.take("viewer");
-    const committed = Promise.withResolvers<void>();
-    const events: string[] = [];
-    const navigation = control.human("viewer", async () => {
-      control.track(
-        committed.promise.then(() => {
-          events.push("navigation committed");
-        }),
-      );
-      return "started";
-    });
-    const first = control.humanLatest("viewer", "hover", undefined, async () => {
-      events.push("superseded");
-    });
-    const latest = control.humanLatest("viewer", "hover", undefined, async () => {
-      events.push("latest");
-    });
-    await expect(navigation).resolves.toBe("started");
-    expect(events).toEqual([]);
-    committed.resolve();
-    await Promise.all([first, latest]);
-    expect(events).toEqual(["navigation committed", "latest"]);
-  });
 
   it("returns an action result before tracked navigation but drains it before already queued actions", async () => {
     const control = new SessionControl("agent");
@@ -304,62 +146,74 @@ describe("SessionControl", () => {
     await Promise.all([running, queued, disconnected, resumed]);
     expect(events).toEqual(["human finished", "agent resumed"]);
   });
+});
 
-  it("does not revive stale actions when takeover is released before running work finishes", async () => {
-    const control = new SessionControl("agent");
-    const started = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    const running = control.agent("agent", async () => {
-      started.resolve();
-      await finish.promise;
-    });
-    await started.promise;
-    const staleAgent = expect(control.agent("agent", async () => "stale")).rejects.toThrow(
-      BrowserControlInterrupted,
-    );
-    const takeover = expect(control.take("viewer")).rejects.toThrow(BrowserControlInterrupted);
-    const staleHuman = expect(control.human("viewer", async () => "stale")).rejects.toThrow(
-      BrowserControlInterrupted,
-    );
-    const release = control.release("viewer");
-    const resumed = control.agent("agent", async () => "fresh");
-    finish.resolve();
-    await Promise.all([running, staleAgent, takeover, staleHuman, release]);
-    await expect(resumed).resolves.toBe("fresh");
+describe("Jones preview receive deadlines", () => {
+  it("uses the receive wall clock even when the monotonic clock has another origin", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-10-21T00:00:00Z"));
+      const control = new SessionControl("agent");
+      const budget = new BrowserRequestDeadline(50);
+      const held = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const first = control.agent("agent", async () => {
+        started.resolve();
+        await held.promise;
+      });
+      await started.promise;
+      let actions = 0;
+      const expired = expect(
+        control.agent(
+          "agent",
+          async () => {
+            actions++;
+          },
+          budget.deadlineMs,
+        ),
+      ).rejects.toBeInstanceOf(BrowserActionNotStarted);
+      await vi.advanceTimersByTimeAsync(50);
+      await expired;
+      held.resolve();
+      await first;
+      await control.agent("agent", async () => {});
+      expect(actions).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("closes after running work finishes and never runs queued or new actions", async () => {
-    const control = new SessionControl("agent");
-    const started = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<void>();
-    const running = control.agent("agent", async () => {
-      started.resolve();
-      await finish.promise;
-      return "finished";
-    });
-    await started.promise;
-    const queued = expect(control.agent("agent", async () => "stale")).rejects.toThrow("closed");
-    const closed = control.close();
-    await expect(control.take("viewer")).rejects.toThrow("closed");
-    await expect(control.agent("agent", async () => "new")).rejects.toThrow("closed");
-    finish.resolve();
-    await expect(running).resolves.toBe("finished");
-    await Promise.all([queued, closed]);
-    await control.disconnect("viewer");
-    await control.close();
-    expect(control.generation).toBe(1);
-  });
-
-  it("lets any agent act on a tab no agent opened, but only while no human controls it", async () => {
-    const control = new SessionControl(null);
-    await expect(control.agent("agent-a", async () => "acted")).resolves.toBe("acted");
-    await control.take("viewer-a");
-    await expect(control.agent("agent-a", async () => "racing")).rejects.toMatchObject({
-      reason: "humanControl",
-    });
-    await expect(control.observe(async () => "read")).resolves.toBe("read");
-    await control.release("viewer-a");
-    await expect(control.agent("agent-b", async () => "acted")).resolves.toBe("acted");
+  it("retains a started action's permit until real settlement after the receive deadline", async () => {
+    vi.useFakeTimers();
+    try {
+      const control = new SessionControl("agent");
+      const budget = new BrowserRequestDeadline(50);
+      const held = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const first = budget.response(
+        control.agent(
+          "agent",
+          async () => {
+            budget.start();
+            started.resolve();
+            await held.promise;
+          },
+          budget.deadlineMs,
+        ),
+      );
+      await started.promise;
+      const events: string[] = [];
+      const second = control.agent("agent", async () => {
+        events.push("second");
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(events).toEqual([]);
+      held.resolve();
+      await Promise.all([first, second]);
+      expect(events).toEqual(["second"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -7,7 +7,12 @@ import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import { boundActiveMcpCall, untilReply } from "@t3tools/provider-acp/jones/mcpActiveCall";
 import { discardResponseBody, responsePayloads } from "@t3tools/shared/mcpResponsePayloads";
+import {
+  boundSessionTermination,
+  drainInFlightRequests,
+} from "../jones/mcp/AcpMcpBridgeShutdown.ts";
 
 import {
   MCP_TOOL_EXPOSURE_HEADER,
@@ -40,6 +45,8 @@ const bridgeError = (cause: unknown): AcpMcpBridgeError =>
         message: cause instanceof Error ? cause.message : String(cause),
         cause,
       });
+
+const deadlineError = (message: string): AcpMcpBridgeError => new AcpMcpBridgeError({ message });
 
 const decodeJsonLine = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
@@ -114,38 +121,42 @@ export const mcpToolSession = (
     ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
   });
 
-  const send = Effect.fn("AcpMcpStdioBridge.send")(function* (
-    message: unknown,
-  ): Effect.fn.Return<ReadonlyArray<unknown>, AcpMcpBridgeError> {
-    const response = yield* Effect.tryPromise({
-      try: (signal) =>
-        fetchImplementation(options.endpoint, {
-          method: "POST",
-          headers: { "content-type": "application/json", ...headers() },
-          body: JSON.stringify(message),
-          signal,
-        }),
-      catch: bridgeError,
-    });
-    sessionId = response.headers.get("mcp-session-id") ?? sessionId;
-    if (!response.ok) {
-      yield* discardResponseBody(response);
-      return yield* new AcpMcpBridgeError({
-        message: `T3 Code MCP endpoint responded with HTTP ${response.status}.`,
+  const send = Effect.fn("AcpMcpStdioBridge.send")(
+    function* (message: unknown): Effect.fn.Return<ReadonlyArray<unknown>, AcpMcpBridgeError> {
+      const response = yield* Effect.tryPromise({
+        try: (signal) =>
+          fetchImplementation(options.endpoint, {
+            method: "POST",
+            headers: { "content-type": "application/json", ...headers() },
+            body: JSON.stringify(message),
+            signal,
+          }),
+        catch: bridgeError,
       });
-    }
-    const payloads: Array<unknown> = [];
-    yield* Stream.runForEach(responsePayloads(response, bridgeError), (payload) => {
-      protocolVersion = protocolVersionOf(payload) ?? protocolVersion;
-      const envelope = asEnvelope(payload);
-      if (envelope?.id !== undefined && typeof envelope.method === "string") {
-        return send(replyToServerRequest(envelope)).pipe(Effect.asVoid);
+      sessionId = response.headers.get("mcp-session-id") ?? sessionId;
+      if (!response.ok) {
+        yield* discardResponseBody(response);
+        return yield* new AcpMcpBridgeError({
+          message: `T3 Code MCP endpoint responded with HTTP ${response.status}.`,
+        });
       }
-      payloads.push(payload);
-      return Effect.void;
-    });
-    return payloads;
-  });
+      const payloads: Array<unknown> = [];
+      yield* Stream.runForEach(
+        untilReply(responsePayloads(response, bridgeError), message),
+        (payload) => {
+          protocolVersion = protocolVersionOf(payload) ?? protocolVersion;
+          const envelope = asEnvelope(payload);
+          if (envelope?.id !== undefined && typeof envelope.method === "string") {
+            return send(replyToServerRequest(envelope)).pipe(Effect.asVoid);
+          }
+          payloads.push(payload);
+          return Effect.void;
+        },
+      );
+      return payloads;
+    },
+    (exchange, message) => boundActiveMcpCall(message, exchange, { onDeadline: deadlineError }),
+  );
 
   const request = Effect.fn("AcpMcpStdioBridge.request")(function* (
     method: string,
@@ -167,11 +178,17 @@ export const mcpToolSession = (
   const terminate = Effect.suspend(() =>
     sessionId === null
       ? Effect.void
-      : Effect.tryPromise({
-          try: () =>
-            fetchImplementation(options.endpoint, { method: "DELETE", headers: headers() }),
-          catch: bridgeError,
-        }).pipe(Effect.flatMap(discardResponseBody), Effect.ignore),
+      : boundSessionTermination(
+          Effect.tryPromise({
+            try: (signal) =>
+              fetchImplementation(options.endpoint, {
+                method: "DELETE",
+                headers: headers(),
+                signal,
+              }),
+            catch: bridgeError,
+          }).pipe(Effect.flatMap(discardResponseBody)),
+        ),
   );
 
   // Registered before the handshake so a session the server opened is ended
@@ -275,8 +292,13 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
           }
           return yield* discardResponseBody(response);
         }
-        yield* Stream.runForEach(responsePayloads(response, bridgeError), handleServerPayload);
+        yield* Stream.runForEach(
+          untilReply(responsePayloads(response, bridgeError), envelope),
+          handleServerPayload,
+        );
       },
+      (exchange, _line, envelope) =>
+        boundActiveMcpCall(envelope, exchange, { onDeadline: deadlineError }),
       (effect, _line, envelope) =>
         effect.pipe(
           Effect.catchCause((cause) => {
@@ -359,7 +381,8 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       Stream.runForEach(dispatch),
       Effect.ignoreCause,
     );
-    yield* Fiber.awaitAll(running);
+    // The caller is gone once stdin closes, so a request that never completes cannot keep us alive.
+    yield* drainInFlightRequests(running);
   });
 }
 

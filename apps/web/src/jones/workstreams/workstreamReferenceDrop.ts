@@ -1,35 +1,15 @@
-import {
-  personalThreadKey,
-  type PersonalWorkstreamsState,
-} from "@t3tools/client-runtime/jones/workstreams/personal";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type { ScopedThreadRef } from "@t3tools/contracts";
-import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
+import { workstreamContextRecord } from "@t3tools/shared/composerContextReferences";
 import type { DragEvent } from "react";
 import { useComposerDraftStore, type ComposerThreadTarget } from "../../composerDraftStore";
 import { formatInlineContextReference } from "../../lib/composerContextReferences";
-import { threadContextReference } from "../../lib/composerContextRecords";
+import { workstreamContextReference } from "../../lib/composerContextRecords";
 
 export const workstreamDragType = "application/x-jones-workstream";
 const overAttribute = "data-workstream-reference-over";
 
 export interface WorkstreamReference {
+  readonly id: string;
   readonly name: string;
-  readonly threads: ReadonlyArray<ScopedThreadRef & { readonly title: string }>;
-}
-
-export function workstreamReferenceMembers(
-  state: PersonalWorkstreamsState,
-  roster: readonly EnvironmentThreadShell[],
-  id: string,
-): WorkstreamReference["threads"] {
-  return roster.flatMap((thread) =>
-    thread.settledOverride !== "settled" &&
-    thread.archivedAt == null &&
-    state.assignmentsByThreadKey.get(personalThreadKey(thread))?.workstreamId === id
-      ? [{ environmentId: thread.environmentId, threadId: thread.id, title: thread.title }]
-      : [],
-  );
 }
 
 let activeDrag: { source: HTMLElement; id: string; reference: WorkstreamReference } | null = null;
@@ -53,7 +33,7 @@ export function startWorkstreamReferenceDrag(
   reference: WorkstreamReference,
 ) {
   finishWorkstreamReferenceDrag();
-  // The browser may expose transfer data outside the window. Keep the roster in this renderer.
+  // The browser may expose transfer data outside the window. Keep the reference in this renderer.
   event.dataTransfer.setData(workstreamDragType, id);
   event.dataTransfer.effectAllowed = "copyMove";
   activeDrag = { source: event.currentTarget, id, reference };
@@ -93,37 +73,22 @@ export function workstreamReferenceDropHandlers(insert: (reference: WorkstreamRe
 
 export function insertWorkstreamReference({
   target,
-  destination,
   reference,
-  hasPrompt,
+  prompt,
   insertAtEnd,
 }: {
   target: ComposerThreadTarget;
-  destination: ScopedThreadRef;
   reference: WorkstreamReference;
-  hasPrompt: boolean;
+  prompt: string;
   insertAtEnd: (text: string) => boolean;
 }): boolean {
-  const records = new Map(
-    reference.threads
-      .filter(
-        (thread) =>
-          thread.environmentId !== destination.environmentId ||
-          thread.threadId !== destination.threadId,
-      )
-      .map((thread) => {
-        const record = threadContextRecord(thread, thread.title);
-        return [record.contextId, record] as const;
-      }),
-  );
-  const mentions = Array.from(records.values(), (record) =>
-    formatInlineContextReference(threadContextReference(record)),
-  );
-  const roster = mentions.length > 0 ? `\nUnsettled threads: ${mentions.join(" ")}` : "";
-  if (!insertAtEnd(`${hasPrompt ? "\n\n" : ""}Workstream: ${reference.name}${roster}\n`)) {
+  const record = workstreamContextRecord(reference.id, reference.name);
+  const mention = formatInlineContextReference(workstreamContextReference(record));
+  const leading = prompt.length > 0 && !/\s$/.test(prompt) ? " " : "";
+  if (!insertAtEnd(`${leading}${mention} `)) {
     return false;
   }
-  useComposerDraftStore.getState().addThreadContexts(target, Array.from(records.values()), {
+  useComposerDraftStore.getState().addWorkstreamContexts(target, [record], {
     appendReference: false,
   });
   return true;

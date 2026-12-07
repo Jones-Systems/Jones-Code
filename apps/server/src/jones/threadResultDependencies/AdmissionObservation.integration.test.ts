@@ -21,6 +21,7 @@ import { IncomingLinkedMessage } from "../peerTransport/LinkedMessageOrigin.ts";
 import * as Admissions from "../remoteAdmission/RemoteAdmission.ts";
 import * as Intake from "../remoteAdmissionIntegration/RemoteAdmissionIntake.ts";
 import { DependencyCommit } from "./DependencyCommit.ts";
+import { admissionRequestKey } from "../remoteAdmissionIntegration/RequestKey.ts";
 import { threadSendIdentity } from "./RemoteRequestProtocol.ts";
 import * as Watch from "./RequestWatch.ts";
 import * as Fixture from "./testkit.ts";
@@ -28,7 +29,7 @@ import { runtime } from "./runtimeTestkit.ts";
 
 const decodeProviderThread = Schema.decodeEffect(OrchestrationV2ProviderThread);
 
-const invocation: McpInvocationScope = {
+const invocation = {
   environmentId: EnvironmentId.make("receiving-environment"),
   capabilities: new Set(["orchestration"]),
   requestNamespace: "linked:original/namespace",
@@ -46,9 +47,9 @@ const invocation: McpInvocationScope = {
       thread: { threadId: "waiter" },
     },
   },
-};
+} satisfies McpInvocationScope;
 const admissions = Intake.layer.pipe(
-  Layer.provide(
+  Layer.provideMerge(
     Admissions.layerWithEvaluator(() =>
       Effect.succeed({ verdict: "pass", category: "none", reason: "Synthetic admission" }),
     ),
@@ -78,6 +79,85 @@ const admissions = Intake.layer.pipe(
   ),
 );
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
+
+it.effect.each(["passed", "approved"] as const)(
+  "an unclaimed %s admission without sender write authority wakes the result observer",
+  (status) =>
+    Effect.gen(function* () {
+      const f = yield* Fixture.seed;
+      const intake = yield* Intake.RemoteAdmissionIntake;
+      const store = yield* Admissions.RemoteAdmission;
+      const watch = yield* Watch.RequestWatch;
+      const settings = yield* Settings.ServerSettingsService;
+      yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
+      const clientRequestId = "stranded-send";
+      const operationId = `stranded:${status}`;
+      const readOnly = status === "passed";
+      const client = { ...invocation.client, access: readOnly ? "read-only" : "full-access" };
+      const params = {
+        clientRequestId,
+        threadId: f.receiver.id,
+        message: "Review",
+        resultRequest: { schemaVersion: "t3.thread-result-request/v1", operationId },
+      };
+      intake.register(
+        "t3_thread_send",
+        () => Effect.die("An admission with revoked sender authority cannot execute"),
+        () => Effect.succeed(null),
+      );
+      const previous = yield* store.request({
+        idempotencyKey: admissionRequestKey(
+          invocation.requestNamespace,
+          "t3_thread_send",
+          clientRequestId,
+        ),
+        envelope: {
+          identity: { clientId: "linked-session", linkId: "linked-session" },
+          operation: "t3_thread_send",
+          payload: {
+            params,
+            invocation: {
+              ...invocation,
+              capabilities: [...invocation.capabilities],
+              thread: null,
+              client,
+            },
+            target: null,
+          },
+          target: {
+            threadId: f.receiver.id,
+            projectId: null,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          },
+          receiverPolicy: { enabled: false, revision: "initial", modelSelection: null },
+        },
+      });
+      // Retain the statuses that the existing receiver dispatch reactor resumes on startup.
+      yield* f.sql`UPDATE jones_remote_admissions SET status=${status} WHERE id=${previous.id}`;
+      yield* f.sql`INSERT INTO auth_sessions
+        (session_id,subject,scopes,method,issued_at,expires_at,revoked_at)
+        VALUES ('linked-session','mcp-client','["orchestration:operate"]','bearer-access-token',
+          '2026-01-01T00:00:00.000Z','2099-01-01T00:00:00.000Z',${readOnly ? null : "2026-01-01T00:00:00.000Z"})`;
+      const input = { originEnvironmentId: "origin", operationId };
+      const pending = yield* watch.observe({ ...input, timeoutMs: 0 });
+      assert.equal(pending.observation, "admission_dispatching");
+      assert.equal(pending.outcome, null);
+      const observing = yield* watch
+        .observe({ ...input, afterToken: pending.token, timeoutMs: Infinity })
+        .pipe(Effect.forkScoped);
+      yield* intake.resumeApproved();
+      const refused = yield* Fiber.join(observing);
+      assert.equal(refused.state, "answered");
+      assert.equal(refused.outcome, "refused");
+      assert.equal(refused.observation, "delivery_unknown");
+      assert.equal(refused.admissionId, previous.id);
+      const settled = yield* store.get(previous.id);
+      assert.equal(settled?.status, "denied");
+      assert.isNull(settled?.commandId);
+      assert.match(settled?.reason ?? "", /sender.*write/i);
+    }).pipe(Effect.provide(Layer.merge(admissions, Watch.layer).pipe(Layer.provideMerge(runtime)))),
+);
 
 it.effect.each([
   "refused",

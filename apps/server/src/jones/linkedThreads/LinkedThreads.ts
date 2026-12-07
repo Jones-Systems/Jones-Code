@@ -22,7 +22,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
-import { authorize, assertedBy, type LinkActor } from "./authorization.ts";
+import { authorize, assertedBy, requireLocalLinkThread, type LinkActor } from "./authorization.ts";
 import { linkedThreadIdentity, sameEndpoint } from "./identity.ts";
 import * as Repository from "./repository.ts";
 
@@ -39,6 +39,11 @@ type ServiceRequirements =
 type LinkInput = LinkThreadsInput & {
   readonly basis: "manual" | "handoff";
   readonly handoff?: LinkedThreadHandoff;
+};
+export type LinkMutation = LinkedThreadMutationResult & { readonly revision: number };
+type MirrorUpdate = {
+  readonly mutation: LinkMutation;
+  readonly reverse: Exclude<Repository.LinkRow["reverse_state"], "local">;
 };
 type Claim = {
   readonly from: ThreadEndpointRef;
@@ -68,18 +73,26 @@ export class LinkedThreads extends Context.Service<
       actor: LinkActor,
       input: LinkedThreadsListInput,
     ) => Effect.Effect<LinkedThreadsListResult, LinkedThreadsError>;
+    readonly findContinuation: (
+      actor: LinkActor,
+      from: ThreadEndpointRef,
+      to: ThreadEndpointRef,
+    ) => Effect.Effect<LinkedThreadMutationResult["link"] | null, LinkedThreadsError>;
     readonly link: (
       actor: LinkActor,
       input: LinkInput,
-    ) => Effect.Effect<LinkedThreadMutationResult, LinkedThreadsError>;
+    ) => Effect.Effect<LinkMutation, LinkedThreadsError>;
     readonly unlink: (
       actor: LinkActor,
       input: UnlinkThreadsInput,
-    ) => Effect.Effect<LinkedThreadMutationResult, LinkedThreadsError>;
+    ) => Effect.Effect<LinkMutation, LinkedThreadsError>;
     readonly accept: (
       actor: LinkActor,
       input: AcceptThreadHandoffInput,
-    ) => Effect.Effect<LinkedThreadMutationResult, LinkedThreadsError>;
+    ) => Effect.Effect<LinkMutation, LinkedThreadsError>;
+    readonly recordMirrorStatus: (
+      input: MirrorUpdate,
+    ) => Effect.Effect<LinkedThreadMutationResult["link"] | undefined, LinkedThreadsError>;
     readonly recover: (
       actor: LinkActor,
       input: { readonly threadId: ThreadId },
@@ -103,6 +116,23 @@ const make = Effect.gen(function* () {
         message: "The thread link was not found.",
       });
     return row;
+  });
+  const findContinuation = Effect.fn("LinkedThreads.findContinuation")(function* (
+    actor: LinkActor,
+    from: ThreadEndpointRef,
+    to: ThreadEndpointRef,
+  ) {
+    yield* authorize(actor, here, [from, to], { read: true });
+    const row = yield* Repository.read(linkedThreadIdentity("continuation", from, to).linkId);
+    if (row === undefined || row.removed_at !== null) return null;
+    const link = yield* Effect.try({ try: () => project(row), catch: Repository.storageFailure });
+    if (
+      link.kind !== "continuation" ||
+      !sameEndpoint(link.from, from) ||
+      !sameEndpoint(link.to, to)
+    )
+      return yield* Repository.storageFailure();
+    return link;
   });
   const rowFor = (
     kind: Repository.LinkRow["kind"],
@@ -141,6 +171,7 @@ const make = Effect.gen(function* () {
       updated_at: time,
       accepted_at: null,
       removed_at: null,
+      mutation_revision: 0,
     };
   };
   const validate = Effect.fn("LinkedThreads.validate")(function* (
@@ -213,17 +244,18 @@ const make = Effect.gen(function* () {
     actor: LinkActor,
     input: LinkedThreadsListInput,
   ): Effect.fn.Return<LinkedThreadsListResult, LinkedThreadsError, ServiceRequirements> {
-    if (actor.type === "linked" && actor.origin === null)
+    const localSubject = input.thread.environmentId === here;
+    if (!localSubject && actor.type === "linked" && actor.origin === null)
       return yield* new LinkedThreadsError({
         reason: "forbidden",
         message: "A linked caller needs a bound origin thread.",
       });
-    // A remote subject is permitted only when this environment holds a touching local copy.
-    if (input.thread.environmentId === here)
-      yield* authorize(actor, here, [input.thread], { read: true });
+    // Local subjects follow environment read access, like thread reads. Foreign subjects use
+    // only touching copies and still require the linked origin and endpoint checks below.
+    if (localSubject) yield* requireLocalLinkThread(input.thread.threadId);
     const limit = input.limit ?? 100;
     const rows = yield* Repository.touching(here, input.thread, limit + 1);
-    if (input.thread.environmentId !== here) {
+    if (!localSubject) {
       if (rows.length === 0)
         return { environmentId: here, links: [], siblings: [], truncated: false };
       for (const row of rows) {
@@ -261,7 +293,7 @@ const make = Effect.gen(function* () {
   const link = Effect.fn("LinkedThreads.link")(function* (
     actor: LinkActor,
     input: LinkInput,
-  ): Effect.fn.Return<LinkedThreadMutationResult, LinkedThreadsError, ServiceRequirements> {
+  ): Effect.fn.Return<LinkMutation, LinkedThreadsError, ServiceRequirements> {
     const encoded = input.handoff === undefined ? null : encodeHandoff(input.handoff);
     if (encoded !== null && new TextEncoder().encode(encoded).byteLength > 65536)
       return yield* new LinkedThreadsError({
@@ -299,17 +331,23 @@ const make = Effect.gen(function* () {
             to_title: row.to_environment_id !== here ? (snapshot?.title ?? null) : null,
           });
           // Explicit link is the sole operation that may revive a continuation or peer tombstone.
-          yield* sql`UPDATE jones_thread_links SET removed_at = NULL, reverse_state = ${reverse},
+          const [changed] =
+            yield* sql<Repository.LinkRow>`UPDATE jones_thread_links SET removed_at = NULL,
+        mutation_revision = mutation_revision + 1, reverse_state = ${reverse},
         handoff_json = COALESCE(${encoded}, handoff_json),
         remote_environment_label = COALESCE(${snapshot?.environmentLabel ?? null}, remote_environment_label),
         from_title = COALESCE(${row.from_environment_id !== here ? (snapshot?.title ?? null) : null}, from_title),
         to_title = COALESCE(${row.to_environment_id !== here ? (snapshot?.title ?? null) : null}, to_title), updated_at = ${yield* now}
-        WHERE link_id = ${row.link_id}`.pipe(Effect.mapError(Repository.storageFailure));
+        WHERE link_id = ${row.link_id} RETURNING *`.pipe(
+              Effect.mapError(Repository.storageFailure),
+            );
+          if (changed === undefined) return yield* Repository.storageFailure();
           return {
-            link: project(yield* required(row.link_id)),
+            link: project(changed),
+            revision: changed.mutation_revision,
             outcome:
               existing === undefined || existing.removed_at !== null ? "recorded" : "unchanged",
-          } satisfies LinkedThreadMutationResult;
+          } satisfies LinkMutation;
         }),
       )
       .pipe(
@@ -321,20 +359,23 @@ const make = Effect.gen(function* () {
   const unlink = Effect.fn("LinkedThreads.unlink")(function* (
     actor: LinkActor,
     input: UnlinkThreadsInput,
-  ): Effect.fn.Return<LinkedThreadMutationResult, LinkedThreadsError, ServiceRequirements> {
+  ): Effect.fn.Return<LinkMutation, LinkedThreadsError, ServiceRequirements> {
     const row = yield* required(input.linkId);
     const value = project(row);
     if (!(actor.type === "thread" && row.asserted_by === `thread:${actor.threadId}`))
       yield* authorize(actor, here, [value.from, value.to]);
-    yield* sql`UPDATE jones_thread_links SET removed_at = COALESCE(removed_at, ${yield* now}), updated_at = ${yield* now}, reverse_state = ${value.reverse === "local" ? "local" : (input.reverse ?? value.reverse)} WHERE link_id = ${input.linkId}`.pipe(
-      Effect.mapError(Repository.storageFailure),
-    );
-    return { link: project(yield* required(input.linkId)), outcome: "removed" };
+    const [changed] = yield* sql<Repository.LinkRow>`UPDATE jones_thread_links
+      SET removed_at = COALESCE(removed_at, ${yield* now}), updated_at = ${yield* now},
+        mutation_revision = mutation_revision + 1,
+        reverse_state = CASE WHEN reverse_state = 'local' THEN 'local' ELSE COALESCE(${input.reverse ?? null}, reverse_state) END
+      WHERE link_id = ${input.linkId} RETURNING *`.pipe(Effect.mapError(Repository.storageFailure));
+    if (changed === undefined) return yield* Repository.storageFailure();
+    return { link: project(changed), outcome: "removed", revision: changed.mutation_revision };
   });
   const accept = Effect.fn("LinkedThreads.accept")(function* (
     actor: LinkActor,
     input: AcceptThreadHandoffInput,
-  ): Effect.fn.Return<LinkedThreadMutationResult, LinkedThreadsError, ServiceRequirements> {
+  ): Effect.fn.Return<LinkMutation, LinkedThreadsError, ServiceRequirements> {
     const receiver =
       actor.type === "user"
         ? input.to.environmentId === here
@@ -371,17 +412,21 @@ const make = Effect.gen(function* () {
             );
           }
           const nextReverse = input.reverse ?? (actor.type === "linked" ? "recorded" : "unknown");
-          yield* sql`UPDATE jones_thread_links SET acceptance = 'accepted', accepted_at = COALESCE(accepted_at, ${yield* now}), updated_at = ${yield* now},
+          const [changed] = yield* sql<Repository.LinkRow>`UPDATE jones_thread_links
+        SET acceptance = 'accepted', accepted_at = COALESCE(accepted_at, ${yield* now}), updated_at = ${yield* now},
+        mutation_revision = mutation_revision + 1,
         reverse_state = CASE
           WHEN ${input.from.environmentId === input.to.environmentId ? 1 : 0} THEN 'local'
           WHEN ${nextReverse} = 'recorded' THEN 'recorded'
           WHEN reverse_state = 'unknown' THEN ${nextReverse}
           ELSE reverse_state
-        END WHERE link_id = ${id}`.pipe(Effect.mapError(Repository.storageFailure));
+        END WHERE link_id = ${id} RETURNING *`.pipe(Effect.mapError(Repository.storageFailure));
+          if (changed === undefined) return yield* Repository.storageFailure();
           return {
-            link: project(yield* required(id)),
+            link: project(changed),
             outcome: "accepted",
-          } satisfies LinkedThreadMutationResult;
+            revision: changed.mutation_revision,
+          } satisfies LinkMutation;
         }),
       )
       .pipe(
@@ -389,6 +434,17 @@ const make = Effect.gen(function* () {
           isLinkedThreadsError(error) ? error : Repository.storageFailure(),
         ),
       );
+  });
+  const recordMirrorStatus = Effect.fn("LinkedThreads.recordMirrorStatus")(function* ({
+    mutation,
+    reverse,
+  }: MirrorUpdate) {
+    const [row] = yield* sql<Repository.LinkRow>`UPDATE jones_thread_links SET reverse_state = CASE
+        WHEN ${mutation.outcome === "accepted" ? 1 : 0} AND ${reverse} != 'recorded' AND reverse_state != 'unknown'
+        THEN reverse_state ELSE ${reverse} END
+      WHERE link_id = ${mutation.link.linkId} AND mutation_revision = ${mutation.revision}
+        AND reverse_state != 'local' RETURNING *`.pipe(Effect.mapError(Repository.storageFailure));
+    return row === undefined ? undefined : project(row);
   });
   const recordRemoteLaunch = Effect.fn("LinkedThreads.recordRemoteLaunch")(function* (
     input: Parameters<LinkedThreads["Service"]["recordRemoteLaunch"]>[0],
@@ -501,6 +557,9 @@ const make = Effect.gen(function* () {
     list: Effect.fn("LinkedThreads.list")((actor: LinkActor, input: LinkedThreadsListInput) =>
       provide(list(actor, input)),
     ),
+    findContinuation: Effect.fn("LinkedThreads.findContinuation")((actor, from, to) =>
+      provide(findContinuation(actor, from, to)),
+    ),
     link: Effect.fn("LinkedThreads.link")((actor: LinkActor, input: LinkInput) =>
       provide(link(actor, input)),
     ),
@@ -510,6 +569,7 @@ const make = Effect.gen(function* () {
     accept: Effect.fn("LinkedThreads.accept")((actor: LinkActor, input: AcceptThreadHandoffInput) =>
       provide(accept(actor, input)),
     ),
+    recordMirrorStatus,
     recover: Effect.fn("LinkedThreads.recover")(
       (actor: LinkActor, input: { readonly threadId: ThreadId }) => provide(recover(actor, input)),
     ),

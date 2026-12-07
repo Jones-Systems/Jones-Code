@@ -28,6 +28,10 @@ const RequestSummary = Schema.Struct({
   createdAt: Schema.String,
   updatedAt: Schema.String,
   recoveryOutcome: Schema.NullOr(Schema.Literals(["created", "refused", "not_created", "unknown"])),
+  /** Classified outcome of a dispatched non-launch request; additive and optional. */
+  dispatchOutcome: Schema.optionalKey(
+    Schema.NullOr(Schema.Literals(["success", "failure", "unknown"])),
+  ),
 });
 export type RequestSummary = typeof RequestSummary.Type;
 export const RequestListResult = Schema.Struct({
@@ -71,7 +75,12 @@ export const OwnerRequestEdit = Schema.Union([
     action: Schema.Literal("label"),
     label: Schema.NullOr(RequestLabel),
   }),
-  Schema.Struct({ ...exactTarget, action: Schema.Literals(["dismiss", "restore"]) }),
+  Schema.Struct({
+    ...exactTarget,
+    action: Schema.Literals(["dismiss", "restore"]),
+    /** Dismisses a dispatched request whose outcome stayed unknown; ignored for `restore`. */
+    acknowledgeUnknown: Schema.optionalKey(Schema.Boolean),
+  }),
 ]);
 export type OwnerRequestEdit = typeof OwnerRequestEdit.Type;
 export const OwnerRequestEditResult = Schema.Struct({ ...target, request: ManagedRequest });

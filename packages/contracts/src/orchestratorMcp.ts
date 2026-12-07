@@ -1,3 +1,9 @@
+import { DISPATCHER_SLOT_VERSION } from "./jones/dispatcher.ts";
+import { ForwardedThreadAttachments } from "./jones/threadAttachmentForwarding.ts";
+import {
+  HostStartAdmissionSnapshot,
+  HostStartAdmissionStatus,
+} from "./jones/hostStartAdmission.ts";
 import {
   ThreadResultRequestDescriptor,
   ThreadResultDependencyBinding,
@@ -13,12 +19,17 @@ import { RemoteAdmissionDigest, RemoteAdmissionStatus } from "./jones/remoteAdmi
 import { SettlementProjectRemaining } from "./jones/settlementOrigins.ts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import {
+  ThreadTimelineAttachment,
+  UserResponseRequestCancellation,
+} from "./jones/threadTimelineMetadata.ts";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
   ContextTransferId,
   EnvironmentId,
+  GitRefName,
   IsoDateTime,
   MessageId,
   NodeId,
@@ -64,6 +75,8 @@ import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { DelegatedTaskWorkspaceFields } from "./jones/delegatedTaskWorkspace.ts";
 import { DelegatedTaskSupervisionFields } from "./jones/delegatedTaskSupervision.ts";
 import { DelegatedTaskNativeSession } from "./jones/delegatedTaskNativeSession.ts";
+import { ScheduledTaskDiagnosticsFields } from "./jones/scheduledTaskDiagnostics.ts";
+import { DelegatedTaskLivenessFields } from "./jones/delegatedTaskLiveness.ts";
 import {
   ThreadContentEvidence,
   ThreadContentEvidenceCapability,
@@ -246,9 +259,31 @@ const OrchestratorMcpExecutedModel = Schema.NullOr(Schema.String).annotate({
     "Model the provider reported running, or null when unavailable. Can differ from the requested `model`.",
 });
 
+const remoteWaitRequest = {
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  runId: RunId,
+  requestId: RuntimeRequestId,
+};
+
+export const OrchestratorMcpRemoteWaitReason = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("admission"), environmentId: EnvironmentId }),
+  Schema.Struct({ kind: Schema.Literal("reconciliation"), environmentId: EnvironmentId }),
+  Schema.Struct({ kind: Schema.Literal("user_question"), ...remoteWaitRequest }),
+  Schema.Struct({
+    kind: Schema.Literal("permission_approval"),
+    ...remoteWaitRequest,
+    action: Schema.Literal("receiving_owner_must_approve"),
+  }),
+]);
+export type OrchestratorMcpRemoteWaitReason = typeof OrchestratorMcpRemoteWaitReason.Type;
+
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  ...DelegatedTaskLivenessFields,
   nativeSession: Schema.optional(DelegatedTaskNativeSession),
   remoteObservation: Schema.optional(RemoteTaskObservation),
+  hostAdmission: Schema.optional(HostStartAdmissionStatus),
+  waitReason: Schema.optionalKey(OrchestratorMcpRemoteWaitReason),
   taskId: NodeId,
   /** Null for a task that runs in a linked environment; see `remoteChild`. */
   childThreadId: Schema.NullOr(ThreadId),
@@ -295,6 +330,28 @@ export const OrchestratorMcpTaskStatusInput = Schema.Struct({
   taskId: NodeId,
 });
 export type OrchestratorMcpTaskStatusInput = typeof OrchestratorMcpTaskStatusInput.Type;
+
+export const OrchestratorMcpDelegateTaskLookupInput = Schema.Struct({
+  clientRequestId: OrchestratorMcpClientRequestId,
+  environmentId: EnvironmentId,
+});
+export type OrchestratorMcpDelegateTaskLookupInput =
+  typeof OrchestratorMcpDelegateTaskLookupInput.Type;
+
+export const OrchestratorMcpDelegateTaskLookupResult = Schema.Struct({
+  outcome: Schema.Literals(["confirmed", "known_no_effect", "unknown"]),
+  localTask: Schema.NullOr(
+    Schema.Struct({
+      taskId: NodeId,
+      terminalStatus: Schema.NullOr(OrchestratorMcpTerminalDelegatedTaskStatus),
+    }),
+  ),
+  receiverThreadId: Schema.NullOr(ThreadId),
+  receiverRunId: Schema.NullOr(RunId),
+  stopDuty: Schema.Literals(["owed", "none", "unknown"]),
+});
+export type OrchestratorMcpDelegateTaskLookupResult =
+  typeof OrchestratorMcpDelegateTaskLookupResult.Type;
 
 export const OrchestratorMcpTaskCancelInput = Schema.Struct({
   taskId: NodeId,
@@ -602,6 +659,13 @@ export type OrchestratorMcpThreadRun = typeof OrchestratorMcpThreadRun.Type;
 
 export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
   contentEvidence: Schema.optional(ThreadContentEvidence),
+  attachments: Schema.optional(Schema.Array(ThreadTimelineAttachment)),
+  attachmentsTruncated: Schema.optional(Schema.Literal(true)).annotate({
+    description: "The attachments array is a prefix because of the response size limit.",
+  }),
+  cancellation: Schema.optional(UserResponseRequestCancellation).annotate({
+    description: "How a clarification was cancelled. Use the activity view to see request cards.",
+  }),
   position: NonNegativeInt,
   visibility: Schema.Literals(["local", "inherited", "synthetic"]),
   sourceThreadId: ThreadId,
@@ -625,6 +689,7 @@ export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTime
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
   remoteMessagePolicy: Schema.optional(LinkedMessagePolicy),
   remoteObservation: Schema.optional(RemoteTaskObservation),
+  hostAdmission: Schema.optional(HostStartAdmissionStatus),
   thread: OrchestratorMcpThreadDetail,
   recentRuns: Schema.Array(OrchestratorMcpThreadRun),
   items: Schema.Array(OrchestratorMcpThreadTimelineItem),
@@ -632,6 +697,8 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
   hasMore: Schema.Boolean,
   /** null when nothing is older than the page. Missing from peers that only read forward. */
   earlierPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  /** How to read the rest of cut-off items; present only when an item has `textTruncated`. */
+  note: Schema.optional(Schema.String),
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
@@ -639,6 +706,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   /** Compare the target incarnation under its command lock before SEND; unsupported fences fail closed. */
   expectedThreadCreatedAt: Schema.optional(IsoDateTime),
   awaitResult: Schema.optional(Schema.Boolean),
+  forwardedAttachments: Schema.optionalKey(ForwardedThreadAttachments),
   resultRequest: Schema.optional(ThreadResultRequestDescriptor),
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
@@ -725,7 +793,9 @@ export const OrchestratorMcpThreadWaitInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   threadId: ThreadId,
   runId: Schema.optional(RunId),
-  timeoutMs: Schema.optional(Schema.Finite),
+  timeoutMs: Schema.optional(Schema.Finite).annotate({
+    description: "Default 30000, max 45000.",
+  }),
   untilDelegatedWorkSettled: Schema.optional(
     Schema.Boolean.annotate({
       description:
@@ -859,7 +929,7 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
   interactionMode: Schema.optional(ProviderInteractionMode),
   /** The checkout the thread works in here, already prepared. Omit for the project root. */
   worktreePath: Schema.optional(TrimmedNonEmptyString),
-  branch: Schema.optional(TrimmedNonEmptyString),
+  branch: Schema.optional(GitRefName),
   /**
    * The thread's git work, uploaded with t3_attachment_prepare_upload: a
    * bundle of its branch and working tree. It lands in a new worktree here,
@@ -869,7 +939,7 @@ export const OrchestratorMcpThreadImportInput = Schema.Struct({
     Schema.Struct({
       attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
       uploadToken: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
-      branch: Schema.NullOr(TrimmedNonEmptyString),
+      branch: Schema.NullOr(GitRefName),
       tip: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
       snapshot: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
     }),
@@ -959,17 +1029,24 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   inheritedOptions: Schema.optional(Schema.Array(ProviderOptionSelection)),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  hostStartAdmission: Schema.optional(HostStartAdmissionSnapshot),
   providers: Schema.Array(OrchestratorMcpProviderCapability),
   features: Schema.Struct({
+    dispatcherSlotVersion: Schema.optionalKey(Schema.Literal(DISPATCHER_SLOT_VERSION)),
+    threadAttachmentForwardingVersion: Schema.optionalKey(Schema.String),
     // Optional acceptance only. The server advertises both only after the full mechanism exists.
     remoteFollowUpSendVersion: Schema.optional(Schema.Literal(REMOTE_FOLLOW_UP_RECEIPT_VERSION)),
     remoteFollowUpReceiptVersion: Schema.optional(Schema.Literal(REMOTE_FOLLOW_UP_RECEIPT_VERSION)),
     threadContentEvidence: Schema.optional(ThreadContentEvidenceCapability),
+    workspaceInspectionVersion: Schema.optionalKey(Schema.String),
+    workspaceFetchVersion: Schema.optionalKey(Schema.String),
+    worktreePublishVersion: Schema.optionalKey(Schema.String),
     remoteTaskObservationVersion: Schema.optional(Schema.String),
     remoteTaskNamedSettlementVersion: Schema.optional(Schema.String),
     remoteTaskSendSettlementVersion: Schema.optional(Schema.String),
     delegatedTaskStopVersion: Schema.optional(Schema.String),
     delegatedLaunchCancellationVersion: Schema.optional(Schema.String),
+    delegatedLaunchLookupVersion: Schema.optionalKey(Schema.String),
     remoteAdmissionObservationVersion: Schema.optional(Schema.String),
     remoteAdmissionPeerStatusVersion: Schema.optional(Schema.String),
     remoteAdmissionRetryObservationVersion: Schema.optional(Schema.String),
@@ -978,6 +1055,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     remoteAdmissionRecoveredResultObservationVersion: Schema.optional(Schema.String),
     remoteAdmissionCapabilitiesRegisterVersion: Schema.optional(Schema.String),
     threadResultRequestVersion: Schema.optional(Schema.String),
+    slotPools: Schema.optional(Schema.Boolean),
     structuredWorkflowOutput: Schema.optional(Schema.Boolean),
     appOwnedSubagents: Schema.Boolean,
     asyncPolling: Schema.Boolean,
@@ -1058,6 +1136,7 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   schedule: ScheduledTaskSchedule,
   nextRunAt: Schema.NullOr(IsoDateTime),
   lastRunStatus: ScheduledTaskRunStatus,
+  ...ScheduledTaskDiagnosticsFields,
   webhookUrl: Schema.optional(Schema.String).annotate({
     description:
       "Webhook bearer URL, returned only on task creation to callers allowed to run it. Lists and updates omit it; the user can copy it from Settings. Creation may omit it without T3 Connect remote access or run permission.",
@@ -1308,6 +1387,9 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
     ]),
     message: Schema.String,
     dependency: Schema.optionalKey(ThreadResultDependencyBinding),
+    delegationLookup: Schema.optionalKey(
+      Schema.Struct({ ...OrchestratorMcpDelegateTaskLookupInput.fields, taskId: NodeId }),
+    ),
     remoteAdmission: Schema.optionalKey(
       Schema.Struct({
         id: Schema.NonEmptyString,

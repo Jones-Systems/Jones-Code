@@ -1,0 +1,834 @@
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type QualifiedQuotaMap,
+  type ServerProviderModel,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { describe, expect, it } from "vite-plus/test";
+
+import { isNativeCodexAutoRoute } from "../../provider/CodexProvider.ts";
+import type { ClaudeCapabilitiesProbe } from "../../provider/ClaudeProvider.ts";
+import type { ClaudeModelCatalog } from "../../provider/ClaudeModelCatalog.ts";
+import {
+  beginQuotaProbe,
+  makeAccountRoutingQuota,
+  makeQualifiedQuota,
+  readPrivateQuotaProof,
+} from "../../provider/qualifiedQuota.ts";
+import {
+  claudeAutoAccountIdentity,
+  claudeAutoModels,
+  claudeObservedPaidSafety,
+  claudeProbeAllowance,
+  hasClaudeSubscription,
+} from "./claudeEvidence.ts";
+import {
+  CodexRoutedAccountUsageLimit,
+  codexAllowance,
+  makeCodexRoutingQuota,
+  routedCodexUsageFailure,
+} from "./codexEvidence.ts";
+import {
+  chooseAccount,
+  claudeAllowance,
+  readRoutingEvidence,
+  type AllowanceWindow,
+} from "./policy.ts";
+
+import { accountIdentityDigest } from "./accountBinding.ts";
+import {
+  deduplicateCandidatesByAccount,
+  evaluateRoutingPolicy,
+  isAccountInPreferredSet,
+  validateRoutingPolicy,
+  type AccountRoutingPhase,
+  type AccountRoutingRule,
+  type FamilyRoutingPolicy,
+  type PhaseAccountLatch,
+  type RoutingCandidate,
+} from "./routingPolicy.ts";
+
+const checkedAt = "2026-11-18T16:00:00.000Z";
+const now = Date.parse(checkedAt);
+const hour = 3_600_000;
+const day = 24 * hour;
+const a = ProviderInstanceId.make("a");
+const b = ProviderInstanceId.make("b");
+const c = ProviderInstanceId.make("c");
+
+const window = (usedPercent: number, resetIn: number, durationMs: number): AllowanceWindow => ({
+  usedPercent,
+  resetsAt: now + resetIn,
+  durationMs,
+});
+const session = (used: number, resetIn = 3 * hour) => window(used, resetIn, 5 * hour);
+const weekly = (used: number, resetIn = 2 * day) => window(used, resetIn, 7 * day);
+const claude = (fiveHour: AllowanceWindow | undefined, ...weeks: ReadonlyArray<AllowanceWindow>) =>
+  claudeAllowance({ session: fiveHour, weekly: weeks, hasOverallWeek: weeks.length > 0, now });
+
+describe("account routing policy", () => {
+  it("recognizes an attributed Codex allowance refusal through startup error wrappers", () => {
+    const refusal = new CodexRoutedAccountUsageLimit();
+    const wrapped = new Error("Failed to start", {
+      cause: new Error("Native startup", { cause: refusal }),
+    });
+    expect(routedCodexUsageFailure(wrapped)?.message).toBe(refusal.message);
+    expect(routedCodexUsageFailure(new Error(refusal.message))).toBeUndefined();
+  });
+
+  it("ranks useful weekly surplus per day and caps it with applicable model windows", () => {
+    const slow = claude(session(30), weekly(20, 5 * day));
+    const fast = claude(session(30), weekly(40, 2 * day));
+    const scoped = claude(session(30), weekly(40, 2 * day), weekly(80, 2 * day));
+    expect(
+      chooseAccount(
+        { shortResetSessionDetour: true },
+        [
+          { instanceId: a, allowance: slow },
+          { instanceId: b, allowance: fast },
+        ],
+        now,
+      ),
+    ).toEqual({ instanceId: b });
+    expect(
+      chooseAccount(
+        { shortResetSessionDetour: true },
+        [
+          { instanceId: a, allowance: slow },
+          { instanceId: b, allowance: scoped },
+        ],
+        now,
+      ),
+    ).toEqual({ instanceId: a });
+  });
+
+  it("admits 30% session and strictly more than 10% weekly, including with another missing window", () => {
+    expect(claude(session(70), weekly(89.999)).status).toBe("eligible");
+    expect(claude(session(70.01), weekly(20)).status).toBe("blocked");
+    expect(claude(undefined, weekly(90)).status).toBe("blocked");
+    expect(claude(session(70), weekly(90), weekly(95, 4 * day))).toEqual({
+      status: "blocked",
+      resetsAt: now + 4 * day,
+    });
+    expect(claude(undefined, weekly(40)).status).toBe("unknown");
+  });
+
+  it("takes the five-hour detour only while all weekly and five-hour guards hold", () => {
+    const normal = { instanceId: a, allowance: claude(session(50), weekly(20)) };
+    const alternate = (used: number, week: AllowanceWindow, resetIn = hour) => ({
+      instanceId: b,
+      allowance: claude(session(used, resetIn), week),
+    });
+    expect(
+      chooseAccount({ shortResetSessionDetour: true }, [normal, alternate(60, weekly(55))], now),
+    ).toEqual({
+      instanceId: b,
+    });
+    expect(
+      chooseAccount({ shortResetSessionDetour: true }, [normal, alternate(60.1, weekly(55))], now),
+    ).toEqual({
+      instanceId: a,
+    });
+    expect(
+      chooseAccount(
+        { shortResetSessionDetour: true },
+        [normal, alternate(50, weekly(89, 5 * day))],
+        now,
+      ),
+    ).toEqual({ instanceId: a });
+    expect(
+      chooseAccount({ shortResetSessionDetour: true }, [normal, alternate(50, weekly(55), 0)], now),
+    ).toEqual({
+      instanceId: a,
+    });
+    expect(
+      chooseAccount(
+        { shortResetSessionDetour: true },
+        [
+          { ...normal, allowance: claude(session(50), weekly(20, 11 * hour)) },
+          alternate(50, weekly(55)),
+        ],
+        now,
+      ),
+    ).toEqual({ instanceId: a });
+  });
+
+  it("falls back only to verified unknown, deterministically, and otherwise reports reset", () => {
+    const unknown = { status: "unknown" as const };
+    const blocked = claude(session(80), weekly(97));
+    expect(
+      chooseAccount(
+        { shortResetSessionDetour: true },
+        [
+          { instanceId: a, allowance: blocked },
+          { instanceId: c, allowance: unknown },
+          { instanceId: b, allowance: unknown },
+        ],
+        now,
+      ),
+    ).toEqual({ instanceId: b });
+    expect(
+      chooseAccount(
+        { shortResetSessionDetour: true },
+        [{ instanceId: a, allowance: blocked }],
+        now,
+      ),
+    ).toEqual({
+      nextReset: now + 2 * day,
+    });
+    expect(chooseAccount({ shortResetSessionDetour: true }, [], now)).toEqual({ nextReset: null });
+  });
+});
+
+describe("Codex contextual evidence", () => {
+  const input = {
+    instanceId: a,
+    probeId: "dd09a06e-b3a2-47ce-8177-2a84d7fb06ec",
+    attemptedAt: checkedAt,
+    probeCompletedAt: checkedAt,
+    quotaReceivedAt: checkedAt,
+    accountId: "synthetic-account",
+    ordinaryUsageAllowed: true,
+  };
+  const map = {
+    codex: {
+      secondary: { usedPercent: 55, resetsAt: (now + day) / 1_000, windowDurationMins: 10_080 },
+    },
+    tool_model: {
+      normalModelSlug: "gpt-scoped",
+      primary: { usedPercent: 100, resetsAt: (now + hour) / 1_000, windowDurationMins: 300 },
+      credits: { balance: "1000", hasCredits: true, unlimited: true },
+    },
+  } satisfies QualifiedQuotaMap;
+
+  it("uses the backend model mapping and excludes credits as allowance", () => {
+    const quota = makeAccountRoutingQuota({ ...input, rateLimitsByLimitId: map });
+    expect(codexAllowance(quota, "gpt-general", now)?.status).toBe("eligible");
+    expect(codexAllowance(quota, "gpt-scoped", now)).toEqual({
+      status: "blocked",
+      resetsAt: now + hour,
+    });
+    expect(codexAllowance(quota, "gpt-general", now + 120_001)).toBeUndefined();
+  });
+
+  it("reports only general non-session Codex windows as account exhaustion evidence", () => {
+    const quota = makeAccountRoutingQuota({
+      ...input,
+      rateLimitsByLimitId: {
+        codex: {
+          primary: { usedPercent: 100, resetsAt: (now + hour) / 1_000, windowDurationMins: 300 },
+          secondary: { ...map.codex.secondary, usedPercent: 100 },
+        },
+        tool_model: {
+          ...map.tool_model,
+          secondary: { ...map.codex.secondary, usedPercent: 100 },
+        },
+      },
+    });
+    const scoped = codexAllowance(quota, "gpt-scoped", now);
+    expect(scoped?.status).toBe("blocked");
+    expect(scoped && readRoutingEvidence(scoped)).toEqual({
+      observedAt: now,
+      windows: [{ ...weekly(100, day), scope: "weekly" }],
+    });
+  });
+
+  it("blocks an overdrawn model bucket instead of offering it as unknown allowance", () => {
+    const quota = makeAccountRoutingQuota({
+      ...input,
+      rateLimitsByLimitId: {
+        ...map,
+        tool_model: {
+          ...map.tool_model,
+          primary: { ...map.tool_model.primary, usedPercent: 105 },
+        },
+      },
+    });
+    expect(codexAllowance(quota, "gpt-scoped", now)).toEqual({
+      status: "blocked",
+      resetsAt: now + hour,
+    });
+    expect(codexAllowance(quota, "gpt-general", now)?.status).toBe("eligible");
+  });
+
+  it("distinguishes ordinary denial, verified unknown, and objects without private proof", () => {
+    const denied = makeAccountRoutingQuota({ ...input, ordinaryUsageAllowed: false });
+    const unknown = makeAccountRoutingQuota(input);
+    expect(codexAllowance(denied, "gpt-general", now)).toEqual({
+      status: "blocked",
+      resetsAt: null,
+    });
+    expect(codexAllowance(unknown, "gpt-general", now)).toEqual({ status: "unknown" });
+    expect(codexAllowance({ ...unknown }, "gpt-general", now)).toBeUndefined();
+    expect(
+      codexAllowance(makeAccountRoutingQuota({ ...input, accountId: "" }), "gpt-general", now),
+    ).toBeUndefined();
+  });
+
+  it("keeps another model's block out of the selected model's weekly pace", () => {
+    const quota = makeAccountRoutingQuota({
+      ...input,
+      rateLimitsByLimitId: {
+        ...map,
+        tool_model: { ...map.tool_model, rateLimitReachedType: "rate_limit_reached" },
+      },
+    });
+    expect(quota.status).toBe("unknown");
+    expect(codexAllowance(quota, "gpt-general", now)?.status).toBe("eligible");
+    expect(codexAllowance(quota, "gpt-scoped", now)?.status).toBe("blocked");
+  });
+
+  it("preserves legacy and model-scoped blockers when both response forms are present", () => {
+    const quota = makeCodexRoutingQuota({
+      ...input,
+      rateLimitsByLimitId: map,
+      legacyRateLimit: { limitId: "codex", spendControlReached: true },
+    });
+    expect(codexAllowance(quota, "gpt-general", now)).toEqual({
+      status: "blocked",
+      resetsAt: null,
+    });
+    const legacyScoped = makeCodexRoutingQuota({
+      ...input,
+      rateLimitsByLimitId: { codex: map.codex },
+      legacyRateLimit: { ...map.tool_model, limitId: "tool_model" },
+    });
+    expect(codexAllowance(legacyScoped, "gpt-scoped", now)).toEqual({
+      status: "blocked",
+      resetsAt: now + hour,
+    });
+    expect(codexAllowance(legacyScoped, "gpt-general", now)?.status).toBe("eligible");
+  });
+
+  it("excludes contradictory quota evidence from verified-unknown fallback", () => {
+    const inconsistent = makeCodexRoutingQuota({
+      ...input,
+      rateLimitsByLimitId: map,
+      legacyRateLimit: {
+        limitId: "codex",
+        secondary: { ...map.codex.secondary, usedPercent: 10 },
+      },
+    });
+    expect(codexAllowance(inconsistent, "gpt-general", now)).toBeUndefined();
+    expect(codexAllowance(inconsistent, "gpt-scoped", now)?.status).toBe("blocked");
+    const conflictingScope = makeAccountRoutingQuota({
+      ...input,
+      rateLimitsByLimitId: { codex: { ...map.codex, limitId: "other_bucket" } },
+    });
+    expect(codexAllowance(conflictingScope, "gpt-general", now)).toBeUndefined();
+  });
+
+  it("keeps contextual and failover proof lifetimes independent", () => {
+    const probeBinding = beginQuotaProbe(input.instanceId, input.probeId);
+    const failover = makeQualifiedQuota({ ...input, rateLimitsByLimitId: map, probeBinding });
+    const contextual = makeAccountRoutingQuota({ ...input, rateLimitsByLimitId: map });
+    expect(readPrivateQuotaProof(failover)?.ordinaryUsageAllowed).toBe(true);
+    expect(readPrivateQuotaProof(contextual)).toBeUndefined();
+    expect(codexAllowance(failover, "gpt-general", now)).toBeUndefined();
+  });
+
+  it("rejects custom providers and project or environment endpoints", () => {
+    expect(isNativeCodexAutoRoute({ model_provider: "openai" }, {})).toBe(true);
+    expect(isNativeCodexAutoRoute({ model_provider: "gateway" }, {})).toBe(false);
+    expect(isNativeCodexAutoRoute({ chatgpt_base_url: "https://gateway.invalid" }, {})).toBe(false);
+    expect(isNativeCodexAutoRoute({}, { OPENAI_BASE_URL: "https://api.openai.com:3550" })).toBe(
+      false,
+    );
+  });
+});
+
+describe("Claude contextual evidence", () => {
+  const resetAt = "2026-11-19T16:00:00.000Z";
+  const probe = {
+    email: "synthetic@example.invalid",
+    organization: "Synthetic Organization",
+    subscriptionType: "pro",
+    tokenSource: "oauth",
+    apiKeySource: "none",
+    apiProvider: "firstParty",
+    slashCommands: [],
+    usageCheckedAt: checkedAt,
+    usage: {
+      rate_limits_available: true,
+      rate_limits: {
+        five_hour: { utilization: 33, resets_at: "2026-11-18T17:00:00.000Z" },
+        seven_day: { utilization: 20, resets_at: resetAt },
+        seven_day_opus: { utilization: 90, resets_at: resetAt },
+        extra_usage: {
+          is_enabled: false,
+          monthly_limit: null,
+          used_credits: null,
+          utilization: null,
+        },
+        ...({
+          model_scoped: [{ display_name: "Fable", utilization: 95, resets_at: resetAt }],
+        } as object),
+      },
+    },
+  } satisfies ClaudeCapabilitiesProbe;
+
+  it("matches both explicit model-scoped and legacy applicable weekly windows", () => {
+    expect(claudeProbeAllowance(probe, "claude-sonnet-4-6", now, now)?.status).toBe("eligible");
+    expect(claudeProbeAllowance(probe, "claude-opus-4-6", now, now)?.status).toBe("blocked");
+    expect(claudeProbeAllowance(probe, "claude-fable-5", now, now)?.status).toBe("blocked");
+  });
+
+  it("blocks overdrawn Claude allowance even with paid fallback disabled", () => {
+    const overdrawn = {
+      ...probe,
+      usage: {
+        ...probe.usage,
+        rate_limits: {
+          ...probe.usage.rate_limits,
+          seven_day: { utilization: 110, resets_at: resetAt },
+        },
+      },
+    };
+    expect(claudeProbeAllowance(overdrawn, "claude-sonnet-4-6", now, now)).toEqual({
+      status: "blocked",
+      resetsAt: Date.parse(resetAt),
+    });
+  });
+
+  it("separates Claude's account-wide weekly evidence from model and session caps", () => {
+    const blocked = claudeProbeAllowance(
+      {
+        ...probe,
+        usage: {
+          ...probe.usage,
+          rate_limits: {
+            ...probe.usage.rate_limits,
+            five_hour: { ...probe.usage.rate_limits.five_hour, utilization: 100 },
+            seven_day_opus: { ...probe.usage.rate_limits.seven_day_opus, utilization: 100 },
+          },
+        },
+      },
+      "claude-opus-4-6",
+      now,
+      now,
+    );
+    expect(blocked?.status).toBe("blocked");
+    expect(blocked && readRoutingEvidence(blocked)).toMatchObject({
+      observedAt: now,
+      windows: [{ ...weekly(20, day), scope: "weekly" }],
+      zeroAllowance: { status: "blocked" },
+    });
+    const softBlock = claudeProbeAllowance(probe, "claude-opus-4-6", now, now);
+    expect(softBlock?.status).toBe("blocked");
+    expect(softBlock && readRoutingEvidence(softBlock)?.zeroAllowance?.status).toBe("eligible");
+  });
+
+  it("keeps paid fallback evidence independent from readable quota windows", () => {
+    const usageWith = (fields: Record<string, unknown>): ClaudeCapabilitiesProbe => ({
+      ...probe,
+      usage: { ...probe.usage, rate_limits: { ...probe.usage.rate_limits, ...fields } },
+    });
+    const unreadableSonnet = { seven_day_sonnet: { utilization: null, resets_at: resetAt } };
+    for (const [fields, status] of [
+      [{ extra_usage: { is_enabled: true } }, "on"],
+      [{ extra_usage: undefined }, "unknown"],
+      [{ extra_usage: { is_enabled: "false" } }, "unknown"],
+      [{ spend: { enabled: true } }, "on"],
+      [{ spend: { enabled: false } }, "verified_off"],
+    ] as const) {
+      const complete = usageWith(fields);
+      expect(claudeObservedPaidSafety(complete.usage).status).toBe(status);
+      expect(claudeProbeAllowance(complete, "claude-sonnet-4-6", now, now)?.status).toBe(
+        "eligible",
+      );
+      expect(claudeProbeAllowance(complete, "claude-opus-4-6", now, now)?.status).toBe("blocked");
+      expect(
+        claudeProbeAllowance(
+          usageWith({ ...unreadableSonnet, ...fields }),
+          "claude-sonnet-4-6",
+          now,
+          now,
+        ),
+      ).toEqual({ status: "unknown" });
+    }
+    const malformedScope = usageWith({
+      model_scoped: [{ utilization: 1 }],
+    });
+    expect(claudeProbeAllowance(malformedScope, "claude-sonnet-4-6", now, now)?.status).toBe(
+      "unknown",
+    );
+    const unreadableReset = usageWith({ seven_day_sonnet: { utilization: 95, resets_at: {} } });
+    expect(claudeProbeAllowance(unreadableReset, "claude-sonnet-4-6", now, now)).toEqual({
+      status: "blocked",
+      resetsAt: null,
+    });
+  });
+
+  it("admits only reported native efforts within the effective model cap", () => {
+    const model: ServerProviderModel = {
+      slug: "claude-test-opus",
+      name: "Synthetic Opus",
+      isCustom: false,
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "effort",
+            label: "Reasoning",
+            type: "select",
+            options: ["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, label: id })),
+          },
+        ],
+      },
+    };
+    const catalog: ClaudeModelCatalog = { models: [{ model, runtime: {}, compatibility: {} }] };
+    const models = claudeAutoModels(catalog, [model], {
+      ...probe,
+      models: [
+        {
+          value: "claude-test-opus",
+          displayName: model.name,
+          description: "",
+          supportsEffort: true,
+          supportedEffortLevels: ["medium", "high", "xhigh", "max"],
+        },
+      ],
+      effortCapSources: [{ modelMaxEffortLevels: new Map([[model.slug, "high"]]) }],
+    });
+    const effort = models[0]?.capabilities?.optionDescriptors?.[0];
+    expect(effort?.type === "select" && effort.options.map(({ id }) => id)).toEqual([
+      "medium",
+      "high",
+    ]);
+  });
+
+  it("binds the private Claude UUID and email to the observed organization name", () => {
+    const identity = claudeAutoAccountIdentity("org-test", "person@example.invalid", "Test Org");
+    expect(claudeAutoAccountIdentity(" ORG-TEST ", " Person@EXAMPLE.invalid ", " Test Org ")).toBe(
+      identity,
+    );
+    expect(claudeAutoAccountIdentity("org-other", "person@example.invalid", "Test Org")).not.toBe(
+      identity,
+    );
+    expect(
+      claudeAutoAccountIdentity("org-test", "person@example.invalid", "Different Org"),
+    ).not.toBe(identity);
+    expect(claudeAutoAccountIdentity("", "person@example.invalid", "Test Org")).toBeUndefined();
+    expect(claudeAutoAccountIdentity("org-test", undefined, "Test Org")).toBeUndefined();
+    expect(
+      claudeAutoAccountIdentity("org-test", "person@example.invalid", undefined),
+    ).toBeUndefined();
+  });
+
+  it("reports unreadable quota independently of identity and distinguishes unsupported usage from failed IPC", () => {
+    const { usage: _usage, ...withoutUsage } = probe;
+    const unsupported = { rate_limits_available: false, rate_limits: null };
+    expect(claudeProbeAllowance(withoutUsage, "claude-opus-4-6", now, now)).toEqual({
+      status: "unknown",
+    });
+    expect(
+      claudeProbeAllowance({ ...probe, usage: unsupported }, "claude-sonnet-4-6", now, now),
+    ).toEqual({ status: "unknown" });
+    expect(claudeObservedPaidSafety(unsupported)).toEqual({
+      status: "unknown",
+      attestationAllowed: true,
+    });
+    expect(claudeObservedPaidSafety(undefined)).toEqual({
+      status: "unknown",
+      attestationAllowed: false,
+    });
+    expect(claudeObservedPaidSafety({ ...probe.usage, rate_limits_available: false })).toEqual({
+      status: "unknown",
+      attestationAllowed: false,
+    });
+    expect(hasClaudeSubscription(probe)).toBe(true);
+    for (const patch of [
+      { email: undefined },
+      { organization: undefined },
+      { apiProvider: "bedrock" },
+      { apiKeySource: "environment" },
+      { tokenSource: undefined },
+      { subscriptionType: undefined },
+    ]) {
+      expect(hasClaudeSubscription({ ...probe, ...patch })).toBe(false);
+    }
+    expect(claudeProbeAllowance(probe, "claude-sonnet-4-6", now, now + 120_001)).toBeUndefined();
+  });
+});
+
+describe("family routing policies", () => {
+  const family = ProviderDriverKind.make("codex");
+  const monday = Date.parse("2026-11-23T12:00:00Z");
+  const day = 86_400_000;
+  const tuesday = monday + day;
+  const weeklyReset = monday + 5 * day;
+  const steven = accountIdentityDigest("codex", "synthetic-steven");
+  const malcolm = accountIdentityDigest("codex", "synthetic-malcolm");
+  const wallace = accountIdentityDigest("codex", "synthetic-wallace");
+  const umich = accountIdentityDigest("codex", "synthetic-umich");
+
+  const phase = (id: string, accounts: ReadonlyArray<string>): AccountRoutingPhase => ({
+    id,
+    accounts,
+    strategy: "ordered",
+    drainTo: "zero",
+    until: "allHitWeeklyZero",
+    whenStalled: "wait",
+  });
+
+  const policy = (
+    phases: ReadonlyArray<AccountRoutingPhase>,
+    rule: Partial<AccountRoutingRule> = {},
+  ): FamilyRoutingPolicy => ({
+    schemaVersion: 1,
+    family,
+    revision: 1,
+    epoch: 1,
+    updatedAt: DateTime.formatIso(DateTime.makeUnsafe(monday - 1)),
+    agentPins: "reroute_during_rules",
+    exclude: [],
+    rules: [{ id: "burn", label: "Burn-down", enabled: true, phases, onComplete: "hold", ...rule }],
+  });
+
+  const account = (
+    instance: string,
+    accountIdentityDigest: string,
+    usedPercent: number,
+    observedAt = monday,
+    scope: "weekly" | "account" = "weekly",
+  ): RoutingCandidate => {
+    const window = { scope, usedPercent, resetsAt: weeklyReset, durationMs: 7 * day };
+    return {
+      instanceId: ProviderInstanceId.make(instance),
+      accountIdentityDigest,
+      allowance:
+        usedPercent >= 100
+          ? { status: "blocked", resetsAt: weeklyReset }
+          : { status: "eligible", weekly: [window] },
+      evidence: { windows: [window], observedAt },
+    };
+  };
+
+  const evaluate = (
+    policy: FamilyRoutingPolicy,
+    candidates: ReadonlyArray<RoutingCandidate>,
+    now = monday,
+    latches: ReadonlyArray<PhaseAccountLatch> = [],
+  ) => evaluateRoutingPolicy({ family, policy, candidates, latches, now });
+
+  describe("logical accounts", () => {
+    it("keeps one verified account, uses its newest sample and respects explicit compatible aliases", () => {
+      const native = account("codex", malcolm, 80);
+      const alias = account("codex_malcolm_codex", malcolm, 30, monday + 1);
+      expect(deduplicateCandidatesByAccount([alias, native])).toEqual([
+        { ...alias, instanceId: native.instanceId },
+      ]);
+      expect(deduplicateCandidatesByAccount([native, alias], alias.instanceId)).toEqual([alias]);
+      expect(
+        deduplicateCandidatesByAccount([
+          { ...native, allowanceKey: "one" },
+          { ...alias, allowanceKey: "other" },
+        ]),
+      ).toEqual([{ ...native, allowanceKey: "one" }]);
+      expect(
+        deduplicateCandidatesByAccount([account("codex_malcolm_codex", malcolm, 90), native]),
+      ).toEqual([{ ...account("codex", malcolm, 90) }]);
+    });
+
+    it("keeps missing identity evidence separate and conservatively handles simultaneous denial", () => {
+      const missing = {
+        instanceId: ProviderInstanceId.make("unknown"),
+        allowance: { status: "unknown" },
+      } as const;
+      const usable = account("codex", malcolm, 40);
+      const blocked = account("codex_malcolm_codex", malcolm, 100);
+      expect(deduplicateCandidatesByAccount([missing, missing])).toEqual([missing, missing]);
+      expect(deduplicateCandidatesByAccount([usable, blocked])).toEqual([
+        { ...blocked, instanceId: usable.instanceId },
+      ]);
+      expect(
+        deduplicateCandidatesByAccount([
+          {
+            ...usable,
+            allowance: { status: "unknown" },
+            evidence: { observedAt: monday + 1, windows: [] },
+          },
+          blocked,
+        ]),
+      ).toEqual([{ ...blocked, instanceId: usable.instanceId }]);
+    });
+  });
+
+  describe("routing rules", () => {
+    it("validates membership and time bounds and allows an account to recur in another phase", () => {
+      const phases = [phase("one", [malcolm, wallace]), phase("two", [umich, wallace])];
+      expect(validateRoutingPolicy(policy(phases))).toBeUndefined();
+      const invalid = [
+        policy([]),
+        policy([phase("one", [])]),
+        policy([phase("one", [malcolm, malcolm])]),
+        { ...policy(phases), exclude: [wallace] },
+        policy(phases, { startsAt: "2026-02-30T00:00:00Z" }),
+        policy(phases, {
+          startsAt: "2026-11-23T12:00:00Z",
+          expiresAt: "2026-11-23T07:00:00-05:00",
+        }),
+      ];
+      for (const value of invalid) expect(validateRoutingPolicy(value)).toBeDefined();
+    });
+
+    it("drains Steven before falling back to baseline or holding with the earliest known reset", () => {
+      const phases = [phase("steven-first", [steven])];
+      const other = account("codex", malcolm, 5);
+      const low = account("steven", steven, 99);
+      const limited = {
+        ...low,
+        allowance: { status: "blocked", resetsAt: weeklyReset } as const,
+        evidence: { ...low.evidence!, zeroAllowance: low.allowance },
+      };
+      expect(evaluate(policy(phases), [other, limited]).decision).toMatchObject({
+        instanceId: "steven",
+      });
+      expect(
+        evaluate(policy([{ ...phases[0]!, drainTo: "normal" }]), [other, limited]).decision,
+      ).toMatchObject({ reason: "phaseStalled" });
+      const spent = account("steven", steven, 100);
+      const held = evaluate(policy(phases), [other, spent]);
+      expect(held.decision).toEqual({ reason: "ruleComplete", nextReset: weeklyReset });
+      expect(held.completedPhase).toBe(true);
+      expect(evaluate(policy(phases), [other], monday + 1, held.newLatches).decision).toEqual({
+        reason: "ruleComplete",
+        nextReset: weeklyReset,
+      });
+      expect(
+        evaluate(policy(phases, { onComplete: "baseline" }), [other, spent]).decision,
+      ).toMatchObject({ instanceId: "codex" });
+    });
+
+    it("latches staggered exhaustion and allows Wallace's reset credit to re-enter only phase two", () => {
+      const plan = policy([phase("one", [malcolm, wallace]), phase("two", [wallace, umich])]);
+      const first = evaluate(plan, [
+        account("malcolm", malcolm, 80),
+        account("wallace", wallace, 100),
+        account("umich", umich, 5),
+      ]);
+      expect(first.newLatches.map(({ accountKey }) => accountKey)).toEqual([wallace]);
+      expect(first.decision).toMatchObject({ instanceId: "malcolm" });
+      expect(isAccountInPreferredSet(first, malcolm)).toBe(true);
+      expect(isAccountInPreferredSet(first, wallace)).toBe(true);
+      expect(isAccountInPreferredSet(first, umich)).toBe(false);
+
+      const second = evaluate(
+        plan,
+        [
+          account("malcolm", malcolm, 100, tuesday),
+          account("wallace", wallace, 100, tuesday),
+          account("umich", umich, 5, tuesday),
+        ],
+        tuesday,
+        first.newLatches,
+      );
+      expect(second.phaseIndex).toBe(1);
+      expect(
+        second.newLatches.map(({ phaseIndex, accountKey }) => [phaseIndex, accountKey]),
+      ).toEqual([[0, malcolm]]);
+      expect(second.decision).toMatchObject({ instanceId: "umich" });
+
+      const phaseTwoLatches = [...first.newLatches, ...second.newLatches];
+      const stillEmpty = evaluate(
+        plan,
+        [account("wallace", wallace, 100, tuesday + 1), account("umich", umich, 5, tuesday + 1)],
+        tuesday + 1,
+        phaseTwoLatches,
+      );
+      expect(
+        stillEmpty.newLatches.map(({ phaseIndex, accountKey }) => [phaseIndex, accountKey]),
+      ).toEqual([[1, wallace]]);
+      const reentered = evaluate(
+        plan,
+        [
+          account("wallace", wallace, 3, tuesday + 2),
+          account("malcolm", malcolm, 10, tuesday + 2),
+          account("umich", umich, 5, tuesday + 2),
+        ],
+        tuesday + 2,
+        [...phaseTwoLatches, ...stillEmpty.newLatches],
+      );
+      expect(reentered.phaseIndex).toBe(1);
+      expect(reentered.decision).toMatchObject({ instanceId: "wallace" });
+      expect(isAccountInPreferredSet(reentered, wallace)).toBe(true);
+      expect(isAccountInPreferredSet(reentered, malcolm)).toBe(false);
+    });
+
+    it("distinguishes weekly and other account-wide zero from unknown, model or session blockers", () => {
+      const weekly = phase("one", [malcolm]);
+      const daily = account("codex", malcolm, 100, monday, "account");
+      expect(evaluate(policy([weekly]), [daily]).newLatches).toEqual([]);
+      const any = policy([{ ...weekly, until: "allHitAnyAccountWindowZero" }]);
+      expect(evaluate(any, [daily]).newLatches[0]?.reason).toBe("accountWindowZero");
+      const unknown = { ...daily, allowance: { status: "unknown" } } as const;
+      const { evidence: _, ...modelOrSessionBlocker } = daily;
+      for (const candidate of [
+        unknown,
+        modelOrSessionBlocker,
+        account("codex", malcolm, 100, monday - 120_001),
+      ]) {
+        expect(evaluate(any, [candidate]).newLatches).toEqual([]);
+      }
+      expect(evaluate(any, [daily], weeklyReset).newLatches).toEqual([]);
+    });
+
+    it("orders accounts by phase or balances by weekly pace within the phase", () => {
+      const first = phase("one", [malcolm, wallace]);
+      const members = [
+        account("wallace", wallace, 20),
+        account("malcolm", malcolm, 90),
+        account("umich", umich, 1),
+      ];
+      expect(evaluate(policy([first]), members).decision).toMatchObject({ instanceId: "malcolm" });
+      expect(
+        evaluate(policy([{ ...first, strategy: "balanced" }]), members).decision,
+      ).toMatchObject({
+        instanceId: "wallace",
+      });
+    });
+
+    it("spills to baseline or waits for the earliest known reset within the phase", () => {
+      const first = phase("one", [malcolm, wallace]);
+      const familyWindow = account("malcolm", malcolm, 100, monday, "account");
+      const { evidence: _, ...wallaceSessionLimit } = account("wallace", wallace, 100);
+      const members = [
+        familyWindow,
+        {
+          ...wallaceSessionLimit,
+          allowance: { status: "blocked", resetsAt: monday + 500 },
+        } as const,
+        account("umich", umich, 1),
+      ];
+      expect(evaluate(policy([first]), members).decision).toEqual({
+        reason: "phaseStalled",
+        nextReset: monday + 500,
+      });
+      expect(
+        evaluate(policy([{ ...first, whenStalled: "spill" }]), members).decision,
+      ).toMatchObject({
+        instanceId: "umich",
+      });
+    });
+
+    it("falls back at the expiry boundary, with exclusions applied before ranking", () => {
+      const expiresAt = DateTime.formatIso(DateTime.makeUnsafe(tuesday));
+      const plan = {
+        ...policy([phase("one", [malcolm])], { expiresAt }),
+        exclude: [umich],
+      };
+      const members = [
+        account("malcolm", malcolm, 50),
+        account("umich", umich, 0),
+        account("wallace", wallace, 15),
+      ];
+      expect(evaluate(plan, members, tuesday - 1).decision).toMatchObject({
+        instanceId: "malcolm",
+      });
+      const expired = evaluate(plan, members, tuesday);
+      expect(expired.ruleId).toBeNull();
+      expect(expired.decision).toMatchObject({ instanceId: "wallace" });
+      expect(isAccountInPreferredSet(expired, umich)).toBe(false);
+    });
+  });
+});

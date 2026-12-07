@@ -9,6 +9,7 @@ import { RuntimeMode, ProviderInteractionMode } from "../providerPolicy.ts";
 import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpFailure,
 } from "../orchestratorMcp.ts";
 
 const text = (max: number) => Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(max));
@@ -241,5 +242,6 @@ export const ThreadHandoffToolResult = Schema.Struct({
     }),
   ),
   detail: Schema.optionalKey(Schema.String),
+  remoteAdmission: OrchestratorMcpFailure.fields.remoteAdmission,
 });
 export type ThreadHandoffToolResult = typeof ThreadHandoffToolResult.Type;

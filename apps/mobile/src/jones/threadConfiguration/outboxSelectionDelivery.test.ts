@@ -32,28 +32,40 @@ const harness = vi.hoisted(() => ({
   >,
   removeOutboxMessage: vi.fn(async (_message: QueuedThreadMessage) => undefined),
   draftFile: (() => {
-    let document = "";
+    const files = new Map<string, string>();
     return {
-      setDocument(value: unknown) {
-        document = JSON.stringify(value);
+      reset() {
+        files.clear();
+        files.set("drafts.json", JSON.stringify({ schemaVersion: 1, drafts: {} }));
       },
       Directory: class {
         create() {}
       },
       File: class {
-        exists = true;
+        constructor(
+          _directory: unknown,
+          readonly name: string,
+        ) {}
+
+        get exists() {
+          return files.has(this.name);
+        }
         parentDirectory = null;
 
-        create() {}
+        create() {
+          files.set(this.name, "");
+        }
 
         moveSync() {}
 
         async text() {
+          const document = files.get(this.name);
+          if (document === undefined) throw new Error("Missing draft file");
           return document;
         }
 
         write(value: string) {
-          document = value;
+          files.set(this.name, value);
         }
       },
     };
@@ -61,6 +73,9 @@ const harness = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+vi.mock("../mobileOrchestrator/dispatcherRecoveryStore", () => ({
+  retainAcceptedDispatcherRequest: vi.fn(async () => {}),
+}));
 
 vi.mock("expo-file-system", () => ({
   Directory: harness.draftFile.Directory,
@@ -91,6 +106,25 @@ vi.mock("../../state/server", async () => {
   return { serverEnvironment: { configValueAtom: Atom.family(() => Atom.make(null)) } };
 });
 
+// Delivery asks the host whether a queued message's thread exists; the runtime behind that answer
+// needs native modules, so every thread these fixtures queue for is reported as present.
+vi.mock("../../state/orchestration", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return {
+    orchestrationEnvironment: {
+      threadLinkMetadata: ({
+        input,
+      }: {
+        readonly input: { readonly threadIds: ReadonlyArray<string> };
+      }) =>
+        Atom.make(() =>
+          AsyncResult.success(
+            Object.fromEntries(input.threadIds.map((id) => [id, { title: id, projectId: null }])),
+          ),
+        ),
+    },
+  };
+});
 vi.mock("../../state/git", () => ({ gitEnvironment: {} }));
 
 vi.mock("../../state/threads", async () => {
@@ -204,7 +238,7 @@ const handled = (step: Effect.Effect<void, DeliveryRetry>) =>
 beforeEach(() => {
   appAtomRegistry.set(acknowledgedThreadMessagesAtom, []);
   appAtomRegistry.set(harness.threadState, { data: Option.none(), sequence: 0 });
-  harness.draftFile.setDocument({ schemaVersion: 1, drafts: {} });
+  harness.draftFile.reset();
 });
 
 afterEach(() => {
@@ -339,7 +373,14 @@ describe.each(["rejected", "delivered"] as const)("%s outbox selection recovery"
         try {
           yield* Effect.promise(() => harness.manager.enqueue(message));
           const recovery = yield* Effect.forkChild(recover(message), { startImmediately: true });
-          yield* Effect.promise(() => mergeCompleted.promise);
+          yield* Effect.raceFirst(
+            Effect.promise(() => mergeCompleted.promise),
+            Fiber.join(recovery).pipe(
+              Effect.flatMap((result) =>
+                Effect.die(new Error(`Recovery finished before merging the draft (${result})`)),
+              ),
+            ),
+          );
           if (interaction === "clear-content") {
             composerDrafts.clearComposerDraftContent(draftKey, { clearModelSelection: true });
           } else if (interaction === "clear-all") {
@@ -663,8 +704,10 @@ describe("queued worktree creation command", () => {
       serverResolvesWorktreeBase: false,
     });
 
-    expect(input.bootstrap.prepareWorktree).toMatchObject({ baseBranch: "upstream/release" });
-    expect(input.bootstrap.prepareWorktree).not.toHaveProperty("startFromOrigin");
+    expect(input.bootstrap.prepareWorktree).toMatchObject({
+      baseBranch: "upstream/release",
+      startFromOrigin: false,
+    });
     expect(input.bootstrap.createThread.branch).toBe("upstream/release");
   });
 });

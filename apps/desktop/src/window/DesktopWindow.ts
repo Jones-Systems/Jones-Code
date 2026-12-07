@@ -12,7 +12,12 @@ import * as Semaphore from "effect/Semaphore";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
 
-import { type DesktopSnapShotEvent, DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  DESKTOP_SUPERWHISPER_CHANNELS,
+  type DesktopSnapShotEvent,
+  type SuperwhisperEvent,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as DesktopAssets from "../app/DesktopAssets.ts";
@@ -47,6 +52,8 @@ import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
+import { attachAttentionPanel } from "../jones/attentionPanel/attach.ts";
+import type { AttentionPanelManager } from "../jones/attentionPanel/manager.ts";
 import { attachThreadMonitor, type ThreadMonitorHost } from "../jones/threadMonitor/host.ts";
 import type { DatabaseMigrationProgress } from "@t3tools/contracts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
@@ -148,6 +155,7 @@ export class DesktopWindow extends Context.Service<
     readonly dispatchSnapShotEvent: (
       event: DesktopSnapShotEvent,
     ) => Effect.Effect<void, DesktopWindowError>;
+    readonly dispatchSuperwhisperEvent: (event: SuperwhisperEvent) => Effect.Effect<void>;
     // Electron zoom roles target focused guests; zoomMain must always target the app.
     readonly zoomMain: (direction: MainWindowZoomDirection) => Effect.Effect<void>;
     readonly runMainContentsCommand: (command: MainWindowContentsCommand) => Effect.Effect<void>;
@@ -424,10 +432,13 @@ export const make = Effect.gen(function* () {
   );
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
   const threadMonitors = new Set<ThreadMonitorHost>();
+  const attentionPanels = new Set<AttentionPanelManager>();
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       for (const monitor of threadMonitors) monitor.dispose();
       threadMonitors.clear();
+      for (const panel of attentionPanels) panel.dispose();
+      attentionPanels.clear();
     }),
   );
 
@@ -547,6 +558,23 @@ export const make = Effect.gen(function* () {
       }),
     );
     threadMonitors.add(threadMonitor);
+    attentionPanels.add(
+      attachAttentionPanel({
+        main: window,
+        applicationUrl,
+        preloadPath: environment.preloadPath,
+        platform: environment.platform,
+        backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
+        iconPath: "icon" in iconOption ? iconOption.icon : undefined,
+        openExternal: (url) => {
+          void runPromise(electronShell.openExternal(url));
+        },
+        isWebUrl: (url) => Option.isSome(ElectronShell.parseWebExternalUrl(url)),
+        revealMain: () => {
+          void runPromise(revealMain(window));
+        },
+      }),
+    );
 
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {
@@ -780,22 +808,22 @@ export const make = Effect.gen(function* () {
         menuTemplate.push(
           {
             role: "cut",
-            label: m(msg("Cut", { $context: "Edit menu item" })),
+            label: m(msg({ context: "Edit menu item" })`Cut`),
             enabled: params.editFlags.canCut,
           },
           {
             role: "copy",
-            label: m(msg("Copy", { $context: "Edit menu item" })),
+            label: m(msg({ context: "Edit menu item" })`Copy`),
             enabled: params.editFlags.canCopy,
           },
           {
             role: "paste",
-            label: m(msg("Paste", { $context: "Edit menu item" })),
+            label: m(msg({ context: "Edit menu item" })`Paste`),
             enabled: params.editFlags.canPaste,
           },
           {
             role: "selectAll",
-            label: m(msg("Select All", { $context: "Edit menu item" })),
+            label: m(msg({ context: "Edit menu item" })`Select All`),
             enabled: params.editFlags.canSelectAll,
           },
         );
@@ -1248,7 +1276,13 @@ export const make = Effect.gen(function* () {
   const dispatchRendererEvent = Effect.fn("desktop.window.dispatchRendererEvent")(function* (
     channel: string,
     payload: unknown,
-    { reveal = true }: { readonly reveal?: boolean } = {},
+    {
+      reveal = true,
+      waitForLoad = true,
+    }: {
+      readonly reveal?: boolean;
+      readonly waitForLoad?: boolean;
+    } = {},
   ) {
     if (yield* Ref.get(desktopState.quitting)) return;
     // Only the main renderer loads the app preload that listens on these channels.
@@ -1265,7 +1299,9 @@ export const make = Effect.gen(function* () {
       ? send.pipe(Effect.andThen(revealMain(targetWindow).pipe(Effect.ignoreCause)))
       : send;
     if (targetWindow.webContents.isLoadingMainFrame()) {
-      targetWindow.webContents.once("did-finish-load", () => void runPromise(dispatch));
+      if (waitForLoad) {
+        targetWindow.webContents.once("did-finish-load", () => void runPromise(dispatch));
+      }
       return;
     }
     yield* dispatch;
@@ -1329,6 +1365,16 @@ export const make = Effect.gen(function* () {
         reveal: event.type === "started",
       });
     }),
+    // The renderer reloads pending deliveries on mount. Queuing an event here could
+    // replay a delivery cancelled while the renderer was loading.
+    dispatchSuperwhisperEvent: Effect.fn("desktop.window.dispatchSuperwhisperEvent")(
+      function (event) {
+        return dispatchRendererEvent(DESKTOP_SUPERWHISPER_CHANNELS.event, event, {
+          reveal: false,
+          waitForLoad: false,
+        }).pipe(Effect.ignoreCause);
+      },
+    ),
     zoomMain: Effect.fn("desktop.window.zoomMain")(function* (direction) {
       yield* Effect.annotateCurrentSpan({ direction });
       const window = yield* electronWindow.main;

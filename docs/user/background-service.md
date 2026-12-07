@@ -55,7 +55,7 @@ t3 service protect
 It previews system changes, asks for confirmation and `sudo`, and optionally protects Tailscale and SSH too. Run `t3 service restart` for OOM-killer protection to take effect, or `t3 service protect --undo` to remove it.
 
 When the host is in trouble, the sidebar (or a pill at the bottom of the thread
-list on mobile) says so: **Memory is slowing agents down** (this can happen before
+list on mobile) says so: **Low on memory** (this can happen before
 memory runs out), **Almost out of disk space** (where T3 Code keeps its data and
 worktrees), or **Machine overloaded** (work waiting for a CPU or for the disk).
 A machine that is merely busy shows nothing. With several machines in trouble,
@@ -83,6 +83,11 @@ Run `t3 service status` on the host to see the log path and health checks:
 | `user-manager-unavailable`             | Run `systemctl --user status` in a login session to verify systemd user support.                                                                |
 | `service-disabled` / `service-stopped` | Check the log and `systemctl --user status t3code.service`, then run `t3 service install`.                                                      |
 | `restart-pending`                      | Run `t3 service restart` to switch to the newly installed version.                                                                              |
+
+On Linux and macOS, the boot-service launcher rotates its output at 10 MiB.
+For earlier boot messages, look next to `boot-service.log` for
+`boot-service.log.1`, `.2`, and `.3`, newest first. An oversized log from an
+older launcher keeps its latest 10 MiB when the new launcher starts.
 
 For T3 Connect issues, see [T3 Connect troubleshooting](./t3-connect-troubleshooting.md).
 

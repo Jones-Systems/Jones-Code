@@ -122,6 +122,30 @@ export const VoiceReviewAction = Schema.Literals([
   "delete",
 ]);
 export type VoiceReviewAction = typeof VoiceReviewAction.Type;
+/** Validate the acknowledged transition before adopting its draft or edit lease. */
+export function acknowledgesVoiceReviewAction(
+  action: VoiceReviewAction,
+  expectedRevision: number,
+  { draft, edit_handle }: VoiceReviewMutationResult,
+): boolean {
+  if (draft.revision <= expectedRevision) return false;
+  if (action === "edit-begin") return draft.state === "editing" && edit_handle !== null;
+  if (edit_handle !== null) return false;
+  switch (action) {
+    case "pause":
+    case "edit-save":
+      return draft.state === "paused";
+    case "play":
+      return draft.state === "held";
+    case "edit-cancel":
+      return draft.state === "paused" || draft.state === "blocked";
+    case "send-now":
+      return draft.state === "released" && !!draft.command_id;
+    case "delete":
+      return draft.state === "deleted";
+  }
+}
+
 // Requests reject unknown keys, so a new request field needs a server capability the client
 // checks first.
 const strictPayload = <const Fields extends Schema.Struct.Fields>(fields: Fields) =>
@@ -255,6 +279,8 @@ export const VoiceReviewQueueDeliveryLinks = Schema.Struct({
   Schema.makeFilter((value) =>
     value.status === "ready"
       ? value.reason === null &&
+        new Set(value.deliveries.map((delivery) => delivery.delivery_id)).size ===
+          value.deliveries.length &&
         value.deliveries.length + (value.unlinked_delivery_count ?? 0) <= 200
       : value.reason !== null &&
         value.deliveries.length === 0 &&
@@ -317,6 +343,12 @@ export const VoiceReviewRecentList = Schema.Struct({
   entries: Schema.Array(VoiceReviewRecentEntry).check(Schema.isMaxLength(200)),
 });
 export type VoiceReviewRecentList = typeof VoiceReviewRecentList.Type;
+/**
+ * Routing diagnostics for one draft. Servers project the broker's body before sending it: at most
+ * 50 jobs, scalar manifest fields, numeric usage, and no manifest or input digest once the draft's
+ * text is past retention. `unavailable` names what was withheld ("jobs", "manifest",
+ * "manifest_detail", "usage_detail"); older servers forward the broker's body unprojected.
+ */
 export const VoiceReviewDiagnostics = Schema.Struct({
   schema: Schema.Literal("voice.routing-diagnostics/v1"),
   draft_id: Schema.String,

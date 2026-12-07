@@ -40,7 +40,11 @@ import { liveThreadShell } from "../../../mcp/McpToolAccess.testkit.ts";
 import * as Handlers from "../../../mcp/toolkits/project/handlers.ts";
 import { ProjectToolkit } from "../../../mcp/toolkits/project/tools.ts";
 import migration from "../../persistence/Migrations/112_JonesClientLaunchRequests.ts";
+import autoAccountMigration from "../../persistence/Migrations/176_JonesAutoAccountBindings.ts";
+import originMigration from "../../persistence/Migrations/157_JonesRemoteAdmissionReview.ts";
 import { clientLaunchDigest, clientLaunchIds } from "./ClientLaunchIdentity.ts";
+import { forwardedRequestId } from "../callerKeyNamespace.ts";
+import { encodeIntent, encodeReturnBinding } from "../../remoteAdmissionOrigin/OriginStore.ts";
 
 const projectId = ProjectId.make("synthetic-project");
 const modelSelection = {
@@ -105,9 +109,12 @@ function harness(
   const database = Layer.effectDiscard(
     Effect.gen(function* () {
       yield* migration;
+      yield* autoAccountMigration;
       if (options.accepted) {
         const sql = yield* SqlClient.SqlClient;
-        yield* sql`INSERT INTO jones_mcp_client_launch_requests VALUES (${ids.commandId}, ${ids.threadId}, ${clientLaunchDigest(request, projectId)}, 1, 1, 'synthetic')`;
+        yield* sql`INSERT INTO jones_mcp_client_launch_requests
+          (command_id, thread_id, request_digest, request_version, message_requested, recorded_at)
+          VALUES (${ids.commandId}, ${ids.threadId}, ${clientLaunchDigest(request, projectId)}, 1, 1, 'synthetic')`;
       }
     }),
   ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
@@ -136,6 +143,7 @@ function harness(
     }),
     Layer.mock(EventSink.EventSinkV2)({
       supersededTerminalTrace: SupersededTerminalTrace.make(),
+      withProviderBatch: (effect) => effect,
       commitRejectedCommand: (input) =>
         Effect.sync(() => {
           const existing = receipts.get(input.commandId);
@@ -306,6 +314,67 @@ it.effect.each(["client", "thread"] as const)(
   },
 );
 
+it.effect(
+  "external lookup and fence guard a retained origin launch before reading local receipts",
+  () => {
+    const threadId = ThreadId.make("origin-caller");
+    const key = "key";
+    const h = harness({
+      scope: {
+        ...baseScope,
+        registryIssued: true,
+        client: undefined,
+        thread: {
+          threadId,
+          providerSessionId: "rotated",
+          providerInstanceId: modelSelection.instanceId,
+        },
+      },
+      callerShell: {
+        ...liveThreadShell(threadId, full),
+        providerInstanceId: modelSelection.instanceId,
+        modelSelection,
+      },
+    });
+    return execute(
+      h,
+      Effect.gen(function* () {
+        yield* originMigration;
+        const sql = yield* SqlClient.SqlClient;
+        const wireId = forwardedRequestId(`thread:${threadId}:subagent`, key);
+        const root = `origin:removed-peer:${wireId}`;
+        const binding = encodeReturnBinding({
+          rootObservationKey: root,
+          originThreadId: threadId,
+          returnRouteKey: root,
+          waiterGeneration: 0,
+          waiterRunId: null,
+        });
+        const intent = encodeIntent({
+          phase: "sent_unknown",
+          fingerprint: "digest",
+          registered: true,
+          acknowledged: false,
+        });
+        yield* sql`INSERT INTO jones_remote_origin_observations (
+      observation_key, peer_environment_id, link_generation, session_id, client_request_id,
+      receiver_namespace, kind, root_observation_key, return_binding_json, intent_json, state,
+      created_at, updated_at
+    ) VALUES (${root}, 'removed-peer', 'generation', 'receiver-session', ${wireId},
+      'client:receiver-session', 'launch', ${root}, ${binding}, ${intent}, 'pending', 'then', 'then')`;
+        const toolkit = yield* tool;
+        for (const name of ["t3_thread_launch_lookup", "t3_thread_launch_fence"] as const) {
+          const result = yield* toolkit
+            .handle(name, { clientRequestId: key })
+            .pipe(Stream.unwrap, Stream.runCollect);
+          assert.equal(code(result), "request_conflict");
+        }
+        assert.equal(h.state.reads, 0);
+      }),
+    );
+  },
+);
+
 it.effect.each(["t3_thread_launch", "t3_thread_launch_lookup", "t3_thread_launch_fence"] as const)(
   "T14: %s checks orchestration before launch state",
   (name) => {
@@ -363,6 +432,19 @@ it.effect.each(["t3_thread_launch", "t3_thread_launch_fence"] as const)(
 );
 const unsupportedKeyedRequests: ReadonlyArray<Schema.JsonObject> = [
   { ...request, scratch: false },
+  { ...request, accountRouting: { mode: "auto" } },
+  {
+    ...request,
+    modelSelection,
+    accountRouting: { mode: "auto" },
+    workspaceStrategy: { type: "worktree" },
+  },
+  {
+    ...request,
+    modelSelection,
+    accountRouting: { mode: "auto" },
+    workspaceStrategy: { type: "auto" },
+  },
   {
     ...request,
     attachments: [

@@ -11,6 +11,7 @@ import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { usePeerLinkHosts } from "~/state/peerLinks";
 import { useEnvironmentQuery } from "~/state/query";
 import { useEnvironmentScope } from "~/state/session";
+import { environmentOffersMcpTools } from "../../jones/settings/mcpToolsAvailability";
 import { isWslSettingsRowVisible } from "./ConnectionsSettings.logic";
 import { isProviderSettingsEnvironmentAvailable } from "./ProviderSettingsPanel.logic";
 import {
@@ -24,6 +25,17 @@ export function useHasSecretProvidersEnvironment() {
   return environments.some((environment) =>
     hasFeatureFlag(environment.serverConfig, "secretProviders"),
   );
+}
+
+/**
+ * Any environment whose server config is known; gates the Tools page, nav and search. Managing
+ * MCP servers works with the Labs MCP gateway off (the page then says what the gateway governs),
+ * so the gateway setting is not part of availability. Edits stay per environment and keep the
+ * page's own read-only, managed-policy and project-scope restrictions.
+ */
+export function useHasMcpToolsEnvironment() {
+  const { environments } = useEnvironments();
+  return environments.some(environmentOffersMcpTools);
 }
 
 export function useAvailableSettingsSearchItems() {
@@ -58,6 +70,7 @@ export function useAvailableSettingsSearchItems() {
         environment.serverConfig.managedPolicy?.limits?.providers?.allowedDrivers === undefined,
     ) === true;
   const hasSecretProvidersEnvironment = useHasSecretProvidersEnvironment();
+  const hasMcpToolsEnvironment = useHasMcpToolsEnvironment();
   const hasThreadAutoSettlement =
     getThreadAutoSettlementSearchAvailability(environments).eligibleEnvironmentIds.length > 0;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -93,5 +106,6 @@ export function useAvailableSettingsSearchItems() {
     hasTextGeneratorsEnvironment,
     hasPrimaryEnvironment: primaryEnvironmentId !== null,
     hasSecretProvidersEnvironment,
+    hasMcpToolsEnvironment,
   });
 }

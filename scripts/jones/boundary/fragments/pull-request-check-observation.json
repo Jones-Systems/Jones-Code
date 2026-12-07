@@ -4,7 +4,8 @@
   "jonesOwnedPaths": [
     "apps/server/src/jones/pullRequestWatch/checkObservation.ts",
     "apps/server/src/jones/pullRequestWatch/checkObservation.test.ts",
-    "apps/server/src/jones/pullRequestWatch/goalWait.ts"
+    "apps/server/src/jones/pullRequestWatch/goalWait.ts",
+    "apps/server/src/jones/pullRequestWatch/rateLimitNotice.ts"
   ],
   "hookPaths": [],
   "tombstones": [],
@@ -28,6 +29,10 @@
     {
       "from": "apps/server/src/orchestration-v2/PullRequestWatchReactor.ts",
       "to": "apps/server/src/jones/pullRequestWatch/goalWait.ts"
+    },
+    {
+      "from": "apps/server/src/orchestration-v2/PullRequestWatchReactor.ts",
+      "to": "apps/server/src/jones/pullRequestWatch/rateLimitNotice.ts"
     },
     {
       "from": "apps/server/src/orchestration-v2/ProviderSessionManager.ts",

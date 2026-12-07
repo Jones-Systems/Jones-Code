@@ -1,0 +1,622 @@
+import { useAtomValue } from "@effect/atom-react";
+import {
+  readPreparedThreadTurnDeliveryEvidence,
+  threadTurnDeliveryStatus,
+} from "@t3tools/client-runtime/jones/deliveryEvidence";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
+import {
+  CommandId,
+  MessageId,
+  PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  type ModelSelection,
+  type ProviderInteractionMode,
+  type RuntimeMode,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import { AsyncResult } from "effect/reactivity";
+import { useGT } from "gt-react-native";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+
+import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { Notice } from "../../components/ui/Notice";
+import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
+import { makeQueuedMessageMetadata } from "../../lib/commandMetadata";
+import { scopedThreadKey } from "../../lib/scopedEntities";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { useThreadShell } from "../../state/entities";
+import { mobilePreferencesAtom } from "../../state/preferences";
+import { useTurnItemDetail } from "../../state/queries";
+import {
+  environmentThreadDetails,
+  threadEnvironment,
+  useEnvironmentThread,
+} from "../../state/threads";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
+import {
+  dismissDispatcherRecovery,
+  dispatcherDeferredWork,
+  dispatcherEnvelopeMetadata,
+  dispatcherRecoveryKey,
+  dispatcherRoutingCalls,
+  dispatcherRoutingOutcome,
+  observeDispatcherRequest,
+  type DispatcherRecovery,
+} from "./dispatcherFailure";
+import { nextDispatcherPreamble } from "./dispatcherPreamble";
+import { updateDispatcherRecoveries } from "./dispatcherRecoveryStore";
+import { orchestratorRequest, recoverOrchestratorDraft } from "./draft";
+import {
+  DispatcherReceiptReader,
+  dispatcherRoutingSummary,
+  dispatcherStatus,
+} from "./DispatcherReceipt";
+import { OrchestratorRecoveryNotice } from "./OrchestratorRecoveryNotice";
+import { observedRoutingEvidence, resolveDispatcherReply } from "./receipts";
+
+interface RetryDispatcher extends ScopedThreadRef {
+  readonly modelSelection: ModelSelection;
+  readonly modelSelectionExplicit: boolean;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+}
+
+interface RecoveryActions {
+  readonly composerVisible?: boolean;
+  readonly retryDispatcher: () => RetryDispatcher | null;
+  readonly onChangeModel: (ref: ScopedThreadRef) => void;
+  readonly onChangeDispatcher: () => void;
+  readonly onOpenDispatcher: (ref: ScopedThreadRef) => void;
+}
+
+export function DispatcherFailureRecovery(props: RecoveryActions) {
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const outbox = useThreadOutboxMessages();
+  const records = AsyncResult.isSuccess(preferences)
+    ? (preferences.value.mobileDispatcherRecoveries ?? [])
+    : [];
+  return records
+    .filter(
+      (record) =>
+        !record.dismissed &&
+        !outbox[scopedThreadKey(record.environmentId, record.threadId)]?.some(
+          (row) => row.messageId === record.messageId,
+        ),
+    )
+    .map((record) => (
+      <DispatcherFailureCard key={dispatcherRecoveryKey(record)} record={record} {...props} />
+    ));
+}
+
+function DispatcherFailureCard({
+  record,
+  ...actions
+}: RecoveryActions & {
+  readonly record: DispatcherRecovery;
+}) {
+  const gt = useGT();
+  const thread = useThreadShell(record);
+  const state = useEnvironmentThread(record.environmentId, record.threadId);
+  const projection = Option.getOrUndefined(state.data);
+  const observation = observeDispatcherRequest(record, projection, thread?.source);
+  const calls = dispatcherRoutingCalls(record, projection);
+  const routingObserved = calls.length > 0;
+  const deferredWork = dispatcherDeferredWork(record, projection);
+  const outcome = dispatcherRoutingOutcome(
+    record,
+    calls,
+    observation?.failedBeforeStart === true &&
+      deferredWork.length === 0 &&
+      !state.history.hasMoreHistory,
+  );
+  const destinationCount = outcome.destinations.length;
+  const openThread = useOpenThreadLink(record.environmentId);
+  const runId = observation?.runId;
+  const failure = observation?.failure;
+  const attachments = observation?.message?.attachments;
+  const key = dispatcherRecoveryKey(record);
+  const editRecord = useCallback(
+    (
+      edit: (
+        current: DispatcherRecovery,
+      ) => DispatcherRecovery | readonly DispatcherRecovery[] | null,
+    ) =>
+      updateDispatcherRecoveries((records) =>
+        records.flatMap((current) => {
+          if (current.dismissed || dispatcherRecoveryKey(current) !== key) return [current];
+          const next = edit(current);
+          return next ?? [];
+        }),
+      ),
+    [key],
+  );
+
+  const [busy, setBusy] = useState(false);
+  const [storageError, setStorageError] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const inFlight = useRef(false);
+  const prepare = useAtomCommand(threadEnvironment.prepareTurn);
+  const dispatch = useAtomCommand(threadEnvironment.dispatchPreparedTurn);
+  const loadHistory = useAtomCommand(threadEnvironment.loadEarlierHistory, {
+    reportFailure: false,
+  });
+
+  const [checking, setChecking] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
+
+  async function loadRoutingHistory() {
+    const input = { environmentId: record.environmentId, input: { threadId: record.threadId } };
+    const results = await Promise.all([
+      ...(state.history.hasMoreHistory && deferredWork.length === 0
+        ? [loadHistory({ ...input, input: { ...input.input, throughEntryId: record.messageId } })]
+        : []),
+      ...deferredWork.map((workAnchorId) =>
+        loadHistory({ ...input, input: { ...input.input, workAnchorId } }),
+      ),
+    ]);
+    return results.some((result) => result._tag === "Failure" || result.value._tag === "error");
+  }
+
+  function checkRouting() {
+    setChecking(true);
+    setHistoryError(false);
+    return loadRoutingHistory()
+      .then(setHistoryError)
+      .catch(() => setHistoryError(true))
+      .finally(() => setChecking(false));
+  }
+
+  // An accepted request can outlive the bounded snapshot window while mobile is away.
+  const checkedHistory = useRef(false);
+  const restoreEarlier = useEffectEvent(checkRouting);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores the original accepted message and run after a bounded snapshot
+  useEffect(() => {
+    if (
+      runId ||
+      state.status !== "live" ||
+      !state.history.hasMoreHistory ||
+      state.history.loading ||
+      checkedHistory.current
+    )
+      return;
+    checkedHistory.current = true;
+    void restoreEarlier();
+  }, [runId, state.status, state.history.hasMoreHistory, state.history.loading]);
+
+  const failureMessage = failure?.message;
+  const failed = failure !== undefined;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- commits correlated dispatcher evidence to the device's serialized store
+  useEffect(() => {
+    if (state.status !== "live") return;
+    const needsSave =
+      (runId !== undefined && record.runId !== runId) ||
+      (attachments !== undefined && record.attachments === undefined) ||
+      (routingObserved && !record.routingObserved) ||
+      destinationCount !== (record.destinations?.length ?? 0) ||
+      (failed &&
+        (record.failure === undefined ||
+          (failureMessage !== undefined && record.failure.message !== failureMessage)));
+    if (!needsSave) return;
+    void editRecord((current) => {
+      return {
+        ...current,
+        ...(runId === undefined ? {} : { runId }),
+        ...(attachments === undefined
+          ? {}
+          : { attachments, attachmentIds: attachments.map(({ id }) => id) }),
+        ...(routingObserved ? { routingObserved: true } : {}),
+        ...(destinationCount === 0
+          ? {}
+          : {
+              destinations: dispatcherRoutingOutcome(current, calls, false).destinations,
+            }),
+        ...(failed
+          ? {
+              failure: {
+                message:
+                  failureMessage ??
+                  (runId === current.runId ? current.failure?.message : undefined),
+              },
+            }
+          : runId !== undefined && runId !== current.runId
+            ? { failure: undefined }
+            : {}),
+      };
+    }).then(
+      () => setStorageError(false),
+      () => setStorageError(true),
+    );
+  }, [
+    record,
+    state.status,
+    runId,
+    attachments,
+    routingObserved,
+    destinationCount,
+    calls,
+    editRecord,
+    failed,
+    failureMessage,
+  ]);
+
+  const retryTarget = actions.retryDispatcher();
+  const retry = record.retry;
+  const retryState = useEnvironmentThread(retry?.environmentId ?? null, retry?.threadId ?? null);
+  const retryRecord = useMemo(
+    (): DispatcherRecovery | null =>
+      retry
+        ? {
+            ...retry,
+            text: record.text,
+            attachmentIds: record.attachmentIds,
+            attachmentNames: record.attachmentNames,
+          }
+        : null,
+    [retry, record.text, record.attachmentIds, record.attachmentNames],
+  );
+  const retryConfirmed =
+    retryRecord !== null &&
+    retryState.status === "live" &&
+    observeDispatcherRequest(retryRecord, Option.getOrUndefined(retryState.data)) !== null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a matching server message proves a retry whose response was lost
+  useEffect(() => {
+    if (retryConfirmed && retryRecord) {
+      void editRecord((current) =>
+        current.retry?.messageId === retryRecord.messageId
+          ? [dismissDispatcherRecovery(current), retryRecord]
+          : current,
+      ).catch(() => setStorageError(true));
+    }
+  }, [retryConfirmed, retryRecord, editRecord]);
+
+  const usableAttachments = attachments ?? record.attachments;
+  const attachmentsAvailable =
+    record.attachmentNames.length === 0 ||
+    (retryTarget?.environmentId === record.environmentId &&
+      usableAttachments?.length === record.attachmentNames.length);
+  const canRetry =
+    outcome.canRetry &&
+    state.status === "live" &&
+    attachmentsAvailable &&
+    retryTarget !== null &&
+    !record.retry &&
+    record.runId === runId &&
+    record.failure !== undefined;
+
+  async function retryRequest() {
+    const target = actions.retryDispatcher();
+    if (!target || !canRetry || inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setRetryError(null);
+    await sendRetry(target)
+      .catch(() => setStorageError(true))
+      .finally(() => {
+        inFlight.current = false;
+        setBusy(false);
+      });
+  }
+
+  async function sendRetry(target: RetryDispatcher) {
+    let claimed = false;
+    const metadata = makeQueuedMessageMetadata();
+    const identity = {
+      environmentId: target.environmentId,
+      threadId: target.threadId,
+      messageId: MessageId.make(metadata.messageId),
+      routingRequestId: record.routingRequestId,
+    };
+    const legacy = dispatcherEnvelopeMetadata(observation?.message?.text ?? record.text);
+    const answerReply = record.answerReply ?? legacy.answerReply;
+    const rawText = recoverOrchestratorDraft(record.text);
+    const readPreamble = () => nextDispatcherPreamble(target, { includeOutbox: false });
+    let preamble = (record.preamble ?? legacy.preamble) === "full" ? "full" : await readPreamble();
+    const prepareRetry = (text: string) =>
+      prepare({
+        environmentId: target.environmentId,
+        input: {
+          threadId: target.threadId,
+          creationSource: "mobile",
+          commandId: CommandId.make(metadata.commandId),
+          createdAt: metadata.createdAt,
+          message: {
+            messageId: identity.messageId,
+            role: "user",
+            text,
+            attachments: usableAttachments ?? [],
+          },
+          modelSelection: target.modelSelection,
+          modelSelectionExplicit: target.modelSelectionExplicit,
+          runtimeMode: target.runtimeMode,
+          interactionMode: target.interactionMode,
+          dispatchMode: "queue",
+          allowQueuedToolBoundaryDelivery: false,
+          resendAfterSocketLoss: false,
+        },
+      });
+    const makeText = () =>
+      orchestratorRequest(rawText, identity.routingRequestId, undefined, answerReply, preamble);
+    let text = makeText();
+    if (text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
+      setRetryError(gt`The recovered request is too long to send.`);
+      return;
+    }
+    let prepared = await prepareRetry(text);
+    if (prepared._tag === "Success" && preamble === "short" && (await readPreamble()) === "full") {
+      preamble = "full";
+      text = makeText();
+      if (text.length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
+        setRetryError(gt`The recovered request is too long to send.`);
+        return;
+      }
+      prepared = await prepareRetry(text);
+    }
+    if (prepared._tag !== "Success") {
+      setRetryError(gt`Could not prepare the dispatcher retry.`);
+      return;
+    }
+    const next = { ...identity, preamble, ...(answerReply ? { answerReply } : {}) };
+    const stillSafe = () => {
+      const live: EnvironmentThreadState = appAtomRegistry.get(
+        environmentThreadDetails.stateAtom(record),
+      );
+      const original = Option.getOrUndefined(live.data);
+      return (
+        live.status === "live" &&
+        dispatcherRoutingOutcome(
+          record,
+          dispatcherRoutingCalls(record, original),
+          observeDispatcherRequest(record, original)?.failedBeforeStart === true &&
+            dispatcherDeferredWork(record, original).length === 0,
+        ).canRetry
+      );
+    };
+    if (!stillSafe()) return;
+    await editRecord((current) => {
+      if (!current.failure || current.retry || current.routingObserved) return current;
+      claimed = true;
+      return { ...current, retry: next };
+    });
+    if (!claimed) return;
+    const currentTarget = actions.retryDispatcher();
+    const result =
+      stillSafe() &&
+      currentTarget?.environmentId === target.environmentId &&
+      currentTarget.threadId === target.threadId
+        ? await dispatch({ environmentId: target.environmentId, input: prepared.value })
+        : null;
+    const status =
+      result === null
+        ? "rejected"
+        : result._tag === "Success"
+          ? "accepted"
+          : threadTurnDeliveryStatus(
+              readPreparedThreadTurnDeliveryEvidence(
+                squashAtomCommandFailure(result),
+                prepared.value,
+              ),
+            );
+    if (status === "rejected") {
+      await editRecord((current) =>
+        current.retry?.messageId === next.messageId ? { ...current, retry: undefined } : current,
+      );
+      setRetryError(gt`The retry was not delivered. Check the dispatcher and try again.`);
+    } else if (status === "accepted") {
+      await editRecord((current) =>
+        current.retry?.messageId === next.messageId
+          ? [
+              dismissDispatcherRecovery(current),
+              {
+                ...next,
+                text: rawText,
+                attachmentIds: current.attachmentIds,
+                attachmentNames: current.attachmentNames,
+              },
+            ]
+          : current,
+      );
+    }
+  }
+
+  const retainedFailure =
+    runId === undefined || runId === record.runId ? record.failure : undefined;
+  const displayedFailure = failure ?? retainedFailure;
+  const failureDetail = displayedFailure
+    ? failure?.message || retainedFailure?.message || gt`Failure details unavailable.`
+    : undefined;
+  const title = displayedFailure
+    ? gt`Dispatcher failed`
+    : dispatcherStatus(observation?.run?.status ?? null, observation?.run?.startedAt === null, gt);
+  return (
+    <OrchestratorRecoveryNotice
+      title={title}
+      heading={
+        <DispatcherReceiptReader
+          environmentId={record.environmentId}
+          title={title}
+          subtitle={thread?.title}
+          composerVisible={actions.composerVisible}
+          getReply={() =>
+            resolveDispatcherReply(
+              projection,
+              { ...record, requestId: record.routingRequestId },
+              observation?.run,
+            )
+          }
+          failure={failureDetail}
+          routingSummary={dispatcherRoutingSummary(
+            destinationCount > 0,
+            calls.map((item) =>
+              observedRoutingEvidence(record.environmentId, record.routingRequestId, item),
+            ),
+            !outcome.canRetry && !record.routingObserved,
+            gt,
+          )}
+        />
+      }
+      text={recoverOrchestratorDraft(record.text)}
+      actions={[
+        ...(outcome.canRetry && !record.retry
+          ? [
+              {
+                label:
+                  retryTarget &&
+                  scopedThreadKey(retryTarget.environmentId, retryTarget.threadId) !==
+                    scopedThreadKey(record.environmentId, record.threadId)
+                    ? gt`Retry with selected dispatcher`
+                    : gt`Retry`,
+                disabled: busy || !canRetry,
+                onPress: () => void retryRequest(),
+              },
+            ]
+          : []),
+        ...(displayedFailure
+          ? [
+              { label: gt`Change provider/model`, onPress: () => actions.onChangeModel(record) },
+              { label: gt`Change dispatcher`, onPress: actions.onChangeDispatcher },
+            ]
+          : []),
+        { label: gt`Open dispatcher`, onPress: () => actions.onOpenDispatcher(record) },
+        ...(state.history.hasMoreHistory || deferredWork.length > 0
+          ? [
+              {
+                label: gt`Check routing`,
+                disabled: checking || state.history.loading,
+                onPress: () => void checkRouting(),
+              },
+            ]
+          : []),
+      ]}
+      dismissDisabled={busy}
+      onDismiss={() => {
+        if (inFlight.current) return;
+        void editRecord(dismissDispatcherRecovery).catch(() => setStorageError(true));
+      }}
+    >
+      {record.attachmentNames.length > 0 ? (
+        <Text className="text-sm text-foreground-muted">{record.attachmentNames.join(", ")}</Text>
+      ) : null}
+      {record.retry ? (
+        <Text className="text-sm text-foreground-muted">
+          {gt`Retry delivery is unconfirmed. Check the dispatcher before sending again.`}
+        </Text>
+      ) : displayedFailure &&
+        !outcome.canRetry &&
+        (outcome.unknown ||
+          deferredWork.length > 0 ||
+          state.history.hasMoreHistory ||
+          state.history.error ||
+          historyError ||
+          calls.length === 0) ? (
+        <Text className="text-sm text-foreground-muted">
+          {gt`Routing is unconfirmed. Open the dispatcher to check before sending again.`}
+        </Text>
+      ) : outcome.canRetry && !attachmentsAvailable ? (
+        <Text className="text-sm text-foreground-muted">
+          {gt`Retry from the original environment to reuse the attachments.`}
+        </Text>
+      ) : null}
+      {outcome.destinations.map((target) => (
+        <Button
+          key={scopedThreadKey(target.environmentId, target.threadId)}
+          label={gt`Open routed thread ${{ thread: target.threadId }}`}
+          tone="text"
+          size="compact"
+          onPress={() => openThread(target)}
+        />
+      ))}
+      {calls.map((item) => (
+        <DispatcherRoutingCall
+          key={item.id}
+          record={record}
+          item={item}
+          onConfirmed={(fetched) =>
+            editRecord((current) => ({
+              ...current,
+              routingObserved: true,
+              destinations: dispatcherRoutingOutcome(current, [fetched], false).destinations,
+            })).catch(() => setStorageError(true))
+          }
+        />
+      ))}
+      {retryError || storageError || historyError ? (
+        <Notice
+          message={
+            retryError ??
+            (storageError
+              ? gt`Could not save dispatcher recovery.`
+              : gt`Could not load the original routing history.`)
+          }
+          tone="danger"
+        />
+      ) : null}
+    </OrchestratorRecoveryNotice>
+  );
+}
+
+function DispatcherRoutingCall({
+  record,
+  item,
+  onConfirmed,
+}: {
+  readonly record: DispatcherRecovery;
+  readonly item: ReturnType<typeof dispatcherRoutingCalls>[number];
+  readonly onConfirmed: (item: ReturnType<typeof dispatcherRoutingCalls>[number]) => Promise<void>;
+}) {
+  const gt = useGT();
+  const observed = observedRoutingEvidence(record.environmentId, record.routingRequestId, item);
+  const detail = useTurnItemDetail(
+    !observed && item.outputOmitted
+      ? {
+          environmentId: record.environmentId,
+          row: {
+            position: item.ordinal,
+            visibility: "local",
+            sourceThreadId: item.threadId,
+            sourceItemId: item.id,
+            item,
+          },
+        }
+      : null,
+  );
+  const fetched = detail.data?.item;
+  const evidence =
+    observed ??
+    (fetched?.type === "dynamic_tool" &&
+    fetched.id === item.id &&
+    fetched.threadId === item.threadId &&
+    fetched.runId === item.runId
+      ? observedRoutingEvidence(record.environmentId, record.routingRequestId, fetched)
+      : null);
+  const loadedDestination = !observed && evidence?.kind === "routed" ? evidence.target : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- preserves a confirmed destination when the tool output is later paged out
+  useEffect(() => {
+    if (
+      loadedDestination &&
+      fetched?.type === "dynamic_tool" &&
+      !record.destinations?.some(
+        (target) =>
+          target.environmentId === loadedDestination.environmentId &&
+          target.threadId === loadedDestination.threadId,
+      )
+    )
+      void onConfirmed(fetched);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- a new detail response is the only observation that triggers this write
+  }, [fetched]);
+  if (evidence?.kind === "routed") return null;
+  return (
+    <Text className="text-sm text-foreground-muted">
+      {evidence?.kind === "held"
+        ? gt`Routing is held for review.`
+        : evidence?.kind === "declined"
+          ? gt`The receiving environment declined the routing request.`
+          : evidence?.kind === "attach-required"
+            ? gt`Routing requires an attached checkout.`
+            : gt`A routing operation is unconfirmed. Retry is paused.`}
+    </Text>
+  );
+}

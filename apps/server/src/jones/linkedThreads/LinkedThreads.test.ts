@@ -2,6 +2,8 @@ import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId, type OrchestrationV2ThreadShell } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import { Toolkit } from "effect/ai";
 import * as Schema from "effect/Schema";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -14,8 +16,16 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Environment from "../../environment/ServerEnvironment.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import migration from "../persistence/Migrations/122_JonesThreadLinks.ts";
+import mirrorRevision from "../persistence/Migrations/179_JonesThreadLinkMirrorRevision.ts";
 import * as LinkedThreads from "./LinkedThreads.ts";
-import { idleThreadProjection, liveThreadShell } from "../../mcp/McpToolAccess.testkit.ts";
+import {
+  idleThreadProjection,
+  liveThreadShell,
+  liveThreadsLayer,
+} from "../../mcp/McpToolAccess.testkit.ts";
+import { HandlersLayer, toLayer } from "../../mcp/McpToolAccess.ts";
+import * as Orchestrator from "../../mcp/OrchestratorMcpService.ts";
+import * as PeerForwarding from "../../peer/PeerForwarding.ts";
 import * as DateTime from "effect/DateTime";
 import {
   MessageId,
@@ -23,6 +33,14 @@ import {
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import { linkedThreadIdentity } from "./identity.ts";
+import { actorFromCaller } from "./authorization.ts";
+import * as Invocation from "../../mcp/McpInvocationContext.ts";
+import { ThreadLinksTool, threadLinksHandler, ThreadLinkTool, threadLinkHandler } from "./tools.ts";
+import type { Caller } from "../../mcp/threadAccess.ts";
+import {
+  encodeLinkedMessageOrigin,
+  withLinkedMessageOrigin,
+} from "../peerTransport/LinkedMessageOrigin.ts";
 
 const here = EnvironmentId.make("env:local");
 const away = EnvironmentId.make("env:remote");
@@ -45,6 +63,7 @@ const setup = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`PRAGMA journal_mode = WAL`;
   yield* migration;
+  yield* mirrorRevision;
   yield* sql`CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, deleted_at TEXT, payload_json TEXT NOT NULL)`;
   for (const id of ["a", "b", "c"]) yield* insertThread(id);
 });
@@ -413,8 +432,9 @@ it.effect("records old-peer origins one-sided and retains tombstones on replay",
   ),
 );
 
-it.effect("authorizes list reads from metadata without constructing historical shells", () =>
-  run(
+it.effect("authorizes list reads from metadata without constructing historical shells", () => {
+  let reading = false;
+  return run(
     Effect.gen(function* () {
       const service = yield* LinkedThreads.LinkedThreads;
       const sql = yield* SqlClient.SqlClient;
@@ -426,24 +446,97 @@ it.effect("authorizes list reads from metadata without constructing historical s
         origin: remote,
         fenced: true,
       } as const;
+      yield* service.link(user, { kind: "peer", from: remote, to: a, basis: "manual" });
+      reading = true;
       expect(
         (yield* service.list(user, { thread: endpoint("missing") }).pipe(Effect.flip)).reason,
       ).toBe("endpoint_not_found");
-      expect((yield* service.list(actor, { thread: a }).pipe(Effect.flip)).reason).toBe(
+      expect((yield* service.list(actor, { thread: remote }).pipe(Effect.flip)).reason).toBe(
         "forbidden",
       );
       yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.linkOrigin', json(${JSON.stringify({ sessionId: "session", label: "Peer" })})) WHERE thread_id = 'a'`;
-      expect((yield* service.list(actor, { thread: a })).links).toEqual([]);
+      expect((yield* service.list(actor, { thread: remote })).links).toHaveLength(1);
       expect(
-        (yield* service.list({ ...actor, sessionId: "other" }, { thread: a }).pipe(Effect.flip))
-          .reason,
+        (yield* service
+          .list({ ...actor, sessionId: "other" }, { thread: remote })
+          .pipe(Effect.flip)).reason,
       ).toBe("forbidden");
       yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.deletedAt', '2026-01-01T00:00:00.000Z'), deleted_at = '2026-01-01T00:00:00.000Z' WHERE thread_id = 'a'`;
       expect((yield* service.list(user, { thread: a }).pipe(Effect.flip)).reason).toBe(
         "endpoint_not_found",
       );
     }),
-    { getThreadShell: () => Effect.die("List reads must not construct a shell") },
+    {
+      getThreadShell: (id) =>
+        reading
+          ? Effect.die("List reads must not construct a shell")
+          : Effect.succeed(liveThreadShell(id)),
+    },
+  );
+});
+
+it.effect("a read-only linked MCP client can inspect a local thread but cannot change links", () =>
+  run(
+    Effect.gen(function* () {
+      const service = yield* LinkedThreads.LinkedThreads;
+      const existing = yield* service.link(user, {
+        kind: "continuation",
+        from: a,
+        to: b,
+        basis: "manual",
+      });
+      const scope: Invocation.McpInvocationScope = {
+        environmentId: here,
+        issuedAt: 1,
+        requestNamespace: "client:reader",
+        capabilities: new Set(["orchestration"]),
+        thread: undefined,
+        client: { sessionId: "reader", label: "Peer", access: "read-only", linked: true },
+      };
+      const tools = Toolkit.make(ThreadLinksTool, ThreadLinkTool);
+      const dependencies = Layer.mergeAll(
+        liveThreadsLayer,
+        Layer.mock(Orchestrator.OrchestratorMcpService)({}),
+        Layer.mock(PeerForwarding.PeerForwarding)({}),
+        Layer.succeed(LinkedThreads.LinkedThreads, service),
+        Layer.succeed(Invocation.McpInvocationContext, scope),
+      );
+      const toolkit = yield* tools.pipe(
+        Effect.provide(
+          HandlersLayer.layer(
+            toLayer(tools, {
+              t3_thread_links: threadLinksHandler,
+              t3_thread_link: threadLinkHandler,
+            }),
+          ).pipe(Layer.provide(dependencies)),
+        ),
+      );
+      const read = yield* toolkit
+        .handle("t3_thread_links", { threadId: b.threadId })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(read.at(-1)).toMatchObject({
+        isFailure: false,
+        result: { links: [{ linkId: existing.link.linkId, acceptance: "offered" }] },
+      });
+      for (const input of [
+        { action: "link", kind: "peer", from: b, to: c },
+        { action: "unlink", linkId: existing.link.linkId },
+        { action: "accept", from: a, to: b },
+        { action: "recover", threadId: b.threadId },
+      ] as const) {
+        const result = yield* toolkit
+          .handle("t3_thread_link", input)
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+        expect(result.at(-1)).toMatchObject({
+          isFailure: true,
+          result: {
+            code: "capability_denied",
+            message: expect.stringContaining("read-only access"),
+          },
+        });
+      }
+      expect((yield* service.list(user, { thread: b })).links).toEqual([existing.link]);
+    }),
   ),
 );
 
@@ -496,4 +589,44 @@ it.effect(
         );
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a linked caller with a bound origin lists links for its own thread", () =>
+  run(
+    Effect.gen(function* () {
+      const service = yield* LinkedThreads.LinkedThreads;
+      const origin = endpoint("origin", away);
+      yield* service.link(user, { kind: "peer", from: origin, to: a, basis: "manual" });
+      const linked: Invocation.McpInvocationScope = {
+        environmentId: here,
+        issuedAt: 1,
+        requestNamespace: "client:link-session",
+        capabilities: new Set(["orchestration"]),
+        thread: undefined,
+        client: { sessionId: "link-session", label: "Peer", access: "full-access", linked: true },
+      };
+      const callerFor = (scope: Invocation.McpInvocationScope) =>
+        ({ scope, caller: undefined }) as unknown as Caller;
+      // The origin the forwarding side attaches is what binds the caller's own thread here.
+      const bound = withLinkedMessageOrigin(
+        linked,
+        encodeLinkedMessageOrigin({
+          schemaVersion: "t3.linked-message-origin/v1",
+          environmentId: away,
+          thread: { threadId: origin.threadId, title: "Origin" },
+        }),
+      );
+      expect(bound).toBeDefined();
+      const listed = yield* service.list(actorFromCaller(callerFor(bound!)), { thread: origin });
+      expect(listed.links).toHaveLength(1);
+      expect([listed.links[0]!.from, listed.links[0]!.to]).toEqual(
+        expect.arrayContaining([origin, a]),
+      );
+      // Without the origin header the same caller is refused.
+      const refused = yield* service
+        .list(actorFromCaller(callerFor(linked)), { thread: origin })
+        .pipe(Effect.flip);
+      expect(refused.message).toBe("A linked caller needs a bound origin thread.");
+    }),
+  ),
 );

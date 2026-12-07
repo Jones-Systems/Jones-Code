@@ -16,15 +16,8 @@ import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
 
 import * as ServerConfig from "./config.ts";
-import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { formatHeadlessStartupOutput } from "./jones/startupAccessLogging.ts";
 import * as Clock from "effect/Clock";
-
-export interface HeadlessServeAccessInfo {
-  readonly connectionString: string;
-  readonly token: string;
-  readonly pairingUrl: string;
-}
 
 type NetworkInterfacesMap = ReturnType<typeof NodeOS.networkInterfaces>;
 
@@ -249,9 +242,6 @@ export const renderTerminalQrCode = (value: string, margin = 2): string => {
   return rows.join("\n");
 };
 
-export const formatHeadlessServeOutput = (accessInfo: HeadlessServeAccessInfo): string =>
-  formatHeadlessStartupOutput(accessInfo.connectionString);
-
 const resolveServeConnectionString = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const httpServer = yield* HttpServer.HttpServer;
@@ -263,32 +253,9 @@ const resolveServeConnectionString = Effect.gen(function* () {
   );
 });
 
-const issueHeadlessServeAccessInfo = Effect.fn("issueHeadlessServeAccessInfo")(function* () {
-  const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
-  const connectionString = yield* resolveServeConnectionString;
-  const issued = yield* serverAuth.issueStartupPairingCredential();
-
-  return {
-    connectionString,
-    token: issued.credential,
-    pairingUrl: buildPairingUrl(connectionString, issued.credential),
-  } satisfies HeadlessServeAccessInfo;
-});
-
-/**
- * What `t3 serve` prints once it is ready. A terminal gets pairing details. The background
- * service's output is its log file, so it gets the address and the command that pairs a device.
- */
+/** Foreground and service startup advertise the listener and explicit pairing command. */
 export const headlessServeOutput = Effect.fn("headlessServeOutput")(function* (options: {
   readonly serviceManaged: boolean;
 }) {
-  if (!options.serviceManaged) {
-    return formatHeadlessServeOutput(yield* issueHeadlessServeAccessInfo());
-  }
-  return [
-    "T3 Code server is ready.",
-    `Connection string: ${yield* resolveServeConnectionString}`,
-    "Run `t3 pair` on this machine to connect a device.",
-    "",
-  ].join("\n");
+  return formatHeadlessStartupOutput(yield* resolveServeConnectionString, options);
 });

@@ -233,11 +233,11 @@ const recover = Effect.fn("ProjectRootRecovery.recover")(function* (
 });
 
 /**
- * Called before a turn starts in a project. Records the root's recovery facts while it exists and
- * recreates it when it is missing. Returns a notice for the thread when it acted; any failure
- * leaves the folder missing, so the session's own missing-workspace error still applies.
+ * Called before anything runs Git in a registered project root: a turn start, or a worktree spawn
+ * or handoff. Records the root's facts while it exists and recreates it when missing. Any failure
+ * leaves the folder missing, so the caller's own missing-workspace error still applies.
  */
-export const beforeTurn = Effect.fn("ProjectRootRecovery.beforeTurn")(
+export const ensureProjectRoot = Effect.fn("ProjectRootRecovery.ensureProjectRoot")(
   function* (input: {
     readonly projectId: string;
     readonly runId: string;

@@ -1,6 +1,10 @@
 /* oxlint-disable t3code/no-global-process-runtime -- Standalone launcher boundary uses native host identity; platform qualification also accepts injected test adapters. */
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off - Detached launcher timing stays on Node built-ins.
 // Imported by the detached launcher: keep this boundary on Node built-ins.
+import {
+  makePrivateDirectory,
+  makePrivateTempDirectory,
+} from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
@@ -335,7 +339,7 @@ export async function acquireQualifiedRuntimeLock(
   name: string,
 ): Promise<() => void> {
   const runtime = NodePath.join(baseDir, "runtime");
-  await NodeFSP.mkdir(runtime, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(runtime, { recursive: true });
   const lockPath = NodePath.join(runtime, `${name}.sqlite`);
   if (localLocks.has(lockPath)) return contended();
   localLocks.add(lockPath);
@@ -377,7 +381,7 @@ export async function acquireQualifiedRuntimeLock(
 }
 
 async function durableCreate(file: string, value: unknown): Promise<void> {
-  await NodeFSP.mkdir(NodePath.dirname(file), { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(NodePath.dirname(file), { recursive: true });
   const fd = await NodeFSP.open(file, "wx", 0o600);
   try {
     await fd.writeFile(`${typeof value === "string" ? value : JSON.stringify(value)}\n`);
@@ -629,7 +633,7 @@ async function retainQualifiedVerification(
     JSON.stringify(decodeQualifiedRuntimeReceipt(previous?.receipt)) === JSON.stringify(receipt);
   const stagingTiming =
     timing?.role === "staging" ? timing : sameReceipt ? previous?.stagingTiming : undefined;
-  await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(NodePath.dirname(path), { recursive: true });
   await checkVerificationDirectory(baseDir);
   const partial = `${path}.${NodeCrypto.randomUUID()}.partial`;
   // Capture successful exclusive creation before registering removal of this exact file.
@@ -893,8 +897,8 @@ export async function stageQualifiedRuntime(input: {
       stagedReceipt = cached;
     } else {
       const versions = NodePath.dirname(published);
-      await NodeFSP.mkdir(versions, { recursive: true, mode: 0o700 });
-      const ownedScratch = await NodeFSP.mkdtemp(NodePath.join(versions, ".jones-stage-"));
+      await makePrivateDirectory(versions, { recursive: true });
+      const ownedScratch = await makePrivateTempDirectory(NodePath.join(versions, ".jones-stage-"));
       const scratch = NodePath.join(ownedScratch, "payload");
       try {
         if (input.consumePayload === true) {
@@ -1273,8 +1277,8 @@ export async function enrollQualifiedRuntime(input: {
     await durableCreate(NodePath.join(destination, QUALIFIED_RUNTIME_RECEIPT), receipt);
     return receipt;
   }
-  await NodeFSP.mkdir(NodePath.dirname(destination), { recursive: true, mode: 0o700 });
-  const owner = await NodeFSP.mkdtemp(
+  await makePrivateDirectory(NodePath.dirname(destination), { recursive: true });
+  const owner = await makePrivateTempDirectory(
     NodePath.join(NodePath.dirname(destination), ".jones-adopt-"),
   );
   const scratch = NodePath.join(owner, "payload");
@@ -1346,7 +1350,7 @@ export async function retainQualifiedAttemptTimings(
   if (!HANDLE.test(operationId) || timings.length > 128)
     throw new Error("Invalid bounded update timing record.");
   const directory = NodePath.join(baseDir, "runtime", "jones-update-timing");
-  await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(directory, { recursive: true });
   const owned = await NodeFSP.lstat(directory);
   if (
     !owned.isDirectory() ||

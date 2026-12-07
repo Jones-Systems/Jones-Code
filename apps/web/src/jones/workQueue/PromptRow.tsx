@@ -1,4 +1,5 @@
 import type { EnvironmentId } from "@t3tools/contracts";
+import { T } from "gt-react";
 import { ArrowUpRightIcon, LinkIcon } from "lucide-react";
 import { Button } from "../../components/ui/button";
 import { Badge } from "../../components/ui/badge";
@@ -55,8 +56,10 @@ export interface PromptRowView {
   /** This session has unsaved text, a running action or an uncertain outcome here. */
   readonly dirty: boolean;
   /** The row left this stage while the list was held still. */
-  readonly gone: boolean;
+  readonly gone: false;
 }
+
+export type VisiblePromptRow = PromptRowView | { readonly key: string; readonly gone: true };
 
 export function PromptRow({
   row,
@@ -64,15 +67,16 @@ export function PromptRow({
   onSelect,
   onFilterWorkstream,
 }: {
-  readonly row: PromptRowView;
+  readonly row: VisiblePromptRow;
   readonly selected: boolean;
   readonly onSelect: () => void;
   readonly onFilterWorkstream?: ((line: PromptWorkstreamLine) => void) | undefined;
 }) {
   const formatTime = usePromptTime();
-  const shell = usePromptThreadShell(row.environmentId, row.threadId);
-  const title =
-    row.destinationCount > 1 ? `${row.destinationCount} destinations` : row.fallbackTitle;
+  const shell = usePromptThreadShell(
+    row.gone ? null : row.environmentId,
+    row.gone ? null : row.threadId,
+  );
   return (
     <div
       className={cn(
@@ -90,91 +94,103 @@ export function PromptRow({
           if (!row.gone) onSelect();
         }}
       >
-        <span className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
-          <span className="min-w-0 grow basis-40 text-sm font-medium wrap-anywhere">
-            {row.dirty ? (
-              <span
-                aria-label="Unsaved or unconfirmed work"
-                role="img"
-                className="me-1.5 inline-block size-1.5 rounded-full bg-warning align-middle"
-              />
-            ) : null}
-            <bdi>
-              {row.destinationCount > 1 ? (
-                title
-              ) : (
-                <PromptThreadTitle
-                  environmentId={row.environmentId}
-                  threadId={row.threadId}
-                  fallback={title}
-                />
-              )}
-            </bdi>
+        {row.gone ? (
+          <span className="text-sm text-muted-foreground">
+            <T>Moved · refresh for current state</T>
           </span>
-          <Badge
-            size="sm"
-            variant={toneVariant[row.status.tone]}
-            className="h-auto min-h-5 max-w-full text-start wrap-anywhere whitespace-normal sm:h-auto sm:min-h-4"
-          >
-            {row.gone ? "Moved · refresh for current state" : row.status.label}
-          </Badge>
-        </span>
-        <span
-          className={cn(
-            "line-clamp-2 block text-xs wrap-anywhere",
-            row.previewMuted ? "text-muted-foreground italic" : "text-foreground",
-          )}
-        >
-          {row.preview}
-        </span>
-        <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-          <span>{row.source}</span>
-          {row.time !== null ? (
-            <time dateTime={new Date(row.time).toISOString()}>{formatTime(row.time)}</time>
-          ) : null}
-        </span>
-      </button>
-      <span className="flex shrink-0 flex-col items-end gap-1">
-        <PromptThreadStatus environmentId={row.environmentId} threadId={row.threadId} />
-        {!row.gone && shell && row.threadId ? (
-          <a
-            href={threadHref(row.environmentId, row.threadId)}
-            aria-label={`Open thread for ${row.fallbackTitle}`}
-            className="rounded-sm p-1 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <ArrowUpRightIcon aria-hidden className="size-3.5" />
-          </a>
-        ) : null}
-        {!row.gone && row.promptHref ? (
-          <a
-            href={row.promptHref}
-            aria-label={`Open link to prompt for ${row.fallbackTitle}`}
-            className="rounded-sm p-1 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          >
-            <LinkIcon aria-hidden className="size-3.5" />
-          </a>
-        ) : null}
-      </span>
-      {row.workstreams.length > 0 ? (
-        <div className="col-span-full flex min-w-0 flex-wrap items-center gap-1">
-          {row.workstreams.map((line) =>
-            onFilterWorkstream && !row.gone ? (
-              <Button
-                key={line.key}
-                size="micro"
-                variant="ghost"
-                className="h-auto max-w-full"
-                aria-label={`Filter prompts by ${line.name ?? line.id}`}
-                onClick={() => onFilterWorkstream(line)}
+        ) : (
+          <>
+            <span className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
+              <span className="min-w-0 grow basis-40 text-sm font-medium wrap-anywhere">
+                {row.dirty ? (
+                  <span
+                    aria-label="Unsaved or unconfirmed work"
+                    role="img"
+                    className="me-1.5 inline-block size-1.5 rounded-full bg-warning align-middle"
+                  />
+                ) : null}
+                <bdi>
+                  {row.destinationCount > 1 ? (
+                    `${row.destinationCount} destinations`
+                  ) : (
+                    <PromptThreadTitle
+                      environmentId={row.environmentId}
+                      threadId={row.threadId}
+                      fallback={row.fallbackTitle}
+                    />
+                  )}
+                </bdi>
+              </span>
+              <Badge
+                size="sm"
+                variant={toneVariant[row.status.tone]}
+                className="h-auto min-h-5 max-w-full text-start wrap-anywhere whitespace-normal sm:h-auto sm:min-h-4"
               >
-                <PromptWorkstreamBadge line={line} />
-              </Button>
-            ) : (
-              <PromptWorkstreamBadge key={line.key} line={line} />
-            ),
-          )}
-        </div>
-      ) : null}
+                {row.status.label}
+              </Badge>
+            </span>
+            <span
+              className={cn(
+                "line-clamp-2 block text-xs wrap-anywhere",
+                row.previewMuted ? "text-muted-foreground italic" : "text-foreground",
+              )}
+            >
+              {row.preview}
+            </span>
+            <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+              <span>{row.source}</span>
+              {row.time !== null ? (
+                <time dateTime={new Date(row.time).toISOString()}>{formatTime(row.time)}</time>
+              ) : null}
+            </span>
+          </>
+        )}
+      </button>
+      {row.gone ? null : (
+        <>
+          <span className="flex shrink-0 flex-col items-end gap-1">
+            <PromptThreadStatus environmentId={row.environmentId} threadId={row.threadId} />
+            {shell && row.threadId ? (
+              <a
+                href={threadHref(row.environmentId, row.threadId)}
+                aria-label={`Open thread for ${row.fallbackTitle}`}
+                className="rounded-sm p-1 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <ArrowUpRightIcon aria-hidden className="size-3.5" />
+              </a>
+            ) : null}
+            {row.promptHref ? (
+              <a
+                href={row.promptHref}
+                aria-label={`Open link to prompt for ${row.fallbackTitle}`}
+                className="rounded-sm p-1 text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+              >
+                <LinkIcon aria-hidden className="size-3.5" />
+              </a>
+            ) : null}
+          </span>
+          {row.workstreams.length > 0 ? (
+            <div className="col-span-full flex min-w-0 flex-wrap items-center gap-1">
+              {row.workstreams.map((line) =>
+                onFilterWorkstream ? (
+                  <Button
+                    key={line.key}
+                    size="micro"
+                    variant="ghost"
+                    className="h-auto max-w-full"
+                    aria-label={`Filter prompts by ${line.name ?? line.id}`}
+                    onClick={() => onFilterWorkstream(line)}
+                  >
+                    <PromptWorkstreamBadge line={line} />
+                  </Button>
+                ) : (
+                  <PromptWorkstreamBadge key={line.key} line={line} />
+                ),
+              )}
+            </div>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }

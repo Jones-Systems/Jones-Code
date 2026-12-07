@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
 // The updater runs on the Promise boundary; this record is written beside the capability receipt.
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -271,7 +272,7 @@ export async function publishJonesUpdateProgress(
   const body = encodeBounded(progress);
   if (body === undefined) return;
   const directory = NodePath.join(baseDir, "runtime");
-  await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+  await makePrivateDirectory(directory, { recursive: true });
   const scratch = NodePath.join(directory, `.jones-progress-${NodeCrypto.randomUUID()}`);
   const handle = await NodeFSP.open(scratch, "wx", 0o600);
   try {

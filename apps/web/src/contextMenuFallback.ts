@@ -2,6 +2,7 @@ import type { ContextMenuItem, ContextMenuSource } from "@t3tools/contracts";
 import { msg } from "gt-react";
 
 import { m } from "./i18n/messages";
+import { trackSafePolygon, type SafePolygonSide } from "./lib/safePolygon";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -239,6 +240,20 @@ function isNodeWithinMenuStack(target: EventTarget | null, menuStack: readonly H
   return false;
 }
 
+function resolveSubmenuSide(trigger: HTMLElement, submenu: HTMLElement): SafePolygonSide {
+  const triggerRect = trigger.getBoundingClientRect();
+  const submenuRect = submenu.getBoundingClientRect();
+  return submenuRect.left + submenuRect.width / 2 < triggerRect.left + triggerRect.width / 2
+    ? "left"
+    : "right";
+}
+
+interface SubmenuSafePolygon {
+  readonly trigger: HTMLButtonElement;
+  pendingAction: (() => void) | null;
+  stop: () => void;
+}
+
 let activeContextMenuDismiss: ((restoreFocus?: boolean) => void) | null = null;
 
 export function isContextMenuOpen(): boolean {
@@ -264,8 +279,19 @@ export function showContextMenuFallback<T extends string>(
     const previouslyFocusedElement = focusedElement instanceof HTMLElement ? focusedElement : null;
     const menuStack: HTMLDivElement[] = [];
     const submenuTriggerStack: Array<HTMLButtonElement | undefined> = [];
+    const safePolygonByLevel: Array<SubmenuSafePolygon | undefined> = [];
     let isDisposed = false;
     let canDismissFromPointer = false;
+
+    const stopSafePolygonFromLevel = (minLevel: number) => {
+      for (let index = minLevel; index < safePolygonByLevel.length; index += 1) {
+        const guard = safePolygonByLevel[index];
+        if (!guard) continue;
+        safePolygonByLevel[index] = undefined;
+        guard.stop();
+      }
+      safePolygonByLevel.length = Math.min(safePolygonByLevel.length, minLevel);
+    };
 
     const dismiss = (restoreFocus = true) => cleanup(null, restoreFocus);
 
@@ -274,10 +300,11 @@ export function showContextMenuFallback<T extends string>(
         return;
       }
       isDisposed = true;
+      stopSafePolygonFromLevel(0);
       if (activeContextMenuDismiss === dismiss) {
         activeContextMenuDismiss = null;
       }
-      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("pointerdown", onPointerDown, true);
       document.removeEventListener("contextmenu", onContextMenu, true);
       document.removeEventListener("focusin", onFocusIn);
@@ -354,6 +381,7 @@ export function showContextMenuFallback<T extends string>(
         default:
           return;
       }
+      stopSafePolygonFromLevel(0);
       event.preventDefault();
       event.stopPropagation();
       if (target && target !== submenuTriggerStack[level + 1]) closeMenusFromLevel(level + 1);
@@ -382,6 +410,14 @@ export function showContextMenuFallback<T extends string>(
     };
 
     const closeMenusFromLevel = (level: number) => {
+      stopSafePolygonFromLevel(Math.max(0, level - 1));
+      if (
+        level > 0 &&
+        menuStack.length > level &&
+        isNodeWithinMenuStack(document.activeElement, menuStack.slice(level))
+      ) {
+        menuStack[level - 1]?.focus({ preventScroll: true });
+      }
       while (menuStack.length > level) {
         submenuTriggerStack.pop()?.setAttribute("aria-expanded", "false");
         menuStack.pop()?.remove();
@@ -477,13 +513,14 @@ export function showContextMenuFallback<T extends string>(
             spacer.setAttribute("aria-hidden", "true");
             button.appendChild(spacer);
           }
-        } else if (typeof item.iconImage === "string") {
+        }
+        if (typeof item.iconImage === "string") {
           const image = document.createElement("img");
           image.src = item.iconImage;
           image.alt = "";
-          image.className = "size-4.5 shrink-0 sm:size-4";
+          image.className = "size-4.5 shrink-0 object-contain sm:size-4";
           button.appendChild(image);
-        } else if (typeof item.icon === "string") {
+        } else if (typeof item.checked !== "boolean" && typeof item.icon === "string") {
           const icon = createIconElement(item.icon, isLeafDestructive ? "destructive" : "neutral");
           if (icon) {
             button.appendChild(icon);
@@ -539,14 +576,110 @@ export function showContextMenuFallback<T extends string>(
                 ? "var(--destructive-foreground)"
                 : "var(--contrast-foreground)";
           };
-          button.addEventListener("mouseenter", () => {
+          const openSubmenu = (focusFirstItem = false) => {
+            if (submenuTriggerStack[level + 1] !== button || !menuStack[level + 1]) {
+              const rect = button.getBoundingClientRect();
+              const nextLeft = rect.right + 4;
+              const nextTop = rect.top;
+              openMenu(item.children!, nextLeft, nextTop, level + 1, button);
+              button.setAttribute("aria-expanded", "true");
+            }
+
+            const childMenu = menuStack[level + 1];
+            if (!childMenu) {
+              return;
+            }
+            if (focusFirstItem) {
+              [...childMenu.querySelectorAll<HTMLButtonElement>("button")]
+                .find((childButton) => !childButton.disabled)
+                ?.focus();
+            }
+          };
+          const activateHover = () => {
             button.focus({ preventScroll: true });
             isHovered = true;
             updateHighlight();
+            if (hasChildren) {
+              openSubmenu();
+            } else {
+              closeMenusFromLevel(level + 1);
+            }
+          };
+          button.addEventListener("mouseenter", () => {
+            const guard = safePolygonByLevel[level];
+            if (guard) {
+              if (guard.trigger === button) {
+                stopSafePolygonFromLevel(level);
+                button.focus({ preventScroll: true });
+                isHovered = true;
+                updateHighlight();
+              } else {
+                guard.pendingAction = activateHover;
+              }
+              return;
+            }
+            activateHover();
           });
-          button.addEventListener("mouseleave", () => {
+          button.addEventListener("mouseleave", (event) => {
             isHovered = false;
             updateHighlight();
+            const activeGuard = safePolygonByLevel[level];
+            if (activeGuard) {
+              if (activeGuard.pendingAction === activateHover) {
+                activeGuard.pendingAction = isNodeWithinMenuStack(event.relatedTarget, [menu])
+                  ? () => closeMenusFromLevel(level + 1)
+                  : null;
+              }
+              return;
+            }
+            if (hasChildren && submenuTriggerStack[level + 1] === button) {
+              const submenu = menuStack[level + 1];
+              if (!submenu || isNodeWithinMenuStack(event.relatedTarget, [submenu])) {
+                return;
+              }
+              const guard: SubmenuSafePolygon = {
+                trigger: button,
+                pendingAction: isNodeWithinMenuStack(event.relatedTarget, [menu])
+                  ? () => closeMenusFromLevel(level + 1)
+                  : null,
+                stop: () => {},
+              };
+              safePolygonByLevel[level] = guard;
+              const tracker = trackSafePolygon({
+                reference: button,
+                floating: submenu,
+                side: resolveSubmenuSide(button, submenu),
+                origin: { x: event.clientX, y: event.clientY },
+                leaveEvent: {
+                  type: event.type,
+                  clientX: event.clientX,
+                  clientY: event.clientY,
+                  target: event.target,
+                  relatedTarget: event.relatedTarget,
+                },
+                hasOpenChild: () => menuStack.length > level + 2,
+                onLand() {
+                  if (safePolygonByLevel[level] === guard) {
+                    safePolygonByLevel[level] = undefined;
+                  }
+                },
+                onClose() {
+                  if (safePolygonByLevel[level] !== guard) return;
+                  safePolygonByLevel[level] = undefined;
+                  const nextAction = guard.pendingAction;
+                  if (nextAction) {
+                    nextAction();
+                  } else {
+                    closeMenusFromLevel(level + 1);
+                  }
+                },
+              });
+              if (tracker.active) {
+                guard.stop = tracker.stop;
+              } else if (safePolygonByLevel[level] === guard) {
+                safePolygonByLevel[level] = undefined;
+              }
+            }
           });
           button.addEventListener("focus", () => {
             isFocused = true;
@@ -558,35 +691,14 @@ export function showContextMenuFallback<T extends string>(
           });
 
           if (hasChildren) {
-            const openSubmenu = (focusFirstItem = false) => {
-              const rect = button.getBoundingClientRect();
-              const nextLeft = rect.right + 4;
-              const nextTop = rect.top;
-              openMenu(item.children!, nextLeft, nextTop, level + 1, button);
-              button.setAttribute("aria-expanded", "true");
-
-              const childMenu = menuStack[level + 1];
-              if (!childMenu) {
-                return;
-              }
-              if (focusFirstItem) {
-                [...childMenu.querySelectorAll<HTMLButtonElement>("button")]
-                  .find((childButton) => !childButton.disabled)
-                  ?.focus();
-              }
-            };
-            button.addEventListener("mouseenter", () => {
-              openSubmenu();
-            });
             button.addEventListener("click", (event) => {
               event.preventDefault();
+              stopSafePolygonFromLevel(level);
               openSubmenu(true);
             });
           } else {
-            button.addEventListener("mouseenter", () => {
-              closeMenusFromLevel(level + 1);
-            });
             button.addEventListener("click", () => {
+              stopSafePolygonFromLevel(level);
               if (canDismissFromPointer) cleanup(item.id);
             });
           }
@@ -598,6 +710,14 @@ export function showContextMenuFallback<T extends string>(
       menu.appendChild(inner);
 
       menu.addEventListener("mouseenter", () => {
+        if (level > 0) {
+          stopSafePolygonFromLevel(level - 1);
+        }
+        const guard = safePolygonByLevel[level];
+        if (guard) {
+          guard.pendingAction = () => closeMenusFromLevel(level + 1);
+          return;
+        }
         closeMenusFromLevel(level + 1);
       });
       // Like a native menu, take thumb Back/Forward presses instead of letting Chromium
@@ -628,7 +748,7 @@ export function showContextMenuFallback<T extends string>(
       });
     };
 
-    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("pointerdown", onPointerDown, true);
     document.addEventListener("contextmenu", onContextMenu, true);
     openMenu(items, position?.x ?? 0, position?.y ?? 0, 0);

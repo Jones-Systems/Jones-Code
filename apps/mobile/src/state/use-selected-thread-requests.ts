@@ -10,6 +10,7 @@ import {
 } from "./question-attachments";
 import {
   appendUnsentQuestionAttachments,
+  moveQuestionAttachmentsToThread,
   resolveQuestionImagePreparations,
 } from "./question-attachment-preparation";
 import { scopedThreadKey } from "../lib/scopedEntities";
@@ -24,7 +25,6 @@ import {
   composerAttachmentsStillUploading,
 } from "./composer-attachment-uploads";
 import { useAtomValue } from "@effect/atom-react";
-import { useRef, useState } from "react";
 
 import {
   type EnvironmentId,
@@ -44,7 +44,12 @@ import {
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
-import { environmentThreadDetails, threadEnvironment } from "./threads";
+import { threadEnvironment } from "./threads";
+import {
+  requestActionStateAtom,
+  runRequestAction,
+} from "../jones/questionAnswer/requestActionErrors";
+import { useInputRequestSelection } from "../jones/questionAnswer/requestSelection";
 import {
   buildPendingUserInputAnswers,
   setPendingUserInputCustomAnswer,
@@ -135,18 +140,31 @@ function pruneResolvedRequestDrafts(
 
   const prefix = questionAttachmentDraftPrefix(environmentId, threadId);
   const attachmentDrafts = appAtomRegistry.get(questionAttachmentDraftsAtom(prefix));
-  const counts = { ...appAtomRegistry.get(questionAttachmentPreparationAtom) };
-  let changed = false;
+  const counts = appAtomRegistry.get(questionAttachmentPreparationAtom);
   const resolved = resolvedQuestionDraftKeys(
     new Set([...Object.keys(attachmentDrafts), ...Object.keys(counts)]),
     prefix,
     pendingRequestIds,
   );
   const discard = new Set(resolvedQuestionDraftKeys(resolved, prefix, unansweredRequestIds));
+  clearResolvedQuestionAttachments(environmentId, threadId, resolved, discard);
+}
+
+function clearResolvedQuestionAttachments(
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  resolved: readonly string[],
+  discard: ReadonlySet<string> = new Set(),
+) {
+  const drafts = appAtomRegistry.get(
+    questionAttachmentDraftsAtom(questionAttachmentDraftPrefix(environmentId, threadId)),
+  );
+  const counts = { ...appAtomRegistry.get(questionAttachmentPreparationAtom) };
   const threadKey = scopedThreadKey(environmentId, threadId);
+  let changed = false;
   for (const key of resolved) {
     resolveQuestionImagePreparations(key, discard.has(key) ? null : threadKey);
-    if (attachmentDrafts[key]) clearComposerDraft(key);
+    if (drafts[key]) clearComposerDraft(key);
     if (key in counts) {
       delete counts[key];
       changed = true;
@@ -192,17 +210,23 @@ function collectAnsweredRequestDrafts(
   threadId: ThreadId,
   answeredRequestId: RuntimeRequestId,
 ) {
-  const current = appAtomRegistry.get(
-    environmentThreadDetails.pendingRequestsAtom({ environmentId, threadId }),
-  );
-  // Missing detail is not resolution.
-  if (current === null) return;
-  pruneResolvedRequestDrafts(
+  const requestKey = userInputDraftKey(environmentId, threadId, answeredRequestId);
+  const drafts = appAtomRegistry.get(userInputDraftsByRequestKeyAtom);
+  if (Object.hasOwn(drafts, requestKey)) {
+    const nextDrafts = { ...drafts };
+    delete nextDrafts[requestKey];
+    appAtomRegistry.set(userInputDraftsByRequestKeyAtom, nextDrafts);
+  }
+
+  const prefix = questionAttachmentDraftPrefix(environmentId, threadId);
+  const attachmentDrafts = appAtomRegistry.get(questionAttachmentDraftsAtom(prefix));
+  const counts = appAtomRegistry.get(questionAttachmentPreparationAtom);
+  const keys = new Set([...Object.keys(attachmentDrafts), ...Object.keys(counts)]);
+  const otherRequests = new Set(resolvedQuestionDraftKeys(keys, prefix, [answeredRequestId]));
+  clearResolvedQuestionAttachments(
     environmentId,
     threadId,
-    [...current.approvals, ...current.userInputs]
-      .map((request) => request.requestId)
-      .filter((requestId) => requestId !== answeredRequestId),
+    [...keys].filter((key) => key.startsWith(prefix) && !otherRequests.has(key)),
   );
 }
 
@@ -222,14 +246,30 @@ export function useSelectedThreadRequests() {
   const { selectedThread: selectedThreadShell } = useThreadSelection();
   const pendingRequests = useSelectedThreadPendingRequests();
   const userInputDraftsByRequestKey = useAtomValue(userInputDraftsByRequestKeyAtom);
-  const userInputResponsesInFlight = useRef(new Set<string>());
-  const [respondingApprovalId, setRespondingApprovalId] = useState<RuntimeRequestId | null>(null);
-  const [respondingUserInputId, setRespondingUserInputId] = useState<RuntimeRequestId | null>(null);
+  const requestActions = useAtomValue(requestActionStateAtom);
+  const requestAction = (requestId: RuntimeRequestId) =>
+    selectedThreadShell
+      ? requestActions[
+          userInputDraftKey(selectedThreadShell.environmentId, selectedThreadShell.id, requestId)
+        ]
+      : undefined;
 
   const activePendingApprovals = pendingRequests?.approvals ?? EMPTY_PENDING_REQUESTS.approvals;
   const activePendingApproval = activePendingApprovals[0] ?? null;
+  const respondingApprovalId =
+    activePendingApprovals.find(({ requestId }) => requestAction(requestId)?.attempt)?.requestId ??
+    null;
   const activePendingUserInputs = pendingRequests?.userInputs ?? EMPTY_PENDING_REQUESTS.userInputs;
-  const activePendingUserInput = activePendingUserInputs[0] ?? null;
+  const selection = useInputRequestSelection(
+    selectedThreadShell,
+    pendingRequests?.userInputs ?? null,
+  );
+  const activePendingUserInput =
+    activePendingUserInputs.find((request) => request.requestId === selection.requestId) ?? null;
+  const respondingUserInputId =
+    activePendingUserInput && requestAction(activePendingUserInput.requestId)?.attempt
+      ? activePendingUserInput.requestId
+      : null;
   const questionServerConfigs = useServerConfigs();
   const attachmentDrafts = useAtomValue(
     questionAttachmentDraftsAtom(
@@ -254,7 +294,7 @@ export function useSelectedThreadRequests() {
           ] ?? {},
         )
       : {};
-  const activePendingUserInputDrafts =
+  const activePendingUserInputDrafts: Record<string, PendingUserInputDraftAnswer> =
     activePendingUserInput && selectedThreadShell
       ? Object.fromEntries(
           activePendingUserInput.questions.map((question) => {
@@ -301,10 +341,9 @@ export function useSelectedThreadRequests() {
     questionId: string,
     customAnswer: string,
   ) => {
-    const question = activePendingUserInputs
-      .find((request) => request.requestId === requestId)
-      ?.questions.find((entry) => entry.id === questionId);
-    if (!selectedThreadShell || !question) {
+    const request = activePendingUserInputs.find((entry) => entry.requestId === requestId);
+    const question = request?.questions.find((entry) => entry.id === questionId);
+    if (!selectedThreadShell || !request || !question) {
       return;
     }
 
@@ -313,8 +352,6 @@ export function useSelectedThreadRequests() {
       selectedThreadShell.id,
       requestId,
     );
-    const request = activePendingUserInputs.find((entry) => entry.requestId === requestId);
-    if (!request) return;
     setUserInputDraftCustomAnswer(
       requestKey,
       question,
@@ -341,39 +378,38 @@ export function useSelectedThreadRequests() {
       return;
     }
 
-    setRespondingApprovalId(requestId);
-    const result = await respondToApproval({
-      environmentId: selectedThreadShell.environmentId,
-      input: {
-        threadId: selectedThreadShell.id,
-        requestId,
-        decision,
-        ...(feedback === undefined ? {} : { feedback }),
-      },
-    });
-    setRespondingApprovalId((current) => (current === requestId ? null : current));
-    return result;
+    const { environmentId, id: threadId } = selectedThreadShell;
+    return runRequestAction(
+      { environmentId, threadId },
+      requestId,
+      m(msg("Failed to submit approval decision.")),
+      () =>
+        respondToApproval({
+          environmentId,
+          input: {
+            threadId,
+            requestId,
+            decision,
+            ...(feedback === undefined ? {} : { feedback }),
+          },
+        }),
+    );
   };
 
   const submitUserInputAnswers = async (
+    requestId: RuntimeRequestId,
     answers: Record<string, string | ReadonlyArray<string>>,
   ) => {
     if (
       !selectedThreadShell ||
-      !activePendingUserInput ||
+      activePendingUserInput?.requestId !== requestId ||
       activePendingUserInput.responseCapability === "not_resumable" ||
       !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
     ) {
       return;
     }
 
-    const responseKey = questionAttachmentDraftKey(
-      selectedThreadShell.environmentId,
-      selectedThreadShell.id,
-      activePendingUserInput.requestId,
-      "",
-    );
-    if (userInputResponsesInFlight.current.has(responseKey)) return;
+    const { environmentId, id: threadId } = selectedThreadShell;
     const attachmentsByQuestionId = new Map<
       string,
       import("@t3tools/contracts").UserInputAttachments[string]
@@ -412,35 +448,30 @@ export function useSelectedThreadRequests() {
         })),
       );
     }
-    userInputResponsesInFlight.current.add(responseKey);
-    setRespondingUserInputId(activePendingUserInput.requestId);
-    const result = await respondToUserInput({
-      environmentId: selectedThreadShell.environmentId,
-      input: {
-        threadId: selectedThreadShell.id,
-        requestId: activePendingUserInput.requestId,
-        answers,
-        ...(attachmentsByQuestionId.size > 0
-          ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
-          : {}),
-      },
-    });
-    userInputResponsesInFlight.current.delete(responseKey);
-    setRespondingUserInputId((current) =>
-      current === activePendingUserInput.requestId ? null : current,
+    return runRequestAction(
+      { environmentId, threadId },
+      requestId,
+      m(msg("Failed to submit user input.")),
+      () =>
+        respondToUserInput({
+          environmentId,
+          input: {
+            threadId,
+            requestId,
+            answers,
+            ...(attachmentsByQuestionId.size > 0
+              ? { attachmentsByQuestionId: Object.fromEntries(attachmentsByQuestionId) }
+              : {}),
+          },
+        }),
+      () => collectAnsweredRequestDrafts(environmentId, threadId, requestId),
     );
-    if (result._tag === "Success") {
-      collectAnsweredRequestDrafts(
-        selectedThreadShell.environmentId,
-        selectedThreadShell.id,
-        activePendingUserInput.requestId,
-      );
-    }
-    return result;
   };
 
-  const onSubmitUserInput = async () => {
-    if (activePendingUserInputAnswers) return submitUserInputAnswers(activePendingUserInputAnswers);
+  const onSubmitUserInput = async (requestId: RuntimeRequestId) => {
+    if (activePendingUserInputAnswers) {
+      return submitUserInputAnswers(requestId, activePendingUserInputAnswers);
+    }
   };
 
   const onSelectUserInputOption = (
@@ -452,7 +483,6 @@ export function useSelectedThreadRequests() {
       !selectedThreadShell ||
       activePendingUserInput?.requestId !== requestId ||
       activePendingUserInput.responseCapability === "not_resumable" ||
-      respondingUserInputId === requestId ||
       !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
     )
       return;
@@ -469,6 +499,31 @@ export function useSelectedThreadRequests() {
       selectedThreadShell.id,
       requestId,
     );
+    if (appAtomRegistry.get(requestActionStateAtom)[requestKey]?.attempt) return;
+    // The option replaces the custom answer, which can be attachments alone. Left on the
+    // question they would be sent with the option, so they move to the thread's own draft,
+    // and the option is not taken while they cannot: still being prepared, or no room.
+    if (currentQuestion.allowCustomAnswer !== false) {
+      const key = questionAttachmentDraftKey(
+        selectedThreadShell.environmentId,
+        selectedThreadShell.id,
+        requestId,
+        currentQuestion.id,
+      );
+      if ((appAtomRegistry.get(questionAttachmentPreparationAtom)[key] ?? 0) > 0) {
+        Dialog.alert(m(msg("Attachments are not ready")));
+        return;
+      }
+      if (
+        !moveQuestionAttachmentsToThread(
+          key,
+          scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id),
+        )
+      ) {
+        Dialog.alert(m(msg("Too many attachments")));
+        return;
+      }
+    }
     const notes = supportsUserResponseAnswerNotes(activePendingUserInput.responseCapability);
     const draft = setUserInputDraftOption(requestKey, currentQuestion, value, notes);
     if (currentQuestion.multiSelect) return;
@@ -483,51 +538,48 @@ export function useSelectedThreadRequests() {
     const answers = buildPendingUserInputAnswers(activePendingUserInput.questions, drafts, {
       notes,
     });
-    if (answers) void submitUserInputAnswers(answers);
+    if (answers) void submitUserInputAnswers(requestId, answers);
     else
       return activePendingUserInput.questions.findIndex(
         (entry) => buildPendingUserInputAnswers([entry], drafts, { notes }) === null,
       );
   };
 
-  const onDismissUserInput = async () => {
+  const onDismissUserInput = async (requestId: RuntimeRequestId) => {
     if (
       !selectedThreadShell ||
-      !activePendingUserInput ||
+      activePendingUserInput?.requestId !== requestId ||
+      !activePendingUserInput.dismissible ||
       !readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope)
     ) {
       return;
     }
 
-    setRespondingUserInputId(activePendingUserInput.requestId);
-    const result = await dismissUserInput({
-      environmentId: selectedThreadShell.environmentId,
-      input: {
-        threadId: selectedThreadShell.id,
-        requestId: activePendingUserInput.requestId,
-      },
-    });
-    setRespondingUserInputId((current) =>
-      current === activePendingUserInput.requestId ? null : current,
+    const { environmentId, id: threadId } = selectedThreadShell;
+    return runRequestAction(
+      { environmentId, threadId },
+      requestId,
+      m(msg("Failed to dismiss the question.")),
+      () => dismissUserInput({ environmentId, input: { threadId, requestId } }),
+      () => collectAnsweredRequestDrafts(environmentId, threadId, requestId),
     );
-    if (result._tag === "Success") {
-      collectAnsweredRequestDrafts(
-        selectedThreadShell.environmentId,
-        selectedThreadShell.id,
-        activePendingUserInput.requestId,
-      );
-    }
-    return result;
   };
 
   return {
     activePendingApproval,
     activePendingApprovals,
     activePendingUserInput,
+    userInputPager: selection.pager,
     activePendingUserInputDrafts,
     activePendingUserInputAnswers,
     respondingApprovalId,
     respondingUserInputId,
+    activeApprovalError: activePendingApproval
+      ? requestAction(activePendingApproval.requestId)?.error
+      : undefined,
+    activeUserInputError: activePendingUserInput
+      ? requestAction(activePendingUserInput.requestId)?.error
+      : undefined,
     onRespondToApproval,
     onSelectUserInputOption,
     onChangeUserInputCustomAnswer,

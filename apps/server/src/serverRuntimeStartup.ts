@@ -1,5 +1,6 @@
 import { installSelectedSyntheticPresentation } from "./jones/testing/SyntheticPresentation.ts";
 import * as ThreadMetadataReads from "./jones/orchestration/threadMetadataReads.ts";
+import * as RepoFreshness from "./jones/git/RepoFreshness.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Option from "effect/Option";
 import * as PlannedUpdateContinuity from "./jones/updates/PlannedUpdateContinuityService.ts";
@@ -391,8 +392,7 @@ export const maybeOpenBrowser = Effect.fn("serverRuntimeStartup.maybeOpenBrowser
   const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
 
   yield* externalLauncher.launchBrowser(target).pipe(
-    // The target carries the pairing token, and a failed launch records its
-    // command line on the span, so this call stays out of traces.
+    // A failed launch records its command line on the span, so this call stays out of traces.
     Effect.withTracerEnabled(false),
     Effect.catch(() => logBrowserAutoOpenUnavailable),
   );
@@ -404,36 +404,51 @@ const runStartupPhase = <A, E, R>(phase: string, effect: Effect.Effect<A, E, R>)
     Effect.withSpan(`server.startup.${phase}`, { attributes: { "startup.phase": phase } }),
   );
 
+/**
+ * Web mode prints the one-time pairing URL; the browser opens on the pairing page without it,
+ * because another OS account can read the launcher's command line.
+ */
+export const openStartupBrowser = Effect.gen(function* () {
+  const serverConfig = yield* ServerConfig.ServerConfig;
+  const target =
+    serverConfig.devUrl?.toString() ?? resolveLocalOrigin(serverConfig.host, serverConfig.port);
+  if (serverConfig.mode !== "desktop") {
+    const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+    yield* announceStartupPairingUrl(yield* serverAuth.issueStartupPairingUrl(target));
+  }
+  yield* runStartupPhase("browser.open", maybeOpenBrowser(target));
+});
+
 interface StartupOptions {
   readonly activate?: Effect.Effect<void>;
   readonly awaitAuxiliaryParked?: Effect.Effect<void>;
   readonly abort?: (error: ServerRuntimeStartupError) => Effect.Effect<void>;
 }
 
-export const startEffectWorkerWithRelay = Effect.fn(
-  "ServerRuntimeStartup.startEffectWorkerWithRelay",
-)(function* <WorkerContext, RelayContext>(input: {
-  readonly runWorker: Effect.Effect<void, never, WorkerContext>;
-  readonly startRelay: Effect.Effect<void, never, RelayContext>;
-  readonly workerFiberRef: Ref.Ref<Fiber.Fiber<void, never> | null>;
-}) {
-  const workerFiber = yield* forkParkedFiber(input.runWorker);
-  yield* Ref.set(input.workerFiberRef, workerFiber);
-  yield* input.startRelay.pipe(
-    Effect.onExit((exit) => {
-      if (Exit.isSuccess(exit)) {
-        return Effect.void;
-      }
-      return Ref.getAndSet(input.workerFiberRef, null).pipe(
-        Effect.flatMap((ownedWorkerFiber) =>
-          ownedWorkerFiber === null
-            ? Effect.void
-            : Fiber.interrupt(ownedWorkerFiber).pipe(Effect.asVoid),
-        ),
-      );
-    }),
-  );
-});
+const startEffectWorkerWithRelay = Effect.fn("ServerRuntimeStartup.startEffectWorkerWithRelay")(
+  function* <WorkerContext, RelayContext>(input: {
+    readonly runWorker: Effect.Effect<void, never, WorkerContext>;
+    readonly startRelay: Effect.Effect<void, never, RelayContext>;
+    readonly workerFiberRef: Ref.Ref<Fiber.Fiber<void, never> | null>;
+  }) {
+    const workerFiber = yield* forkParkedFiber(input.runWorker);
+    yield* Ref.set(input.workerFiberRef, workerFiber);
+    yield* input.startRelay.pipe(
+      Effect.onExit((exit) => {
+        if (Exit.isSuccess(exit)) {
+          return Effect.void;
+        }
+        return Ref.getAndSet(input.workerFiberRef, null).pipe(
+          Effect.flatMap((ownedWorkerFiber) =>
+            ownedWorkerFiber === null
+              ? Effect.void
+              : Fiber.interrupt(ownedWorkerFiber).pipe(Effect.asVoid),
+          ),
+        );
+      }),
+    );
+  },
+);
 
 export const runOrderedV2StartupPhases = Effect.fn(
   "serverRuntimeStartup.runOrderedV2StartupPhases",
@@ -700,10 +715,23 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const automaticFetchInterval = yield* VcsAutomaticFetchInterval;
     const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+    const repoFreshness = yield* Effect.serviceOption(RepoFreshness.RepoFreshness);
     const autoPullEnabledProjects = Effect.gen(function* () {
       const projects = yield* projectStore.listShells();
       const settings = yield* serverSettings.getSettings;
-      yield* autoPullProjects(projects, settings);
+      if (Option.isNone(repoFreshness)) return yield* autoPullProjects(projects, settings);
+      yield* Effect.forEach(
+        projects.filter(
+          (project) =>
+            project.archivedAt == null &&
+            resolveProjectSettings(settings, project.id).settings.defaultAutoPull,
+        ),
+        ({ id }) =>
+          repoFreshness.value
+            .refresh(id)
+            .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true)),
+        { concurrency: 2, discard: true },
+      );
     }).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("Failed to load projects for automatic pull", { cause }),

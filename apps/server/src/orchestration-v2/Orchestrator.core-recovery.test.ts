@@ -551,7 +551,16 @@ it.effect(
       );
       yield* assertSuppressed("answered");
 
-      yield* orchestrator.observeRemoteTask({ parentThreadId: f.receiver.id, taskId, observation });
+      const childProgress = {
+        hasPendingChildRuns: true,
+        latestTerminalRunId: observation.originalRunId,
+        latestTerminalStatus: "completed" as const,
+      };
+      yield* orchestrator.observeRemoteTask({
+        parentThreadId: f.receiver.id,
+        taskId,
+        observation: { ...observation, childProgress },
+      });
       yield* f.sink.write({
         events: [
           f.event({
@@ -562,5 +571,10 @@ it.effect(
         ],
       });
       yield* assertSuppressed("terminal-task");
+      assert.deepEqual(yield* read(f.receiver.id, taskId), {
+        ...observation,
+        blockingQuestions: { resumeToken: "[]", requests: [] },
+        childProgress,
+      });
     }).pipe(Effect.provide(runtime)),
 );

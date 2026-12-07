@@ -900,7 +900,9 @@ Optional storage fields report one exact `disk.space` filesystem on the selected
 node, never a sum of mounts or physical disks. Free space is `avail`; total is
 `avail + used + reserved_for_root`, including blocks reserved for root.
 The gateway validates the returned node, mount label, individual dimension
-freshness and GiB units. Missing, malformed or stale storage leaves the other
+freshness (up to 15 minutes, accommodating Netdata's `diskspace.plugin`
+slow-worker backoff without aging the host's 30-second live `sampledAt`) and
+GiB units. Missing, malformed or stale storage leaves the other
 metrics available. Mount overrides accept absolute paths using letters, digits,
 underscores, dots, slashes and hyphens; pattern syntax is rejected. The Mac
 collector must publish a matching chart; source changes cannot enable it.

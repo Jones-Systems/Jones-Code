@@ -3,7 +3,7 @@ import type { ProjectId, ServerConfig } from "@t3tools/contracts";
 import type { DraftThreadEnvMode } from "../../composerDraftStore";
 
 export function usesVerifiedDefault(
-  config: ServerConfig | null | undefined,
+  config: Pick<ServerConfig, "environment" | "settings"> | null | undefined,
   projectId: ProjectId | null | undefined,
   trackedFolderCount = 0,
 ): boolean {
@@ -51,6 +51,6 @@ export function resolveFirstSendWorktreePreparation(input: {
   return {
     ...preparation,
     ...(input.baseBranch !== null ? { baseBranch: input.baseBranch } : {}),
-    ...(input.startFromOrigin ? { startFromOrigin: true } : {}),
+    startFromOrigin: input.startFromOrigin,
   };
 }

@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { combinedReaderWriterWindow } from "./combinedQualification.ts";
+import { makeWriterPacing } from "./writerPacing.ts";
 
 it.effect.each([2, 3] as const)(
   "retains every actual reader acquisition at the maximum window with N=%s",
@@ -87,6 +88,56 @@ it.effect("retains reader/writer/control and setup boundaries while a diagnostic
       assert.isDefined(report.diagnosticCpu);
       assert.equal(vi.getMockedSystemTime()?.getTime(), 0);
       assert.equal(report.observationLimitReached, false);
+    }),
+  ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("paces writer transactions across the compute span instead of a startup burst", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "jones-sp-paced-window-" });
+      const count = 2,
+        acquisitions = 40;
+      const pacing = makeWriterPacing(count);
+      const admitted: { index: number; progress: number }[] = [];
+      const begun = Array.from({ length: acquisitions }, () => Promise.withResolvers<void>());
+      const report = yield* Effect.promise(() =>
+        combinedReaderWriterWindow(
+          path.join(directory, "synthetic.sqlite"),
+          count,
+          acquisitions,
+          async () => {
+            // Each compute round admits exactly the next writer transaction, and the
+            // next round starts only once that transaction has begun.
+            for (let round = 0; round < acquisitions; round++) {
+              for (let lane = 0; lane < count; lane++) pacing.advance();
+              if (round + 1 < acquisitions) await begun[round + 1]!.promise;
+            }
+          },
+          undefined,
+          (event) => {
+            if (event.kind === "combined" && event.event === "writer-begin") {
+              admitted.push({ index: event.index!, progress: pacing.progress() });
+              begun[event.index!]!.resolve();
+            }
+          },
+          pacing,
+        ),
+      );
+      assert.equal(report.writer.count, acquisitions);
+      assert.deepEqual(
+        admitted.map(({ index }) => index),
+        Array.from({ length: acquisitions }, (_, index) => index),
+      );
+      // Never before its compute progress, and never more than one round after it.
+      assert.isTrue(
+        admitted.every(
+          ({ index, progress }) => progress >= index * count && progress <= (index + 1) * count,
+        ),
+      );
+      assert.isTrue(report.writerPacing.paced);
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
 );

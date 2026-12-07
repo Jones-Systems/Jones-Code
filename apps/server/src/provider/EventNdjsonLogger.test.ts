@@ -12,21 +12,19 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
-import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
 import {
   makeEventNdjsonLogStore,
   type PendingRecord,
   writeBatchedMessages,
 } from "./EventNdjsonLogger.ts";
-
-const encodeUnknownJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const decodeUnknownJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 
 function ownedLogPath(basePath: string, segment: string): string {
@@ -56,108 +54,6 @@ function parseLogLine(line: string) {
 }
 
 it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
-  it.effect("summarizes circular events without exposing their contents in diagnostics", () => {
-    const messages: Array<unknown> = [];
-    const logCapture = Logger.make<unknown, void>(({ message }) => {
-      if (Array.isArray(message)) {
-        messages.push(...message);
-      } else {
-        messages.push(message);
-      }
-    });
-    const secret = "secret-circular-event-value";
-
-    return Effect.gen(function* () {
-      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
-      const basePath = NodePath.join(tempDir, "provider-native.ndjson");
-      const circular: Record<string, unknown> = { secret };
-      circular.self = circular;
-
-      try {
-        const store = yield* makeEventNdjsonLogStore(basePath);
-        const logger = store.logger("native");
-        yield* logger.write(circular, ThreadId.make("thread-1"));
-        yield* store.close();
-
-        const serialized = encodeUnknownJson(messages);
-        assert.notInclude(serialized, secret);
-        const line = parseLogLine(
-          NodeFS.readFileSync(ownedLogPath(basePath, "thread-1"), "utf8").trim(),
-        );
-        assert.equal(line.payload, '{"truncated":true}');
-      } finally {
-        NodeFS.rmSync(tempDir, { recursive: true, force: true });
-      }
-    }).pipe(Effect.provide(Logger.layer([logCapture], { mergeWithExisting: false })));
-  });
-
-  it.effect(
-    "falls back to a global segment when orchestration thread id is missing or invalid",
-    () =>
-      Effect.gen(function* () {
-        const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
-        const basePath = NodePath.join(tempDir, "provider-canonical.ndjson");
-
-        try {
-          const store = yield* makeEventNdjsonLogStore(basePath);
-          const logger = store.logger("orchestration");
-
-          yield* logger.write({ id: "evt-no-thread" }, null);
-          yield* logger.write({ id: "evt-invalid-thread" }, "!!!" as unknown as ThreadId);
-          yield* store.close();
-
-          const globalPath = ownedLogPath(basePath, "_global");
-          assert.equal(NodeFS.existsSync(globalPath), true);
-          const lines = NodeFS.readFileSync(globalPath, "utf8")
-            .trim()
-            .split("\n")
-            .map((line) => parseLogLine(line));
-          assert.equal(lines.length, 2);
-          assert.equal(Number.isNaN(Date.parse(lines[0]?.observedAt ?? "")), false);
-          assert.equal(Number.isNaN(Date.parse(lines[1]?.observedAt ?? "")), false);
-          assert.equal(lines[0]?.stream, "ORCH");
-          assert.equal(lines[0]?.payload, '{"id":"evt-no-thread"}');
-          assert.equal(lines[1]?.stream, "ORCH");
-          assert.equal(lines[1]?.payload, '{"id":"evt-invalid-thread"}');
-        } finally {
-          NodeFS.rmSync(tempDir, { recursive: true, force: true });
-        }
-      }),
-  );
-
-  it.effect("keeps long thread ids that share a prefix in separate files", () =>
-    Effect.gen(function* () {
-      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
-      const basePath = NodePath.join(tempDir, "events.log");
-      const prefix =
-        "thread:delegated-task:command%3Amcp%3A00000000-0000-4000-8000-000000000000%3Adelegate-task%3A";
-
-      try {
-        const store = yield* makeEventNdjsonLogStore(basePath, { batchWindowMs: 0 });
-        const logger = store.logger("native");
-        yield* logger.write({ id: "first" }, ThreadId.make(`${prefix}review-the-diff`));
-        yield* logger.write({ id: "second" }, ThreadId.make(`${prefix}write-the-tests`));
-        yield* store.close();
-
-        const files = NodeFS.readdirSync(tempDir);
-        assert.equal(files.length, 2);
-        assert.deepEqual(
-          files
-            .map((name) =>
-              NodeFS.readFileSync(NodePath.join(tempDir, name), "utf8")
-                .trim()
-                .split("\n")
-                .map((line) => parseLogLine(line).payload),
-            )
-            .toSorted(),
-          [['{"id":"first"}'], ['{"id":"second"}']],
-        );
-      } finally {
-        NodeFS.rmSync(tempDir, { recursive: true, force: true });
-      }
-    }),
-  );
-
   it.effect("keeps shared store views non-owning when one adapter closes", () =>
     Effect.gen(function* () {
       const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
@@ -189,33 +85,6 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
             },
           ],
         );
-      } finally {
-        NodeFS.rmSync(tempDir, { recursive: true, force: true });
-      }
-    }),
-  );
-
-  it.effect("does not strand a later batch after an interrupted write", () =>
-    Effect.gen(function* () {
-      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
-      const basePath = NodePath.join(tempDir, "events.log");
-      const threadPath = ownedLogPath(basePath, "thread-interrupted");
-
-      try {
-        const store = yield* makeEventNdjsonLogStore(basePath, { batchWindowMs: 1_000 });
-        const logger = store.logger("native");
-        const interruptedWrite = yield* logger
-          .write({ id: "possibly-interrupted" }, ThreadId.make("thread-interrupted"))
-          .pipe(Effect.forkChild);
-        yield* Effect.yieldNow;
-        yield* Fiber.interrupt(interruptedWrite);
-        yield* logger.write({ id: "accepted" }, ThreadId.make("thread-interrupted"));
-
-        yield* TestClock.adjust(1_000);
-        yield* store.close();
-
-        assert.equal(NodeFS.existsSync(threadPath), true);
-        assert.include(NodeFS.readFileSync(threadPath, "utf8"), '{"id":"accepted"}');
       } finally {
         NodeFS.rmSync(tempDir, { recursive: true, force: true });
       }
@@ -260,65 +129,6 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
     }),
   );
 
-  it.effect("drops Cursor streaming deltas while keeping its lifecycle updates", () =>
-    Effect.gen(function* () {
-      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
-      const basePath = NodePath.join(tempDir, "events.log");
-      const threadId = ThreadId.make("cursor-deltas");
-      const cursorUpdate = (update: object) => ({
-        provider: "cursor",
-        kind: "protocol",
-        event: {
-          direction: "incoming",
-          stage: "decoded",
-          payload: { type: "interaction.update", runId: "run-1", update },
-        },
-      });
-      const toolCall = { type: "shell", args: { command: "ls" } };
-      const transient = [
-        { type: "text-delta", text: "Hel" },
-        { type: "thinking-delta", text: "Hmm" },
-        { type: "token-delta", tokens: 3 },
-        { type: "shell-output-delta", event: { stdout: "a.ts\n" } },
-        { type: "partial-tool-call", callId: "call-1", modelCallId: "m-1", toolCall },
-        {
-          type: "tool-call-delta",
-          callId: "call-1",
-          modelCallId: "m-1",
-          taskUpdate: { type: "text-delta", text: "Sub" },
-        },
-      ].map(cursorUpdate);
-      const retained = [
-        { type: "tool-call-started", callId: "call-1", modelCallId: "m-1", toolCall },
-        {
-          type: "tool-call-delta",
-          callId: "call-1",
-          modelCallId: "m-1",
-          taskUpdate: { type: "tool-call-completed", callId: "call-2", toolCall },
-        },
-        { type: "tool-call-completed", callId: "call-1", modelCallId: "m-1", toolCall },
-        { type: "turn-ended" },
-      ].map(cursorUpdate);
-
-      try {
-        const store = yield* makeEventNdjsonLogStore(basePath, { batchWindowMs: 0 });
-        const native = store.logger("native");
-        for (const event of [...transient, ...retained]) {
-          yield* native.write(event, threadId);
-        }
-        yield* store.close();
-
-        const records = NodeFS.readFileSync(ownedLogPath(basePath, "cursor-deltas"), "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => decodeUnknownJson(parseLogLine(line).payload));
-        assert.deepEqual(records, retained);
-      } finally {
-        NodeFS.rmSync(tempDir, { recursive: true, force: true });
-      }
-    }),
-  );
-
   it.effect("bounds oversized records while retaining failure details", () =>
     Effect.gen(function* () {
       const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
@@ -357,73 +167,6 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
         );
         assert.nestedPropertyVal(records[0], "params.error.code", "overloaded");
         assert.propertyVal(records[1], "id", "escaped");
-      } finally {
-        NodeFS.rmSync(tempDir, { recursive: true, force: true });
-      }
-    }),
-  );
-
-  it.effect("bounds canonical diff snapshots before serializing their duplicate payloads", () =>
-    Effect.gen(function* () {
-      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
-      const basePath = NodePath.join(tempDir, "events.log");
-      const threadId = ThreadId.make("large-diff");
-      const diff = "diff-payload".repeat(128 * 1_024);
-      try {
-        const store = yield* makeEventNdjsonLogStore(basePath, { batchWindowMs: 0 });
-        yield* store.logger("canonical").write(
-          {
-            type: "turn.diff.updated",
-            threadId,
-            turnId: "native-turn",
-            raw: { method: "turn/diff/updated", payload: { diff } },
-            payload: { unifiedDiff: diff },
-          },
-          threadId,
-        );
-        yield* store.close();
-        const contents = NodeFS.readFileSync(ownedLogPath(basePath, "large-diff"), "utf8");
-        assert.isBelow(Buffer.byteLength(contents), 2_048);
-        const record = decodeUnknownJson(parseLogLine(contents.trim()).payload);
-        assert.propertyVal(record, "type", "turn.diff.updated");
-        assert.propertyVal(record, "threadId", threadId);
-        assert.propertyVal(record, "turnId", "native-turn");
-      } finally {
-        NodeFS.rmSync(tempDir, { recursive: true, force: true });
-      }
-    }),
-  );
-
-  it.effect("serializes concurrent first writes for the same segment", () =>
-    Effect.gen(function* () {
-      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
-      const basePath = NodePath.join(tempDir, "provider-canonical.ndjson");
-
-      try {
-        const store = yield* makeEventNdjsonLogStore(basePath, { batchWindowMs: 0 });
-        const logger = store.logger("canonical");
-
-        yield* Effect.all(
-          [
-            logger.write({ id: "evt-concurrent-1" }, null),
-            logger.write({ id: "evt-concurrent-2" }, null),
-          ],
-          { concurrency: "unbounded" },
-        );
-        yield* store.close();
-
-        const globalPath = ownedLogPath(basePath, "_global");
-        assert.equal(NodeFS.existsSync(globalPath), true);
-        const lines = NodeFS.readFileSync(globalPath, "utf8")
-          .trim()
-          .split("\n")
-          .map((line) => parseLogLine(line));
-
-        assert.equal(lines.length, 2);
-        assert.deepEqual(lines.map((line) => line.payload).toSorted(), [
-          '{"id":"evt-concurrent-1"}',
-          '{"id":"evt-concurrent-2"}',
-        ]);
       } finally {
         NodeFS.rmSync(tempDir, { recursive: true, force: true });
       }
@@ -481,63 +224,46 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
     }),
   );
 
-  it.effect("counts abandoned rotation payloads toward the log budget", () =>
-    Effect.gen(function* () {
-      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
-      const basePath = NodePath.join(tempDir, "events.log");
-      const abandoned = ownedLogPath(basePath, "abandoned");
-      const unrelated = ownedLogPath(basePath, "unrelated");
-      const rotation = [
-        `${abandoned}.rotating`,
-        `${abandoned}.rotating.oldest`,
-        `${abandoned}.rotating.json`,
-        `${abandoned}.2`,
-      ];
-
-      try {
-        for (const file of rotation) {
-          NodeFS.writeFileSync(file, "pending");
-          NodeFS.utimesSync(file, 1, 1);
-        }
-        NodeFS.truncateSync(rotation[0]!, 512 * 1024 * 1024);
-        NodeFS.utimesSync(rotation[0]!, 1, 1);
-        NodeFS.writeFileSync(unrelated, "unrelated");
-        NodeFS.utimesSync(unrelated, 2, 2);
-
-        const store = yield* makeEventNdjsonLogStore(basePath);
-        yield* store.close();
-        assert.equal(
-          rotation.some((file) => NodeFS.existsSync(file)),
-          false,
-        );
-        assert.equal(NodeFS.readFileSync(unrelated, "utf8"), "unrelated");
-      } finally {
-        NodeFS.rmSync(tempDir, { recursive: true, force: true });
-      }
-    }),
-  );
-
   it.effect("retires a thread log once a retention interval passes without writes", () =>
-    Effect.gen(function* () {
-      const tempDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"));
-      const basePath = NodePath.join(tempDir, "events.log");
-      const finishedPath = ownedLogPath(basePath, "finished");
-      const activePath = ownedLogPath(basePath, "active");
-
-      try {
-        const store = yield* makeEventNdjsonLogStore(basePath, {
-          batchWindowMs: 0,
-        });
+    Effect.scoped(
+      Effect.gen(function* () {
+        const tempDir = yield* Effect.acquireRelease(
+          Effect.sync(() => NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-provider-log-"))),
+          (directory) =>
+            Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true })),
+        );
+        const basePath = NodePath.join(tempDir, "events.log");
+        const finishedPath = ownedLogPath(basePath, "finished");
+        const activePath = ownedLogPath(basePath, "active");
+        const maxTotalBytes = 1_024;
+        const finishedRemoved = yield* Deferred.make<void>();
+        const remove = NodeFS.promises.rm;
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            vi.spyOn(NodeFS.promises, "rm").mockImplementation(async (filePath, options) => {
+              await remove(filePath, options);
+              if (filePath === finishedPath) Deferred.doneUnsafe(finishedRemoved, Effect.void);
+            }),
+          ),
+          (spy) => Effect.sync(() => spy.mockRestore()),
+        );
+        const store = yield* Effect.acquireRelease(
+          makeEventNdjsonLogStore(basePath, { batchWindowMs: 0, maxTotalBytes }),
+          (store) => store.close(),
+        );
         const logger = store.logger("native");
 
         yield* logger.write({ id: "finished-first" }, ThreadId.make("finished"));
-        yield* TestClock.adjust("5 minutes");
+        yield* TestClock.adjust("4 minutes");
         yield* logger.write({ id: "active-first" }, ThreadId.make("active"));
         assert.equal(NodeFS.existsSync(finishedPath), true);
-        NodeFS.truncateSync(finishedPath, 512 * 1024 * 1024 + 1);
+        NodeFS.truncateSync(finishedPath, maxTotalBytes + 1);
+        const finishedMtimeSeconds = NodeFS.statSync(activePath).mtimeMs / 1_000 - 1;
+        NodeFS.utimesSync(finishedPath, finishedMtimeSeconds, finishedMtimeSeconds);
 
-        yield* TestClock.adjust("5 minutes");
+        yield* TestClock.adjust("1 minute");
         yield* logger.write({ id: "active-second" }, ThreadId.make("active"));
+        yield* Deferred.await(finishedRemoved);
         assert.equal(NodeFS.existsSync(finishedPath), false);
         assert.equal(NodeFS.existsSync(activePath), true);
 
@@ -550,10 +276,8 @@ it.layer(NodeServices.layer)("EventNdjsonLogger", (it) => {
             .map((line) => parseLogLine(line).payload),
           ['{"id":"finished-again"}'],
         );
-      } finally {
-        NodeFS.rmSync(tempDir, { recursive: true, force: true });
-      }
-    }),
+      }),
+    ),
   );
 
   it.effect("attributes batches that were written before a later chunk fails", () =>

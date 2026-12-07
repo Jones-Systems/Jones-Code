@@ -1,0 +1,108 @@
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  type DesktopSuperwhisperBridge,
+  type SuperwhisperArmStatus,
+  type SuperwhisperDeliveryPayload,
+  type SuperwhisperEvent,
+  type SuperwhisperTarget,
+} from "@t3tools/contracts";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { vi } from "vite-plus/test";
+
+export const localId = EnvironmentId.make("superwhisper-local");
+export const remoteId = EnvironmentId.make("superwhisper-remote");
+export const providerId = ProviderInstanceId.make("codex");
+export const createdAt = "2026-12-06T15:00:00.000Z";
+
+export function projectFixture(environmentId = localId, name = "fixture"): EnvironmentProject {
+  return {
+    environmentId,
+    id: ProjectId.make(name),
+    title: name,
+    workspaceRoot: `/workspace/${name}`,
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    scripts: [],
+    createdAt,
+    updatedAt: createdAt,
+  };
+}
+
+export function armFixture(target: SuperwhisperTarget, armId = "arm-1"): SuperwhisperArmStatus {
+  return {
+    armId,
+    target,
+    state: "armed",
+    modeProfile: "auto",
+    armedAt: createdAt,
+    boundFolderId: null,
+    boundAt: null,
+    modeName: null,
+    languageModelName: null,
+    deliveryId: null,
+    reason: null,
+  };
+}
+
+export function deliveryFixture(
+  target: SuperwhisperTarget,
+  deliveryId: string,
+): SuperwhisperDeliveryPayload {
+  return {
+    armId: "arm-1",
+    deliveryId,
+    target,
+    folderId: "folder-1",
+    text: "A formatted recording.",
+    rawText: "a formatted recording",
+    usedLlmResult: true,
+    modeName: "Default",
+    languageModelName: null,
+    durationMs: 1000,
+  };
+}
+
+export function bridgeFixture() {
+  const root = {
+    status: "ready" as const,
+    recordingsDir: "/synthetic/recordings",
+    overrideDir: null,
+    candidates: ["/synthetic/recordings"],
+    message: null,
+  };
+  const listeners = new Set<(event: SuperwhisperEvent) => void>();
+  const bridge = {
+    getStatus: vi.fn<DesktopSuperwhisperBridge["getStatus"]>(async () => ({
+      supported: true,
+      root,
+      activeArms: [],
+    })),
+    arm: vi.fn<DesktopSuperwhisperBridge["arm"]>(async ({ target }) => armFixture(target)),
+    cancel: vi.fn<DesktopSuperwhisperBridge["cancel"]>(async () => ({
+      cancelled: true,
+      arm: null,
+    })),
+    listActiveArms: vi.fn<DesktopSuperwhisperBridge["listActiveArms"]>(async () => []),
+    listPendingDeliveries: vi.fn<DesktopSuperwhisperBridge["listPendingDeliveries"]>(
+      async () => [],
+    ),
+    acknowledgeDelivery: vi.fn<DesktopSuperwhisperBridge["acknowledgeDelivery"]>(async () => ({
+      acknowledged: true,
+    })),
+    setRootOverride: vi.fn<DesktopSuperwhisperBridge["setRootOverride"]>(async () => root),
+    onEvent: vi.fn<DesktopSuperwhisperBridge["onEvent"]>((listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    }),
+  } satisfies DesktopSuperwhisperBridge;
+  return {
+    bridge,
+    emit: (event: SuperwhisperEvent) => {
+      for (const listener of listeners) listener(event);
+    },
+  };
+}

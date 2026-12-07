@@ -1,6 +1,8 @@
 import { WorkspaceRetirementOutcome } from "./jones/workspaceRetirement.ts";
+import { AccountRouting } from "./jones/accountRouting.ts";
 import { AuthoredContextHandoff } from "./jones/authoredContextHandoff.ts";
 import { CheckoutRecoveryOffer } from "./jones/workspaceRecreation.ts";
+import { ActiveThreadExpectedPosition } from "./jones/activeThreadExpectedPosition.ts";
 import { GuardedThreadSettlement } from "./jones/guardedThreadSettlement.ts";
 import {
   OptionalDispatchDeliveryEvidence,
@@ -538,12 +540,14 @@ export const OrchestrationV2LimitRecoveryUpdate = Schema.Struct({
 export type OrchestrationV2LimitRecoveryUpdate = typeof OrchestrationV2LimitRecoveryUpdate.Type;
 
 /**
- * `score` is an open count that halves every two weeks, as of `openedAt`.
+ * `openedAt` is the latest open time for recency sorting.
+ * `score` is an open count that halves every two weeks, as of `scoredAt ?? openedAt`.
  * `picks` stores lowercase palette queries, newest first.
  * Times are epoch milliseconds for ranking arithmetic.
  */
 export const OrchestrationV2ThreadOpens = Schema.Struct({
   openedAt: Schema.Finite,
+  scoredAt: Schema.optional(Schema.Finite),
   score: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
   picks: Schema.Array(
     Schema.Struct({ query: Schema.String.check(Schema.isMaxLength(32)), at: Schema.Finite }),
@@ -577,6 +581,23 @@ const OrchestrationV2LastTitleRegeneration = Schema.Struct({
   requestId: CommandId,
   completedAt: Schema.DateTimeUtc,
 });
+
+export const WORKSPACE_MISSING_ERROR_CODE = "t3_workspace_missing";
+
+const MISSING_WORKSPACE_MESSAGE_PREFIX =
+  "This thread's workspace folder no longer exists or is not a directory: ";
+const LEGACY_MISSING_WORKSPACE_MESSAGE_SUFFIX =
+  ". Restore the folder at this path before retrying.";
+
+export const missingWorkspaceMessage = (cwd: string) => MISSING_WORKSPACE_MESSAGE_PREFIX + cwd;
+
+export function missingWorkspacePath(message: string | null | undefined): string | undefined {
+  if (!message?.startsWith(MISSING_WORKSPACE_MESSAGE_PREFIX)) return undefined;
+  const cwd = message.slice(MISSING_WORKSPACE_MESSAGE_PREFIX.length);
+  return cwd.endsWith(LEGACY_MISSING_WORKSPACE_MESSAGE_SUFFIX)
+    ? cwd.slice(0, -LEGACY_MISSING_WORKSPACE_MESSAGE_SUFFIX.length)
+    : cwd;
+}
 
 export const OrchestrationV2AppThread = Schema.Struct({
   ...OrchestrationV2CreationFields,
@@ -1745,6 +1766,8 @@ export const OrchestrationV2UserInputQuestion = Schema.Struct({
     }),
   ),
   multiSelect: Schema.optional(Schema.Boolean),
+  /** The fewest options a non-empty multi-select answer may check. */
+  minSelections: Schema.optional(PositiveInt),
   allowCustomAnswer: Schema.optional(Schema.Boolean),
   initialAnswer: Schema.optional(Schema.String),
   required: Schema.optional(Schema.Boolean),
@@ -1934,7 +1957,11 @@ export type OrchestrationV2UserMessageInputIntent =
 const OrchestrationV2SystemNoticeLevel = Schema.Literals(["info", "warning", "error"]);
 
 /** A notice about an MCP server that a sign-in from the thread would fix. */
-const OrchestrationV2McpSignIn = Schema.Struct({ server: Schema.String });
+const OrchestrationV2McpSignIn = Schema.Struct({
+  server: Schema.String,
+  /** An agent just added the server at the user's request, so this finishes that setup. */
+  requested: Schema.optionalKey(Schema.Literal(true)),
+});
 
 /** A same-harness model or effort change that took effect with this message. */
 export const OrchestrationV2ModelSwitch = Schema.Struct({
@@ -2701,6 +2728,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   pendingBackgroundTasks: Schema.optional(Schema.Array(OrchestrationV2PendingBackgroundTask)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
+  /** Active subagents currently running on this thread, including during an active run. Absent when 0 with no pending subagent tasks, or from older servers. */
+  runningSubagentCount: Schema.optional(NonNegativeInt),
   providerInstanceHistory: Schema.optional(Schema.Array(ProviderInstanceId)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -2854,6 +2883,8 @@ export const OrchestrationV2ShellStreamItem = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("synchronized"),
+    /** Verified replay high-water sequence caught up through before live events. */
+    throughSequence: Schema.optionalKey(NonNegativeInt),
   }),
   /**
    * The only item of a resume the server cannot replay when the client asked for
@@ -3760,6 +3791,7 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     orderKey: TrimmedNonEmptyString,
+    expectedPosition: Schema.optional(ActiveThreadExpectedPosition),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.visit"),
@@ -3815,6 +3847,8 @@ export const OrchestrationV2Command = Schema.Union([
     commandId: CommandId,
     threadId: ThreadId,
     ...ThreadPullRequestKey.fields,
+    /** The host's own address for the pull request, when it differs from the link's. */
+    url: Schema.optional(TrimmedNonEmptyString),
     snapshot: ThreadPullRequestSnapshot,
     stack: Schema.NullOr(ThreadPullRequestStack),
   }),
@@ -3845,6 +3879,11 @@ export const OrchestrationV2Command = Schema.Union([
     until: Schema.optional(PullRequestWatchUntil),
     /** Whether CI was pending with no failure yet when the watch started, so any failure is news. */
     checksPending: Schema.optional(Schema.Boolean),
+    /**
+     * With `watching`, the start time of the link's last ended watch (null: none) when the caller
+     * looked. A stopped link whose last ended watch differs was stopped since, and stays stopped.
+     */
+    expectedEndedWatch: Schema.optional(Schema.NullOr(IsoDateTime)),
     link: Schema.optional(
       Schema.Struct({
         url: TrimmedNonEmptyString,
@@ -4195,6 +4234,15 @@ export const OrchestrationV2InternalCommand = Schema.Union([
     guestMessageId: GuestMessageId,
     text: Schema.String,
     attachments: Schema.optional(Schema.Array(ChatAttachment)),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("thread.workspace.move"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    projectId: ProjectId,
+    worktreePath: Schema.NullOr(TrimmedNonEmptyString),
+    expectedProjectId: ProjectId,
+    expectedWorktreePath: Schema.NullOr(TrimmedNonEmptyString),
   }),
   /** Moves a thread to a project rooted at the folder it already works in, so its cwd never changes. */
   Schema.Struct({
@@ -4593,6 +4641,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   title: TrimmedNonEmptyString,
   generateTitle: Schema.optional(Schema.Boolean),
   modelSelection: ModelSelection,
+  accountRouting: Schema.optionalKey(AccountRouting),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -4744,7 +4793,7 @@ export const OrchestrationV2OlderSettledThreadsPage = Schema.Struct({
 export type OrchestrationV2OlderSettledThreadsPage =
   typeof OrchestrationV2OlderSettledThreadsPage.Type;
 
-/** Active threads on a worktree path, including subagent children a shell may leave out. */
+/** Active and archived threads on a worktree path, including subagent children a shell may leave out. */
 export const OrchestrationV2WorktreeThreadIds = Schema.Struct({
   threadIds: Schema.Array(ThreadId),
 });
@@ -4815,6 +4864,10 @@ export const OrchestrationV2ThreadHistoryPage = withRecordIdTable(
     hasMoreHistory: Schema.Boolean,
     /** Records of the page's subagent items, which a bounded snapshot can omit. */
     subagents: Schema.optionalKey(Schema.Array(OrchestrationV2Subagent)),
+    /** The page ends before the request's cursor: rows between them are not in it. */
+    detached: Schema.optionalKey(Schema.Literal(true)),
+    /** True when the page lacks a human user turn and an earlier human user message (or human user turn, if the page already includes a human steer) exists before `nextCursor`. */
+    hasEarlierUserMessage: Schema.optionalKey(Schema.Literal(true)),
     idTable: IdTableMarker,
   }),
   () => null,
@@ -4929,6 +4982,8 @@ export class OrchestrationV2ThreadLaunchError extends Schema.TaggedError<Orchest
     projectId: ProjectId,
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
+    // Nothing was created: the requested thread id belongs to another thread, so retry with a new one.
+    threadIdTaken: Schema.optional(Schema.Literal(true)),
   },
 ) {}
 

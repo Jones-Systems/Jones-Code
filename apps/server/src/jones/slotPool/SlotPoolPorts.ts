@@ -1,0 +1,179 @@
+import type {
+  DelegatedTaskLiveness,
+  IsoDateTime,
+  NodeId,
+  OrchestratorMcpFailure,
+  OrchestratorMcpTerminalDelegatedTaskStatus,
+  RunId,
+  SlotPoolId,
+  SlotPoolTemplate,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import type * as Effect from "effect/Effect";
+import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import type {
+  SlotPoolRecord,
+  SlotPoolSlotRecord,
+  StoredSlotPoolTemplate,
+} from "./SlotPoolStore.ts";
+
+export interface SlotPoolCallerContext {
+  readonly parentThreadId: ThreadId;
+  readonly parentRunId: RunId;
+  readonly parentNodeId: NodeId;
+  readonly parentProviderInstanceId: SlotPoolRecord["parentProviderInstanceId"];
+  readonly parentProviderSessionId: string;
+  readonly parentEnvironmentId: SlotPoolRecord["parentEnvironmentId"];
+}
+
+export type SlotAdmissionTarget =
+  | { readonly skipLocalBroker: true }
+  | {
+      readonly skipLocalBroker: false;
+      readonly key: string;
+      readonly threadId: ThreadId;
+      readonly runId?: RunId | null | undefined;
+    };
+
+export interface SlotLaunchRequest {
+  readonly pool: SlotPoolRecord;
+  readonly slotIndex: number;
+  readonly generation: number;
+  readonly clientRequestId: string;
+  readonly prompt: string;
+  readonly title: string | undefined;
+}
+
+export type SlotLaunchOutcome =
+  | {
+      readonly kind: "accepted";
+      readonly taskId: NodeId;
+      readonly childThreadId: ThreadId | null;
+      readonly childRunId: RunId | null;
+      readonly liveness: DelegatedTaskLiveness;
+      readonly lastEvidenceAt: IsoDateTime | null;
+      readonly terminalStatus?: OrchestratorMcpTerminalDelegatedTaskStatus | undefined;
+      readonly error?: string | null | undefined;
+    }
+  | {
+      readonly kind: "unknown";
+      readonly taskId?: NodeId | null | undefined;
+      readonly childThreadId?: ThreadId | null | undefined;
+      readonly childRunId?: RunId | null | undefined;
+      readonly lastEvidenceAt?: IsoDateTime | null | undefined;
+      readonly error: string;
+    }
+  | {
+      readonly kind: "failed";
+      readonly error: string;
+    };
+
+export type SlotInspectionOutcome =
+  | {
+      readonly kind: "live";
+      readonly taskId: NodeId;
+      readonly childThreadId: ThreadId | null;
+      readonly childRunId: RunId | null;
+      readonly liveness: "starting" | "active" | "needs_input";
+      readonly lastEvidenceAt: IsoDateTime | null;
+    }
+  | {
+      readonly kind: "terminal";
+      readonly taskId: NodeId;
+      readonly childThreadId: ThreadId | null;
+      readonly childRunId: RunId | null;
+      readonly status: OrchestratorMcpTerminalDelegatedTaskStatus;
+      readonly error: string | null;
+      readonly lastEvidenceAt: IsoDateTime | null;
+    }
+  | {
+      readonly kind: "unknown";
+      readonly taskId?: NodeId | null | undefined;
+      readonly childThreadId?: ThreadId | null | undefined;
+      readonly childRunId?: RunId | null | undefined;
+      readonly error: string;
+      readonly lastEvidenceAt: IsoDateTime | null;
+    };
+
+export class SlotPoolLauncher extends Context.Service<
+  SlotPoolLauncher,
+  {
+    readonly preparePoolCreation: (
+      scope: McpThreadInvocationScope,
+      template: SlotPoolTemplate,
+    ) => Effect.Effect<
+      {
+        readonly caller: SlotPoolCallerContext;
+        readonly storedTemplate: StoredSlotPoolTemplate;
+      },
+      OrchestratorMcpFailure
+    >;
+    readonly resolveAdmissionTarget: (input: {
+      readonly pool: SlotPoolRecord;
+      readonly slotIndex: number;
+      readonly generation: number;
+      readonly clientRequestId: string;
+    }) => SlotAdmissionTarget;
+    readonly launchSlot: (request: SlotLaunchRequest) => Effect.Effect<SlotLaunchOutcome>;
+    readonly inspectSlot: (
+      pool: SlotPoolRecord,
+      slot: SlotPoolSlotRecord,
+    ) => Effect.Effect<SlotInspectionOutcome>;
+  }
+>()("t3/jones/slotPool/SlotPoolPorts/SlotPoolLauncher") {}
+
+export type SlotPoolWakeEvent =
+  | {
+      readonly kind: "breaker_tripped";
+      readonly poolId: SlotPoolId;
+      readonly parentThreadId: ThreadId;
+      readonly tripCount: number;
+      readonly reason: string;
+      readonly countsSummary: string;
+    }
+  | {
+      readonly kind: "slot_failed";
+      readonly poolId: SlotPoolId;
+      readonly parentThreadId: ThreadId;
+      readonly slotIndex: number;
+      readonly generation: number;
+      readonly taskId: NodeId | null;
+      readonly childThreadId: ThreadId | null;
+      readonly error: string;
+    }
+  | {
+      readonly kind: "slot_needs_input";
+      readonly poolId: SlotPoolId;
+      readonly parentThreadId: ThreadId;
+      readonly slotIndex: number;
+      readonly generation: number;
+      readonly taskId: NodeId | null;
+      readonly childThreadId: ThreadId | null;
+      readonly detail: string;
+      readonly dedupeKey: string;
+    }
+  | {
+      readonly kind: "slot_unknown";
+      readonly poolId: SlotPoolId;
+      readonly parentThreadId: ThreadId;
+      readonly slotIndex: number;
+      readonly generation: number;
+      readonly taskId: NodeId | null;
+      readonly childThreadId: ThreadId | null;
+      readonly error: string;
+    }
+  | {
+      readonly kind: "pool_drained";
+      readonly poolId: SlotPoolId;
+      readonly parentThreadId: ThreadId;
+      readonly completed: number;
+      readonly failed: number;
+    };
+
+export class SlotPoolNotifier extends Context.Service<
+  SlotPoolNotifier,
+  {
+    readonly wakeParent: (event: SlotPoolWakeEvent) => Effect.Effect<void>;
+  }
+>()("t3/jones/slotPool/SlotPoolPorts/SlotPoolNotifier") {}

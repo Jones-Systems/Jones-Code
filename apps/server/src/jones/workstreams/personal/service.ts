@@ -118,9 +118,12 @@ export class PersonalWorkstreams extends Context.Service<
       observed?: P.PersonalWorkstream | null,
     ) => WorkstreamEffect<void>;
     readonly finalizeOperation: (requestId: string) => WorkstreamEffect<void>;
+    readonly acknowledgeRouted: (
+      input: P.AcknowledgeRoutedPersonalWorkstreamInput,
+    ) => WorkstreamEffect<P.AcknowledgeRoutedPersonalWorkstreamResult>;
     readonly assign: (
       input: P.AssignPersonalWorkstreamInput,
-      options?: { readonly supersedeInitialAutoAssignment: boolean },
+      options?: AssignOptions,
     ) => Effect.Effect<P.AssignResult, P.WorkstreamsPersonalError>;
     readonly assignAutomatically: (
       input: AutoRouteStore.DecisionKey & {
@@ -174,6 +177,11 @@ const normalizeDefinition = ({
     ? { nameIcon: { projectKey: nameIconProjectKey, updatedAt: nameIconUpdatedAt } }
     : {}),
 });
+interface AssignOptions {
+  readonly supersedeInitialAutoAssignment?: boolean;
+  readonly markRoutedUnseen?: boolean;
+}
+
 const assignmentColumns = `a.thread_id AS threadId, a.workstream_id AS workstreamId, a.revision, a.updated_at AS updatedAt`;
 const ImportFile = Schema.Struct({
   schema: Schema.Literal("jones.workstreams-personal-import/v1"),
@@ -187,6 +195,7 @@ const ImportFile = Schema.Struct({
 const isPersonalError = Schema.is(P.WorkstreamsPersonalError);
 const decodeDefinition = Schema.decodeEffect(P.PersonalWorkstream);
 const decodeAssignment = Schema.decodeEffect(P.AssignPersonalWorkstreamInput);
+const decodeRoutedAcknowledgment = Schema.decodeEffect(P.AcknowledgeRoutedPersonalWorkstreamInput);
 const decodeOperationRequest = Schema.decodeEffect(P.RequestPersonalWorkstreamOperation);
 const decodeFleetDefinition = Schema.decodeEffect(Schema.fromJsonString(P.PersonalWorkstream));
 const decodeScopes = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
@@ -256,9 +265,20 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     workstreamId: string | null,
     revision: number,
+    markRoutedUnseen = false,
   ) {
     const next = { threadId, workstreamId, revision, updatedAt: yield* now };
     yield* sql`INSERT INTO jones_personal_workstream_assignments ${sql.insert({ thread_id: threadId, workstream_id: workstreamId, revision, updated_at: next.updatedAt })} ON CONFLICT(thread_id) DO UPDATE SET workstream_id=excluded.workstream_id,revision=excluded.revision,updated_at=excluded.updated_at`;
+    if (workstreamId !== null && markRoutedUnseen) {
+      yield* sql`INSERT INTO jones_personal_workstream_routed_unseen
+        (thread_id, workstream_id, assignment_revision, routed_at)
+        VALUES (${threadId}, ${workstreamId}, ${revision}, ${next.updatedAt})
+        ON CONFLICT(thread_id) DO UPDATE SET
+          workstream_id=excluded.workstream_id,
+          assignment_revision=excluded.assignment_revision, routed_at=excluded.routed_at`;
+    } else {
+      yield* sql`DELETE FROM jones_personal_workstream_routed_unseen WHERE thread_id=${threadId}`;
+    }
     yield* bump();
     return next;
   });
@@ -348,8 +368,10 @@ const make = Effect.gen(function* () {
         return yield* new P.WorkstreamsPersonalError({ code: "precondition_failed" });
     }
     yield* store(w);
-    if (w.deletedAt !== null)
+    if (w.deletedAt !== null) {
       yield* sql`UPDATE jones_personal_workstream_assignments SET workstream_id=NULL, revision=revision+1, updated_at=${w.updatedAt} WHERE workstream_id=${w.id}`;
+      yield* sql`DELETE FROM jones_personal_workstream_routed_unseen WHERE workstream_id=${w.id}`;
+    }
     yield* bump();
     return { outcome: "applied", workstream: w, sequence: yield* sequence() };
   });
@@ -970,6 +992,15 @@ const make = Effect.gen(function* () {
             assignments: yield* sql.unsafe<P.PersonalWorkstreamAssignment>(
               `SELECT ${assignmentColumns} FROM jones_personal_workstream_assignments a JOIN orchestration_v2_projection_threads t ON t.thread_id=a.thread_id WHERE t.deleted_at IS NULL`,
             ),
+            routedUnseen: yield* sql<P.PersonalWorkstreamRoutedArrival>`
+              SELECT r.thread_id AS threadId, r.workstream_id AS workstreamId,
+                r.assignment_revision AS revision, r.routed_at AS routedAt
+              FROM jones_personal_workstream_routed_unseen r
+              JOIN jones_personal_workstream_assignments a
+                ON a.thread_id=r.thread_id AND a.workstream_id=r.workstream_id
+                AND a.revision=r.assignment_revision
+              JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
+              WHERE t.deleted_at IS NULL`,
             importIssue,
             supportsNameIcons: true as const,
             supportsSnooze: true as const,
@@ -1032,10 +1063,7 @@ const make = Effect.gen(function* () {
       ),
   );
   const assign = Effect.fn("PersonalWorkstreams.assign")(
-    (
-      input: P.AssignPersonalWorkstreamInput,
-      options?: { readonly supersedeInitialAutoAssignment: boolean },
-    ) =>
+    (input: P.AssignPersonalWorkstreamInput, options?: AssignOptions) =>
       decodeAssignment(input).pipe(
         Effect.mapError(() => new P.WorkstreamsPersonalError({ code: "invalid_request" })),
         Effect.flatMap((valid) =>
@@ -1097,7 +1125,12 @@ const make = Effect.gen(function* () {
                 });
               return {
                 outcome: "applied",
-                assignment: yield* persistAssignment(valid.threadId, target, current.revision + 1),
+                assignment: yield* persistAssignment(
+                  valid.threadId,
+                  target,
+                  current.revision + 1,
+                  options?.markRoutedUnseen,
+                ),
                 workstream,
                 sequence: yield* sequence(),
               };
@@ -1132,7 +1165,7 @@ const make = Effect.gen(function* () {
           return yield* new P.WorkstreamsPersonalError({ code: "workstream_deleted" });
 
         // Only our write can create provenance, and both records commit before publication.
-        const next = yield* persistAssignment(input.threadId, group.id, 1);
+        const next = yield* persistAssignment(input.threadId, group.id, 1, true);
         const recorded = yield* autoRoute.recordAssignment(input, {
           workstreamId: group.id,
           revision: next.revision,
@@ -1144,6 +1177,28 @@ const make = Effect.gen(function* () {
           return yield* new P.WorkstreamsPersonalError({ code: "storage_unavailable" });
       }),
     ),
+  );
+  const acknowledgeRouted = Effect.fn("PersonalWorkstreams.acknowledgeRouted")(
+    (input: P.AcknowledgeRoutedPersonalWorkstreamInput) =>
+      decodeRoutedAcknowledgment(input).pipe(
+        Effect.mapError(() => new P.WorkstreamsPersonalError({ code: "invalid_request" })),
+        Effect.flatMap(({ arrivals }) =>
+          write(
+            Effect.gen(function* () {
+              let acknowledgedCount = 0;
+              for (const { threadId, workstreamId, revision } of arrivals) {
+                const deleted = yield* sql`DELETE FROM jones_personal_workstream_routed_unseen
+                  WHERE thread_id=${threadId} AND workstream_id=${workstreamId}
+                    AND assignment_revision=${revision}
+                  RETURNING thread_id`;
+                acknowledgedCount += deleted.length;
+              }
+              if (acknowledgedCount > 0) yield* bump();
+              return { acknowledgedCount, sequence: yield* sequence() };
+            }),
+          ),
+        ),
+      ),
   );
   const readThread = Effect.fn("PersonalWorkstreams.readThread")((id: ThreadId) =>
     sql
@@ -1285,6 +1340,7 @@ const make = Effect.gen(function* () {
     finalizeOperation,
     assign,
     assignAutomatically,
+    acknowledgeRouted,
     readThread,
     // Subscription acquisition precedes even the first consistent snapshot read.
     changes: Stream.unwrap(

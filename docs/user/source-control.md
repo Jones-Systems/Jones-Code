@@ -12,14 +12,19 @@ the remote while it is running, even when the app is closed. The last checked ti
 check, including when the commit stays the same. The result becomes stale after five minutes at the
 two-minute interval, or after 12 minutes and 30 seconds at the five-minute interval.
 
-New worktrees using **Default branch** start from the last verified commit. They use a local base
-when a verified commit is unavailable. Choose **Fetch latest now** when a change has just landed and
-you want the worktree to use a fresh remote check. You can also use **Fetch latest now** in the
-project's source-control controls before starting a thread.
+Independent worktrees verify the remote default commit when remote fetching is enabled and you
+leave the base unselected.
+Projects with **Automatic fetch** can also start from the last verified commit. Choose
+**Fetch latest now** to refresh that commit before creating a worktree. A selected branch or commit
+uses the base you chose.
 
 With **Automatically pull** enabled for the project checkout, a successful check can fast-forward
-its clean default branch. A dirty checkout, a different branch, or a branch with local-only
-commits stays as it is.
+its clean default branch. A dirty checkout, a different branch, a missing or empty Git index, or
+a branch with local-only commits stays as it is.
+
+Web and desktop show a grouped notification when an active project is at least 50 commits behind
+or is behind and blocked. Use **Check now** to verify its current state or **Fast-forward** when
+the checkout is safe to update. A verified recovery clears the project from the notification.
 
 ## Review turn changes
 
@@ -60,7 +65,7 @@ Install Git and authenticate on the machine running your T3 Code server (for rem
 ## Start, clone, or publish a project
 
 - **New project**: Run **New project** from the command palette (`Cmd/Ctrl+K`) or **Add Project** to initialize a new Git repo in `~/.t3/projects/<slug>` with a README, icon, and first commit (optionally creating a private GitHub repo).
-- **Clone**: Use **Add Project** to pick a host (enable non-GitHub hosts in **Settings → Source control & issues**) or paste a Git URL or web page URL. Cloning runs in the background so you can draft your first prompt immediately; falls back to HTTPS if SSH auth fails. Enable **Clone into host folders** (**Settings → Threads**, or **Source control** on mobile) for `ghq`-style `<host>/<owner>/<repo>` paths.
+- **Clone**: Use **Add Project** to pick a host (enable non-GitHub hosts in **Settings → Source control & issues**) or paste a Git URL or web page URL. Cloning runs in the background so you can draft your first prompt immediately; falls back to HTTPS if SSH auth fails, and to SSH if GitHub HTTPS auth fails. Enable **Clone into host folders** (**Settings → Threads**, or **Source control** on mobile) for `ghq`-style `<host>/<owner>/<repo>` paths.
 - **Publish**: For a local repo without a remote, **Publish Repository** creates the remote, adds `origin`, and pushes commits.
 
 ## Review turn changes
@@ -99,6 +104,8 @@ Disabled by default. In **Settings → Environments → Pull request sharing** (
 ## Linked pull requests and watching
 
 Threads can link multiple PRs (even across repos on the same host). Creating a PR via Git actions, `gh pr create`, `glab mr create`, or an agent's `link_pull_request` links it automatically; manage links from **Linked items** or the command palette.
+For a custom review URL, give the agent the full URL, repository path, and numeric review ID.
+Without a supported hosting integration, the link is saved but its status cannot be tracked.
 
 - **Agent PR tools**: Agents can read, open, update, comment on, and merge PRs in the thread's repo using your configured sign-in (refusing merges if the head moved since last read).
 - **Watch / babysit a PR**: Ask an agent to watch or babysit a PR (or toggle it in **Linked items** / click the eye icon in thread details). The server polls every 2 minutes and wakes the agent on failed checks, passed required checks, new comments/reviews from others, conflicts, merge-queue drops, or merge/close.

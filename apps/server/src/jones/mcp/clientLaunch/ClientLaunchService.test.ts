@@ -1,17 +1,22 @@
-import { makeClientLaunchHarness as makeHarness } from "./ClientLaunch.testkit.ts";
+import {
+  clientLaunchTestAdapter,
+  makeClientLaunchHarness as makeHarness,
+} from "./ClientLaunch.testkit.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as LinkedThreads from "../../linkedThreads/LinkedThreads.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
-import { assert, it } from "@effect/vitest";
+import { assert, it, vi } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  EventId,
   RunId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
   OrchestratorMcpFailure,
-  type ThreadId,
+  type ServerProvider,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Exit from "effect/Exit";
@@ -23,6 +28,7 @@ import * as ClientLaunch from "./ClientLaunchService.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
+import * as OrchestrationMcp from "../../../mcp/OrchestratorMcpService.ts";
 import { launchThread } from "../../../mcp/toolkits/project/handlers.ts";
 import { clientLaunchIds } from "./ClientLaunchIdentity.ts";
 import * as Deferred from "effect/Deferred";
@@ -35,12 +41,34 @@ import {
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import * as Git from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as DocumentText from "../../../provider/DocumentText.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as Selector from "../../accountRouting/selectAutoAccount.ts";
+import {
+  AccountLaunchIntent,
+  type AccountLaunchAdmission,
+} from "../../accountRouting/accountBinding.ts";
+import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
+import * as ProviderInstances from "../../../provider/ProviderInstanceRegistry.ts";
+import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
+import { buildUnavailableProviderSnapshot } from "../../../provider/unavailableProviderSnapshot.ts";
+import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
+import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
+import * as SecretRequests from "../../../secrets/SecretRequests.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as PeerLinks from "../../../peer/PeerLinks.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import * as PeerMcpClient from "../../../peer/PeerMcpClient.ts";
+import { ProjectToolkit } from "../../../mcp/toolkits/project/tools.ts";
+import * as OriginDelivery from "../../remoteAdmissionOrigin/OriginDelivery.ts";
+import * as OriginBindings from "../../remoteAdmissionOrigin/OriginPeerBindings.ts";
+import { makeOriginStore } from "../../remoteAdmissionOrigin/OriginStore.ts";
+import { forwardedRequestId } from "../callerKeyNamespace.ts";
 
 const projectId = ProjectId.make("project:launch-test");
 const modelSelection = {
@@ -74,6 +102,532 @@ const caller = Effect.gen(function* () {
     limits: modes,
   } satisfies Caller;
 });
+
+it.effect("Auto launches and local delegation bind a concrete account before replay", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "jones-mcp-auto-" });
+    const config = yield* ProviderReplayHarness.makeReplayServerConfig("mcp-auto").pipe(
+      Effect.provideService(FileSystem.FileSystem, {
+        ...fs,
+        makeTempDirectory: () => Effect.succeed(cwd),
+      }),
+    );
+    const winnerId = ProviderInstanceId.make("codex-routed");
+    const representative: ServerProvider = {
+      ...(yield* buildUnavailableProviderSnapshot({
+        driverKind: "codex",
+        instanceId: modelSelection.instanceId,
+        reason: "Synthetic fixture",
+      })),
+      availability: "available",
+      enabled: true,
+      installed: true,
+      status: "ready",
+    };
+    const firstWinner = { ...representative, instanceId: winnerId };
+    let currentWinner = firstWinner;
+    const physicalRoot = yield* fs.realPath(cwd);
+    let expectedCwd = physicalRoot;
+    let beforeSelectionReturns: Effect.Effect<void> = Effect.void;
+    const selected = { ...modelSelection, instanceId: winnerId };
+    using select = vi.spyOn(Selector, "selectAutoAccount").mockImplementation((request) =>
+      Effect.gen(function* () {
+        assert.equal(request.projectId, projectId);
+        assert.equal(request.cwd, expectedCwd);
+        assert.deepEqual(request.modelSelection, modelSelection);
+        const selection = { ...modelSelection, instanceId: currentWinner.instanceId };
+        assert.isTrue(request.candidateAllowed?.(currentWinner, selection));
+        const workspace = {
+          projectRoot: project.workspaceRoot,
+          physicalRoot,
+          worktreePath: request.cwd === cwd || request.cwd === physicalRoot ? null : request.cwd!,
+        };
+        yield* beforeSelectionReturns;
+        return {
+          modelSelection: selection,
+          binding: { instanceId: selection.instanceId, digest: "synthetic" },
+          workspace,
+        };
+      }),
+    );
+    const adapters = [
+      clientLaunchTestAdapter,
+      { ...clientLaunchTestAdapter, instanceId: winnerId },
+    ];
+    const project = {
+      id: projectId,
+      title: "Auto",
+      workspaceRoot: cwd,
+      repositoryIdentity: null,
+      faviconPath: null,
+      defaultModelSelection: modelSelection,
+      defaultThreadEnvMode: null,
+      scripts: [],
+      createdAt: "2026-06-20T00:00:00.000Z",
+      updatedAt: "2026-06-20T00:00:00.000Z",
+      deletedAt: null,
+    };
+    const h = makeHarness({
+      adapters,
+      providers: [representative, firstWinner],
+      projectRecord: project,
+      serverSettings: {
+        projectSettingsOverrides: {
+          [projectId]: { providerInstances: { [winnerId]: { enabled: true } } },
+        },
+      },
+      serverConfigLayer: Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd }),
+    });
+    const dependencies = Layer.mergeAll(
+      h.layer,
+      Layer.mock(ProviderInstances.ProviderInstanceRegistry)({ getCatalogSource: () => undefined }),
+      Layer.mock(ProjectStore.ProjectStoreV2)({}),
+      ProviderAdapterRegistry.layerFromAdapters(adapters),
+      Layer.mock(SecretRequests.SecretRequests)({}),
+      Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+      Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      Layer.succeed(ServerConfig.ServerConfig, { ...config, cwd }),
+      DocumentText.layer.pipe(Layer.provide(NodeServices.layer)),
+    );
+    yield* Effect.gen(function* () {
+      const context = yield* caller;
+      const sink = yield* EventSink.EventSinkV2;
+      const projectCommand = (operation: string) => {
+        const commandId = CommandId.make(`command:test:auto-project-${operation}`);
+        return {
+          eventId: EventId.make(`${commandId}:event`),
+          aggregateKind: "project" as const,
+          aggregateId: projectId,
+          occurredAt: project.updatedAt,
+          commandId,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+        };
+      };
+      const createdProject = projectCommand("create");
+      yield* sink.commitProjectCommand({
+        commandId: createdProject.commandId,
+        projectId,
+        commandType: "project.create",
+        acceptedAt: yield* DateTime.now,
+        event: {
+          ...createdProject,
+          type: "project.created",
+          payload: {
+            projectId,
+            title: project.title,
+            workspaceRoot: project.workspaceRoot,
+            defaultModelSelection: project.defaultModelSelection,
+            scripts: project.scripts,
+            createdAt: project.createdAt,
+            updatedAt: project.updatedAt,
+          },
+        },
+      });
+      const auto = {
+        projectId,
+        title: "Auto",
+        modelSelection,
+        message: "Start some work",
+        accountRouting: { mode: "auto" as const },
+        workspaceStrategy: { type: "root" as const },
+      };
+      const launch = (request: Parameters<typeof launchThread>[0]) =>
+        launchThread(request, gate).pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, context.scope),
+        );
+      const keyed = yield* launch({ ...auto, clientRequestId: "auto-1" });
+      assert.deepEqual(keyed.modelSelection, selected);
+      const lookup = yield* ClientLaunch.lookupForCaller(context, "auto-1");
+      assert.equal(lookup.state, "launched");
+      assert.equal(lookup.initialMessage, "accepted");
+      currentWinner = representative;
+      const replayed = yield* launch({ ...auto, clientRequestId: "auto-1" });
+      assert.equal(replayed.threadId, keyed.threadId);
+      assert.deepEqual(replayed.modelSelection, selected);
+      const conflict = yield* launch({
+        ...auto,
+        clientRequestId: "auto-1",
+        accountRouting: undefined,
+        modelSelection: selected,
+      }).pipe(Effect.flip);
+      assert.equal(conflict.code, "request_conflict");
+      assert.lengthOf(select.mock.calls, 1);
+      expectedCwd = cwd;
+      const unkeyed = yield* launch(auto);
+      assert.deepEqual(unkeyed.modelSelection, modelSelection);
+      assert.lengthOf(select.mock.calls, 2);
+
+      const mcp = yield* OrchestrationMcp.OrchestratorMcpService;
+      const scope = {
+        ...context.scope,
+        client: undefined,
+        thread: {
+          threadId: unkeyed.threadId,
+          providerInstanceId: modelSelection.instanceId,
+          providerSessionId: "synthetic-active-parent",
+        },
+      };
+      assert.isTrue((yield* mcp.capabilities(scope)).features.accountAutoRouting);
+      currentWinner = firstWinner;
+      const task = {
+        task: "Delegate fresh work",
+        clientRequestId: "auto-child",
+        accountRouting: auto.accountRouting,
+        target: { providerInstanceId: modelSelection.instanceId, model: modelSelection.model },
+      };
+      const denied = yield* mcp
+        .delegateTask(scope, {
+          ...task,
+          target: { ...task.target, environmentId: EnvironmentId.make("linked-peer") },
+        })
+        .pipe(Effect.flip);
+      assert.equal(denied.code, "invalid_request");
+      const missingDirectory = yield* mcp
+        .delegateTask(scope, {
+          ...task,
+          workspaceStrategy: { type: "worktree", baseRef: "main" },
+        })
+        .pipe(Effect.flip);
+      assert.equal(missingDirectory.code, "invalid_request");
+      assert.lengthOf(select.mock.calls, 2);
+      const child = yield* mcp.delegateTask(scope, task);
+      assert.equal(child.providerInstanceId, winnerId);
+      currentWinner = representative;
+      const retried = yield* mcp.delegateTask(scope, task);
+      assert.equal(retried.taskId, child.taskId);
+      assert.equal(retried.providerInstanceId, winnerId);
+      assert.lengthOf(select.mock.calls, 3);
+
+      const firstCheckout = `${yield* fs.realPath(cwd)}/checkout-a`;
+      const otherCheckout = `${yield* fs.realPath(cwd)}/checkout-b`;
+      const alias = `${cwd}/checkout-alias`;
+      yield* fs.makeDirectory(firstCheckout);
+      yield* fs.makeDirectory(otherCheckout);
+      const git = yield* Git.GitVcsDriver;
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const registered = Effect.provideService(Git.GitVcsDriver, {
+        ...git,
+        listWorktreePaths: () => Effect.succeed([firstCheckout, otherCheckout]),
+      });
+      for (const step of ["claim", "thread"] as const) {
+        yield* fs.symlink(firstCheckout, alias);
+        expectedCwd = firstCheckout;
+        currentWinner = firstWinner;
+        const worktree = {
+          ...auto,
+          clientRequestId: `auto-worktree-alias-${step}`,
+          workspaceStrategy: { type: "existing_worktree" as const, worktreePath: alias },
+        };
+        const stop = failAfter(launches, step);
+        const interrupted = yield* launch(worktree).pipe(
+          registered,
+          Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+            ...stop,
+            launch: (request) =>
+              stop
+                .launch(request)
+                .pipe(
+                  Effect.provideService(ThreadManagement.ThreadManagementService, context.threads),
+                ),
+          }),
+          Effect.exit,
+        );
+        assert.isTrue(Exit.isFailure(interrupted));
+        const state = yield* ClientLaunch.lookupForCaller(context, worktree.clientRequestId);
+        assert.isTrue(state.claimed);
+        assert.equal(state.state, step === "claim" ? "absent" : "launched");
+        assert.equal(state.initialMessage, "pending");
+        yield* fs.remove(alias);
+        yield* fs.symlink(otherCheckout, alias);
+        expectedCwd = otherCheckout;
+        currentWinner = representative;
+        const observeRetry = failAfter(launches, "claim");
+        let observed:
+          | {
+              request: ThreadLaunch.ThreadLaunchInput;
+              admission: AccountLaunchAdmission | undefined;
+            }
+          | undefined;
+        yield* launch(worktree).pipe(
+          registered,
+          Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+            ...observeRetry,
+            launch: (request) =>
+              Effect.gen(function* () {
+                observed = { request, admission: yield* AccountLaunchIntent };
+                return yield* observeRetry
+                  .launch(request)
+                  .pipe(
+                    Effect.provideService(
+                      ThreadManagement.ThreadManagementService,
+                      context.threads,
+                    ),
+                  );
+              }),
+          }),
+          Effect.exit,
+        );
+        assert.deepEqual(observed?.request.workspaceStrategy, {
+          type: "existing_worktree",
+          worktreePath: firstCheckout,
+        });
+        assert.deepEqual(observed?.request.modelSelection, selected);
+        assert.deepEqual(observed?.admission?.binding, {
+          instanceId: winnerId,
+          digest: "synthetic",
+        });
+        yield* fs.remove(alias);
+      }
+      assert.lengthOf(select.mock.calls, 5);
+
+      const reachedProbe = yield* Deferred.make<void>();
+      const releaseProbe = yield* Deferred.make<void>();
+      const reachedLaunch = yield* Deferred.make<void>();
+      const releaseLaunch = yield* Deferred.make<void>();
+      const attempts: Array<{
+        request: ThreadLaunch.ThreadLaunchInput;
+        admission: AccountLaunchAdmission | undefined;
+      }> = [];
+      const interruptedLaunches = failAfter(launches, "claim");
+      const race = {
+        ...auto,
+        clientRequestId: "auto-worktree-race",
+        workspaceStrategy: { type: "existing_worktree" as const, worktreePath: alias },
+      };
+      const attempt = launch(race).pipe(
+        registered,
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+          ...interruptedLaunches,
+          launch: (request) =>
+            Effect.gen(function* () {
+              attempts.push({ request, admission: yield* AccountLaunchIntent });
+              yield* Deferred.succeed(reachedLaunch, undefined);
+              yield* Deferred.await(releaseLaunch);
+              return yield* interruptedLaunches
+                .launch(request)
+                .pipe(
+                  Effect.provideService(ThreadManagement.ThreadManagementService, context.threads),
+                );
+            }),
+        }),
+        Effect.exit,
+      );
+      yield* fs.symlink(firstCheckout, alias);
+      expectedCwd = firstCheckout;
+      currentWinner = firstWinner;
+      beforeSelectionReturns = Deferred.succeed(reachedProbe, undefined).pipe(
+        Effect.andThen(Deferred.await(releaseProbe)),
+      );
+      const first = yield* attempt.pipe(Effect.forkScoped);
+      yield* Deferred.await(reachedProbe);
+      yield* fs.remove(alias);
+      yield* fs.symlink(otherCheckout, alias);
+      expectedCwd = otherCheckout;
+      currentWinner = representative;
+      beforeSelectionReturns = Effect.void;
+      const second = yield* attempt.pipe(Effect.forkScoped);
+      yield* Deferred.await(reachedLaunch);
+      yield* Deferred.succeed(releaseProbe, undefined);
+      yield* Deferred.succeed(releaseLaunch, undefined);
+      assert.isTrue(Exit.isFailure(yield* Fiber.join(first)));
+      assert.isTrue(Exit.isFailure(yield* Fiber.join(second)));
+      assert.lengthOf(attempts, 2);
+      for (const { request, admission } of attempts) {
+        assert.deepEqual(request.workspaceStrategy, {
+          type: "existing_worktree",
+          worktreePath: otherCheckout,
+        });
+        assert.deepEqual(request.modelSelection, modelSelection);
+        assert.equal(admission?.binding.instanceId, modelSelection.instanceId);
+      }
+      assert.lengthOf(select.mock.calls, 7);
+
+      expectedCwd = physicalRoot;
+      const reservedRequest = { ...auto, message: undefined, clientRequestId: "auto-claim-owner" };
+      const stopAfterClaim = failAfter(launches, "claim");
+      const disconnected = yield* launch(reservedRequest).pipe(
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+          ...stopAfterClaim,
+          launch: (request) =>
+            stopAfterClaim
+              .launch(request)
+              .pipe(
+                Effect.provideService(ThreadManagement.ThreadManagementService, context.threads),
+              ),
+        }),
+        Effect.exit,
+      );
+      assert.isTrue(Exit.isFailure(disconnected));
+      const reserved = clientLaunchIds(
+        context.scope.requestNamespace,
+        reservedRequest.clientRequestId,
+      );
+      const claimed = yield* ClientLaunch.lookupForCaller(context, reservedRequest.clientRequestId);
+      assert.isTrue(claimed.claimed);
+      assert.equal(claimed.state, "absent");
+      const competing = yield* context.threads
+        .dispatch({
+          type: "thread.create",
+          commandId: reserved.commandId,
+          threadId: reserved.threadId,
+          projectId,
+          title: "Competing explicit launch",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(competing));
+      assert.isNull(yield* context.threads.getThreadShell(reserved.threadId));
+      const competingProject = yield* sink
+        .commitRejectedProjectCommand({
+          commandId: reserved.commandId,
+          projectId,
+          commandType: "project.update",
+          rejectedAt: yield* DateTime.now,
+          error: "Competing project command",
+        })
+        .pipe(Effect.exit);
+      assert.isTrue(Exit.isFailure(competingProject));
+      assert.equal(
+        (yield* ClientLaunch.lookupForCaller(context, reservedRequest.clientRequestId)).state,
+        "absent",
+      );
+      const recovered = yield* launch(reservedRequest);
+      assert.equal(recovered.threadId, reserved.threadId);
+      assert.deepEqual(recovered.modelSelection, {
+        ...modelSelection,
+        instanceId: currentWinner.instanceId,
+      });
+
+      expectedCwd = cwd;
+      const parentTasks = context.threads.getThreadRecords(unkeyed.threadId, ["subagents"]);
+      const originalTasks = (yield* parentTasks).subagents.map(({ id }) => id);
+      beforeSelectionReturns = context.threads
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("command:test:auto-move-parent"),
+          threadId: unkeyed.threadId,
+          worktreePath: otherCheckout,
+        })
+        .pipe(Effect.asVoid, Effect.orDie);
+      const movedParent = yield* mcp
+        .delegateTask(scope, { ...task, clientRequestId: "moved-parent" })
+        .pipe(Effect.exit);
+      assert.equal(
+        (yield* context.threads.getThreadShell(unkeyed.threadId))?.worktreePath,
+        otherCheckout,
+      );
+      const currentTasks = (yield* parentTasks).subagents.map(({ id }) => id);
+
+      const updatedProject = projectCommand("move");
+      beforeSelectionReturns = sink
+        .commitProjectCommand({
+          commandId: updatedProject.commandId,
+          projectId,
+          commandType: "project.update",
+          acceptedAt: yield* DateTime.now,
+          event: {
+            ...updatedProject,
+            type: "project.meta-updated",
+            payload: { projectId, workspaceRoot: otherCheckout, updatedAt: project.updatedAt },
+          },
+        })
+        .pipe(
+          Effect.tap(() => Effect.sync(() => (project.workspaceRoot = otherCheckout))),
+          Effect.asVoid,
+          Effect.orDie,
+        );
+      let attempted: ThreadLaunch.ThreadLaunchInput | undefined;
+      const movedProject = yield* launch(auto).pipe(
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+          ...launches,
+          launch: (request) => {
+            attempted = request;
+            return launches.launch(request);
+          },
+        }),
+        Effect.exit,
+      );
+      assert.equal(project.workspaceRoot, otherCheckout);
+      assert.isDefined(attempted?.threadId);
+      const movedShell = yield* context.threads.getThreadShell(attempted!.threadId!);
+      assert.deepEqual(
+        {
+          parentMoveRefused: Exit.isFailure(movedParent),
+          currentTasks,
+          projectMoveRefused: Exit.isFailure(movedProject),
+          movedShell: movedShell?.id ?? null,
+        },
+        {
+          parentMoveRefused: true,
+          currentTasks: originalTasks,
+          projectMoveRefused: true,
+          movedShell: null,
+        },
+      );
+
+      const rootAlias = `${cwd}/root-alias`;
+      yield* fs.symlink(firstCheckout, rootAlias);
+      const aliasedProject = projectCommand("register-alias");
+      yield* sink.commitProjectCommand({
+        commandId: aliasedProject.commandId,
+        projectId,
+        commandType: "project.update",
+        acceptedAt: yield* DateTime.now,
+        event: {
+          ...aliasedProject,
+          type: "project.meta-updated",
+          payload: { projectId, workspaceRoot: rootAlias, updatedAt: project.updatedAt },
+        },
+      });
+      project.workspaceRoot = rootAlias;
+      select.mockImplementationOnce((request) =>
+        Effect.gen(function* () {
+          assert.equal(request.cwd, rootAlias);
+          const selection = { ...modelSelection, instanceId: currentWinner.instanceId };
+          assert.isTrue(request.candidateAllowed?.(currentWinner, selection));
+          const physicalRoot = yield* fs.realPath(rootAlias).pipe(Effect.orDie);
+          assert.equal(physicalRoot, firstCheckout);
+          return {
+            modelSelection: selection,
+            binding: { instanceId: selection.instanceId, digest: "synthetic" },
+            workspace: { projectRoot: rootAlias, physicalRoot, worktreePath: null },
+          };
+        }),
+      );
+      let aliasLaunch: ThreadLaunch.ThreadLaunchInput | undefined;
+      const retargetedRoot = yield* launch(auto).pipe(
+        Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+          ...launches,
+          launch: (request) => {
+            aliasLaunch = request;
+            return fs
+              .remove(rootAlias)
+              .pipe(
+                Effect.andThen(fs.symlink(otherCheckout, rootAlias)),
+                Effect.orDie,
+                Effect.andThen(launches.launch(request)),
+              );
+          },
+        }),
+        Effect.exit,
+      );
+      assert.equal(project.workspaceRoot, rootAlias);
+      assert.equal(yield* fs.realPath(rootAlias), otherCheckout);
+      assert.isDefined(aliasLaunch?.threadId);
+      assert.isTrue(Exit.isFailure(retargetedRoot));
+      assert.isNull(yield* context.threads.getThreadShell(aliasLaunch!.threadId!));
+    }).pipe(Effect.provide(OrchestrationMcp.layer.pipe(Layer.provideMerge(dependencies))));
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
 const failAfter = (
   launches: ThreadLaunch.ThreadLaunchService["Service"],
   step: "claim" | "thread" | "message",
@@ -94,7 +648,10 @@ const failAfter = (
             runtimeMode: request.runtimeMode,
             interactionMode: request.interactionMode,
             branch: null,
-            worktreePath: null,
+            worktreePath:
+              request.workspaceStrategy.type === "existing_worktree"
+                ? request.workspaceStrategy.worktreePath
+                : null,
             createdBy: "agent",
             creationSource: "mcp",
           })
@@ -862,4 +1419,465 @@ it.effect("keyed external launch clamps an omitted runtime default to the caller
       );
     }),
   ).pipe(Effect.provide(NodeServices.layer.pipe(Layer.provideMerge(NodeCrypto.layer)))),
+);
+
+// A provider restart or re-issue gives the same thread a new credential; its keys stay the thread's.
+const threadCredentialCallers = Effect.fn("test.threadCredentialCallers")(function* (
+  parentKey = "parent",
+) {
+  const client = yield* caller;
+  const parent = yield* ClientLaunch.launch(
+    { ...input, clientRequestId: parentKey, message: undefined },
+    client,
+    modes,
+    gate,
+  );
+  const parentShell = yield* client.threads.getThreadShell(parent.threadId);
+  assert.isNotNull(parentShell);
+  return (credential: string): Caller => ({
+    ...client,
+    caller: parentShell!,
+    scope: {
+      ...client.scope,
+      client: undefined,
+      registryIssued: true,
+      issuedAt: 1_700_000_000_000,
+      requestNamespace: credential,
+      thread: {
+        threadId: parent.threadId,
+        providerInstanceId: modelSelection.instanceId,
+        providerSessionId: credential,
+      },
+    },
+  });
+});
+
+it.effect("replays a keyed launch after the caller's credential is re-issued", () =>
+  Effect.gen(function* () {
+    const credential = yield* threadCredentialCallers();
+    const request = { ...input, clientRequestId: "child" };
+    const first = yield* ClientLaunch.launch(request, credential("credential-1"), modes, gate);
+    const retried = yield* ClientLaunch.launch(request, credential("credential-2"), modes, gate);
+    assert.equal(retried.threadId, first.threadId);
+    assert.isTrue(retried.replayed);
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    assert.lengthOf((yield* threads.getThreadProjection(first.threadId)).messages, 1);
+    const conflict = yield* ClientLaunch.launch(
+      { ...request, message: "Different work" },
+      credential("credential-3"),
+      modes,
+      gate,
+    ).pipe(Effect.flip);
+    assert.equal(conflict.code, "request_conflict");
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect(
+  "fence reports launched for a key launched under an earlier credential of the same thread",
+  () =>
+    Effect.gen(function* () {
+      const credential = yield* threadCredentialCallers();
+      const launched = yield* ClientLaunch.launch(
+        { ...input, clientRequestId: "child" },
+        credential("credential-1"),
+        modes,
+        gate,
+      );
+      const fenced = yield* ClientLaunch.fenceForCaller(credential("credential-2"), "child");
+      assert.equal(fenced.state, "launched");
+      assert.equal(fenced.threadId, launched.threadId);
+    }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("lookup finds a launch made under an earlier credential", () =>
+  Effect.gen(function* () {
+    const credential = yield* threadCredentialCallers();
+    const launched = yield* ClientLaunch.launch(
+      { ...input, clientRequestId: "child" },
+      credential("credential-1"),
+      modes,
+      gate,
+    );
+    const found = yield* ClientLaunch.lookupForCaller(credential("credential-2"), "child");
+    assert.equal(found.state, "launched");
+    assert.equal(found.threadId, launched.threadId);
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("another thread using the same key gets its own launch", () =>
+  Effect.gen(function* () {
+    const first = yield* threadCredentialCallers("parent-1");
+    const second = yield* threadCredentialCallers("parent-2");
+    const request = { ...input, clientRequestId: "child" };
+    const one = yield* ClientLaunch.launch(request, first("credential-1"), modes, gate);
+    const other = yield* ClientLaunch.launch(request, second("credential-2"), modes, gate);
+    assert.notEqual(other.threadId, one.threadId);
+    assert.isFalse(other.replayed);
+    assert.equal(
+      (yield* ClientLaunch.lookupForCaller(second("credential-3"), "child")).threadId,
+      other.threadId,
+    );
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+const withSubagentFlag = (base: Caller, subagent: boolean): Caller => ({
+  ...base,
+  scope: { ...base.scope, thread: { ...base.scope.thread!, subagent } },
+});
+
+const launchLinks = LinkedThreads.layer.pipe(
+  Layer.provide(
+    Layer.mock(ServerEnvironment.ServerEnvironment)({
+      getEnvironmentId: Effect.succeed(EnvironmentId.make("synthetic")),
+    }),
+  ),
+);
+const harnessWithLaunchLinks = () => launchLinks.pipe(Layer.provideMerge(makeHarness().layer));
+
+it.effect("C1: a retry after the thread's subagent flag flips replays the same launch", () =>
+  Effect.gen(function* () {
+    const credential = yield* threadCredentialCallers();
+    const request = { ...input, clientRequestId: "child" };
+    const first = yield* ClientLaunch.launch(
+      request,
+      withSubagentFlag(credential("credential-1"), false),
+      modes,
+      gate,
+    );
+    const retried = yield* ClientLaunch.launch(
+      request,
+      withSubagentFlag(credential("credential-2"), true),
+      modes,
+      gate,
+    );
+    assert.equal(retried.threadId, first.threadId);
+    assert.isTrue(retried.replayed);
+    // The suffixed spelling holds no second thread.
+    const parent = credential("credential-3").scope.thread!.threadId;
+    const suffixed = clientLaunchIds(`thread:${parent}:subagent`, "child");
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    assert.isNull(yield* threads.getThreadShell(suffixed.threadId));
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("C2: launch, lookup and fence find a key recorded under the suffixed namespace", () =>
+  Effect.gen(function* () {
+    const credential = yield* threadCredentialCallers();
+    const issued = credential("credential-1");
+    const parent = issued.scope.thread!.threadId;
+    // Before one namespace, a subagent thread keyed under `thread:<id>:subagent`.
+    const { registryIssued: _registryIssued, ...savedScope } = issued.scope;
+    const legacy: Caller = {
+      ...issued,
+      scope: {
+        ...savedScope,
+        issuedAt: 0,
+        requestNamespace: `thread:${parent}:subagent`,
+        thread: { ...issued.scope.thread!, providerSessionId: "credential-0", subagent: true },
+      },
+    };
+    const request = { ...input, clientRequestId: "child" };
+    const seeded = yield* ClientLaunch.launch(request, legacy, modes, gate);
+    assert.equal(seeded.threadId, clientLaunchIds(`thread:${parent}:subagent`, "child").threadId);
+
+    const retried = yield* ClientLaunch.launch(request, issued, modes, gate);
+    assert.equal(retried.threadId, seeded.threadId);
+    assert.isTrue(retried.replayed);
+    const found = yield* ClientLaunch.lookupForCaller(credential("credential-2"), "child");
+    assert.equal(found.state, "launched");
+    assert.equal(found.threadId, seeded.threadId);
+    const fenced = yield* ClientLaunch.fenceForCaller(credential("credential-3"), "child");
+    assert.equal(fenced.state, "launched");
+    assert.equal(fenced.threadId, seeded.threadId);
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    assert.isNull(
+      yield* threads.getThreadShell(clientLaunchIds(`thread:${parent}`, "child").threadId),
+    );
+  }).pipe(Effect.provide(harnessWithLaunchLinks())),
+);
+
+it.effect("a historical fence survives a credential change without a launch claim", () =>
+  Effect.gen(function* () {
+    const credential = yield* threadCredentialCallers();
+    const first = credential("first-credential");
+    const namespace = `thread:${first.caller!.id}:subagent`;
+    const historical = yield* ClientLaunch.fence(namespace, input.clientRequestId);
+    assert.equal(historical.basis, "fence");
+    assert.isFalse(historical.claimed);
+
+    const retry = credential("replacement-credential");
+    assert.deepEqual(yield* ClientLaunch.lookupForCaller(retry, input.clientRequestId), historical);
+    assert.deepEqual(yield* ClientLaunch.fenceForCaller(retry, input.clientRequestId), historical);
+    const failure = yield* ClientLaunch.launch(input, retry, modes, gate).pipe(Effect.flip);
+    assert.equal(failure.code, "launch_fenced");
+    const canonical = `thread:${first.caller!.id}`;
+    assert.equal((yield* ClientLaunch.lookup(canonical, input.clientRequestId)).state, "absent");
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("an ambiguous bare fence blocks reuse without attributing it to either caller", () =>
+  Effect.gen(function* () {
+    const first = (yield* threadCredentialCallers())("first-credential");
+    const threadId = ThreadId.make(`${first.caller!.id}:subagent`);
+    yield* first.threads.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-suffix-fence-caller"),
+      threadId,
+      projectId,
+      title: "Another caller",
+      modelSelection,
+      runtimeMode: modes.runtimeMode,
+      interactionMode: modes.interactionMode,
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const second = {
+      ...first,
+      caller: (yield* first.threads.getThreadShell(threadId))!,
+      scope: { ...first.scope, thread: { ...first.scope.thread!, threadId } },
+    };
+    yield* ClientLaunch.fence(`thread:${threadId}`, input.clientRequestId);
+    for (const caller of [first, second]) {
+      const lookup = yield* ClientLaunch.lookupForCaller(caller, input.clientRequestId).pipe(
+        Effect.flip,
+      );
+      const launch = yield* ClientLaunch.launch(input, caller, modes, gate).pipe(Effect.flip);
+      assert.equal(lookup.code, "request_conflict");
+      assert.equal(launch.code, "request_conflict");
+    }
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect.each(["accepted", "claimed"] as const)(
+  "a legacy namespace alias cannot look up or fence another caller's %s launch",
+  (state) =>
+    Effect.gen(function* () {
+      const first = (yield* threadCredentialCallers())("first-credential");
+      const secondThreadId = ThreadId.make(`${first.caller!.id}:subagent`);
+      yield* first.threads.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-suffix-caller"),
+        threadId: secondThreadId,
+        projectId,
+        title: "Another caller",
+        modelSelection,
+        runtimeMode: modes.runtimeMode,
+        interactionMode: modes.interactionMode,
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const second: Caller = {
+        ...first,
+        caller: (yield* first.threads.getThreadShell(secondThreadId))!,
+        scope: {
+          ...first.scope,
+          thread: { ...first.scope.thread!, threadId: secondThreadId },
+        },
+      };
+      // Seed the historical spelling shared by the two callers.
+      const { registryIssued: _, ...legacyScope } = second.scope;
+      const historical = {
+        ...second,
+        scope: { ...legacyScope, requestNamespace: `thread:${secondThreadId}` },
+      };
+      if (state === "accepted") {
+        yield* ClientLaunch.launch(input, historical, modes, gate);
+      } else {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        yield* ClientLaunch.launch(input, historical, modes, gate).pipe(
+          Effect.provideService(ThreadLaunch.ThreadLaunchService, {
+            ...launches,
+            launch: (request) =>
+              failAfter(launches, "claim")
+                .launch(request)
+                .pipe(
+                  Effect.provideService(ThreadManagement.ThreadManagementService, first.threads),
+                ),
+          }),
+          Effect.flip,
+        );
+      }
+
+      const hidden = yield* ClientLaunch.lookupForCaller(first, input.clientRequestId);
+      assert.equal(hidden.state, "absent");
+      assert.isNull(hidden.requestDigest);
+      assert.isFalse(hidden.claimed);
+      const fenced = yield* ClientLaunch.fenceForCaller(first, input.clientRequestId);
+      assert.equal(fenced.basis, "fence");
+      assert.isFalse(fenced.claimed);
+      const owner = yield* ClientLaunch.lookupForCaller(second, input.clientRequestId);
+      assert.equal(owner.state, state === "accepted" ? "launched" : "absent");
+      assert.isTrue(owner.claimed);
+      assert.isNotNull(owner.requestDigest);
+    }).pipe(Effect.provide(harnessWithLaunchLinks())),
+);
+
+it.effect("a fence with nothing recorded rejects only the thread namespace", () =>
+  Effect.gen(function* () {
+    const credential = yield* threadCredentialCallers();
+    const issued = credential("credential-1");
+    const parent = issued.scope.thread!.threadId;
+    const fenced = yield* ClientLaunch.fenceForCaller(issued, "unused");
+    assert.equal(fenced.state, "no_effect");
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const primary = clientLaunchIds(`thread:${parent}`, "unused").commandId;
+    const suffixed = clientLaunchIds(`thread:${parent}:subagent`, "unused").commandId;
+    assert.equal((yield* receipts.getByCommandId(primary))._tag, "Some");
+    assert.equal((yield* receipts.getByCommandId(suffixed))._tag, "None");
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect("a threadless OAuth client's explicit fence blocks a later linked launch", () =>
+  Effect.gen(function* () {
+    const local = yield* caller;
+    const oauth: Caller = {
+      ...local,
+      scope: {
+        ...local.scope,
+        requestNamespace: "client:oauth-session",
+        registryIssued: true,
+        client: { sessionId: "oauth-session", label: "OAuth client", access: "full-access" },
+      },
+    };
+    const key = "fenced-client-launch";
+    const destination = EnvironmentId.make("linked-peer");
+    const calls: string[] = [];
+    const services = Layer.mergeAll(
+      NodeCrypto.layer,
+      Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(true) }),
+      Layer.mock(PeerMcpClient.PeerMcpClient)({
+        call: ({ tool }) => {
+          calls.push(tool);
+          return Effect.fail(
+            new OrchestratorMcpFailure({ code: "orchestration_error", message: "Peer reached" }),
+          );
+        },
+      }),
+      Layer.mock(OriginBindings.OriginPeerBindings)({}),
+    );
+    const forwarding = PeerForwarding.layer.pipe(
+      Layer.provide(OriginDelivery.layer),
+      Layer.provide(services),
+    );
+    const fenced = yield* ClientLaunch.fenceForCaller(oauth, key);
+    assert.include(fenced, { state: "no_effect", basis: "fence" });
+    yield* Effect.gen(function* () {
+      const peer = yield* PeerForwarding.PeerForwarding;
+      for (const delegatedFrom of [
+        undefined,
+        {
+          environmentId: oauth.scope.environmentId,
+          threadId: ThreadId.make("parent"),
+          title: "Parent",
+        },
+      ]) {
+        const failure = yield* peer
+          .call(oauth.scope, ProjectToolkit.tools.t3_thread_launch, destination, {
+            title: "Fenced client launch",
+            clientRequestId: key,
+            delegatedFrom,
+          })
+          .pipe(Effect.flip);
+        assert.equal(failure.code, "launch_fenced");
+      }
+    }).pipe(Effect.provide(forwarding));
+    assert.deepEqual(calls, []);
+  }).pipe(Effect.provide(makeHarness().layer)),
+);
+
+it.effect.each(["fence first", "origin first", "legacy fence first"] as const)(
+  "serializes the local fence and linked prepare when %s reaches the writer",
+  (order) =>
+    Effect.gen(function* () {
+      const credential = yield* threadCredentialCallers();
+      const first = credential("first");
+      const retry = credential("rotated");
+      const clientRequestId = "cross-machine";
+      const environmentId = EnvironmentId.make("removed-peer");
+      const originThreadId = first.scope.thread!.threadId;
+      const forwarded = forwardedRequestId(`thread:${originThreadId}`, clientRequestId);
+      const rootObservationKey = `origin:${environmentId}:${forwarded}`;
+      const entered = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      const barrier = Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Deferred.await(resume)),
+      );
+      const originFirst = order === "origin first";
+      const deliveryLayer = OriginDelivery.layer.pipe(
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+        Layer.provide(
+          Layer.mock(OriginBindings.OriginPeerBindings)({
+            current: () =>
+              (originFirst ? Effect.void : barrier).pipe(
+                Effect.as({
+                  environmentId,
+                  generation: "generation",
+                  receiverSessionId: "receiver",
+                  peerLongPoll: false,
+                  limits: OriginBindings.protocolLimits,
+                }),
+              ),
+          }),
+        ),
+      );
+      const prepare = Effect.scoped(
+        Effect.gen(function* () {
+          const delivery = yield* OriginDelivery.OriginDelivery;
+          return yield* delivery.prepare({
+            environmentId,
+            clientRequestId: forwarded,
+            fingerprint: "fingerprint",
+            localKey: { caller: first, clientRequestId },
+            binding: {
+              rootObservationKey,
+              originThreadId,
+              returnRouteKey: rootObservationKey,
+              waiterGeneration: 0,
+              waiterRunId: null,
+            },
+          });
+        }),
+      ).pipe(Effect.provide(deliveryLayer));
+      const sink = yield* EventSink.EventSinkV2;
+      const sql = yield* SqlClient.SqlClient;
+      const store = makeOriginStore(sql);
+      if (originFirst) {
+        const fence = yield* ClientLaunch.fenceForCaller(retry, clientRequestId).pipe(
+          Effect.provideService(EventSink.EventSinkV2, {
+            ...sink,
+            withProviderBatch: (body, writeAfter) =>
+              barrier.pipe(Effect.andThen(sink.withProviderBatch(body, writeAfter))),
+          }),
+          Effect.flip,
+          Effect.forkScoped,
+        );
+        yield* Deferred.await(entered);
+        assert.isTrue((yield* prepare).transmit);
+        yield* Deferred.succeed(resume, undefined);
+        assert.equal((yield* Fiber.join(fence)).code, "request_conflict");
+        assert.equal(
+          (yield* ClientLaunch.lookupForCaller(retry, clientRequestId).pipe(Effect.flip)).code,
+          "request_conflict",
+        );
+        assert.equal(
+          (yield* ClientLaunch.lookupLocalForCaller(retry, clientRequestId)).state,
+          "absent",
+        );
+      } else {
+        const launched = yield* prepare.pipe(Effect.flip, Effect.forkScoped);
+        yield* Deferred.await(entered);
+        const fence =
+          order === "legacy fence first"
+            ? yield* ClientLaunch.fence(`thread:${originThreadId}:subagent`, clientRequestId)
+            : yield* ClientLaunch.fenceForCaller(retry, clientRequestId);
+        assert.equal(fence.basis, "fence");
+        yield* Deferred.succeed(resume, undefined);
+        assert.equal((yield* Fiber.join(launched)).code, "launch_fenced");
+        assert.isUndefined(yield* store.get(rootObservationKey));
+      }
+    }).pipe(Effect.provide(makeHarness().layer)),
 );

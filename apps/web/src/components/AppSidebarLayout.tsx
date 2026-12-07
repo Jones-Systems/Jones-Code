@@ -1,4 +1,6 @@
+import { useFocusSidebarLayout } from "../jones/focusMode/useFocusSidebarLayout";
 import { markHistoryShortcutNavigation } from "../jones/navigation/historyShortcutFocus";
+import { WindowedPopoutDock } from "../jones/popoutThreads/WindowedPopoutDock";
 import { PanelFindProvider, PanelFindScope } from "../jones/panelFind/PanelFind";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT } from "gt-react";
@@ -10,7 +12,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { useLocation, useRouter, type AnyRouter } from "@tanstack/react-router";
+import { useLocation, useMatches, useRouter, type AnyRouter } from "@tanstack/react-router";
 
 import { moveWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
@@ -31,11 +33,11 @@ import { isEditableFocused } from "../lib/editableFocus";
 import { isPreviewFocused } from "../lib/previewFocus";
 import { isTerminalFocused } from "../lib/terminalFocus";
 import { isModelPickerOpen } from "../modelPickerVisibility";
-import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { cn, isMacPlatform } from "../lib/utils";
 import { primaryServerKeybindingsAtom } from "../state/server";
-import { useEnvironmentIdentificationMode } from "../hooks/useSettings";
+import { useClientSettings, useEnvironmentIdentificationMode } from "../hooks/useSettings";
 import {
   PanelAnimationSuppressionProvider,
   usePanelAnimationSettings,
@@ -139,7 +141,7 @@ function isKeybindingCaptureTarget(event: KeyboardEvent) {
 
 function readRoutePanelsOpen(router: AnyRouter) {
   const routeThreadRef = resolveThreadRouteRef(router.state.matches.at(-1)?.params ?? {});
-  if (!routeThreadRef) return { terminalOpen: false, previewOpen: false };
+  if (!routeThreadRef) return { terminalOpen: false, previewOpen: false, rightPanelOpen: false };
   return {
     terminalOpen: selectThreadTerminalUiState(
       useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
@@ -148,6 +150,7 @@ function readRoutePanelsOpen(router: AnyRouter) {
     previewOpen:
       selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, routeThreadRef) ===
       "preview",
+    rightPanelOpen: isRightPanelOpen(routeThreadRef),
   };
 }
 
@@ -413,13 +416,13 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
                 "pointer-events-auto",
                 isSidebarVisible && stageBackdropVariant && "relative top-auto translate-y-0",
               )}
-              aria-label={gt("Toggle main sidebar")}
+              aria-label={gt`Toggle main sidebar`}
             />
           }
           label={
             shortcutLabel
-              ? gt("Toggle main sidebar ({shortcut})", { shortcut: shortcutLabel })
-              : gt("Toggle main sidebar")
+              ? gt`Toggle main sidebar (${{ shortcut: shortcutLabel }})`
+              : gt`Toggle main sidebar`
           }
           side="bottom"
         />
@@ -436,23 +439,37 @@ export function AppSidebarLayout({
   showSidebar?: boolean;
 }) {
   const gt = useGT();
-  const sidebarArea = workspaceAreaProps("sidebar", 0, gt("Threads"));
+  const sidebarArea = workspaceAreaProps("sidebar", 0, gt`Threads`);
   const [sidebarRouteReveal] = useState<SidebarRouteReveal>(() => ({
     observedKey: null,
     pendingKey: null,
   }));
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
-  const pathname = useLocation({ select: (location) => location.pathname });
-  const panelAnimationsSuppressed = usePanelNavigationSuppression(pathname);
+  // The rendered route, not the location: a navigation moves the location one commit before
+  // its route renders, and suppressing from there rendered the outgoing thread once more.
+  const renderedPathname = useMatches({ select: (matches) => matches.at(-1)?.pathname ?? "" });
+  const panelAnimationsSuppressed = usePanelNavigationSuppression(
+    renderedPathname,
+    panelAnimationsActive,
+  );
   const routePanelAnimationsActive = panelAnimationsActive && !panelAnimationsSuppressed;
   const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // A clamped drag may not change width, so viewport changes need a separate subscription.
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
   const [brandWidth, setBrandWidth] = useState(0);
-  const sidebarMinimumWidth = resolveThreadSidebarMinimumWidth(brandWidth);
-  const sidebarMaximumWidth = resolveThreadSidebarMaximumWidth(viewportWidth, sidebarMinimumWidth);
+  const interfaceFontSize = useClientSettings((settings) => settings.fontSizeInterface);
+  const sidebarMinimumWidth = resolveThreadSidebarMinimumWidth(brandWidth, interfaceFontSize);
+  // Non-null only in Focus Mode, where the sidebar sizes to the centered workspace. It caps a copy
+  // of the saved width and saves its own drags apart, so the windowed width is never changed.
+  const focusSidebar = useFocusSidebarLayout({
+    savedWidth: sidebarWidth,
+    minimumWidth: sidebarMinimumWidth,
+  });
+  const sidebarMaximumWidth =
+    focusSidebar?.maximumWidth ??
+    resolveThreadSidebarMaximumWidth(viewportWidth, sidebarMinimumWidth);
   const resetSidebarWidth = () => {
     try {
       removeLocalStorageItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY);
@@ -465,13 +482,18 @@ export function AppSidebarLayout({
     subscribeToWindowFullscreen,
     readWindowFullscreen,
   );
-  const windowControlsInsetStyle = (
-    isMacosDesktop && !isWindowFullscreen
-      ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
-      : {}
-  ) as CSSProperties;
+  const windowControlsInsetStyle =
+    // The traffic lights sit in the Focus Mode gutter, clear of the workspace.
+    (
+      isMacosDesktop && !isWindowFullscreen && !(focusSidebar && focusSidebar.coreLeft > 0)
+        ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
+        : {}
+    ) as CSSProperties;
+  const sidebarRenderedWidth =
+    focusSidebar?.width ??
+    clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth);
   const sidebarProviderStyle = {
-    "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
+    "--sidebar-width": `${sidebarRenderedWidth}px`,
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
     ...windowControlsInsetStyle,
   } as CSSProperties;
@@ -494,15 +516,17 @@ export function AppSidebarLayout({
                 data-app-sidebar=""
                 {...sidebarArea}
                 role="navigation"
-                aria-label="Threads"
+                aria-label={gt`Threads`}
                 resizable={{
                   maxWidth: sidebarMaximumWidth,
                   minWidth: sidebarMinimumWidth,
-                  shouldAcceptWidth: ({ currentWidth, nextWidth, wrapper }) =>
-                    nextWidth <= currentWidth ||
-                    wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
-                  storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
-                  onResize: setSidebarWidth,
+                  shouldAcceptWidth:
+                    focusSidebar?.shouldAcceptWidth ??
+                    (({ currentWidth, nextWidth, wrapper }) =>
+                      nextWidth <= currentWidth ||
+                      wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH),
+                  ...(focusSidebar ? {} : { storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY }),
+                  onResize: focusSidebar?.onResize ?? setSidebarWidth,
                 }}
                 style={windowControlsInsetStyle}
               >
@@ -513,12 +537,13 @@ export function AppSidebarLayout({
           ) : null}
           <PanelFindScope
             label="page"
-            resetKey={pathname}
+            resetKey={renderedPathname}
             data-find-default
             className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
           >
             {children}
           </PanelFindScope>
+          <WindowedPopoutDock sidebarWidth={showSidebar ? sidebarRenderedWidth : 0} />
           <BackgroundThreadAnnouncer />
           <SidebarControl showSidebar={showSidebar} />
           {isElectron ? <HistorySwipeNavigation /> : null}

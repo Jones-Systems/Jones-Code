@@ -1,11 +1,14 @@
 import {
   worstHostPressureLevel,
   applyServerProviderDeltas,
+  expandCompactServerConfig,
+  expandProviderModelCapabilities,
   type ServerConfig,
   type ServerConfigStreamEvent,
 } from "@t3tools/contracts";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
+import { replaceIssues } from "../jones/settingsFileIssues.ts";
 
 export interface ServerConfigProjection {
   readonly config: ServerConfig;
@@ -106,6 +109,36 @@ function withHeldProviderCatalogs(
   });
 }
 
+/** Puts model option descriptors a server sent once, as profiles, back on each model. */
+export function expandServerConfigStreamEvent(
+  event: ServerConfigStreamEvent,
+): ServerConfigStreamEvent {
+  switch (event.type) {
+    case "compactSnapshot":
+      return { version: 1, type: "snapshot", config: expandCompactServerConfig(event.config) };
+    case "providerStatuses": {
+      const { providers, modelCapabilityProfiles: profiles } = event.payload;
+      return profiles === undefined
+        ? event
+        : {
+            ...event,
+            payload: { providers: expandProviderModelCapabilities(providers, profiles) },
+          };
+    }
+    case "providerStatusDeltas": {
+      const { providers, modelCapabilityProfiles: profiles } = event.payload;
+      return profiles === undefined
+        ? event
+        : {
+            ...event,
+            payload: { providers: expandProviderModelCapabilities(providers, profiles) },
+          };
+    }
+    default:
+      return event;
+  }
+}
+
 export function applyServerConfigProjection(
   current: Option.Option<ServerConfigProjection>,
   event: ServerConfigStreamEvent,
@@ -148,7 +181,7 @@ export function applyServerConfigProjection(
         config: {
           ...projection.config,
           keybindings: event.payload.keybindings,
-          issues: event.payload.issues,
+          issues: replaceIssues(projection.config.issues, event.payload.issues, "keybindings"),
         },
         latestEvent: event,
         source: "live",
@@ -173,11 +206,15 @@ export function applyServerConfigProjection(
     case "settingsUpdated":
       return Option.map(current, (projection) => {
         const settings = reuseUnchanged(projection.config.settings, event.payload.settings);
+        const issues =
+          event.payload.settingsIssues === undefined
+            ? projection.config.issues
+            : replaceIssues(projection.config.issues, event.payload.settingsIssues, "settings");
         return {
           config:
-            settings === projection.config.settings
+            settings === projection.config.settings && issues === projection.config.issues
               ? projection.config
-              : { ...projection.config, settings },
+              : { ...projection.config, settings, issues },
           latestEvent: event,
           source: "live",
         };
@@ -219,5 +256,8 @@ export function applyServerConfigProjection(
         latestEvent: event,
         source: "live",
       }));
+    // Callers expand it into a `snapshot` first.
+    case "compactSnapshot":
+      return current;
   }
 }

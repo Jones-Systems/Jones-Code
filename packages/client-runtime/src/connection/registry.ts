@@ -165,6 +165,9 @@ export class EnvironmentRegistry extends Context.Service<
       | PlatformEnvironmentRemovalError
       | ConnectionBlockedError
     >;
+    readonly reorderEnvironments: (
+      orderedEnvironmentIds: ReadonlyArray<EnvironmentId>,
+    ) => Effect.Effect<void, Persistence.ConnectionPersistenceError>;
     readonly setLabel: (
       environmentId: EnvironmentId,
       label: string,
@@ -609,10 +612,7 @@ export const make = Effect.gen(function* () {
       return yield* new ConnectionBlockedError({
         reason: "configuration",
         ...translatableDetail(
-          msg(
-            "That address claims to be {host}, which is already saved. Add it as a route from that environment's settings instead.",
-            { host: saved.target.label },
-          ),
+          msg`That address claims to be ${{ host: saved.target.label }}, which is already saved. Add it as a route from that environment's settings instead.`,
         ),
       });
     }
@@ -1105,6 +1105,34 @@ export const make = Effect.gen(function* () {
     );
   });
 
+  const environmentOrderLock = yield* Semaphore.make(1);
+  const reorderEnvironments = Effect.fn("EnvironmentRegistry.reorderEnvironments")(function* (
+    orderedEnvironmentIds: ReadonlyArray<EnvironmentId>,
+  ) {
+    const persistOrder = registrations.reorderEnvironments;
+    if (persistOrder === undefined) {
+      return yield* new Persistence.ConnectionPersistenceError({
+        operation: "reorder-environments",
+        message: "This client does not support saved environment ordering.",
+      });
+    }
+    yield* environmentOrderLock.withPermits(1)(
+      Effect.gen(function* () {
+        const order = yield* persistOrder(orderedEnvironmentIds);
+        yield* SubscriptionRef.update(entries, (current) => {
+          const next = new Map<EnvironmentId, ConnectionCatalogEntry>();
+          for (const id of order) {
+            const entry = current.get(id);
+            if (entry !== undefined) next.set(id, entry);
+          }
+          for (const [id, entry] of current) next.set(id, entry);
+          const previousIds = current.keys();
+          return [...next.keys()].every((id) => id === previousIds.next().value) ? current : next;
+        });
+      }).pipe(Effect.uninterruptible),
+    );
+  });
+
   const setLabel = Effect.fn("EnvironmentRegistry.setLabel")(function* (
     environmentId: EnvironmentId,
     label: string,
@@ -1248,8 +1276,13 @@ export const make = Effect.gen(function* () {
       ),
     ),
   );
+  // Mobile reports the status again on every foreground, mostly unchanged.
   yield* connectivity.changes.pipe(
-    Stream.runForEach((status) => SubscriptionRef.set(networkStatus, status)),
+    Stream.runForEach((status) =>
+      SubscriptionRef.updateSome(networkStatus, (current) =>
+        current === status ? Option.none() : Option.some(status),
+      ),
+    ),
     Effect.forkScoped,
   );
 
@@ -1351,6 +1384,7 @@ export const make = Effect.gen(function* () {
     remove,
     removeRoute,
     reorderRoutes,
+    reorderEnvironments,
     setLabel,
     removeRelayEnvironments,
     retryNow,

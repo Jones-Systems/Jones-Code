@@ -469,14 +469,36 @@ remote self-update refuse the default upstream origin. An explicitly configured
 `T3CODE_RELEASE_BASE_URL` permits checksum-checked network installation without
 Jones provenance; prefer local staging. Cached reuse without matching provenance
 is refused. A client update offer is not a verified Jones release.
+To put the Laptop and these hosts on one build, follow
+[update the fleet to one build](./fleet-update.md).
 
 Before a snapshot, restart recovery or rollback, the launcher acquires an
 exclusive SQLite transaction on `userdata/server-owner.sqlite`, matching the
 server's lifetime ownership. It waits for the captured old or trial child to exit
 before acquiring that lock, and releases it before starting the next server.
-A busy lock or a known live pre-lock server reports `state-dir-owned`: stop that
-server and retry Install. Exit 78 leaves the launcher idle without restoring over
-another owner. The ownership file is never unlinked, including after a crash.
+A busy lock or a known live pre-lock server reports `state-dir-owned`. The
+launcher never restores over another owner, and the ownership file is never
+unlinked, including after a crash. When the supervised server exits 78 because
+another server, typically the desktop app, holds the home, the launcher releases
+its serving claim and polls the lock. After two consecutive free probes, about a
+minute at the default 30-second interval, it starts the selected server again,
+whatever update record is retained. A held `intervening-writer` recovery waits
+for the other server the same way and then repeats its read-only compatibility
+check before serving. A refused compatibility check still holds; no other record
+waits for an operator or a service restart.
+
+If the refused server was an Install's trial child, the launcher records that
+attempt as failed with reason `state-dir-owned`, keeps its snapshot, and resumes
+the previous server under the same rule; it attempts no rollback, because the
+trial never opened any state. Do not retry Install yet: the failed attempt blocks
+admission until it is settled with `failed-operation-unsettled`. Once the previous
+server is serving, use Reconcile. It settles the attempt as a failure with no
+effect, removes the snapshot, and lets the next Install proceed, provided the
+snapshot directory holds no trial, retained-state, trial-end or restore marker;
+otherwise it refuses and leaves everything in place. An earlier launcher instead
+parked indefinitely after exit 78 when its update record was qualified, and
+refused to reconcile this reason. Restarting the service starts its server again,
+and refreshing the launcher to a version with this recovery makes both automatic.
 
 A compatible launcher lets Download keep its verified payload in private
 storage. Each service home can hold two private allocations, typically the

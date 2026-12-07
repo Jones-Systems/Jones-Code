@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import {
+  personalThreadKey,
+  type PersonalWorkstreamsState,
+} from "@t3tools/client-runtime/jones/workstreams/personal";
 import {
   PERSONAL_THREAD_LIMITS,
   personalThreadExpandedKey,
   personalThreadLimitKey,
   readPersonalThreadWindow,
-  windowPersonalThreads,
+  projectPersonalThreadWindow,
 } from "./personalThreadWindow";
 
 describe("personal thread window storage", () => {
@@ -28,18 +33,28 @@ describe("personal thread window storage", () => {
   });
 
   it("reads valid preferences independently for each workstream", () => {
-    for (const limit of PERSONAL_THREAD_LIMITS) {
+    const limits = [1, ...PERSONAL_THREAD_LIMITS, 7, 999];
+    for (const limit of limits) {
       const id = `work-${limit}`;
       stored.set(personalThreadLimitKey(id), JSON.stringify(limit));
       stored.set(personalThreadExpandedKey(id), "true");
     }
-    for (const limit of PERSONAL_THREAD_LIMITS) {
+    for (const limit of limits) {
       expect(readPersonalThreadWindow(`work-${limit}`)).toEqual({ limit, expanded: true });
     }
     expect(readPersonalThreadWindow("work-unset")).toEqual({ limit: 5, expanded: false });
   });
 
-  it.each(["not-json", "7", '"10"', "null", "{}"])(
+  it("stores Unassigned separately from named workstream IDs", () => {
+    expect(readPersonalThreadWindow(null)).toEqual({ limit: 5, expanded: false });
+    stored.set(personalThreadLimitKey(null), "12");
+    stored.set(personalThreadExpandedKey(null), "true");
+    stored.set(personalThreadLimitKey("unassigned"), "7");
+    expect(readPersonalThreadWindow(null)).toEqual({ limit: 12, expanded: true });
+    expect(readPersonalThreadWindow("unassigned")).toEqual({ limit: 7, expanded: false });
+  });
+
+  it.each(["not-json", "0", "-1", "7.5", '"10"', "null", "{}", "1000"])(
     "falls back for invalid stored limit %s without discarding valid expansion",
     (value) => {
       stored.set(personalThreadLimitKey("work-a"), value);
@@ -68,11 +83,36 @@ describe("personal thread window storage", () => {
 });
 
 describe("personal thread window visibility", () => {
-  const threads = Array.from({ length: 16 }, (_, index) => ({ id: `thread-${16 - index}` }));
+  const threads = Array.from({ length: 16 }, (_, index) => ({
+    id: ThreadId.make(`thread-${16 - index}`),
+    environmentId: EnvironmentId.make("test-env"),
+  }));
+  const window = { collapsed: false, expanded: false, limit: 5 };
+  const routedState = (...indices: number[]): PersonalWorkstreamsState => ({
+    workstreams: [],
+    environments: [],
+    assignmentsByThreadKey: new Map(),
+    pendingThreadKeys: new Set(),
+    canCreate: false,
+    routedUnseenByThreadKey: new Map(
+      indices.map((index) => [
+        personalThreadKey(threads[index]!),
+        {
+          threadId: threads[index]!.id,
+          workstreamId: "work-a",
+          revision: 1,
+          routedAt: "2026-11-16T12:00:00.000Z",
+        },
+      ]),
+    ),
+  });
 
   it("keeps the natural order and thread identities at each limit", () => {
-    for (const limit of PERSONAL_THREAD_LIMITS) {
-      const visible = windowPersonalThreads(threads, limit, false);
+    for (const limit of [...PERSONAL_THREAD_LIMITS, 7]) {
+      const { visibleThreads: visible } = projectPersonalThreadWindow(threads, {
+        ...window,
+        limit,
+      });
       expect(visible).toHaveLength(limit);
       visible.forEach((thread, index) => expect(thread).toBe(threads[index]));
       expect(threads).toHaveLength(16);
@@ -80,12 +120,49 @@ describe("personal thread window visibility", () => {
   });
 
   it("returns the original array when expanded", () => {
-    expect(windowPersonalThreads(threads, 5, true)).toBe(threads);
+    expect(projectPersonalThreadWindow(threads, { ...window, expanded: true }).visibleThreads).toBe(
+      threads,
+    );
   });
 
   it("returns the original array when no threads are hidden", () => {
     for (const visible of [[], threads.slice(0, 3), threads.slice(0, 5)]) {
-      expect(windowPersonalThreads(visible, 5, false)).toBe(visible);
+      expect(projectPersonalThreadWindow(visible, window).visibleThreads).toBe(visible);
     }
+  });
+
+  it("shows only routed and retained rows in a collapsed group, without a footer count", () => {
+    expect(
+      projectPersonalThreadWindow(
+        threads,
+        { ...window, collapsed: true },
+        {
+          state: routedState(6, 10),
+          retainedThreadKey: personalThreadKey(threads[1]!),
+        },
+      ),
+    ).toEqual({
+      visibleThreads: [threads[1], threads[6], threads[10]],
+      hiddenCount: 13,
+      showMoreCount: 0,
+    });
+  });
+
+  it("surfaces overflow in order and counts only the rows still hidden", () => {
+    const routed = {
+      state: routedState(1, 7, 12),
+      retainedThreadKey: personalThreadKey(threads[9]!),
+    };
+    expect(projectPersonalThreadWindow(threads, window, routed)).toEqual({
+      visibleThreads: [...threads.slice(0, 5), threads[7], threads[9], threads[12]],
+      hiddenCount: 8,
+      showMoreCount: 8,
+    });
+    expect(
+      projectPersonalThreadWindow(threads.slice(0, 6), window, {
+        state: routedState(5),
+        retainedThreadKey: null,
+      }).showMoreCount,
+    ).toBe(0);
   });
 });

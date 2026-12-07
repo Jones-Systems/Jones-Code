@@ -86,4 +86,19 @@ describe("confirmed sent prompts frame", () => {
     expect(container.textContent).toContain("delivery confirmation is missing or invalid");
     expect(container.textContent).not.toContain("No sent prompts observed.");
   });
+  it("states remembered handoffs separately from the confirmed count", async () => {
+    await using _fixture = await setupFixture1();
+    const observation = { sampledAt, coverage: "complete" as const, stale: false };
+    await render({ status: "ready", count: 0, remembered: 1, omitted: false, observation }, "Row");
+    expect(container.textContent).toContain(
+      "No confirmed handoffs in this sample; other sent prompts may be unavailable.",
+    );
+    expect(container.textContent).toContain(
+      "1 prompt was confirmed handed off earlier and is no longer in the queue sample. It is not counted as confirmed here.",
+    );
+    await render({ status: "ready", count: 1, remembered: 2, omitted: false, observation }, "Row");
+    expect(container.textContent).toContain("2 prompts were confirmed handed off earlier");
+    await render({ status: "ready", count: 1, remembered: 0, omitted: false, observation }, "Row");
+    expect(container.textContent).not.toContain("confirmed handed off earlier");
+  });
 });

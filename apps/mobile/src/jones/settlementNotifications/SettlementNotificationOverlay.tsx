@@ -1,4 +1,9 @@
 import { settlementRemainingRows } from "@t3tools/client-runtime/jones/settlement-notifications";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  personalThreadKey,
+  type PersonalWorkstreamView,
+} from "@t3tools/client-runtime/jones/workstreams/personal";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useLinkTo } from "@react-navigation/native";
@@ -8,18 +13,30 @@ import type {
 } from "@t3tools/client-runtime/jones/settlement-notifications";
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useGT } from "gt-react-native";
 import { LegendList } from "@legendapp/list/react-native";
-import { Pressable, View, useWindowDimensions } from "react-native";
+import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { AppText } from "../../components/ui/AppText";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { IconButton } from "../../components/ui/IconButton";
 import { environmentCatalog } from "../../connection/catalog";
+import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
+import { usePersonalMobileBinding } from "../../features/workstreams/usePersonalMobileBinding";
 import { MOBILE_SHAPE } from "../../lib/designTokens";
 import { APP_BAR_HEIGHT } from "../../lib/layoutMetrics";
+import { normalizeNativeMarkdownUrl } from "../../lib/markdownLinks";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
+import { MOBILE_TYPOGRAPHY } from "../../lib/typography";
+import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { resolveThreadLink, useProject, useThreadShell } from "../../state/entities";
+import { useEnvironments } from "../../state/environments";
 import { environmentShell } from "../../state/shell";
 import { threadFamilies } from "../../state/threads";
 import { settlementNotificationController as controller } from "./controller";
@@ -60,41 +77,151 @@ function EnvironmentObserver(props: {
   return null;
 }
 
-function SettlementTitle(props: { readonly entry: SettlementEntry }) {
+function SettlementRow({
+  entry,
+  workstream,
+  collapsed,
+  onToggle,
+}: {
+  readonly entry: SettlementEntry;
+  readonly workstream: PersonalWorkstreamView | undefined;
+  readonly collapsed: boolean;
+  readonly onToggle: () => void;
+}) {
+  const gt = useGT();
   const linkTo = useLinkTo();
+  const shell = useThreadShell(scopeThreadRef(entry.environmentId, entry.threadId));
+  const project = useProject(shell ? scopeProjectRef(entry.environmentId, shell.projectId) : null);
+  const { nativeTextStyle } = useMarkdownPreviewStyles();
+  const textStyle = { ...nativeTextStyle, ...MOBILE_TYPOGRAPHY.footnote };
+  const title = entry.title || "Untitled thread";
+  const hasNotes = Boolean(entry.projectRemaining?.length);
+
+  function openLink(href: string) {
+    const link = parseThreadLinkHref(href);
+    if (link) {
+      const target =
+        resolveThreadLink((atom) => appAtomRegistry.get(atom), link, entry.environmentId) ??
+        scopeThreadRef(link.environmentId ?? entry.environmentId, link.threadId);
+      linkTo(encodeThreadDeepLink(target));
+      return;
+    }
+    void tryOpenWebLink(normalizeNativeMarkdownUrl(href), "markdown-link");
+  }
+
   return (
-    <View>
-      <Pressable
-        accessibilityRole="link"
-        accessibilityLabel={props.entry.title}
-        onPress={() => linkTo(encodeThreadDeepLink(props.entry))}
-        className="min-h-11 justify-center py-2"
-      >
-        <AppText textRole="footnote" className="text-primary" numberOfLines={2}>
-          {props.entry.title}
-        </AppText>
-        {props.entry.threadGone ? (
-          <AppText textRole="label" className="text-foreground-muted">
-            Thread no longer available
+    <View className="relative rounded-md px-1 pb-1">
+      {hasNotes ? (
+        <Pressable
+          accessible={false}
+          importantForAccessibility="no"
+          style={StyleSheet.absoluteFill}
+          onPress={onToggle}
+        />
+      ) : null}
+      <View pointerEvents="box-none" className="min-h-11 flex-row items-center gap-2">
+        <View pointerEvents="none" className="size-4 shrink-0">
+          {project ? (
+            <ProjectFavicon
+              environmentId={project.environmentId}
+              workspaceRoot={project.workspaceRoot}
+              faviconPath={project.faviconPath}
+              projectIcon={project.projectIcon}
+              projectTitle={project.title}
+              size={16}
+            />
+          ) : (
+            <SymbolView name="folder" size={16} tintColorClassName="accent-icon-muted" />
+          )}
+        </View>
+        <Pressable
+          accessibilityRole="link"
+          accessibilityLabel={title}
+          onPress={() => linkTo(encodeThreadDeepLink(entry))}
+          className="min-w-0 shrink py-2"
+        >
+          <AppText textRole="footnote" className="text-primary underline">
+            {title}
           </AppText>
+        </Pressable>
+        {workstream ? (
+          <View pointerEvents="none" className="ml-auto max-w-[36%] flex-row items-center gap-1">
+            <View
+              className="size-1.5 shrink-0 rounded-full bg-foreground-muted"
+              style={workstream.color ? { backgroundColor: workstream.color } : undefined}
+            />
+            <AppText textRole="caption" className="shrink text-foreground-muted" numberOfLines={1}>
+              {workstream.name}
+            </AppText>
+          </View>
         ) : null}
-      </Pressable>
-      {settlementRemainingRows(props.entry.projectRemaining).map((item) => (
-        <AppText key={item.key} textRole="footnote" className="pl-2 pb-1">
-          • {item.label}
+        {hasNotes ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              collapsed
+                ? gt`Show remaining work for ${{ title }}`
+                : gt`Hide remaining work for ${{ title }}`
+            }
+            accessibilityState={{ expanded: !collapsed }}
+            className={`min-h-11 min-w-11 shrink-0 items-center justify-center ${workstream ? "" : "ml-auto"}`}
+            onPress={onToggle}
+          >
+            <SymbolView
+              name={collapsed ? "chevron.down" : "chevron.up"}
+              size={16}
+              tintColorClassName="accent-icon-muted"
+            />
+          </Pressable>
+        ) : null}
+      </View>
+      {hasNotes && !collapsed ? (
+        <View pointerEvents="box-none" className="gap-1 py-1">
+          {settlementRemainingRows(entry.projectRemaining).map((item) => (
+            <View key={item.key} pointerEvents="box-none" className="flex-row gap-1.5 pl-1">
+              <AppText aria-hidden textRole="footnote" className="text-foreground-muted">
+                •
+              </AppText>
+              <View className="min-w-0 flex-1">
+                <SelectableMarkdownText
+                  markdown={item.label}
+                  textStyle={textStyle}
+                  preserveSoftBreaks
+                  onLinkPress={openLink}
+                />
+              </View>
+            </View>
+          ))}
+        </View>
+      ) : null}
+      {entry.threadGone ? (
+        <AppText textRole="label" className="text-foreground-muted">
+          {gt`Thread no longer available`}
         </AppText>
-      ))}
+      ) : null}
     </View>
   );
 }
 
 function SettlementBanner(props: { readonly entries: readonly SettlementEntry[] }) {
   const [expanded, setExpanded] = useState(false);
+  const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(new Set());
+  const { environments } = useEnvironments();
+  const { state } = usePersonalMobileBinding(environments.map((entry) => entry.environmentId));
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const single = props.entries.length === 1 ? props.entries[0] : undefined;
   const shownIds = props.entries.map((entry) => entry.id);
   const title = single ? "Thread settled" : `${props.entries.length} threads settled`;
+
+  function toggle(id: string) {
+    setCollapsedIds((previous) => {
+      const next = new Set(shownIds.filter((shown) => previous.has(shown)));
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
 
   return (
     <View
@@ -140,8 +267,20 @@ function SettlementBanner(props: { readonly entries: readonly SettlementEntry[] 
           <LegendList
             data={props.entries}
             keyExtractor={(entry) => entry.id}
-            renderItem={({ item }) => <SettlementTitle entry={item} />}
-            style={{ maxHeight: Math.min(280, height * 0.4), flexGrow: 0 }}
+            renderItem={({ item }) => {
+              const workstreamId = state.assignmentsByThreadKey.get(
+                personalThreadKey({ environmentId: item.environmentId, id: item.threadId }),
+              )?.workstreamId;
+              return (
+                <SettlementRow
+                  entry={item}
+                  workstream={state.workstreams.find(({ id }) => id === workstreamId)}
+                  collapsed={collapsedIds.has(item.id)}
+                  onToggle={() => toggle(item.id)}
+                />
+              );
+            }}
+            style={{ maxHeight: Math.min(560, height * 0.65), flexGrow: 0 }}
             keyboardShouldPersistTaps="handled"
           />
         ) : null}

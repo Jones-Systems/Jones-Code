@@ -16,7 +16,7 @@ import * as SqlitePersistence from "../../persistence/Sqlite.ts";
 import { command } from "../workspaceRetirement/Conformance.testkit.ts";
 import { exists } from "../workspaceRetirement/Filesystem.ts";
 import { acquireRepos, releaseRepos } from "./Checkout.testkit.ts";
-import { beforeTurn, noticeEvent } from "./ProjectRootRecovery.ts";
+import { ensureProjectRoot, noticeEvent } from "./ProjectRootRecovery.ts";
 
 const repos = Effect.acquireRelease(Effect.promise(acquireRepos), (repos) =>
   Effect.promise(() => releaseRepos(repos)),
@@ -60,7 +60,12 @@ const recoveryRow = Effect.fn("test.recoveryRow")(function* (projectId: string) 
 });
 
 const start = (projectId: string, workspaceRoot: string, remote: string | null = null) =>
-  beforeTurn({ projectId, runId: `run-${projectId}`, workspaceRoot, repositoryRemoteUrl: remote });
+  ensureProjectRoot({
+    projectId,
+    runId: `run-${projectId}`,
+    workspaceRoot,
+    repositoryRemoteUrl: remote,
+  });
 
 it.effect("records a present root's facts and leaves the turn unchanged", () =>
   Effect.gen(function* () {
@@ -157,6 +162,36 @@ it.effect("reports a failed recovery and records why", () =>
     assert.match(notice?.message ?? "", /could not recreate it \(git clone failed/);
     assert.match(notice?.message ?? "", /Restore the folder at this path before retrying\.$/);
     assert.strictEqual((yield* recoveryRow("project-failed"))?.state, "failed");
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("ensureProjectRoot records a present root's facts, then recreates it once missing", () =>
+  Effect.gen(function* () {
+    const f = yield* repos;
+    yield* registerProject("project-ensure", f.root);
+    const ensure = ensureProjectRoot({
+      projectId: "project-ensure",
+      runId: "worktree-handoff:thread-1",
+      workspaceRoot: f.root,
+      repositoryRemoteUrl: null,
+    });
+    assert.isNull(yield* ensure);
+    assert.deepEqual(yield* factsRow("project-ensure"), {
+      checkout_kind: "linked_worktree",
+      git_common_dir: f.bare,
+      branch: "work/adoption",
+      origin_url: f.origin,
+    });
+    assert.isNull(yield* recoveryRow("project-ensure"));
+    yield* Effect.promise(() => command(f.bare, ["worktree", "remove", "--force", f.root]));
+    const notice = yield* ensure;
+    assert.strictEqual(notice?.signal, "project-root-recreated");
+    assert.isTrue(yield* Effect.promise(() => exists(f.root)));
+    assert.deepEqual(yield* recoveryRow("project-ensure"), {
+      state: "recreated",
+      run_id: "worktree-handoff:thread-1",
+      outcome: notice?.message ?? null,
+    });
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 

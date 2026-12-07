@@ -1,22 +1,30 @@
 import { applyThemePalette } from "../../themePalette";
-import { describe, expect } from "vite-plus/test";
+import { describe, expect, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 import { it } from "vite-plus/test";
+import { useLocation } from "@tanstack/react-router";
+import type { ReactNode } from "react";
 import type { DesktopUpdateState } from "@t3tools/contracts";
 import type {
   JonesInstallPlan,
   JonesInstallPlanHostOperation,
   JonesInstallPlanResult,
+  JonesInstallPlanState,
 } from "@t3tools/contracts/jones/installPlan";
 import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
 import { act, render, type Screen } from "../../../test/render";
 import "../../index.css";
 import { InstallStatusPanel } from "./InstallStatusPanel";
+import { INSTALL_STATUS_PATH, InstallStatusPage } from "./InstallStatusPage";
+import { InstallStatusSidebar } from "./InstallStatusSidebar";
+import { startMainAppLocationTracking } from "../../components/sidebar/mainAppLocation";
+import type { InstallStatusStore } from "./panelUi";
 import { startInstallPlanController } from "./InstallPlanController";
 import { startInstallStatusPoller } from "./InstallStatusPoller";
 import { bindInstallPlanServices, type InstallPlanServices } from "./services";
 import { STATUS_POLL_CADENCE } from "@t3tools/client-runtime/jones/install-plan";
 import { JonesOperationNotSentError } from "@t3tools/client-runtime/jones/updates";
-import { handOffJonesTargets, routeInstallStatusPill } from "./entrypoints";
+import { handOffJonesTargets, routeInstallStatusPill, selectionFor } from "./entrypoints";
 import { createScriptedInstallPlan, FIXTURE_HOSTS } from "../updates/fixtures/install-preview-plan";
 
 const source = "a".repeat(40);
@@ -76,7 +84,12 @@ async function setup(
     declineManualClosure?: boolean;
     loseManualClosureReply?: boolean;
     recoveryHistory?: boolean;
+    retainedFollower?: (typeof FIXTURE_HOSTS)[number];
     bindAfterMount?: boolean;
+    now?: () => number;
+    /** Renders this instead of the compact sidebar panel, under a test router at `route`. */
+    ui?: (store: InstallStatusStore) => ReactNode;
+    route?: string;
   } = {},
 ) {
   let desktop = initialDesktop();
@@ -91,9 +104,30 @@ async function setup(
     },
     record: (action, input) => calls.push({ action, input }),
     ...(options.recoveryHistory ? { recoveryHistory: true } : {}),
+    ...(options.now === undefined ? {} : { now: options.now }),
   });
+  const retainedFollower = options.retainedFollower;
+  const withRetainedRecovery = (state: JonesInstallPlanState): JonesInstallPlanState =>
+    retainedFollower === undefined
+      ? state
+      : {
+          ...state,
+          view: { ...state.view, recoveryHistory: 1 },
+          recoveryHistory: [
+            {
+              planId: fixtureRecoveryToken,
+              revision: 2,
+              targetVersion: "0.1.0-fixture.1",
+              closedAt: "2026-10-27T04:00:00.000Z",
+              pendingLaptop: false,
+              pendingDevices: [retainedFollower],
+            },
+          ],
+        };
   const bridge = {
-    installPlan: async (request: Parameters<typeof fixture.request>[0]) => {
+    installPlan: async (
+      request: Parameters<typeof fixture.request>[0],
+    ): Promise<JonesInstallPlanResult> => {
       if (
         options.refuseCleanupReport &&
         request.type === "report" &&
@@ -107,12 +141,34 @@ async function setup(
             message: "Fixture plan storage refused the receipt.",
           },
         };
+      if (request.type === "start" && retainedFollower !== undefined) {
+        calls.push({ action: "fixture-start-with-retained-recovery", input: request });
+        const select = request.select.filter(
+          (device) => device.environmentId !== retainedFollower.environmentId,
+        );
+        const result = await fixture.request({ ...request, select });
+        const state = withRetainedRecovery(result.state);
+        if (result.refused !== undefined || select.length === request.select.length)
+          return { ...result, state };
+        return {
+          ...result,
+          state,
+          applied: [
+            {
+              environmentId: retainedFollower.environmentId,
+              result: "not-selectable",
+              reason: "An earlier plan still needs recovery on this device.",
+            },
+          ],
+        };
+      }
       const result = await fixture.request(request);
       if (options.loseManualClosureReply && request.type === "close-after-manual-install")
         throw new Error("Fixture lost the closure response.");
-      return result;
+      return { ...result, state: withRetainedRecovery(result.state) };
     },
-    onInstallPlan: fixture.onInstallPlan,
+    onInstallPlan: (listener: (state: JonesInstallPlanState) => void) =>
+      fixture.onInstallPlan((state) => listener(withRetainedRecovery(state))),
     getUpdateState: async () => desktop,
     onUpdateState: (listener: (value: DesktopUpdateState) => void) => {
       updates.add(listener);
@@ -124,8 +180,7 @@ async function setup(
   const services = fixture.services(bridge);
   let refused: JonesOperationReceipt | undefined;
   let released: JonesOperationReceipt | undefined;
-  let readObserved!: () => void;
-  const receiptRead = new Promise<void>((resolve) => (readObserved = resolve));
+  let receiptRead = false;
   const startController = () =>
     startInstallPlanController(
       {
@@ -180,7 +235,7 @@ async function setup(
             throw new Error("Fixture lost the recovery response.");
           }
           if (command.action === "operationRead" && "receipts" in result) {
-            readObserved();
+            receiptRead = true;
             return {
               ...(command.input.inspectCleanup === undefined
                 ? {}
@@ -218,11 +273,15 @@ async function setup(
         ))}
       </div>
       <footer className="flex shrink-0 flex-col gap-2 p-2">
-        <InstallStatusPanel store={fixture.store} />
+        {options.ui === undefined ? (
+          <InstallStatusPanel store={fixture.store} />
+        ) : (
+          options.ui(fixture.store)
+        )}
         <div data-devices>VPS · Test · Mini · Laptop</div>
       </footer>
     </div>,
-    { router: false },
+    { router: options.route ?? false },
   );
   controller ??= startController();
   await expect.poll(() => fixture.store.get().native).not.toBeNull();
@@ -242,7 +301,7 @@ async function setup(
     screen,
     calls,
     controller,
-    receiptRead,
+    hasReadReceipt: () => receiptRead,
     desktop: () => desktop,
     publish,
     async stageLaptop() {
@@ -285,6 +344,27 @@ const visibleDone = (screen: Screen) =>
 const click = async (screen: Screen, name: string) => {
   await button(screen, name).click();
 };
+const RECEIPT_WAIT_MS = 5_000;
+/** The device's context line: under its badge in a row, or the primary status of its card. */
+const rowText = (screen: Screen, label: string) =>
+  screen.container
+    .querySelector(`[data-device-card="${label}"] [data-row-text]`)
+    ?.textContent?.trim();
+/** The device's plain-English status badge. */
+const rowStatus = (screen: Screen, label: string) =>
+  screen.container
+    .querySelector(`[data-device-card="${label}"] [data-row-status]`)
+    ?.textContent?.trim();
+/** Opens one technical-details popover, reads it and closes it with Escape. */
+async function technicalDetails(screen: Screen, label: string) {
+  await screen.getByRole("button", { name: label }).click();
+  const selector = `[data-install-technical-details][aria-label="${label}"]`;
+  await expect.poll(() => document.querySelector(selector)).not.toBeNull();
+  const text = document.querySelector(selector)!.textContent ?? "";
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => document.querySelector(selector)).toBeNull();
+  return text;
+}
 
 // These use real browser interactions and the real pure model/runner against scripted receipts.
 // They cannot qualify native installs, host worker exit, Electron IPC or publication.
@@ -299,6 +379,64 @@ describe("Install status receipt fixture", () => {
       "VPS",
     ]);
     expect(world.fixture.snapshot().current).toBeNull();
+  });
+
+  it("starts Laptop and skips a stale selection held in Recovery history", async () => {
+    const vps = FIXTURE_HOSTS[0]!;
+    const mini = FIXTURE_HOSTS[1]!;
+    await using world = await setup({ retainedFollower: vps });
+    const { screen, fixture, calls } = world;
+    const previewSelection = fixture.store
+      .get()
+      .devices.filter(
+        ({ environmentId }) =>
+          environmentId === vps.environmentId || environmentId === mini.environmentId,
+      )
+      .flatMap((device) => selectionFor(device) ?? []);
+    expect(previewSelection.map((device) => device.label)).toEqual(["VPS", "Mini"]);
+    await act(() => fixture.store.update({ previewSelection }));
+    expect(fixture.store.get().native?.recoveryHistory?.[0]).toMatchObject({
+      pendingLaptop: false,
+      pendingDevices: [vps],
+    });
+
+    await click(screen, "Edit");
+    const vpsCheckbox = screen.getByRole("checkbox", { name: "Include VPS" });
+    await expect.element(vpsCheckbox).toBeDisabled();
+    await expect
+      .element(vpsCheckbox)
+      .toHaveAccessibleDescription("Review this device in Recovery history first.");
+    await expect
+      .element(screen.getByText("Review this device in Recovery history first.", { exact: true }))
+      .toBeVisible();
+    await click(screen, "All");
+    await expect.element(vpsCheckbox).not.toBeChecked();
+    await expect.element(screen.getByRole("checkbox", { name: "Include Mini" })).toBeChecked();
+    await click(screen, "Cancel");
+
+    await click(screen, "Download on Laptop");
+    const notice = screen.getByRole("status").filter({ hasText: "Skipped VPS" });
+    await expect.element(notice).toBeVisible();
+    await expect
+      .element(notice)
+      .toHaveTextContent(
+        "Laptop download started. Skipped VPS. An earlier plan still needs recovery on this device. Review Recovery history for the skipped devices.",
+      );
+    expect(calls.filter(({ action }) => action === "fixture-start-with-retained-recovery")).toEqual(
+      [
+        {
+          action: "fixture-start-with-retained-recovery",
+          input: expect.objectContaining({
+            type: "start",
+            select: previewSelection,
+            laptop: { action: "download" },
+          }),
+        },
+      ],
+    );
+    expect(calls.filter(({ action }) => action === "fixture-laptop-download")).toHaveLength(1);
+    expect(fixture.snapshot().current?.devices.map((device) => device.label)).toEqual(["Mini"]);
+    expect(fixture.store.get().previewSelection).toEqual([]);
   });
 
   it("stops local scheduling and reconciles exact earlier recovery with a newer plan open", async () => {
@@ -334,7 +472,7 @@ describe("Install status receipt fixture", () => {
     expect(screen.container.textContent).toContain("Recovery pending");
     await act(() => fixture.confirmRetainedLaptop(first.planId));
     await click(screen, "Refresh now");
-    expect(screen.container.textContent).toContain("Running build");
+    expect(screen.container.textContent).toContain("Running a different build");
     await click(screen, "Back to all devices");
     const previous = world.desktop();
     await world.publish({
@@ -392,7 +530,10 @@ describe("Install status receipt fixture", () => {
     await expect
       .poll(() => screen.container.textContent)
       .toContain("Checked the launcher on Test and saved the exact receipt.");
-    expect(screen.container.textContent).toContain(`Running build: ${first.target.version}`);
+    expect(screen.container.textContent).toContain("Running this update's build");
+    expect(await technicalDetails(screen, "Technical details for Test")).toContain(
+      first.target.version,
+    );
     expect(
       fixture.store.get().historyPlan?.devices.find((d) => d.label === "Test")?.operations[0]
         ?.receipt?.phase,
@@ -648,9 +789,9 @@ describe("Install status receipt fixture", () => {
       });
       await click(screen, "Mini update details");
       const chooser = screen.getByRole("combobox", { name: "Update attempt" });
-      const operationId = screen.getByRole("textbox", { name: "Operation ID" });
+      const shownOperation = () => technicalDetails(screen, "Technical details for Mini");
       await expect.element(chooser).toHaveValue(cleanup.operationId);
-      await expect.element(operationId).toHaveValue(cleanup.operationId);
+      expect(await shownOperation()).toContain(cleanup.operationId);
       await expect.element(button(screen, "Inspect cleanup")).toBeEnabled();
       await act(() => {
         const select = chooser.element() as HTMLSelectElement;
@@ -664,7 +805,7 @@ describe("Install status receipt fixture", () => {
       });
       await expect.element(chooser).toHaveFocus();
       await expect.element(chooser).toHaveValue(transferId);
-      await expect.element(operationId).toHaveValue(transferId);
+      expect(await shownOperation()).toContain(transferId);
       await expect.element(button(screen, "Inspect cleanup")).not.toBeInTheDocument();
       expect(screen.container.textContent).not.toContain("launcher-unconfirmed");
       await click(screen, "Stop download on Mini");
@@ -672,7 +813,7 @@ describe("Install status receipt fixture", () => {
       await click(screen, "Inspect cleanup");
       await click(screen, "Recover cleanup");
       await expect.element(chooser).not.toBeInTheDocument();
-      await expect.element(operationId).toHaveValue(installId);
+      expect(await shownOperation()).toContain(installId);
       await click(screen, "Check update outcome");
       expect(calls).toContainEqual({
         action: "multi-attempt-stop",
@@ -784,7 +925,12 @@ describe("Install status receipt fixture", () => {
     await act(() => fixture.settleLaptopStop(true));
     await click(screen, "Laptop update details");
     expect(screen.container.textContent).toContain("Install outcome unconfirmed");
-    expect(screen.container.textContent).toContain("native-unconfirmed");
+    expect(rowStatus(screen, "Laptop")).toBe("Status unknown");
+    // The raw code stays out of the status flow and remains copyable in details.
+    expect(screen.container.textContent).not.toContain("native-unconfirmed");
+    expect(await technicalDetails(screen, "Technical details for Laptop")).toContain(
+      "native-unconfirmed",
+    );
     await click(screen, "Check update outcome");
     expect(fixture.snapshot().current?.laptop.operations.at(-1)?.result?.status).toBe("held");
     await act(() => fixture.requireLaptopReopen());
@@ -797,7 +943,8 @@ describe("Install status receipt fixture", () => {
     );
     await click(screen, "Stop scheduling this plan");
     await expect.poll(() => fixture.snapshot().current).toBeNull();
-    expect(screen.container.textContent).toContain("Scheduling stopped");
+    expect(screen.container.querySelector("[data-plan-badge]")?.textContent).toBe("Canceled");
+    expect(screen.container.textContent).toContain("Stopped early");
     expect(screen.container.textContent).toContain("Scheduling for this plan is closed");
     expect(fixture.snapshot().last?.laptop.operations.at(-1)?.result?.status).toBe("held");
     await click(screen, "Laptop update details");
@@ -810,19 +957,12 @@ describe("Install status receipt fixture", () => {
   it("keeps a busy refusal historical, checks it read-only, and retries only on an explicit new action", async () => {
     await using world = await setup({ refuseFirstDownload: true });
     const { screen, fixture, calls } = world;
-    const receiptAt = (phase: JonesOperationReceipt["phase"]) => {
-      const matches = () =>
-        fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase === phase;
-      if (matches()) return Promise.resolve();
-      return new Promise<void>((resolve) => {
-        const unsubscribe = fixture.onInstallPlan(() => {
-          if (matches()) {
-            unsubscribe();
-            resolve();
-          }
-        });
-      });
-    };
+    const receiptAt = (phase: JonesOperationReceipt["phase"]) =>
+      expect
+        .poll(() => fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt?.phase, {
+          timeout: RECEIPT_WAIT_MS,
+        })
+        .toBe(phase);
     await click(screen, "Edit");
     await screen.getByRole("checkbox", { name: "Include Mini" }).click();
     await click(screen, "Done");
@@ -830,7 +970,7 @@ describe("Install status receipt fixture", () => {
     await world.stageLaptop();
     await click(screen, "Install on Laptop");
     await world.commitLaptop();
-    await act(() => receiptAt("refused"));
+    await receiptAt("refused");
     await click(screen, "Mini update details");
     expect(screen.container.textContent).toContain("Download request did not start");
     expect(screen.container.textContent).toContain("Retry download");
@@ -844,12 +984,12 @@ describe("Install status receipt fixture", () => {
     const sent = () => calls.filter((call) => call.action === "fixture-host-operationStart");
     expect(sent()).toHaveLength(1);
     await click(screen, "Refresh now");
-    await act(() => world.receiptRead);
+    await expect.poll(world.hasReadReceipt, { timeout: RECEIPT_WAIT_MS }).toBe(true);
     expect(calls.filter((call) => call.action === "fixture-host-operationRead")).toHaveLength(1);
     expect(sent()).toHaveLength(1);
     expect(fixture.snapshot().current!.devices[0]!.operations).toHaveLength(1);
     await click(screen, "Retry download");
-    await act(() => receiptAt("running"));
+    await receiptAt("running");
     const operations = fixture.snapshot().current!.devices[0]!.operations;
     expect(operations).toHaveLength(2);
     expect(operations[0]!.receipt).toEqual(original.receipt);
@@ -862,7 +1002,8 @@ describe("Install status receipt fixture", () => {
     await using world = await setup();
     await world.stageLaptop();
     expect(world.fixture.snapshot().current).toBeNull();
-    expect(world.screen.container.textContent).toContain("Downloaded · ready to install");
+    expect(rowStatus(world.screen, "Laptop")).toBe("Downloaded");
+    expect(rowText(world.screen, "Laptop")).toBe("Ready to install");
     expect(
       [...world.screen.container.querySelectorAll("button")].some(
         (node) => node.textContent === "Download on Laptop",
@@ -1149,9 +1290,10 @@ describe("Install status receipt fixture", () => {
       }),
     );
     await act(() => fixture.settleHost("VPS", "held"));
-    expect(screen.container.textContent).toContain("Stop not confirmed");
-    expect(screen.container.textContent).toContain("unreaped");
-    expect(screen.container.querySelector('input[aria-label="Operation ID"]')).not.toBeNull();
+    expect(rowStatus(screen, "VPS")).toBe("Needs review");
+    expect(rowText(screen, "VPS")).toBe("Stop not confirmed");
+    expect(screen.container.textContent).not.toContain("unreaped");
+    expect(await technicalDetails(screen, "Technical details for VPS")).toContain(operationId);
     expect(screen.container.textContent).not.toContain("Retry");
     expect(visibleDone(screen)).toHaveLength(0);
     const sent = calls.filter((c) => c.action === "fixture-host-operationStart").length;
@@ -1159,7 +1301,8 @@ describe("Install status receipt fixture", () => {
     await click(screen, "Check update outcome");
     expect(calls.filter((c) => c.action === "fixture-host-operationStart")).toHaveLength(sent);
     await act(() => fixture.settleHost("VPS", "stopped"));
-    expect(screen.container.textContent).toContain("Stopped · nothing installed");
+    expect(rowStatus(screen, "VPS")).toBe("Stopped");
+    expect(rowText(screen, "VPS")).toBe("Nothing installed");
     expect(visibleDone(screen)).toHaveLength(1);
   });
 
@@ -1267,7 +1410,9 @@ describe("Install status receipt fixture", () => {
   );
 
   it("offers Retry install for a refused VPS install and reviews the same stage with a fresh ID", async () => {
-    await using world = await setup({ refuseFirstInstall: true });
+    // Cross a millisecond boundary on every read to exercise receipt timestamp ordering.
+    let now = Date.parse("2026-10-23T10:00:00.000Z");
+    await using world = await setup({ refuseFirstInstall: true, now: () => now++ });
     const { screen, fixture, controller, calls } = world;
     await click(screen, "Edit");
     await screen.getByRole("checkbox", { name: "Include VPS" }).click();
@@ -1304,6 +1449,7 @@ describe("Install status receipt fixture", () => {
     const retry = operations()!.at(-1)!;
     expect(retry.operationId).not.toBe(refused.operationId);
     expect(retry.receipt?.action).toEqual(refused.receipt?.action);
+    expect(retry.receipt!.acceptedAt).toBe(retry.receipt!.updatedAt);
     expect(calls.filter(({ action }) => action === "fixture-host-operationStart")).toHaveLength(
       startCount + 1,
     );
@@ -1612,7 +1758,8 @@ describe("Install status automatic refresh", () => {
         await act(() => timers.fire());
         await expect.poll(() => fixture.store.get().pollHealth[mini]?.failures).toBe(attempt);
       }
-      await expect.poll(() => screen.container.textContent).toContain("Can't reach · ");
+      await expect.poll(() => rowStatus(screen, "Mini")).toBe("Can't reach");
+      expect(rowText(screen, "Mini")).toMatch(/^Last heard /);
       failing = false;
       await act(() => timers.fire());
       await expect.poll(() => fixture.store.get().pollHealth[mini]?.failures).toBe(0);
@@ -1674,7 +1821,7 @@ describe("Install status automatic refresh", () => {
       expect(screen.container.textContent).not.toContain("Can't reach");
       expect(
         screen.container
-          .querySelector('[aria-label="Mini update details"] [data-liveness]')
+          .querySelector('[data-device-card="Mini"] [data-liveness]')
           ?.getAttribute("data-liveness"),
       ).toBe("live");
     } finally {
@@ -1684,11 +1831,6 @@ describe("Install status automatic refresh", () => {
 });
 
 describe("Install status step progress", () => {
-  const rowText = (screen: Screen, label: string) =>
-    screen.container
-      .querySelector(`[aria-label="${label} update details"] [data-row-text]`)
-      ?.textContent?.trim();
-
   it("shows running-source proof alongside an unconfirmed launcher until the exact outcome arrives", async () => {
     await using world = await setup();
     const { screen, fixture, calls } = world;
@@ -1718,7 +1860,8 @@ describe("Install status step progress", () => {
       "Checked VPS. Its install outcome is still unconfirmed.",
     );
     await act(() => fixture.settleHost("VPS", "committed"));
-    expect(rowText(screen, "VPS")).toBe("Updated · verified");
+    expect(rowStatus(screen, "VPS")).toBe("Updated");
+    expect(rowText(screen, "VPS")).toBe("Verified on this build");
     expect(screen.container.querySelector('[data-step-status="unconfirmed"]')).toBeNull();
   });
 
@@ -1781,9 +1924,11 @@ describe("Install status step progress", () => {
     await using world = await setup();
     const { screen, fixture } = world;
     await act(() => fixture.showcaseSourceProof());
-    expect(rowText(screen, "VPS")).toBe("Updated · running the selected source");
-    expect(rowText(screen, "Mini")).toBe("Updated · running the selected source");
-    expect(rowText(screen, "Test")).toBe("Not updated · cleanup-recovered");
+    expect(rowStatus(screen, "VPS")).toBe("Up to date");
+    expect(rowText(screen, "VPS")).toBe("Already on this build");
+    expect(rowStatus(screen, "Mini")).toBe("Up to date");
+    expect(rowStatus(screen, "Test")).toBe("Didn't update");
+    expect(rowText(screen, "Test")).toBe("Not updated");
     const test = screen.container
       .querySelector('[aria-label="Test update details"]')!
       .closest("li");
@@ -1792,8 +1937,11 @@ describe("Install status step progress", () => {
     expect(visibleDone(screen)).toHaveLength(0);
     await click(screen, "VPS update details");
     const detail = screen.container.querySelector('[aria-label="VPS update status"]')!;
-    expect(detail.textContent).toContain("This plan's attempt: Not updated · cleanup-recovered");
-    expect(detail.querySelector('input[aria-label="Operation ID"]')).not.toBeNull();
+    expect(detail.textContent).toContain("This plan's attempt: Not updated");
+    expect(detail.textContent).not.toContain("cleanup-recovered");
+    expect(await technicalDetails(screen, "Technical details for VPS")).toContain(
+      "cleanup-recovered",
+    );
     expect(detail.querySelectorAll("[data-step-status]")).toHaveLength(2);
     expect(screen.container.textContent).not.toContain("Target build is running");
   });
@@ -1804,8 +1952,10 @@ describe("Install status step progress", () => {
     await act(() => fixture.showcaseStepProgress());
     await expect.poll(() => rowText(screen, "VPS")).toMatch(/^Preparing 3 of 7 · 1:4[0-5]$/);
     expect(rowText(screen, "Mini")).toBe("Install failed at step 3 of 7");
-    expect(rowText(screen, "Test")).toMatch(/^Downloading · (6:59|7:0[0-3])$/);
-    expect(rowText(screen, "Studio")).toBe("Can't reach · last heard 18m ago");
+    expect(rowStatus(screen, "Test")).toBe("Downloading");
+    expect(rowText(screen, "Test")).toMatch(/^(6:59|7:0[0-3])$/);
+    expect(rowStatus(screen, "Studio")).toBe("Can't reach");
+    expect(rowText(screen, "Studio")).toBe("Last heard 18m ago");
     expect(screen.container.textContent).toContain("No progress for 4m");
     expect(screen.container.textContent).toContain("2 installing · 1 downloading · 0 of 4 done");
     // Only running rows mount a timer; the failed and unreachable rows do not.
@@ -1835,7 +1985,8 @@ describe("Install status step progress", () => {
     expect(first).toMatch(/^1:4[0-5]$/);
     await expect.poll(timer, { timeout: 4_000 }).not.toBe(first);
     expect(detail.textContent).toMatch(/Last heard \d+s ago/);
-    expect(detail.querySelector('input[aria-label="Operation ID"]')).not.toBeNull();
+    expect(detail.querySelector('input[aria-label="Operation ID"]')).toBeNull();
+    expect(await technicalDetails(screen, "Technical details for VPS")).toContain("Operation ID");
     expect(detail.textContent).toContain("Refresh now");
 
     await click(screen, "Mini");
@@ -1846,5 +1997,196 @@ describe("Install status step progress", () => {
     expect(failedStep.textContent).toContain("Check startup readiness");
     expect(failedStep.textContent).toContain("did not report ready within 60 seconds");
     expect(failed.querySelectorAll("[data-elapsed]")).toHaveLength(0);
+  });
+});
+
+/** The sidebar panel beside a main area that shows the full page on its route. */
+function RoutedInstallStatus({ store }: { readonly store: InstallStatusStore }) {
+  const pathname = useLocation({ select: (location) => location.pathname });
+  return (
+    <>
+      <div data-sidebar-slot>
+        <InstallStatusSidebar store={store} />
+      </div>
+      {pathname === INSTALL_STATUS_PATH ? (
+        <InstallStatusPage store={store} />
+      ) : (
+        <p data-thread-view>{pathname}</p>
+      )}
+    </>
+  );
+}
+
+/** Stops scheduling a running plan, leaving it as the canceled last update and in Recovery history. */
+async function stopIntoRecoveryHistory(world: Awaited<ReturnType<typeof setup>>) {
+  const { screen, fixture } = world;
+  await click(screen, "Download on Laptop");
+  await expect
+    .poll(() => fixture.snapshot().current?.laptop.operations.at(-1)?.result?.status)
+    .toBe("running");
+  const first = fixture.snapshot().current!;
+  await act(() => {
+    fixture.showcaseRecoveryHistory();
+  });
+  await click(screen, "Stop scheduling this plan");
+  await expect.poll(() => fixture.store.get().historyPlanId).toBe(first.planId);
+  await expect.poll(() => fixture.snapshot().recoveryHistory?.[0]?.planId).toBe(first.planId);
+  return first;
+}
+
+describe("Install status full page", () => {
+  it("expands from the compact panel, shows every plan view and returns to the thread", async () => {
+    await using world = await setup({
+      recoveryHistory: true,
+      route: "/environment-1/thread-1",
+      ui: (store) => <RoutedInstallStatus store={store} />,
+    });
+    const { screen, fixture } = world;
+    const stopTracking = startMainAppLocationTracking(screen.router!);
+    try {
+      await stopIntoRecoveryHistory(world);
+
+      const expand = screen.getByRole("button", { name: "Open Install status full view" });
+      await expect.element(expand).toBeVisible();
+      await expand.click();
+      await expect.poll(() => screen.router!.state.location.pathname).toBe(INSTALL_STATUS_PATH);
+      // The compact panel steps aside, so only one Install status view is mounted.
+      expect(screen.container.querySelectorAll("[data-install-expand]")).toHaveLength(0);
+      const pageView = screen.container.querySelector("[data-install-status-page]")!;
+      await expect
+        .element(screen.getByRole("heading", { level: 1, name: "Install status" }))
+        .toBeVisible();
+
+      const plans = screen.getByRole("navigation", { name: "Update plans" });
+      await expect.element(plans.getByRole("button", { name: /Last update/ })).toBeVisible();
+      await expect.element(plans).toHaveTextContent("Available updateLast updateCanceled");
+      const recovery = pageView.querySelector("details")!;
+      expect(recovery.open).toBe(true);
+      expect(recovery.textContent).toContain("Recovery history");
+      expect(recovery.textContent).toMatch(/needs review on Laptop, VPS, Mini, Test/);
+
+      // Last update and Recovery history each select their plan in the page view.
+      const entryPlan = fixture.snapshot().recoveryHistory![0]!.planId;
+      await screen.getByRole("button", { name: /^Recovery for / }).click();
+      await expect.poll(() => fixture.store.get().historyPlanId).toBe(entryPlan);
+      await plans.getByRole("button", { name: /Last update/ }).click();
+      await expect.poll(() => fixture.store.get().showLast).toBe(true);
+
+      await screen.getByRole("button", { name: "Back to thread" }).click();
+      await expect
+        .poll(() => screen.router!.state.location.pathname)
+        .toBe("/environment-1/thread-1");
+      await expect
+        .element(screen.getByRole("button", { name: "Open Install status full view" }))
+        .toBeVisible();
+    } finally {
+      stopTracking();
+    }
+  });
+
+  it("jumps from a held device straight to its Recovery history plan with its details open", async () => {
+    await using world = await setup({ recoveryHistory: true });
+    const { screen, fixture } = world;
+    const first = await stopIntoRecoveryHistory(world);
+    await act(() => fixture.store.open());
+    const vps = FIXTURE_HOSTS[0]!;
+    await expect.poll(() => rowStatus(screen, "VPS")).toBe("Needs review");
+    expect(rowText(screen, "VPS")).toBe(
+      "Review an older update in Recovery history before joining",
+    );
+
+    await screen.getByRole("button", { name: "Review VPS in Recovery history" }).click();
+    expect(fixture.store.get()).toMatchObject({
+      showLast: true,
+      historyPlanId: first.planId,
+      focusEnvironmentId: vps.environmentId,
+    });
+    await expect
+      .element(screen.getByRole("button", { name: "Technical details for VPS" }))
+      .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "VPS update details" }))
+      .toHaveAttribute("aria-expanded", "true");
+
+    // One framed card: the name appears once, with its details button and badge on that line.
+    const card = screen.container.querySelector('[data-device-card="VPS"][data-device-detail]')!;
+    const heading = card.querySelectorAll("[data-detail-heading]");
+    expect(heading).toHaveLength(1);
+    expect(heading[0]!.textContent).toBe("VPSNeeds review");
+    expect(heading[0]!.querySelector('[aria-label="Technical details for VPS"]')).not.toBeNull();
+    // Why it needs review sits in a warning callout; what each action does sits in the help box.
+    const callout = card.querySelector('[data-callout="warning"]')!;
+    expect(callout.textContent).toContain("void it so a delayed copy can never apply later");
+    expect(card.querySelector("[data-detail-actions]")?.textContent).toContain("Void old setup");
+    const help = card.querySelector("[data-recovery-help]")!.textContent;
+    expect(help).toContain("Check setup status asks the device whether that old setup ever ran");
+    expect(help).toContain("Void old setup tells the device to reject that old");
+    expect(card.textContent).not.toMatch(/fenc/i);
+  });
+
+  it("gives the compact summary its own line so the header never clips it", async () => {
+    await using world = await setup({ recoveryHistory: true });
+    const { screen } = world;
+    await stopIntoRecoveryHistory(world);
+    const summary = screen.container.querySelector<HTMLElement>(
+      "[data-install-header] [data-install-summary]",
+    )!;
+    expect(summary.textContent).toBe("Stopped early · 4 need review");
+    const title = screen.container.querySelector("[data-install-title]")!.getBoundingClientRect();
+    expect(summary.getBoundingClientRect().top).toBeGreaterThanOrEqual(title.bottom);
+    expect(summary.scrollWidth).toBeLessThanOrEqual(summary.clientWidth);
+    // Each Recovery history entry carries its own status badge.
+    const entry = screen.container.querySelector("[data-recovery-entry]")!;
+    expect(entry.querySelector("[data-tone]")?.textContent).toBe("Needs review");
+  });
+});
+
+describe("Install status technical details", () => {
+  it("keeps operation IDs out of the status view and copies them by pointer and keyboard", async () => {
+    await using world = await setup();
+    const { screen, fixture } = world;
+    await click(screen, "Download on Laptop");
+    await expect
+      .poll(() => fixture.snapshot().current?.laptop.operations.at(-1)?.result?.status)
+      .toBe("running");
+    const operationId = fixture.snapshot().current!.laptop.operations.at(-1)!.operationId;
+    await click(screen, "Laptop update details");
+    expect(screen.container.textContent).not.toContain(operationId);
+
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    try {
+      const trigger = screen.getByRole("button", { name: "Technical details for Laptop" });
+      (trigger.element() as HTMLElement).focus();
+      await userEvent.keyboard("{Enter}");
+      const selector =
+        '[data-install-technical-details][aria-label="Technical details for Laptop"]';
+      await expect.poll(() => document.querySelector(selector)).not.toBeNull();
+      const details = document.querySelector(selector)!;
+      expect(details.textContent).toContain(operationId);
+      expect(details.textContent).toContain(source);
+
+      const copy = details.parentElement!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Copy Operation ID"]',
+      )!;
+      copy.focus();
+      await userEvent.keyboard("{Enter}");
+      await expect.poll(() => writeText.mock.calls.at(-1)?.[0]).toBe(operationId);
+      await expect.poll(() => copy.dataset.copied).toBe("true");
+
+      const copyTarget = details.parentElement!.querySelector<HTMLButtonElement>(
+        'button[aria-label="Copy Target source"]',
+      )!;
+      await userEvent.click(copyTarget);
+      await expect.poll(() => writeText.mock.calls.at(-1)?.[0]).toBe(source);
+
+      await userEvent.keyboard("{Escape}");
+      await expect.poll(() => document.querySelector(selector)).toBeNull();
+      // Escape closes only the popover; the panel and Laptop details stay open.
+      await expect
+        .element(screen.getByRole("button", { name: "Technical details for Laptop" }))
+        .toBeVisible();
+    } finally {
+      writeText.mockRestore();
+    }
   });
 });

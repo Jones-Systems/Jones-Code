@@ -1,0 +1,22 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "claude-limit-notice",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/provider/claudeLimitNotice.ts",
+    "apps/server/src/jones/provider/claudeLimitNotice.test.ts",
+    "packages/client-runtime/src/jones/providerLimitNotice.ts",
+    "packages/client-runtime/src/jones/providerLimitNotice.test.ts"
+  ],
+  "hookPaths": ["packages/client-runtime/src/state/threadExecution.ts"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.ts",
+      "to": "apps/server/src/jones/provider/claudeLimitNotice.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/state/threadExecution.ts",
+      "to": "packages/client-runtime/src/jones/providerLimitNotice.ts"
+    }
+  ]
+}

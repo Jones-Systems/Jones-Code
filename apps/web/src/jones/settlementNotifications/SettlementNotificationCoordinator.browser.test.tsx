@@ -8,8 +8,15 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  type ScopedThreadRef,
+  type OrchestrationV2ThreadLinkMetadata,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
+import {
+  personalThreadKey,
+  type PersonalWorkstreamView,
+} from "@t3tools/client-runtime/jones/workstreams/personal";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { RegistryContext } from "@effect/atom-react";
 import {
   createSettlementNotificationController,
@@ -21,17 +28,33 @@ import { Atom, AsyncResult } from "effect/reactivity";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import type { EnvironmentShellState } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentProject,
+  EnvironmentShellState,
+} from "@t3tools/client-runtime/state/shell";
 import { createLocalStorageSettlementStore, SETTLEMENT_STORAGE_PREFIX } from "./localStorageStore";
+
+type FamilyResult = ReturnType<
+  ReturnType<typeof import("../../state/threads").threadFamilies.familyAtom>["read"]
+>;
 
 const state = vi.hoisted(() => ({
   controller: null as ReturnType<typeof createSettlementNotificationController> | null,
   navigate: vi.fn(),
+  focusWorkstream: vi.fn(),
+  route: null as ScopedThreadRef | null,
+  workstreams: [] as PersonalWorkstreamView[],
+  assignments: new Map<string, string>(),
+  projects: new Map<ProjectId, EnvironmentProject>(),
+  threadShells: new Map<
+    string,
+    Pick<OrchestrationV2ThreadShell, "projectId" | "worktreePath" | "title">
+  >(),
+  threadMetadata: {} as Record<string, OrchestrationV2ThreadLinkMetadata>,
+  lookupMetadata: vi.fn(),
   environmentIds: [] as EnvironmentId[],
   shellAtom: null as Atom.Atom<EnvironmentShellState> | null,
-  familyAtom: null as Atom.Atom<
-    AsyncResult.AsyncResult<import("@t3tools/contracts").OrchestrationV2ThreadFamily, unknown>
-  > | null,
+  familyAtom: null as Atom.Atom<FamilyResult> | null,
   resolveOrigins:
     vi.fn<
       (arrivals: readonly SettlementArrival[]) => Promise<readonly SettlementOriginDetails[] | null>
@@ -40,27 +63,88 @@ const state = vi.hoisted(() => ({
 vi.mock(import("./controller"), () => ({
   getSettlementNotificationController: () => state.controller!,
 }));
-vi.mock(
-  import("../../state/environments"),
-  () => ({ useEnvironmentIds: () => state.environmentIds }) as never,
-);
-vi.mock(
-  import("../../state/shell"),
-  () =>
-    ({
-      environmentShell: { stateValueAtom: () => state.shellAtom! },
-    }) as never,
-);
-vi.mock(
-  import("../../state/threads"),
-  () => ({ threadFamilies: { familyAtom: () => state.familyAtom! } }) as never,
-);
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironmentIds: () => state.environmentIds,
+}));
+vi.mock(import("../../state/shell"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    environmentShell: { ...actual.environmentShell, stateValueAtom: () => state.shellAtom! },
+  };
+});
+vi.mock(import("../../state/threads"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    environmentThreadShells: {
+      ...actual.environmentThreadShells,
+      threadShellAtom: ({ threadId }) =>
+        Atom.make(state.threadShells.get(threadId) ?? null) as never,
+    },
+    threadFamilies: { ...actual.threadFamilies, familyAtom: () => state.familyAtom! },
+  };
+});
+vi.mock(import("../../state/entities"), async (original) => ({
+  ...(await original()),
+  useProject: (ref) => (ref ? (state.projects.get(ref.projectId) ?? null) : null),
+}));
+vi.mock(import("../../state/orchestration"), async (original) => {
+  const actual = await original();
+  const metadata = Atom.family((key: string) =>
+    Atom.make(
+      AsyncResult.success(
+        Object.fromEntries(
+          (JSON.parse(key) as string[]).flatMap((id) =>
+            state.threadMetadata[id] ? [[id, state.threadMetadata[id]]] : [],
+          ),
+        ),
+      ),
+    ),
+  );
+  return {
+    ...actual,
+    orchestrationEnvironment: {
+      ...actual.orchestrationEnvironment,
+      threadLinkMetadata: (request) => {
+        state.lookupMetadata(request);
+        return metadata(JSON.stringify(request.input.threadIds));
+      },
+    },
+  };
+});
+vi.mock(import("../../state/workstreamsPersonal"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    usePersonalWorkstreams: () => ({
+      controller: actual.personalWorkstreamsController,
+      state: {
+        workstreams: state.workstreams,
+        environments: [],
+        assignmentsByThreadKey: new Map(
+          [...state.assignments].map(([key, workstreamId]) => [
+            key,
+            { threadId: ThreadId.make("a"), workstreamId, revision: 1, updatedAt: workstreamTime },
+          ]),
+        ),
+        pendingThreadKeys: new Set(),
+        canCreate: false,
+      },
+    }),
+  };
+});
+vi.mock(import("../workstreams/workstreamSidebarFocus"), async (original) => ({
+  ...(await original()),
+  requestWorkstreamSidebarFocus: state.focusWorkstream,
+}));
 vi.mock(import("./resolveOrigins"), () => ({
   resolveSettlementOrigins: (_environmentId, arrivals) => state.resolveOrigins(arrivals),
 }));
 vi.mock(import("../../hooks/useThreadRouteTarget"), () => ({
   useThreadRouteTarget: () => null,
-  useThreadRouteRef: () => null,
+  useThreadRouteRef: () => state.route,
 }));
 vi.mock("@tanstack/react-router", async (original) => ({
   ...(await original<typeof import("@tanstack/react-router")>()),
@@ -69,8 +153,10 @@ vi.mock("@tanstack/react-router", async (original) => ({
 
 import { SettlementNotificationCoordinator } from "./SettlementNotificationCoordinator";
 import { toastManager, ToastProvider } from "../../components/ui/toast";
+import { selectActiveRightPanelSurface, useRightPanelStore } from "../../rightPanelStore";
 
 const env = EnvironmentId.make("settlement-test-environment");
+const workstreamTime = "2026-12-06T12:00:00.000Z";
 
 function thread(
   id: string,
@@ -227,6 +313,14 @@ async function setupTest(): Promise<AsyncDisposable> {
     storage = new MemoryStorage();
     events = new EventTarget();
     state.navigate.mockReset();
+    state.focusWorkstream.mockReset();
+    state.lookupMetadata.mockReset();
+    state.route = null;
+    state.workstreams = [];
+    state.assignments.clear();
+    state.projects.clear();
+    state.threadShells.clear();
+    state.threadMetadata = {};
     state.environmentIds = [];
     state.shellAtom = null;
     state.familyAtom = Atom.make(AsyncResult.initial());
@@ -236,7 +330,7 @@ async function setupTest(): Promise<AsyncDisposable> {
     state.controller = createSettlementNotificationController({ store });
     ownedContainer = container = document.createElement("div");
     document.body.append(container);
-    root = await renderTest(null, { container: container, router: false });
+    root = await renderTest(null, { container });
     initialized = true;
     mounted = false;
 
@@ -256,9 +350,7 @@ describe("persistent settlement notification", () => {
     state.controller = createSettlementNotificationController({ store });
     state.environmentIds = [env];
     state.shellAtom = Atom.make(shell(2, []));
-    const familyAtom = Atom.make<
-      AsyncResult.AsyncResult<import("@t3tools/contracts").OrchestrationV2ThreadFamily, unknown>
-    >(AsyncResult.initial());
+    const familyAtom = Atom.make<FamilyResult>(AsyncResult.initial());
     state.familyAtom = familyAtom;
     await render();
     await act(async () => {
@@ -419,7 +511,7 @@ describe("persistent settlement notification", () => {
     await act(async () => root.unmount());
     mounted = false;
     state.controller = createSettlementNotificationController({ store });
-    root = await renderTest(null, { container: container, router: false });
+    root = await renderTest(null, { container });
     await render();
     await act(async () => {
       await state.controller!.flush();
@@ -515,42 +607,81 @@ describe("persistent settlement notification", () => {
     );
   });
 
-  it.each([375, 1280])(
-    "expands a single remaining-work preview into readable text at %ipx",
-    async (width) => {
+  it.each([
+    { aggregate: false, width: 375, height: 540 },
+    { aggregate: true, width: 375, height: 540 },
+    { aggregate: false, width: 1280, height: 800 },
+    { aggregate: true, width: 1280, height: 800 },
+  ])(
+    "fits and wraps notes at $width × $height (aggregate $aggregate)",
+    async ({ aggregate, width, height }) => {
       await using _fixture = await setupTest();
-      await page.viewport(width, 800);
+      await page.viewport(width, height);
       storage.clear();
       const note = "Read the complete remaining project work, including the final detail. ".repeat(
         20,
       );
-      await publish([{ ...entry("a"), projectRemaining: [note] }]);
+      await publish([
+        {
+          ...entry("a"),
+          projectRemaining: [note, ...Array.from({ length: 32 }, (_, i) => `Task ${i + 1}`)],
+        },
+        ...(aggregate ? [entry("b")] : []),
+      ]);
       await render();
-      const item = () =>
-        document.querySelector<HTMLElement>('[data-slot="settlement-remaining-item"]')!;
-      const lineHeight = Number.parseFloat(getComputedStyle(item()).lineHeight);
-      expect(item().scrollWidth).toBeGreaterThan(item().clientWidth);
-      await act(async () => item().click());
-      expect(item().getBoundingClientRect().height).toBeGreaterThan(lineHeight);
-      expect(item().scrollWidth).toBeLessThanOrEqual(item().clientWidth + 1);
-      expect(item().textContent).toBe(note);
-      expect(button("Collapse remaining work for Thread a").getAttribute("aria-expanded")).toBe(
-        "true",
+      if (aggregate) await act(async () => button("Show settled threads").click());
+
+      const list = button("Thread a").closest<HTMLElement>('[data-slot="toast-expandable-panel"]')!;
+      const item = list.querySelector<HTMLElement>('[data-slot="settlement-remaining-item"]')!;
+      const headerOffset = Number.parseFloat(
+        getComputedStyle(list).getPropertyValue("--toast-header-offset"),
       );
-      button("Collapse remaining work for Thread a").focus();
+      const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+      expect(list.clientHeight).toBeCloseTo(
+        Math.min(30 * rem, height - headerOffset - 10 * rem),
+        0,
+      );
+      expect(list.scrollHeight).toBeGreaterThan(list.clientHeight);
+      expect(item.clientHeight).toBeGreaterThan(
+        Number.parseFloat(getComputedStyle(item).lineHeight),
+      );
+      expect(item.scrollWidth).toBeLessThanOrEqual(item.clientWidth + 1);
+      expect(item.textContent?.trim()).toBe(note.trim());
+
+      const toast = list.closest<HTMLElement>('[data-slot="toast-viewport"] [data-position]')!;
+      expect(toast.getBoundingClientRect().width).toBeCloseTo(width === 1280 ? 720 : 343, 0);
+      await act(async () => item.click());
+      expect(list.textContent).not.toContain("Task 32");
+      expect(list.clientHeight).toBeLessThan(160);
+      button("Show remaining work for Thread a").focus();
       await userEvent.keyboard("{Enter}");
-      expect(item().getBoundingClientRect().height).toBeCloseTo(lineHeight, 0);
+      expect(list.textContent).toContain("Task 32");
       await userEvent.keyboard(" ");
-      expect(item().getBoundingClientRect().height).toBeGreaterThan(lineHeight);
-      await act(async () => button("Thread a").click());
-      expect(state.navigate).toHaveBeenCalledWith({
-        to: "/$environmentId/$threadId",
-        params: { environmentId: "env-a", threadId: "a" },
-      });
-      expect(item().getBoundingClientRect().height).toBeGreaterThan(lineHeight);
-      expect(notices()).toHaveLength(1);
+      expect(list.textContent).not.toContain("Task 32");
     },
   );
+
+  it("keeps the standard height limit for expandable error toasts", async () => {
+    await using _fixture = await setupTest();
+    await page.viewport(1280, 800);
+    await render();
+    await act(async () => {
+      toastManager.add({
+        type: "error",
+        title: "Synthetic error",
+        timeout: 0,
+        data: { expandableContent: <div style={{ height: 500 }}>Error details</div> },
+      });
+    });
+    try {
+      await act(async () => button("Show details").click());
+      const panel = document.querySelector<HTMLElement>('[data-slot="toast-expandable-panel"]')!;
+      expect(panel.clientHeight).toBe(160);
+      expect(panel.scrollHeight).toBe(500);
+    } finally {
+      await act(async () => toastManager.close());
+    }
+  });
 
   it("keeps row collapse through navigation, aggregate updates and panel reopening", async () => {
     await using _fixture = await setupTest();
@@ -569,10 +700,9 @@ describe("persistent settlement notification", () => {
     expect(row().textContent).toContain("First task");
     selection.removeAllRanges();
     await act(async () => row().click());
-    expect(row().textContent).toContain("First task");
+    expect(row().textContent).not.toContain("First task");
     await publish([{ ...entry("b"), projectRemaining: ["Second task"] }]);
     await act(async () => button("Show settled threads").click());
-    await act(async () => row().click());
     expect(row().textContent).not.toContain("First task");
     expect(document.body.textContent).toContain("Second task");
     await act(async () => button("Hide settled threads").click());
@@ -610,45 +740,149 @@ describe("persistent settlement notification", () => {
     expect(document.body.textContent).toContain("Second task");
   });
 
-  it.each([375, 1280])(
-    "fits aggregate width and truncates full remaining text at %ipx",
-    async (width) => {
+  it("resolves project icons from thread shells and one metadata batch, and focuses saved Workstreams", async () => {
+    await using _fixture = await setupTest();
+    await page.viewport(1280, 800);
+    const a = { ...entry("a"), projectRemaining: ["First task"] };
+    const b = entry("b");
+    const c = entry("c");
+    const projectId = ProjectId.make("settlement-project");
+    state.projects.set(projectId, {
+      id: projectId,
+      environmentId: a.environmentId,
+      title: "Sample project",
+      workspaceRoot: "/workspace",
+      defaultModelSelection: null,
+      projectIcon: { kind: "monogram", color: "blue", text: "SP" },
+      scripts: [],
+      createdAt: workstreamTime,
+      updatedAt: workstreamTime,
+    });
+    state.threadShells.set(a.threadId, { projectId, title: a.title, worktreePath: null });
+    state.threadMetadata[b.threadId] = { title: b.title, projectId };
+    state.workstreams = [
+      {
+        id: "saved-workstream",
+        name: "Saved Workstream",
+        lifecycle: "completed",
+        color: "#338855",
+        orderKey: "b",
+        createdAt: workstreamTime,
+        updatedAt: workstreamTime,
+      },
+    ];
+    state.assignments.set(
+      personalThreadKey({ environmentId: a.environmentId, id: a.threadId }),
+      "saved-workstream",
+    );
+    storage.clear();
+    await publish([a, b, c]);
+    await render();
+    await act(async () => button("Show settled threads").click());
+    const icon = (title: string) => button(title).previousElementSibling!;
+    expect(icon(a.title).querySelector('[data-slot="project-monogram"]')?.textContent).toBe("SP");
+    expect(icon(b.title).querySelector('[data-slot="project-monogram"]')?.textContent).toBe("SP");
+    expect(icon(c.title).querySelector("svg.lucide-folder-code")).not.toBeNull();
+    expect(state.lookupMetadata).toHaveBeenCalledWith({
+      environmentId: b.environmentId,
+      input: { threadIds: [b.threadId, c.threadId] },
+    });
+    expect(
+      state.lookupMetadata.mock.calls.every(
+        ([request]) => request.input.threadIds.join(",") === "b,c",
+      ),
+    ).toBe(true);
+
+    const workstream = button("Focus workstream Saved Workstream in sidebar");
+    const chevron = button("Hide remaining work for Thread a");
+    expect(workstream.getBoundingClientRect().left).toBeGreaterThan(
+      button(a.title).getBoundingClientRect().right,
+    );
+    expect(workstream.nextElementSibling).toBe(chevron);
+    expect(chevron.getBoundingClientRect().right).toBeCloseTo(
+      button(a.title).parentElement!.getBoundingClientRect().right,
+      0,
+    );
+    expect(button(c.title).parentElement!.querySelectorAll("button")).toHaveLength(1);
+    await act(async () => workstream.click());
+    expect(state.focusWorkstream).toHaveBeenCalledExactlyOnceWith("saved-workstream");
+    expect(chevron.getAttribute("aria-expanded")).toBe("true");
+    expect(state.navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "opens Markdown file chips without collapsing and navigates only if needed (already on thread %s)",
+    async (alreadyOnThread) => {
       await using _fixture = await setupTest();
-      await page.viewport(width, 800);
+      const a = entry(alreadyOnThread ? "same-route-file" : "cross-route-file");
+      const ref = { environmentId: a.environmentId, threadId: a.threadId };
+      const related = { ...ref, threadId: ThreadId.make("related-thread") };
+      const projectId = ProjectId.make("settlement-project");
+      state.threadShells.set(a.threadId, { projectId, title: a.title, worktreePath: "/worktree" });
+      state.threadShells.set(related.threadId, {
+        projectId,
+        title: "Related thread",
+        worktreePath: null,
+      });
+      state.route = alreadyOnThread ? ref : { ...ref, threadId: ThreadId.make("other-thread") };
+      const panelBefore = useRightPanelStore.getState().byThreadKey;
       storage.clear();
-      await publish([entry("a"), entry("b")]);
-      await render();
-      const toast = () =>
-        document.querySelector<HTMLElement>('[data-slot="toast-close"]')!.parentElement!
-          .parentElement!;
-      const initialWidth = toast().getBoundingClientRect().width;
-      await act(async () => button("Show settled threads").click());
-      expect(toast().getBoundingClientRect().width).toBeCloseTo(initialWidth, 0);
       await publish([
-        { ...entry("medium"), title: "Medium length settled thread title with several words here" },
+        {
+          ...a,
+          projectRemaining: [
+            "**Next:** Use `--mode` and [read the guide](https://example.test/guide).",
+            "Check [view source](/worktree/view.md:9). Review <script> literally.",
+            `Follow up in ${formatThreadLink(related, "Related thread")}.`,
+          ],
+        },
       ]);
-      const mediumWidth = toast().getBoundingClientRect().width;
-      if (width === 1280) {
-        expect(mediumWidth).toBeGreaterThan(initialWidth);
-        expect(mediumWidth).toBeLessThan(720);
+      try {
+        await render();
+        const row = button(a.title).closest<HTMLElement>('[data-slot="settlement-row"]')!;
+        const chevron = button(`Hide remaining work for ${a.title}`);
+        const guide = row.querySelector<HTMLAnchorElement>('a[href="https://example.test/guide"]')!;
+        expect(row.querySelector("strong")?.textContent).toBe("Next:");
+        expect(row.querySelector("code")?.textContent).toBe("--mode");
+        expect(row.textContent).toContain("<script>");
+        expect(row.querySelector("script")).toBeNull();
+        guide.addEventListener("click", (event) => event.preventDefault(), { once: true });
+        await act(async () => guide.click());
+        expect(chevron.getAttribute("aria-expanded")).toBe("true");
+        expect(state.navigate).not.toHaveBeenCalled();
+        const threadLink = row.querySelector<HTMLAnchorElement>(
+          'a[aria-label="Thread, Related thread"]',
+        )!;
+        expect(threadLink).not.toBeNull();
+        threadLink.addEventListener("click", (event) => event.preventDefault(), { once: true });
+        await act(async () => threadLink.click());
+        expect(chevron.getAttribute("aria-expanded")).toBe("true");
+
+        const file = row.querySelector<HTMLAnchorElement>(
+          'a.chat-markdown-file-link[href*="view.md"]',
+        )!;
+        expect(file).not.toBeNull();
+        await act(async () => file.click());
+        await expect
+          .poll(() => selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, ref))
+          .toMatchObject({ kind: "file", relativePath: "view.md", revealLine: 9 });
+        expect(chevron.getAttribute("aria-expanded")).toBe("true");
+        if (alreadyOnThread) expect(state.navigate).not.toHaveBeenCalled();
+        else
+          expect(state.navigate).toHaveBeenCalledExactlyOnceWith({
+            to: "/$environmentId/$threadId",
+            params: ref,
+          });
+
+        await act(async () => button(a.title).click());
+        expect(chevron.getAttribute("aria-expanded")).toBe("true");
+        expect(state.navigate).toHaveBeenLastCalledWith({
+          to: "/$environmentId/$threadId",
+          params: ref,
+        });
+      } finally {
+        useRightPanelStore.setState({ byThreadKey: panelBefore });
       }
-      const note = "Full remaining work detail ".repeat(60);
-      await publish([{ ...entry("long"), title: "x".repeat(200), projectRemaining: [note] }]);
-      const span = document.querySelector<HTMLElement>('[data-slot="settlement-remaining-item"]')!;
-      expect(span.textContent).toBe(note);
-      await userEvent.hover(span);
-      await expect
-        .poll(() => document.querySelector('[data-slot="tooltip-popup"]')?.textContent)
-        .toBe(note);
-      await userEvent.unhover(span);
-      expect(span.scrollWidth).toBeGreaterThan(span.clientWidth);
-      expect(span.getBoundingClientRect().height).toBeCloseTo(
-        Number.parseFloat(getComputedStyle(span).lineHeight),
-        0,
-      );
-      expect(toast().getBoundingClientRect().width).toBeCloseTo(width === 1280 ? 720 : 343, 0);
-      await act(async () => button("Hide settled threads").click());
-      expect(toast().getBoundingClientRect().width).toBeCloseTo(initialWidth, 0);
     },
   );
 
@@ -707,7 +941,7 @@ describe("persistent settlement notification", () => {
     await act(async () => root.unmount());
     mounted = false;
     state.controller = createSettlementNotificationController({ store: other });
-    root = await renderTest(null, { container: container, router: false });
+    root = await renderTest(null, { container });
     await render();
     await expect.poll(() => document.body.textContent).toContain("Thread b");
     expect(document.body.textContent).not.toContain("Thread a");
@@ -729,7 +963,7 @@ describe("persistent settlement notification", () => {
     await render();
     await act(async () => root.unmount());
     mounted = false;
-    root = await renderTest(null, { container: container, router: false });
+    root = await renderTest(null, { container });
     await render();
     expect(button("Thread a")).toBeTruthy();
     await publish([], [entry("a").id]);
@@ -783,7 +1017,7 @@ describe("persistent settlement notification", () => {
     await act(async () => root.unmount());
     mounted = false;
     state.controller = createSettlementNotificationController({ store });
-    root = await renderTest(null, { container: container, router: false });
+    root = await renderTest(null, { container });
     await render();
     await expect.poll(() => notices().length).toBe(1);
     expect(button("agent")).toBeTruthy();

@@ -15,6 +15,7 @@ const LINUX_GATES = {
 const NATIVE_GATES = {
   mobile_native_static_analysis: "mobile",
   native_enrollment_qualification_macos: "enrollment",
+  jones_darwin_server_tests: "darwin_server",
 };
 const REQUIRED_JOBS = [
   "lint",

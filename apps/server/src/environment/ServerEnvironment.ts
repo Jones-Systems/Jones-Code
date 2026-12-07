@@ -1,3 +1,9 @@
+import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
+import {
+  WORKSPACE_FETCH_VERSION,
+  WORKSPACE_INSPECTION_VERSION,
+} from "@t3tools/contracts/jones/workspaceInspection";
+import { WORKTREE_PUBLISH_VERSION } from "@t3tools/contracts/jones/worktreePublish";
 import { THREAD_MONITOR_GUARDED_SETTLE_CAPABILITY } from "@t3tools/contracts/jones/guardedThreadSettlement";
 import { LINKED_THREADS_CAPABILITY } from "@t3tools/contracts/jones/linkedThreadsCapability";
 import { THREAD_ATTENTION_CAPABILITY } from "@t3tools/contracts/jones/threadAttention";
@@ -241,11 +247,20 @@ export const make = Effect.gen(function* () {
       queueDispatch: QUEUE_DISPATCH_CAPABILITY,
       threadAttention: THREAD_ATTENTION_CAPABILITY,
       linkedThreads: LINKED_THREADS_CAPABILITY,
+      workspaceInspectionVersion: WORKSPACE_INSPECTION_VERSION,
+      workspaceFetchVersion: WORKSPACE_FETCH_VERSION,
+      worktreePublishVersion: WORKTREE_PUBLISH_VERSION,
       repoFreshness: true,
+      repoFreshnessHealth: true,
       workQueueMetadata: true,
+      dispatcherSlotVersion: DISPATCHER_SLOT_VERSION,
+      supportsDestructiveGuardHolds: true,
+      supportsAttentionInbox: true,
+      supportsIngressProvenance: true,
       workstreamsPersonal: { version: 1 },
       workstreamsPersonalFleet: { version: 1 },
       workstreamsPersonalHttp: { version: 1 },
+      voiceReview: { version: 1 },
       settlementOrigins: SETTLEMENT_ORIGINS_CAPABILITY,
       // Startup refuses to serve until Jones migrations, including the restore table, have run.
       settlementRestore: SETTLEMENT_RESTORE_CAPABILITY,
@@ -299,11 +314,13 @@ export const make = Effect.gen(function* () {
       usageLimitSources: true,
       providerWorkspaceSnapshotsOnDemand: true,
       modelCatalogRefresh: true,
+      accountAutoRouting: true,
       usagePriceOverrides: true,
       usageModelAliases: true,
       threadPinning: true,
       threadPinReorder: true,
       threadActiveReorder: true,
+      threadActiveReorderExpectedPosition: true,
       workMode: true,
       threadAutoSettleOptOut: true,
       threadProjectFromScratch: true,
@@ -318,6 +335,7 @@ export const make = Effect.gen(function* () {
       queuedToolBoundaryDelivery: true,
       queuedRunStart: true,
       threadStop: true,
+      threadWorkspaceMoves: true,
       ...(hostPlatform === "win32" ? {} : { localServerStop: true }),
       deviceDisplayName: true,
       environmentIcon: true,

@@ -25,6 +25,8 @@ import {
 } from "@t3tools/shared/cliRelease";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as HttpObservability from "@t3tools/shared/httpObservability";
+
 import { windowsPowerShellPath } from "@t3tools/shared/windowsSystem";
 
 import * as JonesArtifact from "../jones/hostService/artifactVerification.ts";
@@ -366,6 +368,8 @@ const fetchReleaseAsset = Effect.fn("cloud.pinned_runtime.fetch_release_asset")(
           cause,
         }),
     ),
+    // A mirror's query can sign the download under any name, such as a token or signature.
+    HttpObservability.redactingEveryUrlParam,
   );
 });
 

@@ -1,13 +1,11 @@
-import { isTransportConnectionErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg } from "gt-react-native";
 import { m } from "../i18n/messages";
 import {
   clampFileAttachmentUploadBytes,
   fileAttachmentTooLargeMessage,
 } from "@t3tools/client-runtime/state/attachments";
-import type { EnvironmentShellStatus } from "@t3tools/client-runtime/state/shell";
-import type { ThreadFamilyRead } from "@t3tools/client-runtime/state/threads";
 import {
+  AccountRouting,
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   EnvironmentId,
@@ -28,13 +26,28 @@ import {
   type ServerProvider,
   type ServerProviderModel,
 } from "@t3tools/contracts";
+import {
+  shouldRetryThreadOutboxDelivery,
+  type ThreadOutboxDeliveryAction,
+} from "@t3tools/client-runtime/state/thread-outbox";
 import * as Schema from "effect/Schema";
 
+import {
+  AUTO_ROUTING_OUTBOX_VERSION,
+  preparedUsesAutomaticAccounts,
+} from "../jones/accountRouting/outbox";
 import { resolveQueuedModelSelection } from "../jones/threadConfiguration/modelSelection";
 import {
   QueuedThreadIssuance,
   queuedThreadTurnMatches,
 } from "../jones/threadConfiguration/outboxDeliveryContract";
+export {
+  resolveThreadOutboxDeliveryAction,
+  shouldRetryThreadOutboxDelivery,
+  threadOutboxRetryDelayMs,
+  type ThreadOutboxDeliveryAction,
+} from "@t3tools/client-runtime/state/thread-outbox";
+
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import { withImplicitFastModeSelection } from "../lib/providerOptions";
 import type { ComposerDispatchMode } from "@t3tools/client-runtime/state/composer-dispatch";
@@ -43,7 +56,6 @@ import { scopedThreadKey } from "../lib/scopedEntities";
 
 // Keep writing the embedded baseline's format while accepting newer upstream rows.
 const THREAD_OUTBOX_SCHEMA_VERSION = 3;
-const THREAD_OUTBOX_MAX_RETRY_DELAY_MS = 16_000;
 
 const QueuedThreadCreationSchema = Schema.Struct({
   projectId: ProjectId,
@@ -60,7 +72,13 @@ const QueuedThreadCreationSchema = Schema.Struct({
 });
 
 export const QueuedThreadMessageSchema = Schema.Struct({
-  schemaVersion: Schema.Literals([1, 2, THREAD_OUTBOX_SCHEMA_VERSION, 4]),
+  schemaVersion: Schema.Literals([
+    1,
+    2,
+    THREAD_OUTBOX_SCHEMA_VERSION,
+    4,
+    AUTO_ROUTING_OUTBOX_VERSION,
+  ]),
   environmentId: EnvironmentId,
   threadId: ThreadId,
   messageId: MessageId,
@@ -71,6 +89,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
   modelSelection: Schema.optional(ModelSelection),
+  accountRouting: Schema.optional(AccountRouting),
   modelSelectionExplicit: Schema.optional(Schema.Boolean),
   dispatchMode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   compactBeforeSend: Schema.optional(Schema.Boolean),
@@ -80,6 +99,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   creation: Schema.optional(QueuedThreadCreationSchema),
   issuance: Schema.optional(QueuedThreadIssuance),
   createdAt: IsoDateTime,
+  enqueueOrder: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
 });
 
 const decodeStoredQueuedThreadMessage = Schema.decodeUnknownSync(QueuedThreadMessageSchema);
@@ -112,6 +132,7 @@ export interface QueuedThreadMessage {
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly modelSelection?: ModelSelectionType;
+  readonly accountRouting?: AccountRouting;
   readonly modelSelectionExplicit?: boolean;
   readonly runtimeMode?: RuntimeModeType;
   readonly interactionMode?: ProviderInteractionModeType;
@@ -124,6 +145,7 @@ export interface QueuedThreadMessage {
   readonly creation?: QueuedThreadCreation;
   readonly issuance?: QueuedThreadIssuance;
   readonly createdAt: string;
+  readonly enqueueOrder?: number;
 }
 
 export interface ThreadSettingsSnapshot {
@@ -151,10 +173,13 @@ export function resolveQueuedThreadSettings(
     }
   > = [],
 ): ThreadSettingsSnapshot {
-  const modelSelection = withImplicitFastModeSelection(
-    resolveQueuedModelSelection(message, thread.modelSelection),
-    providers,
-  );
+  const modelSelection =
+    message.accountRouting?.mode === "auto" && message.modelSelection !== undefined
+      ? message.modelSelection
+      : withImplicitFastModeSelection(
+          resolveQueuedModelSelection(message, thread.modelSelection),
+          providers,
+        );
   const provider = providers.find(
     (candidate) => candidate.instanceId === modelSelection.instanceId,
   );
@@ -197,14 +222,37 @@ export function encodeQueuedThreadMessage(message: QueuedThreadMessage): unknown
   ) {
     throw new Error("Worktree repository settings require a compatible mobile outbox reader.");
   }
+  const schemaVersion =
+    message.accountRouting === undefined
+      ? THREAD_OUTBOX_SCHEMA_VERSION
+      : AUTO_ROUTING_OUTBOX_VERSION;
+  validateQueuedAccountRouting(schemaVersion, message);
   return encodeStoredQueuedThreadMessage({
-    schemaVersion: THREAD_OUTBOX_SCHEMA_VERSION,
+    schemaVersion,
     ...message,
   });
 }
 
+function validateQueuedAccountRouting(schemaVersion: number, message: QueuedThreadMessage) {
+  const prepared = message.issuance?.state === "issued" ? message.issuance.prepared : undefined;
+  if (schemaVersion === AUTO_ROUTING_OUTBOX_VERSION) {
+    if (
+      message.accountRouting?.mode !== "auto" ||
+      !message.creation ||
+      !message.modelSelection ||
+      message.issuance === undefined ||
+      (prepared && !queuedThreadTurnMatches(message, prepared))
+    ) {
+      throw new Error("Invalid automatic account selection in the queued launch.");
+    }
+  } else if (message.accountRouting !== undefined || preparedUsesAutomaticAccounts(prepared)) {
+    throw new Error("Automatic account selection requires a compatible mobile outbox reader.");
+  }
+}
+
 export function decodeQueuedThreadMessage(value: unknown): QueuedThreadMessage {
-  const { schemaVersion: _, ...message } = decodeStoredQueuedThreadMessage(value);
+  const { schemaVersion, ...message } = decodeStoredQueuedThreadMessage(value);
+  validateQueuedAccountRouting(schemaVersion, message);
   if (
     message.issuance?.state === "issued" &&
     !queuedThreadTurnMatches(message, message.issuance.prepared)
@@ -228,7 +276,12 @@ export function groupQueuedThreadMessages(
     (grouped[threadKey] ??= []).push(message);
   }
   for (const queue of Object.values(grouped)) {
-    queue.sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+    queue.sort((left, right) => {
+      if (left.enqueueOrder !== undefined || right.enqueueOrder !== undefined) {
+        return (left.enqueueOrder ?? 0) - (right.enqueueOrder ?? 0);
+      }
+      return left.createdAt.localeCompare(right.createdAt);
+    });
   }
   return grouped;
 }
@@ -237,39 +290,6 @@ export function flattenQueuedThreadMessages(
   queues: Record<string, ReadonlyArray<QueuedThreadMessage>>,
 ): ReadonlyArray<QueuedThreadMessage> {
   return Object.values(queues).flat();
-}
-
-export function threadOutboxRetryDelayMs(attempt: number): number {
-  return Math.min(1_000 * 2 ** Math.max(0, attempt - 1), THREAD_OUTBOX_MAX_RETRY_DELAY_MS);
-}
-
-export type ThreadOutboxDeliveryAction = "wait" | "remove" | "send";
-
-export function resolveThreadOutboxDeliveryAction(input: {
-  readonly isCreation: boolean;
-  readonly threadExists: boolean;
-  readonly shellStatus: EnvironmentShellStatus;
-  readonly environmentConnected: boolean;
-  /**
-   * Set when the shell can leave idle subagent children out: absence alone is not deletion there,
-   * only a settled family read without the row is.
-   */
-  readonly familyRead?: ThreadFamilyRead;
-}): ThreadOutboxDeliveryAction {
-  if (input.isCreation) {
-    if (input.threadExists) {
-      return "remove";
-    }
-    // Wait for live shells; an unsynchronized list can hide delivered creations and cause duplicate re-issuance.
-    return input.environmentConnected && input.shellStatus === "live" ? "send" : "wait";
-  }
-  if (!input.threadExists) {
-    return input.shellStatus === "live" &&
-      (input.familyRead === undefined || input.familyRead === "settled")
-      ? "remove"
-      : "wait";
-  }
-  return input.environmentConnected ? "send" : "wait";
 }
 
 export type ThreadOutboxDispatchStep =
@@ -319,38 +339,6 @@ export function isQueuedThreadCreationSendable(message: QueuedThreadMessage): bo
     message.creation.branch === null ||
     message.creation.branch.trim().length > 0
   );
-}
-
-function errorMessage(error: unknown): string | null {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  if (typeof error === "object" && error !== null && "message" in error) {
-    return typeof error.message === "string" ? error.message : null;
-  }
-  return typeof error === "string" ? error : null;
-}
-
-/** Dispatch/auth rejections invalidate payloads; other typed failures may be disconnected transports and must retry. */
-export function shouldRetryThreadOutboxDelivery(error: unknown): boolean {
-  if (typeof error === "object" && error !== null && "_tag" in error) {
-    switch (error._tag) {
-      case "OrchestrationDispatchCommandError":
-      case "EnvironmentAuthorizationError":
-        return false;
-      case "ConnectionTransientError":
-      case "RpcClientError":
-      case "EnvironmentRpcUnavailableError":
-      case "EnvironmentNotRegisteredError":
-        return true;
-      // A shared upload's failure decides by what made the upload fail.
-      case "AttachmentUploadError":
-        return "cause" in error && shouldRetryThreadOutboxDelivery(error.cause);
-      default:
-        break;
-    }
-  }
-  return isTransportConnectionErrorMessage(errorMessage(error));
 }
 
 export type ThreadOutboxCommandStage = "settings-sync" | "start-turn";

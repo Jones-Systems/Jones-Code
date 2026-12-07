@@ -6,12 +6,14 @@ import {
   type OrchestrationV2Run,
   MessageId,
   RunId,
+  ThreadId,
   ScheduledTaskUpsertInput,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -24,8 +26,118 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import { ServerActivation } from "../serverActivation.ts";
+import { scanAndSettle } from "../jones/scheduledTasks/dueDispatch.ts";
 
 const decodeUpsertInput = Schema.decodeUnknownEffect(ScheduledTaskUpsertInput);
+
+it.effect(
+  "dispatches persisted overdue once tasks together after restart and records each delay",
+  () =>
+    Effect.gen(function* () {
+      const base = Date.parse("2026-07-01T09:00:00.000Z");
+      const restart = base + (24 * 60 + 34) * 60_000;
+      const at = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+      const launches: string[] = [];
+      const dispatches: Array<Record<string, unknown>> = [];
+      const deps = Layer.mergeAll(
+        NodeCrypto.layer,
+        Scheduler.layer,
+        ManagedPolicy.layerTest(),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: (input) =>
+            Effect.gen(function* () {
+              launches.push(input.title);
+              yield* Effect.sleep(input.title === "First" ? "3 seconds" : "2 seconds");
+              return {
+                threadId: ThreadId.make(`thread-once-${input.title}`),
+                resumed: false,
+              } as never;
+            }),
+        }),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+          namedProjectsRoot: "/projects",
+          isScratchProject: () => Effect.succeed(false),
+        }),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () => Effect.succeed(null),
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+      );
+      const serviceLayer = ScheduledTaskService.layer.pipe(Layer.provide(deps));
+      yield* TestClock.setTime(base);
+      const tasks = yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        return yield* Effect.forEach(["First", "Second"], (title, index) =>
+          Effect.gen(function* () {
+            const { task } = yield* service.upsert(
+              yield* decodeUpsertInput({
+                title,
+                prompt: "Check once after startup.",
+                enabled: true,
+                schedule: { type: "once", runAt: at(base + (index + 1) * 1_000) },
+                projectId: "project-restart-once",
+                workspaceStrategy: { type: "root" },
+                threadMode: "new_thread",
+                modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              }),
+            );
+            return task;
+          }),
+        );
+      }).pipe(Effect.provide(serviceLayer), Effect.provideService(ServerActivation, Effect.never));
+      expect(launches).toEqual([]);
+
+      yield* TestClock.setTime(restart);
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* TestClock.adjust("15 seconds");
+        // Both overdue tasks start at the restart scan; neither waits behind the other.
+        expect(launches).toEqual(["First", "Second"]);
+        expect(
+          (yield* service.list()).tasks.map((task) => [task.runCount, task.nextRunAt]),
+        ).toEqual([
+          [1, null],
+          [1, null],
+        ]);
+        expect(dispatches).toHaveLength(2);
+        expect(tasks.map((task) => dispatches.find((entry) => entry.taskId === task.id))).toEqual(
+          tasks.map((task, index) => ({
+            taskId: task.id,
+            scheduleType: "once",
+            dueAt: task.nextRunAt,
+            detectedAt: at(restart),
+            dispatchStartedAt: at(restart),
+            dispatchAcceptedAt: at(restart + (index === 0 ? 3_000 : 2_000)),
+            detectionDelayMs: restart - base - (index + 1) * 1_000,
+            batchWaitMs: 0,
+            dispatchLatencyMs: index === 0 ? 3_000 : 2_000,
+            settledAfterMs: index === 0 ? 3_000 : 2_000,
+            pollGapMs: null,
+            scanTrigger: "startup",
+            outcome: "accepted",
+            stage: null,
+          })),
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.fresh(serviceLayer).pipe(
+            Layer.provideMerge(
+              Logger.layer([
+                Logger.make(({ message }) => {
+                  if (Array.isArray(message) && message[0] === "scheduled-task.dispatch") {
+                    dispatches.push(message[1] as Record<string, unknown>);
+                  }
+                }),
+              ]),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
 
 it.effect("rejects a stale form save after deletion while preserving creation source", () =>
   Effect.gen(function* () {
@@ -206,7 +318,8 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
     const thread = yield* Ref.make<{
       readonly runs: ReadonlyArray<OrchestrationV2Run>;
       readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
-    }>({ runs: [activeRun], messages: [] });
+      readonly providerThreads: ReadonlyArray<never>;
+    }>({ runs: [activeRun], messages: [], providerThreads: [] });
     const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
     const sql = yield* SqlClient.SqlClient;
     const outcomeDuringLookup = yield* Ref.make(false);
@@ -253,7 +366,11 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
                 run,
                 message,
               } as ThreadManagementService.ThreadManagementSendResult,
-              { runs: [...current.runs, run], messages: [...current.messages, message] },
+              {
+                ...current,
+                runs: [...current.runs, run],
+                messages: [...current.messages, message],
+              },
             ];
           }),
         getThreadRecords: (_id, fields) =>
@@ -297,7 +414,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
 
       for (let interval = 0; interval < 3; interval++) {
         yield* TestClock.adjust("61 seconds");
-        yield* Effect.flatten(Ref.get(runDueWork));
+        yield* scanAndSettle(Effect.flatten(Ref.get(runDueWork)));
       }
 
       const queuedOccurrencesOf = (taskId: typeof task.id) =>
@@ -328,7 +445,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
         ),
       }));
       yield* TestClock.adjust("61 seconds");
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* scanAndSettle(Effect.flatten(Ref.get(runDueWork)));
       const [blocked] = (yield* service.list()).tasks;
       expect(blocked?.lastRunStatus).toBe("failed");
       expect(blocked?.lastRunError).toBe(
@@ -341,7 +458,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
         WHERE task_id = ${task.id}`;
       yield* Ref.set(outcomeDuringLookup, true);
       yield* TestClock.adjust("61 seconds");
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* scanAndSettle(Effect.flatten(Ref.get(runDueWork)));
       const [raced] = (yield* service.list()).tasks;
       expect(raced?.lastRunStatus).toBe("failed");
       expect(raced?.lastRunError).toBe("Provider failed");
@@ -361,7 +478,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
         ),
       }));
       yield* TestClock.adjust("61 seconds");
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* scanAndSettle(Effect.flatten(Ref.get(runDueWork)));
       expect(yield* queuedOccurrences).toHaveLength(1);
 
       // A one-shot timer coalesces into the same task's queued manual wake.
@@ -387,7 +504,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       expect(manual.task.nextRunAt).toBe(oneShotAt);
 
       yield* TestClock.adjust("61 seconds");
-      yield* Effect.flatten(Ref.get(runDueWork));
+      yield* scanAndSettle(Effect.flatten(Ref.get(runDueWork)));
       expect(yield* queuedOccurrencesOf(once.id)).toEqual(manualQueue);
       const settledOnce = (yield* service.list()).tasks.find(({ id }) => id === once.id);
       expect(settledOnce?.nextRunAt).toBeNull();
@@ -530,96 +647,135 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
       status: "succeeded",
       error: null,
     });
+
+    // Off again across the next slot, it comes back five minutes into the one after: that one runs.
+    yield* TestClock.setTime(DateTime.toEpochMillis(at(9, 5, 3)));
+    const [later] = yield* withServer(
+      Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* TestClock.adjust("6 seconds");
+        return (yield* service.list()).tasks;
+      }),
+    );
+
+    expect(yield* Ref.get(launches)).toBe(2);
+    expect(later?.nextRunAt).toBe(DateTime.formatIso(DateTime.toUtc(at(9, 0, 4))));
+
+    // It stops during that run and stays off across the next slot. Five minutes into the one
+    // after, that one runs too.
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE scheduled_tasks SET last_run_status = 'running'`;
+    yield* TestClock.setTime(DateTime.toEpochMillis(at(9, 5, 5)));
+    const [recovered] = yield* withServer(
+      Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* TestClock.adjust("6 seconds");
+        return (yield* service.list()).tasks;
+      }),
+    );
+
+    expect(yield* Ref.get(launches)).toBe(3);
+    expect(recovered?.nextRunAt).toBe(DateTime.formatIso(DateTime.toUtc(at(9, 0, 6))));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
 it.effect(
-  "a run made while the scheduler was busy is not overwritten by its stale missed slot",
+  "holds a fresh-session occurrence while the previous one awaits its background work",
   () =>
     Effect.gen(function* () {
-      const at = (hour: number, minute = 0, day = 1) =>
-        DateTime.makeZonedUnsafe(
-          { year: 2026, month: 7, day, hour, minute, second: 0, millisecond: 0 },
-          { timeZone: DateTime.zoneMakeLocal(), adjustForTimeZone: true },
-        );
-      yield* TestClock.setTime(DateTime.toEpochMillis(at(6)));
-      const slowStarted = yield* Deferred.make<void>();
-      const releaseSlow = yield* Deferred.make<void>();
-      const lastProcessed = yield* Deferred.make<void>();
+      yield* TestClock.setTime(Date.parse("2026-07-01T09:00:00.000Z"));
+      const taskId = "scheduled-task:awaiting";
+      // The previous occurrence ended its turn after registering a wait on a running command.
+      const previousRun = {
+        id: RunId.make("run:previous"),
+        status: "completed",
+        userMessageId: MessageId.make("message:previous"),
+      } as OrchestrationV2Run;
+      const records = {
+        thread: { activeProviderThreadId: "provider-thread:previous" },
+        runs: [previousRun],
+        messages: [
+          {
+            id: previousRun.userMessageId,
+            runId: previousRun.id,
+            role: "user",
+            text: "Run the check",
+            scheduledTaskId: taskId,
+          },
+        ],
+        providerThreads: [
+          {
+            id: "provider-thread:previous",
+            status: "idle",
+            pendingBackgroundTasks: [
+              { kind: "command", taskId: "bg-1", runId: previousRun.id, awaited: true },
+            ],
+          },
+        ],
+        turnItems: [],
+      };
+      const sends = yield* Ref.make(0);
+      const runDueWork = yield* Ref.make<Effect.Effect<void>>(Effect.void);
       const layerDependencies = Layer.mergeAll(
         NodeCrypto.layer,
-        Scheduler.layer,
         ManagedPolicy.layerTest(),
-        Layer.mock(ThreadLaunchService.ThreadLaunchService)({
-          launch: (input) =>
-            (input.title === "Slow"
-              ? Deferred.succeed(slowStarted, undefined).pipe(
-                  Effect.andThen(Deferred.await(releaseSlow)),
-                )
-              : input.title === "Last"
-                ? Deferred.succeed(lastProcessed, undefined)
-                : Effect.void
-            ).pipe(Effect.as({ threadId: `thread-${input.title}`, resumed: false } as never)),
+        Layer.mock(Scheduler.Scheduler)({
+          register: (name, work) =>
+            name !== "scheduled-tasks"
+              ? Effect.void
+              : Effect.context<Effect.Services<typeof work>>().pipe(
+                  Effect.flatMap((context) =>
+                    Ref.set(runDueWork, work.pipe(Effect.provideContext(context), Effect.ignore)),
+                  ),
+                ),
         }),
+        Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
           namedProjectsRoot: "/projects",
           isScratchProject: () => Effect.succeed(false),
         }),
-        Layer.mock(ThreadManagementService.ThreadManagementService)({}),
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          sendToThread: (input) =>
+            Ref.update(sends, (count) => count + 1).pipe(
+              Effect.as({
+                delivery: "started",
+                run: { id: RunId.make(`run:${input.messageId}`), status: "running" },
+              } as ThreadManagementService.ThreadManagementSendResult),
+            ),
+          getThreadRecords: () => Effect.succeed(records as never),
+          getThreadProjection: () => Effect.succeed(records as never),
+          getThreadShell: () =>
+            Effect.succeed({
+              projectId: "project-awaiting",
+              deletedAt: null,
+              archivedAt: null,
+            } as never),
+        }),
         Layer.mock(SecretRequests.SecretRequests)({}),
       );
-      const withServer = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        effect.pipe(
-          Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))),
+      yield* Effect.gen(function* () {
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        yield* service.upsert(
+          yield* decodeUpsertInput({
+            id: taskId,
+            title: "Run the check",
+            prompt: "Run the check",
+            enabled: true,
+            schedule: { type: "interval", everyMs: 60_000 },
+            projectId: "project-awaiting",
+            threadId: "thread:awaiting",
+            threadMode: "fresh_session",
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "claudeAgent", model: "claude-haiku-4-5" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          }),
         );
-      const upsert = (
-        title: string,
-        schedule: { type: "interval"; everyMs: number } | { type: "fixed_time"; timeOfDay: string },
-      ) =>
-        Effect.gen(function* () {
-          const service = yield* ScheduledTaskService.ScheduledTaskService;
-          const { task } = yield* service.upsert(
-            yield* decodeUpsertInput({
-              title,
-              prompt: "Update the notes.",
-              enabled: true,
-              schedule,
-              projectId: "project-stale-slot",
-              workspaceStrategy: { type: "root" },
-              modelSelection: { instanceId: "codex", model: "gpt-5.4" },
-              runtimeMode: "full-access",
-              interactionMode: "default",
-            }),
-          );
-          return task.id;
-        });
 
-      // Due at 07:00, 08:00 and 08:30; the server is off until 09:30.
-      const morningId = yield* withServer(
-        Effect.gen(function* () {
-          yield* upsert("Slow", { type: "interval", everyMs: 60 * 60 * 1000 });
-          const id = yield* upsert("Morning", { type: "fixed_time", timeOfDay: "08:00" });
-          yield* upsert("Last", { type: "interval", everyMs: 150 * 60 * 1000 });
-          return id;
-        }),
-      );
-      yield* TestClock.setTime(DateTime.toEpochMillis(at(9, 30)));
-      const morning = yield* withServer(
-        Effect.gen(function* () {
-          const service = yield* ScheduledTaskService.ScheduledTaskService;
-          yield* TestClock.adjust("6 seconds");
-          yield* Deferred.await(slowStarted);
-          yield* service.runNow({ id: morningId });
-          yield* Deferred.succeed(releaseSlow, undefined);
-          yield* Deferred.await(lastProcessed);
-          return (yield* service.list()).tasks.find((task) => task.id === morningId);
-        }),
-      );
+        yield* TestClock.adjust("61 seconds");
+        yield* Effect.flatten(Ref.get(runDueWork));
 
-      expect({ status: morning?.lastRunStatus, error: morning?.lastRunError }).toEqual({
-        status: "succeeded",
-        error: null,
-      });
-      expect(morning?.nextRunAt).toBe(DateTime.formatIso(DateTime.toUtc(at(8, 0, 2))));
+        expect(yield* Ref.get(sends)).toBe(0);
+      }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

@@ -17,12 +17,12 @@ const standaloneRunners = entries.map(({ glob, kind, runner }) => ({
 function splitTests(tests) {
   const vitestTests = [];
   const nodeTests = [];
-  for (const file of tests) {
-    const normalized = file.replaceAll("\\", "/");
-    const entry = standaloneRunners.find(({ pattern }) => pattern.test(normalized));
+  // Windows reports backslashes, and one test can arrive twice.
+  for (const file of new Set([...tests].map((test) => test.replaceAll("\\", "/")))) {
+    const entry = standaloneRunners.find(({ pattern }) => pattern.test(file));
     if (entry) {
       if (entry.directNodeRunner) nodeTests.push(file);
-    } else if (!normalized.includes(".node-test.") && !normalized.startsWith(".github/scripts/")) {
+    } else if (!file.includes(".node-test.") && !file.startsWith(".github/scripts/")) {
       vitestTests.push(file);
     }
   }

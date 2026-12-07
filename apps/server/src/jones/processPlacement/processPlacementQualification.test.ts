@@ -142,14 +142,23 @@ function assertReaped(sentinel: string, receipt: Receipt) {
   expect(NodeFS.existsSync(`/proc/${receipt.pid}`)).toBe(false);
   expect(NodeFS.existsSync(`/proc/${receipt.descendant.pid}`)).toBe(false);
 }
+interface RejectNativeOptions {
+  readonly role?: "control" | "workload";
+  // The binary actually executed, when it differs from the declared helper path.
+  readonly executable?: string;
+}
 function sentinel() {
   return NodePath.join(scratch, `payload-${NodeCrypto.randomUUID()}`);
 }
-function rejectNative(candidate: ProcessPlacementBinding, expected: RegExp) {
+function rejectNative(
+  candidate: ProcessPlacementBinding,
+  expected: RegExp,
+  { role = "workload", executable = candidate.helperPath }: RejectNativeOptions = {},
+) {
   const marker = sentinel();
   const result = NodeChildProcess.spawnSync(
-    candidate.helperPath,
-    [...placementArguments(candidate, "workload"), process.execPath, payload, "sentinel", marker],
+    executable,
+    [...placementArguments(candidate, role), process.execPath, payload, "sentinel", marker],
     { encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL" },
   );
   expect(result.error).toBeUndefined();
@@ -328,6 +337,14 @@ describe.skipIf(!linux)("source qualification (no delegated cgroup required)", (
       );
     },
   );
+  it("native helper rejects a mismatched helper path before the payload sentinel", () => {
+    rejectNative({ ...binding, helperPath: `${helper}.other` }, /helper identity changed/, {
+      executable: helper,
+    });
+  });
+  it("native helper never executes a control payload when placement fails", () => {
+    rejectNative(binding, /cgroup unavailable or symlinked/, { role: "control" });
+  });
   it("native missing cgroup fails without executing an unplaced payload", () => {
     rejectNative(binding, /cgroup unavailable or symlinked/);
   });

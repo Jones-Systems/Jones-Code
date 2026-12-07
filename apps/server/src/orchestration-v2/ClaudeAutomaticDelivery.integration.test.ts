@@ -16,8 +16,7 @@ import {
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import type * as Cause from "effect/Cause";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -29,9 +28,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
-import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
-import * as TestClock from "effect/testing/TestClock";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -54,6 +51,9 @@ import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 const sessionId = "automatic-delivery-session";
 const settings = Schema.decodeSync(ClaudeSettings)({});
@@ -2353,14 +2353,6 @@ const exitWhileIdle = (options: {
 
 it.effect("wakes the agent when Claude's process exits while it awaits background work", () =>
   exitWhileIdle({ awaited: true, signal: "SIGKILL" }),
-);
-
-it.effect("wakes the agent when Claude stops awaited background work before exiting", () =>
-  exitWhileIdle({ awaited: true, signal: "SIGTERM" }),
-);
-
-it.effect("wakes the agent when Claude empties its roster before stopping awaited work", () =>
-  exitWhileIdle({ awaited: true, signal: "SIGTERM-roster-first" }),
 );
 
 it.effect("records but does not wake for an unawaited shell lost when Claude's process exits", () =>

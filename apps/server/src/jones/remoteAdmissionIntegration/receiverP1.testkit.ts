@@ -20,6 +20,7 @@ import receipts from "../../persistence/Migrations/002_OrchestrationCommandRecei
 import core from "../persistence/Migrations/116_JonesRemoteAdmission.ts";
 import integration from "../persistence/Migrations/118_JonesRemoteAdmissionIntegration.ts";
 import review from "../persistence/Migrations/157_JonesRemoteAdmissionReview.ts";
+import sendReceipts from "../persistence/Migrations/163_JonesRemoteSendReceipts.ts";
 import * as Receipts from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as Projections from "../../orchestration-v2/ProjectionStore.ts";
 import * as Providers from "../../provider/ProviderInstanceRegistry.ts";
@@ -28,6 +29,7 @@ import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as Admission from "../remoteAdmission/RemoteAdmission.ts";
 import * as Intake from "./RemoteAdmissionIntake.ts";
 import { makeKeyedLaunchResultReader, makeLaunchEvidenceReader } from "./EvidenceReader.ts";
+import { claimTrackingLayer, ReceiverClaimTracker } from "./ClaimTracker.ts";
 import { ReceiverRecoveryEvidence } from "./RecoveryStore.ts";
 import { originalReturnBinding } from "./returnBinding.ts";
 import { makeReviewService } from "./ReviewService.ts";
@@ -65,6 +67,7 @@ const database = Layer.effectDiscard(
     yield* core;
     yield* integration;
     yield* review;
+    yield* sendReceipts;
     yield* events;
     yield* receipts;
     yield* sql`ALTER TABLE orchestration_command_receipts ADD COLUMN command_type TEXT NOT NULL DEFAULT 'legacy'`;
@@ -115,12 +118,13 @@ const stores = Layer.merge(Receipts.layer, projections);
 const evidenceLayer = Layer.effect(
   ReceiverRecoveryEvidence,
   Effect.gen(function* () {
+    const tracker = yield* ReceiverClaimTracker;
     return {
       read: makeLaunchEvidenceReader(
         yield* SqlClient.SqlClient,
         yield* Receipts.CommandReceiptStoreV2,
         yield* Projections.ProjectionStoreV2,
-        () => false,
+        tracker.has,
       ),
       authorize: () => Effect.succeed(true),
       root: (record) => Effect.succeed(originalReturnBinding(record)),
@@ -138,6 +142,7 @@ export const receiverP1Layer = Intake.layer.pipe(
     ),
   ),
   Layer.provideMerge(evidenceLayer),
+  Layer.provideMerge(claimTrackingLayer),
   Layer.provideMerge(Settings.ServerSettingsService.layerTest()),
   Layer.provide(
     Layer.mock(Providers.ProviderInstanceRegistry)({ getCatalogSource: () => undefined }),
@@ -173,30 +178,75 @@ export const p1Services = Effect.gen(function* () {
         sql,
         yield* Receipts.CommandReceiptStoreV2,
         yield* Projections.ProjectionStoreV2,
+        p1Scope.environmentId,
       ),
     ),
   };
 });
+export interface P1CreationOptions {
+  /** Extra immutable `thread.created` fields, such as `linkOrigin` and `delegatedFrom`. */
+  readonly birth?: Record<string, unknown>;
+  /** The retained navigation link: `false` records none; an object overrides the exact row. */
+  readonly link?:
+    | false
+    | Partial<{
+        fromEnvironmentId: string;
+        fromThreadId: string;
+        toEnvironmentId: string;
+        assertedBy: string;
+      }>;
+  /** The shell's stamped link origin session. */
+  readonly shellSession?: string;
+  /** Record the first user message and its run in the creation command's own events. */
+  readonly prompt?: boolean;
+}
+/** Synthetic accepted creation: immutable birth event, receipt, projected shell and navigation link. */
 export const writeP1Creation = Effect.fn("receiverP1.writeCreation")(
-  (sql: SqlClient.SqlClient, commandId: string, projectId: string) =>
+  (
+    sql: SqlClient.SqlClient,
+    commandId: string,
+    projectId: string,
+    options: P1CreationOptions = {},
+  ) =>
     sql
       .withTransaction(
         Effect.gen(function* () {
           yield* sql`INSERT INTO orchestration_events(event_id,aggregate_kind,stream_id,stream_version,
       event_type,occurred_at,command_id,actor_kind,payload_json,metadata_json)
       VALUES(${commandId},'thread',${commandId},1,'thread.created','2026-11-16T00:00:00.000Z',
-      ${commandId},'system',${encodeJson({ id: commandId, projectId })},'{}')`;
+      ${commandId},'system',${encodeJson({ id: commandId, projectId, ...options.birth })},'{}')`;
+          if (options.prompt === true) {
+            yield* sql`INSERT INTO orchestration_events(event_id,aggregate_kind,stream_id,stream_version,
+      event_type,occurred_at,command_id,actor_kind,payload_json,metadata_json)
+      VALUES(${`${commandId}:message`},'thread',${commandId},2,'message.updated','2026-11-16T00:00:00.000Z',
+      ${commandId},'system',${encodeJson({ id: commandId, role: "user" })},'{}'),
+      (${`${commandId}:run`},'thread',${commandId},3,'run.created','2026-11-16T00:00:00.000Z',
+      ${commandId},'system',${encodeJson({ id: `${commandId}:run`, userMessageId: commandId })},'{}')`;
+          }
           yield* sql`INSERT INTO orchestration_command_receipts(command_id,aggregate_kind,aggregate_id,accepted_at,
-      result_sequence,status,error,command_type) SELECT ${commandId},'thread',${commandId},
-      '2026-11-16T00:00:00.000Z',sequence,'accepted',NULL,'thread.create' FROM orchestration_events WHERE command_id=${commandId}`;
+      result_sequence,status,error,command_type) VALUES(${commandId},'thread',${commandId},
+      '2026-11-16T00:00:00.000Z',(SELECT max(sequence) FROM orchestration_events WHERE command_id=${commandId}),'accepted',NULL,'thread.create')`;
           yield* sql`INSERT INTO synthetic_receiver_shells VALUES(${commandId},${encodeJson({
             id: commandId,
             projectId,
             deletedAt: null,
-            linkOrigin: { sessionId: "remote", label: "Synthetic peer" },
+            linkOrigin: { sessionId: options.shellSession ?? "remote", label: "Synthetic peer" },
           })})`;
-          yield* sql`INSERT INTO jones_thread_links VALUES(${commandId},'launch','sender','origin','receiver',${commandId},'link:remote')`;
+          if (options.link !== false) {
+            const link = options.link ?? {};
+            yield* sql`INSERT INTO jones_thread_links VALUES(${commandId},'launch',${link.fromEnvironmentId ?? "sender"},
+      ${link.fromThreadId ?? "origin"},${link.toEnvironmentId ?? "receiver"},${commandId},${link.assertedBy ?? "link:remote"})`;
+          }
         }),
       )
       .pipe(Effect.mapError((cause) => new Intake.RemoteAdmissionIntakeError({ cause }))),
+);
+/** Synthetic authoritative rejection: a rejected creation receipt and nothing else. */
+export const writeP1Rejection = Effect.fn("receiverP1.writeRejection")(
+  (sql: SqlClient.SqlClient, commandId: string) =>
+    sql`INSERT INTO orchestration_command_receipts(command_id,aggregate_kind,aggregate_id,accepted_at,
+      result_sequence,status,error,command_type) VALUES(${commandId},'thread',${commandId},
+      '2026-11-16T00:00:00.000Z',0,'rejected','synthetic','thread.create')`.pipe(
+      Effect.mapError((cause) => new Intake.RemoteAdmissionIntakeError({ cause })),
+    ),
 );

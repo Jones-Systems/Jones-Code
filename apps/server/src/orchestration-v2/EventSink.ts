@@ -1,3 +1,8 @@
+import { commitRotation, type RotationCommitInput } from "../jones/dispatcher/slotStore.ts";
+import {
+  makeQuestionAnswerStore,
+  type QuestionAnswerBinding,
+} from "../jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts";
 import {
   type RecordedLifecycleEvent as OrchestrationV2DomainEvent,
   type RecordedStoredLifecycleEvent as OrchestrationV2StoredEvent,
@@ -50,15 +55,26 @@ import {
   planDigests,
 } from "../jones/ordinaryCheckout/CheckoutPreparationSchema.ts";
 import { makeOwnerSelectionStore } from "../jones/threadConfiguration/ownerSelectionStore.ts";
+import {
+  isPhysicalLaunchWorkspaceCurrent,
+  isReservedAutoLaunchCommand,
+  matchesAutoLaunch,
+  type AccountBinding,
+  type AutoLaunchCommit,
+  type AutoLaunchDecision,
+  type AutoLaunchWorkspace,
+} from "../jones/accountRouting/accountBinding.ts";
+import { makeAccountBindingStore } from "../jones/accountRouting/accountBindingStore.ts";
 import type { ThreadSelfConfigurationCommitContext } from "../jones/threadConfiguration/ThreadSelfConfiguration.ts";
 import * as CodexFailoverStore from "../jones/codexFailover/CodexFailoverStore.ts";
-import type { ModelSelection, MessageId } from "@t3tools/contracts";
+import type { ModelSelection, MessageId, ProviderInstanceId } from "@t3tools/contracts";
 import type { HoldReservation, RefusalReason } from "../jones/startRefusal/model.ts";
 import {
   bindRecreatedCheckout,
   type ExpectedCheckout,
 } from "../jones/workspaceRecreation/BindingCommit.ts";
 import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.ts";
+import { makeCancellationStore } from "../jones/mcp/userResponseRequest/CancellationStore.ts";
 import { makeDependencyStore } from "../jones/threadResultDependencies/DependencyStore.ts";
 import * as DependencyChanges from "../jones/threadResultDependencies/DependencyChanges.ts";
 import { ChangedThreads } from "../jones/threadResultDependencies/ChangeTracking.ts";
@@ -110,6 +126,7 @@ import * as WorkspaceProvenanceStore from "../jones/workspaceLifecycle/Transitio
 import { PreparedStartCheckout } from "../jones/workspaceLifecycle/PreparedStartCheckout.ts";
 import * as UpdateAdmissionFence from "../jones/updates/UpdateAdmissionFence.ts";
 import * as NativeCreationRepository from "../jones/nativeCreation/NativeCreationRepository.ts";
+import { refusePublicNativeReservation } from "../jones/nativeCreation/NativeCreationStageDispatch.ts";
 import { identityForRequest } from "@t3tools/provider-core/server/ProviderAdapter";
 import {
   CommandId,
@@ -333,7 +350,7 @@ export interface EventSinkV2Shape {
     source: Stream.Stream<A, E, R>,
     process: (event: A) => Effect.Effect<void, E2, R2>,
     after: Effect.Effect<boolean, E2, R2>,
-    canBatch: Effect.Effect<boolean, never, R2>,
+    canBatch: Effect.Effect<boolean, never, R2> | ((event: A) => Effect.Effect<boolean, never, R2>),
     priority?: ProviderCommitBatch.StreamPriority,
   ) => Effect.Effect<
     void,
@@ -507,10 +524,14 @@ export interface EventSinkV2Shape {
     readonly steerFollowUpOfRunId?: RunId;
     readonly resultRequest?: OpenRequest;
     readonly dependencyWake?: WakeCommit;
+    readonly dispatcherRotation?: RotationCommitInput;
     readonly threadTitle?: ThreadTitleCommitContext;
     readonly codexFailover?: CodexFailoverCommitContext;
     readonly threadSelfConfiguration?: ThreadSelfConfigurationCommitContext;
     readonly ownerSelection?: ModelSelection | undefined;
+    readonly autoAccountBinding?: AccountBinding;
+    readonly accountLaunchWorkspace?: AutoLaunchWorkspace;
+    readonly autoLaunch?: AutoLaunchCommit;
     readonly settlementRestore?: { readonly settleCommandId: CommandId };
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -525,6 +546,7 @@ export interface EventSinkV2Shape {
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
     readonly wakeDeliveryStillCurrent?: Effect.Effect<boolean, EventSinkWriteError>;
+    readonly questionAnswer?: QuestionAnswerBinding;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -557,6 +579,9 @@ export interface EventSinkV2Shape {
       readonly events: readonly OrchestrationV2DomainEvent[];
       readonly context: LegacyDecision.LegacyCommitContext;
     };
+    readonly autoAccountBinding?: AccountBinding;
+    readonly autoLaunch?: AutoLaunchCommit;
+    readonly keyedLaunchFence?: true;
 
     readonly commandId: CommandId;
     readonly threadId: ThreadId;
@@ -570,6 +595,8 @@ export interface EventSinkV2Shape {
     readonly commandType: string;
     readonly acceptedAt: DateTime.Utc;
     readonly event: UnsequencedProjectEvent;
+    /** Runs before a new command commits, outside the transaction; a failure commits nothing. */
+    readonly beforeCommit?: Effect.Effect<void, unknown>;
   }) => Effect.Effect<
     { readonly receipt: CommandReceiptStore.ProjectCommandReceiptV2; readonly committed: boolean },
     EventSinkV2Error
@@ -585,6 +612,8 @@ export interface EventSinkV2Shape {
     readonly threadId?: ThreadId;
     readonly afterSequence?: number;
     readonly eventType?: OrchestrationV2DomainEvent["type"];
+    /** Ends at this sequence instead of following live events. */
+    readonly throughSequence?: number;
     /** Bound RPC subscribers; internal workers must not drop their subscription under load. */
     readonly bounded?: boolean;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
@@ -613,6 +642,21 @@ export interface EventSinkV2Shape {
     run: OrchestrationV2Run,
     attempt: OrchestrationV2RunAttempt,
   ) => Effect.Effect<boolean, EventSinkV2Error>;
+  readonly readAutoAccountBinding?: (
+    threadId: ThreadId,
+    instanceId: ProviderInstanceId,
+  ) => Effect.Effect<string | undefined, EventSinkV2Error>;
+  readonly readAutoAccountPreparationWorkspace?: (
+    threadId: ThreadId,
+    runId: RunId,
+  ) => Effect.Effect<AutoLaunchWorkspace | undefined, EventSinkV2Error>;
+  readonly readAutoLaunch?: (
+    commandId: CommandId,
+  ) => Effect.Effect<AutoLaunchDecision | undefined, EventSinkV2Error>;
+  readonly commitAutoLaunchRefusal?: (
+    input: AutoLaunchCommit,
+    message: string,
+  ) => Effect.Effect<AutoLaunchDecision | undefined, EventSinkV2Error>;
   readonly readByCommandId: (input: {
     readonly commandId: CommandId;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
@@ -657,6 +701,15 @@ const layerBase: Layer.Layer<
     const nativeCreation = yield* Effect.serviceOption(
       NativeCreationRepository.NativeCreationRepository,
     );
+    const assertPublicNativeCommand = (commandId: CommandId) =>
+      Option.isNone(nativeCreation)
+        ? Effect.void
+        : refusePublicNativeReservation(commandId).pipe(
+            Effect.provideService(
+              NativeCreationRepository.NativeCreationRepository,
+              nativeCreation.value,
+            ),
+          );
     const captureSettlementProof = (
       receipt: CommandReceiptStore.CommandReceiptV2,
       storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>,
@@ -685,6 +738,7 @@ const layerBase: Layer.Layer<
           }).pipe(Effect.provideService(SqlClient.SqlClient, sql))
         : Effect.void;
     const commandReceipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const questionAnswers = makeQuestionAnswerStore(sql);
     const effectOutbox = yield* EffectOutbox.EffectOutboxV2;
     const eventStore = yield* EventStore.EventStoreV2;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -696,9 +750,34 @@ const layerBase: Layer.Layer<
     const runtimeEvidenceGuard = RuntimeEvidenceGuard.makeRuntimeEvidenceGuard(sql);
     const startRefusals = yield* Effect.serviceOption(StartRefusal.StartRefusals);
     const tables = makeJonesTablePresence(sql);
+    const requestCancellations = makeCancellationStore(sql, tables);
     const usageRecovery = makeUsageLimitRecoveryTransaction(sql, projectionStore);
     const importedHistoryCommit = yield* ImportedHistoryCommit.make;
     const ownerSelections = makeOwnerSelectionStore(sql, tables);
+    const autoAccountBindings = makeAccountBindingStore(sql, tables);
+    const assertKeyedLaunchOwner = Effect.fn("EventSink.assertKeyedLaunchOwner")(function* (input: {
+      readonly commandId: CommandId;
+      readonly commandType: string;
+      readonly threadId?: ThreadId;
+      readonly autoAccountBinding?: AccountBinding;
+      readonly keyedLaunchFence?: true;
+    }) {
+      const claim = yield* autoAccountBindings.readKeyedLaunch(input.commandId);
+      if (
+        claim !== undefined &&
+        (input.commandType !== "thread.create" ||
+          claim.threadId !== input.threadId ||
+          (input.keyedLaunchFence !== true &&
+            (input.autoAccountBinding === undefined ||
+              input.autoAccountBinding.instanceId !== claim.instanceId ||
+              input.autoAccountBinding.digest !== claim.accountDigest)))
+      )
+        return yield* new EventSinkWriteError({
+          commandId: input.commandId,
+          eventCount: 0,
+          cause: "The command belongs to a different keyed Auto launch.",
+        });
+    });
     const codexFailoverStore = yield* CodexFailoverStore.make;
     const dependencies = makeDependencyStore(
       sql,
@@ -1956,6 +2035,21 @@ const layerBase: Layer.Layer<
               message: "Native queued effect differs from its acceptance envelope.",
             });
           const choice = yield* importedHistoryCommit.reserve(input);
+          const publicCommand = legacy === undefined && input.nativeCreation === undefined;
+          const assertAutoLaunch = Effect.gen(function* () {
+            const decision = yield* autoAccountBindings.readLaunch(input.commandId);
+            if (
+              decision !== undefined &&
+              (decision.refusal !== null || !matchesAutoLaunch(input.autoLaunch?.request, decision))
+            )
+              return yield* new EventSinkWriteError({
+                commandId: input.commandId,
+                eventCount: 0,
+                cause: "The command belongs to a different or refused Auto launch.",
+              });
+          });
+          if (publicCommand && input.commandType === "thread.create") yield* assertAutoLaunch;
+          yield* assertKeyedLaunchOwner(input);
           const reservation = privateDelete
             ? undefined
             : yield* CheckoutCommit.reserveCommand(
@@ -1981,6 +2075,12 @@ const layerBase: Layer.Layer<
                 reason: "accepted_receipt_unavailable",
               });
             const existing = yield* existingCommandResult(input.commandId);
+            if (
+              publicCommand &&
+              input.commandType !== "thread.create" &&
+              existing.receipt.commandType === "thread.create"
+            )
+              yield* assertAutoLaunch;
             if (input.providerConversationReselection !== undefined)
               yield* input.providerConversationReselection.revalidate(input, existing);
             yield* importedHistoryCommit.replay(input, choice, existing.receipt);
@@ -2010,6 +2110,45 @@ const layerBase: Layer.Layer<
             return yield* new RemoteSendReceipts.RemoteSendReceiptError({
               reason: "accepted_receipt_replay_required",
             });
+          if (input.accountLaunchWorkspace !== undefined && input.autoLaunch === undefined) {
+            const creation = input.events.find((event) => event.type === "thread.created");
+            const target =
+              input.commandType === "thread.create" ||
+              input.commandType === "delegated_task.request"
+                ? creation?.payload
+                : yield* projectionStore.findThread(input.threadId);
+            const run = input.events.find(
+              (event) => event.type === "run.created" && event.threadId === target?.id,
+            );
+            const preparation =
+              run?.type === "run.created" ? run.payload.workspacePreparation : undefined;
+            const worktreePath =
+              preparation === undefined
+                ? target?.worktreePath
+                : preparation.type === "existing_worktree"
+                  ? preparation.worktreePath
+                  : preparation.type === "root"
+                    ? null
+                    : undefined;
+            const project = target ? yield* projectStore.get(target.projectId) : Option.none();
+            if (
+              worktreePath !== input.accountLaunchWorkspace.worktreePath ||
+              (target?.worktreePath !== input.accountLaunchWorkspace.worktreePath &&
+                !(
+                  input.commandType === "delegated_task.request" &&
+                  target?.worktreePath === null &&
+                  preparation?.type === "existing_worktree"
+                )) ||
+              Option.isNone(project) ||
+              project.value.workspaceRoot !== input.accountLaunchWorkspace.projectRoot ||
+              !(yield* isPhysicalLaunchWorkspaceCurrent(input.accountLaunchWorkspace))
+            )
+              return yield* new EventSinkWriteError({
+                commandId: input.commandId,
+                eventCount: 0,
+                cause: "The Auto launch workspace changed before command acceptance.",
+              });
+          }
           if (choice !== undefined && choice.rejectionReason !== null) {
             const receipt: CommandReceiptStore.CommandReceiptV2 = {
               commandId: input.commandId,
@@ -2208,6 +2347,7 @@ const layerBase: Layer.Layer<
           const outcomes = yield* applyStoredEvents(storedEvents, {
             commandType: input.commandType,
           });
+          yield* requestCancellations.record(input.commandType, storedEvents);
           if (input.usageLimitChoice === true && !(yield* usageRecovery.applyChoice(input)))
             return yield* new EventSinkWriteError({
               commandId: input.commandId,
@@ -2363,6 +2503,8 @@ const layerBase: Layer.Layer<
             });
           if (!privateDelete) {
             yield* commandReceipts.upsert(receipt);
+            if (input.questionAnswer !== undefined)
+              yield* questionAnswers.record(input.questionAnswer, sequence);
             if (input.scopedStop !== undefined)
               yield* taskStops.record({
                 ...input.scopedStop,
@@ -2428,6 +2570,77 @@ const layerBase: Layer.Layer<
             });
           }
           if (input.runtimeStop !== undefined) yield* runtimeStops.record(input.runtimeStop);
+          if (input.autoAccountBinding !== undefined)
+            yield* autoAccountBindings.commit(
+              input.autoAccountBinding,
+              input.events.filter((event) => event.type === "thread.created"),
+            );
+          const preparationWorkspace = input.autoLaunch?.workspace ?? input.accountLaunchWorkspace;
+          if (preparationWorkspace !== undefined) {
+            const createdThread = input.events.find((event) => event.type === "thread.created");
+            const targetThreadId = createdThread?.threadId ?? input.threadId;
+            const firstRun = input.events.find(
+              (event) => event.type === "run.created" && event.threadId === targetThreadId,
+            );
+            if (
+              firstRun?.type === "run.created" &&
+              firstRun.payload.workspacePreparation !== undefined
+            )
+              yield* autoAccountBindings.recordPreparationWorkspace(
+                targetThreadId,
+                firstRun.payload.id,
+                preparationWorkspace,
+              );
+          }
+          if (input.autoLaunch !== undefined) {
+            const { request, workspace } = input.autoLaunch;
+            const creation = input.events.find(
+              (event) => event.type === "thread.created" && event.threadId === input.threadId,
+            );
+            const project = yield* projectStore.get(request.projectId);
+            if (
+              !publicCommand ||
+              isReservedAutoLaunchCommand(input.commandId) ||
+              input.commandType !== "thread.create" ||
+              creation?.type !== "thread.created" ||
+              input.autoAccountBinding === undefined ||
+              input.commandId !== request.commandId ||
+              creation.payload.projectId !== request.projectId ||
+              (request.threadId !== undefined && request.threadId !== input.threadId) ||
+              creation.payload.worktreePath !== workspace.worktreePath ||
+              Option.isNone(project) ||
+              project.value.workspaceRoot !== workspace.projectRoot ||
+              !(yield* isPhysicalLaunchWorkspaceCurrent(workspace))
+            )
+              return yield* new EventSinkWriteError({
+                commandId: input.commandId,
+                eventCount: 0,
+                cause: "Auto launch does not match the accepted project and workspace.",
+              });
+            yield* assertPublicNativeCommand(input.commandId);
+            const run = input.events.find(
+              (event) => event.type === "run.created" && event.threadId === input.threadId,
+            );
+            const firstMessage =
+              run?.type === "run.created" &&
+              input.events.some(
+                (event) =>
+                  event.type === "message.updated" &&
+                  event.threadId === input.threadId &&
+                  event.payload.role === "user" &&
+                  event.payload.id === run.payload.userMessageId,
+              )
+                ? { messageId: run.payload.userMessageId, runId: run.payload.id }
+                : null;
+            yield* autoAccountBindings.recordLaunch(input.autoLaunch, input.threadId, null, {
+              sequence: receipt.resultSequence,
+              firstMessage,
+            });
+          }
+          if (input.dispatcherRotation !== undefined)
+            yield* commitRotation(input.dispatcherRotation, input.events).pipe(
+              Effect.provideService(SqlClient.SqlClient, sql),
+            );
           yield* ownerSelections.commit({
             threadId: input.threadId,
             commandId: input.commandId,
@@ -2524,6 +2737,53 @@ const layerBase: Layer.Layer<
         ),
       );
 
+    const commitAutoLaunchRefusal = Effect.fn("EventSink.commitAutoLaunchRefusal")(function* (
+      { request, workspace }: AutoLaunchCommit,
+      message: string,
+    ) {
+      const { commandId, projectId, threadId } = request;
+      // This outcome is for public launches only. Private command owners may reserve their
+      // identifiers after this request arrives, so check both namespaces and live custody.
+      if (
+        isReservedAutoLaunchCommand(commandId) ||
+        Option.isSome(yield* Effect.serviceOption(sql.transactionService))
+      )
+        return undefined;
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* assertPublicNativeCommand(commandId);
+          yield* legacyStorage.assertUnreserved(commandId);
+          const project = yield* projectStore.get(projectId);
+          if (
+            Option.isNone(project) ||
+            project.value.workspaceRoot !== workspace.projectRoot ||
+            !(yield* isPhysicalLaunchWorkspaceCurrent(workspace))
+          )
+            return undefined;
+          const prior = yield* autoAccountBindings.readLaunch(commandId);
+          if (prior !== undefined) return prior;
+          if (
+            Option.isSome(yield* commandReceipts.getByCommandId(commandId)) ||
+            Option.isSome(yield* commandReceipts.getProjectByCommandId(commandId)) ||
+            (threadId !== undefined && (yield* projectionStore.findThread(threadId)) !== null)
+          )
+            return undefined;
+          yield* autoAccountBindings.recordLaunch(
+            { request, workspace },
+            threadId ?? null,
+            message,
+          );
+          return {
+            ...workspace,
+            projectId,
+            threadId: threadId ?? null,
+            digest: request.digest,
+            refusal: message,
+          };
+        }),
+      );
+    });
+
     const commitRejectedCommandEffect = Effect.fn(
       "orchestrationV2.EventSink.commitRejectedCommand",
     )(function* (input: Parameters<EventSinkV2Shape["commitRejectedCommand"]>[0]) {
@@ -2532,6 +2792,7 @@ const layerBase: Layer.Layer<
         Effect.gen(function* () {
           if (input.legacyGuardRejection === undefined)
             yield* legacyStorage.assertUnreserved(input.commandId);
+          yield* assertKeyedLaunchOwner(input);
           const existing = yield* commandReceipts.getByCommandId(input.commandId);
           if (Option.isSome(existing))
             return {
@@ -2540,6 +2801,29 @@ const layerBase: Layer.Layer<
               outcomes: [] as ReadonlyArray<RunOutcome>,
             };
           const legacy = input.legacyGuardRejection;
+          if (input.autoLaunch !== undefined) {
+            const { request, workspace } = input.autoLaunch;
+            const project = yield* projectStore.get(request.projectId);
+            if (
+              legacy !== undefined ||
+              input.commandType !== "thread.create" ||
+              input.autoAccountBinding === undefined ||
+              input.commandId !== request.commandId ||
+              isReservedAutoLaunchCommand(input.commandId) ||
+              (request.threadId !== undefined && request.threadId !== input.threadId) ||
+              Option.isNone(project) ||
+              project.value.workspaceRoot !== workspace.projectRoot ||
+              !(yield* isPhysicalLaunchWorkspaceCurrent(workspace)) ||
+              Option.isSome(yield* commandReceipts.getProjectByCommandId(input.commandId)) ||
+              (yield* autoAccountBindings.readLaunch(input.commandId)) !== undefined
+            )
+              return yield* new EventSinkWriteError({
+                commandId: input.commandId,
+                eventCount: 0,
+                cause: "The Auto launch refusal does not own this command and workspace.",
+              });
+            yield* assertPublicNativeCommand(input.commandId);
+          }
           if (legacy !== undefined)
             yield* LegacyTransaction.validate(
               legacyStorage,
@@ -2709,6 +2993,12 @@ const layerBase: Layer.Layer<
               outcomes: [] as ReadonlyArray<RunOutcome>,
             };
           }
+          if (input.autoLaunch !== undefined)
+            yield* autoAccountBindings.recordLaunch(
+              input.autoLaunch,
+              input.autoLaunch.request.threadId ?? null,
+              "The server refused this Auto launch before starting the thread.",
+            );
           const storedEvents =
             events.length === 0
               ? []
@@ -2734,45 +3024,82 @@ const layerBase: Layer.Layer<
       return result.receipt;
     });
 
+    const usedByThreadCommand = (commandId: CommandId) =>
+      Effect.fail(`Command ${commandId} was already used by a thread command.` as const);
     const existingProjectReceipt = (commandId: CommandId) =>
       commandReceipts.getProjectByCommandId(commandId).pipe(
         Effect.flatMap(
           Option.match({
-            onNone: () =>
-              Effect.fail(`Command ${commandId} was already used by a thread command.` as const),
+            onNone: () => usedByThreadCommand(commandId),
             onSome: Effect.succeed,
           }),
         ),
       );
 
+    const assertProjectCommandUnreserved = Effect.fn("EventSink.assertProjectCommandUnreserved")(
+      function* (commandId: CommandId, commandType: string) {
+        yield* legacyStorage.assertUnreserved(commandId);
+        yield* assertKeyedLaunchOwner({ commandId, commandType });
+        if ((yield* autoAccountBindings.readLaunch(commandId)) !== undefined)
+          return yield* new EventSinkWriteError({
+            commandId,
+            eventCount: 0,
+            cause: "The command belongs to a thread launch.",
+          });
+      },
+    );
+
+    const commitProjectEvent = Effect.fnUntraced(function* (
+      input: Parameters<EventSinkV2Shape["commitProjectCommand"]>[0],
+    ) {
+      const result = yield* commitThenPublish(
+        [],
+        Effect.gen(function* () {
+          yield* assertProjectCommandUnreserved(input.commandId, input.commandType);
+          const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
+            commandId: input.commandId,
+            projectId: input.projectId,
+            commandType: input.commandType,
+            acceptedAt: input.acceptedAt,
+            resultSequence: 0,
+            status: "accepted",
+            error: null,
+          };
+          if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
+            return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
+          }
+          const event = yield* eventStore.appendProjectEvent(input.event);
+          yield* projectStore.apply(event);
+          const receipt = { ...reserved, resultSequence: event.sequence };
+          yield* commandReceipts.upsert(receipt);
+          return { receipt, event };
+        }),
+        (result) =>
+          result.event === undefined ? Effect.void : eventStore.publishCommitted([result.event]),
+      );
+      return { receipt: result.receipt, committed: result.event !== undefined };
+    });
+
+    // Project locks don't serialize one command id sent for two projects, so without this both
+    // could run beforeCommit and the one that loses the receipt would still have written.
+    const beforeCommitLane = yield* Semaphore.make(1);
+
     const commitProjectCommandEffect = Effect.fn("orchestrationV2.EventSink.commitProjectCommand")(
       function* (input: Parameters<EventSinkV2Shape["commitProjectCommand"]>[0]) {
-        const result = yield* commitThenPublish(
-          [],
+        const { beforeCommit } = input;
+        if (beforeCommit === undefined) return yield* commitProjectEvent(input);
+        return yield* beforeCommitLane.withPermit(
           Effect.gen(function* () {
-            yield* legacyStorage.assertUnreserved(input.commandId);
-            const reserved: CommandReceiptStore.ProjectCommandReceiptV2 = {
-              commandId: input.commandId,
-              projectId: input.projectId,
-              commandType: input.commandType,
-              acceptedAt: input.acceptedAt,
-              resultSequence: 0,
-              status: "accepted",
-              error: null,
-            };
-            if (!(yield* commandReceipts.insertIfAbsent(reserved))) {
-              return { receipt: yield* existingProjectReceipt(input.commandId), event: undefined };
+            yield* assertProjectCommandUnreserved(input.commandId, input.commandType);
+            const existing = yield* commandReceipts.getProjectByCommandId(input.commandId);
+            if (Option.isSome(existing)) return { receipt: existing.value, committed: false };
+            if (Option.isSome(yield* commandReceipts.getByCommandId(input.commandId))) {
+              return yield* usedByThreadCommand(input.commandId);
             }
-            const event = yield* eventStore.appendProjectEvent(input.event);
-            yield* projectStore.apply(event);
-            const receipt = { ...reserved, resultSequence: event.sequence };
-            yield* commandReceipts.upsert(receipt);
-            return { receipt, event };
+            yield* beforeCommit;
+            return yield* commitProjectEvent(input);
           }),
-          (result) =>
-            result.event === undefined ? Effect.void : eventStore.publishCommitted([result.event]),
         );
-        return { receipt: result.receipt, committed: result.event !== undefined };
       },
     );
 
@@ -2781,7 +3108,7 @@ const layerBase: Layer.Layer<
     )(function* (input: Parameters<EventSinkV2Shape["commitRejectedProjectCommand"]>[0]) {
       return yield* sql.withTransaction(
         Effect.gen(function* () {
-          yield* legacyStorage.assertUnreserved(input.commandId);
+          yield* assertProjectCommandUnreserved(input.commandId, input.commandType);
           const receipt: CommandReceiptStore.ProjectCommandReceiptV2 = {
             commandId: input.commandId,
             projectId: input.projectId,
@@ -2847,6 +3174,12 @@ const layerBase: Layer.Layer<
           ...(input?.threadId === undefined ? {} : { threadId: input.threadId }),
           ...(input?.eventType === undefined ? {} : { eventType: input.eventType }),
         }).pipe(Stream.filter(matches));
+      if (input?.throughSequence !== undefined) {
+        const replayed = replay(input.throughSequence);
+        return input.bounded === true
+          ? replayed.pipe(Stream.map(projectStoredEventForWire))
+          : replayed;
+      }
       return Stream.unwrap(
         Effect.gen(function* () {
           let pubsub = liveEvents;
@@ -3241,6 +3574,29 @@ const layerBase: Layer.Layer<
       readUnreleasedStartBirth: (run, attempt) =>
         readUnreleasedStartBirth(sql, run, attempt).pipe(
           Effect.mapError((cause) => new EventSinkWriteError({ eventCount: 0, cause })),
+        ),
+      readAutoAccountBinding: (threadId, instanceId) =>
+        autoAccountBindings
+          .read(threadId, instanceId)
+          .pipe(Effect.mapError((cause) => new EventSinkWriteError({ eventCount: 0, cause }))),
+      readAutoAccountPreparationWorkspace: (threadId, runId) =>
+        autoAccountBindings
+          .readPreparationWorkspace(threadId, runId)
+          .pipe(Effect.mapError((cause) => new EventSinkWriteError({ eventCount: 0, cause }))),
+      readAutoLaunch: (commandId) =>
+        autoAccountBindings
+          .readLaunch(commandId)
+          .pipe(
+            Effect.mapError(
+              (cause) => new EventSinkWriteError({ commandId, eventCount: 0, cause }),
+            ),
+          ),
+      commitAutoLaunchRefusal: (input, message) =>
+        commitAutoLaunchRefusal(input, message).pipe(
+          Effect.mapError(
+            (cause) =>
+              new EventSinkWriteError({ commandId: input.request.commandId, eventCount: 0, cause }),
+          ),
         ),
       readLifecycleByCommandId: ({ commandId }) =>
         Stream.fromEffect(legacyStorage.readLifecycleByCommandId(commandId)).pipe(

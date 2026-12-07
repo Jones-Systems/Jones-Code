@@ -41,8 +41,8 @@ describe("mobile Workstream Unassigned labeling", () => {
         }),
       ),
     ).toEqual([
-      ["Delivery", 1],
       ["Unassigned", 1],
+      ["Delivery", 1],
       ["Assignment unknown", 1],
     ]);
   });
@@ -63,8 +63,110 @@ describe("mobile Workstream Unassigned labeling", () => {
 
   it("keeps the single Unassigned group for callers without assignment evidence", () => {
     expect(headers(projectMobileWorkstreamList(rows([grouped, unknown]), projection))).toEqual([
-      ["Delivery", 1],
       ["Unassigned", 1],
+      ["Delivery", 1],
     ]);
+  });
+
+  it("shows only the selected and routed members while a Workstream is collapsed", () => {
+    const selected = thread("selected");
+    const routed = thread("routed");
+    const input = rows([grouped, selected, routed]).map((item) =>
+      item.type === "v2-thread" ? { ...item, canMoveUp: true, canMoveDown: true } : item,
+    );
+    const collapsed = {
+      ...projection,
+      groups: [
+        { ...projection.groups[0]!, threadKeys: new Set([grouped, selected, routed].map(key)) },
+      ],
+      collapsedKeys: new Set(["delivery"]),
+      selectedThreadKey: `${selected.environmentId}:${selected.id}`,
+      routedUnseenThreadKeys: new Set([key(routed)]),
+    };
+    const result = projectMobileWorkstreamList(input, collapsed);
+    expect(result[0]).toMatchObject({ type: "v2-workstream", count: 3, expanded: false });
+    expect(result.slice(1)).toHaveLength(2);
+    expect(result.slice(1)).toEqual(
+      expect.arrayContaining(
+        [selected, routed].map((thread) =>
+          expect.objectContaining({
+            type: "v2-thread",
+            item: expect.objectContaining({ thread }),
+            canMoveUp: false,
+            canMoveDown: false,
+          }),
+        ),
+      ),
+    );
+    const search = projectMobileWorkstreamList(input, { ...collapsed, searching: true });
+    expect(search[0]).toMatchObject({ expanded: true });
+    expect(search.slice(1)).toHaveLength(3);
+    expect(search[1]).toMatchObject({ canMoveDown: true });
+
+    expect(
+      projectMobileWorkstreamList(input, { ...collapsed, routedUnseenThreadKeys: new Set() })
+        .slice(1)
+        .map((item) => (item.type === "v2-thread" ? item.item.thread.id : item.key)),
+    ).toEqual([selected.id]);
+  });
+
+  it("puts Working first, then pinned and workstream rows, and keeps the settled page last", () => {
+    const working = thread("working");
+    const pinned = { ...thread("pinned"), pinnedAt: NOW };
+    const snoozed = { ...thread("snoozed"), snoozedUntil: "2026-06-03T00:00:00.000Z" };
+    const settled = { ...thread("settled"), settledAt: NOW, settledOverride: "settled" as const };
+    const older = {
+      ...thread("older"),
+      settledAt: "2026-06-01T00:00:00.000Z",
+      settledOverride: "settled" as const,
+    };
+    const layout = buildThreadListV2Items({
+      threads: [grouped, confirmed, unknown, working, pinned, snoozed, settled, older],
+      environmentId: null,
+      searchQuery: "",
+      now: NOW,
+      isWorking: (item) => item === working,
+      workingShelfEnabled: true,
+      workingShelfExpanded: true,
+      snoozedShelfExpanded: true,
+      settledLimit: 1,
+    });
+    const native = buildThreadListV2ListItems({
+      ...layout,
+      workingShelfExpanded: true,
+      snoozedShelfExpanded: true,
+      pendingTasks: [],
+    });
+    const sorted = projectMobileWorkstreamList(native, {
+      ...projection,
+      groups: [
+        { ...projection.groups[0]!, threadKeys: new Set([grouped, pinned, working].map(key)) },
+      ],
+      routedUnseenThreadKeys: new Set([key(pinned), key(working)]),
+      confirmedUnassignedKeys: new Set([key(confirmed)]),
+    });
+    expect(
+      sorted.map((item) => (item.type === "v2-thread" ? item.item.thread.id : item.key)),
+    ).toEqual([
+      "v2-working-shelf",
+      "working",
+      "pinned",
+      "v2-workstream:unassigned",
+      "confirmed",
+      "v2-workstream:delivery",
+      "grouped",
+      "v2-workstream:assignment-unknown",
+      "unknown",
+      "v2-snoozed-shelf",
+      "snoozed",
+      "v2-settled-shelf",
+      "settled",
+    ]);
+    expect(sorted[1]).toMatchObject({ inWorkingShelf: true });
+    expect(sorted[2]).not.toHaveProperty("inWorkingShelf");
+    expect(layout.hiddenSettledCount).toBe(1);
+    expect(projectMobileWorkstreamList(native, { ...projection, enabled: false })[0]?.type).toBe(
+      "v2-working-shelf",
+    );
   });
 });

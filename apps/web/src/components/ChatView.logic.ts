@@ -1,7 +1,7 @@
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { deriveThreadTitleSeed } from "@t3tools/client-runtime/operations";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
-import { msg } from "gt-react";
+import { msg, plural, part } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { type OrchestrationV2ProviderTurn, type RunAttemptId } from "@t3tools/contracts";
 import {
@@ -34,7 +34,6 @@ import {
   ProjectId,
   type MessageId,
   type ModelSelection,
-  type OrchestrationMessageContext,
   type PreviewAnnotationPayload,
   ProviderDriverKind,
   type ProviderInstanceId,
@@ -44,6 +43,7 @@ import {
   type ScopedThreadRef,
   type ThreadContextRecord,
   type EnvironmentContextRecord,
+  type WorkstreamContextRecord,
   type ResponseContextRecord,
   type ThreadId,
   type ThreadLinkedPullRequest,
@@ -143,10 +143,13 @@ export function agentControlledBrowserCloseConfirmation(
   }
   return [
     resolve(
-      msg(
-        "{count, plural, one {Close {count} browsers while the agent is using them?} other {Close {count} browsers while the agent is using them?}}",
+      msg`${plural(
         { count: activeBrowserCount },
-      ),
+        {
+          one: part`Close ${{ count: activeBrowserCount }} browsers while the agent is using them?`,
+          other: part`Close ${{ count: activeBrowserCount }} browsers while the agent is using them?`,
+        },
+      )}`,
     ),
     resolve(
       msg(
@@ -306,7 +309,11 @@ export function shouldReleaseTimelineAnchorForToolActivity(input: {
   });
 }
 
-export { resolveVisibleWorktreeSetup } from "@t3tools/client-runtime/worktree-setup";
+export {
+  holdWorktreeSetupSnapshot,
+  resolveVisibleWorktreeSetup,
+  type HeldWorktreeSetup,
+} from "@t3tools/client-runtime/worktree-setup";
 
 export function resolveWorktreeSetupProgress(input: {
   threadId: ThreadId;
@@ -680,7 +687,7 @@ export async function prepareRevertedMessageAttachments(input: {
         throw new Error(m(msg("The environment returned an invalid attachment URL.")));
       const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
       if (!response.ok)
-        throw new Error(m(msg("Could not restore attachment: {name}", { name: attachment.name })));
+        throw new Error(m(msg`Could not restore attachment: ${{ name: attachment.name }}`));
       const file = new File([await response.blob()], attachment.name, {
         type: attachment.mimeType,
       });
@@ -791,31 +798,43 @@ export function buildExpiredTerminalContextToastCopy(
   if (variant === "empty") {
     return {
       title: resolve(
-        msg(
-          "{count, plural, =1 {Expired terminal context won't be sent} other {Expired terminal contexts won't be sent}}",
+        msg`${plural(
           { count },
-        ),
+          {
+            "=1": "Expired terminal context won't be sent",
+            other: "Expired terminal contexts won't be sent",
+          },
+        )}`,
       ),
       description: resolve(
-        msg(
-          "{count, plural, =1 {Remove it or re-add it to include terminal output.} other {Remove them or re-add them to include terminal output.}}",
+        msg`${plural(
           { count },
-        ),
+          {
+            "=1": "Remove it or re-add it to include terminal output.",
+            other: "Remove them or re-add them to include terminal output.",
+          },
+        )}`,
       ),
     };
   }
   return {
     title: resolve(
-      msg(
-        "{count, plural, =1 {Expired terminal context omitted from message} other {Expired terminal contexts omitted from message}}",
+      msg`${plural(
         { count },
-      ),
+        {
+          "=1": "Expired terminal context omitted from message",
+          other: "Expired terminal contexts omitted from message",
+        },
+      )}`,
     ),
     description: resolve(
-      msg(
-        "{count, plural, =1 {Re-add it if you want that terminal output included.} other {Re-add them if you want that terminal output included.}}",
+      msg`${plural(
         { count },
-      ),
+        {
+          "=1": "Re-add it if you want that terminal output included.",
+          other: "Re-add them if you want that terminal output included.",
+        },
+      )}`,
     ),
   };
 }
@@ -1394,9 +1413,7 @@ export function makeModelDisabledReason(
       resolve,
     );
     return reason
-      ? resolve(
-          msg("{reason} Start a new thread to use this model.", { reason: reason.description }),
-        )
+      ? resolve(msg`${{ reason: reason.description }} Start a new thread to use this model.`)
       : null;
   };
 }
@@ -1411,6 +1428,7 @@ export interface ComposerSendContents {
   readonly previewAnnotations: ReadonlyArray<PreviewAnnotationPayload>;
   readonly reviewComments: ReadonlyArray<ReviewCommentContext>;
   readonly threadContexts: ReadonlyArray<ThreadContextRecord>;
+  readonly workstreamContexts?: ReadonlyArray<WorkstreamContextRecord>;
   readonly environmentContexts: ReadonlyArray<EnvironmentContextRecord>;
   /** The response the message replies to. `prompt` already leads with its reference. */
   readonly replyTo: ResponseContextRecord | null;
@@ -1441,6 +1459,7 @@ export function snapshotComposerSend(contents: ComposerSendContents) {
     previewAnnotations: [...contents.previewAnnotations],
     reviewComments: [...contents.reviewComments],
     threadContexts: [...contents.threadContexts],
+    workstreamContexts: [...(contents.workstreamContexts ?? [])],
     environmentContexts: [...contents.environmentContexts],
     replyTo: contents.replyTo,
     messageText,
@@ -1548,15 +1567,6 @@ export function boundAttachmentIds(
   );
 }
 
-export function withMessageContext(input: {
-  readonly text: string;
-  readonly context: OrchestrationMessageContext | undefined;
-}): { readonly text: string; readonly context?: OrchestrationMessageContext } {
-  const { text, context } = input;
-  if (context === undefined) return { text };
-  return { text, context };
-}
-
 /** The attachments the optimistic user row shows before the server echoes the message. */
 export function optimisticMessageAttachments(
   attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>,
@@ -1601,10 +1611,9 @@ export function deriveComposerSendTitle(
     terminalLabels.values().next().value,
     reviewComment
       ? resolve(
-          msg("Review: {label}", {
-            label: reviewCommentContextLabel(reviewComment, resolve),
-            $context: "title seed for a new thread started from a review comment",
-          }),
+          msg({
+            context: "title seed for a new thread started from a review comment",
+          })`Review: ${{ label: reviewCommentContextLabel(reviewComment, resolve) }}`,
         )
       : undefined,
     previewAnnotation ? previewAnnotationContextLabel(previewAnnotation, resolve) : undefined,

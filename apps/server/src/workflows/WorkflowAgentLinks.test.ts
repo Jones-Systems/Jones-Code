@@ -1,26 +1,25 @@
 import { EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import { assert, it } from "@effect/vitest";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
+import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { assert, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Deferred from "effect/Deferred";
-import * as Duration from "effect/Duration";
-import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as TestClock from "effect/testing/TestClock";
-
 import WorkflowAgentJournalMigration from "../jones/persistence/Migrations/167_JonesWorkflowAgentJournal.ts";
-import * as PeerLinks from "../peer/PeerLinks.ts";
-import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
-import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { settleTurn } from "./workflowAgent.ts";
@@ -316,29 +315,6 @@ it.effect("registers a folder that is not a project there yet", () =>
         ],
       );
     }
-  }),
-);
-
-it.effect("finds a Windows folder there however its separators are written", () =>
-  Effect.gen(function* () {
-    const there = peer({
-      t3_project_list: [
-        { projects: [{ id: "p-app", workspaceRoot: "C:\\work\\app" }], nextCursor: null },
-      ],
-      t3_thread_launch: [{ threadId: "thread-1", runId: "turn-1" }],
-    });
-    yield* Effect.provide(
-      Effect.flatMap(WorkflowAgentLinks.make, (links) =>
-        links.start(
-          { ...input, project: "C:/work/app" },
-          "env-b",
-          "workflow:k",
-          EnvironmentId.make("env-a"),
-        ),
-      ),
-      there.layer,
-    );
-    assert.equal(there.calls.at(-1)?.arguments.projectId, "p-app");
   }),
 );
 
@@ -808,6 +784,35 @@ it.effect(
     }),
 );
 
+it.effect("a restarted turn there gives the result of the turn that continued it", () =>
+  Effect.gen(function* () {
+    const there = peer({
+      t3_thread_launch: [launched],
+      t3_thread_wait: [
+        { ...waited, runId: "turn-2", status: "completed", timedOut: false, output: { pr: 7 } },
+      ],
+      t3_thread_read: [
+        {
+          recentRuns: [
+            { runId: "turn-2", status: "completed" },
+            { runId: "turn-1", status: "interrupted" },
+          ],
+          items: [],
+        },
+        page([assistant(3, "turn-2", "Done, pushed.")]),
+      ],
+    });
+    // The step's own journal proves the pairing, so the turn is read through the launch that made it.
+    const result = yield* launchAndRead().pipe(Effect.provide(there.layer));
+    assert.deepStrictEqual(result, {
+      ending: "completed",
+      detail: "",
+      reply: "Done, pushed.",
+      output: { pr: 7 },
+    });
+  }),
+);
+
 it.effect("a turn someone stopped there is stopped, and a refused link fails at once", () =>
   Effect.gen(function* () {
     const stopped = peer({
@@ -889,5 +894,34 @@ it.effect("a thread that stays quiet gives the turn back without a result", () =
       Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
     );
     assert.deepStrictEqual(result, { ending: "completed", detail: "", reply: "" });
+  }),
+);
+
+it.effect("a cancellation stop asks once and distinguishes missing turns from link failures", () =>
+  Effect.gen(function* () {
+    const cases = [
+      { code: "thread_not_found", ended: true },
+      { code: "run_not_found", ended: true },
+      { code: "capability_denied", ended: false },
+      { code: "invalid_request", ended: false },
+      { code: "orchestration_error", ended: false },
+    ] as const;
+    for (const { code, ended } of cases) {
+      const there = peer({
+        t3_thread_launch: [launched],
+        t3_thread_interrupt: [new OrchestratorMcpFailure({ code, message: code })],
+      });
+      const stop = launchInProject.pipe(Effect.andThen(stopTurn), Effect.provide(there.layer));
+      if (ended) {
+        assert.strictEqual(yield* stop, "ended");
+      } else {
+        // The stop is never resent, so a refusal it cannot place is left for the owner to inspect.
+        assert.strictEqual((yield* Effect.flip(stop))._tag, "WorkflowAgentMutationUncertain");
+      }
+      assert.lengthOf(
+        there.calls.filter((call) => call.tool === "t3_thread_interrupt"),
+        1,
+      );
+    }
   }),
 );

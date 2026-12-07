@@ -8,6 +8,7 @@ import {
   listConnectionCompatibilityHints,
   setConnectionCompatibilityHintInRecords,
   catalogCompatibilityRouteBinding,
+  reorderEnvironmentsInCatalog,
 } from "@t3tools/client-runtime/platform";
 import { EnvironmentId } from "@t3tools/contracts";
 import { ConnectionTransientError } from "@t3tools/client-runtime/connection";
@@ -26,20 +27,28 @@ export const CONNECTION_CATALOG_KEY = "t3code.connection-catalog.v1";
 export const LEGACY_CONNECTIONS_KEY = "t3code.connections";
 
 const CATALOG_ERROR_MESSAGES = {
-  decode: msg("Could not decode the local connection catalog: {cause}"),
-  encode: msg("Could not encode the local connection catalog: {cause}"),
-  load: msg("Could not load the local connection catalog: {cause}"),
-  save: msg("Could not save the local connection catalog: {cause}"),
-  delete: msg("Could not delete the local connection catalog: {cause}"),
-  migrate: msg("Could not migrate the local connection catalog: {cause}"),
-  readHints: msg("Could not read historical connection compatibility hints: {cause}"),
-  saveHints: msg("Could not save historical connection compatibility hints: {cause}"),
+  decode: ({ cause }: { cause: string }) =>
+    msg`Could not decode the local connection catalog: ${{ cause }}`,
+  encode: ({ cause }: { cause: string }) =>
+    msg`Could not encode the local connection catalog: ${{ cause }}`,
+  load: ({ cause }: { cause: string }) =>
+    msg`Could not load the local connection catalog: ${{ cause }}`,
+  save: ({ cause }: { cause: string }) =>
+    msg`Could not save the local connection catalog: ${{ cause }}`,
+  delete: ({ cause }: { cause: string }) =>
+    msg`Could not delete the local connection catalog: ${{ cause }}`,
+  migrate: ({ cause }: { cause: string }) =>
+    msg`Could not migrate the local connection catalog: ${{ cause }}`,
+  readHints: ({ cause }: { cause: string }) =>
+    msg`Could not read historical connection compatibility hints: ${{ cause }}`,
+  saveHints: ({ cause }: { cause: string }) =>
+    msg`Could not save historical connection compatibility hints: ${{ cause }}`,
 };
 
 function catalogError(operation: keyof typeof CATALOG_ERROR_MESSAGES, cause: unknown) {
   return new ConnectionTransientError({
     reason: "remote-unavailable",
-    detail: m(CATALOG_ERROR_MESSAGES[operation], { cause: String(cause) }),
+    detail: m(CATALOG_ERROR_MESSAGES[operation]({ cause: String(cause) })),
   });
 }
 
@@ -135,6 +144,9 @@ interface CatalogStore {
   readonly update: (
     transform: (catalog: ConnectionCatalogDocumentType) => ConnectionCatalogDocumentType,
   ) => Effect.Effect<void, ConnectionTransientError>;
+  readonly reorderEnvironments: (
+    orderedEnvironmentIds: ReadonlyArray<EnvironmentId>,
+  ) => Effect.Effect<ReadonlyArray<EnvironmentId>, ConnectionTransientError>;
 }
 
 export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(function* () {
@@ -255,7 +267,23 @@ export const make = Effect.fn("mobile.connectionStorage.makeCatalogStore")(funct
     },
   );
 
-  return { read, update, compatibilityHints } satisfies CatalogStore;
+  const reorderEnvironments: CatalogStore["reorderEnvironments"] = Effect.fn(
+    "mobile.connectionStorage.reorderEnvironments",
+  )(function* (orderedEnvironmentIds) {
+    return yield* lock.withPermits(1)(
+      Effect.gen(function* () {
+        const previous = yield* loadUnlocked();
+        const next = reorderEnvironmentsInCatalog(previous, orderedEnvironmentIds);
+        if (next !== previous) {
+          yield* setItem(CONNECTION_CATALOG_KEY, yield* encodeCatalog(next));
+          yield* Ref.set(state, Option.some(next));
+        }
+        return [...new Set(next.targets.map((target) => target.environmentId))];
+      }).pipe(Effect.uninterruptible),
+    );
+  });
+
+  return { read, update, reorderEnvironments, compatibilityHints } satisfies CatalogStore;
 });
 
 const decodeUnknownEffectStoredConnectionCompatibilityHint = Schema.decodeUnknownEffect(

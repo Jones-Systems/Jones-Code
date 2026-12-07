@@ -106,7 +106,7 @@ does not perform repository deletion or authorize runtime changes.
 
 ## Workflow policy
 
-The Jones-Code workflow allowlist is `artifact-cli-linux.yml`, `artifact-cli-mac.yml`, `artifact-desktop-mac.yml`, `ci.yml`, `jones-desktop-signing.yml`, `jones-native-workflows.yml`, `jones-packaged-picker.yml`, `jones-pr-cache-capacity.yml`, `jones-thread-monitor-native.yml`, `jones-update-qualification.yml`, `native-enrollment-candidate.yml`, and `server-parallel-qualification.yml`, using GitHub-hosted Ubuntu and macOS runners. CI runs
+The Jones-Code workflow allowlist is `artifact-cli-linux.yml`, `artifact-cli-mac.yml`, `artifact-desktop-mac.yml`, `ci.yml`, `jones-desktop-signing.yml`, `jones-mobile-testflight.yml`, `jones-native-workflows.yml`, `jones-packaged-picker.yml`, `jones-pr-cache-capacity.yml`, `jones-thread-monitor-native.yml`, `jones-update-qualification.yml`, `native-enrollment-candidate.yml`, and `server-parallel-qualification.yml`, using GitHub-hosted Ubuntu and macOS runners. CI runs
 on pull requests, main pushes and manual dispatch. `Check` is the required
 aggregate; selected Linux jobs may skip only
 on explicit successful classification, with full main, unknown-change and
@@ -123,6 +123,14 @@ Mac artifacts from canonical `main`; production artifacts retain signing and
 notarization qualification. Exact-source CI qualification remains a successful
 canonical main push. These trial artifacts do not publish a Release or install
 an application.
+
+The Jones iOS TestFlight workflow (`jones-mobile-testflight.yml`) is Jones-owned,
+runs only by manual dispatch on `main` in the `jones-testflight` environment on a
+GitHub-hosted Ubuntu runner with read-only repository permissions, and starts a
+signed EAS build on Expo's workers. It never uploads to App Store Connect;
+[TestFlight setup](./mobile-testflight.md) keeps upload a separate step. It is
+unrelated to the deferred upstream EAS and Nitro delivery workflows below, whose
+bundle IDs, credentials and runners Jones Code does not use.
 
 Jones update qualification keeps unique native startup, macOS lifecycle and
 Preview evidence behind their path gates; the duplicate Linux Vitest batch and
@@ -181,6 +189,7 @@ to deferred until its trigger, runner, permissions and secrets are reviewed.
 | `mobile-dev-client.yml`             | Push, PR, manual                                 | Deferred               | Blacksmith runners and upstream native-client write credentials.     |
 | `issue-vouch.yml`                   | Issues, main push, manual                        | Deferred               | Upstream contributor automation; no Jones activation.                |
 | `pr-limits.yml`                     | Privileged PR event, schedule, manual            | Deferred               | Upstream contribution limits; requires separate review.              |
+| `mobile-nitro-cd.yml`               | Push to `main`, manual                           | Deferred               | TestFlight upload with upstream secrets; Blacksmith runners.         |
 
 The removed `setup-apt-mirrors` action configured a Blacksmith-specific apt mirror. CI now uses the hosted Ubuntu image's apt sources. Core `ci.yml` checks do not publish desktop or CLI releases, deploy the relay, run Windows tests, or run the mobile fingerprint check. The three artifact workflows build downloadable trial files without publishing a Release. Restore a deferred workflow only in a separate reviewed PR, replace its runner and credentials with Jones-Code-owned capabilities, and verify its first run. Do not re-enable upstream schedules or privileged events as a side effect of merging upstream.
 

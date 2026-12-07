@@ -1,25 +1,37 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
 import { Link, useLinkProps } from "@tanstack/react-router";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { randomUUID } from "../../lib/utils";
 import type { EnvironmentId } from "@t3tools/contracts";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
   bindingKey,
+  itemHomeView,
   type Access,
+  type BulkDecisionResult,
+  type ClearOlderResult,
   type Duration,
   type Item,
   type Mutation,
+  type RecheckNotice,
   type View,
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import { Button } from "../../components/ui/button";
+import { useClientSettings } from "../../hooks/useSettings";
 import { admissionPresentation } from "./presentation";
 import { namedClipboardTarget, useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import {
-  requestOutcomeLabel,
-  requestOutcomeReason,
+  hasRecoveryDetails,
   recoveryDetailsText,
+  requestOutcomeLabel,
+  requestOutcomeReasonText,
+  unresolvedExplanation,
 } from "./outcomePresentation";
 import { RequestMarkdown } from "./RequestMarkdown";
 import { DurationSelect, ReviewControls } from "./ReviewControls";
+import { RequestContextMenu } from "./RequestContextMenu";
+import { ClearOlderRequestsPopover } from "./ClearOlderRequestsPopover";
+import { formatRequestTime } from "./requestTime";
 import { useFrozenRows, useReview } from "./reviewHooks";
 import { reviewSupportKnownMissing, useReviewSupportKnownMissing } from "./reviewRuntime";
 import { requestLink, threadLink, type RequestsSearch } from "./navigation";
@@ -38,6 +50,8 @@ const requestViews = [
   ["access", "Access", "activeAccessScopes"],
   ["done", "Done", null],
 ] as const;
+
+const viewTitle = (view: View) => requestViews.find(([id]) => id === view)?.[1] ?? view;
 
 interface RequestSelection {
   id: string;
@@ -66,8 +80,11 @@ export function ReviewPage({
   label: string;
   search?: RequestsSearch | undefined;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const state = useReview(environmentId);
   const { page, capabilities, controller } = state;
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const supportMissing = useReviewSupportKnownMissing(environmentId);
   const requestedAccess = search?.access;
   const requested = requestedAccess ? undefined : search?.request;
@@ -78,6 +95,14 @@ export function ReviewPage({
     ? { id: requested, ...(digest === undefined ? {} : { digest }), fromLink: true }
     : null;
   const [selection, setSelection] = useState(linkedSelection);
+  const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [selectionAnchorKey, setSelectionAnchorKey] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    targets: readonly Item[];
+  } | null>(null);
+  const [bulkStatus, setBulkStatus] = useState<string | null>(null);
   const [lookupRevision, setLookupRevision] = useState(0);
   const [requestRead, setRequestRead] = useState<{ revision: string; result: ExactLookup }>();
   const [linkedAccess, setLinkedAccess] = useState(requestedAccess);
@@ -91,6 +116,10 @@ export function ReviewPage({
     // Fence the old selection before this render can expose any decision controls.
     setPreviousRouteKey(routeKey);
     setSelection(linkedSelection);
+    setSelectedKeys(new Set());
+    setSelectionAnchorKey(null);
+    setContextMenu(null);
+    setBulkStatus(null);
     setLookupRevision(lookupRevision + 1);
     setLinkedAccess(requestedAccess);
     setAccessSelection({ id: requestedAccess ?? null, revision: state.accessSelectionRevision });
@@ -160,10 +189,43 @@ export function ReviewPage({
     entry.record.id === selection?.id && entry.record.bindingDigest === selectedDigest;
   const lookedUpItem =
     state.selectedItem && matchesSelection(state.selectedItem) ? state.selectedItem : null;
-  const item = capabilities?.canDecide
-    ? (page?.records.find(matchesSelection) ?? lookedUpItem)
-    : null;
+  const listedItem = page?.records.find(matchesSelection);
+  const unavailableItem = state.unavailableItem;
+  const selectionUnavailable =
+    unavailableItem !== null &&
+    unavailableItem.id === selection?.id &&
+    (unavailableItem.digest === undefined || unavailableItem.digest === selectedDigest);
+  const item = canDecide && !selectionUnavailable ? (listedItem ?? lookedUpItem) : null;
   const itemView = item ? admissionPresentation(item.record) : null;
+  // A row that left the active view (for example Recheck moved Unresolved to Done) is no longer
+  // refreshed by the page, so its exact record is read again and its new home is named.
+  const needsExactRefresh =
+    canDecide &&
+    selection !== null &&
+    typeof selectedDigest === "string" &&
+    page !== null &&
+    !state.loading &&
+    !selectionUnavailable &&
+    state.view !== "access" &&
+    listedItem === undefined;
+  const refreshId = selection?.id;
+  const refreshRevision = page?.revision;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The exact read of an unlisted selection runs once per receiver snapshot; the controller fences superseded reads and the page only shows a result that still matches the current selection.
+  useEffect(() => {
+    if (
+      !needsExactRefresh ||
+      refreshId === undefined ||
+      refreshRevision === undefined ||
+      typeof selectedDigest !== "string"
+    )
+      return;
+    void controller.lookup(refreshId, selectedDigest).catch(() => undefined);
+  }, [controller, needsExactRefresh, refreshId, selectedDigest, refreshRevision]);
+  const homeView = item ? itemHomeView(item) : null;
+  const movedTo =
+    item && listedItem === undefined && homeView !== null && homeView !== state.view
+      ? homeView
+      : null;
   const selectedAccess = state.selectedAccess?.id === accessId ? state.selectedAccess : null;
   const access = capabilities?.canDecide
     ? linkedAccess
@@ -172,6 +234,7 @@ export function ReviewPage({
         : null
       : (selectedAccess ?? page?.access.find((entry) => entry.id === accessId) ?? null)
     : null;
+  const activePolicyRevision = state.policyRevision ?? page?.policyRevision;
   const disabled = item
     ? state.policyBarrier
       ? "Evaluator settings are changing."
@@ -183,28 +246,161 @@ export function ReviewPage({
             ? "Request review V2 is unsupported on this receiver."
             : state.loading || state.loadFailed
               ? "Refresh server state before deciding."
-              : item.record.envelope.receiverPolicy.revision !== page?.policyRevision
-                ? "Evaluator settings changed. Refresh this request before approving."
-                : null
+              : null
     : null;
+  const approveDisabled =
+    item &&
+    !disabled &&
+    activePolicyRevision !== undefined &&
+    item.record.envelope.receiverPolicy.revision !== activePolicyRevision
+      ? "Evaluator settings changed. Refresh this request before approving."
+      : null;
   const mutate = (input: Mutation) => {
     if (!reviewSupportKnownMissing(environmentId)) void controller.mutate(input);
   };
+  const formatBulkSummary = (
+    verb: "Approved" | "Denied",
+    result: BulkDecisionResult,
+    suffix = "",
+  ) => {
+    const parts: string[] = [];
+    if (result.succeeded > 0) {
+      const noun = result.succeeded === 1 ? "request" : "requests";
+      parts.push(`${verb} ${result.succeeded} ${noun}${suffix}`);
+    }
+    if (result.skipped > 0) {
+      parts.push(`${result.skipped} skipped`);
+    }
+    if (result.failed > 0) {
+      parts.push(`${result.failed} failed`);
+    }
+    if (parts.length > 0) return `${parts.join(" · ")}.`;
+    return verb === "Approved"
+      ? gt`No eligible requests to approve.`
+      : gt`No eligible requests to deny.`;
+  };
+  const runBulkDecision = async (
+    targets: readonly Item[],
+    decision: "approve" | "deny",
+    duration?: Duration | "once",
+  ) => {
+    if (reviewSupportKnownMissing(environmentId)) return;
+    setBulkStatus(null);
+    const result = await controller.decideMany(targets, decision, duration);
+    setSelectedKeys(new Set());
+    setSelectionAnchorKey(null);
+    setBulkStatus(formatBulkSummary(decision === "approve" ? "Approved" : "Denied", result));
+  };
+  const runClearOlder = async (cutoffMs: number, ageLabel: string): Promise<ClearOlderResult> => {
+    if (reviewSupportKnownMissing(environmentId)) {
+      return { matched: 0, succeeded: 0, skipped: 0, failed: 0 };
+    }
+    setBulkStatus(null);
+    const targetView = state.view === "blocked" ? "blocked" : "current";
+    const result = await controller.denyOlderThan(cutoffMs, targetView);
+    setSelectedKeys(new Set());
+    setSelectionAnchorKey(null);
+    if (result.matched === 0) {
+      setBulkStatus(gt`No held requests older than ${{ ageLabel }}.`);
+    } else {
+      setBulkStatus(formatBulkSummary("Denied", result, ` older than ${ageLabel}`));
+    }
+    return result;
+  };
   const choose = (entry: Item) => {
     const { id, bindingDigest } = entry.record;
+    const key = bindingKey(entry.record);
     setSelection({ id, digest: bindingDigest });
+    setSelectedKeys(new Set([key]));
+    setSelectionAnchorKey(key);
     setAccessId(null);
     setReviewBlocked(false);
     void controller.lookup(id, bindingDigest).catch(() => undefined);
   };
+  const handleSelectRow = (
+    entry: Item,
+    visibleRows: readonly Item[],
+    event: MouseEvent<HTMLButtonElement>,
+  ) => {
+    const key = bindingKey(entry.record);
+    if (event.shiftKey) {
+      event.preventDefault();
+      const anchorKey = selectionAnchorKey ?? (item ? bindingKey(item.record) : null);
+      const anchorIndex = anchorKey
+        ? visibleRows.findIndex((row) => bindingKey(row.record) === anchorKey)
+        : -1;
+      const clickedIndex = visibleRows.findIndex((row) => bindingKey(row.record) === key);
+      if (anchorIndex !== -1 && clickedIndex !== -1) {
+        const start = Math.min(anchorIndex, clickedIndex);
+        const end = Math.max(anchorIndex, clickedIndex);
+        const rangeKeys = new Set(
+          visibleRows.slice(start, end + 1).map((row) => bindingKey(row.record)),
+        );
+        setSelectedKeys(rangeKeys);
+        setSelection({ id: entry.record.id, digest: entry.record.bindingDigest });
+        setAccessId(null);
+        setReviewBlocked(false);
+        return;
+      }
+    }
+    if (event.metaKey || event.ctrlKey) {
+      event.preventDefault();
+      const next = new Set(selectedKeys);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      setSelectedKeys(next);
+      setSelectionAnchorKey(key);
+      setSelection({ id: entry.record.id, digest: entry.record.bindingDigest });
+      setAccessId(null);
+      setReviewBlocked(false);
+      return;
+    }
+    choose(entry);
+  };
+  const handleRowContextMenu = (
+    entry: Item,
+    visibleRows: readonly Item[],
+    isGone: (row: Item) => boolean,
+    event: MouseEvent<HTMLElement>,
+  ) => {
+    if (!capabilities?.canDecide || supportMissing) return;
+    const key = bindingKey(entry.record);
+    let candidateRows: Item[];
+    if (selectedKeys.has(key) && selectedKeys.size > 0) {
+      candidateRows = visibleRows.filter(
+        (row) => selectedKeys.has(bindingKey(row.record)) && !isGone(row),
+      );
+    } else {
+      setSelectedKeys(new Set([key]));
+      setSelectionAnchorKey(key);
+      candidateRows = isGone(entry) ? [] : [entry];
+    }
+    const actionable = candidateRows.filter((row) => row.record.status === "held");
+    if (actionable.length === 0) return;
+    event.preventDefault();
+    setContextMenu({ x: event.clientX, y: event.clientY, targets: actionable });
+  };
   const clearSelection = () => {
     setSelection(null);
+    setSelectedKeys(new Set());
+    setSelectionAnchorKey(null);
+    setContextMenu(null);
     setAccessId(null);
     setReviewBlocked(false);
   };
   const changeView = (view: View) => {
     if (view === state.view) return;
     clearSelection();
+    setBulkStatus(null);
+    void controller.load(view);
+  };
+  // Opens another tab while keeping the exact request selected, so its detail never disappears.
+  const showView = (view: View) => {
+    if (view === state.view) return;
+    setBulkStatus(null);
+    setSelectedKeys(new Set());
+    setSelectionAnchorKey(null);
+    setContextMenu(null);
     void controller.load(view);
   };
   const busy = state.policyBarrier || state.pending.size > 0;
@@ -220,16 +416,28 @@ export function ReviewPage({
     <section className="@container min-w-0 space-y-4" aria-label={`Requests on ${label}`}>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
         <h2 className="min-w-0 text-base font-semibold wrap-anywhere">{label}</h2>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={busy || state.loading}
-          onClick={() => {
-            void controller.load();
-          }}
-        >
-          Refresh
-        </Button>
+        <div className="flex items-center gap-2">
+          {capabilities?.canDecide &&
+          !supportMissing &&
+          (state.view === "current" || state.view === "blocked") ? (
+            <ClearOlderRequestsPopover
+              disabled={busy || state.loading || state.loadFailed}
+              loadedRecords={page?.records ?? []}
+              hasMorePages={Boolean(page?.nextCursor)}
+              onClearOlder={runClearOlder}
+            />
+          ) : null}
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || state.loading}
+            onClick={() => {
+              void controller.load();
+            }}
+          >
+            <T>Refresh</T>
+          </Button>
+        </div>
       </div>
       <nav ref={viewsRef} aria-label="Request views" className="flex flex-wrap items-center gap-1">
         {requestViews.map(([view, title, count]) => (
@@ -256,6 +464,11 @@ export function ReviewPage({
           {supportMissing ? "Request review V2 is unsupported on this receiver." : state.error}
         </p>
       ) : null}
+      {bulkStatus ? (
+        <p role="status" className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs">
+          {bulkStatus}
+        </p>
+      ) : null}
       {state.loading ? (
         <p role="status" className="text-xs text-muted-foreground">
           Loading requests…
@@ -268,18 +481,42 @@ export function ReviewPage({
       ) : null}
       <div className="grid min-w-0 items-start gap-4 @min-[46rem]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div className={hasSelection ? "hidden min-w-0 @min-[46rem]:block" : "min-w-0"}>
+          {selectedKeys.size > 1 ? (
+            <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-1.5 text-xs">
+              <span className="text-muted-foreground">
+                <T>
+                  <Var>{selectedKeys.size}</Var> requests selected · Right-click for bulk actions
+                </T>
+              </span>
+              <Button
+                size="compact"
+                variant="ghost"
+                onClick={() => {
+                  setSelectedKeys(new Set());
+                  setSelectionAnchorKey(null);
+                }}
+              >
+                <T>Clear</T>
+              </Button>
+            </div>
+          ) : null}
           {capabilities?.canDecide ? (
             <ReviewRows
               key={state.view}
               environmentId={environmentId}
               state={state}
               supportMissing={supportMissing}
+              timestampFormat={timestampFormat}
               selectedItem={item}
+              selectedKeys={selectedKeys}
               accessId={accessId}
-              choose={choose}
+              onSelectRow={handleSelectRow}
+              onRowContextMenu={handleRowContextMenu}
               chooseAccess={(id) => {
                 openAccess(id);
                 setSelection(null);
+                setSelectedKeys(new Set());
+                setSelectionAnchorKey(null);
               }}
             />
           ) : null}
@@ -354,34 +591,76 @@ export function ReviewPage({
             </div>
           ) : item && itemView ? (
             <>
-              <div className="flex flex-wrap items-center gap-2">
-                <h3 className="min-w-0 flex-1 text-sm font-medium wrap-anywhere">
-                  <RequestThreadTitle
-                    environmentId={environmentId}
-                    threadId={item.threadId}
-                    fallback={itemView.title ?? "Incoming request"}
-                  />
-                </h3>
-                <RequestThreadStatus environmentId={environmentId} threadId={item.threadId} />
-              </div>
+              {movedTo ? (
+                <div
+                  role="status"
+                  className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-2 text-xs"
+                >
+                  <span>
+                    {selection?.fromLink
+                      ? gt`Listed under ${{ view: viewTitle(movedTo) }}`
+                      : gt`Moved to ${{ view: viewTitle(movedTo) }}`}
+                  </span>
+                  <Button
+                    size="compact"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => showView(movedTo)}
+                  >
+                    {gt`Show ${{ view: viewTitle(movedTo) }}`}
+                  </Button>
+                </div>
+              ) : null}
+              <h3 className="min-w-0 text-sm font-medium wrap-anywhere">
+                <RequestThreadTitle
+                  environmentId={environmentId}
+                  threadId={item.threadId}
+                  fallback={itemView.title ?? "Incoming request"}
+                />
+              </h3>
               <p className="mt-1 text-xs text-muted-foreground wrap-anywhere">
                 {itemView.source}
                 {itemView.project ? ` · ${itemView.project.label}` : ""}
               </p>
-              <p className="mt-1 text-xs text-muted-foreground wrap-anywhere">
-                {itemView.operation}
+              <p className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground wrap-anywhere">
+                <span>{itemView.operation}</span>
+                <time dateTime={item.record.createdAt} className="shrink-0 tabular-nums">
+                  {formatRequestTime(item.record.createdAt, timestampFormat)}
+                </time>
               </p>
               <div className="my-4">
                 <RequestMarkdown>{itemView.message}</RequestMarkdown>
               </div>
-              {requestOutcomeReason(item) ? (
-                <p className="mb-4 text-xs text-muted-foreground">
-                  Reason:{" "}
-                  {item.launchResult
-                    ? requestOutcomeReason(item)?.replaceAll("_", " ")
-                    : requestOutcomeReason(item)}
-                </p>
-              ) : null}
+              {item.record.status === "held" ? (
+                requestOutcomeReasonText(item) ? (
+                  <p className="mb-4 text-xs text-muted-foreground">
+                    <T>
+                      Reason: <Var>{requestOutcomeReasonText(item)}</Var>
+                    </T>
+                  </p>
+                ) : null
+              ) : (
+                <section className="mb-4 space-y-1 text-xs" aria-label={gt`Request outcome`}>
+                  <p>
+                    <span className="text-muted-foreground">
+                      <T>Request outcome:</T>{" "}
+                    </span>
+                    <span className="font-medium">{requestOutcomeLabel(item, m)}</span>
+                  </p>
+                  {requestOutcomeReasonText(item) ? (
+                    <p className="text-muted-foreground">
+                      <T>
+                        Reason: <Var>{requestOutcomeReasonText(item)}</Var>
+                      </T>
+                    </p>
+                  ) : null}
+                </section>
+              )}
+              <RequestThreadStatus
+                environmentId={environmentId}
+                threadId={item.threadId}
+                label={gt`Target thread now`}
+              />
               {item.blocked && !reviewBlocked ? (
                 <div className="mt-auto flex flex-wrap justify-between gap-2">
                   <Button
@@ -407,17 +686,22 @@ export function ReviewPage({
                   key={bindingKey(item.record)}
                   item={item}
                   disabled={disabled}
+                  approveDisabled={approveDisabled}
                   grantSupported={capabilities?.features.has("grants") ?? false}
                   mutate={mutate}
                 />
-              ) : (
-                <p className="text-xs text-muted-foreground">{requestOutcomeLabel(item)}</p>
-              )}
+              ) : null}
               <LaunchEvidence item={item} />
-              {item.launchResult ||
-              item.outcome ||
-              (item.record.envelope.operation === "t3_thread_launch" &&
-                item.record.status === "dispatched") ? (
+              <DispatchEvidence item={item} />
+              <WhyUnresolved
+                item={item}
+                notice={
+                  state.recheckNotices[bindingKey(item.record)]?.attempt === item.attempt
+                    ? (state.recheckNotices[bindingKey(item.record)] ?? null)
+                    : null
+                }
+              />
+              {hasRecoveryDetails(item) ? (
                 <RecoveryDetails
                   key={`${bindingKey(item.record)}:${item.attempt}`}
                   receiver={environmentId}
@@ -463,6 +747,8 @@ export function ReviewPage({
                       record: item.record,
                       launchResult: item.launchResult ?? null,
                       originalLaunchResult: item.originalLaunchResult ?? null,
+                      ...(item.dispatchResult ? { dispatchResult: item.dispatchResult } : {}),
+                      ...(item.launchDiagnosis ? { launchDiagnosis: item.launchDiagnosis } : {}),
                     },
                     null,
                     2,
@@ -479,7 +765,7 @@ export function ReviewPage({
               ) : (
                 <>
                   <p role="status" className="text-sm text-muted-foreground">
-                    Exact request unavailable.
+                    <T>Exact request unavailable.</T>
                   </p>
                   {selection.fromLink ? (
                     <Button
@@ -503,6 +789,35 @@ export function ReviewPage({
           )}
         </section>
       </div>
+      {contextMenu ? (
+        <RequestContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          count={contextMenu.targets.length}
+          canApprove={
+            !busy &&
+            !state.loading &&
+            !state.loadFailed &&
+            contextMenu.targets.some(
+              (entry) =>
+                activePolicyRevision === undefined ||
+                entry.record.envelope.receiverPolicy.revision === activePolicyRevision,
+            )
+          }
+          canGrant={
+            (capabilities?.features.has("grants") ?? false) &&
+            contextMenu.targets.some((entry) => entry.grantEligible)
+          }
+          canDeny={!busy && !state.loading && !state.loadFailed}
+          onApprove={(duration) => {
+            void runBulkDecision(contextMenu.targets, "approve", duration);
+          }}
+          onDeny={() => {
+            void runBulkDecision(contextMenu.targets, "deny");
+          }}
+          onClose={() => setContextMenu(null)}
+        />
+      ) : null}
     </section>
   );
 }
@@ -510,40 +825,67 @@ function ReviewRows({
   environmentId,
   state,
   supportMissing,
+  timestampFormat,
   selectedItem,
+  selectedKeys,
   accessId,
-  choose,
+  onSelectRow,
+  onRowContextMenu,
   chooseAccess,
 }: {
   environmentId: EnvironmentId;
   state: ReturnType<typeof useReview>;
   supportMissing: boolean;
+  timestampFormat: TimestampFormat;
   selectedItem: Item | null;
+  selectedKeys: ReadonlySet<string>;
   accessId: string | null;
-  choose: (item: Item) => void;
+  onSelectRow: (
+    item: Item,
+    visibleRows: readonly Item[],
+    event: MouseEvent<HTMLButtonElement>,
+  ) => void;
+  onRowContextMenu: (
+    item: Item,
+    visibleRows: readonly Item[],
+    isGone: (row: Item) => boolean,
+    event: MouseEvent<HTMLElement>,
+  ) => void;
   chooseAccess: (id: string) => void;
 }) {
   const { page, view, controller } = state;
-  const records = useFrozenRows(page?.records ?? [], (item) => bindingKey(item.record));
-  const access = useFrozenRows(page?.access ?? [], (entry) => entry.id);
-  const diagnostics = useFrozenRows(page?.diagnostics ?? [], (entry) => entry.id);
+  const records = useFrozenRows(page?.records ?? [], (item) => bindingKey(item.record), {
+    refresh: true,
+  });
+  const access = useFrozenRows(page?.access ?? [], (entry) => entry.id, { refresh: true });
+  const diagnostics = useFrozenRows(page?.diagnostics ?? [], (entry) => entry.id, {
+    refresh: true,
+  });
   const frozen = view === "access" ? access : records;
   const showDiagnostics = view === "blocked" && diagnostics.rows.length > 0;
   return (
     <div className="min-w-0 space-y-2">
       <div className="space-y-2" {...frozen.handlers}>
-        {records.rows.map((entry) => (
-          <CompactRequest
-            key={bindingKey(entry.record)}
-            environmentId={environmentId}
-            item={entry}
-            selected={
-              selectedItem !== null && bindingKey(selectedItem.record) === bindingKey(entry.record)
-            }
-            disabled={records.isGone(entry)}
-            onSelect={() => choose(entry)}
-          />
-        ))}
+        {records.rows.map((entry) => {
+          const key = bindingKey(entry.record);
+          const isPrimary = selectedItem !== null && bindingKey(selectedItem.record) === key;
+          const isMultiSelected = selectedKeys.has(key);
+          return (
+            <CompactRequest
+              key={key}
+              environmentId={environmentId}
+              item={entry}
+              timestampFormat={timestampFormat}
+              selected={isPrimary || isMultiSelected}
+              multiSelected={isMultiSelected && selectedKeys.size > 1}
+              disabled={records.isGone(entry)}
+              onSelect={(event) => onSelectRow(entry, records.rows, event)}
+              onContextMenu={(event) =>
+                onRowContextMenu(entry, records.rows, records.isGone, event)
+              }
+            />
+          );
+        })}
         {access.rows.map((entry) => (
           <CompactAccess
             key={entry.id}
@@ -619,52 +961,67 @@ function ReviewRows({
 function CompactRequest({
   environmentId,
   item,
+  timestampFormat,
   selected,
+  multiSelected,
   disabled,
   onSelect,
+  onContextMenu,
 }: {
   environmentId: EnvironmentId;
   item: Item;
+  timestampFormat: TimestampFormat;
   selected: boolean;
+  multiSelected: boolean;
   disabled: boolean;
-  onSelect: () => void;
+  onSelect: (event: MouseEvent<HTMLButtonElement>) => void;
+  onContextMenu: (event: MouseEvent<HTMLElement>) => void;
 }) {
   const view = admissionPresentation(item.record);
-  const outcome = disabled ? "Resolved · refresh for current state" : requestOutcomeLabel(item);
+  const m = useMessages();
+  const outcome = disabled ? "Resolved · refresh for current state" : requestOutcomeLabel(item, m);
   return (
     <article
-      className={`flex min-w-0 items-start rounded-lg border ${selected ? "border-ring bg-accent" : "hover:bg-muted/40"}`}
+      data-selected={selected ? "true" : undefined}
+      className={`relative flex min-w-0 items-start rounded-lg border ${selected ? "border-ring bg-accent" : "hover:bg-muted/40"}`}
+      onContextMenu={onContextMenu}
     >
       <button
         type="button"
-        className="min-w-0 flex-1 rounded-lg px-3 py-2.5 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-        aria-current={selected || undefined}
+        className="min-w-0 flex-1 rounded-lg px-3 py-2.5 text-left select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        aria-current={selected && !multiSelected ? true : undefined}
+        aria-pressed={multiSelected || undefined}
         aria-disabled={disabled}
-        onClick={() => {
-          if (!disabled) onSelect();
+        onClick={(event) => {
+          if (!disabled) onSelect(event);
         }}
       >
-        <span className="line-clamp-2 text-sm/5 font-medium wrap-anywhere">
+        <span className="line-clamp-2 pr-8 text-sm/5 font-medium wrap-anywhere">
           <RequestThreadTitle
             environmentId={environmentId}
             threadId={item.threadId}
             fallback={view.title ?? "Incoming request"}
           />
         </span>
-        <span className="mt-0.5 block truncate text-xs text-muted-foreground">
-          {view.source}
-          {view.project ? ` · ${view.project.label}` : ""}
-        </span>
-        <span className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-          <span className="text-muted-foreground">{outcome}</span>
+        <span className="mt-0.5 flex items-center justify-between gap-2 text-xs">
+          <span className="min-w-0 truncate text-muted-foreground">
+            {view.source}
+            {view.project ? ` · ${view.project.label}` : ""}
+          </span>
           <RequestThreadStatus environmentId={environmentId} threadId={item.threadId} />
         </span>
-        <span className="mt-1 block truncate text-xs text-muted-foreground">{view.operation}</span>
+        <span className="mt-1.5 block text-xs text-muted-foreground">{outcome}</span>
+        <span className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span className="min-w-0 truncate">{view.operation}</span>
+          <time dateTime={item.record.createdAt} className="shrink-0 tabular-nums">
+            {formatRequestTime(item.record.createdAt, timestampFormat)}
+          </time>
+        </span>
       </button>
       <Link
         {...requestLink(environmentId, item.record.id, item.record.bindingDigest)}
         aria-label="Open exact request"
-        className="m-1 grid size-8 shrink-0 place-items-center rounded-md text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+        className="absolute top-1 right-1 grid size-8 shrink-0 place-items-center rounded-md text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
       >
         ↗
       </Link>
@@ -885,8 +1242,12 @@ function RetryControls({
 }
 
 function LaunchEvidence({ item }: { item: Item }) {
+  const gt = useGT();
   const result = item.launchResult;
   if (!result) return null;
+  // Preparation and provider progress are not observed again after the launch receipt, so they
+  // can differ from the thread now. Only an unrecorded value is called "not observed".
+  const stage = (value: string) => (value === "unknown" ? gt`Not observed` : value);
   return (
     <div className="mt-3 space-y-2 text-xs">
       <dl className="grid grid-cols-2 gap-x-3 gap-y-1" aria-label="Recorded launch stages">
@@ -895,18 +1256,81 @@ function LaunchEvidence({ item }: { item: Item }) {
         <dt>Availability</dt>
         <dd>{result.stages.availability}</dd>
         <dt>Preparation</dt>
-        <dd>{result.stages.preparation}</dd>
+        <dd>{stage(result.stages.preparation)}</dd>
         <dt>Initial message</dt>
         <dd>{result.stages.initialMessage}</dd>
         <dt>Provider progress</dt>
-        <dd>{result.stages.providerProgress}</dd>
+        <dd>{stage(result.stages.providerProgress)}</dd>
         <dt>Recorded at</dt>
         <dd className="wrap-anywhere">{result.recordedAt}</dd>
       </dl>
+      <p className="text-muted-foreground">
+        {item.threadId
+          ? gt`These stages are as recorded in the launch receipt. Preparation and provider progress are not observed again; see Target thread now for the live state.`
+          : gt`These stages are as recorded in the launch receipt. Preparation and provider progress are not observed again.`}
+      </p>
       {result.outcome === "not_created" ? (
         <p className="text-muted-foreground">Preparatory work may have occurred.</p>
       ) : null}
     </div>
+  );
+}
+function DispatchEvidence({ item }: { item: Item }) {
+  const gt = useGT();
+  const result = item.dispatchResult;
+  if (!result || result.outcome === "success") return null;
+  return (
+    <dl
+      className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1 text-xs"
+      aria-label={gt`Recorded dispatch result`}
+    >
+      <dt>
+        <T>Result</T>
+      </dt>
+      <dd>{result.outcome === "failure" ? gt`Failed` : gt`Unknown`}</dd>
+      <dt>
+        <T>Reason code</T>
+      </dt>
+      <dd className="wrap-anywhere">{result.reasonCode}</dd>
+      {result.errorCode ? (
+        <>
+          <dt>
+            <T>Error code</T>
+          </dt>
+          <dd className="wrap-anywhere">{result.errorCode}</dd>
+        </>
+      ) : null}
+    </dl>
+  );
+}
+/** Why a dispatched request is still unresolved, and what an inconclusive Recheck said. */
+function WhyUnresolved({ item, notice }: { item: Item; notice: RecheckNotice | null }) {
+  const gt = useGT();
+  const m = useMessages();
+  if (itemHomeView(item) !== "unresolved") return null;
+  const lines = unresolvedExplanation(notice?.diagnosis ?? item.launchDiagnosis, m);
+  if (lines.length === 0 && !notice) return null;
+  return (
+    <section
+      aria-label={gt`Why unresolved`}
+      className="mt-3 space-y-1 rounded-lg border border-dashed p-3 text-xs"
+    >
+      <p className="font-medium">
+        <T>Why unresolved</T>
+      </p>
+      {notice ? (
+        <p role="status">
+          {gt`Recheck read the current evidence and it is still not conclusive. Nothing was sent, created or changed, and you can recheck again.`}
+        </p>
+      ) : null}
+      {lines.length ? (
+        <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground wrap-anywhere">
+          {lines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
   );
 }
 function RecoveryDetails({ receiver, item }: { receiver: EnvironmentId; item: Item }) {

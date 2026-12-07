@@ -2,10 +2,11 @@ import { decodeJson } from "./json.ts";
 import { managedAccessGrantId } from "./managedAccessLink.ts";
 import type { ReviewChanges } from "../remoteAdmission/ReviewChanges.ts";
 import * as NodeBuffer from "node:buffer";
-import { findGrantSourceAdmission } from "./grantSource.ts";
+import { findGrantSourceAdmission, withGrantDestination } from "./grantSource.ts";
 import { lookupRestoreCommand } from "./restoreReadback.ts";
 import { recordedLaunchResult } from "./recordedResult.ts";
 import { classifyLaunchEvidence } from "./LaunchRecovery.ts";
+import { isUnresolvedDispatchOutcome, readDispatchResult } from "./DispatchOutcome.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -26,6 +27,7 @@ import { makeRecoveryStore, ReceiverRecoveryEvidence, RecoveryConflict } from ".
 const decodeReviewItem = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewItem);
 const decodeReviewPage = Schema.decodeUnknownEffect(DTO.RemoteAdmissionReviewPage);
 const isIntakeError = Schema.is(Intake.RemoteAdmissionIntakeError);
+const isSenderUnauthorized = Schema.is(RemoteAdmission.RemoteAdmissionSenderUnauthorized);
 const isReviewError = Schema.is(DTO.RemoteAdmissionReviewError);
 const decodeScopesJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeAccessBindingJson = Schema.decodeEffect(
@@ -118,6 +120,28 @@ export function makeReviewService(
           Effect.orElseSucceed(() => false),
         );
     }
+    // The effective launch result is the recovered one when present, else the original.
+    // An unknown one is explained by current evidence; a failed read leaves the diagnosis null.
+    const launchDiagnosis: DTO.RemoteAdmissionLaunchDiagnosis | null | undefined =
+      record.status === "dispatched" &&
+      record.envelope.operation === "t3_thread_launch" &&
+      (recoveredResult?.result ?? originalResult)?.outcome === "unknown"
+        ? yield* evidence.read(record).pipe(
+            Effect.map((raw) => {
+              const classified = classifyLaunchEvidence(raw);
+              return {
+                reasonCode: classified.result.reasonCode,
+                contradictions: classified.evidence.contradictions,
+                observedAt: classified.evidence.observedAt,
+              };
+            }),
+            Effect.orElseSucceed(() => null),
+          )
+        : undefined;
+    // A malformed stored result must not hide the rest of the item.
+    const dispatch = yield* readDispatchResult(sql, record, ext?.outcome ?? null).pipe(
+      Effect.orElseSucceed(() => null),
+    );
     const grantable =
       ["t3_thread_send", "t3_thread_launch"].includes(record.envelope.operation) &&
       (yield* sql`SELECT 1 FROM jones_remote_admission_extensions WHERE admission_id=${id} AND binding_json IS NOT NULL`)
@@ -153,7 +177,12 @@ export function makeReviewService(
         originNotifiedAt: acknowledgment?.acknowledged_at ?? null,
         retryEligible,
         recheckEligible:
-          record.envelope.operation === "t3_thread_launch" && record.status === "dispatched",
+          record.status === "dispatched" &&
+          (record.envelope.operation === "t3_thread_launch" ||
+            (record.envelope.operation === "t3_thread_send" &&
+              isUnresolvedDispatchOutcome(ext?.outcome))),
+        ...(dispatch === null ? {} : { dispatch }),
+        ...(launchDiagnosis === undefined ? {} : { launchDiagnosis }),
       },
     });
   });
@@ -199,7 +228,9 @@ export function makeReviewService(
           const currentGrant = grant
             ? yield* admissions.access.grantView(grant, yield* nowIso)
             : null;
+          const senderUnauthorized = isSenderUnauthorized(cause);
           if (
+            senderUnauthorized ||
             [
               "ReceiverAccessConflict",
               "RecoveryConflict",
@@ -210,8 +241,9 @@ export function makeReviewService(
           )
             return yield* Effect.fail({
               code: "conflict",
-              reason:
-                tag === "ReceiverAccessConflict"
+              reason: senderUnauthorized
+                ? "authority_changed"
+                : tag === "ReceiverAccessConflict"
                   ? "generation_changed"
                   : tag === "RemoteAdmissionBindingMismatch"
                     ? "binding_changed"
@@ -232,7 +264,9 @@ export function makeReviewService(
                           ].includes(String(cause.reason))
                         ? (cause.reason as DTO.RemoteAdmissionReviewConflict["reason"])
                         : "state_changed",
-              message: "The receiving state changed. Review the current state.",
+              message: senderUnauthorized
+                ? cause.message
+                : "The receiving state changed. Review the current state.",
               current: {
                 admission: record ? publicRemoteAdmission(record) : null,
                 grant: currentGrant,
@@ -581,18 +615,11 @@ export function makeReviewService(
                     function* (binding: DTO.RemoteAdmissionAccessBinding) {
                       const record = yield* findGrantSourceAdmission(sql, admissions, old);
                       if (!record || !binding.destinationThreadId) return false;
-                      const current = {
-                        ...record,
-                        envelope: {
-                          ...record.envelope,
-                          target: {
-                            ...record.envelope.target,
-                            threadId: binding.destinationThreadId,
-                            runtimeMode: binding.runtimeMode,
-                            interactionMode: binding.interactionMode,
-                          },
-                        },
-                      };
+                      const current = withGrantDestination(
+                        record,
+                        binding,
+                        binding.destinationThreadId,
+                      );
                       return (
                         (yield* evidence.authorize(current)) &&
                         (yield* readers.liveDestinations([binding.destinationThreadId])).includes(
@@ -623,8 +650,13 @@ export function makeReviewService(
           Effect.andThen(
             locked(
               Effect.gen(function* () {
-                const recoveredResult = yield* recovery.recheck(input);
-                return { item: yield* item(input.id), recoveredResult };
+                // An inconclusive recheck is a normal 200 with its diagnosis, never an error.
+                const { recoveredResult, diagnosis } = yield* recovery.recheck(input);
+                return {
+                  item: yield* item(input.id),
+                  recoveredResult,
+                  ...(diagnosis === null ? {} : { diagnosis }),
+                };
               }),
             ),
           ),

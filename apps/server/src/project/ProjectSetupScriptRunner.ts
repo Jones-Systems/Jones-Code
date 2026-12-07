@@ -54,11 +54,14 @@ export interface ProjectSetupScriptRunnerResultStarted {
    * The exit code is null when the terminal exited or was closed before the sentinel arrived.
    */
   readonly completion?: Effect.Effect<ProjectSetupScriptCompletion, ProjectSetupScriptRunnerError>;
+  /** Waits until the command reaches the shell, which can follow a startup prompt; false if it never does. */
+  readonly commandWritten?: Effect.Effect<boolean>;
 }
 
 export interface ProjectSetupScriptCompletion {
   readonly exitCode: number | null;
   readonly durationMs: number;
+  readonly skipped?: true;
 }
 
 export interface ProjectSetupScriptOutputLine {
@@ -135,6 +138,7 @@ export interface ProjectSetupScriptRunnerInput {
   readonly legacyPreparation?: LegacySetupPreparationHooks;
   readonly nativePreparation?: NativeSetupPreparationHooks;
   readonly trigger?: "setup" | "settle";
+  readonly canWriteCommand?: Effect.Effect<boolean>;
   readonly project?: {
     readonly id: ProjectId;
     readonly workspaceRoot: string;
@@ -376,13 +380,17 @@ export const make = Effect.gen(function* () {
       let reading = false;
       let carry = "";
 
-      const settle = (exitCode: number | null) =>
+      const settle = (exitCode: number | null, skipped?: true) =>
         Effect.suspend(() => {
           if (settled) return Effect.void;
           settled = true;
           return Clock.currentTimeMillis.pipe(
             Effect.flatMap((nowMs) =>
-              Deferred.succeed(done, { exitCode, durationMs: nowMs - startedAtMs }),
+              Deferred.succeed(done, {
+                exitCode,
+                durationMs: nowMs - startedAtMs,
+                ...(skipped === undefined ? {} : { skipped }),
+              }),
             ),
             Effect.asVoid,
           );
@@ -460,9 +468,8 @@ export const make = Effect.gen(function* () {
         lineBuffer = "";
         return handleLine(partial);
       });
-      const abandon = settle(null).pipe(
-        Effect.andThen(Deferred.succeed(promptReturned, undefined)),
-      );
+      const abandon = (skipped?: true) =>
+        settle(null, skipped).pipe(Effect.andThen(Deferred.succeed(promptReturned, undefined)));
       // Programs the script runs can toggle bracketed paste too, so only the startup prompt decides.
       const expectLineEditor = Effect.sync(() => {
         lineEditor = true;
@@ -776,7 +783,7 @@ export const make = Effect.gen(function* () {
             afterSpawn: native.afterSpawn,
           })
         : legacy === undefined
-          ? terminalManager.open(openInput)
+          ? terminalManager.open(openInput, { closeOnInterrupt: true })
           : terminalManager.open(openInput, {
               binding: legacy.binding,
               beforeSpawn: Effect.fn("ProjectSetupScriptRunner.beforeLegacySpawn")(function* (
@@ -928,7 +935,7 @@ export const make = Effect.gen(function* () {
       );
       if (shell === null) {
         terminalExitedBeforeShellLookup = true;
-        if (observed !== undefined) yield* observed.abandon;
+        if (observed !== undefined) yield* observed.abandon();
         readiness.unsubscribe();
       } else {
         const actual = resolveCompletionShell(shell);
@@ -947,6 +954,8 @@ export const make = Effect.gen(function* () {
       }
     }
     echoedWrapperLines.push(...commandLine.split("\r").filter((line) => line.length > 0));
+    // Set when the caller's authority to write the command lapsed before it reached the shell.
+    let commandSkipped = false;
     const write = (shell: "ready" | "quiet") =>
       Effect.suspend(() => {
         // Keep the captured bytes for owned setup. A ready interactive POSIX
@@ -976,7 +985,17 @@ export const make = Effect.gen(function* () {
                 native.beforeWrite({ control: native.control, data: writeInput.data }),
               )
             : legacy === undefined
-              ? terminalManager.write(writeInput)
+              ? input.canWriteCommand === undefined
+                ? terminalManager.write(writeInput)
+                : terminalManager.writeAuthorized(writeInput, input.canWriteCommand).pipe(
+                    Effect.flatMap((authorized) =>
+                      authorized
+                        ? Effect.void
+                        : Effect.sync(() => {
+                            commandSkipped = true;
+                          }).pipe(Effect.andThen(observed?.abandon(true) ?? Effect.void)),
+                    ),
+                  )
               : terminalManager.write(writeInput, {
                   legacyOwnedControl: legacy.binding,
                   beforeWrite: legacy.beforeWrite,
@@ -986,7 +1005,7 @@ export const make = Effect.gen(function* () {
         return action;
       });
 
-    const cleanupObservation = (observed?.abandon ?? Effect.void).pipe(
+    const cleanupObservation = (observed?.abandon() ?? Effect.void).pipe(
       Effect.andThen(
         Effect.sync(() => {
           observed?.unsubscribe();
@@ -1137,6 +1156,10 @@ export const make = Effect.gen(function* () {
       cwd,
       async: script.async !== false,
       ...(completion ? { completion } : {}),
+      commandWritten: Deferred.await(written).pipe(
+        Effect.map(() => !commandSkipped),
+        Effect.orElseSucceed(() => false),
+      ),
     } as const;
   });
 

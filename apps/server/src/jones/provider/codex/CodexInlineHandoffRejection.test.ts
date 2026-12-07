@@ -1042,10 +1042,31 @@ describe("Codex inline handoff rejection recovery", () => {
             );
             assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
           }
-          assert.deepEqual(afterTerminal.runs, afterStop.runs);
+          // Stop before the provider turn starts queues a checkpoint capture for the run, which may
+          // attach its checkpoint once the native start settles. The terminal changes nothing else.
+          const withoutCheckpoint = (runs: typeof afterStop.runs) =>
+            runs.map(({ checkpointId: _checkpointId, ...run }) => run);
+          assert.deepEqual(
+            withoutCheckpoint(afterTerminal.runs),
+            withoutCheckpoint(afterStop.runs),
+          );
+          const stopCheckpoint = afterStop.runs[0]?.checkpointId ?? null;
+          assert.isTrue(
+            stopCheckpoint === null || stopCheckpoint === afterTerminal.runs[0]?.checkpointId,
+            "The terminal must not replace the checkpoint Stop's capture attached",
+          );
           if (stopCommitRace) {
             assert.equal(afterTerminal.attempts[0]?.status, "interrupted");
-            assert.equal(afterTerminal.contextHandoffs[0]?.delivery?.status, "pending");
+            if (startedCommitRace) {
+              // The started ACK registered its turn before Stop committed. The native terminal then
+              // confirms the prompt was dropped (interrupted with no user message), so the handoff
+              // Stop left pending is restored for redelivery and the dropped turn is recorded.
+              assert.equal(afterTerminal.providerTurns.length, 1);
+              assert.equal(afterTerminal.providerTurns[0]?.status, "interrupted");
+              assert.isUndefined(afterTerminal.contextHandoffs[0]?.delivery);
+            } else {
+              assert.equal(afterTerminal.contextHandoffs[0]?.delivery?.status, "pending");
+            }
           } else {
             assert.deepEqual(afterTerminal.attempts, afterStop.attempts);
             assert.deepEqual(afterTerminal.providerTurns, []);

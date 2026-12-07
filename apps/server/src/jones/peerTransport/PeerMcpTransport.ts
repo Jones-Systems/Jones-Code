@@ -472,19 +472,27 @@ export const make = Effect.gen(function* () {
 
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpTransport.call")(
     function* (input) {
-      let generation: string | undefined;
+      let outcomeGeneration: string | undefined;
+      const recordLinkMetadata = input.recordLinkMetadata !== false;
       return yield* Effect.gen(function* () {
-        const resolved = yield* links.resolve(input.environmentId).pipe(
-          Effect.mapError(fromLinkError),
-          Effect.tapError(() => retireObsolete(input.environmentId).pipe(Effect.ignore)),
-        );
+        if (!recordLinkMetadata && input.expectedGeneration !== undefined)
+          yield* requireCurrent(input.environmentId, input.expectedGeneration);
+        const resolved = yield* links
+          .resolve(
+            input.environmentId,
+            recordLinkMetadata ? undefined : { recordLinkMetadata: false },
+          )
+          .pipe(
+            Effect.mapError(fromLinkError),
+            Effect.tapError(() => retireObsolete(input.environmentId).pipe(Effect.ignore)),
+          );
         if (
           input.expectedGeneration !== undefined &&
           input.expectedGeneration !== resolved.generation
         ) {
           return yield* changed();
         }
-        generation = resolved.generation;
+        if (recordLinkMetadata) outcomeGeneration = resolved.generation;
         const limitHeader = {
           [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
         };
@@ -602,17 +610,17 @@ export const make = Effect.gen(function* () {
         );
       }).pipe(
         Effect.tapError((error) =>
-          generation === undefined
+          outcomeGeneration === undefined
             ? Effect.void
-            : links.recordOutcome(input.environmentId, generation, {
+            : links.recordOutcome(input.environmentId, outcomeGeneration, {
                 // A refusal is still an answer: the link works, so only this call fails.
                 error: peerRefusals.has(error) ? null : error.message,
               }),
         ),
         Effect.tap(() =>
-          generation === undefined
+          outcomeGeneration === undefined
             ? Effect.void
-            : links.recordOutcome(input.environmentId, generation, { error: null }),
+            : links.recordOutcome(input.environmentId, outcomeGeneration, { error: null }),
         ),
       );
     },

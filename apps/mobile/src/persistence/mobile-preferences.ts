@@ -6,6 +6,11 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { SavedViewIdentity } from "@t3tools/client-runtime/saved-views";
+import { readSearchQueryHistory } from "@t3tools/client-runtime/search-query-history";
+import {
+  PullRequestListControls,
+  PullRequestSavedView,
+} from "@t3tools/client-runtime/pull-request-list";
 import {
   HostPressureDismissal,
   type HostPressureDismissals,
@@ -15,9 +20,6 @@ import {
   IssueInvolvement,
   IssueListSort,
   IssueListState,
-  PullRequestInvolvement,
-  PullRequestListFilters,
-  PullRequestListState,
   type ProviderInstanceId,
   PullRequestMergeMethod,
   type SidebarProjectGroupingMode,
@@ -29,6 +31,19 @@ import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
 import type { FollowUpBehavior } from "../lib/followUpBehavior";
 import { isMicrophoneKind, type MicrophoneEntry } from "../lib/microphonePriority";
 import { MOBILE_THEME_IDS, type MobileThemeId, type MobileThemeMode } from "../lib/mobileTheme";
+import {
+  readOrchestratorHides,
+  type DurableOrchestratorHide,
+} from "../jones/mobileOrchestrator/hiddenItems";
+import {
+  readClarificationReplies,
+  type ClarificationReply,
+} from "../jones/mobileOrchestrator/clarificationReply";
+import {
+  readDispatcherRecoveries,
+  type DispatcherRecovery,
+} from "../jones/mobileOrchestrator/dispatcherFailure";
+import { readAnswerRecords, type AnswerRecord } from "../jones/mobileOrchestrator/answerNotices";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
@@ -37,23 +52,7 @@ const PREFERENCES_KEY = "t3code.preferences";
 const PREFERENCES_FALLBACK_KEY = "t3code.preferences.fallback";
 const encodeJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
-export const PullRequestListControls = Schema.Struct({
-  state: PullRequestListState,
-  involvement: PullRequestInvolvement,
-  filters: PullRequestListFilters,
-  projectId: Schema.optional(Schema.String),
-  projectEnvironmentId: Schema.optional(Schema.String),
-  sort: Schema.Literals(["updated", "created", "oldest"]),
-});
-export type PullRequestListControls = typeof PullRequestListControls.Type;
-
-export const PullRequestSavedView = Schema.Struct({
-  ...SavedViewIdentity.fields,
-  environmentId: Schema.NullOr(Schema.String),
-  controls: PullRequestListControls,
-  query: Schema.String,
-});
-export type PullRequestSavedView = typeof PullRequestSavedView.Type;
+export { PullRequestListControls, PullRequestSavedView };
 const isPullRequestSavedView = Schema.is(PullRequestSavedView);
 
 export const IssueSavedView = Schema.Struct({
@@ -194,11 +193,17 @@ export interface Preferences {
     readonly model: string;
   }>;
   readonly modelPickerFavoritesOnly?: boolean;
+  readonly failoverEnvironmentIds?: readonly string[];
   readonly mobileOrchestratorTarget?: { readonly environmentId: string; readonly threadId: string };
+  readonly mobileOrchestratorReplies?: readonly ClarificationReply[];
+  readonly mobileDispatcherRecoveries?: readonly DispatcherRecovery[];
+  readonly mobileOrchestratorHides?: readonly DurableOrchestratorHide[];
+  readonly mobileOrchestratorAnswers?: readonly AnswerRecord[];
   readonly threadListSettledShelfExpanded?: boolean;
   readonly threadListSnoozedShelfExpanded?: boolean;
   readonly threadListWorkingShelfExpanded?: boolean;
   readonly threadListFilters?: ThreadListFilters;
+  readonly threadSearchHistory?: ReadonlyArray<string>;
   readonly pullRequestListFilters?: PullRequestListPreferences;
   readonly workspaceSelections?: WorkspaceSelections;
   readonly pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
@@ -291,11 +296,17 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     lastThreadProject?: typeof ThreadProject.Type;
     modelFavorites?: Preferences["modelFavorites"];
     modelPickerFavoritesOnly?: boolean;
+    failoverEnvironmentIds?: Preferences["failoverEnvironmentIds"];
     mobileOrchestratorTarget?: Preferences["mobileOrchestratorTarget"];
+    mobileOrchestratorReplies?: Preferences["mobileOrchestratorReplies"];
+    mobileDispatcherRecoveries?: Preferences["mobileDispatcherRecoveries"];
+    mobileOrchestratorHides?: Preferences["mobileOrchestratorHides"];
+    mobileOrchestratorAnswers?: Preferences["mobileOrchestratorAnswers"];
     threadListSettledShelfExpanded?: boolean;
     threadListSnoozedShelfExpanded?: boolean;
     threadListWorkingShelfExpanded?: boolean;
     threadListFilters?: ThreadListFilters;
+    threadSearchHistory?: ReadonlyArray<string>;
     pullRequestListFilters?: PullRequestListPreferences;
     workspaceSelections?: WorkspaceSelections;
     pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
@@ -479,6 +490,15 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (typeof parsed.modelPickerFavoritesOnly === "boolean") {
     preferences.modelPickerFavoritesOnly = parsed.modelPickerFavoritesOnly;
   }
+  if (Array.isArray(parsed.failoverEnvironmentIds)) {
+    preferences.failoverEnvironmentIds = [
+      ...new Set(
+        parsed.failoverEnvironmentIds.filter(
+          (id): id is string => typeof id === "string" && id.trim() !== "" && id === id.trim(),
+        ),
+      ),
+    ];
+  }
   const orchestratorTarget = parsed.mobileOrchestratorTarget;
   if (
     typeof orchestratorTarget?.environmentId === "string" &&
@@ -488,6 +508,15 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   ) {
     preferences.mobileOrchestratorTarget = orchestratorTarget;
   }
+  const replies = readClarificationReplies(parsed.mobileOrchestratorReplies);
+  if (replies !== undefined) preferences.mobileOrchestratorReplies = replies;
+  const recoveries = readDispatcherRecoveries(parsed.mobileDispatcherRecoveries);
+  if (recoveries !== undefined) preferences.mobileDispatcherRecoveries = recoveries;
+  const orchestratorHides = readOrchestratorHides(parsed.mobileOrchestratorHides);
+  if (orchestratorHides !== undefined) preferences.mobileOrchestratorHides = orchestratorHides;
+  const orchestratorAnswers = readAnswerRecords(parsed.mobileOrchestratorAnswers);
+  if (orchestratorAnswers !== undefined)
+    preferences.mobileOrchestratorAnswers = orchestratorAnswers;
   if (typeof parsed.threadListSettledShelfExpanded === "boolean") {
     preferences.threadListSettledShelfExpanded = parsed.threadListSettledShelfExpanded;
   }
@@ -499,6 +528,9 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   }
   if (isThreadListFilters(parsed.threadListFilters)) {
     preferences.threadListFilters = parsed.threadListFilters;
+  }
+  if (Array.isArray(parsed.threadSearchHistory)) {
+    preferences.threadSearchHistory = readSearchQueryHistory(parsed.threadSearchHistory);
   }
   if (isPullRequestListPreferences(parsed.pullRequestListFilters)) {
     preferences.pullRequestListFilters = parsed.pullRequestListFilters;

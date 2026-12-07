@@ -1,8 +1,11 @@
 import { resolveLinkedThreadOpen } from "@t3tools/client-runtime/linked-thread";
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import { use } from "react";
 
+import { OrchestratorThreadLinkContext } from "../../jones/mobileOrchestrator/directThreadNavigation";
 import { useEnvironments } from "../../state/environments";
 import { useLinkedEnvironments } from "../../state/peerLinks";
+import { linkedThreadRouteParams } from "./linkedThreadRoute";
 import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThread";
 
 /**
@@ -10,6 +13,7 @@ import { useOpenLinkedThread, useOpenLinkedThreadRead } from "./useOpenLinkedThr
  * connected to its environment, else read-only through `viaEnvironmentId`'s link to it.
  */
 export function useOpenThreadLink(viaEnvironmentId: EnvironmentId | null) {
+  const openFromOrchestrator = use(OrchestratorThreadLinkContext);
   const openThread = useOpenLinkedThread();
   const openLinkedRead = useOpenLinkedThreadRead();
   const linkedEnvironments = useLinkedEnvironments(viaEnvironmentId);
@@ -27,10 +31,13 @@ export function useOpenThreadLink(viaEnvironmentId: EnvironmentId | null) {
         linked: true,
       }) === "linked"
     ) {
-      openLinkedRead(thread, { viaEnvironmentId, label }, title);
+      const linked = { viaEnvironmentId, label };
+      if (openFromOrchestrator)
+        openFromOrchestrator(linkedThreadRouteParams(thread, linked, title));
+      else openLinkedRead(thread, linked, title);
       return;
     }
-    openThread({
+    (openFromOrchestrator ?? openThread)({
       environmentId: String(thread.environmentId),
       threadId: String(thread.threadId),
     });

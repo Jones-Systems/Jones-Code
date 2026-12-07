@@ -236,7 +236,7 @@ export function removeConnectionProfileFromCatalog(
   };
 }
 
-function replaceCatalogValue<A>(
+export function replaceCatalogValue<A>(
   values: ReadonlyArray<A>,
   key: (value: A) => string,
   next: A,
@@ -337,6 +337,20 @@ export function catalogRoutes(
   environmentId: EnvironmentId,
 ): ReadonlyArray<PersistedConnectionTarget> {
   return document.targets.filter((target) => target.environmentId === environmentId);
+}
+
+export function reorderEnvironmentsInCatalog(
+  document: ConnectionCatalogDocument,
+  orderedEnvironmentIds: ReadonlyArray<EnvironmentId>,
+): ConnectionCatalogDocument {
+  const rank = new Map([...new Set(orderedEnvironmentIds)].map((id, index) => [id, index]));
+  const position = (id: EnvironmentId) => rank.get(id) ?? rank.size;
+  const targets = [...document.targets].sort(
+    (left, right) => position(left.environmentId) - position(right.environmentId),
+  );
+  return targets.every((target, index) => target === document.targets[index])
+    ? document
+    : { ...document, targets };
 }
 
 /**

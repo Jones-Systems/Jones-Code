@@ -15,6 +15,7 @@ on:
             observer-cadence,
             observer-residency,
             writer-timing,
+            calibration,
           ]
         default: source-evidence
       observer_full_artifact:
@@ -82,7 +83,7 @@ jobs:
         include: >-
           ${{ fromJSON(
             github.event.inputs.scope == 'observer-cadence' && '[{"os":"macos","runner":"macos-15","rust_target":"aarch64-apple-darwin","resource_key":"darwin-arm64","archive_platform":"mac","arch":"arm64"}]' ||
-            (github.event.inputs.scope == 'observer-diagnostic' || github.event.inputs.scope == 'observer-control' || github.event.inputs.scope == 'observer-residency' || github.event.inputs.scope == 'writer-timing') && '[{"os":"linux","runner":"ubuntu-24.04","rust_target":"x86_64-unknown-linux-gnu","resource_key":"linux-x64","archive_platform":"linux","arch":"x64"}]' ||
+            (github.event.inputs.scope == 'observer-diagnostic' || github.event.inputs.scope == 'observer-control' || github.event.inputs.scope == 'observer-residency' || github.event.inputs.scope == 'writer-timing' || github.event.inputs.scope == 'calibration') && '[{"os":"linux","runner":"ubuntu-24.04","rust_target":"x86_64-unknown-linux-gnu","resource_key":"linux-x64","archive_platform":"linux","arch":"x64"}]' ||
             '[{"os":"linux","runner":"ubuntu-24.04","rust_target":"x86_64-unknown-linux-gnu","resource_key":"linux-x64","archive_platform":"linux","arch":"x64"},{"os":"macos","runner":"macos-15","rust_target":"aarch64-apple-darwin","resource_key":"darwin-arm64","archive_platform":"mac","arch":"arm64"}]'
           ) }}
     defaults:
@@ -267,6 +268,7 @@ jobs:
           targets: ${{ matrix.rust_target }}
 
       - name: Build the macOS resource helpers
+        id: mac_helpers
         if: matrix.os == 'macos' && (env.JONES_SP_SCOPE == 'source-evidence' || env.JONES_SP_SCOPE == 'full')
         run: |
           set -euo pipefail
@@ -387,7 +389,11 @@ jobs:
           PY_ROUTE
 
       - name: Measure selected qualification scope serially
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' && (env.JONES_SP_SCOPE != 'observer-control' || steps.control_preflight.outcome == 'success') }}
+        if: >-
+          ${{ !cancelled() && steps.setup.outcome == 'success' &&
+          (env.JONES_SP_SCOPE != 'observer-control' || steps.control_preflight.outcome == 'success') &&
+          (matrix.os != 'macos' || (env.JONES_SP_SCOPE != 'source-evidence' && env.JONES_SP_SCOPE != 'full') ||
+          steps.mac_helpers.outcome == 'success') }}
         env:
           CONTROL_PRIOR_DIRECTORY: ${{ steps.control_preflight.outputs.prior_directory }}
         run: |
@@ -406,6 +412,7 @@ jobs:
           fi
 
       - name: Preserve original outcomes, manifests, build identities and missing evidence
+        id: qualification_preserve
         if: ${{ always() && steps.scratch.outputs.owned == 'true' && steps.scratch.outputs.reports != '' && steps.scratch.outputs.scratch != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -430,23 +437,38 @@ jobs:
         if: ${{ always() && steps.scratch.outputs.owned == 'true' }}
         env:
           EXPECTED_OWNER: ${{ github.run_id }}.${{ github.run_attempt }}
+          ARTIFACT_UPLOADED: ${{ steps.qualification_preserve.outcome == 'success' }}
           JOB_CANCELLED: ${{ job.status == 'cancelled' }}
         run: |
           python3 - <<'PY'
           import json, os, pathlib, shutil
+
+          def retain(reason):
+              print(f'Retaining qualification scratch and build outputs until runner teardown: {reason}.')
+              raise SystemExit(0)
+
+          if os.environ['JOB_CANCELLED'] != 'false':
+              retain('job was cancelled')
+          if os.environ['ARTIFACT_UPLOADED'] != 'true':
+              retain('qualification evidence upload did not succeed')
           parent = pathlib.Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
           scratch = pathlib.Path(os.environ['TMPDIR'])
-          if scratch.parent != parent or scratch.is_symlink():
+          expected = parent / f"jones-server-parallel-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+          if scratch != expected or scratch.is_symlink():
               raise RuntimeError('Unexpected qualification scratch')
-          if scratch.exists():
-              if (scratch / 'OWNER').read_text().strip() != os.environ['EXPECTED_OWNER']:
-                  raise RuntimeError('Qualification ownership mismatch')
-              report = pathlib.Path(os.environ['JONES_SP_REPORTS']) / 'qualification.json'
-              evidence = json.loads(report.read_text()) if report.exists() else {}
-              if os.environ['JOB_CANCELLED'] == 'true' or evidence.get('predicates', {}).get('cleanupProved') is not True:
-                  print('Retaining this exact job scratch/builds until ephemeral runner teardown: process retirement is unproved. Journal evidence was uploaded first.')
-                  raise SystemExit(0)
-              shutil.rmtree(scratch)
+          if not scratch.is_dir():
+              retain('expected qualification scratch directory is missing')
+          owner = scratch / 'OWNER'
+          if owner.is_symlink() or not owner.is_file() or owner.read_text().strip() != os.environ['EXPECTED_OWNER']:
+              raise RuntimeError('Qualification ownership mismatch')
+          report = pathlib.Path(os.environ['JONES_SP_REPORTS']) / 'qualification.json'
+          evidence = json.loads(report.read_text()) if report.exists() else {}
+          predicates = evidence.get('predicates', {})
+          if predicates.get('cleanupProved') is not True:
+              if evidence.get('scope') == 'source-evidence' and predicates.get('scopedCleanupProved') is True:
+                  retain('source-evidence proved scoped cleanup and the workflow requires the full cleanup predicate')
+              retain('process retirement is unproved')
+          shutil.rmtree(scratch)
           root = pathlib.Path(os.environ['GITHUB_WORKSPACE']).resolve(strict=True)
           for relative in ['apps/server/dist', 'apps/server/dist-exe', 'apps/web/dist', 'native/resource-monitor/target']:
               target = root / relative

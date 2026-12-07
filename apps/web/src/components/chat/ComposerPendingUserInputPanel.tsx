@@ -8,7 +8,7 @@ import {
 } from "../../jones/questionAnswer/questionAnswerCard";
 import { type RuntimeRequestId, type ScopedThreadRef } from "@t3tools/contracts";
 import { markdownProseDirection, textDirection } from "~/textDirection";
-import { memo, use, useEffect, useEffectEvent, useState } from "react";
+import { memo, use, useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { type PendingUserInput } from "../../session-logic";
 import type { PendingUserInputDraftAnswer } from "@t3tools/client-runtime/state/pending-user-input";
@@ -16,7 +16,9 @@ import { derivePendingUserInputProgress } from "../../jones/questionAnswer/answe
 import { CheckboxMark } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Kbd } from "../ui/kbd";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { cn } from "~/lib/utils";
+import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { isEditableFocused } from "~/lib/editableFocus";
 import { isInSideChatPane } from "~/lib/sideChatPane";
 import { ComposerBanner } from "./ComposerBanner";
@@ -31,13 +33,22 @@ interface PendingUserInputPanelProps {
   respondingRequestIds: RuntimeRequestId[];
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
-  onToggleOption: (questionId: string, optionValue: string) => void;
+  /** False when the option could not be taken; the panel then neither selects nor advances. */
+  onToggleOption: (questionId: string, optionValue: string) => boolean;
   onChangeCustomAnswer?: (questionId: string, value: string) => void;
   onPrevious?: () => void;
   onSelectQuestion?: ((index: number) => void) | undefined;
   attachmentCapabilities?: QuestionAnswerAttachmentCapabilities;
   onAdvance: () => void;
   onDismiss: (requestId: RuntimeRequestId) => void;
+  /** False hides the card's own collapse control, for a host that minimizes the whole card. */
+  collapsible?: boolean;
+  /** False leaves the `1`–`9` option shortcuts to another panel. */
+  shortcutsEnabled?: boolean;
+  /** Folds each option's preview behind a chevron under its shortcut, instead of always showing it. */
+  expandableOptionPreviews?: boolean;
+  /** Extra controls in the header row, before the dismiss button. */
+  headerActions?: ReactNode;
 }
 
 export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserInputPanel({
@@ -55,6 +66,10 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
   attachmentCapabilities = NO_QUESTION_ATTACHMENT_CAPABILITIES,
   onAdvance,
   onDismiss,
+  collapsible = true,
+  shortcutsEnabled = true,
+  expandableOptionPreviews = false,
+  headerActions,
 }: PendingUserInputPanelProps) {
   if (pendingUserInputs.length === 0) return null;
   const activePrompt = pendingUserInputs[0];
@@ -77,6 +92,10 @@ export const ComposerPendingUserInputPanel = memo(function ComposerPendingUserIn
       attachmentCapabilities={attachmentCapabilities}
       onAdvance={onAdvance}
       onDismiss={onDismiss}
+      collapsible={collapsible}
+      shortcutsEnabled={shortcutsEnabled}
+      expandableOptionPreviews={expandableOptionPreviews}
+      headerActions={headerActions}
     />
   );
 });
@@ -96,6 +115,10 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   attachmentCapabilities = NO_QUESTION_ATTACHMENT_CAPABILITIES,
   onAdvance,
   onDismiss,
+  collapsible,
+  shortcutsEnabled,
+  expandableOptionPreviews,
+  headerActions,
 }: {
   prompt: PendingUserInput;
   cwd: string | undefined;
@@ -104,13 +127,17 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
   isResponding: boolean;
   answers: Record<string, PendingUserInputDraftAnswer>;
   questionIndex: number;
-  onToggleOption: (questionId: string, optionValue: string) => void;
+  onToggleOption: (questionId: string, optionValue: string) => boolean;
   onChangeCustomAnswer: (questionId: string, value: string) => void;
   onPrevious: () => void;
   onSelectQuestion?: ((index: number) => void) | undefined;
   attachmentCapabilities?: QuestionAnswerAttachmentCapabilities;
   onAdvance: () => void;
   onDismiss: (requestId: RuntimeRequestId) => void;
+  collapsible: boolean;
+  shortcutsEnabled: boolean;
+  expandableOptionPreviews: boolean;
+  headerActions: ReactNode;
 }) {
   const gt = useGT();
   // Message-mode requests remain answerable after their provider turn ends.
@@ -130,7 +157,10 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       (!customAnswerActive || (notes && !activeQuestion.multiSelect)) &&
       progress.selectedOptionValues.includes(option.value ?? option.label),
   );
-  const isCollapsed = collapsedQuestionId !== null && collapsedQuestionId === activeQuestion?.id;
+  const isCollapsed =
+    collapsible && collapsedQuestionId !== null && collapsedQuestionId === activeQuestion?.id;
+  // Option previews the user unfolded, by question and option.
+  const [expandedPreviews, setExpandedPreviews] = useState<ReadonlySet<string>>(() => new Set());
 
   const handleOptionSelection = (questionId: string, optionValue: string) => {
     if (!responseDisabled) onToggleOption(questionId, optionValue);
@@ -141,7 +171,8 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes a document keydown listener for digit shortcuts while a question is answerable
   useEffect(() => {
-    if (!activeQuestion || responseDisabled || isCollapsed || backgroundThread) return;
+    if (!activeQuestion || responseDisabled || isCollapsed || backgroundThread || !shortcutsEnabled)
+      return;
     const handler = (event: globalThis.KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -167,7 +198,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
     };
     document.addEventListener("keydown", handler);
     return () => document.removeEventListener("keydown", handler);
-  }, [activeQuestion, backgroundThread, isCollapsed, responseDisabled]);
+  }, [activeQuestion, backgroundThread, isCollapsed, responseDisabled, shortcutsEnabled]);
 
   if (!activeQuestion) {
     return null;
@@ -183,7 +214,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
       .join(" "),
   );
   const questionTextAlign = promptDirection === "rtl" ? "text-right" : "text-left";
-  const dismissLabel = gt("Dismiss question without answering");
+  const dismissLabel = gt`Dismiss question without answering`;
 
   return (
     <ComposerBanner.Scroll>
@@ -197,10 +228,11 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
         <ComposerBanner.Row className="flex flex-wrap items-center gap-2 px-4 pt-1.5 @max-[18rem]:px-2">
           <CollapsibleTrigger
             render={<button type="button" />}
+            disabled={!collapsible}
             title={
               isCollapsed
-                ? gt("Show the question and its options")
-                : gt("Hide the question and its options")
+                ? gt`Show the question and its options`
+                : gt`Hide the question and its options`
             }
             data-pending-user-input-toggle={isCollapsed ? "collapsed" : "expanded"}
             className="flex min-w-0 flex-1 basis-32 items-center gap-2 rounded outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -227,7 +259,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                 </>
               ) : null}
             </ComposerBanner.Content>
-            <ComposerBanner.ToggleIcon expanded={!isCollapsed} />
+            {collapsible ? <ComposerBanner.ToggleIcon expanded={!isCollapsed} /> : null}
           </CollapsibleTrigger>
           <QuestionProgress
             index={progress.questionIndex}
@@ -243,6 +275,7 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                 : undefined
             }
           />
+          {headerActions}
           {prompt.dismissible ? (
             <ComposerBanner.Dismiss
               aria-label={dismissLabel}
@@ -269,9 +302,13 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
               {activeQuestion.options.map((option, index) => {
                 const optionValue = option.value ?? option.label;
                 const isSelected = draftSelectedOptions?.[index] === true;
+                const foldedPreview = expandableOptionPreviews && Boolean(option.preview);
+                const previewKey = `${activeQuestion.id}:${optionValue}`;
+                const previewOpen = foldedPreview && expandedPreviews.has(previewKey);
                 const className = cn(
                   questionTextAlign,
                   "group flex w-full items-start gap-2.5 rounded-md bg-transparent py-1.5 ps-2 sm:ps-1.5 outline-none transition-colors duration-150 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
+                  foldedPreview && "pb-6",
                   isSelected ? "text-foreground" : "text-foreground/70 hover:bg-muted/30",
                   (disabled || isResponding) && "opacity-50 cursor-not-allowed",
                   !disabled && !isResponding && "cursor-pointer",
@@ -307,7 +344,10 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                   </>
                 );
                 return (
-                  <div key={`${activeQuestion.id}:${optionValue}`}>
+                  <div
+                    key={`${activeQuestion.id}:${optionValue}`}
+                    className={foldedPreview ? "relative" : undefined}
+                  >
                     <button
                       type="button"
                       aria-pressed={isSelected}
@@ -319,7 +359,41 @@ const ComposerPendingUserInputCard = memo(function ComposerPendingUserInputCard(
                     >
                       {content}
                     </button>
-                    {option.preview ? (
+                    {foldedPreview ? (
+                      <Tooltip>
+                        <TooltipTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-expanded={previewOpen}
+                              aria-label={
+                                previewOpen ? gt`Hide option details` : gt`Show option details`
+                              }
+                              data-option-preview-toggle
+                              className="absolute end-1 bottom-1 flex h-5 w-7 items-center justify-center rounded text-muted-foreground/70 outline-none transition-colors hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25 sm:w-6"
+                              onClick={() => {
+                                setExpandedPreviews((existing) => {
+                                  const next = new Set(existing);
+                                  if (next.has(previewKey)) next.delete(previewKey);
+                                  else next.add(previewKey);
+                                  return next;
+                                });
+                              }}
+                            />
+                          }
+                        >
+                          {previewOpen ? (
+                            <ChevronUpIcon aria-hidden className="size-3.5" />
+                          ) : (
+                            <ChevronDownIcon aria-hidden className="size-3.5" />
+                          )}
+                        </TooltipTrigger>
+                        <TooltipPopup>
+                          {previewOpen ? gt`Hide option details` : gt`Show option details`}
+                        </TooltipPopup>
+                      </Tooltip>
+                    ) : null}
+                    {option.preview && (!foldedPreview || previewOpen) ? (
                       <ChatMarkdown
                         text={option.preview}
                         cwd={cwd}

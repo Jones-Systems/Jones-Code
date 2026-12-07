@@ -4,22 +4,17 @@ import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import { McpAttachmentInput } from "../attachment/input.ts";
 import {
   clampedPositiveInt,
-  LinkedThreadOriginLink,
   ClientLaunchKey,
   ClientLaunchLookup,
   ClientLaunchFence,
-  ClientLaunchDigest,
-  InitialMessageState,
-  PreparationState,
+  ClientLaunchSuccess,
   OrchestratorMcpClientRequestId,
   NonNegativeInt,
+  AccountRouting,
   ModelSelection,
   TrimmedNonEmptyString,
-  ThreadId,
-  RunId,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2WorkflowOrigin,
-  OrchestrationV2RunStatus,
   OrchestrationV2ThreadLaunchToolWorkspaceStrategy,
   RuntimeMode,
   ProviderInteractionMode,
@@ -148,7 +143,7 @@ const ProjectCloneTool = Tool.make("t3_project_clone", {
 const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   ...shared,
   description:
-    "Create one new top-level thread, bound to its workspace before the agent starts. Use only when the user requests a standalone top-level thread; use delegate_task for delegated work in a separate session. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. After an error or lost reply, retry with the same `clientRequestId`. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
+    "Create one new top-level thread, bound to its workspace before the agent starts. Use only when the user requests a standalone top-level thread; use delegate_task for delegated work in a separate session. Task in `message`. Omit `projectId`, model and modes to inherit yours (outside a thread, pass `projectId` or `scratch`); modes cannot exceed yours. After a lost reply, retry the unchanged request with the same `clientRequestId`. Thread callers keep their keys across agent restarts. For a linked `request_conflict`, follow its message and avoid a replacement. Follow it with `t3_thread_read` or `t3_thread_wait`. Mention it with its `link`.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: Schema.optional(ProjectId),
@@ -161,6 +156,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     title: TrimmedNonEmptyString,
     generateTitle: Schema.optional(Schema.Boolean),
     modelSelection: Schema.optional(ModelSelection),
+    accountRouting: Schema.optional(
+      AccountRouting.annotate({
+        description:
+          "For a fresh local launch, select an eligible account in the Codex or Claude family of the explicit modelSelection.",
+      }),
+    ),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     workspaceStrategy: Schema.optional(
@@ -186,19 +187,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
     workflowRun: Schema.optional(OrchestrationV2WorkflowOrigin),
   }),
-  success: Schema.Struct({
-    originLink: Schema.optionalKey(LinkedThreadOriginLink),
-    threadId: ThreadId,
-    link: Schema.optional(Schema.String),
-    projectId: ProjectId,
-    modelSelection: ModelSelection,
-    runId: Schema.NullOr(RunId),
-    status: Schema.NullOr(OrchestrationV2RunStatus),
-    replayed: Schema.optional(Schema.Boolean),
-    requestDigest: Schema.optional(ClientLaunchDigest),
-    initialMessage: Schema.optional(InitialMessageState),
-    preparation: Schema.optional(PreparationState),
-  }),
+  success: ClientLaunchSuccess,
   dependencies: [
     ...shared.dependencies,
     ThreadLaunchService.ThreadLaunchService,
@@ -230,7 +219,7 @@ const ThreadLaunchLookupTool = Tool.make("t3_thread_launch_lookup", {
   parameters: ClientLaunchKey,
   success: ClientLaunchLookup,
   description:
-    "Look up a keyed launch in this caller's namespace. Absent is not proof of no effect; unknown_effect preparation must not be automatically retried.",
+    "Look up a keyed local launch. Absent describes only local receipts and is not proof of no effect. Unknown_effect preparation must not be automatically retried. Retry a linked launch with its original key and request.",
   dependencies: launchStateDependencies,
 })
   .annotate(Tool.Readonly, true)
@@ -240,7 +229,7 @@ const ThreadLaunchFenceTool = Tool.make("t3_thread_launch_fence", {
   parameters: ClientLaunchKey,
   success: ClientLaunchFence,
   description:
-    "Explicitly fence a keyed launch after a lost response. Returns launched if it won, otherwise authoritative no_effect. A fenced key cannot launch later.",
+    "Explicitly fence a keyed local launch after a lost response. Returns launched if it won, otherwise no_effect for the local launch. A fence prevents later local or linked launches from this origin with that key. Keys launched before thread-lifetime keys may read no_effect for the local launch.",
   dependencies: launchStateDependencies,
 }).annotate(Tool.Destructive, true);
 

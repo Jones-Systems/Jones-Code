@@ -125,7 +125,9 @@ it.effect(
       const page = yield* service.review.page(input);
       expect(page.counts.currentHeldAdmissions).toBe(449);
       expect(page.counts.failedAdmissions).toBe(1);
-      expect(page.retainedRecordCount).toBe(450);
+      // A failed dispatch has a final answer, so it lives in Done and no longer in Current.
+      expect(page.retainedRecordCount).toBe(449);
+      expect(page.items.map((item) => item.record.id)).not.toContain("r-001");
       expect(page.nextCursor).not.toBeNull();
       expect(
         (yield* service.review
@@ -137,8 +139,166 @@ it.effect(
         (yield* service.review.page({ ...input, cursor: page.nextCursor! }).pipe(Effect.flip))._tag,
       ).toBe("ReviewHistoryUnavailable");
       yield* sql`UPDATE jones_remote_admissions SET status='denied' WHERE status='held'`;
-      const failedOnly = yield* service.review.page(input);
-      expect(failedOnly.counts.currentHeldAdmissions).toBe(0);
-      expect(failedOnly.items.map((item) => item.record.id)).toEqual(["r-001"]);
+      const emptied = yield* service.review.page(input);
+      expect(emptied.counts.currentHeldAdmissions).toBe(0);
+      expect(emptied.retainedRecordCount).toBe(0);
+      expect(emptied.items).toEqual([]);
+      const finished = yield* service.review.page({ ...input, view: "done", limit: 100 });
+      expect(finished.retainedRecordCount).toBe(450);
+      expect(finished.counts.failedAdmissions).toBe(1);
+      const doneIds = new Set<string>();
+      let doneCursor: string | undefined;
+      do {
+        const doneTab = yield* service.review.page({
+          ...input,
+          view: "done",
+          limit: 100,
+          ...(doneCursor ? { cursor: doneCursor } : {}),
+        });
+        for (const item of doneTab.items) doneIds.add(item.record.id);
+        doneCursor = doneTab.nextCursor ?? undefined;
+      } while (doneCursor);
+      expect(doneIds.size).toBe(450);
+      expect(doneIds.has("r-001")).toBe(true);
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("every owner request lands in exactly one tab and the counts agree with the pages", () =>
+  Effect.gen(function* () {
+    const service = yield* Admission.RemoteAdmission;
+    const sql = yield* SqlClient.SqlClient;
+    const seed = yield* service.request({
+      idempotencyKey: "seed",
+      envelope: {
+        identity: { clientId: "client", linkId: null },
+        operation: "t3_thread_send",
+        payload: { text: "synthetic" },
+        target: {
+          projectId: null,
+          threadId: "target",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        },
+        receiverPolicy: { enabled: false, revision: "p", modelSelection: null },
+      },
+    });
+    type Tab = "current" | "blocked" | "inflight" | "unresolved" | "done";
+    interface Row {
+      readonly id: string;
+      readonly status: string;
+      readonly tab: Tab | null;
+      readonly outcome?: "success" | "failure" | "unknown";
+      readonly blocked?: true;
+      readonly recovered?: string;
+    }
+    const rows: ReadonlyArray<Row> = [
+      { id: "held", status: "held", tab: "current" },
+      { id: "held-blocked", status: "held", tab: "blocked", blocked: true },
+      { id: "evaluating", status: "evaluating", tab: "inflight" },
+      { id: "passed", status: "passed", tab: "inflight" },
+      { id: "approved", status: "approved", tab: "inflight" },
+      { id: "dispatching", status: "dispatching", tab: "inflight" },
+      { id: "dispatched-bare", status: "dispatched", tab: "unresolved" },
+      { id: "dispatched-unknown", status: "dispatched", tab: "unresolved", outcome: "unknown" },
+      {
+        id: "dispatched-unknown-recovery-unknown",
+        status: "dispatched",
+        tab: "unresolved",
+        outcome: "unknown",
+        recovered: "unknown",
+      },
+      {
+        id: "dispatched-unknown-created",
+        status: "dispatched",
+        tab: "done",
+        outcome: "unknown",
+        recovered: "created",
+      },
+      {
+        id: "dispatched-unknown-refused",
+        status: "dispatched",
+        tab: "done",
+        outcome: "unknown",
+        recovered: "refused",
+      },
+      {
+        id: "dispatched-unknown-not-created",
+        status: "dispatched",
+        tab: "done",
+        outcome: "unknown",
+        recovered: "not_created",
+      },
+      { id: "dispatched-success", status: "dispatched", tab: "done", outcome: "success" },
+      { id: "dispatched-failure", status: "dispatched", tab: "done", outcome: "failure" },
+      { id: "denied", status: "denied", tab: "done" },
+      { id: "cancelled", status: "cancelled", tab: "done" },
+    ];
+    for (const row of rows) {
+      const commandId = row.status === "dispatching" || row.status === "dispatched" ? row.id : null;
+      yield* sql`INSERT INTO jones_remote_admissions(id,client_id,idempotency_key,request_digest,binding_digest,envelope_json,status,command_id,created_at,updated_at)
+        SELECT ${row.id},client_id,${`key-${row.id}`},request_digest,binding_digest,envelope_json,${row.status},${commandId},created_at,updated_at
+        FROM jones_remote_admissions WHERE id=${seed.id}`;
+      if (row.outcome)
+        yield* sql`INSERT INTO jones_remote_admission_extensions(admission_id,outcome) VALUES(${row.id},${row.outcome})`;
+      if (row.blocked)
+        yield* sql`INSERT INTO jones_remote_admission_blocked_marks VALUES(${row.id},'scope','out_of_scope','2026-11-16T00:00:00.000Z')`;
+      if (row.recovered)
+        yield* sql`INSERT INTO jones_remote_admission_recovered_results VALUES(${row.id},1,${`digest-${row.id}`},
+          ${JSON.stringify({ outcome: row.recovered })},'{}','2026-11-16T00:00:00.000Z')`;
+    }
+    yield* sql`UPDATE jones_remote_admissions SET status='evaluating' WHERE id=${seed.id}`;
+    const projectItem = (id: string) =>
+      Effect.gen(function* () {
+        const record = yield* service.get(id).pipe(Effect.orDie);
+        if (!record) return yield* Effect.die("missing seeded record");
+        return {
+          record,
+          extension: {
+            grantable: false,
+            grantUnavailableReason: "synthetic",
+            grant: null,
+            evaluator: null,
+            blocked: null,
+            accessBasis: null,
+            attemptId: null,
+            result: null,
+            recoveredResult: null,
+            originNotifiedAt: null,
+            retryEligible: false,
+            recheckEligible: false,
+          },
+        } satisfies RemoteAdmissionReviewItem;
+      });
+    const tabs: ReadonlyArray<Tab> = ["current", "blocked", "inflight", "unresolved", "done"];
+    const seen = new Map<string, Tab>();
+    for (const view of tabs) {
+      const page = yield* service.review.page({
+        view,
+        authorizationScope: "owner",
+        now: "2026-11-16T00:00:00.000Z",
+        limit: 100,
+        validLeaseIds: () => Effect.succeed([] as string[]),
+        liveDestinations: () => Effect.succeed([] as string[]),
+        projectItem,
+      });
+      const ids = page.items.map((item) => item.record.id);
+      expect(page.retainedRecordCount).toBe(ids.length);
+      for (const id of ids) {
+        // A request shown in two tabs would be double counted and double actionable.
+        expect(seen.has(id), `${id} appears in ${seen.get(id)} and ${view}`).toBe(false);
+        seen.set(id, view);
+      }
+      if (view === "current") {
+        expect(page.counts.currentHeldAdmissions).toBe(ids.length);
+        expect(page.counts.failedAdmissions).toBe(1);
+      }
+      if (view === "blocked") expect(page.counts.blockedHeldAdmissions).toBe(ids.length);
+      if (view === "inflight") expect(page.counts.inFlightAdmissions).toBe(ids.length);
+      if (view === "unresolved") expect(page.counts.unresolvedAdmissions).toBe(ids.length);
+    }
+    expect(Object.fromEntries(seen)).toEqual({
+      ...Object.fromEntries(rows.map((row) => [row.id, row.tab])),
+      [seed.id]: "inflight",
+    });
+  }).pipe(Effect.provide(layer)),
 );

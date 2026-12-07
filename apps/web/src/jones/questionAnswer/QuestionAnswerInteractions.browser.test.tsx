@@ -174,7 +174,7 @@ function Harness({
           questionIndex={index}
           onSelectQuestion={setIndex}
           {...cardCallbacks}
-          onToggleOption={(id, value) =>
+          onToggleOption={(id, value) => {
             setAnswers((existing) => ({
               ...existing,
               [id]: togglePendingUserInputOptionSelection(
@@ -183,8 +183,9 @@ function Harness({
                 value,
                 { notes: capability === "message" },
               ),
-            }))
-          }
+            }));
+            return true;
+          }}
           onAdvance={() => {
             if (index < questions.length - 1) setIndex(index + 1);
             else {
@@ -820,6 +821,13 @@ function WorkspaceDropHarness({ onWorkspaceFiles }: { onWorkspaceFiles: (files: 
 it("clears the workspace overlay after a stopped reply drop and attaches only to the reply", async () => {
   await using _fixture = await setupTest();
   const onWorkspaceFiles = vi.fn();
+  let finishPreparation!: (value: Awaited<ReturnType<typeof prepareImageForAttachment>>) => void;
+  vi.mocked(prepareImageForAttachment).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishPreparation = resolve;
+      }),
+  );
   await act(
     async () => await root.rerender(<WorkspaceDropHarness onWorkspaceFiles={onWorkspaceFiles} />),
   );
@@ -833,7 +841,8 @@ it("clears the workspace overlay after a stopped reply drop and attaches only to
     ),
     (character) => character.charCodeAt(0),
   );
-  dataTransfer.items.add(new File([png], "screenshot.png", { type: "image/png" }));
+  const imageFile = new File([png], "screenshot.png", { type: "image/png" });
+  dataTransfer.items.add(imageFile);
   await act(async () =>
     answerField().dispatchEvent(
       new DragEvent("dragenter", {
@@ -865,16 +874,13 @@ it("clears the workspace overlay after a stopped reply drop and attaches only to
       .getComposerDraft(key)!
       .files.map((file) => file.name),
   ).toEqual(["screenshot.txt"]);
-  await act(async () => {
-    await expect
-      .poll(() =>
-        useComposerDraftStore
-          .getState()
-          .getComposerDraft(key)
-          ?.images.map((image) => image.name),
-      )
-      .toEqual(["screenshot.png"]);
-  });
+  await act(async () => finishPreparation({ ok: true, file: imageFile, recompressed: false }));
+  expect(
+    useComposerDraftStore
+      .getState()
+      .getComposerDraft(key)
+      ?.images.map((image) => image.name),
+  ).toEqual(["screenshot.png"]);
   expect(useComposerDraftStore.getState().getComposerDraft(threadRef)?.images ?? []).toEqual([]);
   expect(onWorkspaceFiles).not.toHaveBeenCalled();
   expect(useComposerDraftStore.getState().getComposerDraft(threadRef)?.files ?? []).toEqual([]);

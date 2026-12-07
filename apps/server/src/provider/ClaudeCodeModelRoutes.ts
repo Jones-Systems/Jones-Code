@@ -86,12 +86,13 @@ export const makeClaudeCodeModelRoutes = Effect.fn("makeClaudeCodeModelRoutes")(
     readonly models: ReadonlyArray<ReportedModel>;
     readonly settingsKey: string | undefined;
   }>({ models: [], settingsKey: undefined });
+  const prepareRecord = (models: ReadonlyArray<ReportedModel>) =>
+    settingsKey(probeCwd).pipe(
+      Effect.map((key) => Ref.set(reported, { models, settingsKey: key })),
+    );
   return {
-    record: Effect.fn("ClaudeCodeModelRoutes.record")(function* (
-      models: ReadonlyArray<ReportedModel>,
-    ) {
-      yield* Ref.set(reported, { models, settingsKey: yield* settingsKey(probeCwd) });
-    }),
+    prepareRecord,
+    record: (models: ReadonlyArray<ReportedModel>) => prepareRecord(models).pipe(Effect.flatten),
     settle: Deferred.succeed(firstProbeSettled, undefined).pipe(Effect.asVoid),
     route: Effect.fn("ClaudeCodeModelRoutes.route")(function* (
       base: ClaudeModelCatalog,

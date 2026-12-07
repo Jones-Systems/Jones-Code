@@ -132,10 +132,26 @@ export const make = Effect.gen(function* () {
     readonly previousHead?: string;
     readonly choice: "branch" | "default";
     readonly hold: (target: string) => Effect.Effect<void, E, R>;
+    readonly classifyManagedWorktreePath?: (
+      target: string,
+    ) => Effect.Effect<"ordinary" | "conversation" | null>;
   }) {
     const { cwd } = input;
     const suffix = sha256(input.runId).slice(0, 16);
-    const target = path.join(path.dirname(input.worktreePath), `recovered-${suffix}`);
+    const parent = path.dirname(input.worktreePath);
+    // Handoff checkouts live directly under the managed root. Their successors
+    // use the ordinary repository folder so they can be recovered again.
+    const target = path.join(
+      input.classifyManagedWorktreePath === undefined
+        ? parent
+        : path.join(parent, path.basename(path.resolve(cwd))),
+      `recovered-${suffix}`,
+    );
+    if (
+      input.classifyManagedWorktreePath !== undefined &&
+      (yield* input.classifyManagedWorktreePath(target)) !== "ordinary"
+    )
+      return yield* new RecoveryFailure("The recovery worktree location is unavailable.");
     const branch = input.choice === "branch" ? input.branch : `t3/recovered-${suffix}`;
     if (branch === null)
       return yield* new RecoveryFailure("There is no saved branch for this thread.");
@@ -237,7 +253,9 @@ export const make = Effect.gen(function* () {
         Effect.mapError(
           (cause) =>
             new RecoveryFailure(
-              "Git could not create the recovery worktree. The branch may already be checked out elsewhere.",
+              input.choice === "branch"
+                ? "Git could not create the recovery worktree. The branch may already be checked out elsewhere."
+                : "Git could not create the recovery worktree from the default branch.",
               { cause },
             ),
         ),

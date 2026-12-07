@@ -104,7 +104,19 @@ import JonesMigration0173 from "./Migrations/173_JonesTaskOwnedStops.ts";
 
 import JonesMigration0174 from "./Migrations/174_JonesTaskStopAttempts.ts";
 import JonesMigration0175 from "./Migrations/175_JonesProjectRootRecovery.ts";
-import JonesMigration0176 from "./Migrations/176_JonesUsageLimitRecovery.ts";
+import JonesMigration0176 from "./Migrations/176_JonesAutoAccountBindings.ts";
+import JonesMigration0177 from "./Migrations/177_JonesDirectRemoteChildSends.ts";
+import JonesMigration0178 from "./Migrations/178_JonesRemoteAdmissionQuestionAnswers.ts";
+import JonesMigration0179 from "./Migrations/179_JonesThreadLinkMirrorRevision.ts";
+import JonesMigration0180 from "./Migrations/180_JonesPeerLinkSourceReadGrants.ts";
+import JonesMigration0181 from "./Migrations/181_JonesSlotPools.ts";
+import JonesMigration0182 from "./Migrations/182_JonesWorkstreamRoutedUnseen.ts";
+import JonesMigration0183 from "./Migrations/183_JonesUserResponseRequestCancellations.ts";
+import JonesMigration0184 from "./Migrations/184_JonesWorktreePublish.ts";
+import JonesMigration0185 from "./Migrations/185_JonesDispatcherSlots.ts";
+import JonesMigration0186 from "./Migrations/186_JonesIngressProvenanceGuardHolds.ts";
+import JonesMigration0187 from "./Migrations/187_JonesAccountRoutingPolicies.ts";
+import JonesMigration0189 from "./Migrations/189_JonesUsageLimitRecovery.ts";
 
 export const jonesMigrationEntries = [
   [1, "WorktreeOwnershipLeases", JonesMigration0001],
@@ -183,7 +195,19 @@ export const jonesMigrationEntries = [
   [173, "TaskOwnedStops", JonesMigration0173],
   [174, "TaskStopAttempts", JonesMigration0174],
   [175, "ProjectRootRecovery", JonesMigration0175],
-  [176, "UsageLimitRecovery", JonesMigration0176],
+  [176, "AutoAccountBindings", JonesMigration0176],
+  [177, "DirectRemoteChildSends", JonesMigration0177],
+  [178, "RemoteAdmissionQuestionAnswers", JonesMigration0178],
+  [179, "ThreadLinkMirrorRevision", JonesMigration0179],
+  [180, "PeerLinkSourceReadGrants", JonesMigration0180],
+  [181, "SlotPools", JonesMigration0181],
+  [182, "WorkstreamRoutedUnseen", JonesMigration0182],
+  [183, "UserResponseRequestCancellations", JonesMigration0183],
+  [184, "WorktreePublish", JonesMigration0184],
+  [185, "DispatcherSlots", JonesMigration0185],
+  [186, "IngressProvenanceGuardHolds", JonesMigration0186],
+  [187, "AccountRoutingPolicies", JonesMigration0187],
+  [189, "UsageLimitRecovery", JonesMigration0189],
 ] as const;
 
 export const runMigrations = Effect.fn("JonesMigrations.runMigrations")(function* () {

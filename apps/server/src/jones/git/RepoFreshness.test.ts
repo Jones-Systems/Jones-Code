@@ -47,7 +47,11 @@ it.effect(
       let waits = 0;
       let beforeAdvertise: Effect.Effect<void> | undefined;
       let beforeStatus: Effect.Effect<void> | undefined;
-      let scheduledUpdate: Deferred.Deferred<void> | undefined;
+      // Background refreshes are observed through their spans so the test can start and settle them
+      // without letting the TestClock jump across Git commands that real processes still own.
+      let refreshStarts = 0;
+      let refreshesActive = 0;
+      let refreshesIdle: Deferred.Deferred<void> | undefined;
       const spawner = ChildProcessSpawner.make((command) =>
         Effect.gen(function* () {
           if (ChildProcess.isStandardCommand(command)) {
@@ -59,13 +63,6 @@ it.effect(
                 beforeAdvertise = undefined;
                 yield* change;
               }
-            }
-            if (
-              command.args.includes("--no-recurse") &&
-              command.args.includes("symbolic-ref") &&
-              scheduledUpdate
-            ) {
-              yield* Deferred.succeed(scheduledUpdate, undefined);
             }
             if (command.args.includes("--porcelain=v2") && beforeStatus !== undefined) {
               const change = beforeStatus;
@@ -95,9 +92,72 @@ it.effect(
               if (++waits === 2) Deferred.doneUnsafe(bothJoined, Effect.void);
             };
           }
+          if (options.name === "RepoFreshness.refreshProject") {
+            refreshStarts++;
+            refreshesActive++;
+            const end = span.end.bind(span);
+            span.end = (endTime, exit) => {
+              end(endTime, exit);
+              if (--refreshesActive === 0 && refreshesIdle !== undefined) {
+                Deferred.doneUnsafe(refreshesIdle, Effect.void);
+                refreshesIdle = undefined;
+              }
+            };
+          }
           return span;
         },
       });
+
+      // Real Git owns these waits, so they use the live clock; the TestClock stays where it is.
+      const SIGNAL_TIMEOUT = "30 seconds";
+      const MAX_TICK_STEPS = 35;
+      const diagnostics = Effect.gen(function* () {
+        const testClockMs = yield* Clock.currentTimeMillis;
+        return (
+          `testClockMs=${testClockMs} processes=${processes} advertisements=${advertisements} ` +
+          `fetches=${fetches} joinedChecks=${waits} refreshStarts=${refreshStarts} ` +
+          `refreshesActive=${refreshesActive}`
+        );
+      });
+      const awaitSignal = (label: string, signal: Deferred.Deferred<void>) =>
+        Effect.gen(function* () {
+          const arrived = yield* Deferred.await(signal).pipe(
+            Effect.as(true),
+            Effect.timeoutOrElse({ duration: SIGNAL_TIMEOUT, orElse: () => Effect.succeed(false) }),
+            TestClock.withLive,
+          );
+          if (!arrived) {
+            return yield* Effect.die(
+              new Error(
+                `Timed out after ${SIGNAL_TIMEOUT} of real time waiting for ${label}. ` +
+                  (yield* diagnostics),
+              ),
+            );
+          }
+        });
+      // Advance one second at a time so the clock stops at the first tick that starts a background
+      // refresh, before any real Git command it owns can see a jump across its timeout.
+      const advanceToBackgroundRefresh = (label: string) =>
+        Effect.gen(function* () {
+          const before = refreshStarts;
+          for (let steps = 0; steps < MAX_TICK_STEPS; steps++) {
+            yield* TestClock.adjust("1 second");
+            if (refreshStarts > before) return;
+          }
+          return yield* Effect.die(
+            new Error(
+              `No background refresh started after ${MAX_TICK_STEPS} one-second TestClock ` +
+                `steps while waiting for ${label}. ${yield* diagnostics}`,
+            ),
+          );
+        });
+      const awaitRefreshesIdle = (label: string) =>
+        Effect.suspend(() => {
+          if (refreshesActive === 0) return Effect.void;
+          const idle = refreshesIdle ?? Deferred.makeUnsafe<void>();
+          refreshesIdle = idle;
+          return awaitSignal(label, idle);
+        });
 
       yield* Effect.gen(function* () {
         const driver = yield* GitVcsDriver.make;
@@ -156,9 +216,9 @@ it.effect(
           const manual = yield* Effect.all(
             [service.refresh(primary.id), service.refresh(alias.id)],
             { concurrency: 2 },
-          ).pipe(Effect.withTracer(tracer), Effect.forkScoped);
-          yield* Deferred.await(held);
-          yield* Deferred.await(bothJoined);
+          ).pipe(Effect.forkScoped);
+          yield* awaitSignal("the first manual refresh to start the shared fetch", held);
+          yield* awaitSignal("both manual refreshes to join the shared fetch", bothJoined);
           expect(fetches).toBe(1);
           expect((yield* service.status(primary.id)).latestVerified).toBeNull();
           yield* Deferred.succeed(release, undefined);
@@ -170,7 +230,16 @@ it.effect(
             commitSha: remoteSha,
           });
           expect(first.checkout).toEqual({ status: "skipped", reason: "wrong-branch" });
-          expect(joined.checkout).toEqual({ status: "skipped", reason: "auto-pull-disabled" });
+          expect(first.status.localDefault).toMatchObject({
+            branchName: "trunk",
+            aheadCount: 0,
+            behindCount: 1,
+            autoPull: true,
+            blocker: "non_default_branch",
+          });
+          expect(typeof first.status.localDefault?.behindSinceMs).toBe("number");
+          expect(joined.status.localDefault).toBeUndefined();
+          expect(joined.checkout).toEqual({ status: "skipped", reason: "linked-worktree" });
           expect(advertisements).toBe(1);
           expect((yield* git(repo, "rev-parse", "HEAD")).stdout.trim()).toBe(localSha);
           expect((yield* git(repo, "rev-parse", "refs/remotes/mirror/trunk")).stdout.trim()).toBe(
@@ -188,6 +257,41 @@ it.effect(
           expect((yield* git(repo, "rev-parse", "HEAD")).stdout.trim()).toBe(localSha);
           expect(advertisements).toBe(2);
           expect(fetches).toBe(1);
+
+          yield* git(repo, "switch", "--detach", localSha);
+          expect(
+            (yield* service.checkHealth(primary.id, "check")).status.localDefault,
+          ).toMatchObject({
+            behindCount: 1,
+            blocker: "detached_head",
+          });
+          yield* git(repo, "switch", "trunk");
+          const index = path.join(repo, ".git", "index");
+          const parkedIndex = path.join(scratch, "saved-index");
+          yield* fs.rename(index, parkedIndex);
+          expect(yield* service.checkHealth(primary.id, "fast-forward")).toMatchObject({
+            checkout: { status: "skipped", reason: "empty-index" },
+            status: { localDefault: { behindCount: 1, blocker: "empty_index_or_no_checkout" } },
+          });
+          expect(yield* fs.exists(index)).toBe(false);
+          expect(yield* fs.readFileString(path.join(repo, "tracked"))).toBe("base\n");
+          yield* fs.writeFileString(index, "");
+          expect(
+            (yield* service.checkHealth(primary.id, "check")).status.localDefault,
+          ).toMatchObject({
+            blocker: "empty_index_or_no_checkout",
+          });
+          expect(yield* fs.readFileString(index)).toBe("");
+          yield* fs.remove(index);
+          yield* git(repo, "read-tree", "--empty");
+          expect(
+            (yield* service.checkHealth(primary.id, "check")).status.localDefault,
+          ).toMatchObject({
+            behindCount: 1,
+            blocker: "empty_index_or_no_checkout",
+          });
+          expect((yield* git(repo, "ls-files")).stdout).toBe("");
+          yield* fs.rename(parkedIndex, index);
 
           const nestedRefresh = yield* service.refresh(nested.id);
           expect(nestedRefresh.status.latestAttempt?.status).toBe("succeeded");
@@ -214,6 +318,10 @@ it.effect(
             .pipe(Effect.orDie);
           const dirty = yield* service.refresh(primary.id);
           expect(dirty.checkout).toEqual({ status: "skipped", reason: "dirty-checkout" });
+          expect(dirty.status.localDefault).toMatchObject({
+            behindCount: 1,
+            blocker: "dirty_worktree",
+          });
           expect(yield* fs.readFileString(path.join(repo, "tracked"))).toBe("local edit\n");
           yield* fs.writeFileString(path.join(repo, "tracked"), "base\n");
 
@@ -274,6 +382,11 @@ it.effect(
           const synced = yield* service.refresh(primary.id);
           const syncProcesses = processes - beforeSync.processes;
           expect(synced.checkout).toEqual({ status: "updated" });
+          expect(synced.status.localDefault).toMatchObject({
+            behindCount: 0,
+            behindSinceMs: null,
+            blocker: null,
+          });
           expect(advertisements - beforeSync.advertisements).toBe(1);
           expect(fetches - beforeSync.fetches).toBe(0);
           expect(yield* fs.readFileString(path.join(repo, "tracked"))).toBe("remote\n");
@@ -295,8 +408,8 @@ it.effect(
           expect({ launchProcesses, syncProcesses, unchangedProcesses }).toMatchInlineSnapshot(`
             {
               "launchProcesses": 18,
-              "syncProcesses": 33,
-              "unchangedProcesses": 29,
+              "syncProcesses": 35,
+              "unchangedProcesses": 31,
             }
           `);
           expect(unchanged.latestVerified).toMatchObject({
@@ -309,9 +422,11 @@ it.effect(
 
           yield* git(repo, "commit", "--allow-empty", "-m", "local commit");
           const localCommit = (yield* git(repo, "rev-parse", "HEAD")).stdout.trim();
-          expect((yield* service.refresh(primary.id)).checkout).toEqual({
-            status: "skipped",
-            reason: "local-commits",
+          expect(yield* service.refresh(primary.id)).toMatchObject({
+            checkout: { status: "skipped", reason: "local-commits" },
+            status: {
+              localDefault: { aheadCount: 1, behindCount: 0, blocker: "diverged_or_ahead" },
+            },
           });
           expect((yield* git(repo, "rev-parse", "HEAD")).stdout.trim()).toBe(localCommit);
           // The scheduled case starts from the verified parent, leaving the local commit on a fixture branch.
@@ -319,20 +434,22 @@ it.effect(
           yield* git(repo, "switch", "feature");
           yield* git(repo, "branch", "--force", "trunk", remoteSha);
           yield* git(repo, "switch", "trunk");
+          // Age the manual evidence before pushing the scheduled commit and enabling the scheduler,
+          // and let any active-project refresh started by the jump finish before snapshotting counts.
+          yield* TestClock.adjust("120 seconds");
+          yield* awaitRefreshesIdle("active checks started by the 120 second jump to finish");
           yield* fs.writeFileString(path.join(updater, "tracked"), "scheduled\n");
           yield* git(updater, "commit", "-am", "scheduled remote advance");
           yield* git(updater, "push", "origin", "trunk");
           const scheduledSha = (yield* git(updater, "rev-parse", "HEAD")).stdout.trim();
-          scheduledUpdate = yield* Deferred.make<void>();
           yield* settings.updateSettings({
             projectSettingsOverrides: {
               [primary.id]: { defaultAutoPull: true, repoFreshnessCadenceSeconds: 120 },
             },
           });
           const beforeSchedule = { advertisements, fetches };
-          yield* TestClock.adjust("135 seconds");
-          yield* Deferred.await(scheduledUpdate);
-          scheduledUpdate = undefined;
+          yield* advanceToBackgroundRefresh("the scheduled refresh to become due");
+          yield* awaitRefreshesIdle("the scheduled refresh to finish");
           expect(advertisements - beforeSchedule.advertisements).toBe(1);
           expect(fetches - beforeSchedule.fetches).toBe(1);
           expect((yield* git(repo, "rev-parse", "HEAD")).stdout.trim()).toBe(scheduledSha);
@@ -346,6 +463,10 @@ it.effect(
           const failed = (yield* service.refresh(primary.id)).status;
           expect(failed.latestAttempt?.status).toBe("failed");
           expect(failed.latestVerified).toEqual(scheduledStatus.latestVerified);
+          expect(failed.localDefault).toEqual({
+            ...scheduledStatus.localDefault,
+            blocker: "fetch_or_auth_failed",
+          });
 
           yield* settings.updateSettings({
             projectSettingsOverrides: {
@@ -354,6 +475,9 @@ it.effect(
           });
           expect((yield* service.status(primary.id)).freshness).toBe("fresh");
           yield* TestClock.adjust("300 seconds");
+          // The jump can start scheduled checks against the offline remote; let them finish before
+          // the target changes so no late check records evidence for the replacement remote.
+          yield* awaitRefreshesIdle("scheduled checks started by the 300 second jump to finish");
           expect((yield* service.status(primary.id)).freshness).toBe("stale");
 
           yield* git(repo, "remote", "set-url", "mirror", path.join(scratch, "another.git"));
@@ -378,6 +502,8 @@ it.effect(
               ),
             ),
           ),
+          // The tracer must also cover the layer build so scheduled refreshes inherit it.
+          Effect.withTracer(tracer),
         );
       }).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -433,7 +559,10 @@ it.effect("starts staggered checks for registered opt-ins without a status or re
           return Effect.succeed({
             identity,
             checkoutIdentity: cwd,
+            isPrimaryCheckout: true,
             remoteName: "origin",
+            inspectCheckout: () =>
+              Effect.succeed({ aheadCount: 0, behindCount: 0, behindSinceMs: null, blocker: null }),
             updateCheckout: (_verified, authorize) =>
               Effect.gen(function* () {
                 expect(yield* authorize).toBeNull();
@@ -458,6 +587,161 @@ it.effect("starts staggered checks for registered opt-ins without a status or re
 
       yield* TestClock.adjust("120 seconds");
       expect(checked.map(({ target }) => target)).toEqual([first, other, first]);
+
+      const service = yield* RepoFreshness.RepoFreshness;
+      yield* service.checkForLaunch(off);
+      yield* TestClock.adjust("330 seconds");
+      expect(checked.filter(({ target }) => target === off)).toHaveLength(2);
+      expect(synced).not.toContain(off);
     }).pipe(Effect.provide(RepoFreshness.layer.pipe(Layer.provide(layers))));
   }),
+);
+
+it.effect(
+  "computes behindSinceMs from the oldest first-parent committer timestamp and excludes linked worktrees",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const scratch = yield* fs.makeTempDirectoryScoped({ prefix: "repo-freshness-age-" });
+      const repo = path.join(scratch, "repo");
+      const linked = path.join(scratch, "linked");
+      const remote = path.join(scratch, "remote.git");
+      const updater = path.join(scratch, "updater");
+      yield* fs.makeDirectory(repo);
+
+      yield* Effect.gen(function* () {
+        const driver = yield* GitVcsDriver.make;
+        const git = (cwd: string, args: readonly string[], env?: Record<string, string>) =>
+          driver.execute({
+            operation: "RepoFreshness.test.git",
+            cwd,
+            args,
+            ...(env ? { env } : {}),
+          });
+
+        const oldFeatureSec = 1_700_000_000;
+        const firstMergeSec = 1_700_400_000;
+        const secondCommitSec = 1_700_410_000;
+
+        yield* git(repo, ["init", "-b", "main"]);
+        yield* fs.writeFileString(path.join(repo, "file.txt"), "base\n");
+        yield* git(repo, ["add", "file.txt"]);
+        yield* git(repo, ["commit", "-m", "base"], {
+          GIT_AUTHOR_DATE: `${oldFeatureSec - 10_000} +0000`,
+          GIT_COMMITTER_DATE: `${oldFeatureSec - 10_000} +0000`,
+        });
+        yield* git(repo, ["init", "--bare", "-b", "main", remote]);
+        yield* git(repo, ["remote", "add", "origin", remote]);
+        yield* git(repo, ["push", "-u", "origin", "main"]);
+        yield* git(repo, ["worktree", "add", "-b", "wt-branch", linked, "main"]);
+
+        yield* git(scratch, ["clone", remote, updater]);
+        yield* git(updater, ["switch", "-c", "old-feature"]);
+        yield* fs.writeFileString(path.join(updater, "feature.txt"), "feature\n");
+        yield* git(updater, ["add", "feature.txt"]);
+        yield* git(updater, ["commit", "-m", "old feature commit"], {
+          GIT_AUTHOR_DATE: `${oldFeatureSec} +0000`,
+          GIT_COMMITTER_DATE: `${oldFeatureSec} +0000`,
+        });
+        yield* git(updater, ["switch", "main"]);
+        yield* git(updater, ["merge", "--no-ff", "old-feature", "-m", "merge old feature"], {
+          GIT_AUTHOR_DATE: `${firstMergeSec} +0000`,
+          GIT_COMMITTER_DATE: `${firstMergeSec} +0000`,
+        });
+        yield* fs.writeFileString(path.join(updater, "file.txt"), "newer\n");
+        yield* git(updater, ["commit", "-am", "second main commit"], {
+          GIT_AUTHOR_DATE: `${secondCommitSec} +0000`,
+          GIT_COMMITTER_DATE: `${secondCommitSec} +0000`,
+        });
+        yield* git(updater, ["push", "origin", "main"]);
+        const remoteSha = (yield* git(updater, ["rev-parse", "HEAD"])).stdout.trim();
+        const linkedSha = (yield* git(linked, ["rev-parse", "HEAD"])).stdout.trim();
+
+        const primary: OrchestrationProjectShell = {
+          id: ProjectId.make("primary"),
+          title: "Primary",
+          workspaceRoot: repo,
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        };
+        const linkedProject: OrchestrationProjectShell = {
+          id: ProjectId.make("linked"),
+          title: "Linked",
+          workspaceRoot: linked,
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: "2026-01-01T00:00:00Z",
+          updatedAt: "2026-01-01T00:00:00Z",
+        };
+        const rows = [primary, linkedProject];
+
+        yield* Effect.gen(function* () {
+          const service = yield* RepoFreshness.RepoFreshness;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          yield* settings.updateSettings({
+            projectSettingsOverrides: {
+              [primary.id]: { defaultAutoPull: false },
+              [linkedProject.id]: { defaultAutoPull: true },
+            },
+          });
+
+          const primaryCheck = yield* service.checkHealth(primary.id, "check");
+          expect(primaryCheck.status.localDefault).toMatchObject({
+            branchName: "main",
+            aheadCount: 0,
+            behindCount: 3,
+            behindSinceMs: firstMergeSec * 1_000,
+            blocker: null,
+          });
+
+          const linkedRefresh = yield* service.refresh(linkedProject.id);
+          expect(linkedRefresh.checkout).toEqual({ status: "skipped", reason: "linked-worktree" });
+          expect(linkedRefresh.status.localDefault).toBeUndefined();
+          expect(linkedRefresh.status.latestVerified?.commitSha).toBe(remoteSha);
+          expect((yield* git(linked, ["rev-parse", "HEAD"])).stdout.trim()).toBe(linkedSha);
+
+          const linkedLaunch = yield* service.checkForLaunch(linkedProject.id);
+          expect(linkedLaunch.latestVerified?.commitSha).toBe(remoteSha);
+
+          const ff = yield* service.checkHealth(primary.id, "fast-forward");
+          expect(ff.checkout).toEqual({ status: "updated" });
+          expect(ff.status.localDefault).toMatchObject({
+            behindCount: 0,
+            behindSinceMs: null,
+            blocker: null,
+          });
+        }).pipe(
+          Effect.provide(
+            RepoFreshness.layer.pipe(
+              Layer.provideMerge(
+                Layer.mergeAll(
+                  Layer.succeed(GitVcsDriver.GitVcsDriver, driver),
+                  ServerSettings.ServerSettingsService.layerTest(),
+                  Layer.mock(ProjectStore.ProjectStoreV2)({
+                    getShell: (id) =>
+                      Effect.succeed(Option.fromUndefinedOr(rows.find((row) => row.id === id))),
+                    listShells: () => Effect.succeed(rows),
+                  }),
+                ),
+              ),
+            ),
+          ),
+        );
+      }).pipe(
+        Effect.provideService(HostProcess.Environment, {
+          PATH: process.env.PATH,
+          HOME: scratch,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_CONFIG_GLOBAL: path.join(scratch, "empty-global"),
+          GIT_ALLOW_PROTOCOL: "file",
+          GIT_AUTHOR_NAME: "Fixture",
+          GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+          GIT_COMMITTER_NAME: "Fixture",
+          GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+        }),
+      );
+    }).pipe(Effect.provide(dependencies)),
 );

@@ -1,6 +1,8 @@
 import * as RetirementOutcome from "../jones/workspaceRetirement/Outcome.ts";
 import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
+import * as RepoFreshnessLaunch from "../jones/git/repoFreshnessLaunch.ts";
 import { resolveSource } from "../jones/conversationWorkspace/SourceBroker.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Stable legacy request identity; explicit clientRequestId remains preferred.
 import * as NodeCrypto from "node:crypto";
@@ -11,6 +13,7 @@ import {
   type GitCommandError,
   type TaskFolderError,
   MessageId,
+  type Project,
   ProjectId,
   ThreadId,
   WorktreeMcpFailure,
@@ -117,6 +120,7 @@ export const make = Effect.gen(function* () {
   const setupScriptRunner = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  const resolveIndependentBase = yield* RepoFreshnessLaunch.makeIndependent();
   // The administrator's limit, fixed for the server's life as it is where turns start.
   const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
 
@@ -176,6 +180,15 @@ export const make = Effect.gen(function* () {
       ),
     );
 
+  // Jones: a deleted project root is recreated before the handoff runs Git in it.
+  const ensureProjectRoot = (threadId: ThreadId, project: Project) =>
+    ProjectRootRecovery.ensureProjectRoot({
+      projectId: project.id,
+      runId: `worktree-handoff:${threadId}`,
+      workspaceRoot: project.workspaceRoot,
+      repositoryRemoteUrl: project.repositoryIdentity?.locator.remoteUrl ?? null,
+    }).pipe(Effect.asVoid);
+
   const readDefaultStartFromOrigin = (projectId: ProjectId) =>
     serverSettings.getSettings.pipe(
       Effect.map(
@@ -223,6 +236,7 @@ export const make = Effect.gen(function* () {
     }
 
     const project = yield* loadProject(scope, projection.thread.projectId);
+    yield* ensureProjectRoot(scope.thread.threadId, project);
     const projectCwd = project.workspaceRoot;
     // The agent asks, so its thread's modes decide what of the project's own code runs for it:
     // as they are when each piece is about to run, since the fetch in between can take a while.
@@ -252,6 +266,9 @@ export const make = Effect.gen(function* () {
     const taskPlan = yield* taskFolders
       .plan({ projectId: project.id })
       .pipe(asOperationFailed("Unable to read the project's repositories"));
+    yield* TaskFolders.requireSomeRepository(taskPlan).pipe(
+      Effect.mapError((error) => failure("invalid_request", error.detail)),
+    );
     if (taskPlan !== null && input.continuationPrompt !== undefined)
       return yield* failure(
         "operation_failed",
@@ -293,7 +310,16 @@ export const make = Effect.gen(function* () {
       );
     }
 
-    let baseRef = input.baseRef;
+    yield* beforeWrite;
+    const startFromOrigin =
+      input.startFromOrigin ??
+      (input.baseRef === undefined && (yield* readDefaultStartFromOrigin(project.id)));
+    const freshness =
+      projectIsRepository && taskPlan?.hasCustomCreate !== true
+        ? yield* resolveIndependentBase(project.id, { baseRef: input.baseRef, startFromOrigin })
+        : undefined;
+    if (freshness?.status === "failed") return yield* failure("operation_failed", freshness.detail);
+    let baseRef = freshness?.status === "selected" ? freshness.baseRefName : input.baseRef;
     if (baseRef === undefined && !projectIsRepository) {
       // Each repository starts from its own default branch.
       baseRef = "HEAD";
@@ -307,14 +333,10 @@ export const make = Effect.gen(function* () {
       baseRef = localStatus.refName;
     }
 
-    const startFromOrigin =
-      input.startFromOrigin ?? (yield* readDefaultStartFromOrigin(project.id));
-
-    let worktreeBaseRef = baseRef;
+    let worktreeBaseRef = freshness?.status === "selected" ? freshness.startRef : baseRef;
     let baseRefName = baseRef;
-    let startedFromOrigin = false;
-    yield* beforeWrite;
-    if (startFromOrigin && projectIsRepository) {
+    let startedFromOrigin = freshness?.status === "selected";
+    if (startFromOrigin && projectIsRepository && !startedFromOrigin) {
       const resolvedRemoteBase = yield* gitWorkflow
         .fetchWorktreeBaseCommit({ cwd: projectCwd, refName: baseRef })
         .pipe(asOperationFailed(`Unable to fetch the remote base of '${baseRef}'`));
@@ -519,16 +541,18 @@ export const make = Effect.gen(function* () {
 
         let setupScript: WorktreeMcpSetupScriptStatus = { status: "skipped" };
         // The saved setup script is the project's code too: below Full access it waits for a person.
-        const setupWaitsForFullAccess =
-          (input.runSetupScript ?? true) &&
-          (yield* projectCommandsForCurrentThread) !== "permitted";
-        if ((input.runSetupScript ?? true) && !setupWaitsForFullAccess) {
+        const setupPermission =
+          input.runSetupScript === false ? null : yield* projectCommandsForCurrentThread;
+        if (setupPermission === "permitted") {
           setupScript = yield* setupScriptRunner
             .runForThread({
               threadId: scope.thread.threadId,
               projectId: projection.thread.projectId,
               projectCwd,
               worktreePath,
+              canWriteCommand: projectCommandsNow.pipe(
+                Effect.map((policy) => policy === "permitted"),
+              ),
               project: {
                 id: project.id,
                 workspaceRoot: project.workspaceRoot,
@@ -573,7 +597,7 @@ export const make = Effect.gen(function* () {
               ? "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the queued continuation prompt then starts the next turn inside the worktree with the conversation preserved. The worktree is not removed automatically when the thread is deleted."
               : "Handoff recorded. Changing the workspace detaches this provider session, so the current turn ends shortly after this call; the conversation continues inside the worktree when the thread receives its next message. Pass continuationPrompt to resume automatically. The worktree is not removed automatically when the thread is deleted."
           }${
-            setupWaitsForFullAccess
+            setupPermission === "agent-below-full-access"
               ? " Project setup scripts do not run for a handoff from a thread below Full access."
               : ""
           }`,
@@ -631,6 +655,7 @@ export const make = Effect.gen(function* () {
         "operation_failed",
         "Task folder handoff is held because this handoff receipt only covers one checkout.",
       );
+    yield* ensureProjectRoot(threadId, project);
     yield* beforeWrite;
     let commit = previous?.commit;
     let baseRef = previous?.baseRef;
@@ -651,11 +676,24 @@ export const make = Effect.gen(function* () {
         const local = yield* gitWorkflow
           .localStatus({ cwd: project.workspaceRoot })
           .pipe(asOperationFailed("Unable to resolve handoff base"));
-        baseRef = input.baseRef ?? local.refName ?? undefined;
+        const startFromOrigin =
+          input.startFromOrigin ??
+          (input.baseRef === undefined && (yield* readDefaultStartFromOrigin(project.id)));
+        const freshness = yield* resolveIndependentBase(project.id, {
+          baseRef: input.baseRef,
+          startFromOrigin,
+        });
+        if (freshness?.status === "failed")
+          return yield* failure("operation_failed", freshness.detail);
+        baseRef =
+          freshness?.status === "selected"
+            ? freshness.baseRefName
+            : (input.baseRef ?? local.refName ?? undefined);
         if (baseRef === undefined)
           return yield* failure("invalid_request", "Select a base ref for the handoff.");
-        let revision = baseRef;
-        if (input.startFromOrigin ?? (yield* readDefaultStartFromOrigin(project.id))) {
+        let revision = freshness?.status === "selected" ? freshness.startRef : baseRef;
+        startedFromOrigin = freshness?.status === "selected";
+        if (startFromOrigin && !startedFromOrigin) {
           const remote = yield* gitWorkflow
             .fetchWorktreeBaseCommit({ cwd: project.workspaceRoot, refName: baseRef })
             .pipe(asOperationFailed("Unable to fetch handoff base"));

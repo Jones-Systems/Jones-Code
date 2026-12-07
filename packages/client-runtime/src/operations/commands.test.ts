@@ -29,7 +29,7 @@ import {
   type ProjectMutation,
   type PersistChatAttachmentsResult,
 } from "@t3tools/contracts";
-import { describe, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -50,14 +50,16 @@ import {
   type SupervisorConnectionState,
 } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
+import { isLostTransportCause } from "../rpc/client.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { EnvironmentRpcFailure } from "../rpc/client.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import { v2Now, v2Projection, v2ThreadId } from "../state/orchestrationV2TestFixtures.ts";
 import {
-  archiveThread,
+  forkSideChat,
   interruptThreadTurn,
   promoteQueuedRun,
+  reorderActiveThread,
   revertThreadCheckpoint,
   resumeThreadQueue,
   startThreadTurn,
@@ -104,7 +106,9 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   readonly projection?: OrchestrationV2ThreadProjection;
   readonly projectionRequests?: ThreadId[];
   readonly advertiseServerResolvedCommandContext?: boolean;
+  readonly advertiseAccountAutoRouting?: boolean;
   readonly advertiseThreadStop?: boolean;
+  readonly guardedActiveReorder?: boolean;
   readonly advertiseQueuedRunStart?: boolean;
   readonly advertiseQueuedToolBoundaryDelivery?: boolean;
 }) {
@@ -158,7 +162,12 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
       environment: {
         capabilities: {
           repositoryIdentity: true,
+          threadActiveReorder: true,
+          ...(input.guardedActiveReorder ? { threadActiveReorderExpectedPosition: true } : {}),
           serverResolvedCommandContext: input.advertiseServerResolvedCommandContext === true,
+          ...(input.advertiseAccountAutoRouting === undefined
+            ? {}
+            : { accountAutoRouting: input.advertiseAccountAutoRouting }),
           ...(input.advertiseQueuedRunStart === undefined
             ? {}
             : { queuedRunStart: input.advertiseQueuedRunStart }),
@@ -300,20 +309,38 @@ describe("V2 environment commands", () => {
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
-  it.effect("preserves caller command ids for idempotent V2 commands", () =>
-    Effect.gen(function* () {
-      const commands: OrchestrationV2Command[] = [];
-      const supervisor = yield* makeSupervisor({ commands, projects: [] });
-
-      yield* archiveThread({
-        commandId: CommandId.make("queued-command"),
-        threadId: ThreadId.make("thread-1"),
-      }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
-
-      expect(commands).toEqual([
-        { type: "thread.archive", commandId: "queued-command", threadId: "thread-1" },
-      ]);
-    }).pipe(Effect.provide(layerTestRandom)),
+  it.effect.each([true, false])(
+    "negotiates expected active position with the server (%s)",
+    (supported) =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const supervisor = yield* makeSupervisor({
+          commands,
+          projects: [],
+          guardedActiveReorder: supported,
+        });
+        const input = {
+          threadId: v2ThreadId,
+          commandId: CommandId.make("guarded-reorder"),
+          orderKey: "g",
+        };
+        const expectedPosition = { orderKey: null, anchorEpochMs: 123 } as const;
+        const result = yield* reorderActiveThread({ ...input, expectedPosition }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.exit,
+        );
+        if (supported) {
+          expect(Exit.isSuccess(result)).toBe(true);
+          expect(commands).toEqual([{ type: "thread.active.reorder", ...input, expectedPosition }]);
+        } else {
+          expect(Exit.isFailure(result)).toBe(true);
+          expect(commands).toEqual([]);
+          yield* reorderActiveThread(input).pipe(
+            Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          );
+          expect(commands).toEqual([{ type: "thread.active.reorder", ...input }]);
+        }
+      }).pipe(Effect.provide(layerTestRandom)),
   );
 
   it.effect("resolves run ordinal zero to the persisted thread-start checkpoint", () =>
@@ -649,7 +676,7 @@ describe("V2 environment commands", () => {
         Option.some({ ...healthySession, client: dyingClient }),
       );
 
-      const error = yield* startThreadTurn({
+      const exit = yield* startThreadTurn({
         commandId: CommandId.make("command-socket-killer"),
         threadId: v2ThreadId,
         message: {
@@ -662,7 +689,7 @@ describe("V2 environment commands", () => {
         interactionMode: "default",
       }).pipe(
         Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
-        Effect.flip,
+        Effect.exit,
       );
 
       expect(commands.map((command) => command.commandId)).toEqual([
@@ -670,7 +697,10 @@ describe("V2 environment commands", () => {
         "command-socket-killer",
         "command-socket-killer",
       ]);
-      expect(error._tag).toBe("RpcClientError");
+      assert(Exit.isFailure(exit));
+      expect(Cause.squash(exit.cause)).toMatchObject({ _tag: "RpcClientError" });
+      // Callers keep the command id to resend it later rather than issuing a new command.
+      expect(isLostTransportCause(exit.cause)).toBe(true);
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
@@ -813,6 +843,16 @@ describe("V2 environment commands", () => {
         resumeThreadQueue({ commandId, threadId: v2ThreadId, runId: RunId.make("queued") }),
     },
     {
+      name: "side chat fork",
+      method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+      send: (commandId: CommandId) =>
+        forkSideChat({
+          commandId,
+          sourceThreadId: v2ThreadId,
+          targetThreadId: ThreadId.make("side-chat"),
+        }),
+    },
+    {
       name: "queued message steered",
       method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
       send: (commandId: CommandId) =>
@@ -898,7 +938,8 @@ describe("V2 environment commands", () => {
       );
 
       expect(attempts).toEqual(["command-turn-send"]);
-      expect(Exit.isFailure(exit)).toBe(true);
+      assert(Exit.isFailure(exit));
+      expect(isLostTransportCause(exit.cause)).toBe(false);
     }).pipe(Effect.provide(layerTestRandom)),
   );
 
@@ -1402,6 +1443,104 @@ const refsResult = (refs: VcsListRefsResult["refs"], isRepo = true): VcsListRefs
 const withBaseRef = (baseRef: string) => ({
   ...automaticWorktreeLaunch,
   workspaceStrategy: { ...automaticWorktreeLaunch.workspaceStrategy, baseRef },
+});
+
+describe("automatic account launches", () => {
+  const turn = {
+    ...automaticWorktreeTurn,
+    accountRouting: { mode: "auto" } as const,
+    serverSupportsAccountAutoRouting: true,
+    serverResolvesWorktreeBase: true,
+  };
+
+  it.effect("submits the intent and concrete model together on a capable connection", () =>
+    Effect.gen(function* () {
+      const launches: OrchestrationV2ThreadLaunchInput[] = [];
+      const supervisor = yield* makeSupervisor({
+        commands: [],
+        projects: [],
+        launches,
+        advertiseAccountAutoRouting: true,
+      });
+
+      yield* startThreadTurn(turn).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+
+      expect(launches).toEqual([{ ...automaticWorktreeLaunch, accountRouting: { mode: "auto" } }]);
+    }).pipe(Effect.provide(layerTestCrypto)),
+  );
+
+  it.effect("refuses unsupported or non-creation intent before processing attachments", () =>
+    Effect.gen(function* () {
+      const launches: OrchestrationV2ThreadLaunchInput[] = [];
+      const commands: OrchestrationV2Command[] = [];
+      const supervisor = yield* makeSupervisor({
+        commands,
+        projects: [],
+        launches,
+        persistAttachments: () => Effect.die("Unexpected attachment upload"),
+      });
+      const message = {
+        ...turn.message,
+        attachments: [
+          {
+            type: "image" as const,
+            name: "draft.png",
+            mimeType: "image/png",
+            sizeBytes: 1,
+            dataUrl: "data:image/png;base64,AA==",
+          },
+        ],
+      };
+      const { bootstrap: _create, ...followUp } = turn;
+
+      for (const input of [
+        { ...turn, message, serverSupportsAccountAutoRouting: false },
+        { ...followUp, message },
+      ]) {
+        const outcome = yield* Effect.result(
+          startThreadTurn(input).pipe(
+            Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          ),
+        );
+        expect(outcome).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "OrchestrationDispatchCommandError" },
+        });
+      }
+      expect(launches).toEqual([]);
+      expect(commands).toEqual([]);
+    }).pipe(Effect.provide(layerTestCrypto)),
+  );
+
+  it.effect("blocks a prepared launch after reconnecting to an older server", () =>
+    Effect.gen(function* () {
+      const launches: OrchestrationV2ThreadLaunchInput[] = [];
+      const supervisor = yield* makeSupervisor({
+        commands: [],
+        projects: [],
+        launches,
+        advertiseAccountAutoRouting: true,
+      });
+      const prepared = yield* prepareThreadTurn(turn).pipe(
+        Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      );
+      const legacy = yield* makeSupervisor({ commands: [], projects: [], launches });
+      yield* SubscriptionRef.set(supervisor.session, yield* SubscriptionRef.get(legacy.session));
+
+      const outcome = yield* Effect.result(
+        dispatchPreparedThreadTurn(prepared).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        ),
+      );
+      expect(outcome).toMatchObject({
+        _tag: "Failure",
+        failure: { _tag: "AccountAutoRoutingSessionError" },
+      });
+      expect(launches).toEqual([]);
+    }).pipe(Effect.provide(layerTestCrypto)),
+  );
 });
 
 describe("prepared thread turns", () => {

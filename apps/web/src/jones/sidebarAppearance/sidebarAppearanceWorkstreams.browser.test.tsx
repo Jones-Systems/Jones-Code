@@ -45,8 +45,7 @@ import {
 const original = { ...DEFAULT_SIDEBAR_APPEARANCE, ...SIDEBAR_APPEARANCE_PRESETS.original };
 const summary = { total: 10, running: 3, attention: 2, done: 4, failed: 1 };
 const noop = () => {};
-function Scope({ value, children }: { value: SidebarAppearance | null; children: ReactNode }) {
-  if (!value) return <div style={{ width: 260 }}>{children}</div>;
+function Scope({ value, children }: { value: SidebarAppearance; children: ReactNode }) {
   const scope = sidebarAppearanceScope(value);
   return (
     <SidebarAppearanceOverride value={value}>
@@ -92,6 +91,7 @@ const rowProps: ComponentProps<typeof NonSortableThreadRow> = {
   settlementSupported: false,
   snoozeSupported: false,
   pinningSupported: false,
+  multiplePullRequestsSupported: false,
   isPinned: false,
   dropVerb: null,
   dragOverPinned: false,
@@ -127,8 +127,8 @@ const rowProps: ComponentProps<typeof NonSortableThreadRow> = {
 };
 
 describe("Workstream appearance on real components", () => {
-  it("keeps Original and absent-provider rendering equal; spacing changes neither cards nor the 12px kebab", async () => {
-    const ui = (value: SidebarAppearance | null) => (
+  it("preserves card geometry when changing Workstream spacing in the Original layout", async () => {
+    const ui = (value: SidebarAppearance) => (
       <Scope value={value}>
         <div data-workstream-group-slot className="py-1">
           <Header />
@@ -138,15 +138,11 @@ describe("Workstream appearance on real components", () => {
         </div>
       </Scope>
     );
-    await using screen = await render(ui(null));
+    await using screen = await render(ui(original));
     const header = () => query(screen.container, "[data-personal-group-header]");
     const card = () => query(screen.container, '[data-testid="sidebar-row-card"]');
     const before = card().getBoundingClientRect();
-    const base = getComputedStyle(header()).paddingTop;
     const titleColor = getComputedStyle(query(header(), ".line-clamp-2")).color;
-    await screen.rerender(ui(original));
-    expect(getComputedStyle(header()).paddingTop).toBe(base);
-    expect(getComputedStyle(query(header(), ".line-clamp-2")).color).toBe(titleColor);
     expect(getComputedStyle(query(header(), ".line-clamp-2")).fontWeight).toBe("600");
     expect(query(header(), "[data-personal-group-count]")).toBeNull();
     for (const [spacing, headerPadding, slotPadding] of [
@@ -156,6 +152,7 @@ describe("Workstream appearance on real components", () => {
     ] as const) {
       await screen.rerender(ui({ ...original, workstreamSpacing: spacing }));
       expect(getComputedStyle(header()).paddingTop).toBe(headerPadding);
+      expect(getComputedStyle(query(header(), ".line-clamp-2")).color).toBe(titleColor);
       expect(
         getComputedStyle(query(screen.container, "[data-workstream-group-slot]")).paddingTop,
       ).toBe(slotPadding);
@@ -206,8 +203,8 @@ describe("Workstream appearance on real components", () => {
     }
   });
 
-  it("changes only named/shared pill backgrounds, preserving semantic colours and chrome", async () => {
-    const ui = (value: SidebarAppearance | null) => (
+  it("changes only per-group pill backgrounds, preserving semantic colours, shared header pill and chrome", async () => {
+    const ui = (value: SidebarAppearance) => (
       <Scope value={value}>
         <Header />
         <PersonalWorkstreamsHeader
@@ -227,35 +224,35 @@ describe("Workstream appearance on real components", () => {
         />
       </Scope>
     );
-    await using screen = await render(ui(null));
-    const pills = () => [
-      ...screen.container.querySelectorAll<HTMLElement>("[data-personal-status-pill]"),
-    ];
-    const colors = () =>
-      pills().map((pill) =>
-        [...pill.querySelectorAll("button, span.shrink-0")].map(
-          (node) => getComputedStyle(node).color,
-        ),
+    await using screen = await render(ui(original));
+    const groupPill = () =>
+      query(screen.container, '[data-personal-status-pill][data-personal-status-surface="group"]');
+    const headerPill = () =>
+      query(screen.container, '[data-personal-status-pill][data-personal-status-surface="header"]');
+    const dotColors = (pill: HTMLElement) =>
+      [...pill.querySelectorAll("span.rounded-full")].map(
+        (node) => getComputedStyle(node).backgroundColor,
       );
-    const semanticColors = colors();
+    const semanticColors = [dotColors(groupPill()), dotColors(headerPill())];
     const chrome = () => query(screen.container, 'button[aria-label^="3 working, 2 needs input"]');
     const chromeBackground = getComputedStyle(chrome()).backgroundColor;
-    const baseBackground = getComputedStyle(pills()[0]!).backgroundColor;
+    const headerBackground = getComputedStyle(headerPill()).backgroundColor;
+    const baseBackground = getComputedStyle(groupPill()).backgroundColor;
     expect(baseBackground).toBe(chromeBackground);
     for (const opacity of [30, 15, 4, 0] as const) {
       await screen.rerender(ui({ ...original, pillBackgroundOpacity: opacity }));
-      for (const pill of pills()) {
-        const expected = document.createElement("span");
-        pill.append(expected);
-        expected.style.backgroundColor = `color-mix(in oklab, var(--color-muted) ${opacity}%, transparent)`;
-        expect(getComputedStyle(pill).backgroundColor).toBe(
-          getComputedStyle(expected).backgroundColor,
-        );
-        expected.remove();
-        expect(getComputedStyle(pill).opacity).toBe("1");
-        if (opacity === 30) expect(getComputedStyle(pill).backgroundColor).toBe(baseBackground);
-      }
-      expect(colors()).toEqual(semanticColors);
+      const expected = document.createElement("span");
+      groupPill().append(expected);
+      expected.style.backgroundColor = `color-mix(in oklab, var(--color-muted) ${opacity}%, transparent)`;
+      expect(getComputedStyle(groupPill()).backgroundColor).toBe(
+        getComputedStyle(expected).backgroundColor,
+      );
+      expected.remove();
+      expect(getComputedStyle(groupPill()).opacity).toBe("1");
+      if (opacity === 30)
+        expect(getComputedStyle(groupPill()).backgroundColor).toBe(baseBackground);
+      expect([dotColors(groupPill()), dotColors(headerPill())]).toEqual(semanticColors);
+      expect(getComputedStyle(headerPill()).backgroundColor).toBe(headerBackground);
       expect(getComputedStyle(chrome()).backgroundColor).toBe(chromeBackground);
     }
   });
@@ -325,30 +322,29 @@ it("keeps the tiny failed/roster footer aligned and invariant through real secti
   const awakeMembers = personalSidebarSummaryThreads(members, at);
   expect(awakeMembers).toHaveLength(10);
   expect(rosterTotals.get(id)).toBe(12);
-  const ui = (memberCount = awakeMembers.length, failed = 1, total = 12, counts = summary) => (
+  const ui = (
+    memberCount = awakeMembers.length,
+    failed = 1,
+    total = 12,
+    counts = summary,
+    workstreamFilterButtons: SidebarAppearance["workstreamFilterButtons"] = "visible",
+  ) => (
     <RegistryContext.Provider value={registry}>
       <ToastProvider>
-        <Scope value={DEFAULT_SIDEBAR_APPEARANCE}>
+        <Scope value={{ ...DEFAULT_SIDEBAR_APPEARANCE, workstreamFilterButtons }}>
           <WorkstreamSidebarSection
             controller={controller}
             summaries={new Map([[id, { ...counts, failed }]])}
             rosterTotals={new Map([[id, total]])}
-            memberCounts={new Map([[id, memberCount]])}
-            renderMembers={(group, window) =>
+            membersByGroup={new Map([[id, awakeMembers.slice(0, memberCount)]])}
+            renderMembers={(group, visibleMembers) =>
               group === id ? (
                 <div data-members>
-                  {Array.from(
-                    {
-                      length: window?.expanded
-                        ? memberCount
-                        : Math.min(memberCount, window?.limit ?? memberCount),
-                    },
-                    (_, i) => (
-                      <div key={i} data-member>
-                        Member {i}
-                      </div>
-                    ),
-                  )}
+                  {visibleMembers.map((member, i) => (
+                    <div key={member.id} data-member>
+                      Member {i}
+                    </div>
+                  ))}
                 </div>
               ) : null
             }
@@ -360,7 +356,7 @@ it("keeps the tiny failed/roster footer aligned and invariant through real secti
   try {
     await using screen = await render(ui());
     const header = () => query(screen.container, "[data-personal-group-header]");
-    const footer = () => query(header(), "[data-personal-group-count]");
+    const footer = () => query(header(), '[data-personal-group-count="footer"]');
     const verifyFooter = (text = "1 failed·12", total = 12) => {
       expect(footer().textContent).toBe(text);
       expect(footer().getAttribute("aria-hidden")).toBe("true");
@@ -406,6 +402,13 @@ it("keeps the tiny failed/roster footer aligned and invariant through real secti
     expect(personalSidebarSummaryThreads(members.slice(10), at)).toHaveLength(0);
     await screen.rerender(ui(0, 0, snoozedOnlyTotal, emptySummary));
     verifyFooter("2", 2);
+    await screen.rerender(ui(3, 1, 12, summary, "hidden"));
+    expect(footer()).toBeNull();
+    expect(query(header(), "[data-personal-status-pill]")).toBeNull();
+    const inline = query(header(), '[data-personal-group-count="inline"]');
+    expect(inline.textContent).toBe("1·12");
+    expect(getComputedStyle(inline).fontSize).toBe("12px");
+    expect(getComputedStyle(inline).lineHeight).toBe("16px");
   } finally {
     registry.dispose();
     for (const [key, value] of previous) {
@@ -416,8 +419,13 @@ it("keeps the tiny failed/roster footer aligned and invariant through real secti
 });
 
 it("keeps separate thread and section outlines in named and Unassigned groups as tint changes", async () => {
-  const ui = (tintOpacity: number, cardBorder: number, groupBorder: number) => (
-    <Scope value={DEFAULT_SIDEBAR_APPEARANCE}>
+  const ui = (
+    tintOpacity: number,
+    cardBorder: number,
+    groupBorder: number,
+    workstreamAccentLine: SidebarAppearance["workstreamAccentLine"] = "visible",
+  ) => (
+    <Scope value={{ ...DEFAULT_SIDEBAR_APPEARANCE, workstreamAccentLine }}>
       <div
         data-jones-thread-board
         style={
@@ -432,6 +440,7 @@ it("keeps separate thread and section outlines in named and Unassigned groups as
       >
         <section
           data-jones-board-section="workstream"
+          className="rounded-lg"
           style={
             {
               "--jones-board-section-accent": "#14B8A6",
@@ -472,4 +481,11 @@ it("keeps separate thread and section outlines in named and Unassigned groups as
   expect(readOutlines()).toEqual(before);
   await screen.rerender(ui(40, 0, 1));
   expect(readOutlines().map(({ width }) => width)).toEqual(["1px", "1px", "0px", "0px"]);
+  expect(getComputedStyle(named).borderLeftWidth).toBe("2px");
+  expect(outline(named).borderLeftWidth).toBe("0px");
+  await screen.rerender(ui(40, 0, 1, "hidden"));
+  expect(getComputedStyle(named).borderLeftWidth).toBe("0px");
+  expect(outline(named).borderLeftWidth).toBe("1px");
+  expect(outline(named).borderLeftColor).toBe(outline(named).borderTopColor);
+  expect(outline(named).borderTopLeftRadius).toBe(getComputedStyle(named).borderTopLeftRadius);
 });

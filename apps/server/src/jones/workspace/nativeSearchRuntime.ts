@@ -9,6 +9,7 @@ import type {
   FileItem,
   FileFinder as FileFinderType,
   GrepCursor,
+  GrepMatch,
   MixedItem,
   Result,
   WatchEvent,
@@ -90,6 +91,8 @@ const WORKSPACE_INDEX_PAGE_SIZE = WORKSPACE_INDEX_MAX_ENTRIES + 2;
 const WORKSPACE_INDEX_SCAN_TIMEOUT = "15 seconds";
 const WORKSPACE_INDEX_SCAN_TIMEOUT_MS = 15_000;
 const PASSIVE_REFRESH_INTERVAL_MS = 60_000;
+// A read that finds a replacement warming does not wait longer than this to learn it is ready.
+const REPLACEMENT_READINESS_WAIT = "20 millis";
 const CONTENT_SEARCH_MAX_MATCHES_PER_FILE = 100;
 // fff's lineContent cap; matches past it are reported without ranges.
 const CONTENT_LINE_MAX_LENGTH = 512;
@@ -333,14 +336,70 @@ function findWordRanges(
 function mapContentMatchRanges(
   line: string,
   byteRanges: ReadonlyArray<readonly [number, number]>,
+  rawLine?: Buffer,
 ): Array<{ readonly start: number; readonly end: number }> {
-  const lineBytes = Buffer.from(line);
-  const toStringIndex = (byteOffset: number) => lineBytes.subarray(0, byteOffset).toString().length;
+  const lineBytes = rawLine ?? Buffer.from(line);
+  const toStringIndex = (byteOffset: number) =>
+    Math.min(
+      line.length,
+      lineBytes.subarray(0, Math.max(0, Math.min(lineBytes.length, byteOffset))).toString().length,
+    );
   return byteRanges.map(([startByte, endByte]) => ({
     start: toStringIndex(startByte),
     end: toStringIndex(endByte),
   }));
 }
+
+// fff reports raw file byte offsets in matchRanges, while invalid UTF-8 expands to 3-byte U+FFFD in lineContent.
+const readRawLinesForMatches = Effect.fn("WorkspaceSearchIndex.readRawLinesForMatches")(function* (
+  cwd: string,
+  path: Path.Path,
+  items: ReadonlyArray<GrepMatch>,
+) {
+  return yield* Effect.promise(async (signal) => {
+    const rawLines = new Map<GrepMatch, Buffer>();
+    const buffer = Buffer.allocUnsafe(CONTENT_LINE_MAX_LENGTH);
+    for (const [relativePath, fileMatches] of Map.groupBy(items, (match) => match.relativePath)) {
+      if (signal.aborted) break;
+      try {
+        const handle = await NodeFSP.open(path.join(cwd, relativePath), "r");
+        try {
+          for (const match of fileMatches) {
+            let read = 0;
+            while (read < buffer.length && !signal.aborted) {
+              const { bytesRead } = await handle.read(
+                buffer,
+                read,
+                buffer.length - read,
+                match.byteOffset + read,
+              );
+              if (bytesRead === 0) break;
+              read += bytesRead;
+            }
+            if (signal.aborted) break;
+            const slice = buffer.subarray(0, read);
+            const lf = slice.indexOf(0x0a);
+            const atLineEnd = lf !== -1 || read < buffer.length;
+            let raw = lf === -1 ? slice : slice.subarray(0, lf);
+            if (atLineEnd) while (raw.at(-1) === 0x0d) raw = raw.subarray(0, -1);
+            const decoded = raw.toString("utf8");
+            if (
+              (atLineEnd ? decoded === match.lineContent : decoded.startsWith(match.lineContent)) &&
+              match.matchRanges.every(([, end]) => end <= raw.length)
+            ) {
+              rawLines.set(match, Buffer.from(raw));
+            }
+          }
+        } finally {
+          await handle.close();
+        }
+      } catch {
+        // Missing or unreadable files fall back to Buffer.from(match.lineContent).
+      }
+    }
+    return rawLines;
+  });
+});
 
 function escapeRegExp(input: string): string {
   return input.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
@@ -528,6 +587,168 @@ function decideByIgnoreFiles(
   return undefined;
 }
 
+const GLOB_WORD = /[*?]|\{[^}]*,/;
+const EXTENSION_GLOB = /^\*\.([^*?{}/]+)$/;
+
+/**
+ * Reads filter words out of a query the way fff does: bare `*.ext` words are case-insensitive
+ * extensions ORed together, other globs must each match the whole path, and a leading `!`
+ * excludes paths matching the rest of the word.
+ */
+function parseGlobQuery(query: string) {
+  const extensions: string[] = [];
+  const filters: Array<(path: string) => boolean> = [];
+  const fuzzy: string[] = [];
+  for (const word of query.split(/\s+/).filter(Boolean)) {
+    // fff reads `!` plus fewer than three characters as ordinary text, not an exclusion.
+    if (word.startsWith("!") && word.length > 3) {
+      const excluded = exclusionMatcher(word.slice(1));
+      filters.push((path) => !excluded(path));
+      continue;
+    }
+    const extension = EXTENSION_GLOB.exec(word)?.[1];
+    if (extension) extensions.push(`.${extension.toLowerCase()}`);
+    else if (GLOB_WORD.test(word)) filters.push(globMatcher(word));
+    else fuzzy.push(word);
+  }
+  return {
+    fuzzy: fuzzy.join(" "),
+    matches: (path: string) =>
+      (extensions.length === 0 ||
+        extensions.some((extension) => path.toLowerCase().endsWith(extension))) &&
+      filters.every((filter) => filter(path)),
+  };
+}
+
+function exclusionMatcher(word: string): (path: string) => boolean {
+  const extension = EXTENSION_GLOB.exec(word)?.[1]?.toLowerCase();
+  if (extension) return (path) => path.toLowerCase().endsWith(`.${extension}`);
+  if (GLOB_WORD.test(word)) return globMatcher(word);
+  const needle = word.toLowerCase();
+  // fff reads a word with a leading or trailing slash as whole folder names.
+  if (needle.startsWith("/") || needle.endsWith("/")) {
+    const folders = `/${needle.replace(/^\/+|\/+$/g, "")}/`;
+    return (path) => `/${path.toLowerCase()}`.includes(folders);
+  }
+  return (path) => path.toLowerCase().includes(needle);
+}
+
+type GlobToken =
+  | { readonly kind: "char"; readonly char: string }
+  | { readonly kind: "any" }
+  | { readonly kind: "star" }
+  | { readonly kind: "alternatives"; readonly options: ReadonlyArray<ReadonlyArray<GlobToken>> };
+
+// fff's `*` and `?` cross folders. Matching tracks every reachable path offset at once, so a
+// typed glob costs its length times the path length, however many wildcards or braces it has.
+function globMatcher(glob: string): (path: string) => boolean {
+  const tokens = parseGlob(glob, 0, glob.length, 0);
+  return (path) => {
+    const start = new Uint8Array(path.length + 1);
+    start[0] = 1;
+    return matchGlobTokens(tokens, path, start)[path.length] === 1;
+  };
+}
+
+// Deeper braces read as literal text, which bounds parse and match recursion on hostile queries.
+const GLOB_BRACE_DEPTH_MAX = 8;
+
+function parseGlob(glob: string, start: number, end: number, braceDepth: number): GlobToken[] {
+  const tokens: GlobToken[] = [];
+  let index = start;
+  while (index < end) {
+    const char = glob[index]!;
+    // `**/` is zero or more folders.
+    if (glob.startsWith("**/", index) && (index === start || glob[index - 1] === "/")) {
+      tokens.push({
+        kind: "alternatives",
+        options: [[], [{ kind: "star" }, { kind: "char", char: "/" }]],
+      });
+      index += 3;
+    } else if (char === "*") {
+      tokens.push({ kind: "star" });
+      index += 1;
+    } else if (char === "?") {
+      tokens.push({ kind: "any" });
+      index += 1;
+    } else if (char === "{") {
+      const close = braceDepth < GLOB_BRACE_DEPTH_MAX ? closingBrace(glob, index, end) : undefined;
+      if (close === undefined) {
+        tokens.push({ kind: "char", char });
+        index += 1;
+        continue;
+      }
+      const options: GlobToken[][] = [];
+      let optionStart = index + 1;
+      let depth = 0;
+      for (let cursor = index + 1; cursor < close; cursor += 1) {
+        if (glob[cursor] === "{") depth += 1;
+        else if (glob[cursor] === "}") depth -= 1;
+        else if (glob[cursor] === "," && depth === 0) {
+          options.push(parseGlob(glob, optionStart, cursor, braceDepth + 1));
+          optionStart = cursor + 1;
+        }
+      }
+      options.push(parseGlob(glob, optionStart, close, braceDepth + 1));
+      tokens.push({ kind: "alternatives", options });
+      index = close + 1;
+    } else {
+      tokens.push({ kind: "char", char });
+      index += 1;
+    }
+  }
+  return tokens;
+}
+
+function closingBrace(glob: string, open: number, end: number): number | undefined {
+  let depth = 0;
+  for (let index = open + 1; index < end; index += 1) {
+    if (glob[index] === "{") depth += 1;
+    else if (glob[index] === "}") {
+      if (depth === 0) return index;
+      depth -= 1;
+    }
+  }
+  return undefined;
+}
+
+// `reach[offset]` is 1 when the tokens so far can end at that path offset.
+function matchGlobTokens(
+  tokens: ReadonlyArray<GlobToken>,
+  path: string,
+  start: Uint8Array,
+): Uint8Array {
+  let reach = start;
+  for (const token of tokens) {
+    const next = new Uint8Array(path.length + 1);
+    let reachable = false;
+    if (token.kind === "alternatives") {
+      for (const option of token.options) {
+        const optionReach = matchGlobTokens(option, path, reach);
+        for (let offset = 0; offset < optionReach.length; offset += 1) {
+          if (optionReach[offset] === 1) next[offset] = 1;
+        }
+      }
+      reachable = next.includes(1);
+    } else if (token.kind === "star") {
+      for (let offset = 0; offset <= path.length; offset += 1) {
+        reachable ||= reach[offset] === 1;
+        if (reachable) next[offset] = 1;
+      }
+    } else {
+      for (let offset = 0; offset < path.length; offset += 1) {
+        if (reach[offset] === 1 && (token.kind === "any" || path[offset] === token.char)) {
+          next[offset + 1] = 1;
+          reachable = true;
+        }
+      }
+    }
+    if (!reachable) return next;
+    reach = next;
+  }
+  return reach;
+}
+
 /** Places each symlink before the first index result that matches the query less closely. */
 function mergeSymlinkMatches(
   indexed: ProjectSearchEntriesResult,
@@ -540,8 +761,10 @@ function mergeSymlinkMatches(
   // fff's watcher indexes links created after its scan, under a kind of its own choosing, so a
   // path it already returned takes the link's kind (or drops out of a kind-filtered search).
   const symlinkByPath = new Map(symlinks.map((entry) => [entry.path, entry]));
+  const { fuzzy, matches } = parseGlobQuery(query);
   const score = (entry: ProjectEntry) =>
-    scoreSubsequenceMatch(entry.path.toLowerCase(), query) ?? Number.POSITIVE_INFINITY;
+    (matches(entry.path) ? scoreSubsequenceMatch(entry.path.toLowerCase(), fuzzy) : null) ??
+    Number.POSITIVE_INFINITY;
   const indexedPaths = new Set(indexed.entries.map((entry) => entry.path));
   const pending = symlinks
     .flatMap((entry) => {
@@ -641,13 +864,42 @@ const createFinder = Effect.fn("WorkspaceSearchIndex.createFinder")(function* (
   });
 });
 
+/**
+ * One native finder and what still uses it. A retired finder is destroyed only once every native
+ * call (and every operation pinned to it) has settled, so a replacement never pulls it out from
+ * under a pending call.
+ */
+interface FinderGeneration {
+  readonly finder: FileFinderType;
+  holds: number;
+  retired: boolean;
+  destroyed: boolean;
+  /** Runs when a hold ends, to destroy a retired finder nobody uses any more. */
+  readonly onHoldEnded: () => void;
+}
+
+/** Runs a native call while holding its finder; the hold ends when the call settles, even if the caller was interrupted. */
+async function callNative<A>(
+  generation: FinderGeneration,
+  call: (finder: FileFinderType) => Promise<A>,
+): Promise<A> {
+  generation.holds += 1;
+  try {
+    return await call(generation.finder);
+  } finally {
+    generation.holds -= 1;
+    generation.onHoldEnded();
+  }
+}
+
 const waitForIndexReady = Effect.fn("WorkspaceSearchIndex.waitForIndexReady")(function* <E>(
   cwd: string,
-  finder: FileFinderType,
+  generation: FinderGeneration,
   onFailure: (input: { readonly reason: string; readonly cause?: unknown }) => E,
 ): Effect.fn.Return<void, E | WorkspaceSearchIndexScanTimedOut> {
   const result = yield* Effect.tryPromise({
-    try: () => finder.waitForIndexReady(WORKSPACE_INDEX_SCAN_TIMEOUT_MS),
+    try: () =>
+      callNative(generation, (finder) => finder.waitForIndexReady(WORKSPACE_INDEX_SCAN_TIMEOUT_MS)),
     catch: (cause) =>
       onFailure({
         reason: "FileFinder.waitForIndexReady rejected unexpectedly.",
@@ -673,12 +925,74 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   const hostIsWindows = yield* HostProcess.isWindows;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const finder = yield* Effect.acquireRelease(createFinder(cwd, variant, qualification), (finder) =>
-    Effect.try({
-      try: () => finder.destroy(),
-      catch: (cause) => new WorkspaceSearchIndexDestroyFailed({ cwd, cause }),
-    }).pipe(Effect.orDie),
+  const runFork = Effect.runForkWith(yield* Effect.context<never>());
+  const destroyGeneration = (generation: FinderGeneration) => {
+    if (generation.destroyed) return undefined;
+    generation.destroyed = true;
+    try {
+      generation.finder.destroy();
+      return undefined;
+    } catch (cause) {
+      return new WorkspaceSearchIndexDestroyFailed({ cwd, cause });
+    }
+  };
+  const makeGeneration = (finder: FileFinderType): FinderGeneration => {
+    const generation: FinderGeneration = {
+      finder,
+      holds: 0,
+      retired: false,
+      destroyed: false,
+      onHoldEnded: () => {
+        if (!generation.retired || generation.holds > 0) return;
+        const failure = destroyGeneration(generation);
+        // The call that held it has already settled, so the failure has no caller left to take it.
+        if (failure) runFork(Effect.die(failure));
+      },
+    };
+    return generation;
+  };
+  /** Marks the finder as no longer needed; it is destroyed now, or when its last hold ends. */
+  const retireGeneration = (generation: FinderGeneration) =>
+    Effect.suspend(() => {
+      generation.retired = true;
+      const failure = generation.holds === 0 ? destroyGeneration(generation) : undefined;
+      return failure ? Effect.die(failure) : Effect.void;
+    });
+  // At most one replacement that outlasted a refresh's wait and keeps warming. It is promoted
+  // once known ready, and retired when a newer refresh supersedes it or the index closes.
+  let pendingReplacement: FinderGeneration | undefined;
+  const retirePending = Effect.suspend(() => {
+    const generation = pendingReplacement;
+    pendingReplacement = undefined;
+    return generation ? retireGeneration(generation) : Effect.void;
+  });
+  // The finder that answers reads. A strict content refresh swaps in a fully warmed replacement
+  // here, so reads keep the previous index until the new one can answer.
+  let active: FinderGeneration;
+  active = yield* Effect.acquireRelease(
+    createFinder(cwd, variant, qualification).pipe(Effect.map(makeGeneration)),
+    (initial) =>
+      Effect.suspend(() =>
+        retirePending.pipe(Effect.ensuring(retireGeneration(active ?? initial))),
+      ),
   );
+  /** Pins the active finder for an operation that carries state, such as a grep cursor, between native calls. */
+  const withActiveFinder = <A, E, R>(
+    use: (generation: FinderGeneration) => Effect.Effect<A, E, R>,
+  ) =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const generation = active;
+        generation.holds += 1;
+        return generation;
+      }),
+      use,
+      (generation) =>
+        Effect.sync(() => {
+          generation.holds -= 1;
+          generation.onHoldEnded();
+        }),
+    );
   let initialScanTimedOut = false;
   // The content index reads every file, which takes minutes where antivirus scans each open,
   // so content searches do not wait for it; git grep answers until it is ready.
@@ -744,7 +1058,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   if (variant === "paths") {
     yield* waitForIndexReady(
       cwd,
-      finder,
+      active,
       ({ reason, cause }) =>
         new WorkspaceSearchIndexCreateFailed({
           cwd,
@@ -764,7 +1078,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   // fff's isScanning takes the picker lock too, so progress is read off the JS thread.
   const isScanning = Effect.promise(async () => {
     try {
-      const progress = await finder.getScanProgressAsync();
+      const progress = await callNative(active, (finder) => finder.getScanProgressAsync());
       return !progress.ok || progress.value.isScanning;
     } catch {
       return true;
@@ -772,10 +1086,12 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   });
   const hasIncompleteInitialScan = () => (initialScanTimedOut ? isScanning : Effect.succeed(false));
 
-  const isContentIndexReady = Effect.fn("WorkspaceSearchIndex.isContentIndexReady")(function* () {
+  const isContentIndexReady = Effect.fn("WorkspaceSearchIndex.isContentIndexReady")(function* (
+    generation: FinderGeneration,
+  ) {
     if (!contentIndexPending) return true;
     const progress = yield* Effect.promise(() =>
-      finder.getScanProgressAsync().catch(() => undefined),
+      callNative(generation, (finder) => finder.getScanProgressAsync()).catch(() => undefined),
     );
     if (progress?.ok && !progress.value.isScanning && progress.value.isWarmupComplete) {
       contentIndexPending = false;
@@ -875,7 +1191,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   > {
     const options = {
       ignoreCase: !input.caseSensitive,
-      maxMatchesPerFile: CONTENT_SEARCH_MAX_MATCHES_PER_FILE,
+      // One past the cap, so a file with more hits than it is reported as truncated.
+      maxMatchesPerFile: CONTENT_SEARCH_MAX_MATCHES_PER_FILE + 1,
       onlyMatching: false,
       pageSize: input.limit,
     };
@@ -926,6 +1243,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     const isExcludedByIgnoreFiles = makeIgnoreFileFilter();
     const matches: Array<ProjectSearchContentsResult["matches"][number]> = [];
     const seen = new Set<string>();
+    const matchesPerFile = new Map<string, number>();
+    let fileCapped = false;
     let rangesCutOff = false;
     for (const record of parseGitGrepRecords(
       result.value.stdout,
@@ -961,6 +1280,12 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
             )
       ).filter((range) => !input.wholeWord || isWholeWordRange(line, range));
       if (input.wholeWord && ranges.length === 0) continue;
+      const fileMatches = matchesPerFile.get(relativePath) ?? 0;
+      if (fileMatches >= CONTENT_SEARCH_MAX_MATCHES_PER_FILE) {
+        fileCapped = true;
+        continue;
+      }
+      matchesPerFile.set(relativePath, fileMatches + 1);
       matches.push({
         path: relativePath,
         lineNumber: Number(lineNumber),
@@ -972,7 +1297,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     }
     return Option.some({
       matches: matches.slice(0, input.limit),
-      truncated: matches.length > input.limit || result.value.stdoutTruncated || rangesCutOff,
+      truncated:
+        matches.length > input.limit || fileCapped || result.value.stdoutTruncated || rangesCutOff,
       ...(regexFallbackError !== undefined ? { regexFallbackError } : {}),
     });
   });
@@ -981,11 +1307,12 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     query: string,
     pageSize: number,
     operation: "directorySearch" | "fileSearch" | "grep" | "mixedSearch",
-    execute: () => Promise<Result<A>>,
+    execute: (finder: FileFinderType) => Promise<Result<A>>,
+    pinned?: FinderGeneration,
   ): Effect.fn.Return<A, WorkspaceSearchIndexSearchFailed> {
     // fff's searches wait on its picker lock, which its watcher can hold for minutes.
     const result = yield* Effect.tryPromise({
-      try: execute,
+      try: () => callNative(pinned ?? active, execute),
       catch: (cause) =>
         new WorkspaceSearchIndexSearchFailed({
           cwd,
@@ -1006,29 +1333,38 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     return result.value;
   });
 
+  // Pages are offsets into one finder's results, so every page comes from the same finder.
   const listIndexedDirectories = Effect.fn("WorkspaceSearchIndex.listIndexedDirectories")(
     function* () {
-      const directories: string[] = [];
-      // fff's pageIndex is an offset into the results, not a page number.
-      for (let pageIndex = 0; ; pageIndex += SYMLINK_DIRECTORY_PAGE_SIZE) {
-        const result = yield* Effect.promise(async () => {
-          try {
-            return await finder.directorySearchAsync("", {
-              maxThreads: 1,
-              pageIndex,
-              pageSize: SYMLINK_DIRECTORY_PAGE_SIZE,
+      return yield* withActiveFinder((generation) =>
+        Effect.gen(function* () {
+          const directories: string[] = [];
+          // fff's pageIndex is an offset into the results, not a page number.
+          for (let pageIndex = 0; ; pageIndex += SYMLINK_DIRECTORY_PAGE_SIZE) {
+            const result = yield* Effect.promise(async () => {
+              try {
+                return await callNative(generation, (finder) =>
+                  finder.directorySearchAsync("", {
+                    maxThreads: 1,
+                    pageIndex,
+                    pageSize: SYMLINK_DIRECTORY_PAGE_SIZE,
+                  }),
+                );
+              } catch {
+                return undefined;
+              }
             });
-          } catch {
-            return undefined;
+            if (!result?.ok) return directories;
+            for (const item of result.value.items) {
+              const directory = trimDirectorySeparator(
+                toPosixPath(item.relativePath, hostIsWindows),
+              );
+              if (directory) directories.push(directory);
+            }
+            if (result.value.items.length < SYMLINK_DIRECTORY_PAGE_SIZE) return directories;
           }
-        });
-        if (!result?.ok) return directories;
-        for (const item of result.value.items) {
-          const directory = trimDirectorySeparator(toPosixPath(item.relativePath, hostIsWindows));
-          if (directory) directories.push(directory);
-        }
-        if (result.value.items.length < SYMLINK_DIRECTORY_PAGE_SIZE) return directories;
-      }
+        }),
+      );
     },
   );
 
@@ -1200,10 +1536,15 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
   yield* Effect.addFinalizer(() => Effect.sync(() => unwatch?.()));
   const ensureWatching = Effect.fn("WorkspaceSearchIndex.ensureWatching")(function* () {
     if (unwatch) return true;
+    const generation = active;
     const result = yield* Effect.promise(() =>
-      finder.watchAsync(onWatchBatch).catch(() => undefined),
+      callNative(generation, (finder) => finder.watchAsync(onWatchBatch)).catch(() => undefined),
     );
-    if (result?.ok) unwatch = result.value;
+    if (result?.ok) {
+      // A replacement promoted meanwhile owns its own watcher; this subscription is stale.
+      if (active === generation) unwatch = result.value;
+      else result.value();
+    }
     return unwatch !== undefined;
   });
   const indexScope = yield* Effect.scope;
@@ -1318,13 +1659,18 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     query: string,
     pageSize: number,
     operation: "directorySearch" | "fileSearch" | "mixedSearch",
-    execute: (pageSize: number) => Promise<Result<SearchPage<I> & Metadata>>,
+    execute: (
+      finder: FileFinderType,
+      pageSize: number,
+    ) => Promise<Result<SearchPage<I> & Metadata>>,
     pathOf: (item: I) => string,
   ): Effect.fn.Return<SearchPage<I> & Metadata, WorkspaceSearchIndexSearchFailed> {
     let size = pageSize;
     while (true) {
       const fetchSize = size;
-      const result = yield* runSearch(query, fetchSize, operation, () => execute(fetchSize));
+      const result = yield* runSearch(query, fetchSize, operation, (finder) =>
+        execute(finder, fetchSize),
+      );
       if (ignoredPaths.size === 0) return result;
       const items = result.items.filter(
         (item) => !isIgnoredPath(ignoredPaths, pathOf(item), hostIsWindows),
@@ -1346,9 +1692,82 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
 
   const refreshPermit = yield* Semaphore.make(1);
   let lastRefreshStartedAt: number | undefined;
-  const refreshIndex = Effect.fn("WorkspaceSearchIndex.refreshIndex")(function* (mode?: "passive") {
+  const refreshFailed = (cause: { readonly message: string }) =>
+    new WorkspaceSearchIndexRefreshFailed({ cwd, reason: cause.message, cause });
+  // fff's progress read waits on its picker lock, which a warming finder can hold, so it is
+  // shared by every caller and never waited on for long: the active finder keeps answering.
+  let readinessProbe:
+    | { readonly generation: FinderGeneration; readonly settled: Promise<boolean> }
+    | undefined;
+  const isReplacementReady = (generation: FinderGeneration) =>
+    Effect.promise(() => {
+      if (readinessProbe?.generation !== generation) {
+        const probe = {
+          generation,
+          settled: callNative(generation, (finder) => finder.getScanProgressAsync()).then(
+            (progress) =>
+              progress.ok && !progress.value.isScanning && progress.value.isWarmupComplete,
+            () => false,
+          ),
+        };
+        readinessProbe = probe;
+        void probe.settled.then(() => {
+          if (readinessProbe === probe) readinessProbe = undefined;
+        });
+      }
+      return readinessProbe.settled;
+    }).pipe(
+      Effect.timeoutOption(REPLACEMENT_READINESS_WAIT),
+      Effect.map((ready) => Option.isSome(ready) && ready.value),
+    );
+  // Ignore state is read here, inside the request that needs it, and swapped in together with
+  // the finder; the previous finder goes once its pending native calls and pinned operations end.
+  const promoteReplacement = Effect.fn("WorkspaceSearchIndex.promoteReplacement")(function* (
+    replacement: FinderGeneration,
+  ) {
+    const loaded = yield* loadIgnoredPaths().pipe(Effect.mapError(refreshFailed));
+    // Not interruptible: reads see the old state or all of the new, and no finder loses its owner.
+    yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        const previous = active;
+        active = replacement;
+        if (pendingReplacement === replacement) pendingReplacement = undefined;
+        ({ ignored: ignoredPaths, reincluded: reincludedPaths } = loaded);
+        contentIndexPending = false;
+        // The previous finder's subscription ends with it; the next read subscribes on the new one.
+        const unwatchPrevious = unwatch;
+        unwatch = undefined;
+        invalidateSymlinkScan();
+        yield* Effect.sync(() => unwatchPrevious?.()).pipe(
+          Effect.ensuring(retireGeneration(previous)),
+        );
+      }),
+    );
+  });
+  // Holding the refresh permit, promotes the warming replacement if it is ready by now.
+  const promoteWhenReady = Effect.suspend(() => {
+    const candidate = pendingReplacement;
+    return candidate
+      ? isReplacementReady(candidate).pipe(
+          Effect.flatMap((ready) => (ready ? promoteReplacement(candidate) : Effect.void)),
+        )
+      : Effect.void;
+  });
+  // A search that finds the replacement ready adopts it, so a refresh that outlasted its wait
+  // takes effect without another refresh. A refresh in progress, or a failure, leaves it for later.
+  const adoptReadyReplacement = Effect.suspend(() =>
+    pendingReplacement
+      ? refreshPermit.withPermitsIfAvailable(1)(promoteWhenReady).pipe(Effect.ignore)
+      : Effect.void,
+  );
+  const refreshIndex = Effect.fn("WorkspaceSearchIndex.refreshIndex")(function* (
+    mode?: "passive",
+    options?: { readonly keepWarmingOnTimeout: boolean },
+  ) {
     const now = yield* Clock.currentTimeMillis;
     if (mode === "passive") {
+      // A replacement still warming from an earlier timeout is the refresh in progress.
+      if (pendingReplacement) return yield* promoteWhenReady;
       if (
         lastRefreshStartedAt !== undefined &&
         now - lastRefreshStartedAt < PASSIVE_REFRESH_INTERVAL_MS
@@ -1356,16 +1775,54 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         return;
       if (yield* isScanning) return;
     }
-    // A content rescan can retain stale native file bytes or miss newly created files.
-    // Restart that index on the same handle; both operations run off the JS thread.
-    const restartContent = mode !== "passive" && variant === "content";
-    const operation = restartContent ? "reindexAsync" : "scanFilesAsync";
+    // A content rescan can retain stale native file bytes or miss newly created files, and
+    // restarting the live index leaves it empty while it rebuilds. So a strict content refresh
+    // warms a separate finder and promotes it only once it is ready: reads keep the previous
+    // index until then, and keep it if the replacement fails or is cancelled.
+    if (mode !== "passive" && variant === "content") {
+      // The caller needs writes made before this call, which an earlier replacement can miss.
+      yield* retirePending;
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const replacement = yield* Effect.acquireRelease(
+            createFinder(cwd, variant, qualification).pipe(
+              Effect.map(makeGeneration),
+              Effect.mapError(
+                (cause) =>
+                  new WorkspaceSearchIndexRefreshFailed({ cwd, reason: cause.reason, cause }),
+              ),
+            ),
+            // Cancellation and failure end here too, after readiness has settled; promotion and
+            // a timeout the caller tolerates hand the finder to the index instead.
+            (generation) =>
+              generation === active || generation === pendingReplacement
+                ? Effect.void
+                : retireGeneration(generation),
+          );
+          lastRefreshStartedAt = now;
+          yield* waitForIndexReady(
+            cwd,
+            replacement,
+            ({ reason, cause }) => new WorkspaceSearchIndexRefreshFailed({ cwd, reason, cause }),
+          ).pipe(
+            Effect.catchTags({
+              WorkspaceSearchIndexScanTimedOut: (timedOut) =>
+                Effect.sync(() => {
+                  // A read can adopt this finder once it completes a refresh whose wait expired.
+                  if (options?.keepWarmingOnTimeout) pendingReplacement = replacement;
+                }).pipe(Effect.andThen(Effect.fail(timedOut))),
+            }),
+          );
+          yield* promoteReplacement(replacement);
+        }),
+      );
+    }
     const result = yield* Effect.tryPromise({
-      try: () => (restartContent ? finder.reindexAsync(cwd) : finder.scanFilesAsync()),
+      try: () => callNative(active, (finder) => finder.scanFilesAsync()),
       catch: (cause) =>
         new WorkspaceSearchIndexRefreshFailed({
           cwd,
-          reason: `FileFinder.${operation} rejected unexpectedly.`,
+          reason: "FileFinder.scanFilesAsync rejected unexpectedly.",
           cause,
         }),
     }).pipe(Effect.uninterruptible);
@@ -1380,7 +1837,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     // from its previous index until it finishes, so the index stays usable.
     yield* waitForIndexReady(
       cwd,
-      finder,
+      active,
       ({ reason, cause }) =>
         new WorkspaceSearchIndexRefreshFailed({
           cwd,
@@ -1389,30 +1846,30 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         }),
     );
     ({ ignored: ignoredPaths, reincluded: reincludedPaths } = yield* loadIgnoredPaths().pipe(
-      Effect.mapError(
-        (cause) => new WorkspaceSearchIndexRefreshFailed({ cwd, reason: cause.message, cause }),
-      ),
+      Effect.mapError(refreshFailed),
     ));
     invalidateSymlinkScan();
   });
 
+  // A timeout here is a failure the caller sees; its replacement is retired with it.
   const refreshContent: WorkspaceSearchIndex["Service"]["refreshContent"] = () =>
     refreshPermit.withPermit(refreshIndex());
 
   const refresh: WorkspaceSearchIndex["Service"]["refresh"] = (mode) =>
     (mode === "passive"
       ? refreshPermit.withPermitsIfAvailable(1)(refreshIndex(mode)).pipe(Effect.asVoid)
-      : refreshContent()
+      : refreshPermit.withPermit(refreshIndex(undefined, { keepWarmingOnTimeout: true }))
     ).pipe(Effect.catchTags({ WorkspaceSearchIndexScanTimedOut: () => Effect.void }));
 
   const list: WorkspaceSearchIndex["Service"]["list"] = Effect.fn("WorkspaceSearchIndex.list")(
     function* () {
+      yield* adoptReadyReplacement;
       const incompleteBeforeQuery = yield* hasIncompleteInitialScan();
       const result = yield* searchVisible(
         "",
         WORKSPACE_INDEX_PAGE_SIZE,
         "mixedSearch",
-        (pageSize) => finder.mixedSearchAsync("", { maxThreads: 1, pageSize }),
+        (finder, pageSize) => finder.mixedSearchAsync("", { maxThreads: 1, pageSize }),
         mixedItemPath,
       );
       const mapped = mapMixedSearchResult(result, WORKSPACE_INDEX_MAX_ENTRIES, hostIsWindows);
@@ -1458,7 +1915,8 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           query,
           size,
           "fileSearch",
-          (fetchSize) => finder.fileSearchAsync(fileQuery, { maxThreads: 1, pageSize: fetchSize }),
+          (finder, fetchSize) =>
+            finder.fileSearchAsync(fileQuery, { maxThreads: 1, pageSize: fetchSize }),
           (item: FileItem) => item.relativePath,
         );
       // Adding a constraint changes fff's lone-path parse; offset pages can skip tied matches.
@@ -1476,7 +1934,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         result.totalFiles > FFF_FILENAME_FALLBACK_MAX_MATCHES &&
         result.totalMatched > 0
       ) {
-        const unfiltered = yield* runSearch(query, 1, "fileSearch", () =>
+        const unfiltered = yield* runSearch(query, 1, "fileSearch", (finder) =>
           finder.fileSearchAsync(query, { maxThreads: 1, pageSize: 1 }),
         );
         if (unfiltered.totalMatched > FFF_FILENAME_FALLBACK_MAX_MATCHES) {
@@ -1490,7 +1948,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         query,
         pageSize,
         "directorySearch",
-        (size) => finder.directorySearchAsync(query, { maxThreads: 1, pageSize: size }),
+        (finder, size) => finder.directorySearchAsync(query, { maxThreads: 1, pageSize: size }),
         (item) => item.relativePath,
       );
       return merge(mapDirectorySearchResult(result, indexLimit, hostIsWindows));
@@ -1499,7 +1957,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       query,
       pageSize,
       "mixedSearch",
-      (size) => finder.mixedSearchAsync(query, { maxThreads: 1, pageSize: size }),
+      (finder, size) => finder.mixedSearchAsync(query, { maxThreads: 1, pageSize: size }),
       mixedItemPath,
     );
     return merge(mapMixedSearchResult(result, indexLimit, hostIsWindows));
@@ -1512,6 +1970,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     // matching is subsequence-based, so dropping them still matches "[id]" and "a{b}" paths.
     // "{" is dropped only when the query finds nothing as a glob, so "*.{ts,tsx}" keeps working.
     const query = rawQuery.replaceAll("[", "");
+    yield* adoptReadyReplacement;
     const incompleteBeforeQuery = yield* hasIncompleteInitialScan();
     // A resident scan keeps the triggering read's budget, including if another
     // read later shares its pending result. Native page failures use runSearch's actual size.
@@ -1526,15 +1985,18 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     return { ...mapped, truncated: incompleteBeforeQuery || mapped.truncated };
   });
 
-  const searchContents: WorkspaceSearchIndex["Service"]["searchContents"] = Effect.fn(
-    "WorkspaceSearchIndex.searchContents",
-  )(function* (input) {
-    if (!(yield* isContentIndexReady())) {
+  // A grep cursor only means something to the finder that issued it, so one search stays on one
+  // finder even if a refresh promotes a replacement partway through its pages.
+  const searchContentsOn = Effect.fn("WorkspaceSearchIndex.searchContentsOn")(function* (
+    generation: FinderGeneration,
+    input: Omit<ProjectSearchContentsInput, "cwd">,
+  ) {
+    if (!(yield* isContentIndexReady(generation))) {
       const gitResult = yield* searchContentsWithGit(input);
       if (Option.isSome(gitResult)) return gitResult.value;
       yield* waitForIndexReady(
         cwd,
-        finder,
+        generation,
         ({ reason, cause }) =>
           new WorkspaceSearchIndexSearchFailed({
             cwd,
@@ -1553,21 +2015,28 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     const rawPageSize = input.wholeWord
       ? Math.max(input.limit, CONTENT_SEARCH_MAX_MATCHES_PER_FILE)
       : input.limit;
+    const matchesPerFile = new Map<string, number>();
+    let fileCapped = false;
     const grepPage = (
       cursor: GrepCursor | null,
       budget: { readonly timeBudgetMs: number; readonly enforceTimeBudget: true },
     ) =>
-      runSearch(input.query, input.limit, "grep", () =>
-        finder.grepAsync(searchQuery, {
-          mode: regexMode ? "regex" : "plain",
-          smartCase: !input.caseSensitive && !regexMode,
-          maxMatchesPerFile: Math.min(CONTENT_SEARCH_MAX_MATCHES_PER_FILE, rawPageSize),
-          pageSize: rawPageSize,
-          cursor,
-          ...budget,
-        }),
+      runSearch(
+        input.query,
+        input.limit,
+        "grep",
+        (finder) =>
+          finder.grepAsync(searchQuery, {
+            mode: regexMode ? "regex" : "plain",
+            smartCase: !input.caseSensitive && !regexMode,
+            maxMatchesPerFile: Math.min(CONTENT_SEARCH_MAX_MATCHES_PER_FILE, rawPageSize) + 1,
+            pageSize: rawPageSize,
+            cursor,
+            ...budget,
+          }),
+        generation,
       );
-    return yield* collectContentSearchPages({
+    const result = yield* collectContentSearchPages({
       limit: input.limit,
       searchPage: (cursor, budget) =>
         grepPage(cursor, budget).pipe(
@@ -1589,23 +2058,56 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
             );
           }),
         ),
-      mapMatch: (match) => {
+      // fff reports raw file byte offsets in matchRanges, so lines with invalid UTF-8 need their
+      // original bytes to map ranges onto the decoded text.
+      preparePage: (items) => {
+        const rawLineMatches =
+          wholeWordPrefilter && regexMode
+            ? []
+            : items.filter(
+                (match) =>
+                  !isIgnoredPath(ignoredPaths, match.relativePath, hostIsWindows) &&
+                  match.matchRanges.length > 0 &&
+                  match.lineContent.includes("\uFFFD"),
+              );
+        return rawLineMatches.length > 0
+          ? readRawLinesForMatches(cwd, path, rawLineMatches)
+          : // `mapMatch` reads the page as a Map or undefined; `Effect.void` would widen it to void.
+            // @effect-diagnostics-next-line effectSucceedWithVoid:off
+            Effect.succeed(undefined);
+      },
+      mapMatch: (match, rawLines) => {
         if (isIgnoredPath(ignoredPaths, match.relativePath, hostIsWindows)) return undefined;
         const matchRanges = (
           wholeWordPrefilter && regexMode
             ? findWordRanges(match.lineContent, wholeWordPrefilter.word)
-            : mapContentMatchRanges(match.lineContent, match.matchRanges)
+            : mapContentMatchRanges(match.lineContent, match.matchRanges, rawLines?.get(match))
         ).filter((range) => !input.wholeWord || isWholeWordRange(match.lineContent, range));
+        // fff reports hits past its 512-char lineContent cap with no ranges, so whole words can't be verified there.
         if (input.wholeWord && matchRanges.length === 0) return undefined;
+        const matchPath = toPosixPath(match.relativePath, hostIsWindows);
+        const fileMatches = matchesPerFile.get(matchPath) ?? 0;
+        if (fileMatches >= CONTENT_SEARCH_MAX_MATCHES_PER_FILE) {
+          fileCapped = true;
+          return undefined;
+        }
+        matchesPerFile.set(matchPath, fileMatches + 1);
         return {
-          path: toPosixPath(match.relativePath, hostIsWindows),
+          path: matchPath,
           lineNumber: match.lineNumber,
           lineContent: match.lineContent,
           matchRanges,
         };
       },
     });
+    // A file with more hits than the per-file cap is truncated even when every page was read.
+    return fileCapped ? { ...result, truncated: true } : result;
   });
+
+  const searchContents: WorkspaceSearchIndex["Service"]["searchContents"] = (input) =>
+    adoptReadyReplacement.pipe(
+      Effect.andThen(withActiveFinder((generation) => searchContentsOn(generation, input))),
+    );
 
   return {
     list,
@@ -1614,7 +2116,7 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     search,
     searchContents,
     status: async () => {
-      const progress = await finder.getScanProgressAsync();
+      const progress = await callNative(active, (finder) => finder.getScanProgressAsync());
       if (!progress.ok) throw new Error("Native scan state unavailable.");
       return {
         scanning: progress.value.isScanning,

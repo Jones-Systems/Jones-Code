@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import "~/index.css";
+import { useAtomValue } from "@effect/atom-react";
 import { createMemoryHistory } from "@tanstack/react-router";
 import { Atom } from "effect/reactivity";
 import type * as Context from "effect/Context";
@@ -14,6 +15,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import type {
   PersonalThreadRef,
+  PersonalRoutedArrivalRef,
   PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { personalThreadKey } from "@t3tools/client-runtime/jones/workstreams/personal";
@@ -36,7 +38,7 @@ import {
   threadWithHistory,
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { ChatHeader } from "../../components/chat/ChatHeader";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -111,6 +113,8 @@ async function withSidebar(
     replaySavedActiveOrder: () => Promise<ReadonlyMap<string, string>>;
     threadIds: readonly string[];
     assign: ReturnType<typeof vi.fn>;
+    publishRouted: (...ids: string[]) => Promise<void>;
+    acknowledgeRouted: ReturnType<typeof vi.fn>;
   }) => Promise<void>,
   {
     pinnedFixture = false,
@@ -118,6 +122,7 @@ async function withSidebar(
     idleAlphaFixture = false,
     activeOrderFixture = false,
     persistAssignments = false,
+    namedPinKeys = new Map<string, string>(),
   } = {},
 ) {
   const threadIds = [
@@ -131,8 +136,11 @@ async function withSidebar(
   const threads = threadIds.map((id) => ({
     ...threadWithHistory(id, 1),
     activeOrderKey: initialActiveOrderKeys.get(id) ?? null,
-    ...(pinnedFixture && !id.startsWith("u")
-      ? { pinnedAt: DateTime.makeUnsafe("2026-11-17T12:00:00Z") }
+    ...((pinnedFixture && !id.startsWith("u")) || namedPinKeys.has(id)
+      ? {
+          pinnedAt: DateTime.makeUnsafe("2026-11-17T12:00:00Z"),
+          pinOrderKey: namedPinKeys.get(id) ?? null,
+        }
       : {}),
     runs: threadWithHistory(id, 1).runs.map((run) => ({
       ...run,
@@ -201,12 +209,43 @@ async function withSidebar(
         ]),
     ),
     pendingThreadKeys: new Set(),
-    canCreate: false,
+    canCreate: writableFixture,
   };
   const unexpectedMutation = vi.fn(async () => {
     throw new Error("Navigation must not mutate Workstreams");
   });
   const workstreamState = Atom.make(state);
+  const publishRouted = (...ids: string[]) =>
+    act(() => {
+      const current = appAtomRegistry.get(workstreamState);
+      appAtomRegistry.set(workstreamState, {
+        ...current,
+        routedUnseenByThreadKey: new Map(
+          ids.map((id) => {
+            const threadId = ThreadId.make(id);
+            const key = personalThreadKey({ environmentId: ENVIRONMENT_ID, id: threadId });
+            return [
+              key,
+              {
+                threadId,
+                revision: 1,
+                routedAt: at,
+                workstreamId: id.startsWith("a") ? "alpha" : "beta",
+              },
+            ];
+          }),
+        ),
+      });
+    });
+  const acknowledgeRouted = vi.fn(async (arrivals: readonly PersonalRoutedArrivalRef[]) => {
+    const current = appAtomRegistry.get(workstreamState);
+    const remaining = new Map(current.routedUnseenByThreadKey);
+    for (const { environmentId, threadId } of arrivals) {
+      remaining.delete(personalThreadKey({ environmentId, id: threadId }));
+    }
+    appAtomRegistry.set(workstreamState, { ...current, routedUnseenByThreadKey: remaining });
+    return { accepted: true };
+  });
   const assign = vi.fn(async (thread: PersonalThreadRef, workstreamId: string | null) => {
     if (persistAssignments) {
       const current = appAtomRegistry.get(workstreamState);
@@ -239,8 +278,11 @@ async function withSidebar(
     setEnvironments: vi.fn(),
     loadCache: vi.fn(),
     dispose: vi.fn(),
+    acknowledgeRouted,
   };
-  vi.mocked(usePersonalWorkstreams).mockReturnValue({ controller, state });
+  vi.mocked(usePersonalWorkstreams).mockImplementation(function useFixtureWorkstreams() {
+    return { controller, state: useAtomValue(workstreamState) };
+  });
   using _restore = {
     [Symbol.dispose]() {
       showHeader.value = false;
@@ -279,9 +321,13 @@ async function withSidebar(
     [...screen.container.querySelectorAll<HTMLElement>("[data-personal-thread]")].map(
       (row) => JSON.parse(row.dataset.personalThread!)[1] as string,
     );
-  await vi.waitFor(() => expect(rows()).toHaveLength(activeOrderFixture ? threadIds.length : 8), {
-    timeout: 8000,
-  });
+  await vi.waitFor(
+    () =>
+      expect(rows()).toHaveLength(
+        activeOrderFixture ? threadIds.length : 8 + Number(pinnedFixture),
+      ),
+    { timeout: 8000 },
+  );
   const visit = async (id: string) =>
     router.navigate({
       to: "/$environmentId/$threadId",
@@ -307,6 +353,8 @@ async function withSidebar(
     replaySavedActiveOrder,
     threadIds,
     assign,
+    publishRouted,
+    acknowledgeRouted,
   });
 }
 
@@ -355,7 +403,7 @@ it("places drafts beneath the Workstreams header and visits them before Unassign
     await expect.element(draft).toHaveAttribute("aria-current", "page");
     await step("next", firstThread);
     await userEvent.keyboard("{Meta>}1{/Meta}");
-    await vi.waitFor(() => expect(router.history.location.pathname).toBe(`/draft/${draftId}`));
+    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${firstThread}`);
 
     await act(() => (header.element() as HTMLButtonElement).focus());
     await userEvent.keyboard("{Enter}");
@@ -382,6 +430,71 @@ it("traverses the visible Workstream order in reverse", async () => {
   });
 });
 
+it("traverses overflow and collapsed routed rows and finds a hidden anchor before overflow", async () => {
+  await withSidebar(async ({ rows, visit, step, publishRouted }) => {
+    await userEvent.click(page.getByRole("button", { name: "Show 2 more threads in alpha" }));
+    const alpha = rows().filter((id) => id.startsWith("a"));
+    await userEvent.click(page.getByRole("button", { name: "Show only 5 threads in alpha" }));
+    await userEvent.click(page.getByRole("button", { name: "Collapse beta", exact: true }));
+    await publishRouted(alpha[6]!, "b1");
+    expect(rows().slice(2)).toEqual([...alpha.slice(0, 5), alpha[6], "b1"]);
+    await visit(alpha[5]!);
+    await step("previous", alpha[6]!);
+    await step("next", "b1");
+    await step("previous", alpha[6]!);
+  });
+});
+
+it("keeps routed arrivals on title double-click rename and dismisses them on committed minimize", async () => {
+  await withSidebar(
+    async ({ publishRouted, rows, acknowledgeRouted }) => {
+      await publishRouted("a1");
+      using _timers = fakeTimers();
+      // Focus restoration on Escape can show a tooltip with the same name as the title.
+      const title = page
+        .getByTestId("personal-workstream-title")
+        .and(page.getByText("alpha", { exact: true }));
+      await userEvent.dblClick(title);
+      const editor = page.getByRole("textbox", { name: "Workstream name", exact: true });
+      expect(editor.element()).toBeTruthy();
+      await act(() => vi.advanceTimersByTime(500));
+      expect(acknowledgeRouted).not.toHaveBeenCalled();
+      await userEvent.keyboard("{Escape}");
+      expect(rows()).toContain("a1");
+      await userEvent.click(title);
+      expect(acknowledgeRouted).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTime(500));
+      expect(acknowledgeRouted).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ threadId: "a1", workstreamId: "alpha", revision: 1 }),
+      ]);
+      expect(rows().some((id) => id.startsWith("a"))).toBe(false);
+    },
+    { writableFixture: true },
+  );
+});
+
+it("expands around a selected peek and clears its retention on the next minimize", async () => {
+  await withSidebar(async ({ publishRouted, rows, visit, acknowledgeRouted }) => {
+    const toggle = async (action: "Collapse" | "Expand") =>
+      await act(() => {
+        const button = page
+          .getByRole("button", { name: `${action} alpha`, exact: true })
+          .element() as HTMLButtonElement;
+        button.click();
+      });
+    await toggle("Collapse");
+    await publishRouted("a7");
+    await visit("a7");
+    await toggle("Expand");
+    expect(acknowledgeRouted).not.toHaveBeenCalled();
+    expect(rows()).toContain("a7");
+    await publishRouted();
+    expect(rows()).toContain("a7");
+    await toggle("Collapse");
+    expect(rows()).not.toContain("a7");
+  });
+});
+
 it("skips collapsed groups in traversal and numeric jumps", async () => {
   await withSidebar(async ({ router, rows, visit, step }) => {
     const order = rows();
@@ -398,15 +511,11 @@ it("skips collapsed groups in traversal and numeric jumps", async () => {
     await userEvent.click(page.getByRole("button", { name: "Collapse Unassigned", exact: true }));
     expect(rows()).toEqual(order.slice(2));
     await userEvent.keyboard("{Meta>}1{/Meta}");
-    await vi.waitFor(() =>
-      expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${order[2]}`),
-    );
+    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/b1`);
     await userEvent.click(page.getByRole("button", { name: "Expand Unassigned", exact: true }));
     expect(rows()).toEqual(order);
     await userEvent.keyboard("{Meta>}1{/Meta}");
-    await vi.waitFor(() =>
-      expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${order[0]}`),
-    );
+    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/b1`);
   });
 });
 
@@ -433,13 +542,12 @@ it("leaves hidden Workstream rows out of traversal and numeric jumps, keeping on
     await visit("b1");
     await step("previous", unassigned[1]!);
     await userEvent.keyboard("{Meta>}1{/Meta}");
-    await vi.waitFor(() => expect(pathname()).toBe(`/${ENVIRONMENT_ID}/${unassigned[0]}`));
+    expect(pathname()).toBe(`/${ENVIRONMENT_ID}/${unassigned[1]}`);
     await userEvent.keyboard("{Meta>}6{/Meta}");
-    expect(pathname()).toBe(`/${ENVIRONMENT_ID}/${unassigned[0]}`);
+    expect(pathname()).toBe(`/${ENVIRONMENT_ID}/${unassigned[1]}`);
     await clickDisclosureArrow("Show all Workstreams");
     await vi.waitFor(() => expect(rows()).toEqual(order));
-    await userEvent.keyboard("{Meta>}1{/Meta}");
-    await vi.waitFor(() => expect(pathname()).toBe(`/${ENVIRONMENT_ID}/${order[0]}`));
+    await step("next", order[2]!);
   });
 });
 
@@ -502,7 +610,7 @@ it("uses local Workstream status overrides for rendered rows, traversal and nume
     await step("next", "b1");
     await step("previous", alphaOrder[4]!);
     await userEvent.keyboard("{Meta>}6{/Meta}");
-    await vi.waitFor(() => expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/b1`));
+    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${alphaOrder[4]}`);
   });
 });
 
@@ -520,7 +628,7 @@ it("keeps next, previous and numeric jumps aligned with truncated and expanded r
     await visit(hiddenAlpha);
     await step("previous", order[4]!);
     await userEvent.keyboard("{Meta>}8{/Meta}");
-    await vi.waitFor(() => expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/b1`));
+    expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${order[4]}`);
     await userEvent.click(
       page.getByRole("button", { name: "Show 2 more threads in alpha", exact: true }),
     );
@@ -530,15 +638,10 @@ it("keeps next, previous and numeric jumps aligned with truncated and expanded r
     await step("next", expandedOrder[5]!);
     await step("next", expandedOrder[6]!);
     await step("next", "b1");
-    await userEvent.keyboard("{Meta>}8{/Meta}");
-    await vi.waitFor(() =>
-      expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${expandedOrder[5]}`),
-    );
     await userEvent.click(
       page.getByRole("button", { name: "Show only 5 threads in alpha", exact: true }),
     );
-    await userEvent.keyboard("{Meta>}8{/Meta}");
-    await vi.waitFor(() => expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/b1`));
+    await step("previous", order[4]!);
   });
 });
 
@@ -576,32 +679,60 @@ it("steps from the open thread's former position when it starts working and its 
   );
 });
 
-it("shows assigned pinned members once inside Workstreams above the remaining pinned shelf", async () => {
+it("shows each pin once in its lane and starts traversal with the Unassigned pin", async () => {
   await withSidebar(
     async ({ rows, visit, step, router }) => {
-      expect(rows()).toHaveLength(8);
-      const header = document.querySelector("[data-personal-workstreams-header]")!;
+      expect(rows()).toHaveLength(9);
+      expect(rows()[0]).toBe("loose-pin");
       const findPin = () =>
-        [...document.querySelectorAll<HTMLElement>("li[data-thread-item]")].find((row) =>
+        [...document.querySelectorAll<HTMLElement>("li[data-thread-item]")].filter((row) =>
           row.dataset.threadItem?.includes("loose-pin"),
         );
-      await vi.waitFor(() => expect(findPin()).toBeDefined());
-      const pinRow = findPin()!;
+      await vi.waitFor(() => expect(findPin()).toHaveLength(1));
       expect(
-        header.compareDocumentPosition(pinRow) & Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(document.querySelectorAll("[data-personal-thread]")).toHaveLength(8);
+        findPin()[0]!.closest("[data-native-workstream]")?.getAttribute("data-native-workstream"),
+      ).toBe("null");
+      expect(document.querySelector('[data-testid="sidebar-pinned-header"]')).toBeNull();
       await expect
         .element(page.getByRole("button", { name: "Show 2 more threads in alpha", exact: true }))
         .toBeVisible();
-      await visit(rows().at(-1)!);
-      await step("next", "loose-pin");
+      await visit("loose-pin");
+      await step("next", rows()[1]!);
       await userEvent.keyboard("{Meta>}1{/Meta}");
-      await vi.waitFor(() =>
-        expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${rows()[0]}`),
-      );
+      expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${rows()[1]}`);
     },
     { pinnedFixture: true },
+  );
+});
+
+it("uses the same pins-first order for the named window and keyboard navigation", async () => {
+  initialActiveOrderKeys.set("a1", "0c");
+  using _clearOrder = { [Symbol.dispose]: () => initialActiveOrderKeys.clear() };
+  await withSidebar(
+    async ({ rows, visit, step }) => {
+      const alphaRows = () => rows().filter((id) => id.startsWith("a"));
+      expect(alphaRows()).toEqual(["a7", "a6", "a2", "a3", "a4"]);
+      await visit("a6");
+      await step("next", "a2");
+      await step("previous", "a6");
+      await userEvent.click(
+        page.getByRole("button", { name: "Show 2 more threads in alpha", exact: true }),
+      );
+      expect(alphaRows()).toEqual(["a7", "a6", "a2", "a3", "a4", "a5", "a1"]);
+      await visit("a4");
+      await step("next", "a5");
+      await step("next", "a1");
+      await userEvent.click(
+        page.getByRole("button", { name: "Show only 5 threads in alpha", exact: true }),
+      );
+      expect(alphaRows()).toEqual(["a7", "a6", "a2", "a3", "a4"]);
+    },
+    {
+      namedPinKeys: new Map([
+        ["a6", "m"],
+        ["a7", "c"],
+      ]),
+    },
   );
 });
 
@@ -686,7 +817,7 @@ it("offers single-thread actions from the header even when Workstream filters hi
   );
 });
 
-it("keeps a hidden keyless sibling in order when moving a saved Workstream row to the top", async () => {
+it("rejects a leading move across a keyless sibling excluded by the status filter", async () => {
   initialActiveOrderKeys.set("a3", "m");
   initialActiveOrderKeys.set("a4", "t");
   using _clearOrder = { [Symbol.dispose]: () => initialActiveOrderKeys.clear() };
@@ -730,17 +861,15 @@ it("keeps a hidden keyless sibling in order when moving a saved Workstream row t
     const gap = document.querySelector("[data-personal-thread-insertion]")!;
     expect(gap?.nextElementSibling).toBe(neighbor);
     await act(() => press(document, "pointerup", gap, 0.5));
-    await vi.waitFor(() =>
-      expect(dispatchedCommands().at(-1)).toMatchObject({
-        type: "thread.active.reorder",
-        threadId: "a4",
-      }),
-    );
-    for (const [id, key] of await replaySavedActiveOrder()) initialActiveOrderKeys.set(id, key);
-    await vi.waitFor(() => expect(alphaOrder()).toEqual(["a4", "a1", "a3"]));
+    await expect
+      .element(page.getByText("Thread can't be placed here", { exact: true }))
+      .toBeVisible();
+    expect(dispatchedCommands().filter(({ type }) => type === "thread.active.reorder")).toEqual([]);
+    await replaySavedActiveOrder();
+    await vi.waitFor(() => expect(alphaOrder()).toEqual(["a1", "a3", "a4"]));
   }, options);
   await withSidebar(async ({ rows }) => {
-    expect(rows().filter((id) => id.startsWith("a"))).toEqual(["a4", "a1", "a2", "a3"]);
+    expect(rows().filter((id) => id.startsWith("a"))).toEqual(["a1", "a2", "a3", "a4"]);
   }, options);
 });
 

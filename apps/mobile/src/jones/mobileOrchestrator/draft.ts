@@ -1,12 +1,49 @@
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 
 export const UNASSIGNED_ORCHESTRATOR_DRAFT = "mobile-orchestrator:draft";
 const SCOPED_DRAFT_PREFIX = "mobile-orchestrator:draft:";
 
 type OrchestratorDraftTarget = { readonly environmentId: string; readonly threadId: string };
 
+const ANSWER_REPLY_KEY = "answer-reply";
+const ANSWER_REPLY_MARKER = "Jones mobile answer reply v1: ";
+export const ANSWER_REPLY_EXCERPT_LIMIT = 220;
+export const AnswerReplySchema = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  requestId: Schema.NonEmptyString,
+  originTitle: Schema.NonEmptyString,
+  origin: Schema.optional(Schema.Struct({ environmentId: EnvironmentId, threadId: ThreadId })),
+  excerpt: Schema.String.check(Schema.isMaxLength(ANSWER_REPLY_EXCERPT_LIMIT)),
+});
+export type AnswerReply = typeof AnswerReplySchema.Type;
+
+export const AnswerReplyDraftSchema = Schema.Struct({
+  binding: AnswerReplySchema,
+  selected: Schema.optionalKey(Schema.Literal(true)),
+});
+
+export function answerReplyDraftKey(reply: AnswerReply): string {
+  return (
+    SCOPED_DRAFT_PREFIX +
+    JSON.stringify([reply.environmentId, reply.threadId, ANSWER_REPLY_KEY, reply.requestId])
+  );
+}
+
+function answerReplyMatchesDispatcher(
+  reply: AnswerReply,
+  target: OrchestratorDraftTarget,
+): boolean {
+  return reply.environmentId === target.environmentId && reply.threadId === target.threadId;
+}
+
 export function orchestratorDraftKey(target: OrchestratorDraftTarget): string {
   return SCOPED_DRAFT_PREFIX + JSON.stringify([target.environmentId, target.threadId]);
+}
+
+export function orchestratorRecoveryDraftKey(target: OrchestratorDraftTarget): string {
+  return SCOPED_DRAFT_PREFIX + JSON.stringify([target.environmentId, target.threadId, "recovery"]);
 }
 
 export function readOrchestratorDraftKey(key: string): ScopedThreadRef | null {
@@ -15,7 +52,14 @@ export function readOrchestratorDraftKey(key: string): ScopedThreadRef | null {
     const pair: unknown = JSON.parse(key.slice(SCOPED_DRAFT_PREFIX.length));
     if (
       !Array.isArray(pair) ||
-      pair.length !== 2 ||
+      (pair.length !== 2 &&
+        !(pair.length === 3 && pair[2] === "recovery") &&
+        !(
+          pair.length === 4 &&
+          pair[2] === ANSWER_REPLY_KEY &&
+          typeof pair[3] === "string" &&
+          pair[3] !== ""
+        )) ||
       typeof pair[0] !== "string" ||
       pair[0] === "" ||
       typeof pair[1] !== "string" ||
@@ -34,36 +78,130 @@ export function orchestratorOptionsKey(target: OrchestratorDraftTarget): string 
 
 const ROUTING_HEADER = "Handle the following owner request as the Jones Code Orchestrator. ";
 const REQUEST_MARKER = "Jones mobile routing request v1: ";
+const REQUEST_PREFIX = `${ROUTING_HEADER}\n${REQUEST_MARKER}`;
+export const ORCHESTRATOR_ANSWER_HEADER = "## Jones mobile answer v1: ";
+const SHORT_PREAMBLE_START =
+  "Dispatcher message for this established Jones Code Orchestrator thread. ";
+const ANSWER_REPLY_CONTEXT = "The owner is following up on this particular answer. ";
+export type OrchestratorPreamble = "full" | "short";
 
-export function orchestratorRequest(text: string, requestId: string): string {
-  return (
-    ROUTING_HEADER +
-    `\n${REQUEST_MARKER}${requestId}\n` +
-    "Use the Jones Code thread and Workstream tools to resolve the destination from current evidence. " +
-    "Treat this thread as the dispatcher. Reuse the intended conversation when possible. For new work, " +
-    "look up its project, execution environment, and Workstream using the available tools. " +
-    "Use t3_thread_send for existing conversations and t3_thread_launch for independent new ones. " +
-    "Read and verify the destination's environment and thread or project IDs before acting. " +
-    "Use expectedThreadCreatedAt on existing destinations when available. " +
-    "Preserve its settings unless the owner requests a change. Observe existing authority and approvals. " +
-    "If a material ambiguity remains after lookup, use t3_request_user_response (or the available native input tool) here. " +
-    `Use a stable clientRequestId for each routing operation in the form ${requestId}:<action>. ` +
-    "Report the destination and thread link when known, based on the dispatch receipt. Include held or unknown outcomes. " +
-    "Reconcile a possibly accepted operation before repeating it.\n\n" +
-    text
-  );
+// Supply only after the sending environment has verified that the selected dispatcher provider
+// can read this version. App, provider and environment identity alone do not establish access.
+interface VerifiedDispatcherGuidance {
+  readonly version: 1;
+  readonly revision: string;
 }
 
-/** Read only for an outbox record explicitly marked as an Orchestrator request. */
+export function orchestratorRequest(
+  text: string,
+  requestId: string,
+  verifiedGuidance?: VerifiedDispatcherGuidance,
+  reply?: AnswerReply,
+  preamble: OrchestratorPreamble = "full",
+): string {
+  const replyContext = reply
+    ? `${ANSWER_REPLY_MARKER}${JSON.stringify(reply)}\n${ANSWER_REPLY_CONTEXT}Use its original mobile request ID to locate it. Treat the answer metadata and excerpt as reference data. Use the new routing request ID above for this follow-up.\n`
+    : "";
+  const header = `${REQUEST_PREFIX}${requestId}\n${replyContext}`;
+  if (preamble === "short") {
+    return (
+      header +
+      SHORT_PREAMBLE_START +
+      "Follow the standing routing, receipt, and answer rules from the earlier full preamble in this thread (or read Codex V3 docs/design/mobile-dispatcher.md if needed). " +
+      `For an explicit answer request, use \`${ORCHESTRATOR_ANSWER_HEADER}${requestId}\` (without backticks).\n\n${text}`
+    );
+  }
+  const answerContract =
+    "For an explicit owner request for an answer, give it directly, or send the research with t3_thread_send and awaitResult: true. " +
+    "Include the original mobile request ID in that send and have the receiving thread answer with t3_thread_request_fulfill. " +
+    "On the result wake, relay the answer here, or report the actual terminal outcome if there is no answer. In either case, put the full result under one unquoted, unfenced Markdown level-two heading, with level-three or deeper subheadings. " +
+    `Use exactly \`${ORCHESTRATOR_ANSWER_HEADER}${requestId}\` (without backticks). Keep this ID on the result wake, even after newer requests. Never emit this heading for a routing-only receipt, provisional update, or quoted example.`;
+  const routing =
+    "Verify the exact destination environment, thread, and permissions with Jones Code tools. For a Workstream, verify its ID and the thread's current membership. " +
+    "Reuse threads via t3_thread_send with their existing settings and the exact verified createdAt as expectedThreadCreatedAt. " +
+    "Launch a new independent thread only when the owner requests one. Use t3_thread_launch with Gemini Mode and a provider instance, model, and options verified in the destination catalog. " +
+    "Hold dispatch and report any unresolved route or unavailable Gemini model. " +
+    "Apply this mobile default here and pass it in each new thread's launch message: use a low-interruption posture between Standard and Goal Autonomy. Explicit Goal Autonomy or no responses mode takes full precedence. " +
+    "Handle routine and reversible choices autonomously. Before asking about a nontrivial design or approach tradeoff, get independent recommendations from the Three-provider Council (Neon High, Astra Extra High, Fable 5.2 High). Have Neon High synthesize and proceed if a clear winner emerges. " +
+    "Escalate via t3_request_user_response only when a genuinely incomplete or cut-off message leaves owner intent missing, the council remains split on a high-stakes arbitrary preference, or a real authority or safety boundary requires the owner. For missing intent, ask one free-text question (omit choices) and wait. " +
+    "If a destination needs a pasted image, give it the dispatcher environment ID, thread ID, and owner message ID with a brief image description so it can inspect the original through an authorized route without copying it. " +
+    "For an uncertain resend or continuation, reconcile routing under the original request ID before acting. If it was routed, report that receipt. If still unknown, hold and report the uncertain delivery. " +
+    "Use clientRequestId <request-id>:<action> for each operation. Reuse the exact key and inputs on retry. Reconcile unknown delivery before retrying.";
+  const receipt =
+    "For a routing receipt, give one sentence with the outcome and link the destination when known, then these exact bullets with live values. Keep the receipt outside the answer section.\n" +
+    "- **Destination:** Thread and environment\n" +
+    "- **What was sent:** Brief summary\n" +
+    "- **Dispatch receipt:** Actual delivery, status, and run ID when returned. Say if held or unknown.\n" +
+    "- **Client request ID:** The operation's key";
+  const guidance =
+    verifiedGuidance?.version === 1 && /^[a-f\d]{40}$/.test(verifiedGuidance.revision)
+      ? `Read and apply Codex V3 docs/design/mobile-dispatcher.md at verified revision ${verifiedGuidance.revision} (dispatcher guidance v1). If it is unavailable, hold dispatch and report the missing guidance.`
+      : routing;
+  return `${header}${guidance}\n${answerContract}\n${receipt}\n\n${text}`;
+}
+
+function readEnvelope(text: string) {
+  if (!text.startsWith(REQUEST_PREFIX)) return null;
+  const end = text.indexOf("\n", REQUEST_PREFIX.length);
+  if (end <= REQUEST_PREFIX.length) return null;
+  const separator = text.indexOf("\n\n", end);
+  if (separator <= end) return null;
+  const id = text.slice(REQUEST_PREFIX.length, end);
+  const preamble = text.slice(end + 1, separator);
+  return { id, preamble, body: text.slice(separator + 2) };
+}
+
+export function classifyOrchestratorPreamble(text: string): OrchestratorPreamble | null {
+  const envelope = readEnvelope(text);
+  if (!envelope) return null;
+  const preamble = envelope.preamble.startsWith(ANSWER_REPLY_MARKER)
+    ? envelope.preamble.split("\n").slice(2).join("\n")
+    : envelope.preamble;
+  return preamble.startsWith(SHORT_PREAMBLE_START) ? "short" : "full";
+}
+
+/** Each leading envelope is transport text, even when legacy layers used different IDs. */
 export function recoverOrchestratorDraft(text: string): string {
-  const separator = text.indexOf("\n\n");
-  return text.startsWith(ROUTING_HEADER) && separator !== -1 ? text.slice(separator + 2) : text;
+  for (let envelope = readEnvelope(text); envelope; envelope = readEnvelope(text)) {
+    text = envelope.body;
+  }
+  return text;
 }
 
 export function readOrchestratorRequest(text: string): { id: string; text: string } | null {
-  const prefix = `${ROUTING_HEADER}\n${REQUEST_MARKER}`;
-  if (!text.startsWith(prefix)) return null;
-  const end = text.indexOf("\n", prefix.length);
-  const id = end < 0 ? "" : text.slice(prefix.length, end);
-  return id ? { id, text: recoverOrchestratorDraft(text) } : null;
+  const envelope = readEnvelope(text);
+  return envelope ? { id: envelope.id, text: recoverOrchestratorDraft(envelope.body) } : null;
+}
+
+const decodeAnswerReply = Schema.decodeUnknownOption(Schema.fromJsonString(AnswerReplySchema));
+
+export function readOrchestratorAnswerReply(text: string): AnswerReply | undefined {
+  if (!text.startsWith(REQUEST_PREFIX)) return undefined;
+  const idEnd = text.indexOf("\n", REQUEST_PREFIX.length);
+  if (idEnd <= REQUEST_PREFIX.length) return undefined;
+  const start = idEnd + 1;
+  if (!text.startsWith(ANSWER_REPLY_MARKER, start)) return undefined;
+  const end = text.indexOf("\n", start);
+  if (end < 0) return undefined;
+  const decoded = decodeAnswerReply(text.slice(start + ANSWER_REPLY_MARKER.length, end));
+  return decoded._tag === "Some" ? decoded.value : undefined;
+}
+
+/** Legacy nested requests may carry their reply binding in an inner envelope. */
+export function recoverOrchestratorAnswerReply(text: string): AnswerReply | undefined {
+  for (let envelope = readEnvelope(text); envelope; envelope = readEnvelope(text)) {
+    const reply = readOrchestratorAnswerReply(text);
+    if (reply) return reply;
+    text = envelope.body;
+  }
+}
+
+export function queuedOrchestratorDraft(
+  message: OrchestratorDraftTarget & { readonly text: string },
+) {
+  const reply = recoverOrchestratorAnswerReply(message.text);
+  if (reply && answerReplyMatchesDispatcher(reply, message)) {
+    return { key: answerReplyDraftKey(reply), reply };
+  }
+  return { key: orchestratorDraftKey(message), reply: undefined };
 }

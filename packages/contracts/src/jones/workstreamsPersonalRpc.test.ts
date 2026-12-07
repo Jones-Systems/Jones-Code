@@ -3,7 +3,9 @@ import { describe, expect, it } from "vite-plus/test";
 import { ExecutionEnvironmentCapabilities } from "../environment.ts";
 import { WsRpcGroup } from "../rpc.ts";
 import { ThreadRegistryComposedThread } from "../threadRegistry.ts";
+import { PersonalWorkstreamsSnapshot } from "./workstreamsPersonal.ts";
 import {
+  AcknowledgeRoutedPersonalWorkstreamRpc,
   AssignPersonalWorkstreamRpc,
   PutPersonalWorkstreamRpc,
   SubscribePersonalWorkstreamsRpc,
@@ -21,7 +23,7 @@ const decodeThread = Schema.decodeSync(ThreadRegistryComposedThread);
 const isThread = Schema.is(ThreadRegistryComposedThread);
 
 describe("personal Workstream RPC compatibility", () => {
-  it("registers all three public methods and requires assignment revisions", () => {
+  it("registers assignment and snapshot methods and requires assignment revisions", () => {
     expect(WsRpcGroup.requests.get("workstreamsPersonal.subscribe")).toBeDefined();
     expect(WsRpcGroup.requests.get("workstreamsPersonal.put")).toBeDefined();
     expect(WsRpcGroup.requests.get("workstreamsPersonal.assign")).toBeDefined();
@@ -30,6 +32,50 @@ describe("personal Workstream RPC compatibility", () => {
     expect(decodeAssign(input)).toEqual(input);
     expect(isAssign({ ...input, expectedRevision: -1 })).toBe(false);
     expect(isPut({ workstream: null })).toBe(false);
+  });
+
+  it("distinguishes legacy snapshots from routed-unseen support", () => {
+    const legacy = {
+      environmentId: "environment-1",
+      sequence: 0,
+      workstreams: [],
+      assignments: [],
+      importIssue: null,
+    };
+    const arrival = {
+      threadId: "thread-1",
+      workstreamId: "group",
+      revision: 1,
+      routedAt: "2026-11-12T12:00:00.000Z",
+    };
+    const decode = Schema.decodeUnknownSync(PersonalWorkstreamsSnapshot);
+    expect(decode(legacy)).toEqual(legacy);
+    expect(decode({ ...legacy, routedUnseen: [] }).routedUnseen).toEqual([]);
+    expect(decode({ ...legacy, routedUnseen: [arrival] }).routedUnseen).toEqual([arrival]);
+    expect(() => decode({ ...legacy, routedUnseen: [{ ...arrival, revision: -1 }] })).toThrow();
+    expect(() =>
+      decode({ ...legacy, routedUnseen: [{ ...arrival, routedAt: "yesterday" }] }),
+    ).toThrow();
+    const decodeForOlderClient = Schema.decodeUnknownSync(
+      PersonalWorkstreamsSnapshot.mapFields(({ routedUnseen: _routedUnseen, ...fields }) => fields),
+    );
+    expect(decodeForOlderClient({ ...legacy, routedUnseen: [arrival] })).toEqual(legacy);
+  });
+
+  it("registers routed acknowledgments and requires at least one exact revision", () => {
+    const rpc = AcknowledgeRoutedPersonalWorkstreamRpc;
+    expect(WsRpcGroup.requests.get("workstreamsPersonal.acknowledgeRouted")).toBeDefined();
+    const decode = Schema.decodeUnknownSync(rpc.payloadSchema);
+    const arrival = { threadId: "thread-1", workstreamId: "group", revision: 1 };
+    expect(decode({ arrivals: [arrival] })).toEqual({ arrivals: [arrival] });
+    expect(() => decode({ arrivals: [] })).toThrow();
+    expect(() => decode({ arrivals: [{ ...arrival, revision: -1 }] })).toThrow();
+    const result = Schema.decodeUnknownSync(rpc.successSchema);
+    expect(result({ acknowledgedCount: 0, sequence: 2 })).toEqual({
+      acknowledgedCount: 0,
+      sequence: 2,
+    });
+    expect(() => result({ acknowledgedCount: -1, sequence: 2 })).toThrow();
   });
 
   it("carries the current assignment on a precondition failure", () => {

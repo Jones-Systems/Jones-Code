@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
+import { makePrivateDirectory } from "@t3tools/shared/jones/privateUpdateDirectory";
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -22,6 +23,8 @@ type Effects = {
   readonly jobId: string;
   readonly pid: number;
   readonly phase: "transfer" | "native-effects" | "clean";
+  /** The whole DMG device node journaled after attach, when the producer identified it. */
+  readonly device?: string;
 };
 type PreparationRelease =
   | "released"
@@ -152,7 +155,7 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
   const launchFile = NodePath.join(directory, `${jobId}.json`);
   const effectFile = NodePath.join(directory, `${jobId}.effects.json`);
   const save = async (file: string, value: Launch | Effects) => {
-    await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+    await makePrivateDirectory(directory, { recursive: true });
     await writeDurableJson(file, value, LIMIT);
   };
   // Order the asynchronous identity write before release, including a very short-lived child.
@@ -164,7 +167,7 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
   };
   return {
     reserve: async (kind: PreparationJob["kind"]) => {
-      await NodeFSP.mkdir(directory, { recursive: true, mode: 0o700 });
+      await makePrivateDirectory(directory, { recursive: true });
       await writeDurableJson(
         launchFile,
         { schema: 1, jobId, kind, state: "not-started" },
@@ -203,8 +206,16 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
         notStarted: () => launch("not-started"),
       };
     },
-    effects: (pid: number, phase: Effects["phase"]) =>
-      save(effectFile, { schema: 1, jobId, pid, phase }),
+    effects: (pid: number, phase: Effects["phase"], device?: string) =>
+      save(effectFile, {
+        schema: 1,
+        jobId,
+        pid,
+        phase,
+        ...(phase === "native-effects" && device !== undefined && /^\/dev\/disk[0-9]+$/.test(device)
+          ? { device }
+          : {}),
+      }),
     release: (
       gone: (worker: Identity) => boolean = (worker) =>
         absent(worker.pid) && absent(-worker.processGroup),

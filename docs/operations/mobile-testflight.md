@@ -101,19 +101,27 @@ Allow local network access if prompted. Verify connection to the intended
 environment, thread loading, and reconnect after relaunch. TestFlight has a
 separate app sandbox, so pair again in this app. [Remote access](../user/remote-access.md)
 
-Open **Orchestrator** and choose your Jarvis chat or create a dedicated
-dispatcher chat using a Jones Code server and a provider that loads its
-routing tools. Use Build mode. The dispatcher sends to threads in its home
-environment and to environments it can reach through its own links. Dictate
-or paste a request, then tap **Send**. Use the dispatcher’s receipt or chat
-to follow delivery. An observed route opens its destination. A linked
-environment can hold the request for owner review there.
+Open **Orchestrator** and choose your Jarvis chat or a dedicated dispatcher
+chat on a Jones Code server with a provider that loads its routing tools. Use
+Build mode. Servers that support Dispatcher slots share their binding across
+clients. Older servers use the dispatcher selected on this device. In the
+dispatcher picker, use **Failover order** to rank paired environments. New
+requests use the highest-ranked reachable dispatcher with a healthy binding.
+Previously submitted requests keep their original environment and thread.
+Dictate or paste a request, then tap **Send**. The dispatcher is instructed to preserve settings on existing
+threads and use Gemini Mode for newly launched threads. Dispatch is held if
+the destination has no available Gemini provider.
+
+The Orchestrator card follows one request. Open the dispatcher chat to follow
+multiple sends. An observed route opens its destination. A linked environment
+can hold the request for owner review there.
 
 Use **Input** for thread approvals and questions and **Done** for unsettled
-threads that finished in the last hour. Swipe right for the next thread and
-left for the previous one. **Composer** returns to the same draft. When the
-paired server lacks a recent completion timestamp or tool result, those
-states stay unavailable in the mobile view.
+threads that finished in the last three hours. Swipe a queue row to hide it,
+or expand **Hidden** to restore it. In the thread view, swipe right for the
+next thread and left for the previous one. **Composer** returns to the same
+draft. When the paired server lacks a recent completion timestamp or tool
+result, those states stay unavailable in the mobile view.
 
 Relay is optional for direct pairing. Keep the Clerk and Relay variables unset
 in the local and EAS environments for a direct-only build. A Relay build needs

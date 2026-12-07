@@ -65,6 +65,14 @@ export class RemoteAdmissionForbidden extends Schema.TaggedError<
   RemoteAdmissionForbidden,
   { readonly brand: unique symbol }
 >()("RemoteAdmissionForbidden", {}) {}
+export class RemoteAdmissionSenderUnauthorized extends Schema.TaggedError<
+  RemoteAdmissionSenderUnauthorized,
+  { readonly brand: unique symbol }
+>()("RemoteAdmissionSenderUnauthorized", {}) {
+  override get message() {
+    return "The sender's MCP session does not have write access.";
+  }
+}
 export class RemoteAdmissionStateConflict extends Schema.TaggedError<
   RemoteAdmissionStateConflict,
   { readonly brand: unique symbol }
@@ -83,6 +91,7 @@ export type AdmissionError =
   | RemoteAdmissionNotFound
   | RemoteAdmissionBindingMismatch
   | RemoteAdmissionForbidden
+  | RemoteAdmissionSenderUnauthorized
   | RemoteAdmissionStateConflict
   | RemoteAdmissionPolicyChanged;
 type BoundRequest = { readonly id: string; readonly bindingDigest: string };
@@ -571,8 +580,39 @@ const make = Effect.fn("RemoteAdmission.make")(function* <E>(
           if (record.status !== "passed" && record.status !== "approved")
             return yield* new RemoteAdmissionStateConflict({ status: record.status });
           const authority = input.checkCurrentAuthority
-            ? yield* input.checkCurrentAuthority(record)
+            ? yield* input.checkCurrentAuthority(record).pipe(
+                Effect.catchTags({
+                  RemoteAdmissionSenderUnauthorized: () => Effect.succeed(null),
+                }),
+              )
             : { authorized: true, currentPolicy: input.currentPolicy };
+          if (authority === null) {
+            const now = yield* nowIso;
+            const reason = new RemoteAdmissionSenderUnauthorized({}).message;
+            yield* sql`UPDATE jones_remote_admissions SET status='denied',reason=${reason},
+              category='out_of_scope',updated_at=${now} WHERE id=${record.id} AND status IN ('passed','approved')`;
+            if (yield* reviewAvailable) {
+              const grant = (yield* sql<{
+                grant_id: string;
+                generation: number;
+              }>`SELECT grant_id,generation FROM jones_remote_admission_grants
+                  WHERE admission_id=${record.id} AND state='pending'`)[0];
+              if (grant)
+                yield* access.mutateGrant({
+                  grantId: grant.grant_id,
+                  expectedGeneration: grant.generation,
+                  action: "revoke",
+                  now,
+                });
+              yield* access.bumpInTransaction(
+                "admission",
+                record.id,
+                now,
+                record.envelope.identity.clientId,
+              );
+            }
+            return { record: yield* required(record.id), claimed: false };
+          }
           if (!authority.authorized) return yield* new RemoteAdmissionForbidden({});
           const currentPolicy = yield* decodeRemoteAdmissionReceiverPolicy(
             authority.currentPolicy,

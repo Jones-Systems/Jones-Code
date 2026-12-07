@@ -212,16 +212,102 @@ def alive(proof, deadline=None):
     if start[0].startswith('Z') and all(' '.join(value.split()).startswith(prefix) for value in (identity, proof['identity'])): return False
     raise RuntimeError('Process identity changed; signal withheld.')
 
+HELPER_EXIT_SECONDS = 10
+QUIESCENCE_SETTLE_SECONDS = 5
+
+def kernel_child_pids(pid):
+    import ctypes
+    if type(pid) is not int or not 0 < pid <= 2147483647: raise KernelProcessError('process-inspection-failed', 'validate-pid')
+    if sys.platform != 'darwin': raise KernelProcessError('unsupported-platform', 'libSystem')
+    try:
+        lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
+        lib.proc_listchildpids.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
+        lib.proc_listchildpids.restype = ctypes.c_int
+    except (OSError, AttributeError) as error:
+        raise KernelProcessError('process-inspection-failed', 'libSystem', getattr(error, 'errno', None)) from None
+    buffer = (ctypes.c_int * 1024)()
+    ctypes.set_errno(0)
+    count = lib.proc_listchildpids(pid, buffer, ctypes.sizeof(buffer))
+    if count < 0 or count >= len(buffer):
+        raise KernelProcessError('process-inspection-failed', 'proc_listchildpids', ctypes.get_errno() or None)
+    return sorted({value for value in buffer[:count] if 0 < value <= 2147483647})
+
+def owned_helper_processes(proof):
+    # Electron helpers (GPU, network, renderer) run other executables and are
+    # absent from captured plans. Only exact kernel lineage from a live captured
+    # process selects one: each child's own kernel parent PID must name its
+    # parent. Names and paths never select a process, and helpers are only
+    # awaited, never signaled. Inspection gaps fall back to quiescence proof.
+    if not valid_kernel_process(proof): return []
+    helpers, frontier, seen = [], [proof['pid']], {proof['pid'], os.getpid()}
+    try:
+        while frontier and len(helpers) < 256:
+            parent = frontier.pop()
+            for child in kernel_child_pids(parent):
+                if child in seen: continue
+                seen.add(child)
+                try: identity, ppid = kernel_process_sample(child)
+                except KernelProcessError: continue
+                if ppid != parent: continue
+                helpers.append(identity)
+                frontier.append(child)
+    except KernelProcessError: pass
+    return helpers
+
+def helper_running(identity):
+    try: return alive(identity)
+    except KernelProcessError: return False
+
 def stop_exact(proofs):
     if proofs and not valid_process_proofs(proofs): raise SelectionRefused('unknown-state')
+    helpers = []
     for proof in proofs:
-        if alive(proof): os.kill(proof['pid'], signal.SIGTERM)
+        if alive(proof):
+            helpers += owned_helper_processes(proof)
+            os.kill(proof['pid'], signal.SIGTERM)
     deadline = time.monotonic() + 90
     while any(alive(proof) for proof in proofs):
         if time.monotonic() >= deadline: raise RuntimeError('Owned native writers did not stop; recovery held.')
         time.sleep(0.1)
+    if helpers:
+        # Bounded: a helper that outlives this wait is judged by quiescence.
+        deadline = time.monotonic() + HELPER_EXIT_SECONDS
+        while any(helper_running(helper) for helper in helpers) and time.monotonic() < deadline:
+            time.sleep(0.1)
 
-def prove_quiescence(expected):
+class QuiescenceError(RuntimeError):
+    def __init__(self, message, error, descriptors, attempts=1):
+        self.descriptors = descriptors
+        self.diagnostic = {'error': error, 'call': 'lsof', 'attempts': attempts}
+        self.record_attempts(attempts)
+        super().__init__(message)
+    def record_attempts(self, attempts):
+        # Flat str/int values fit every receipt and journal diagnostics record.
+        self.diagnostic['attempts'] = attempts
+        self.diagnostic['descriptorCount'] = len(self.descriptors)
+        summary = '; '.join(' '.join(key + '=' + str(entry[key]) for key in ('pid', 'command', 'fd', 'type', 'access', 'path'))
+                            for entry in self.descriptors[:8])
+        if len(self.descriptors) > 8: summary += '; +' + str(len(self.descriptors) - 8) + ' more'
+        self.diagnostic['descriptors'] = summary[:1024]
+
+def quiescence_label(value, limit):
+    # Process names and paths are user-controlled text; keep a bounded, printable label.
+    if value is None: return 'unknown'
+    text = ''.join(c if c.isascii() and (c.isalnum() or c in ' ._+-()') else '?' for c in value)[:limit]
+    return text or 'unknown'
+
+def quiescence_path(name, roots):
+    # Record only the first component below the owned state or profile root,
+    # never nested store names, origins or file contents.
+    if name is None: return 'unknown'
+    path = pathlib.PurePosixPath(name)
+    for root in roots:
+        try: relative = path.relative_to(root)
+        except ValueError: continue
+        return quiescence_label(relative.parts[0] if relative.parts else '.', 64)
+    return 'other'
+
+def quiescence_observation(expected):
     database = pathlib.Path(expected['databasePath'])
     profile = pathlib.Path(expected['profile'])
     files = [database, pathlib.Path(str(database) + '-wal'), pathlib.Path(str(database) + '-shm')]
@@ -230,28 +316,64 @@ def prove_quiescence(expected):
     if not existing: raise RuntimeError('Native database files are missing; writer inspection held.')
     # Chromium stores are not a fixed filename list. Inspect the profile tree
     # as well as SQLite/settings; this observes outsiders without excluding them.
-    result = subprocess.run(['/usr/sbin/lsof', '-F', 'pfa', '+D', str(profile), '--'] + existing, capture_output=True, text=True, timeout=30)
+    result = subprocess.run(['/usr/sbin/lsof', '-F', 'pcfatn', '+D', str(profile), '--'] + existing, capture_output=True, text=True, timeout=30)
     if result.returncode not in (0, 1): raise RuntimeError('Native file-writer inspection failed.')
     if result.stderr.strip() and (any(path in result.stderr for path in existing + [str(profile)]) or not all(line.startswith("lsof: WARNING: can't stat()") or line.strip() == 'Output information may be incomplete.' for line in result.stderr.splitlines() if line.strip())):
-        raise RuntimeError('Native file-writer inspection was incomplete.')
-    access = None
-    descriptor_open = False
+        # A helper deleting profile files while it exits can race lsof's stat.
+        raise QuiescenceError('Native file-writer inspection was incomplete.', 'inspection-incomplete', [])
+    roots = sorted({str(profile), str(database.parent)}, key=len, reverse=True)
+    findings = []
+    process, descriptor = None, None
+    def close_descriptor():
+        if descriptor is None: return
+        access = descriptor.get('access')
+        reason = 'access-missing' if access is None else 'writer' if access in ('w', 'u') else None if access == 'r' else 'access-unknown'
+        if reason is not None:
+            findings.append({'reason': reason, 'pid': process['pid'] if process else 'unknown',
+                             'command': quiescence_label(process.get('command') if process else None, 32),
+                             'fd': quiescence_label(descriptor.get('fd'), 16), 'type': quiescence_label(descriptor.get('type'), 16),
+                             'access': {None: 'missing', 'w': 'w', 'u': 'u', '': 'blank', ' ': 'blank'}.get(access, quiescence_label(access, 4)),
+                             'path': quiescence_path(descriptor.get('name'), roots)})
     for line in result.stdout.splitlines():
-        if line.startswith('f'):
-            if descriptor_open and access is None: raise RuntimeError('Native descriptor access is missing; recovery held.')
-            access = None
-            descriptor_open = True
-        elif line.startswith('a'):
-            access = line[1:]
-            if access in ('w', 'u'): raise RuntimeError('Native state still has open writers; recovery held.')
-            if access != 'r': raise RuntimeError('Native descriptor access is unknown; recovery held.')
-        elif line.startswith('p'):
-            if descriptor_open and access is None: raise RuntimeError('Native descriptor access is missing; recovery held.')
-            descriptor_open = False
+        if line.startswith('p'):
+            close_descriptor()
+            if not line[1:].isdigit(): raise RuntimeError('Native file-writer output was invalid.')
+            process, descriptor = {'pid': int(line[1:])}, None
+        elif line.startswith('f'):
+            close_descriptor()
+            descriptor = {'fd': line[1:]}
+        elif line[:1] in ('a', 't', 'n', 'c') and (descriptor is not None or line[0] == 'c'):
+            if line[0] == 'c':
+                if process is None or descriptor is not None: raise RuntimeError('Native file-writer output was invalid.')
+                process['command'] = line[1:]
+            else: descriptor[{'a': 'access', 't': 'type', 'n': 'name'}[line[0]]] = line[1:]
         elif line: raise RuntimeError('Native file-writer output was invalid.')
-    if descriptor_open and access is None: raise RuntimeError('Native descriptor access is missing; recovery held.')
+    close_descriptor()
     # lsof exits 1 when any requested item is unmatched, even if other items
-    # produced valid output; the parse above already accepted only read-only access.
+    # produced valid output; the parse above accepts only read-only access.
+    if any(item['reason'] == 'writer' for item in findings):
+        raise QuiescenceError('Native state still has open writers; recovery held.', 'descriptor-writer', findings)
+    if any(item['reason'] == 'access-unknown' for item in findings):
+        raise QuiescenceError('Native descriptor access is unknown; recovery held.', 'descriptor-access-unknown', findings)
+    if findings:
+        raise QuiescenceError('Native descriptor access is missing; recovery held.', 'descriptor-access-missing', findings)
+
+def prove_quiescence(expected):
+    # Exiting Electron helpers can briefly keep mapped or open profile files
+    # after their parent stops. Recheck for a bounded window; only a complete,
+    # read-only observation passes. Inspection failures are not retried.
+    attempts, delay, deadline = 0, 0.25, None
+    while True:
+        attempts += 1
+        try: return quiescence_observation(expected)
+        except QuiescenceError as failure:
+            now = time.monotonic()
+            if deadline is None: deadline = now + QUIESCENCE_SETTLE_SECONDS
+            if now + delay > deadline:
+                failure.record_attempts(attempts)
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 1.0)
 
 
 def preserve_restart_tunnel(expected, transaction_id):
@@ -1681,7 +1803,10 @@ def inspect_recovery(active, handle, selection_path, selection_sha256):
         clone = {'status': 'unsupported', 'reason': 'No existing state to back up; no clone choice is available.'} if first_install else strict_recovery_probe(state, recovery)
         if read(manifest_path) != active or selection_binding(active, handle, selection_path, selection_sha256)[2] != raw:
             raise RuntimeError('Native selection or generation changed during recovery inspection.')
-        return {'protocol': 1, 'firstInstall': first_install, 'stateBytes': state_bytes, 'candidateBytes': candidate_bytes, 'volumes': list(requirements.values()), 'clone': clone}
+        result = {'protocol': 1, 'firstInstall': first_install, 'stateBytes': state_bytes, 'candidateBytes': candidate_bytes, 'volumes': list(requirements.values()), 'clone': clone}
+        warning = storage_capacity_warning(list(requirements.items()), candidate_bytes, app_parent.stat().st_dev)
+        if warning is not None: result['warning'] = warning
+        return result
     finally:
         for descriptor in descriptors: os.close(descriptor)
 
@@ -1833,7 +1958,7 @@ def activate(intent_file):
         record('resumed')
         propose_install_retention()
     except Exception as failure:
-        if isinstance(failure, KernelProcessError):
+        if isinstance(failure, (KernelProcessError, QuiescenceError)):
             journal['diagnostics'] = {key: value for key, value in failure.diagnostic.items() if isinstance(value, (str, int))}
         try:
             # Error evidence has its own small reserve. Before durable resume,
@@ -1860,7 +1985,7 @@ def activate(intent_file):
                     release_recovery_reserve(recovery_reserves)
                     evidence = {'phase': journal['phase'], 'step': preparation_step, 'reason': 'preparation-failed',
                                 'diagnostics': {'error': type(failure).__name__[:64]}, 'relaunch': 'skipped'}
-                    if isinstance(failure, KernelProcessError):
+                    if isinstance(failure, (KernelProcessError, QuiescenceError)):
                         evidence['diagnostics'] = {key: value for key, value in failure.diagnostic.items() if isinstance(value, (str, int))}
                     elif type(getattr(failure, 'errno', None)) is int: evidence['diagnostics']['errno'] = failure.errno
                     record('rolled-back', preEffect=evidence, message='Update did not start; nothing changed. Transaction ' + transaction_id + '.')
@@ -2182,8 +2307,11 @@ def database_admission(active, exempt=None):
         for directory in entries:
             if not database_hex(directory.name): raise SelectionRefused('unknown-state')
             retention_identity(directory)
-            value, _ = database_read(directory / 'receipt.json')
-            if value.get('protocol') != 1 or value.get('operation') != 'manual-install' or value.get('transactionId') != directory.name or value.get('phase') != 'launched' or value.get('recoveryReserveCleanup') == 'held': raise SelectionRefused('reconciliation-required')
+            # Completed launches and committed pre-swap aborts (preparing or paired)
+            # are settled; everything else needs the install doctor or an operator.
+            try: settled = manual_settled(directory)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, SelectionRefused): settled = False
+            if not settled: raise SelectionRefused('reconciliation-required')
     audit = manifest_path.parent / 'jones-install-retention'
     if audit.exists() or audit.is_symlink():
         retention_identity(audit)
@@ -2370,6 +2498,54 @@ def database_retirement_command(execute, snapshots, plan_sha=None):
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, SelectionRefused) as error:
         return dict(result, status='uncertain' if execute and affected else 'refused', reason=error.reason if isinstance(error, SelectionRefused) else 'plan-changed')
 
+# Bounded retention floor: the active install, its newest verified rollback pair
+# and every unresolved pin. Older superseded launched receipts stay as lineage;
+# only their external previous bundle and database copy become retirable.
+MANUAL_BUNDLE_RETIREMENT = 'previous-bundle-retirement.json'
+# Plan fields that describe later work; a whole-receipt removal never acts on them.
+RETENTION_DERIVED = ('bundleCandidates', 'preservedBundles', 'databaseCandidates')
+
+def retention_bundle_inventory(path, identity):
+    # Read-only proof that remove_retention_tree(links=True) can remove every entry.
+    if retention_identity(path) != identity: raise RuntimeError('Superseded bundle identity changed; preserved.')
+    total, count, pending = 0, 0, [(path, 0)]
+    while pending:
+        directory, depth = pending.pop()
+        if depth > 32: raise RuntimeError('Superseded bundle depth exceeds its bound; preserved.')
+        names = sorted(os.listdir(directory))
+        if len(names) > 10000: raise RuntimeError('Superseded bundle directory exceeds its bound; preserved.')
+        for name in names:
+            count += 1
+            if count > 200000: raise RuntimeError('Superseded bundle exceeds its file-count bound; preserved.')
+            child = directory / name
+            info = child.lstat()
+            if info.st_dev != identity[0] or info.st_uid != os.getuid(): raise RuntimeError('Superseded bundle ownership changed; preserved.')
+            if stat.S_ISDIR(info.st_mode): pending.append((child, depth + 1))
+            elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1: total += info.st_size
+            elif not stat.S_ISLNK(info.st_mode): raise RuntimeError('Superseded bundle holds a hard link or special file; preserved.')
+    return {'bytes': total, 'entries': count}
+
+def manual_bundle_retirement(directory, identifier, receipt):
+    path = directory / MANUAL_BUNDLE_RETIREMENT
+    if not os.path.lexists(path): return None
+    value, raw, _ = bounded_native_json(path)
+    if (value.get('protocol') != 1 or value.get('operation') != 'install-retention' or value.get('effect') != 'previous-bundle-retired'
+            or value.get('transactionId') != identifier or value.get('path') != receipt.get('previousBundle')):
+        raise RuntimeError('Unknown previous bundle retirement; retention held.')
+    return hashlib.sha256(raw).hexdigest()
+
+def retention_candidates(records, keep, bundles):
+    # A receipt keeps its directory until its external bundle is retired first,
+    # so the bundle is never orphaned by removing the receipt that binds it.
+    pending = {value['transactionId'] for value in bundles}
+    return [value for value in records if value['transactionId'] not in keep and value['transactionId'] not in pending]
+
+def retention_core(plan):
+    return {key: value for key, value in plan.items() if key not in RETENTION_DERIVED}
+
+def retention_overlaps(left, right):
+    return left == right or left.startswith(right + os.sep) or right.startswith(left + os.sep)
+
 def install_retention_plan(in_progress=None, retiring=None):
     require_retention_exclusion()
     database_retirement_pending()
@@ -2387,6 +2563,7 @@ def install_retention_plan(in_progress=None, retiring=None):
     if mode not in ('propose', 'retire'): raise RuntimeError('Unknown install retention setting; preserved.')
     root = manifest_path.parent / 'jones-manual-installs'
     records, snapshots, roots, failed = {}, [], set(), []
+    pairless, launched_at = set(), {}
     if root.exists() or root.is_symlink():
         root_identity = retention_identity(root)
         entries = sorted(root.iterdir())
@@ -2396,7 +2573,7 @@ def install_retention_plan(in_progress=None, retiring=None):
             if len(identifier) != 64 or any(c not in '0123456789abcdef' for c in identifier):
                 raise RuntimeError('Unknown manual recovery entry; retention held.')
             identity = retention_identity(directory)
-            if set(child.name for child in directory.iterdir()) - {'receipt.json', 'previous-pair', 'recovery-reserve.bin', 'recovery-journal-reserve.bin', 'manual-install.log'}:
+            if set(child.name for child in directory.iterdir() if not (child.name.startswith(MANUAL_EVIDENCE) and os.path.lexists(directory / MANUAL_ABORT))) - {'receipt.json', 'previous-pair', 'recovery-reserve.bin', 'recovery-journal-reserve.bin', 'manual-install.log', MANUAL_ABORT, MANUAL_BUNDLE_RETIREMENT}:
                 raise RuntimeError('Unknown manual recovery payload; retention held.')
             receipt_path = directory / 'receipt.json'
             try:
@@ -2418,10 +2595,15 @@ def install_retention_plan(in_progress=None, retiring=None):
                 if database_marker_state(pair_path.parent, 'manual', identifier, pair_raw) == 'retired':
                     database_marker_sha = digest(pair_path.parent / DATABASE_RETIREMENT_MARKER)
             elif receipt.get('phase') == 'launched':
-                raise RuntimeError('Completed manual receipt lacks its recovery pair; preserved.')
+                # Decided after the closure: only a superseded receipt may lack its pair.
+                pairless.add('manual-' + identifier)
+            bundle_marker_sha = manual_bundle_retirement(directory, identifier, receipt)
             snapshots.append({'transactionId': identifier, 'identity': identity, 'receiptIdentity': [receipt_info.st_dev, receipt_info.st_ino],
-                              'receiptSha256': hashlib.sha256(raw).hexdigest(), 'pairIdentity': pair_identity, 'pairSha256': pair_digest, 'databaseMarkerSha256': database_marker_sha})
+                              'receiptSha256': hashlib.sha256(raw).hexdigest(), 'receiptMtimeNs': receipt_info.st_mtime_ns,
+                              'pairIdentity': pair_identity, 'pairSha256': pair_digest, 'databaseMarkerSha256': database_marker_sha,
+                              'bundleRetirementSha256': bundle_marker_sha})
             records['manual-' + identifier] = {'receipt': receipt, 'pair': pair}
+            launched_at['manual-' + identifier] = receipt_info.st_mtime_ns
             if receipt.get('phase') != 'launched' or receipt.get('recoveryReserveCleanup') == 'held': roots.add('manual-' + identifier)
             if receipt.get('phase') in ('held', 'failed'):
                 failed.append((receipt_path.stat().st_mtime_ns, identifier))
@@ -2440,12 +2622,13 @@ def install_retention_plan(in_progress=None, retiring=None):
                 for value in (record['receipt'] if identifier.startswith('manual-') else record['journal.json'],)
                 for field in ('incomingBundle', 'previousBundle') if isinstance(value.get(field), str)]
     roots.update(retention_references(active, records, stores, payloads))
-    superseded = manifest_path.with_name(manifest_path.name + '.superseded')
-    bindings = []
-    if superseded.exists() or superseded.is_symlink():
-        value, raw, _ = bounded_native_json(superseded)
+    superseded_manifest = manifest_path.with_name(manifest_path.name + '.superseded')
+    bindings, protected_apps = [], [active.get('appPath')]
+    if superseded_manifest.exists() or superseded_manifest.is_symlink():
+        value, raw, _ = bounded_native_json(superseded_manifest)
         roots.update(retention_references(value, records, stores, payloads))
         bindings.append(hashlib.sha256(raw).hexdigest())
+        protected_apps.append(value.get('appPath'))
     for name in ('staging', 'attempt-selections'):
         reference_root = manifest_path.parent / 'jones-updates' / name
         if not reference_root.exists() and not reference_root.is_symlink(): continue
@@ -2482,14 +2665,77 @@ def install_retention_plan(in_progress=None, retiring=None):
     manual_keep = {identifier for identifier in closure(roots | set(warm_records)) if identifier.startswith('manual-')}
     warm_keep = sorted(identifier for identifier in closure(roots | manual_keep) if not identifier.startswith('manual-'))
     keep = sorted(identifier.removeprefix('manual-') for identifier in manual_keep)
+    # Recovery material (pair state and previous bundle) stays for every direct pin:
+    # the active install's own record, unresolved receipts, selections, the
+    # superseded manifest and one hop from every retained warm transaction.
+    material = set(roots)
+    for identifier, record in warm_records.items():
+        material.add(identifier)
+        material.update(retention_references(record, records, stores, payloads))
+    anchor, anchor_at = active.get('transactionId'), None
+    if isinstance(anchor, str) and anchor in records:
+        if anchor.startswith('manual-'):
+            if records[anchor]['pair'] is not None: anchor_at = launched_at[anchor]
+        elif records[anchor]['journal.json'].get('phase') == 'resumed' and 'previous-pair/pair.json' in records[anchor]:
+            anchor_at = (transactions / anchor / 'journal.json').stat().st_mtime_ns
+    def superseded(identifier):
+        # Strictly older than the intact newest rollback pair and never pinned.
+        receipt = records[identifier]['receipt']
+        return (anchor_at is not None and identifier != anchor and identifier not in material and receipt.get('phase') == 'launched'
+                and receipt.get('recoveryReserveCleanup') != 'held' and launched_at[identifier] < anchor_at)
+    for identifier in sorted(pairless):
+        if not superseded(identifier): raise RuntimeError('Completed manual receipt lacks its recovery pair; preserved.')
+    retired_bundle = {'manual-' + value['transactionId']: value['bundleRetirementSha256'] for value in snapshots}
+    claims, protected = {}, [value for value in protected_apps if isinstance(value, str)]
+    for identifier, record in records.items():
+        value = record['receipt'] if identifier.startswith('manual-') else record['journal.json']
+        for field in ('incomingBundle', 'previousBundle'):
+            if not isinstance(value.get(field), str): continue
+            if field == 'previousBundle' and identifier.startswith('manual-') and superseded(identifier):
+                if retired_bundle[identifier] is None: claims.setdefault(value[field], []).append(identifier)
+            else: protected.append(value[field])
+    app_path = active.get('appPath')
+    receipt_digests = {'manual-' + value['transactionId']: value['receiptSha256'] for value in snapshots}
+    bundle_candidates, preserved = [], []
+    for path_text, owners in sorted(claims.items()):
+        if not os.path.lexists(path_text): continue
+        identifier = owners[0]
+        try: expected = json.loads(records[identifier]['receipt'].get('originalManifest', 'null'))
+        except ValueError: expected = None
+        reason, identity, inventory = None, None, None
+        if len(owners) != 1: reason = 'shared-previous-bundle'
+        elif (not isinstance(app_path, str) or not isinstance(expected, dict) or expected.get('appPath') != app_path or not isinstance(expected.get('generation'), str)
+              or path_text != str(pathlib.Path(app_path).with_name(pathlib.Path(app_path).name + '.jones-previous-' + expected['generation']))):
+            reason = 'unbound-previous-bundle'
+        elif any(retention_overlaps(path_text, value) for value in protected): reason = 'protected-previous-bundle'
+        else:
+            try:
+                identity = retention_identity(pathlib.Path(path_text))
+                inventory = retention_bundle_inventory(pathlib.Path(path_text), identity)
+            except (OSError, RuntimeError): reason = 'unknown-previous-bundle'
+        if reason is not None:
+            preserved.append({'transactionId': identifier.removeprefix('manual-'), 'path': path_text, 'reason': reason})
+            continue
+        bundle_candidates.append({'transactionId': identifier.removeprefix('manual-'), 'path': path_text, 'identity': identity,
+                                  'bytes': inventory['bytes'], 'entries': inventory['entries'], 'receiptSha256': receipt_digests[identifier]})
+    database_candidates = []
+    for value in snapshots:
+        identifier = 'manual-' + value['transactionId']
+        pair = records[identifier]['pair']
+        if identifier not in manual_keep or pair is None or value['databaseMarkerSha256'] is not None or not superseded(identifier): continue
+        files = pair.get('files')
+        if isinstance(files, dict) and any(files.get(suffix) is True for suffix in DATABASE_SUFFIXES):
+            database_candidates.append('manual:' + value['transactionId'])
     snapshot = {'manifestSha256': hashlib.sha256(manifest_raw).hexdigest(), 'manifestIdentity': [manifest_info.st_dev, manifest_info.st_ino],
                 'settingsSha256': settings_sha, 'rootIdentity': root_identity,
                 'records': snapshots, 'bindings': bindings, 'warmRecords': warm_snapshot, 'warmKeep': warm_keep, 'keep': keep}
     return {'protocol': 1, 'operation': 'install-retention', 'mode': mode,
             'execution': 'exact-plan-approval-required' if mode == 'retire' else 'proposal-only',
             'snapshot': snapshot, 'closureGeneration': retirement_digest(snapshot),
-            'keep': sorted(keep), 'candidates': [value for value in snapshots if value['transactionId'] not in keep],
-            'externalBundles': 'held-uninventoried-consumers'}
+            'keep': sorted(keep), 'candidates': retention_candidates(snapshots, keep, bundle_candidates),
+            'rollbackAnchor': anchor if anchor_at is not None else None,
+            'bundleCandidates': bundle_candidates, 'preservedBundles': preserved, 'databaseCandidates': database_candidates,
+            'externalBundles': 'superseded-manual-previous-bundles'}
 
 def require_retention_exclusion():
     if not globals().get('retention_exclusion_held', False):
@@ -2499,8 +2745,9 @@ def require_retention_exclusion():
     if not stat.S_ISREG(current.st_mode) or current.st_uid != os.getuid() or (held.st_dev, held.st_ino) != (current.st_dev, current.st_ino):
         raise RuntimeError('Install/recovery exclusion identity changed; retention held.')
 
-def remove_retention_tree(path, identity):
+def remove_retention_tree(path, identity, links=False):
     # Descriptor-relative traversal never follows a substituted directory or link.
+    # An unswapped app copy may contain bundle links; they are unlinked, never followed.
     if retention_identity(path) != identity: raise RuntimeError('Retention candidate identity changed.')
     descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -2523,7 +2770,7 @@ def remove_retention_tree(path, identity):
                     current = os.stat(name, dir_fd=parent, follow_symlinks=False)
                     if (current.st_dev, current.st_ino) != (before.st_dev, before.st_ino): raise RuntimeError('Retention directory replaced.')
                     os.rmdir(name, dir_fd=parent)
-                elif stat.S_ISREG(before.st_mode) and before.st_nlink == 1:
+                elif (stat.S_ISREG(before.st_mode) and before.st_nlink == 1) or (links and stat.S_ISLNK(before.st_mode)):
                     os.unlink(name, dir_fd=parent)
                 else: raise RuntimeError('Retention link or special payload held.')
             os.fsync(parent)
@@ -2533,22 +2780,66 @@ def remove_retention_tree(path, identity):
         sync_parent(path)
     finally: os.close(descriptor)
 
+def retention_after_bundle(plan, candidate, marker_sha):
+    records = [dict(value, bundleRetirementSha256=marker_sha) if value['transactionId'] == candidate['transactionId'] else value
+               for value in plan['snapshot']['records']]
+    snapshot = dict(plan['snapshot'], records=records)
+    bundles = [value for value in plan['bundleCandidates'] if value != candidate]
+    return dict(plan, snapshot=snapshot, closureGeneration=retirement_digest(snapshot), bundleCandidates=bundles,
+                candidates=retention_candidates(records, plan['keep'], bundles))
+
 def apply_install_retention(plan):
     require_retention_exclusion()
     if plan.get('mode') != 'retire': raise RuntimeError('Propose mode cannot remove install material.')
     # Every candidate gets its own fresh closure/identity comparison. Publication
     # of an intent precedes effects; any failure holds instead of replaying it.
     expected = plan
-    removed = []
+    removed, bundles, reclaimed = [], [], 0
+    audit = manifest_path.parent / 'jones-install-retention'
+    manual = manifest_path.parent / 'jones-manual-installs'
+    # Superseded external bundles go first, while their receipts still bind them.
+    for candidate in plan.get('bundleCandidates', []):
+        current = install_retention_plan()
+        if current != expected or candidate not in current['bundleCandidates']:
+            raise RuntimeError('Retention closure generation or bundle candidate changed.')
+        audit.mkdir(mode=0o700, exist_ok=True)
+        retention_identity(audit)
+        marker = audit / (candidate['transactionId'] + '.previous-bundle.json')
+        directory = manual / candidate['transactionId']
+        _, receipt_raw, _ = bounded_native_json(directory / 'receipt.json')
+        if hashlib.sha256(receipt_raw).hexdigest() != candidate['receiptSha256']:
+            raise RuntimeError('Retention receipt changed before intent publication.')
+        intent = {'protocol': 1, 'status': 'intent', 'effect': 'previous-bundle', 'candidate': candidate, 'closureGeneration': current['closureGeneration']}
+        durable(marker, intent, True)
+        try:
+            if install_retention_plan((marker, intent)) != current:
+                raise RuntimeError('Retention closure changed immediately before bundle removal.')
+            path = pathlib.Path(candidate['path'])
+            if retention_bundle_inventory(path, candidate['identity']) != {'bytes': candidate['bytes'], 'entries': candidate['entries']}:
+                raise RuntimeError('Superseded bundle changed immediately before removal.')
+            remove_retention_tree(path, candidate['identity'], links=True)
+            # The receipt stays as lineage; this marker records what was reclaimed.
+            sidecar = directory / MANUAL_BUNDLE_RETIREMENT
+            durable(sidecar, {'protocol': 1, 'operation': 'install-retention', 'effect': 'previous-bundle-retired',
+                              'transactionId': candidate['transactionId'], 'path': candidate['path'], 'identity': candidate['identity'],
+                              'bytes': candidate['bytes'], 'receiptSha256': candidate['receiptSha256'],
+                              'closureGeneration': current['closureGeneration']}, True)
+            durable(marker, dict(intent, status='removed'))
+            bundles.append(candidate['transactionId'])
+            reclaimed += candidate['bytes']
+            expected = retention_after_bundle(expected, candidate, digest(sidecar))
+            if install_retention_plan() != expected: raise RuntimeError('Retention closure changed after bundle removal.')
+        except Exception:
+            durable(marker, dict(intent, status='held'))
+            raise
     for candidate in plan['candidates']:
         current = install_retention_plan()
         if current != expected or candidate not in current['candidates']:
             raise RuntimeError('Retention closure generation or candidate changed.')
-        audit = manifest_path.parent / 'jones-install-retention'
         audit.mkdir(mode=0o700, exist_ok=True)
         retention_identity(audit)
         marker = audit / (candidate['transactionId'] + '.json')
-        path = manifest_path.parent / 'jones-manual-installs' / candidate['transactionId']
+        path = manual / candidate['transactionId']
         retained_receipt, retained_raw, _ = bounded_native_json(path / 'receipt.json')
         if hashlib.sha256(retained_raw).hexdigest() != candidate['receiptSha256']:
             raise RuntimeError('Retention receipt changed before intent publication.')
@@ -2563,14 +2854,18 @@ def apply_install_retention(plan):
             remove_retention_tree(path, candidate['identity'])
             durable(marker, dict(intent, status='removed'))
             removed.append(candidate['transactionId'])
-            expected = dict(expected, candidates=[value for value in expected['candidates'] if value != candidate],
-                            snapshot=dict(expected['snapshot'], records=[value for value in expected['snapshot']['records'] if value != candidate]))
-            expected['closureGeneration'] = retirement_digest(expected['snapshot'])
-            if install_retention_plan() != expected: raise RuntimeError('Retention closure changed after removal.')
+            predicted = dict(expected, candidates=[value for value in expected['candidates'] if value != candidate],
+                             snapshot=dict(expected['snapshot'], records=[value for value in expected['snapshot']['records'] if value != candidate]))
+            predicted['closureGeneration'] = retirement_digest(predicted['snapshot'])
+            # Removing one receipt can only change what later passes may act on.
+            fresh = install_retention_plan()
+            if retention_core(fresh) != retention_core(predicted): raise RuntimeError('Retention closure changed after removal.')
+            expected = fresh
         except Exception:
             durable(marker, dict(intent, status='held'))
             raise
-    return {'protocol': 1, 'status': 'removed', 'transactions': removed}
+    return {'protocol': 1, 'operation': 'install-retention', 'status': 'removed', 'transactions': removed,
+            'bundles': bundles, 'reclaimedBundleBytes': reclaimed}
 
 def propose_install_retention():
     try:
@@ -2580,95 +2875,261 @@ def propose_install_retention():
     except Exception as error:
         return {'protocol': 1, 'operation': 'install-retention', 'status': 'held', 'reason': str(error)}
 
+def install_retention_summary():
+    # Read-only report for the install doctor; it never changes the doctor's status.
+    try: plan = install_retention_plan()
+    except Exception as error: return {'status': 'held', 'reason': str(error)[:512]}
+    pending = {'receipts': len(plan['candidates']), 'bundles': len(plan['bundleCandidates']), 'databaseSnapshots': len(plan['databaseCandidates'])}
+    return {'status': 'clean' if not any(pending.values()) else 'retirable' if plan['mode'] == 'retire' else 'proposed',
+            'mode': plan['mode'], 'rollbackAnchor': plan['rollbackAnchor'], 'pending': pending,
+            'bundleBytes': sum(value['bytes'] for value in plan['bundleCandidates']), 'preservedBundles': len(plan['preservedBundles'])}
+
 # A held receipt remains an accurate history. Only this companion, committed after
-# comparing the stopped live preimage, can classify an interrupted copy as aborted.
+# proving the pre-swap invariants, classifies an interrupted attempt as aborted.
 MANUAL_ABORT = 'aborted-before-swap.json'
 MANUAL_EVIDENCE = 'manual-settlement-proof-'
+MANUAL_PRE_SWAP = ('preparing', 'paired')
+MANUAL_ADMITTED = ('admission-intent', 'launch-intent')
+MANUAL_RECEIPT = {'protocol','operation','transactionId','phase','planSha256','originalManifest','installed','candidate',
+    'automaticContinuationRequested','stateRecovery'}
+MANUAL_PRE_SWAP_OPTIONAL = {'stoppedAt','message','storage','recoveryReserves','diagnostics','pairedState','recovery'}
+MANUAL_STATE_FILES = tuple('state.sqlite' + suffix for suffix in DATABASE_SUFFIXES) + SETTINGS
 
-def manual_check(condition):
-    if not condition: raise RuntimeError('Manual pre-swap settlement evidence changed; preserved.')
+class ManualInvariantError(RuntimeError):
+    # The reason names the invariant that failed; receipt messages stay diagnostics.
+    def __init__(self, reason):
+        self.reason = reason
+        super().__init__('Manual pre-swap settlement evidence changed; preserved.')
 
-def manual_pair_inventory(pair_path, expected, recovery, check_live):
-    pair, raw = database_read(pair_path / 'pair.json')
-    manual_check(pair.get('expected') == expected and pair.get('stateScope') == 'database-settings' and pair.get('recovery') == recovery)
-    manual_check(recovery['method'] == 'clone' and recovery['strictClone'] is True and recovery['copyFallback'] is False)
-    database = pathlib.Path(expected['databasePath'])
-    files, settings = pair['files'], pair['settings']
-    manual_check(set(files) == set(DATABASE_SUFFIXES) and files[''] is True and set(settings) == set(SETTINGS))
-    items = [('state.sqlite' + suffix, pathlib.Path(str(database) + suffix), files[suffix]) for suffix in DATABASE_SUFFIXES]
-    items += [(name, database.parent / name, settings[name]) for name in SETTINGS]
-    names = {name for name, _, present in items if present}
-    manual_check({p.name for p in pair_path.iterdir()} == names | {'pair.json'})
-    inventory, live = [], []
-    for name, original, present in items:
-        manual_check(type(present) is bool)
-        if check_live: manual_check(os.path.lexists(original) == present)
-        if not present: continue
-        target = database_file(pair_path / name)
-        inventory.append(target)
-        if check_live:
-            source = database_file(original)
-            manual_check(target['device'] == source['device'] and target['inode'] != source['inode'] and
-                         all(target[k] == source[k] for k in ('bytes', 'mtimeNs')))
-            live.append(source)
-    manual_check(sum(item['bytes'] for item in inventory) == recovery['bytes'])
-    return {'identity': retention_identity(pair_path), 'metadata': database_file(pair_path / 'pair.json'),
-            'sha256': hashlib.sha256(raw).hexdigest(), 'files': inventory}, live
+def manual_check(condition, reason='evidence-changed'):
+    if not condition: raise ManualInvariantError(reason)
 
-def manual_retained(directory, check_live=False):
+def manual_reason(error):
+    if isinstance(error, (ManualInvariantError, SelectionRefused)): return error.reason
+    if isinstance(error, KernelProcessError): return 'process-' + error.diagnostic['error']
+    if isinstance(error, FileNotFoundError): return 'evidence-missing'
+    return 'evidence-unreadable'
+
+def live_database_integrity(active):
+    # A read-only quick check; the running app may keep writing through WAL.
+    database = pathlib.Path(active['databasePath'])
+    if database.is_symlink() or not database.is_file(): return 'missing'
+    try:
+        connection = sqlite3.connect(database.as_uri() + '?mode=ro', uri=True, timeout=5)
+        try: rows = connection.execute('PRAGMA quick_check').fetchall()
+        finally: connection.close()
+    except sqlite3.Error: return 'unavailable'
+    return 'ok' if rows == [('ok',)] else 'failed'
+
+def manual_reserve_paths(directory, stable):
+    return [directory / 'recovery-journal-reserve.bin', directory / 'recovery-reserve.bin',
+            stable.parent / ('.jones-recovery-reserve-' + directory.name)]
+
+def manual_recorded_reserves(directory, receipt, stable):
+    # Reserves exist only as the receipt recorded them. They hold capacity, never
+    # state, and are released only as the exact recorded inode.
+    paths = manual_reserve_paths(directory, stable)
+    if 'recoveryReserves' not in receipt:
+        manual_check(not any(os.path.lexists(path) for path in paths), 'reserve-changed')
+        return []
+    reserves = receipt['recoveryReserves']
+    manual_check(isinstance(reserves, list) and len(reserves) in (2, 3) and 'storage' in receipt and receipt['stateRecovery'] == 'clone-required', 'receipt-unknown')
+    for reserve, path, purpose in zip(reserves, paths, ('journal', 'recovery', 'recovery')):
+        manual_check(isinstance(reserve, dict) and set(reserve) == {'path', 'bytes', 'device', 'inode', 'purpose'}
+                     and reserve['path'] == str(path) and reserve['purpose'] == purpose and type(reserve['bytes']) is int
+                     and reserve['bytes'] > 0 and all(isinstance(reserve[key], str) and reserve[key].isdigit() for key in ('device', 'inode')), 'receipt-unknown')
+    if len(reserves) < 3: manual_check(not os.path.lexists(paths[2]), 'reserve-changed')
+    return reserves
+
+def manual_reserve_present(reserve, committed):
+    # Before the abort marker commits, every recovery reserve must still be the
+    # exact allocated inode; the failure handler releases only the journal reserve.
+    # Afterwards an absent reserve is a completed release.
+    path = pathlib.Path(reserve['path'])
+    if not os.path.lexists(path):
+        manual_check(committed or reserve.get('purpose') == 'journal', 'reserve-changed')
+        return False
+    info = path.lstat()
+    manual_check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid() and str(info.st_dev) == reserve['device']
+                 and str(info.st_ino) == reserve['inode'] and info.st_size == reserve['bytes'], 'reserve-changed')
+    return True
+
+def manual_pair_record(directory, expected, receipt, stopped):
+    # A failure while pairing may leave a partial pair; a recorded pair is whole.
+    # Either is a copy of state that the candidate never used.
+    pair = directory / 'previous-pair'
+    if not os.path.lexists(pair):
+        manual_check(stopped == 'preparing', 'pair-inventory-changed')
+        return None
+    identity = retention_identity(pair)
+    names = {path.name for path in pair.iterdir()}
+    manual_check(names <= set(MANUAL_STATE_FILES) | {'pair.json'}, 'pair-inventory-changed')
+    metadata = pair_sha = None
+    if 'pair.json' in names:
+        value, raw = database_read(pair / 'pair.json')
+        files, settings = value.get('files'), value.get('settings')
+        manual_check(value.get('expected') == expected and value.get('stateScope') == 'database-settings' and isinstance(files, dict)
+                     and set(files) == set(DATABASE_SUFFIXES) and isinstance(settings, dict) and set(settings) == set(SETTINGS)
+                     and all(type(flag) is bool for flag in list(files.values()) + list(settings.values())), 'pair-inventory-changed')
+        advertised = {'state.sqlite' + suffix for suffix in DATABASE_SUFFIXES if files[suffix]} | {name for name in SETTINGS if settings[name]}
+        manual_check(names == advertised | {'pair.json'}, 'pair-inventory-changed')
+        if 'recovery' in receipt: manual_check(value.get('recovery') == receipt['recovery'], 'pair-inventory-changed')
+        metadata, pair_sha = database_file(pair / 'pair.json'), hashlib.sha256(raw).hexdigest()
+    else: manual_check(stopped == 'preparing', 'pair-inventory-changed')
+    files = [database_file(pair / name) for name in sorted(names - {'pair.json'})]
+    if metadata is not None and 'recovery' in value:
+        manual_check(sum(item['bytes'] for item in files) == value['recovery'].get('bytes'), 'pair-inventory-changed')
+    return {'identity': identity, 'metadata': metadata, 'sha256': pair_sha, 'files': files}
+
+def manual_incoming_path(stable, identifier):
+    return stable.with_name(stable.name + '.jones-incoming-' + identifier)
+
+def manual_incoming_record(stable, identifier, stopped):
+    # An unswapped candidate copy: absent, partial or complete, never installed.
+    incoming = manual_incoming_path(stable, identifier)
+    if not os.path.lexists(incoming): return None
+    manual_check(stopped == 'paired', 'incoming-changed')
+    identity = retention_identity(incoming)
+    manual_check(incoming.lstat().st_dev == stable.parent.lstat().st_dev, 'incoming-changed')
+    try: content = app_digest(incoming, opaque_profile=True)
+    except (OSError, RuntimeError) as error: raise ManualInvariantError('incoming-changed') from error
+    return {'identity': identity, 'digest': content}
+
+def manual_pre_swap_retained(directory):
     identity = retention_identity(directory)
-    manual_check(stat.S_IMODE(directory.stat().st_mode) == 0o700)
+    manual_check(stat.S_IMODE(directory.stat().st_mode) == 0o700, 'transaction-directory-changed')
     witnesses = [p for p in directory.iterdir() if p.name.startswith(MANUAL_EVIDENCE)]
-    manual_check(len(witnesses) <= 1 and all(p.suffix == '.json' and database_hex(p.stem[len(MANUAL_EVIDENCE):]) for p in witnesses))
-    manual_check(not {p.name for p in directory.iterdir()} - (
-        {'receipt.json', 'previous-pair', 'recovery-reserve.bin', MANUAL_ABORT} | {p.name for p in witnesses}))
+    manual_check(len(witnesses) <= 1 and all(p.suffix == '.json' and database_hex(p.stem[len(MANUAL_EVIDENCE):]) for p in witnesses), 'witness-unknown')
     receipt, raw = database_read(directory / 'receipt.json')
-    manual_check(set(receipt) == {'protocol','operation','transactionId','phase','stoppedAt','message','planSha256',
-        'originalManifest','installed','candidate','automaticContinuationRequested','stateRecovery','pairedState','recovery','recoveryReserves','storage'})
+    phase = receipt.get('phase')
+    stopped = receipt.get('stoppedAt') if phase == 'held' else phase
+    manual_check(stopped in MANUAL_PRE_SWAP, 'mid-swap' if stopped in ('swap-intent', 'swapped') else 'not-pre-swap')
+    manual_check(MANUAL_RECEIPT <= set(receipt) <= MANUAL_RECEIPT | MANUAL_PRE_SWAP_OPTIONAL, 'receipt-unknown')
     manual_check(receipt['protocol'] == 1 and receipt['operation'] == 'manual-install' and receipt['transactionId'] == directory.name
-        and receipt['phase'] == 'held' and receipt['stoppedAt'] == 'paired' and receipt['stateRecovery'] == 'clone-required'
-        and receipt['automaticContinuationRequested'] is False and receipt['message'] == 'Staged app integrity changed during bundle preparation.')
+        and receipt['automaticContinuationRequested'] is False and receipt['stateRecovery'] in ('clone-required', 'clone-or-copy')
+        and database_hex(receipt['planSha256']), 'receipt-unknown')
+    # A held receipt keeps its message as a diagnostic. An interrupted receipt
+    # (no failure record, observed under the exclusion) has neither field.
+    if phase == 'held': manual_check(isinstance(receipt.get('message'), str), 'receipt-unknown')
+    else: manual_check('stoppedAt' not in receipt and 'message' not in receipt, 'receipt-unknown')
+    if stopped == 'paired': manual_check(receipt.get('pairedState') == str(directory / 'previous-pair'), 'receipt-unknown')
+    else: manual_check('pairedState' not in receipt and 'recovery' not in receipt, 'receipt-unknown')
     expected = json.loads(receipt['originalManifest'])
-    manual_check(receipt['installed'] == expected and receipt['pairedState'] == str(directory / 'previous-pair'))
+    manual_check(isinstance(expected, dict) and receipt['installed'] == expected, 'receipt-unknown')
     database_binding(expected)
     stable = pathlib.Path(expected['appPath'])
-    incoming = stable.with_name(stable.name + '.jones-incoming-' + directory.name)
-    pair, live = manual_pair_inventory(directory / 'previous-pair', expected, receipt['recovery'], check_live)
-    reserves = receipt['recoveryReserves']
-    # Only the same-volume clone case: the failure released its journal reserve.
-    manual_check(len(reserves) == 2 and [item['purpose'] for item in reserves] == ['journal','recovery']
-        and reserves[0]['path'] == str(directory / 'recovery-journal-reserve.bin')
-        and stable.parent.stat().st_dev == directory.stat().st_dev)
-    reserve = database_file(directory / 'recovery-reserve.bin')
-    manual_check(reserves[1] == dict({k: reserve[k] for k in ('device','inode','bytes')},
-                                      path=str(directory / 'recovery-reserve.bin'), purpose='recovery'))
-    retained = {'transactionId': directory.name, 'directoryIdentity': identity, 'receipt': database_file(directory / 'receipt.json'),
-        'receiptSha256': hashlib.sha256(raw).hexdigest(), 'pair': pair, 'reserve': reserve,
-        'incomingIdentity': retention_identity(incoming), 'incomingDigest': app_digest(incoming)}
-    return receipt, retained, live
+    reserves = manual_recorded_reserves(directory, receipt, stable)
+    for reserve in reserves: manual_reserve_present(reserve, False)
+    pair = manual_pair_record(directory, expected, receipt, stopped)
+    incoming = manual_incoming_record(stable, directory.name, stopped)
+    allowed = {'receipt.json'} | {p.name for p in witnesses} | ({'previous-pair'} if pair is not None else set())
+    allowed |= {pathlib.Path(reserve['path']).name for reserve in reserves if pathlib.Path(reserve['path']).parent == directory}
+    manual_check(not {p.name for p in directory.iterdir()} - allowed, 'unknown-file')
+    return receipt, {'transactionId': directory.name, 'stoppedAt': stopped, 'directoryIdentity': identity,
+            'receipt': database_file(directory / 'receipt.json'), 'receiptSha256': hashlib.sha256(raw).hexdigest(),
+            'reserves': reserves, 'pair': pair, 'incoming': incoming}
+
+def manual_live_unchanged(receipt, expected):
+    # No swap occurred: the active record, the installed bundle and the retained
+    # generation slot are exactly the pre-attempt state, so the candidate never ran.
+    active, manifest_raw = database_read(manifest_path)
+    manual_check(manifest_raw == receipt['originalManifest'].encode() and active == expected, 'manifest-changed')
+    manual_check(not os.path.lexists(manifest_path.parent / 'jones-maintenance'), 'maintenance-pending')
+    stable = pathlib.Path(expected['appPath'])
+    manual_check(not os.path.lexists(stable.with_name(stable.name + '.jones-previous-' + expected['generation'])), 'previous-bundle-present')
+    try:
+        bundle_identity(expected)
+        installed = app_digest(stable)
+    except (OSError, RuntimeError, KeyError, ValueError) as error: raise ManualInvariantError('installed-app-changed') from error
+    manual_check(installed == expected.get('appDigest'), 'installed-app-changed')
+    return manifest_raw
 
 def manual_request(receipt, raw):
     request = json.loads(raw)
     manual_check(hashlib.sha256(raw).hexdigest() == receipt['planSha256'] and request['protocol'] == 1
-        and request['restart'] == 'ordinary' and request.get('stateRecovery') == 'clone-required'
+        and request['restart'] == 'ordinary'
+        and (request.get('stateRecovery') == 'clone-required' if receipt['stateRecovery'] == 'clone-required' else 'stateRecovery' not in request)
         and request['expectedManifestSha256'] == hashlib.sha256(receipt['originalManifest'].encode()).hexdigest()
         and request['installed'] == receipt['installed'] and request['candidate'] == receipt['candidate']
-        and valid_kernel_processes(request['processes']) and all(p['executable'] == request['installed']['executablePath'] for p in request['processes']))
+        and valid_kernel_processes(request['processes']) and all(p['executable'] == request['installed']['executablePath'] for p in request['processes']), 'plan-mismatch')
     return request
+
+def manual_abort_proof(directory, request_raw=None, request_file=None):
+    # The read-only abort-clean classification. The original plan, when given,
+    # also binds its captured writers, which must be gone. Without it, a held
+    # receipt alone proves no swap: its phase is recorded before each swap step.
+    receipt, retained = manual_pre_swap_retained(directory)
+    expected = json.loads(receipt['originalManifest'])
+    manifest_raw = manual_live_unchanged(receipt, expected)
+    stable = pathlib.Path(expected['appPath'])
+    proof = {'retained': retained, 'manifest': database_file(manifest_path), 'stableIdentity': retention_identity(stable)}
+    if request_raw is not None:
+        request = manual_request(receipt, request_raw)
+        manual_check(not any(alive(process) for process in request['processes']), 'captured-writer-alive')
+        proof.update(requestRaw=request_raw.decode(), requestFile=request_file)
+    else: proof['requestSha256'] = receipt['planSha256']
+    if retained['pair'] is not None:
+        # Releasing a pair is irreversible; the live database must stand alone.
+        integrity = live_database_integrity(expected)
+        manual_check(integrity == 'ok', 'database-integrity-' + integrity)
+    manual_check(database_read(manifest_path)[1] == manifest_raw and manual_pre_swap_retained(directory)[1] == retained)
+    return proof
+
+def manual_abort_reserves(directory, retained):
+    # Normalize current and earlier proof shapes to exact reserve identities.
+    if 'reserves' in retained: return retained['reserves']
+    reserve = retained.get('reserve')
+    if reserve is None: return []
+    return [{'path': str(directory / reserve['name']), 'bytes': reserve['bytes'], 'device': reserve['device'], 'inode': reserve['inode'], 'purpose': 'recovery'}]
+
+def manual_abort_remaining(directory, stable, retained):
+    # After commit, each artifact is absent (released) or still its recorded identity.
+    remaining = []
+    for reserve in manual_abort_reserves(directory, retained):
+        if manual_reserve_present(reserve, True): remaining.append(('reserve', reserve))
+    pair, pair_path = retained.get('pair'), directory / 'previous-pair'
+    if pair is None: manual_check(not os.path.lexists(pair_path), 'pair-inventory-changed')
+    elif os.path.lexists(pair_path):
+        manual_check(retention_identity(pair_path) == pair['identity'], 'pair-inventory-changed')
+        recorded = {item['name']: item for item in pair['files'] + ([pair['metadata']] if pair.get('metadata') else [])}
+        names = {path.name for path in pair_path.iterdir()}
+        manual_check(names <= set(recorded) and all(database_file(pair_path / name) == recorded[name] for name in names), 'pair-inventory-changed')
+        remaining.append(('pair', pair))
+    incoming = manual_incoming_path(stable, directory.name)
+    identity = (retained.get('incoming') or {}).get('identity') if 'incoming' in retained else retained.get('incomingIdentity')
+    if identity is None: manual_check(not os.path.lexists(incoming), 'incoming-changed')
+    elif os.path.lexists(incoming):
+        manual_check(retention_identity(incoming) == identity, 'incoming-changed')
+        remaining.append(('incoming', identity))
+    return remaining
 
 def manual_abort_record(directory):
     # An exclusive hard link is the commit point. Both names remain as evidence.
     # A lone evidence file, including a short write after a crash, never admits an install.
-    receipt, retained, _ = manual_retained(directory)
+    manual_check(stat.S_IMODE(directory.stat().st_mode) == 0o700, 'transaction-directory-changed')
     value, raw, info = bounded_native_json(directory / MANUAL_ABORT)
-    manual_check(database_hex(value.get('proofSha256')))
-    witness = (directory / (MANUAL_EVIDENCE + value['proofSha256'] + '.json')).lstat()
+    manual_check(database_hex(value.get('proofSha256')), 'witness-unknown')
+    witness_name = MANUAL_EVIDENCE + value['proofSha256'] + '.json'
+    witness = (directory / witness_name).lstat()
     manual_check(stat.S_ISREG(witness.st_mode) and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 2 and
-                 (info.st_dev, info.st_ino) == (witness.st_dev, witness.st_ino))
+                 (info.st_dev, info.st_ino) == (witness.st_dev, witness.st_ino), 'witness-unknown')
     proof = value['proof']
     manual_check(value == {'protocol': 1, 'status': 'aborted-before-swap', 'proofSha256': retirement_digest(proof), 'proof': proof}
-        and raw == database_canon(value) and proof['retained'] == retained)
-    manual_request(receipt, proof['requestRaw'].encode())
+        and raw == database_canon(value), 'witness-unknown')
+    retained = proof['retained']
+    receipt, receipt_raw = database_read(directory / 'receipt.json')
+    phase = receipt.get('phase')
+    manual_check(retention_identity(directory) == retained['directoryIdentity'] and database_file(directory / 'receipt.json') == retained['receipt']
+        and hashlib.sha256(receipt_raw).hexdigest() == retained['receiptSha256'] and retained['transactionId'] == directory.name
+        and (receipt.get('stoppedAt') if phase == 'held' else phase) == retained.get('stoppedAt', 'paired'), 'receipt-unknown')
+    if 'requestRaw' in proof: manual_request(receipt, proof['requestRaw'].encode())
+    else: manual_check(proof.get('requestSha256') == receipt['planSha256'], 'plan-mismatch')
+    stable = pathlib.Path(json.loads(receipt['originalManifest'])['appPath'])
+    reserves = manual_abort_reserves(directory, retained)
+    allowed = {'receipt.json', MANUAL_ABORT, witness_name} | ({'previous-pair'} if retained.get('pair') is not None else set())
+    allowed |= {pathlib.Path(reserve['path']).name for reserve in reserves if pathlib.Path(reserve['path']).parent == directory}
+    manual_check(not {p.name for p in directory.iterdir()} - allowed, 'unknown-file')
+    manual_abort_remaining(directory, stable, retained)
     return value
 
 def manual_aborted_before_swap(directory):
@@ -2683,17 +3144,68 @@ def publish_manual_abort(directory, record):
     with os.fdopen(fd, 'r+b') as stream:
         info = os.fstat(fd)
         manual_check(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1 and
-                     stat.S_IMODE(info.st_mode) == 0o600 and info.st_size <= len(raw) and os.path.samestat(info, evidence.lstat()))
+                     stat.S_IMODE(info.st_mode) == 0o600 and info.st_size <= len(raw) and os.path.samestat(info, evidence.lstat()), 'witness-unknown')
         prefix = stream.read(len(raw) + 1)
-        manual_check(raw.startswith(prefix))
+        manual_check(raw.startswith(prefix), 'witness-unknown')
         stream.write(raw[len(prefix):]); stream.flush(); os.fsync(fd)
-        manual_check(os.path.samestat(os.fstat(fd), evidence.lstat()))
+        manual_check(os.path.samestat(os.fstat(fd), evidence.lstat()), 'witness-unknown')
         os.link(evidence, marker, follow_symlinks=False)
     sync_parent(marker)
 
+def manual_proof_record(directory, proof, replace_stale=False):
+    sha = retirement_digest(proof)
+    record = {'protocol': 1, 'status': 'aborted-before-swap', 'proofSha256': sha, 'proof': proof}
+    evidence = directory / (MANUAL_EVIDENCE + sha + '.json')
+    for partial in directory.glob(MANUAL_EVIDENCE + '*'):
+        if partial != evidence and replace_stale:
+            # Uncommitted evidence of an interrupted settlement admits nothing.
+            info = partial.lstat()
+            manual_check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == os.getuid(), 'witness-unknown')
+            partial.unlink()
+            sync_parent(partial)
+            continue
+        manual_check(partial == evidence, 'witness-unknown')
+        metadata = database_file(partial)
+        expected_bytes = database_canon(record)
+        manual_check(metadata['bytes'] <= len(expected_bytes) and expected_bytes.startswith(partial.read_bytes()), 'witness-unknown')
+    return sha, record
+
+def manual_release_abort(directory, record):
+    # Release only after the marker commits, and only each exact recorded identity:
+    # capacity reserves, the unswapped candidate copy, then the stale state pair.
+    # The receipt and both commit names remain as the audit record.
+    retained = record['proof']['retained']
+    receipt, _ = database_read(directory / 'receipt.json')
+    stable = pathlib.Path(json.loads(receipt['originalManifest'])['appPath'])
+    for kind, item in manual_abort_remaining(directory, stable, retained):
+        if kind == 'reserve': release_recovery_reserve([dict(item)])
+        elif kind == 'incoming': remove_retention_tree(manual_incoming_path(stable, directory.name), item, links=True)
+        else:
+            pair_path = directory / 'previous-pair'
+            files = item['files'] + ([item['metadata']] if item.get('metadata') else [])
+            for target in files:
+                if os.path.lexists(pair_path / target['name']): database_unlink(pair_path, item['identity'], target)
+            manual_check(retention_identity(pair_path) == item['identity'] and not any(pair_path.iterdir()), 'pair-inventory-changed')
+            pair_path.rmdir()
+            sync_parent(pair_path)
+    manual_check(not manual_abort_remaining(directory, stable, retained))
+    return {'proofSha256': record['proofSha256'], 'transactionId': retained['transactionId'], 'recoveryReserves': 'released', 'stateArtifacts': 'released'}
+
+def manual_settle_abort(directory, origin):
+    # Planless settlement for the install doctor and the next manual preflight:
+    # the proof binds the receipt's plan digest and the current invariants.
+    require_retention_exclusion()
+    if os.path.lexists(directory / MANUAL_ABORT): record = manual_abort_record(directory)
+    else:
+        proof = dict(manual_abort_proof(directory), settledBy=origin)
+        _, record = manual_proof_record(directory, proof, replace_stale=True)
+        publish_manual_abort(directory, record)
+        manual_check(manual_abort_record(directory) == record)
+    return dict(manual_release_abort(directory, record), status='settled')
+
 def manual_settlement(identifier, plan_path, expected_proof=None):
     require_retention_exclusion()
-    manual_check(database_hex(identifier))
+    manual_check(database_hex(identifier), 'invalid-transaction')
     root = manifest_path.parent / 'jones-manual-installs'
     retention_identity(root)
     directory = root / identifier
@@ -2702,57 +3214,315 @@ def manual_settlement(identifier, plan_path, expected_proof=None):
     request_file = database_file(pathlib.Path(plan_path))
     if os.path.lexists(directory / MANUAL_ABORT):
         record = manual_abort_record(directory)
-        manual_check(record['proof']['requestRaw'] == raw.decode() and record['proof']['requestFile'] == request_file
-                     and (expected_proof is None or expected_proof == record['proofSha256']))
-        if expected_proof is not None: sync_parent(directory / MANUAL_ABORT)
+        proof = record['proof']
+        if 'requestRaw' in proof: manual_check(proof['requestRaw'] == raw.decode() and proof.get('requestFile') == request_file, 'plan-mismatch')
+        # A planless (doctor or preflight) settlement still names the original plan by digest.
+        else: manual_request(database_read(directory / 'receipt.json')[0], raw)
+        manual_check(expected_proof is None or expected_proof == record['proofSha256'], 'stale-proof')
+        if expected_proof is not None:
+            sync_parent(directory / MANUAL_ABORT)
+            # Finish a release interrupted after the commit link.
+            return dict(manual_release_abort(directory, record), status='settled')
         return {'status': 'settled', 'proofSha256': record['proofSha256'], 'transactionId': identifier}
     receipt = database_read(directory / 'receipt.json')[0]
     request = manual_request(receipt, raw)
     active, manifest_raw = database_read(manifest_path)
-    manual_check(manifest_raw == receipt['originalManifest'].encode() and active == request['installed'] and
-                 not os.path.lexists(manifest_path.parent / 'jones-maintenance'))
+    manual_check(manifest_raw == receipt['originalManifest'].encode() and active == request['installed'], 'manifest-changed')
+    manual_check(not os.path.lexists(manifest_path.parent / 'jones-maintenance'), 'maintenance-pending')
     inspect_selection_transactions(active)
-    prove_quiescence(active)
-    writers = acquire_writer_exclusion(active, initialize=False)
+    proof = manual_abort_proof(directory, raw, request_file)
+    sha, record = manual_proof_record(directory, proof)
+    if expected_proof is None:
+        return {'status': 'ready', 'proofSha256': sha, 'transactionId': identifier, 'stoppedAt': proof['retained']['stoppedAt']}
+    manual_check(expected_proof == sha, 'stale-proof')
+    publish_manual_abort(directory, record)
+    manual_check(manual_abort_record(directory) == record)
+    return dict(manual_release_abort(directory, record), status='settled')
+
+def manual_rollback_pair(directory, expected):
+    # The last verified rollback pair is never released by a roll-forward.
+    pair = directory / 'previous-pair'
+    value, _ = database_read(pair / 'pair.json')
+    files, settings = value.get('files'), value.get('settings')
+    manual_check(value.get('expected') == expected and value.get('stateScope') == 'database-settings' and isinstance(files, dict)
+                 and set(files) == set(DATABASE_SUFFIXES) and isinstance(settings, dict) and set(settings) == set(SETTINGS), 'rollback-pair-missing')
+    if os.path.lexists(pair / DATABASE_RETIREMENT_MARKER): return
+    advertised = {'state.sqlite' + suffix for suffix in DATABASE_SUFFIXES if files[suffix] is True} | {name for name in SETTINGS if settings[name] is True}
+    manual_check({path.name for path in pair.iterdir()} == advertised | {'pair.json'}, 'rollback-pair-missing')
+    for name in advertised: database_file(pair / name)
+
+def manual_forward_proof(directory):
+    # Roll-forward: the admitted target is live and verified. Only recorded
+    # capacity reserves remain to release; the rollback pair is kept.
+    receipt, raw = database_read(directory / 'receipt.json')
+    manual_check(receipt.get('protocol') == 1 and receipt.get('operation') == 'manual-install' and receipt.get('transactionId') == directory.name, 'receipt-unknown')
+    phase = receipt.get('phase')
+    stopped = receipt.get('stoppedAt') if phase == 'held' else phase
+    manual_check(not os.path.lexists(directory / MANUAL_ABORT) and not any(directory.glob(MANUAL_EVIDENCE + '*')), 'witness-unknown')
+    expected = json.loads(receipt['originalManifest'])
+    database_binding(expected)
+    stable = pathlib.Path(expected['appPath'])
+    reserves = manual_recorded_reserves(directory, receipt, stable)
+    target = receipt.get('nextActive')
+    manual_check(isinstance(target, dict) and target.get('transactionId') == 'manual-' + directory.name, 'receipt-unknown')
+    active, _ = database_read(manifest_path)
+    manual_check(not os.path.lexists(manifest_path.parent / 'jones-maintenance'), 'maintenance-pending')
+    if phase == 'launched':
+        manual_check(receipt.get('recoveryReserveCleanup') == 'held', 'receipt-unknown')
+        current = active == target
+    else:
+        manual_check(stopped in MANUAL_ADMITTED, 'mid-swap' if stopped in ('swap-intent', 'swapped') else 'not-admitted')
+        # Neither generation verifies unless the admitted record is the active one.
+        manual_check(active == target, 'admission-unproved')
+        current = True
+    if current:
+        manual_rollback_pair(directory, expected)
+        previous = stable.with_name(stable.name + '.jones-previous-' + expected['generation'])
+        try:
+            bundle_identity(target)
+            manual_check(app_digest(stable) == target['appDigest'], 'installed-app-changed')
+            manual_check(previous.is_dir() and not previous.is_symlink() and app_digest(previous) == expected.get('appDigest'), 'rollback-bundle-changed')
+        except (OSError, KeyError, ValueError) as error: raise ManualInvariantError('installed-app-changed') from error
+        except ManualInvariantError: raise
+        except RuntimeError as error: raise ManualInvariantError('installed-app-changed') from error
+    integrity = live_database_integrity(active)
+    manual_check(integrity == 'ok', 'database-integrity-' + integrity)
+    present = [reserve for reserve in reserves if manual_reserve_present(reserve, True)]
+    return receipt, raw, stopped, present
+
+def manual_roll_forward(directory):
+    require_retention_exclusion()
+    receipt, raw, stopped, present = manual_forward_proof(directory)
+    manual_check(database_read(directory / 'receipt.json')[1] == raw)
+    release_recovery_reserve(present)
+    if receipt['phase'] == 'launched': updated = dict(receipt, recoveryReserveCleanup='released')
+    else:
+        updated = dict(receipt, phase='launched', rolledForwardFrom=stopped)
+        if 'recoveryReserves' in receipt: updated['recoveryReserveCleanup'] = 'released'
+    durable(directory / 'receipt.json', updated)
+    return {'status': 'rolled-forward', 'transactionId': directory.name, 'from': stopped, 'recoveryReserves': 'released'}
+
+def manual_settled(directory, cleanup_held_ok=False):
+    # Shared admission predicate: settled aborts and completed launches only.
+    if os.path.lexists(directory / MANUAL_ABORT): return manual_aborted_before_swap(directory)
+    receipt, _ = database_read(directory / 'receipt.json')
+    if receipt.get('protocol') != 1 or receipt.get('operation') != 'manual-install' or receipt.get('transactionId') != directory.name: return False
+    return receipt.get('phase') == 'launched' and (cleanup_held_ok or receipt.get('recoveryReserveCleanup') != 'held')
+
+def manual_classify(directory, deep=True):
+    # Read-only. Class: clean, settled, abort-clean, roll-forward or hold.
+    result = {'store': 'manual', 'transactionId': directory.name}
     try:
-        prove_quiescence(active)
-        receipt, retained, live = manual_retained(directory, check_live=True)
-        manual_check(manual_request(receipt, raw) == request and database_read(manifest_path)[1] == manifest_raw)
-        stable, candidate = pathlib.Path(active['appPath']), request['candidate']
-        previous = stable.with_name(stable.name + '.jones-previous-' + active['generation'])
-        manual_check(not os.path.lexists(previous))
-        for bundle, installed in ((active,True),(candidate,False)):
-            bundle_identity(bundle, stable=installed)
-            manual_check(app_digest(bundle['appPath']) == bundle['appDigest'])
-        manual_check(digest(request['artifact']['path']) == request['artifact']['sha256'])
-        incoming = stable.with_name(stable.name + '.jones-incoming-' + identifier)
-        manual_check(retained['incomingDigest'] != candidate['appDigest'] and
-                     app_digest(incoming, original_directories=pathlib.Path(candidate['appPath'])) == candidate['appDigest'])
-        for process in request['processes']:
-            try: kernel_process_identity(process['pid'])
-            except KernelProcessError as error:
-                if error.diagnostic['error'] == 'process-exited': continue
-                raise
-            raise RuntimeError('Manual process still exists; settlement held.')
-        proof = {'retained': retained, 'requestRaw': raw.decode(), 'requestFile': request_file, 'liveFiles': live,
-                 'manifest': database_file(manifest_path), 'stableIdentity': retention_identity(stable),
-                 'candidateIdentity': retention_identity(pathlib.Path(candidate['appPath']))}
-        sha = retirement_digest(proof)
-        record = {'protocol': 1, 'status': 'aborted-before-swap', 'proofSha256': sha, 'proof': proof}
-        evidence = directory / (MANUAL_EVIDENCE + sha + '.json')
-        for partial in directory.glob(MANUAL_EVIDENCE + '*'):
-            manual_check(partial == evidence)
-            metadata = database_file(partial)
-            expected_bytes = database_canon(record)
-            manual_check(metadata['bytes'] <= len(expected_bytes) and expected_bytes.startswith(partial.read_bytes()))
-        if expected_proof is not None:
-            manual_check(expected_proof == sha)
-            publish_manual_abort(directory, record)
-            manual_check(manual_abort_record(directory) == record)
-        return {'status': 'ready' if expected_proof is None else 'settled', 'proofSha256': sha, 'transactionId': identifier}
-    finally: release_writer_exclusion(writers)
+        manual_check(database_hex(directory.name), 'unknown-entry')
+        retention_identity(directory)
+        receipt, _ = database_read(directory / 'receipt.json')
+        manual_check(receipt.get('protocol') == 1 and receipt.get('operation') == 'manual-install' and receipt.get('transactionId') == directory.name, 'receipt-unknown')
+        phase = receipt.get('phase')
+        stopped = receipt.get('stoppedAt') if phase == 'held' else phase
+        result.update(phase=phase, stoppedAt=stopped)
+        if isinstance(receipt.get('message'), str): result['diagnostic'] = receipt['message'][:512]
+        if os.path.lexists(directory / MANUAL_ABORT):
+            record = manual_abort_record(directory)
+            stable = pathlib.Path(json.loads(receipt['originalManifest'])['appPath'])
+            remaining = manual_abort_remaining(directory, stable, record['proof']['retained'])
+            result['proofSha256'] = record['proofSha256']
+            if remaining: return dict(result, **{'class': 'abort-clean', 'reason': 'release-pending'})
+            return dict(result, **{'class': 'settled', 'reason': 'aborted-before-swap'})
+        if phase == 'launched' and receipt.get('recoveryReserveCleanup') != 'held':
+            return dict(result, **{'class': 'clean', 'reason': 'launched'})
+        if not deep: return dict(result, **{'class': 'unsettled'})
+        if stopped in MANUAL_PRE_SWAP:
+            manual_abort_proof(directory)
+            return dict(result, **{'class': 'abort-clean', 'reason': 'pre-swap-invariants-proved'})
+        if phase == 'launched' or stopped in MANUAL_ADMITTED:
+            manual_forward_proof(directory)
+            return dict(result, **{'class': 'roll-forward', 'reason': 'admitted-target-verified'})
+        return dict(result, **{'class': 'hold', 'reason': 'mid-swap' if stopped in ('swap-intent', 'swapped') else 'unknown-phase'})
+    except Exception as error:
+        return dict(result, **{'class': 'hold', 'reason': manual_reason(error)})
+
+def warm_forward_proof(transaction, journal, intent):
+    reserves = journal.get('recoveryReserves', [])
+    stable = pathlib.Path(intent['expected']['appPath'])
+    paths = [str(transaction / 'recovery-journal-reserve.bin'), str(transaction / 'recovery-reserve.bin'),
+             str(stable.parent / ('.jones-recovery-reserve-' + transaction.name))]
+    manual_check(isinstance(reserves, list) and len(reserves) <= 3 and all(isinstance(reserve, dict) and reserve.get('path') in paths
+        and all(isinstance(reserve.get(key), str) for key in ('device', 'inode')) and type(reserve.get('bytes')) is int for reserve in reserves), 'reserve-changed')
+    active, _ = database_read(manifest_path)
+    manual_check(not os.path.lexists(manifest_path.parent / 'jones-maintenance'), 'maintenance-pending')
+    if active.get('transactionId') == transaction.name:
+        staged = intent['staged']
+        try:
+            bundle_identity(active)
+            manual_check(active.get('appDigest') == staged['appDigest'] and app_digest(stable) == staged['appDigest'], 'installed-app-changed')
+        except ManualInvariantError: raise
+        except (OSError, RuntimeError, KeyError, ValueError) as error: raise ManualInvariantError('installed-app-changed') from error
+    integrity = live_database_integrity(active)
+    manual_check(integrity == 'ok', 'database-integrity-' + integrity)
+    return [reserve for reserve in reserves if manual_reserve_present(dict(reserve, purpose='recovery'), True)]
+
+def warm_classify(transaction):
+    result = {'store': 'warm', 'transactionId': transaction.name}
+    try:
+        manual_check(database_hex(transaction.name) and not transaction.is_symlink(), 'unknown-entry')
+        retention_identity(transaction)
+        journal_path, intent_path = transaction / 'journal.json', transaction / 'intent.json'
+        if not os.path.lexists(journal_path):
+            if os.path.lexists(intent_path): return dict(result, **{'class': 'hold', 'reason': 'activation-pending'})
+            return dict(result, **{'class': 'in-progress', 'reason': 'preparation' if next(transaction.iterdir(), None) is not None else 'empty'})
+        journal, _ = database_read(journal_path)
+        intent, _ = database_read(intent_path)
+        manual_check(journal.get('intent') == intent and intent.get('transactionId') == transaction.name, 'journal-unknown')
+        phase = journal.get('phase')
+        result['phase'] = phase
+        if isinstance(journal.get('message'), str): result['diagnostic'] = journal['message'][:512]
+        if any(key in intent for key in ('kind', 'maintenanceGeneration', 'handoffSha256', 'stateTransaction')):
+            return dict(result, **{'class': 'hold', 'reason': 'cold-or-unknown-transaction'})
+        if phase in ('resumed', 'rolled-back') and journal.get('recoveryReserveCleanup') != 'held':
+            if os.path.lexists(transaction / 'retirement-intent.json') and not os.path.lexists(transaction / 'retirement-receipt.json'):
+                return dict(result, **{'class': 'hold', 'reason': 'retirement-pending'})
+            return dict(result, **{'class': 'clean', 'reason': phase})
+        if phase == 'resumed':
+            warm_forward_proof(transaction, journal, intent)
+            return dict(result, **{'class': 'roll-forward', 'reason': 'resumed-target-verified'})
+        return dict(result, **{'class': 'hold', 'reason': 'activation-' + str(phase)})
+    except Exception as error:
+        return dict(result, **{'class': 'hold', 'reason': manual_reason(error)})
+
+def warm_roll_forward(transaction):
+    require_retention_exclusion()
+    journal, raw = database_read(transaction / 'journal.json')
+    intent, _ = database_read(transaction / 'intent.json')
+    manual_check(journal.get('intent') == intent and journal.get('phase') == 'resumed' and journal.get('recoveryReserveCleanup') == 'held', 'journal-unknown')
+    present = warm_forward_proof(transaction, journal, intent)
+    manual_check(database_read(transaction / 'journal.json')[1] == raw)
+    release_recovery_reserve([dict(reserve) for reserve in present])
+    durable(transaction / 'journal.json', dict(journal, recoveryReserveCleanup='released',
+            message='Update resumed; recovery reserve cleanup was settled by the install doctor.'))
+    return {'status': 'rolled-forward', 'transactionId': transaction.name, 'recoveryReserves': 'released'}
+
+INSTALL_DOCTOR_PROTOCOL = 1
+
+def install_doctor(fix=False):
+    # Headless and journal-only: no Desktop IPC. Fixes run only proven abort-clean
+    # and roll-forward settlements; holds are reported with their exact reason.
+    require_retention_exclusion()
+    result = {'protocol': INSTALL_DOCTOR_PROTOCOL, 'operation': 'install-doctor', 'mode': 'fix' if fix else 'inspect'}
+    entries = []
+    try:
+        active, _ = database_read(manifest_path)
+        database_binding(active)
+        result['active'] = {key: active.get(key) for key in ('version', 'sourceSha', 'generation', 'transactionId')}
+        if os.path.lexists(manifest_path.parent / 'jones-maintenance'):
+            entries.append({'store': 'maintenance', 'transactionId': None, 'class': 'hold', 'reason': 'maintenance-pending'})
+        for store, root, classify in (('manual', manifest_path.parent / 'jones-manual-installs', manual_classify),
+                                      ('warm', manifest_path.parent / 'jones-updates' / 'transactions', warm_classify)):
+            if not os.path.lexists(root): continue
+            retention_identity(root)
+            children = sorted(root.iterdir())
+            if len(children) > 1000: raise SelectionRefused('unknown-state')
+            entries.extend(classify(child) for child in children)
+    except Exception as error:
+        return dict(result, status='refused', reason=manual_reason(error), transactions=entries)
+    if fix:
+        for entry in entries:
+            if entry['class'] not in ('abort-clean', 'roll-forward'): continue
+            path = (manifest_path.parent / 'jones-manual-installs' if entry['store'] == 'manual' else manifest_path.parent / 'jones-updates' / 'transactions') / entry['transactionId']
+            try:
+                if entry['class'] == 'abort-clean': outcome = manual_settle_abort(path, 'install-doctor')
+                elif entry['store'] == 'manual': outcome = manual_roll_forward(path)
+                else: outcome = warm_roll_forward(path)
+                entry['fix'] = outcome
+            except Exception as error:
+                entry['fix'] = {'status': 'held', 'reason': manual_reason(error)}
+        reclassified = {(entry['store'], entry['transactionId']): entry for entry in entries}
+        for entry in list(reclassified.values()):
+            if 'fix' not in entry: continue
+            root = manifest_path.parent / 'jones-manual-installs' if entry['store'] == 'manual' else manifest_path.parent / 'jones-updates' / 'transactions'
+            after = (manual_classify if entry['store'] == 'manual' else warm_classify)(root / entry['transactionId'])
+            entry.update({'class': after['class'], 'reason': after['reason']})
+    classes = {entry['class'] for entry in entries}
+    status = 'held' if 'hold' in classes else 'fixable' if classes & {'abort-clean', 'roll-forward'} else 'clean'
+    return dict(result, status=status, transactions=entries, installRetention=install_retention_summary())
+
+def kernel_user_pids():
+    import ctypes
+    if sys.platform != 'darwin': raise KernelProcessError('unsupported-platform', 'libSystem')
+    try:
+        lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
+        lib.proc_listpids.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int]
+        lib.proc_listpids.restype = ctypes.c_int
+    except (OSError, AttributeError) as error:
+        raise KernelProcessError('process-inspection-failed', 'libSystem', getattr(error, 'errno', None)) from None
+    buffer = (ctypes.c_int * 16384)()
+    ctypes.set_errno(0)
+    # PROC_UID_ONLY: only this user's processes; no privileged or host-wide observer.
+    size = lib.proc_listpids(4, os.getuid(), buffer, ctypes.sizeof(buffer))
+    if size <= 0 or size >= ctypes.sizeof(buffer):
+        raise KernelProcessError('process-inspection-failed', 'proc_listpids', ctypes.get_errno() or None)
+    return sorted({value for value in buffer[:size // ctypes.sizeof(ctypes.c_int)] if 0 < value <= 2147483647})
+
+def discover_installed_processes(active):
+    # Roles come from exact kernel lineage of the installed executable: the Desktop
+    # main process is launched by launchd; its backend is its same-executable child;
+    # other bundle executables descended from main are helpers. Names never select.
+    app, executable = os.path.realpath(active['appPath']), active['executablePath']
+    result = {'protocol': 1, 'operation': 'discover-processes', 'executable': executable}
+    try: pids = kernel_user_pids()
+    except KernelProcessError as error: return dict(result, status='failed', reason=error.diagnostic['call'], processes=[])
+    bundle, uninspectable = {}, []
+    for pid in pids:
+        if pid == os.getpid(): continue
+        try: identity, ppid = kernel_process_sample(pid)
+        except KernelProcessError as error:
+            if error.diagnostic['error'] != 'process-exited': uninspectable.append(pid)
+            continue
+        path = identity['executable']
+        if path == executable or path.startswith(app + '/'): bundle[pid] = (identity, ppid)
+    if uninspectable:
+        return dict(result, status='failed', reason='process-inspection-failed', uninspectable=uninspectable[:32], processes=[])
+    mains = [pid for pid, (identity, ppid) in bundle.items() if identity['executable'] == executable and ppid == 1]
+    if len(mains) > 1: return dict(result, status='failed', reason='multiple-desktop-main', processes=[])
+    def descends(pid, root):
+        seen = set()
+        while pid in bundle and pid not in seen:
+            seen.add(pid)
+            parent = bundle[pid][1]
+            if parent == root: return True
+            pid = parent
+        return False
+    processes = []
+    for pid, (identity, ppid) in sorted(bundle.items()):
+        same = identity['executable'] == executable
+        if pid in mains: role = 'main'
+        elif mains and same and ppid == mains[0]: role = 'backend'
+        elif mains and descends(pid, mains[0]): role = 'helper'
+        else: role = 'external'
+        processes.append(dict(identity, role=role, ppid=ppid))
+    if not processes: return dict(result, status='desktop-down', processes=[])
+    return dict(result, status='running' if mains else 'incomplete', processes=processes,
+                **({} if mains else {'reason': 'desktop-main-missing'}))
+
+def manual_process_preflight(expected, proofs):
+    # Refuse before any effect: every captured writer must still be the exact live
+    # process, and the plan must capture the live Desktop main and backend roles.
+    for proof in proofs:
+        if not alive(proof):
+            raise RuntimeError('Captured process ' + str(proof['pid']) + ' is no longer running; stage the installation again.')
+    found = discover_installed_processes(expected)
+    if found['status'] == 'failed':
+        raise RuntimeError('Jones Code process discovery failed (' + found['reason'] + '); installation was not started.')
+    captured = {proof['pid'] for proof in proofs}
+    required = sorted(p['pid'] for p in found['processes'] if p['role'] in ('main', 'backend'))
+    missing = [pid for pid in required if pid not in captured]
+    if missing:
+        raise RuntimeError('Running Jones Code processes ' + ', '.join(map(str, missing)) + ' are not captured by the plan; stage the installation again.')
+    if not any(p['role'] == 'main' and p['pid'] in captured for p in found['processes']):
+        raise RuntimeError('The plan does not capture a live Desktop main process; stage the installation again.')
 
 def manual_install_plan(plan_path, plan_sha256, clone_required=False):
+    # Returns the plan and every earlier pre-swap abort proved abort-clean now;
+    # apply settles those first, inspection only reports them.
     plan, raw, _ = bounded_native_json(pathlib.Path(plan_path))
     if hashlib.sha256(raw).hexdigest() != plan_sha256 or plan.get('protocol') != 1 or plan.get('restart') != 'ordinary':
         raise RuntimeError('Manual installation plan changed or restart mode is unsupported.')
@@ -2771,16 +3541,24 @@ def manual_install_plan(plan_path, plan_sha256, clone_required=False):
             if any(key in prior for key in ('kind', 'maintenanceGeneration', 'handoffSha256', 'stateTransaction')):
                 raise RuntimeError('Cold or unknown native transaction requires reconciliation.')
     manual_root = manifest_path.parent / 'jones-manual-installs'
+    settle = []
     if manual_root.exists():
         if manual_root.is_symlink() or not manual_root.is_dir(): raise RuntimeError('Manual recovery root is unknown.')
-        for directory in manual_root.iterdir():
+        for directory in sorted(manual_root.iterdir()):
             if directory.is_symlink() or not directory.is_dir() or not (directory / 'receipt.json').is_file():
                 raise RuntimeError('Unfinished manual installation requires reconciliation.')
-            if os.path.lexists(directory / MANUAL_ABORT) or any(directory.glob(MANUAL_EVIDENCE + '*')):
-                if manual_aborted_before_swap(directory): continue
-                raise RuntimeError('Unfinished manual settlement requires reconciliation.')
-            if read(directory / 'receipt.json').get('phase') != 'launched':
-                raise RuntimeError('Unfinished manual installation requires reconciliation.')
+            if os.path.lexists(directory / MANUAL_ABORT):
+                try: committed = manual_aborted_before_swap(directory)
+                except (OSError, ValueError, KeyError, TypeError, RuntimeError, SelectionRefused): committed = False
+                if not committed: raise RuntimeError('Unfinished manual settlement requires reconciliation.')
+                continue
+            if read(directory / 'receipt.json').get('phase') == 'launched': continue
+            state = manual_classify(directory)
+            if state['class'] == 'abort-clean':
+                settle.append({'transactionId': directory.name, 'stoppedAt': state['stoppedAt']})
+                continue
+            raise RuntimeError('Unfinished manual installation requires reconciliation. ' + directory.name + ' is ' + state['class'] +
+                               ' (' + state['reason'] + '); run t3 jones install doctor.')
     installed, candidate = plan['installed'], plan['candidate']
     if any(not isinstance(value.get('bundleIdentifier'), str) or not value['bundleIdentifier'].strip() for value in (installed, candidate)):
         raise RuntimeError('Manual bundle identity is required before installation.')
@@ -2803,7 +3581,7 @@ def manual_install_plan(plan_path, plan_sha256, clone_required=False):
     if not isinstance(proofs, list) or not proofs or len(proofs) > 100:
         raise RuntimeError('Manual installation requires captured owned process identities.')
     if not valid_process_proofs(proofs): raise RuntimeError('Manual process identity is invalid.')
-    for proof in proofs: alive(proof)
+    manual_process_preflight(expected, proofs)
     if not launch_services_available(): raise RuntimeError('LaunchServices is unavailable; manual installation was not started.')
     if clone_required:
         try: darwin_clonefile()
@@ -2811,7 +3589,7 @@ def manual_install_plan(plan_path, plan_sha256, clone_required=False):
             raise RuntimeError('Required clonefile capability is unavailable; installation was not started.') from error
         if pathlib.Path(expected['databasePath']).parent.stat().st_dev != manifest_path.parent.stat().st_dev:
             raise RuntimeError('Required state clones need same-volume recovery; installation was not started.')
-    return plan, expected, manifest_raw
+    return plan, expected, manifest_raw, settle
 
 def manual_install(plan_path, plan_sha256, apply=False, clone_required=False):
     # This explicit operator route uses ordinary restart, never forged warm
@@ -2819,11 +3597,19 @@ def manual_install(plan_path, plan_sha256, apply=False, clone_required=False):
     # the operator; lsof and cooperative leases do not establish universal exclusion.
     # Only explicit clone-required recovery omits state copy capacity and reserves
     # headroom before shutdown; defaults retain conservative copy fallback.
-    plan, expected, manifest_raw = manual_install_plan(plan_path, plan_sha256, clone_required)
+    plan, expected, manifest_raw, settle = manual_install_plan(plan_path, plan_sha256, clone_required)
     state_recovery = 'clone-required' if clone_required else 'clone-or-copy'
     if not apply:
-        return {'protocol': 1, 'operation': 'manual-install', 'status': 'ready',
-                'automaticContinuationRequested': False, 'sourceSha': plan['candidate']['sourceSha'], 'stateRecovery': state_recovery}
+        # Inspection reports the exact budget the apply preflight will enforce.
+        recovery = manifest_path.parent / 'jones-manual-installs'
+        while not recovery.exists(): recovery = recovery.parent
+        try: storage = storage_budget(expected, plan['candidate'], recovery, clone_required)
+        except (OSError, RuntimeError, KeyError, TypeError) as error: storage = {'status': 'unknown', 'reason': str(error)[:512]}
+        return {'protocol': 1, 'operation': 'manual-install', 'status': 'ready', 'pendingSettlements': settle,
+                'automaticContinuationRequested': False, 'sourceSha': plan['candidate']['sourceSha'], 'stateRecovery': state_recovery,
+                'storage': storage}
+    # Earlier pre-swap aborts are settled before this attempt creates any record.
+    for item in settle: manual_settle_abort(manifest_path.parent / 'jones-manual-installs' / item['transactionId'], 'manual-install-preflight')
     transaction_id = uuid.uuid4().hex + uuid.uuid4().hex
     directory = manifest_path.parent / 'jones-manual-installs' / transaction_id
     directory.mkdir(parents=True, mode=0o700)
@@ -2885,7 +3671,7 @@ def manual_install(plan_path, plan_sha256, apply=False, clone_required=False):
         message = str(failure)
         try: release_recovery_reserve(reserves, 'journal')
         except Exception: message += '; recovery reserve ownership uncertain'
-        diagnostics = {'diagnostics': {key: value for key, value in failure.diagnostic.items() if isinstance(value, (str, int))}} if isinstance(failure, KernelProcessError) else {}
+        diagnostics = {'diagnostics': {key: value for key, value in failure.diagnostic.items() if isinstance(value, (str, int))}} if isinstance(failure, (KernelProcessError, QuiescenceError)) else {}
         record('held', stoppedAt=receipt['phase'], message=message, **diagnostics)
         raise
     finally:
@@ -2916,6 +3702,8 @@ action.add_argument('--inspect-install-retention', action='store_true')
 action.add_argument('--retire-install-retention')
 action.add_argument('--inspect-database-retirement', action='store_true')
 action.add_argument('--retire-database-snapshots', action='store_true')
+action.add_argument('--install-doctor', action='store_true')
+action.add_argument('--discover-processes', action='store_true')
 action.add_argument('--launch', action='store_true')
 action.add_argument('--cli', action='store_true')
 action.add_argument('--discard-staged')
@@ -2938,6 +3726,7 @@ parser.add_argument('--manifest-sha256')
 parser.add_argument('--manual-plan')
 parser.add_argument('--snapshot', action='append')
 parser.add_argument('--require-clone', action='store_true')
+parser.add_argument('--fix', action='store_true')
 parser.add_argument('arguments', nargs=argparse.REMAINDER)
 args = parser.parse_args()
 if args.process_identity is not None:
@@ -2977,11 +3766,20 @@ if database_action:
     try: database_selection(args.snapshot)
     except SelectionRefused: parser.error('--snapshot must be a unique manual:ID or warm:ID with 64 lowercase hex characters')
 if args.require_clone and not (args.inspect_manual_install or args.manual_install): parser.error('--require-clone requires a manual installation action')
+if args.fix and not args.install_doctor: parser.error('--fix requires --install-doctor')
+if (args.install_doctor or args.discover_processes) and any(value not in (None, False, []) for key, value in vars(args).items() if key not in ('manifest', 'install_doctor', 'discover_processes', 'fix')):
+    parser.error('unrelated flags are not allowed for the install doctor or process discovery')
 if args.arguments and args.arguments[0] == '--': args.arguments = args.arguments[1:]
 manifest_path = pathlib.Path(args.manifest).resolve(strict=True)
 if (args.inspect_recovery or settlement or startup_inspection) and pathlib.Path(args.manifest) != manifest_path:
     raise SystemExit('Recovery manifest must be an exact confined native path.')
 if sys.platform != 'darwin': raise SystemExit('The Jones native helper requires macOS.')
+if args.discover_processes:
+    # Read-only: the manifest names the installed bundle; no lock or journal is touched.
+    active, _, _ = bounded_native_json(manifest_path)
+    if active.get('protocol') != PROTOCOL or active.get('owner') != 'desktop': raise SystemExit('Native launcher bootstrap is required.')
+    print(json.dumps(discover_installed_processes(active)))
+    raise SystemExit(0)
 if args.inspect_recovery:
     active, manifest_raw, _ = bounded_native_json(manifest_path)
     if active.get('protocol') != PROTOCOL or active.get('owner') != 'desktop':
@@ -3034,6 +3832,9 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         if args.inspect_install_retention or args.retire_install_retention:
             print(json.dumps({'protocol': 1, 'operation': 'install-retention', 'status': 'held', 'reason': 'busy'}))
             raise SystemExit(0)
+        if args.install_doctor:
+            print(json.dumps({'protocol': INSTALL_DOCTOR_PROTOCOL, 'operation': 'install-doctor', 'mode': 'fix' if args.fix else 'inspect', 'status': 'refused', 'reason': 'busy', 'transactions': []}))
+            raise SystemExit(0)
         if args.settle_interrupted_activation:
             print(json.dumps({'protocol': PROTOCOL, 'status': 'refused', 'reason': 'activation-running'}))
             raise SystemExit(0)
@@ -3077,11 +3878,19 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
     if args.inspect_install_retention:
         print(json.dumps(propose_install_retention()))
         raise SystemExit(0)
+    if args.install_doctor:
+        print(json.dumps(install_doctor(args.fix)))
+        raise SystemExit(0)
     if args.retire_install_retention:
-        plan, raw, _ = bounded_native_json(pathlib.Path(args.retire_install_retention))
-        if hashlib.sha256(raw).hexdigest() != args.plan_sha256:
-            raise SystemExit('Exact retention plan approval changed; preserved.')
-        print(json.dumps(apply_install_retention(plan)))
+        # A hold is a normal, reportable outcome: automatic callers never parse tracebacks.
+        try:
+            plan, raw, _ = bounded_native_json(pathlib.Path(args.retire_install_retention))
+            if hashlib.sha256(raw).hexdigest() != args.plan_sha256:
+                raise RuntimeError('Exact retention plan approval changed; preserved.')
+            result = apply_install_retention(plan)
+        except Exception as error:
+            result = {'protocol': 1, 'operation': 'install-retention', 'status': 'held', 'reason': str(error) or type(error).__name__}
+        print(json.dumps(result))
         raise SystemExit(0)
     active = read(manifest_path)
     if active.get('protocol') != PROTOCOL or active.get('owner') != 'desktop':

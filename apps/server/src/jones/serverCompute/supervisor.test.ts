@@ -372,6 +372,69 @@ it("keeps all pool admission closed after an uncertain durable reservation", asy
   expect(released).toBe(false);
 });
 
+it("retires the exact child that finishes startup after shutdown grace expires", async () => {
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
+  });
+  const registered = Promise.withResolvers<void>();
+  const finishStartup = Promise.withResolvers<void>();
+  const proveExit = Promise.withResolvers<void>();
+  const journalRetired = vi.fn<JournalPort["retired"]>().mockResolvedValue(undefined);
+  const release = vi.fn<JournalPort["release"]>().mockResolvedValue(undefined);
+  const retire = vi.fn(() => proveExit.promise);
+  const request = vi.fn<ComputeChild["request"]>();
+  const start = vi.fn(async (bootstrap: Bootstrap, register: (pid: number) => Promise<void>) => {
+    const pid = 100;
+    await register(pid);
+    registered.resolve();
+    await finishStartup.promise;
+    return { pid, bootstrap, retire, request };
+  });
+  const pool = new ComputeSupervisor({
+    count: 2,
+    build: "a".repeat(64),
+    journal: {
+      claim: { authorityId: "authority" },
+      reserve: async () => {},
+      registered: async () => {},
+      retired: journalRetired,
+      release,
+    },
+    start,
+  });
+  pools.push(pool);
+  try {
+    const handle = pool.register({ cwd: "/synthetic", variant: "paths" });
+    const opening = expect(pool.ensure(handle)).rejects.toMatchObject({ reason: "cancelled" });
+    await registered.promise;
+    const stopping = expect(pool.shutdown()).rejects.toMatchObject({
+      reason: "retirement-unknown",
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await stopping;
+    await opening;
+    expect(release).not.toHaveBeenCalled();
+
+    finishStartup.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(retire).toHaveBeenCalledTimes(1);
+    expect(journalRetired).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
+
+    proveExit.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    const { pid, bootstrap } = await start.mock.results[0]!.value;
+    expect(journalRetired.mock.calls).toEqual([
+      [bootstrap.slotId, bootstrap.slotGeneration, bootstrap.nonce, pid],
+    ]);
+    expect(request).not.toHaveBeenCalled();
+    expect(start).toHaveBeenCalledTimes(1);
+  } finally {
+    finishStartup.resolve();
+    proveExit.resolve();
+  }
+});
+
 it("coalesces queued refreshes of one residency while preserving each caller's cancellation", async () => {
   const f = fixture(),
     handle = await f.acquire(1),

@@ -8,6 +8,7 @@ import {
   type RefObject,
 } from "react";
 import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   groupPersonalThreads,
   personalThreadKey,
@@ -27,12 +28,16 @@ import {
 import { WorkstreamSidebarSection } from "./WorkstreamSidebarSection";
 import type { WorkstreamNameIconProject } from "../../jones/workstreams/WorkstreamNameIconPicker";
 import type { WorkstreamThreadAction } from "../../jones/workstreams/useStartWorkstreamThread";
-import { showPersonalFailure } from "../../jones/workstreams/personalNotifications";
+import {
+  showPersonalFailure,
+  showPersonalPositionWaiting,
+} from "../../jones/workstreams/personalNotifications";
 import {
   assignPersonalThread,
   assignPersonalThreads,
 } from "../../jones/workstreams/personalThreadAssignmentMenu";
 import {
+  orderPersonalWorkstreamThreads,
   personalSidebarRosterTotals,
   summarizePersonalThreads,
 } from "../../jones/workstreams/personalPresentation";
@@ -40,10 +45,15 @@ import {
   liftPersonalThreadCard,
   personalThreadContextRefs,
   personalThreadDragKeys,
+  resolvePersonalThreadDragSlot,
+  type PersonalThreadDragRect,
 } from "../../jones/workstreams/personalThreadDrag";
-import { windowPersonalThreads } from "../../jones/workstreams/personalThreadWindow";
+import {
+  personalPlacementPending,
+  runPersonalPlacement,
+} from "../../jones/workstreams/personalPlacementOperation";
+import type { RetainedPersonalThreadPeek } from "../../jones/workstreams/personalThreadWindow";
 import { createSidebarDragAutoScroll } from "../../jones/workstreams/sidebarDragAutoScroll";
-import { workstreamReferenceMembers } from "../../jones/workstreams/workstreamReferenceDrop";
 
 type DropPoint = { x: number; y: number };
 
@@ -67,10 +77,10 @@ export function WorkstreamNativeSidebar({
   nameIconProjects,
   newThreadAction,
   drafts,
+  afterHeader,
   threads,
   summaryThreads = threads,
   rosterThreads = summaryThreads,
-  readReferenceThreads,
   snoozedWorkstreams = [],
   renderThread,
   onOpenHistoryThread,
@@ -78,18 +88,22 @@ export function WorkstreamNativeSidebar({
   canOperate,
   canReorder,
   reorder,
+  canReorderPinned,
+  reorderPinned,
   placeThread,
   readDragSelection,
   unpinSelectionThread,
+  retainedPeek,
+  clearRetainedPeek,
 }: {
   controller: PersonalWorkstreamsController;
   nameIconProjects?: readonly WorkstreamNameIconProject[] | undefined;
   newThreadAction?: ((workstream: PersonalWorkstreamView) => WorkstreamThreadAction) | undefined;
   drafts?: ReactNode;
+  afterHeader?: ReactNode;
   threads: readonly EnvironmentThreadShell[];
   summaryThreads?: readonly EnvironmentThreadShell[];
   rosterThreads?: readonly EnvironmentThreadShell[];
-  readReferenceThreads?: () => readonly EnvironmentThreadShell[];
   snoozedWorkstreams?: readonly PersonalWorkstreamView[];
   onOpenHistoryThread?: (thread: PersonalThreadRef) => void;
   renderThread: (thread: EnvironmentThreadShell) => ReactNode;
@@ -101,6 +115,14 @@ export function WorkstreamNativeSidebar({
     neighbor: EnvironmentThreadShell,
     after: boolean,
   ) => Promise<void>;
+  canReorderPinned?: (thread: EnvironmentThreadShell) => boolean;
+  reorderPinned?: (
+    thread: EnvironmentThreadShell,
+    destinationId: string | null,
+    neighbor: EnvironmentThreadShell,
+    after: boolean,
+    assign?: (thread: EnvironmentThreadShell, id: string | null) => Promise<boolean>,
+  ) => Promise<boolean>;
   placeThread?: (
     thread: EnvironmentThreadShell,
     destinationId: string | null,
@@ -110,6 +132,8 @@ export function WorkstreamNativeSidebar({
   ) => Promise<boolean>;
   readDragSelection?: (keys: readonly string[]) => readonly EnvironmentThreadShell[] | null;
   unpinSelectionThread?: (thread: EnvironmentThreadShell) => Promise<boolean>;
+  retainedPeek?: RetainedPersonalThreadPeek | null;
+  clearRetainedPeek?: (ids: readonly string[]) => void;
 }) {
   const allWorkstreams = useAtomValue(controller.state);
   const snoozedIds = new Set(snoozedWorkstreams.map((item) => item.id));
@@ -122,6 +146,12 @@ export function WorkstreamNativeSidebar({
         };
   const openWorkstreams = openPersonalWorkstreams(state);
   const grouping = groupPersonalThreads(state, threads);
+  const membersByGroup = new Map([
+    [null, orderPersonalWorkstreamThreads(grouping.ungrouped)] as const,
+    ...grouping.groups.map(
+      (group) => [group.workstream.id, orderPersonalWorkstreamThreads(group.threads)] as const,
+    ),
+  ]);
   const summaryGrouping = groupPersonalThreads(state, summaryThreads);
   const [drop, setDrop] = useState<string | null | undefined>();
   const [dropRow, setDropRow] = useState<{
@@ -130,10 +160,12 @@ export function WorkstreamNativeSidebar({
     after: boolean;
     height: number;
   } | null>(null);
+  const [dragSource, setDragSource] = useState<{ key: string; groupId: string | null } | null>(
+    null,
+  );
   const draggedHeight = useRef(0);
   const root = useRef<HTMLDivElement | null>(null);
   const sensor = useRef<SidebarPointerSensor | null>(null);
-  const busy = useRef(false);
   const lifted = useRef<ReturnType<typeof liftPersonalThreadCard> | null>(null);
   const externalTarget = useRef<{
     key: string;
@@ -150,6 +182,24 @@ export function WorkstreamNativeSidebar({
   };
   type Target = { id: string | null; neighborKey: string | null; after: boolean };
   const groupId = (thread: EnvironmentThreadShell) => visiblePersonalWorkstreamId(state, thread);
+  const canPosition = (
+    thread: EnvironmentThreadShell,
+    neighbor: EnvironmentThreadShell | undefined,
+    external: boolean,
+  ) => {
+    if (neighbor?.pinnedAt != null) {
+      return (
+        thread.pinnedAt != null &&
+        reorderPinned !== undefined &&
+        canReorderPinned?.(thread) === true &&
+        canReorderPinned(neighbor)
+      );
+    }
+    return (
+      (external || (canReorder(thread) && (thread.pinnedAt == null || !!unpinSelectionThread))) &&
+      (!neighbor || canReorder(neighbor))
+    );
+  };
   const validTarget = (target: Target) => {
     if (target.id !== null && !openWorkstreams.some((item) => item.id === target.id)) return false;
     return (
@@ -173,9 +223,9 @@ export function WorkstreamNativeSidebar({
     const isDestination = (candidate: string | null | undefined): candidate is string | null =>
       candidate === null || openWorkstreams.some((item) => item.id === candidate);
     const valid =
-      !busy.current &&
       isDestination(id) &&
       selected?.length === keys.length &&
+      !personalPlacementPending(selected) &&
       selected.every(
         (thread) => canMove(thread) && (thread.pinnedAt == null || unpinSelectionThread),
       ) &&
@@ -184,23 +234,24 @@ export function WorkstreamNativeSidebar({
     setDrop(!commit && valid ? id : undefined);
     selectionDestination.current = !commit && valid ? id : undefined;
     if (!commit || !valid || (previous !== undefined && !isDestination(previous))) return;
-    busy.current = true;
-    void assignPersonalThreads({
-      controller,
-      threads: selected,
-      id,
-      canOperate: () => Boolean(readDragSelection?.(keys)?.every(canOperate)),
-      alreadyAssigned: (thread) => groupId(thread) === id,
-      afterAssign: async (thread) =>
-        thread.pinnedAt == null || (await unpinSelectionThread?.(thread)) === true,
-    }).finally(() => {
-      busy.current = false;
-    });
+    void runPersonalPlacement(selected, showPersonalPositionWaiting, (write) =>
+      assignPersonalThreads({
+        controller,
+        threads: selected,
+        id,
+        canOperate: () => Boolean(readDragSelection?.(keys)?.every(canOperate)),
+        alreadyAssigned: (thread) => groupId(thread) === id,
+        afterAssign: async (thread) =>
+          thread.pinnedAt == null || (await unpinSelectionThread?.(thread)) === true,
+        write,
+      }),
+    );
   };
   const locate = (
     point: { x: number; y: number },
     thread: EnvironmentThreadShell,
     external = false,
+    draggedRect?: PersonalThreadDragRect,
   ): Target | null => {
     const reject = () => {
       setDropRow(null);
@@ -211,48 +262,142 @@ export function WorkstreamNativeSidebar({
     const section = element?.closest<HTMLElement>("[data-native-workstream]");
     if (!section || !root.current?.contains(section) || !canMove(thread)) return reject();
     const id = JSON.parse(section.dataset.nativeWorkstream!) as string | null;
-    const list = section.querySelector<HTMLElement>("[data-personal-thread-list]");
+    const list = section.querySelector<HTMLElement>(
+      "[data-personal-thread-list]:not([data-personal-thread-peeks])",
+    );
     if (id !== null && !state.workstreams.some((item) => item.id === id)) return reject();
     const key = personalThreadKey(thread);
     const gap = element?.closest<HTMLElement>("[data-personal-thread-insertion]");
-    if (gap) {
+    if (gap && !draggedRect) {
       // The placeholder displaced its neighbor; keep its captured slot rather than re-hit-testing shifted rows.
       const target = JSON.parse(gap.dataset.personalThreadSlot!) as Target;
       const neighbor = threads.find((entry) => personalThreadKey(entry) === target.neighborKey);
-      if (
-        !validTarget(target) ||
-        !(external || canReorder(thread)) ||
-        (neighbor && !canReorder(neighbor))
-      )
+      if (target.id !== id || !validTarget(target) || !canPosition(thread, neighbor, external))
         return reject();
       setDrop(id);
       return target;
     }
-    const row = element?.closest<HTMLElement>("[data-personal-thread]");
-    let neighbor = threads.find(
-      (entry) => personalThreadKey(entry) === row?.dataset.personalThread,
-    );
+    const withinList = list?.contains(element);
+    const row = withinList ? element?.closest<HTMLElement>("[data-personal-thread]") : null;
+    const sameGroup = groupId(thread) === id;
+    const members = membersByGroup.get(id) ?? [];
+    const membersByKey = new Map(members.map((entry) => [personalThreadKey(entry), entry]));
+    const hoveredKey = row?.dataset.personalThread;
+    const hovered = hoveredKey === undefined ? undefined : membersByKey.get(hoveredKey);
+    if (hovered?.pinnedAt != null && thread.pinnedAt == null) return reject();
+    const listRect = draggedRect && sameGroup && !withinList ? list?.getBoundingClientRect() : null;
+    if (
+      draggedRect &&
+      list &&
+      (withinList ||
+        (listRect && draggedRect.bottom > listRect.top && draggedRect.top < listRect.bottom))
+    ) {
+      const rows: {
+        key: string;
+        height: number;
+        leadingSpace: number;
+        positionable: boolean;
+      }[] = [];
+      let listContentTop = Infinity;
+      let sourceIndex = -1;
+      let leadingSpace = 0;
+      const rowGap = Number.parseFloat(getComputedStyle(list).rowGap) || 0;
+      for (const item of list.querySelectorAll<HTMLElement>(
+        ":scope > [data-personal-thread], :scope > [data-personal-thread-insertion], :scope > [data-personal-pinned-divider]",
+      )) {
+        const rect = item.getBoundingClientRect();
+        if (item.hasAttribute("data-personal-pinned-divider")) {
+          const style = getComputedStyle(item);
+          const marginTop = Number.parseFloat(style.marginTop);
+          listContentTop = Math.min(listContentTop, rect.top - marginTop);
+          leadingSpace = rect.height + marginTop + Number.parseFloat(style.marginBottom) + rowGap;
+          continue;
+        }
+        if (rect.height > 0) listContentTop = Math.min(listContentTop, rect.top);
+        const rowKey = item.dataset.personalThread;
+        if (sameGroup && rowKey === key) sourceIndex = rows.length;
+        else if (rowKey && rect.height > 0) {
+          const neighbor = membersByKey.get(rowKey);
+          rows.push({
+            key: rowKey,
+            height: rect.height,
+            leadingSpace,
+            positionable:
+              neighbor !== undefined &&
+              (sameGroup || !!placeThread || neighbor.pinnedAt != null) &&
+              (thread.pinnedAt == null ||
+                hovered === undefined ||
+                (hovered.pinnedAt == null) === (neighbor.pinnedAt == null)) &&
+              canPosition(thread, neighbor, false),
+          });
+          leadingSpace = 0;
+        }
+      }
+      if (sameGroup && sourceIndex === -1) return reject();
+      // A pin can retain its visible slot and still unpin by landing on the first active card.
+      let sameSlotBeforeKey: string | undefined;
+      if (thread.pinnedAt != null) {
+        let unpinTargetKey = hoveredKey;
+        if (hoveredKey === undefined && gap) {
+          const gapSlot = JSON.parse(gap.dataset.personalThreadSlot!) as Target;
+          if (gapSlot.id === id && !gapSlot.after && gapSlot.neighborKey)
+            unpinTargetKey = gapSlot.neighborKey;
+        }
+        const unpinTarget =
+          unpinTargetKey === undefined ? undefined : membersByKey.get(unpinTargetKey);
+        if (unpinTarget && unpinTarget.pinnedAt == null) sameSlotBeforeKey = unpinTargetKey;
+      }
+      const slot = resolvePersonalThreadDragSlot({
+        ghostTop: draggedRect.top,
+        listContentTop,
+        rows,
+        rowGap,
+        sameGroup,
+        sourceIndex,
+        sameSlotBeforeKey,
+      });
+      if (!slot && sameGroup) return reject();
+      const target = { id, neighborKey: slot?.neighborKey ?? null, after: slot?.after ?? !row };
+      setDrop(id);
+      const empty = members.length === 0 && placeThread && canPosition(thread, undefined, false);
+      setDropRow(
+        (slot || empty) && draggedRect.height > 0
+          ? { id, key: target.neighborKey, after: target.after, height: draggedRect.height }
+          : null,
+      );
+      return target;
+    }
+    let neighbor = hovered;
     let after = row
       ? point.y > row.getBoundingClientRect().top + row.getBoundingClientRect().height / 2
       : false;
     if (placeThread && !row && list?.contains(element ?? null)) {
       const rows = [...list.querySelectorAll<HTMLElement>("[data-personal-thread]")];
-      const last = rows.findLast((entry) => entry.dataset.personalThread !== key);
-      if (!last && rows.length > 0) return reject();
-      neighbor = threads.find((entry) => personalThreadKey(entry) === last?.dataset.personalThread);
+      for (const entry of rows.toReversed()) {
+        const rowKey = entry.dataset.personalThread;
+        if (rowKey === undefined || rowKey === key) continue;
+        const candidate = membersByKey.get(rowKey);
+        if (candidate && (thread.pinnedAt != null || candidate.pinnedAt == null)) {
+          neighbor = candidate;
+          break;
+        }
+      }
       after = true;
     }
     if (neighbor && (groupId(neighbor) !== id || personalThreadKey(neighbor) === key))
       return reject();
-    const canPosition = (external || canReorder(thread)) && (!neighbor || canReorder(neighbor));
+    const positionable = canPosition(thread, neighbor, external);
     const ordinal =
-      neighbor !== undefined && canPosition && (Boolean(placeThread) || groupId(thread) === id);
+      neighbor !== undefined &&
+      positionable &&
+      (Boolean(placeThread) || sameGroup || neighbor.pinnedAt != null);
     if ((!ordinal || !neighbor) && !external && groupId(thread) === id) return reject();
-    const members =
-      id === null
-        ? grouping.ungrouped
-        : (grouping.groups.find((group) => group.workstream.id === id)?.threads ?? []);
-    if (ordinal && groupId(thread) === id && neighbor) {
+    if (
+      ordinal &&
+      groupId(thread) === id &&
+      neighbor &&
+      (thread.pinnedAt == null) === (neighbor.pinnedAt == null)
+    ) {
       const sourceIndex = members.findIndex((entry) => personalThreadKey(entry) === key);
       const targetIndex = members.findIndex(
         (entry) => personalThreadKey(entry) === personalThreadKey(neighbor),
@@ -268,7 +413,7 @@ export function WorkstreamNativeSidebar({
     setDrop(id);
     setDropRow(
       list &&
-        canPosition &&
+        positionable &&
         (ordinal || (members.length === 0 && placeThread)) &&
         draggedHeight.current > 0
         ? { id, key: target.neighborKey, after, height: draggedHeight.current }
@@ -282,7 +427,7 @@ export function WorkstreamNativeSidebar({
     external = false,
     unpin?: () => Promise<boolean>,
   ) => {
-    if (busy.current || !canMove(thread) || !validTarget(target)) return false;
+    if (!canMove(thread) || !validTarget(target)) return false;
     if (
       external &&
       placeThread &&
@@ -291,12 +436,21 @@ export function WorkstreamNativeSidebar({
       return false;
     const neighbor =
       threads.find((entry) => personalThreadKey(entry) === target.neighborKey) ?? null;
-    if (!placeThread && (external || groupId(thread) !== target.id)) {
-      const assigned = await move(thread, target.id);
-      return assigned && (unpin ? await unpin() : true);
+    const participants = neighbor ? [thread, neighbor] : [thread];
+    if (personalPlacementPending(participants)) return false;
+    if (neighbor && !canPosition(thread, neighbor, external)) return false;
+    const confirmUnpin =
+      unpin ??
+      (thread.pinnedAt != null && neighbor && neighbor.pinnedAt == null && unpinSelectionThread
+        ? () => unpinSelectionThread(thread)
+        : undefined);
+    if (!placeThread && neighbor?.pinnedAt == null && (external || groupId(thread) !== target.id)) {
+      return runPersonalPlacement(participants, showPersonalPositionWaiting, async (write) => {
+        if (!(await write(() => move(thread, target.id)))) return false;
+        return unpin ? (await write(unpin)) === true : true;
+      });
     }
     if (!placeThread && !neighbor) return false;
-    if (neighbor && ((!external && !canReorder(thread)) || !canReorder(neighbor))) return false;
     const key = personalThreadKey(thread);
     const visibleOrder = () => {
       const section = [
@@ -311,17 +465,31 @@ export function WorkstreamNativeSidebar({
     const before = neighbor ? visibleOrder().filter((entry) => entry !== key) : [];
     const neighborIndex = before.indexOf(target.neighborKey ?? undefined);
     let saved: boolean | undefined = false;
-    busy.current = true;
     try {
-      if (placeThread) saved = await placeThread(thread, target.id, neighbor, target.after, unpin);
+      if (neighbor?.pinnedAt != null && reorderPinned)
+        saved = await reorderPinned(
+          thread,
+          target.id,
+          neighbor,
+          target.after,
+          groupId(thread) === target.id ? undefined : move,
+        );
+      else if (placeThread)
+        saved = await placeThread(thread, target.id, neighbor, target.after, confirmUnpin);
       else if (neighbor) {
-        await reorder(thread, neighbor, target.after);
-        saved = true;
+        saved = await runPersonalPlacement(
+          participants,
+          showPersonalPositionWaiting,
+          async (write) =>
+            (await write(async () => {
+              await reorder(thread, neighbor, target.after);
+              return true;
+            })) === true,
+        );
       }
     } catch {
       saved = undefined;
     }
-    busy.current = false;
     if (neighborIndex !== -1) {
       requestAnimationFrame(() => {
         const renderedIndex = visibleOrder().indexOf(key);
@@ -359,21 +527,20 @@ export function WorkstreamNativeSidebar({
       externalDropRef.current = {
         moveSelection,
         locateExternal: (point, thread, options) => {
+          const key = personalThreadKey(thread);
+          const sidebarKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
           const source = [
             ...document.querySelectorAll<HTMLElement>("[data-thread-item], [data-personal-thread]"),
           ].find(
-            (row) =>
-              row.dataset.threadItem === personalThreadKey(thread) ||
-              row.dataset.personalThread === personalThreadKey(thread),
+            (row) => row.dataset.threadItem === sidebarKey || row.dataset.personalThread === key,
           );
           draggedHeight.current = source?.getBoundingClientRect().height ?? 0;
           const target = locate(point, thread, !options?.fromMember);
           const previous = externalTarget.current;
           externalTarget.current = target
             ? {
-                key: personalThreadKey(thread),
-                sourceId:
-                  previous?.key === personalThreadKey(thread) ? previous.sourceId : groupId(thread),
+                key,
+                sourceId: previous?.key === key ? previous.sourceId : groupId(thread),
                 target,
               }
             : null;
@@ -414,7 +581,7 @@ export function WorkstreamNativeSidebar({
   );
   const pointerDown = (event: ReactPointerEvent, thread: EnvironmentThreadShell) => {
     if (
-      busy.current ||
+      personalPlacementPending([thread]) ||
       !event.isPrimary ||
       event.button !== 0 ||
       (event.target as HTMLElement).closest("button,a,input,textarea,select")
@@ -422,12 +589,9 @@ export function WorkstreamNativeSidebar({
       return;
     let target: Target | null = null;
     const source = event.currentTarget as HTMLElement;
-    const { ownerDocument } = source;
-    const view = ownerDocument.defaultView!;
-    const { pointerId } = event;
-    const boundaryListeners = new AbortController();
     const key = personalThreadKey(thread);
     let dragKeys: readonly string[] = [];
+    let singleCardDrag = false;
     const startedGroup = groupId(thread);
     const currentThread = () =>
       pointerActions.current.threads.find((entry) => personalThreadKey(entry) === key);
@@ -438,7 +602,7 @@ export function WorkstreamNativeSidebar({
     const locateCurrent = (point: { x: number; y: number }) => {
       const actions = pointerActions.current;
       const currentThread = actions.threads.find((entry) => personalThreadKey(entry) === key);
-      if (dragKeys.length > 1 && readDragSelection) {
+      if (!singleCardDrag) {
         if (currentThread && actions.groupId(currentThread) === startedGroup)
           actions.moveSelection(point, dragKeys, false);
         else clearDrop();
@@ -446,7 +610,7 @@ export function WorkstreamNativeSidebar({
       }
       target =
         currentThread && actions.groupId(currentThread) === startedGroup
-          ? actions.locate(point, currentThread)
+          ? actions.locate(point, currentThread, false, lifted.current?.rectAt(point))
           : null;
     };
     sensor.current?.cancel();
@@ -456,22 +620,13 @@ export function WorkstreamNativeSidebar({
       event: event.nativeEvent,
       options: {
         distance: SIDEBAR_DRAG_DISTANCE,
-        onAttach: (gesture) => {
-          // Once the pointer leaves the document or loses capture, a buttonless move
-          // can be a return after an unseen release.
-          const cancel = (event: PointerEvent) => {
-            if (event.pointerId === pointerId) gesture.cancel();
-          };
-          const { signal } = boundaryListeners;
-          ownerDocument.documentElement.addEventListener("pointerleave", cancel, { signal });
-          ownerDocument.addEventListener("lostpointercapture", cancel, { capture: true, signal });
-        },
+        cancelOnViewportExit: () => true,
         onFinish: () => {
-          boundaryListeners.abort();
           autoScroll?.dispose();
           sensor.current = null;
           lifted.current?.dispose();
           lifted.current = null;
+          setDragSource(null);
           endThreadContextDrag();
           clearDrop();
         },
@@ -483,7 +638,7 @@ export function WorkstreamNativeSidebar({
             return true;
           }
           const actions = pointerActions.current;
-          if (dragKeys.length > 1 && readDragSelection) {
+          if (!singleCardDrag) {
             const current = currentThread();
             if (current && actions.groupId(current) === startedGroup)
               actions.moveSelection(point, dragKeys, true);
@@ -501,23 +656,17 @@ export function WorkstreamNativeSidebar({
       onAbort: () => {},
       onStart: (point) => {
         dragKeys = personalThreadDragKeys(thread);
-        if (canMove(thread) && !busy.current) {
+        singleCardDrag = dragKeys.length === 1 || !readDragSelection;
+        if (canMove(thread) && !personalPlacementPending([thread])) {
           draggedHeight.current = source.getBoundingClientRect().height;
-          if (dragKeys.length === 1 || !readDragSelection)
+          if (singleCardDrag) {
             lifted.current = liftPersonalThreadCard(source, point);
+            setDragSource({ key, groupId: startedGroup });
+          }
           autoScroll = createSidebarDragAutoScroll(source, locateCurrent);
         }
       },
       onMove: (point) => {
-        if (
-          point.x < 0 ||
-          point.x >= view.innerWidth ||
-          point.y < 0 ||
-          point.y >= view.innerHeight
-        ) {
-          sensor.current?.cancel();
-          return;
-        }
         autoScroll?.move(point);
         const outside = outsideSidebar(point);
         lifted.current?.setVisible(!outside);
@@ -533,7 +682,7 @@ export function WorkstreamNativeSidebar({
           else endThreadContextDrag();
           return;
         }
-        if (dragKeys.length > 1 && readDragSelection) {
+        if (!singleCardDrag) {
           moveThreadContextDragGhost(point, {
             title: thread.title,
             count: dragKeys.length,
@@ -571,16 +720,14 @@ export function WorkstreamNativeSidebar({
         nameIconProjects={nameIconProjects}
         newThreadAction={newThreadAction}
         drafts={drafts}
+        afterHeader={afterHeader}
         snoozedIds={snoozedIds}
         onOpenHistoryThread={onOpenHistoryThread}
         rosterTotals={personalSidebarRosterTotals(state, rosterThreads)}
-        referenceMembers={(id) =>
-          workstreamReferenceMembers(state, readReferenceThreads?.() ?? rosterThreads, id)
-        }
         dropTargetId={drop}
-        memberCounts={
-          new Map(grouping.groups.map((group) => [group.workstream.id, group.threads.length]))
-        }
+        retainedPeek={retainedPeek}
+        clearRetainedPeek={clearRetainedPeek}
+        membersByGroup={membersByGroup}
         summaries={
           new Map(
             summaryGrouping.groups.map((group) => [
@@ -590,17 +737,12 @@ export function WorkstreamNativeSidebar({
           )
         }
         unassignedSummary={summarizePersonalThreads(grouping.ungrouped)}
-        renderMembers={(id, window) => {
-          const allMembers =
-            id === null
-              ? grouping.ungrouped
-              : (grouping.groups.find((group) => group.workstream.id === id)?.threads ?? []);
-          const members = window
-            ? windowPersonalThreads(allMembers, window.limit, window.expanded)
-            : allMembers;
+        renderMembers={(id, members, collapsed) => {
+          const insertion = !collapsed && dropRow?.id === id ? dropRow : null;
           return (
             <ul
               data-personal-thread-list
+              data-personal-thread-peeks={collapsed ? "" : undefined}
               aria-label={
                 id === null
                   ? "Unassigned threads"
@@ -614,24 +756,47 @@ export function WorkstreamNativeSidebar({
                   No threads match the current filters
                 </li>
               ) : null}
-              {members.map((thread) => (
-                <Fragment key={personalThreadKey(thread)}>
-                  {dropRow?.id === id && dropRow.key === personalThreadKey(thread) && !dropRow.after
-                    ? renderGap()
-                    : null}
-                  <li
-                    data-personal-thread={personalThreadKey(thread)}
-                    className="relative cursor-grab active:cursor-grabbing"
-                    onPointerDown={(event) => pointerDown(event, thread)}
-                  >
-                    <ul>{renderThread(thread)}</ul>
-                  </li>
-                  {dropRow?.id === id && dropRow.key === personalThreadKey(thread) && dropRow.after
-                    ? renderGap()
-                    : null}
-                </Fragment>
-              ))}
-              {dropRow?.id === id && dropRow.key === null ? renderGap() : null}
+              {members.map((thread, index) => {
+                const key = personalThreadKey(thread);
+                const collapseSource =
+                  insertion !== null && dragSource?.key === key && id === dragSource.groupId;
+                return (
+                  <Fragment key={key}>
+                    {thread.pinnedAt == null && members[index - 1]?.pinnedAt != null ? (
+                      <li
+                        aria-hidden
+                        role="separator"
+                        data-personal-pinned-divider
+                        className="my-1.5 list-none border-t border-sidebar-border/60"
+                      />
+                    ) : null}
+                    {insertion?.key === key && !insertion.after ? renderGap() : null}
+                    <li
+                      data-personal-thread={key}
+                      data-personal-thread-collapsed={collapseSource ? "" : undefined}
+                      aria-hidden={collapseSource || undefined}
+                      className="relative cursor-grab active:cursor-grabbing"
+                      style={
+                        collapseSource
+                          ? {
+                              height: 0,
+                              overflow: "hidden",
+                              margin: 0,
+                              padding: 0,
+                              border: 0,
+                              pointerEvents: "none",
+                            }
+                          : undefined
+                      }
+                      onPointerDown={(event) => pointerDown(event, thread)}
+                    >
+                      <ul>{renderThread(thread)}</ul>
+                    </li>
+                    {insertion?.key === key && insertion.after ? renderGap() : null}
+                  </Fragment>
+                );
+              })}
+              {insertion?.key === null ? renderGap() : null}
             </ul>
           );
         }}

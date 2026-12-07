@@ -14,6 +14,10 @@
         ".github/scripts/thread-transfer-report.cjs",
         // Retained upstream helper; its publishing workflow stays disabled in Jones.
         ".github/scripts/mirror-play-apk.cjs",
+        // Retained upstream helpers; their mobile preview workflows are deleted in Jones.
+        ".github/scripts/mobile-ios-preview-record.cjs",
+        ".github/scripts/mobile-preview-comment.cjs",
+        ".github/scripts/test-delta.cjs",
       ],
       "vite": { "entry": [".github/**/*.test.cjs"] },
       "vitest": { "entry": [".github/**/*.test.cjs"] },
@@ -39,7 +43,10 @@
         "jones/updates/packaged-picker-scenario.d.mts",
         // Retained release CLI; publication workflows stay disabled for this sync.
         "resolve-nightly-release.ts",
+        // Retained release CLI; the release workflow that runs it stays disabled for this sync.
+        "generate-release-notes.ts",
         "linux-after-pack.ts",
+        "mobile-behavior/fake-fx.ts",
         "mobile-behavior/run.ts",
         "mobile-native-client.ts",
         // e2e loads its config and scenarios by path.
@@ -61,6 +68,9 @@
         // Xvfb invokes this native Chromium qualifier through a wrapper command.
         "jones/updates/native-startup-chromium.mjs",
         "jones/updates/digest-benchmark.ts",
+        // The macOS rehearsal lab spawns its Node child entry by path.
+        "jones/updates/rehearse-macos-lab-install-cli.mjs",
+        "jones/updates/rehearse-fleet.ts",
         "jones/performance/*.node-test.mjs",
         "jones/performance/*.d.mts",
         "jones/performance/prepare-sources.mjs",
@@ -78,7 +88,7 @@
       ],
       "ignoreDependencies": ["agent-device", "esbuild"],
       // The `t3` npm package's files: copied into the package, never imported.
-      // knip-schemas.test.ts writes a throwaway project to .knip-test-*, which a
+      // knip-check.test.ts writes a throwaway project to .knip-test-*, which a
       // knip run beside it in check:changed must not report.
       "ignore": ["npm-launcher/**", ".knip-test-*/**"],
     },
@@ -104,6 +114,7 @@
         "scripts/probe-claude-fork-local-rollback-replay.ts",
         "scripts/update-test-shard-weights.ts",
         "scripts/verify-background-live.ts",
+        "scripts/jones/workstreamOrderFixture.ts",
         // The physical-host operator and relay launch these fixtures by filename.
         "integration/jones-e2e/physicalHost.ts",
         "integration/jones-e2e/physicalHost.worker.ts",
@@ -209,9 +220,21 @@
       // reports an entire component module when nothing imports it.
       "ignoreIssues": { "src/components/ui/*.tsx": ["exports", "nsExports", "duplicates"] },
     },
+    "apps/docs": {
+      // The blume CLI loads its config by file name.
+      "entry": ["blume.config.ts!"],
+    },
     "apps/marketing": {
       // `astro check` runs from the typecheck task in vite.config.ts, which knip does not read.
-      "ignoreDependencies": ["@astrojs/check"],
+      // The build task in vite.config.ts depends on @t3tools/docs#build and copies its output.
+      "ignoreDependencies": ["@astrojs/check", "@t3tools/docs"],
+    },
+    "apps/mobile-nitro": {
+      // An explicit entry replaces knip's default entries, so list the app entry too.
+      // The release helper is retained; the Nitro CD workflow that runs it stays disabled in Jones.
+      "entry": ["src/index.tsx", "scripts/ios-release-identity.ts"],
+      // A ui primitive the trial's thread and PR screens adopt next; nothing renders it yet.
+      "ignore": ["src/ui/EnvironmentConnectionNotice.tsx"],
     },
     "apps/mobile": {
       // Awaited Metro generators create these string modules and license manifest.

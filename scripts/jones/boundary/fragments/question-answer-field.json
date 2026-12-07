@@ -8,6 +8,12 @@
     "apps/mobile/src/jones/questionAnswer/composerDispatch.test.ts",
     "apps/mobile/src/jones/questionAnswer/composerDispatch.ts",
     "apps/mobile/src/jones/questionAnswer/composerLayout.test.ts",
+    "apps/mobile/src/jones/questionAnswer/RequestPager.tsx",
+    "apps/mobile/src/jones/questionAnswer/requestActionErrors.ts",
+    "apps/mobile/src/jones/questionAnswer/requestSelection.test.ts",
+    "apps/mobile/src/jones/questionAnswer/requestSelection.ts",
+    "apps/mobile/src/jones/questionAnswer/requestSwipe.ts",
+    "apps/mobile/src/state/use-selected-thread-requests.test.tsx",
     "apps/web/src/jones/questionAnswer/QuestionAnswerCard.browser.test.tsx",
     "apps/web/src/jones/questionAnswer/QuestionAnswerFooter.tsx",
     "apps/web/src/jones/questionAnswer/QuestionAnswerInteractions.browser.test.tsx",
@@ -25,14 +31,43 @@
   ],
   "hookPaths": [
     "apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx",
+    "apps/web/src/components/chat/TimelineWorkEntryRow.tsx",
     "apps/web/src/pendingUserInput.ts",
+    "apps/mobile/src/features/threads/PendingApprovalCard.tsx",
     "apps/mobile/src/features/threads/PendingUserInputCard.tsx",
+    "apps/mobile/src/features/threads/QuestionAnswerHistory.tsx",
     "apps/mobile/src/features/threads/QuestionAttachments.tsx",
     "apps/mobile/src/state/use-selected-thread-requests.ts",
-    "apps/web/src/components/chat/usePendingThreadRequests.ts"
+    "apps/web/src/components/chat/usePendingThreadRequests.ts",
+    "packages/client-runtime/src/work-log/userInput.ts",
+    "packages/client-runtime/src/work-log/userInput.test.ts"
   ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/mobile/src/features/threads/PendingUserInputCard.tsx",
+      "to": "apps/mobile/src/jones/questionAnswer/RequestPager.tsx"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/PendingUserInputCard.tsx",
+      "to": "apps/mobile/src/jones/questionAnswer/requestSelection.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "to": "apps/mobile/src/jones/questionAnswer/composerDispatch.ts"
+    },
+    {
+      "from": "apps/mobile/src/features/threads/ThreadDetailScreen.tsx",
+      "to": "apps/mobile/src/jones/questionAnswer/requestSelection.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-selected-thread-requests.ts",
+      "to": "apps/mobile/src/jones/questionAnswer/requestActionErrors.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/use-selected-thread-requests.ts",
+      "to": "apps/mobile/src/jones/questionAnswer/requestSelection.ts"
+    },
     {
       "from": "apps/web/src/components/chat/usePendingThreadRequests.ts",
       "to": "apps/web/src/jones/questionAnswer/displacedAnswer.ts"

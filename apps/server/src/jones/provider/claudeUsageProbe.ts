@@ -1,0 +1,192 @@
+import type { ServerProvider, ServerProviderUsageLimits } from "@t3tools/contracts";
+import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+
+import type { ClaudeCapabilitiesProbe } from "../../provider/ClaudeProvider.ts";
+import {
+  claudeUsageResponseToLimits,
+  type ClaudeScopedLimitNames,
+} from "../../provider/claudeUsageLimits.ts";
+
+type ResetCredits = NonNullable<ServerProviderUsageLimits["resetCredits"]>;
+
+export type ClaudeProbeAccount = {
+  readonly usesSavedOAuth: boolean;
+  readonly workspaceId: string | undefined;
+};
+
+export type ClaudeProbeIdentity = {
+  /** An environment token replaces the saved sign-in, so its organization is not the file's. */
+  readonly oauthTokenOverridesSavedSignIn: boolean;
+  readonly usageAccess: Effect.Effect<boolean>;
+  readonly readOrganizationId: Effect.Effect<string | undefined>;
+  readonly readResetCredits: (version: string) => Effect.Effect<ResetCredits | undefined>;
+};
+
+export function claudeUsesApiKey(
+  capabilities: Pick<ClaudeCapabilitiesProbe, "tokenSource" | "apiKeySource">,
+): boolean {
+  const method = capabilities.tokenSource?.toLowerCase().replace(/[\s_-]+/g, "");
+  return (
+    method === "apikey" ||
+    method === "anthropicapikey" ||
+    method === "anthropicauthtoken" ||
+    (Boolean(capabilities.apiKeySource) && capabilities.apiKeySource !== "none")
+  );
+}
+
+export const probeAccount = (
+  capabilities: ClaudeCapabilitiesProbe,
+  organizationBefore: string | undefined,
+  allowSavedOAuth: boolean,
+): ClaudeProbeAccount => {
+  const token = capabilities.tokenSource?.toLowerCase().replace(/[.\s_-]+/g, "");
+  const usesSavedOAuth =
+    allowSavedOAuth &&
+    Boolean(capabilities.subscriptionType) &&
+    (capabilities.apiProvider === undefined || capabilities.apiProvider === "firstParty") &&
+    !claudeUsesApiKey(capabilities) &&
+    (token === undefined || token === "oauth" || token === "claudeai");
+  return { usesSavedOAuth, workspaceId: usesSavedOAuth ? organizationBefore : undefined };
+};
+
+export const stillSignedInTo = (account: ClaudeProbeAccount, identity: ClaudeProbeIdentity) =>
+  account.usesSavedOAuth
+    ? identity.readOrganizationId.pipe(Effect.map((current) => current === account.workspaceId))
+    : Effect.succeed(true);
+
+export const claudeUsageScope = (account: ClaudeProbeAccount, email: string | undefined) =>
+  account.usesSavedOAuth && (email || account.workspaceId)
+    ? JSON.stringify([email?.toLowerCase(), account.workspaceId])
+    : null;
+
+export const accountChanged = Symbol("Claude sign-in changed");
+
+export const readVerifiedResetCredits = Effect.fnUntraced(function* (
+  account: ClaudeProbeAccount,
+  identity: ClaudeProbeIdentity,
+  version: string | null | undefined,
+  hasUsage: boolean,
+): Effect.fn.Return<ResetCredits | typeof accountChanged | undefined> {
+  if (
+    !account.usesSavedOAuth ||
+    !account.workspaceId?.trim() ||
+    !hasUsage ||
+    !version ||
+    !(yield* identity.usageAccess)
+  ) {
+    return undefined;
+  }
+  if (!(yield* stillSignedInTo(account, identity))) return accountChanged;
+  const credits = yield* identity.readResetCredits(version);
+  return (yield* stillSignedInTo(account, identity)) ? credits : accountChanged;
+});
+
+/**
+ * Reads Claude's usage limits with the organization they belong to. The organization file is read
+ * before the probe and again after it and after the reset-credit read; a result the organization
+ * changed under is discarded (`undefined`), never published for either account.
+ */
+export const checkClaudeUsageLimits = Effect.fnUntraced(function* <E>(
+  input: ClaudeProbeIdentity & {
+    readonly enabled: boolean;
+    readonly readCurrentSnapshot: Effect.Effect<ServerProvider | undefined>;
+    readonly probeCapabilities: Effect.Effect<ClaudeCapabilitiesProbe, E>;
+    readonly recordLimitNames: (names: ClaudeScopedLimitNames) => Effect.Effect<void>;
+    /** Cached probe results describe the previous account once it changes. */
+    readonly discardAccountCaches: Effect.Effect<void>;
+  },
+) {
+  if (!input.enabled) return undefined;
+  const current = yield* input.readCurrentSnapshot;
+  const version = current?.version ?? undefined;
+  const checkedAt = DateTime.formatIso(yield* DateTime.now);
+  const allowed = yield* input.usageAccess;
+  const allowSavedOAuth = !input.oauthTokenOverridesSavedSignIn && allowed;
+  const invalidateSavedWorkspace = current?.auth.workspaceId
+    ? input.discardAccountCaches
+    : Effect.void;
+  const organizationBefore = allowSavedOAuth ? yield* input.readOrganizationId : undefined;
+  const probed = yield* input.probeCapabilities.pipe(Effect.result);
+  if ((yield* input.usageAccess) !== allowed) return undefined;
+  if (probed._tag === "Failure") {
+    const usageLimits = makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
+    if (!allowSavedOAuth) {
+      return { usageLimits, usageScope: null, onCommit: invalidateSavedWorkspace };
+    }
+    const previousWorkspace = current?.auth.workspaceId;
+    if (
+      organizationBefore === undefined ||
+      previousWorkspace === undefined ||
+      organizationBefore === previousWorkspace
+    ) {
+      return { usageLimits };
+    }
+    // The failed probe names no account, but the saved sign-in is in another organization now, so
+    // the previous organization's workspace, limits and reset credits must not carry over. That
+    // holds only if the organization stayed put during the probe and access was not revoked.
+    const observed = { usesSavedOAuth: true, workspaceId: organizationBefore };
+    if (!(yield* stillSignedInTo(observed, input)) || (yield* input.usageAccess) !== allowed) {
+      return undefined;
+    }
+    return {
+      usageLimits,
+      auth: { workspaceId: organizationBefore },
+      usageScope: null,
+      onCommit: input.discardAccountCaches,
+    };
+  }
+  const capabilities = probed.success;
+  const account = probeAccount(capabilities, organizationBefore, allowSavedOAuth);
+  // Access revoked while the organization was read must not publish the saved workspace.
+  if (!(yield* stillSignedInTo(account, input)) || (yield* input.usageAccess) !== allowed) {
+    return undefined;
+  }
+  const { workspaceId } = account;
+  const auth =
+    capabilities.email || workspaceId
+      ? {
+          ...(capabilities.email ? { email: capabilities.email } : {}),
+          ...(workspaceId ? { workspaceId } : {}),
+        }
+      : undefined;
+  const switchedAccount =
+    (capabilities.email !== undefined &&
+      current?.auth.email !== undefined &&
+      capabilities.email.toLowerCase() !== current.auth.email.toLowerCase()) ||
+    (workspaceId !== undefined &&
+      current?.auth.workspaceId !== undefined &&
+      workspaceId !== current.auth.workspaceId);
+  const usageScope = claudeUsageScope(account, capabilities.email);
+  const invalidate = switchedAccount
+    ? input.discardAccountCaches
+    : workspaceId === undefined
+      ? invalidateSavedWorkspace
+      : Effect.void;
+  if (!capabilities.usage) {
+    return {
+      usageLimits: makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" }),
+      ...(auth ? { auth } : {}),
+      usageScope,
+      onCommit: invalidate,
+    };
+  }
+  const { limits, names } = claudeUsageResponseToLimits({
+    response: capabilities.usage,
+    checkedAt: capabilities.usageCheckedAt ?? checkedAt,
+  });
+  const resetCredits = yield* readVerifiedResetCredits(
+    account,
+    input,
+    version,
+    !limits.unavailable,
+  );
+  if (resetCredits === accountChanged || (yield* input.usageAccess) !== allowed) return undefined;
+  return {
+    usageLimits: resetCredits ? { ...limits, resetCredits } : limits,
+    ...(auth ? { auth } : {}),
+    usageScope,
+    onCommit: invalidate.pipe(Effect.andThen(input.recordLimitNames(names))),
+  };
+});

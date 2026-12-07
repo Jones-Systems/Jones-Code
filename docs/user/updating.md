@@ -23,6 +23,17 @@ review and confirmation. A machine that cannot participate shows the reason.
 Enrolled hosts receive this plan's build only through plan selection; enrollment
 alone does not include them.
 
+Each machine shows one status, such as **Up to date**, **Updated**, **Lagging
+behind** or **Needs review**. Operation IDs, codes and exact builds are under the
+info button beside a machine's name, with copy buttons. Choose the expand button
+in the panel header to open Install status as a full page, with tabs for the
+current and last update and Recovery history below them. **Back to thread**
+returns to the thread you were viewing. Choose a machine to see its details:
+its status, why it needs attention, its actions and what each recovery action
+does. When an earlier plan still holds a
+machine, its **Review … in Recovery history** link opens that plan with the
+machine's details showing.
+
 Use **Edit** to change your selection. You can leave Edit with **Cancel** or
 open a device to see its recovery actions. A device with work in progress or
 a staged build needs attention before you remove it. **Stop update** ends plan
@@ -79,19 +90,21 @@ enrollment and the expected prior setup. If enrollment changed, you can still
 check the original download or install outcome in **Recovery history**.
 Installation still needs your review.
 After closing the queue, use **Check setup status** on the original row for a
-late confirmation. If offered, **Fence original setup** lets the host confirm
-what happened or prevent that exact pending setup from applying. A host that
-supports historical setup recovery can do this after its enrollment changes,
-including when Automatic Updates is turned off. This keeps the current
+late confirmation. It asks the device whether that old setup ever ran and
+changes nothing. If offered, **Void old setup** tells the device to reject that
+old, unconfirmed setup, or confirms it already moved past it, so the attempt no
+longer blocks new updates. A host that supports historical setup recovery can
+do this after its enrollment changes, including when Automatic Updates is
+turned off. This keeps the current
 enrollment and setup in place. If the host remembers only the old setup ID, its
 outcome stays unconfirmed.
 
-For a download or install request with an expired reservation and no receipt, **Fence original
-request** asks the reachable host to prevent it from starting or return its
-existing receipt. You can fence the original request after enrollment changes
-when the same host is reachable and you still have permission. If a device
-has more than one unresolved attempt, select the one you want to check, stop,
-or fence.
+For a download or install request with an expired reservation and no receipt,
+**Void old request** asks the reachable host to make sure it never starts, or
+to return its existing receipt. You can void the old request after enrollment
+changes when the same host is reachable and you still have permission. If a
+device has more than one unresolved attempt, select the one you want to check,
+stop, or void.
 
 If the host reports that enrollment changed before it accepted the download
 or install, check the original attempt in **Recovery history**. Once it is
@@ -153,9 +166,16 @@ plan starts with Laptop only.
 
 ### Clear an old plan after a manual install
 
-After a manual install, **Install status** may show **Laptop changed**.
-The device rows still describe the old plan. A row can say **Not updated**
-even when that machine is already running a newer build.
+When a verified manual install is newer than the open plan's target, Jones
+Code closes that plan by itself the next time it starts or refreshes
+**Install status**. **Last update** then shows **Closed after manual install**,
+and any unresolved attempt stays available for recovery. On a Mac without a
+responsive desktop app, `t3 jones install closeout` makes the same change and
+prints a checklist of anything still unresolved.
+
+Otherwise, after a manual install, **Install status** may show **Laptop
+changed**. The device rows still describe the old plan. A row can say **Not
+updated** even when that machine is already running a newer build.
 
 1. Choose **I installed manually** below the device tabs. Jones Code checks
    the running Laptop build and the machines selected in the old plan.
@@ -392,25 +412,13 @@ The offered action depends on how the server runs:
 | **Copy update command**    | Run the command on the named host to update the detected global npm install or installed `t3` command, then restart the server with your usual options.                                         |
 | **Copy relaunch command**  | Stop the command-line server on its host and relaunch with the copied command, keeping your usual subcommand and options. This does not update an installed `t3` command.                       |
 
-On the host, run:
-
-```sh
-t3 update <client-version>
-```
-
-Replace `<client-version>` with the version shown in the notice. The command
-asks before restarting the background service; if you decline, run
-`t3 service restart` when you are ready. For a server you started by hand,
-stop it and start it again afterwards with your usual options such as `--host`
-or `--tailscale-serve`.
-
-If you decline the restart for a background service installed by an older
-release, the service can stay down after a crash or reboot until you run
-`t3 service restart`.
-
-If you run the server with `npx` rather than an installed `t3`, there is
-nothing to update on the host: stop the server and relaunch it as
-`npx t3@<client-version>` with the same subcommand and options.
+The copy actions are for upstream T3 Code servers. Do not run an upstream
+update or `npx` relaunch command on a Jones Code host: it installs upstream T3
+Code, and a Jones runtime refuses the update. Update a Jones Code host from
+**Install status** instead: select the host in a plan, or use **Settings →
+Connections → Match laptop** ([when versions don't match](#when-versions-dont-match)).
+If Install status cannot carry the update, follow the
+[fleet update runbook](../operations/fleet-update.md).
 
 ## If an update fails
 

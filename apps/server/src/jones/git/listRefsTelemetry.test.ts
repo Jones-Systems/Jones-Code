@@ -68,6 +68,10 @@ const makeDriver = Effect.fn("ListRefsTelemetryTest.makeDriver")(function* () {
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Deferred.await(releaseHeld).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+        exitStatus: Effect.map(
+          Deferred.await(releaseHeld).pipe(Effect.as(ChildProcessSpawner.ExitCode(0))),
+          (code) => ({ _tag: "Exited" as const, code }),
+        ),
         isRunning: Effect.succeed(true),
         kill: () => Deferred.succeed(releaseHeld, undefined).pipe(Effect.asVoid),
         unref: Effect.succeed(Effect.void),

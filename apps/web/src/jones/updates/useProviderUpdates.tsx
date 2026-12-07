@@ -2,6 +2,7 @@ import { AuthProvidersManageScope, type EnvironmentId } from "@t3tools/contracts
 import { useSyncExternalStore } from "react";
 import {
   collectProviderUpdateCandidates,
+  propagateFleetProviderLatestVersions,
   providerUpdateNotificationKey,
 } from "@t3tools/client-runtime/jones/provider-updates";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
@@ -21,13 +22,14 @@ import { createProviderUpdateController } from "./providerUpdateController";
 const controller = createProviderUpdateController({
   readCurrent: (environmentId) => {
     const current = appAtomRegistry.get(environmentPresentations.presentationAtom(environmentId));
+    const providersByEnvironment = appAtomRegistry.get(
+      environmentPresentations.providersByEnvironmentAtom,
+    );
     return {
       connected: current?.entry.enabled === true && current.connection.phase === "connected",
       permitted: readEnvironmentScope(environmentId, AuthProvidersManageScope),
       providers:
-        appAtomRegistry
-          .get(environmentPresentations.providersByEnvironmentAtom)
-          .get(environmentId) ?? [],
+        propagateFleetProviderLatestVersions(providersByEnvironment).get(environmentId) ?? [],
     };
   },
 });
@@ -35,6 +37,8 @@ const controller = createProviderUpdateController({
 export function useJonesProviderUpdates() {
   const { environments } = useEnvironments();
   const providersByEnvironment = useEnvironmentProviders();
+  const propagatedProvidersByEnvironment =
+    propagateFleetProviderLatestVersions(providersByEnvironment);
   const permitted = useEnvironmentsWithScope(environments, AuthProvidersManageScope);
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider, { reportFailure: false });
   const attempts = useSyncExternalStore(
@@ -55,7 +59,7 @@ export function useJonesProviderUpdates() {
                 environment.connection.phase === "reconnecting")
             ? "connecting"
             : "disconnected",
-      providers: providersByEnvironment.get(environment.environmentId) ?? [],
+      providers: propagatedProvidersByEnvironment.get(environment.environmentId) ?? [],
     })),
   );
   const machines = environmentGroupsWithUpdates(groups).filter((machine) =>

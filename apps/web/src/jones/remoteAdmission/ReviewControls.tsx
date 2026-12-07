@@ -14,13 +14,14 @@ import {
   SelectItem,
 } from "../../components/ui/select";
 
-const durations = [
-  { value: "3600", label: "1 hour" },
-  { value: "86400", label: "1 day" },
-  { value: "172800", label: "2 days" },
-  { value: "259200", label: "3 days" },
-  { value: "604800", label: "1 week" },
-];
+export const REVIEW_DURATIONS = [
+  { value: "3600", label: "1 hour", durationSeconds: 3600 as Duration },
+  { value: "86400", label: "1 day", durationSeconds: 86400 as Duration },
+  { value: "172800", label: "2 days", durationSeconds: 172800 as Duration },
+  { value: "259200", label: "3 days", durationSeconds: 259200 as Duration },
+  { value: "604800", label: "1 week", durationSeconds: 604800 as Duration },
+] as const;
+
 export function DurationSelect({
   value,
   onChange,
@@ -32,7 +33,10 @@ export function DurationSelect({
   once?: boolean;
   disabled?: boolean;
 }) {
-  const items = [...durations, ...(once ? [{ value: "once", label: "This request only" }] : [])];
+  const items = [
+    ...REVIEW_DURATIONS,
+    ...(once ? [{ value: "once", label: "This request only" }] : []),
+  ];
   return (
     <Select
       value={value || null}
@@ -56,16 +60,20 @@ export function DurationSelect({
 export function ReviewControls({
   item,
   disabled,
+  approveDisabled,
   grantSupported,
   mutate,
 }: {
   item: Item;
   disabled: string | null;
+  approveDisabled?: string | null | undefined;
   grantSupported: boolean;
   mutate: (input: Mutation) => void;
 }) {
   const [duration, setDuration] = useState("86400");
   const eligible = grantSupported && item.grantEligible;
+  const effectiveApproveDisabled = disabled ?? approveDisabled ?? null;
+  const statusMessage = disabled ?? approveDisabled ?? null;
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -74,7 +82,7 @@ export function ReviewControls({
             value={duration}
             onChange={setDuration}
             once
-            disabled={Boolean(disabled)}
+            disabled={Boolean(effectiveApproveDisabled)}
           />
         ) : (
           <span className="text-xs text-muted-foreground">This request only</span>
@@ -100,9 +108,9 @@ export function ReviewControls({
           </Button>
           <Button
             size="compact"
-            aria-disabled={Boolean(disabled)}
+            aria-disabled={Boolean(effectiveApproveDisabled)}
             onClick={() => {
-              if (!disabled)
+              if (!effectiveApproveDisabled)
                 mutate({
                   action: "decide",
                   input: {
@@ -125,14 +133,14 @@ export function ReviewControls({
           render={
             <p
               role="status"
-              tabIndex={disabled ? 0 : -1}
+              tabIndex={statusMessage ? 0 : -1}
               className="h-8 line-clamp-2 text-xs text-muted-foreground"
             />
           }
         >
-          {disabled}
+          {statusMessage}
         </TooltipTrigger>
-        {disabled ? <TooltipPopup>{disabled}</TooltipPopup> : null}
+        {statusMessage ? <TooltipPopup>{statusMessage}</TooltipPopup> : null}
       </Tooltip>
     </div>
   );

@@ -49,10 +49,12 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "../../orchestration-v2/ProviderEventIngestor.ts";
 import * as Manager from "../../orchestration-v2/ProviderSessionManager.ts";
+import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as StartAdmission from "../provider/StartAdmission.ts";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import { runMigrations } from "../../persistence/Migrations.ts";
 import * as ProcessRunner from "../../processRunner.ts";
+import { ProviderWorkspaceMissingError } from "../../provider/Errors.ts";
 import * as Ownership from "../../serverOwnership.ts";
 import * as Incarnation from "./sharedAdmission/DatabaseIncarnation.ts";
 import { prepareSyntheticOpen } from "./sharedAdmission/DatabaseIncarnation.fixture.ts";
@@ -144,7 +146,7 @@ const fixture = <A, E>(
     readonly open: ReturnType<Manager.ProviderSessionManagerV2["Service"]["open"]>;
     readonly openFor: (
       id: ThreadId,
-      cwd?: string,
+      cwd?: string | null,
     ) => ReturnType<Manager.ProviderSessionManagerV2["Service"]["open"]>;
     readonly close: ReturnType<Manager.ProviderSessionManagerV2["Service"]["close"]>;
     readonly restartManager: Effect.Effect<void, RuntimeUseError>;
@@ -170,6 +172,7 @@ const fixture = <A, E>(
     readonly setBeforeProducer: (hook: Effect.Effect<void, RuntimeUseError>) => void;
     readonly updateWorkspace: (path: string, id?: ThreadId) => Effect.Effect<void, RuntimeUseError>;
     readonly dbPath: string;
+    readonly fileSystem: FileSystem.FileSystem;
     readonly workspace: string;
     readonly loseOwner: Effect.Effect<void>;
     readonly captureSessionUse: ReturnType<typeof captureRuntimeUseSession>;
@@ -427,6 +430,7 @@ const fixture = <A, E>(
           CommandOutputHub.layer.pipe(Layer.provideMerge(sink)),
           registry,
           McpProviderSessions.layer,
+          ThreadCommandExecutor.layer,
           // These unused capabilities die on invocation. No fake ingestion or MCP
           // result substitutes for the actual journal/manager/EventSink/SQL path.
           Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({}),
@@ -559,7 +563,7 @@ const fixture = <A, E>(
                 }),
             ),
           );
-          const openFor = (id: ThreadId, cwd = workspace) =>
+          const openFor = (id: ThreadId, cwd: string | null = workspace) =>
             sessions.open({
               revalidateStartAdmission: revalidateFixtureStart(id),
               threadId: id,
@@ -789,6 +793,7 @@ const fixture = <A, E>(
               });
             }, Effect.mapError(runtimeUseError)),
             dbPath,
+            fileSystem: fs,
             workspace,
             loseOwner: Effect.sync(() => invalidateCheckedServerOwnership(owner.heldRuntimeOwner)),
             captureSessionUse: bindHeldDatabaseOwner(owner.heldRuntimeOwner).pipe(
@@ -868,6 +873,36 @@ const fixture = <A, E>(
   );
 
 describe("actual raw manager durable pre-effect open", () => {
+  it.effect.each(["missing", "regular file", "symlink"] as const)(
+    "classifies a workspace replaced by a %s before entering the adapter",
+    (replacement) =>
+      fixture((input) =>
+        Effect.gen(function* () {
+          const fs = input.fileSystem;
+          yield* fs.remove(input.workspace, { recursive: true });
+          if (replacement === "regular file") yield* fs.writeFileString(input.workspace, "file");
+          if (replacement === "symlink") {
+            const other = NodePath.join(NodePath.dirname(input.workspace), "other");
+            yield* fs.makeDirectory(other);
+            yield* fs.symlink(other, input.workspace);
+          }
+          for (const cwd of [input.workspace, null]) {
+            const error = yield* Effect.flip(input.openFor(threadId, cwd));
+            if (replacement === "symlink") {
+              assert.instanceOf(error, Manager.ProviderSessionOpenError);
+              assert.nestedPropertyVal(error, "cause.reason", "runtime_use_workspace_alias");
+            } else {
+              assert.instanceOf(error, ProviderWorkspaceMissingError);
+              assert.propertyVal(error, "cwd", input.workspace);
+              assert.propertyVal(error, "threadId", threadId);
+            }
+          }
+          assert.strictEqual(input.calls(), 0);
+          assert.deepStrictEqual(yield* (yield* makeRuntimeUseStore).pending(), []);
+        }),
+      ),
+  );
+
   it.effect(
     "a real conversation binding journals its own directory under the actual owner and rejects later project drift",
     () =>

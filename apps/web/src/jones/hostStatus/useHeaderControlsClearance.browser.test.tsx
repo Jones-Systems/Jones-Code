@@ -17,7 +17,7 @@ it("keeps telemetry clear as fixed controls grow, the header narrows, and contro
         >
           <span style={{ flex: "none", width: 120 }}>Thread title</span>
           <div data-status style={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
-            Laptop · 46% · 2.0 mb/s
+            Laptop · 46% · 2.0 MB/s
           </div>
         </div>
         <div

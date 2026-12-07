@@ -55,6 +55,9 @@ import * as ThreadManagement from "../../orchestration-v2/ThreadManagementServic
 import * as ThreadTitleRegeneration from "../../orchestration-v2/ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import { launchDeliveryEvidence } from "./deliveryEvidence.ts";
+import { acquireRepos, releaseRepos } from "../projectRootRecovery/Checkout.testkit.ts";
+import { command } from "../workspaceRetirement/Conformance.testkit.ts";
+import { exists } from "../workspaceRetirement/Filesystem.ts";
 
 const projectId = ProjectId.make("project:launch-test");
 const otherProjectId = ProjectId.make("project:launch-other");
@@ -104,9 +107,16 @@ interface HarnessOptions {
   readonly serverSettings?: Parameters<typeof ServerSettings.layerTest>[0];
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly repoFreshness?: RepoFreshness.RepoFreshness["Service"];
+  /** Registers the project at a real checkout instead of the fixed `/repo`. */
+  readonly workspaceRoot?: string;
+  readonly repositoryRoot?: GitWorkflow.GitWorkflowService["Service"]["repositoryRoot"];
 }
 
 function makeHarness(options: HarnessOptions = {}) {
+  const activeProject =
+    options.workspaceRoot === undefined
+      ? project
+      : { ...project, workspaceRoot: options.workspaceRoot };
   const database = SqlitePersistence.layerMemory;
   const registry = ProviderAdapterRegistry.layerFromAdapters([adapter]);
   const orchestrator = ProviderReplayHarness.layerWithRegistry(
@@ -167,7 +177,7 @@ function makeHarness(options: HarnessOptions = {}) {
       getById: (id) =>
         Effect.succeed(
           id === projectId
-            ? Option.some(project)
+            ? Option.some(activeProject)
             : id === otherProjectId
               ? Option.some(otherProject)
               : Option.none(),
@@ -179,7 +189,7 @@ function makeHarness(options: HarnessOptions = {}) {
       listShells: () => Effect.die("unused"),
     }),
     Layer.mock(GitWorkflow.GitWorkflowService)({
-      repositoryRoot: () => Effect.succeed(project.workspaceRoot),
+      repositoryRoot: options.repositoryRoot ?? (() => Effect.succeed(activeProject.workspaceRoot)),
       currentBranch: () => Effect.succeed(null),
       listLocalBranchNames: () => Effect.succeed([]),
       createWorktree,
@@ -344,6 +354,122 @@ function worktreeBaseRef(name: string, overrides: Partial<VcsRef> = {}): VcsRef 
     ...overrides,
   };
 }
+
+const projectRepos = Effect.acquireRelease(Effect.promise(acquireRepos), (repos) =>
+  Effect.promise(() => releaseRepos(repos)),
+);
+
+const registerProjectRoot = Effect.fn("test.registerProjectRoot")(function* (
+  workspaceRoot: string,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const timestamp = "2026-12-01T00:00:00.000Z";
+  yield* sql`INSERT INTO projection_projects ${sql.insert({
+    project_id: projectId,
+    title: "Project",
+    workspace_root: workspaceRoot,
+    scripts_json: "[]",
+    created_at: timestamp,
+    updated_at: timestamp,
+    deleted_at: null,
+  })}`;
+});
+
+const recoveryState = Effect.fn("test.recoveryState")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ state: string }>`
+    SELECT state FROM jones_project_root_recoveries WHERE project_id = ${projectId}`;
+  return rows[0]?.state ?? null;
+});
+
+const factsRecorded = Effect.fn("test.factsRecorded")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ branch: string | null }>`
+    SELECT branch FROM jones_project_root_facts WHERE project_id = ${projectId}`;
+  return rows[0]?.branch ?? null;
+});
+
+// The incident: a cleanup tool removed the project root's worktree together with its registration.
+const deleteProjectRoot = (repos: { readonly bare: string; readonly root: string }) =>
+  Effect.promise(() => command(repos.bare, ["worktree", "remove", "--force", repos.root]));
+
+it.effect("recreates a deleted project root before checking a worktree launch base", () =>
+  Effect.gen(function* () {
+    const repos = yield* projectRepos;
+    const rootPresentAtGit: Array<boolean> = [];
+    const harness = makeHarness({
+      workspaceRoot: repos.root,
+      repositoryRoot: (cwd) =>
+        Effect.promise(() => exists(cwd)).pipe(
+          Effect.tap((present) => Effect.sync(() => rootPresentAtGit.push(present))),
+          Effect.map((present) => (present ? cwd : null)),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      yield* registerProjectRoot(repos.root);
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const check = launches.checkWorktreeBase({
+        projectId,
+        workspaceStrategy: { type: "worktree", baseRef: "main", branch: "feature" },
+      });
+      // A worktree check in a present root records the facts a later recovery needs.
+      yield* check;
+      assert.equal(yield* factsRecorded(), "work/adoption");
+      yield* deleteProjectRoot(repos);
+      yield* check;
+      assert.deepEqual(rootPresentAtGit, [true, true]);
+      assert.equal(yield* recoveryState(), "recreated");
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect("recreates a deleted project root before a worktree launch creates its checkout", () =>
+  Effect.gen(function* () {
+    const repos = yield* projectRepos;
+    const rootPresentAtCreate: Array<boolean> = [];
+    const harness = makeHarness({
+      workspaceRoot: repos.root,
+      createWorktree: (input) =>
+        Effect.promise(() => exists(input.cwd)).pipe(
+          Effect.tap((present) => Effect.sync(() => rootPresentAtCreate.push(present))),
+          Effect.as({
+            worktree: {
+              path: "/repo-worktrees/feature",
+              refName: input.newRefName,
+              headSha: "abc",
+            },
+          } as never),
+        ),
+    });
+    yield* Effect.gen(function* () {
+      yield* registerProjectRoot(repos.root);
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      yield* launches.checkWorktreeBase({
+        projectId,
+        workspaceStrategy: { type: "worktree", baseRef: "main", branch: "feature" },
+      });
+      yield* deleteProjectRoot(repos);
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "command:deleted-root",
+          thread: "thread:deleted-root",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: "feature" },
+        }),
+      );
+      yield* threads.streamStoredEventsFrom({ threadId: launched.threadId }).pipe(
+        Stream.filter(
+          (stored) =>
+            stored.event.type === "run.updated" && stored.event.payload.status === "starting",
+        ),
+        Stream.runHead,
+      );
+      assert.deepEqual(rootPresentAtCreate, [true]);
+      assert.equal(yield* recoveryState(), "recreated");
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
 
 it.effect("defers an omitted worktree base to launch without reading Git refs", () => {
   const hasCommit = vi.fn(() => Effect.die("Preflight must not substitute HEAD"));
@@ -641,6 +767,9 @@ it.effect.each([
   { mode: "fetch-now", fails: false, sync: true, missing: false },
   { mode: "fetch-now", fails: true, sync: false, missing: false },
   { mode: "fetch-now", fails: false, sync: false, missing: true },
+  { mode: "independent", fails: false, sync: false, missing: false },
+  { mode: "independent", fails: true, sync: false, missing: false },
+  { mode: "independent", fails: false, sync: false, missing: true },
 ] as const)(
   "prepares $mode with fetch failure $fails, primary sync $sync, and missing commit $missing",
   ({ mode, fails, sync, missing }) => {
@@ -674,10 +803,17 @@ it.effect.each([
       }),
     );
     const ordinaryFetch = vi.fn(() => Effect.die("must use the selected freshness mode"));
-    const rejected = fails || (mode === "fetch-now" && missing);
+    const rejected = fails || (mode !== "verified" && missing);
     const preparedBase = missing ? "HEAD" : "refs/remotes/origin/main";
     const harness = makeHarness({
-      repoFreshness: { status: read, checkForLaunch, refresh },
+      repoFreshness: {
+        status: read,
+        checkForLaunch,
+        refresh,
+        activateWorkspace: () => Effect.void,
+        health: Stream.empty,
+        checkHealth: () => Effect.die("not a notification action"),
+      },
       fetchWorktreeBaseCommit: ordinaryFetch,
       hasCommit: ({ refName }) =>
         Effect.succeed(!missing || (refName !== verified.commitSha && refName !== newer.commitSha)),
@@ -691,7 +827,11 @@ it.effect.each([
           command: "command:freshness-base",
           thread: "thread:freshness-base",
           message: "Use the verified base",
-          workspace: { type: "worktree", branch: "feature", baseFreshness: mode },
+          workspace: {
+            type: "worktree",
+            branch: "feature",
+            ...(mode === "independent" ? {} : { baseFreshness: mode }),
+          },
         }),
         ...(sync ? { syncPrimaryOnFreshFetch: true as const } : {}),
       });
@@ -705,7 +845,7 @@ it.effect.each([
       );
       assert.lengthOf(ordinaryFetch.mock.calls, 0);
       assert.lengthOf(read.mock.calls, mode === "verified" ? 1 : 0);
-      assert.lengthOf(checkForLaunch.mock.calls, mode === "fetch-now" && !sync ? 1 : 0);
+      assert.lengthOf(checkForLaunch.mock.calls, mode !== "verified" && !sync ? 1 : 0);
       assert.lengthOf(refresh.mock.calls, mode === "fetch-now" && sync ? 1 : 0);
       assert.lengthOf(harness.createWorktree.mock.calls, rejected ? 0 : 1);
       const snapshot = yield* tracker.get(launched.threadId);

@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { CommandId, RunId, ThreadId } from "@t3tools/contracts";
+import { CheckpointScopeId, CommandId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -159,4 +159,46 @@ it.effect(
         [],
       );
     }).pipe(Effect.provide(layer)),
+);
+
+it.effect("Stop's child fan-out does not wait for the same thread's pending file capture", () =>
+  Effect.gen(function* () {
+    const outbox = yield* Outbox.EffectOutboxV2;
+    const threadId = ThreadId.make("thread:stop-before-capture");
+    yield* outbox.enqueue([
+      {
+        id: "effect:capture",
+        commandId: CommandId.make("command:capture"),
+        threadId,
+        request: {
+          type: "checkpoint.capture",
+          runId: RunId.make("run:stop-before-capture"),
+          scopeId: CheckpointScopeId.make("scope:stop-before-capture"),
+        },
+      },
+      {
+        id: "effect:stop",
+        commandId: CommandId.make("command:stop"),
+        threadId,
+        request: { type: "delegated-tasks.stop" },
+      },
+      {
+        id: "effect:later-cleanup",
+        commandId: CommandId.make("command:later-cleanup"),
+        threadId,
+        request: { type: "terminal.cleanup" },
+      },
+    ]);
+    const urgent = Option.getOrThrow(
+      yield* outbox.claimNext({ workerId: "urgent", urgentOnly: true }),
+    );
+    assert.equal(urgent.id, "effect:stop");
+    assert.isTrue(
+      yield* outbox.succeed({ effectId: urgent.id, workerId: "urgent", claim: urgent }),
+    );
+    // Only the Stop fan-out skips the capture. Other work still follows it in order.
+    const ordered = Option.getOrThrow(yield* outbox.claimNext({ workerId: "ordered" }));
+    assert.equal(ordered.id, "effect:capture");
+    assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "blocked" })));
+  }).pipe(Effect.provide(layer)),
 );

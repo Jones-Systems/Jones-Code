@@ -91,6 +91,10 @@ function operationRouteSupported(input: JonesOperationStartInput, state: JonesUp
   );
 }
 
+/** Diagnostic for a reviewed clone-or-copy request on a host without native policy support. */
+const RECOVERY_NATIVE_DEFAULT =
+  "This host's launcher does not report recovery policy support; its native clone-or-copy default applies.";
+
 export function createTargetOperations(options: {
   readonly key: string;
   readonly ledger: OperationLedger;
@@ -410,8 +414,16 @@ export function createTargetOperations(options: {
           return;
         }
       }
-      receipt = await patch(id, { phase: "running" }); // durable dispatch marker, before the native call
-      const action = input.action;
+      const { recovery, ...ordinary } = input.action;
+      const nativeDefault =
+        recovery?.policy === "clone-or-copy" &&
+        (options.recovery === undefined || updater.snapshot().capability.recoveryPolicy !== 1);
+      // durable dispatch marker, before the native call
+      receipt = await patch(id, {
+        phase: "running",
+        ...(nativeDefault ? { message: RECOVERY_NATIVE_DEFAULT } : {}),
+      });
+      const action = nativeDefault ? ordinary : input.action;
       let refusal: JonesInstallBeforeDispatchRefusal | undefined;
       await options.install({
         ...action,
@@ -652,7 +664,10 @@ export function createTargetOperations(options: {
     if (admissionBusy(s)) return "busy";
     if (a.kind === "install" && a.recovery !== undefined)
       return options.recovery === undefined || s.capability.recoveryPolicy !== 1
-        ? "recovery-unsupported"
+        ? // The native default is clone-or-copy; only a strict clone needs the reviewed policy.
+          a.recovery.policy === "clone-required"
+          ? "recovery-unsupported"
+          : undefined
         : options.recovery.validate(a.recovery, {
             environmentId: input.environmentId,
             stagedHandle: a.stagedHandle,

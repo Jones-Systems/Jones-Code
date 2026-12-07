@@ -1,0 +1,252 @@
+import "../../index.css";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type DispatcherSlotState,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import { render } from "../../../test/render";
+import { FastBolt } from "../../components/chat/EffortGlyph";
+import { DispatcherSidebarCard } from "./DispatcherSidebarCard";
+import type { DispatcherHost } from "./model";
+import { useDispatcherHosts, useRotateDispatcher } from "./useDispatcherHosts";
+
+vi.mock("./useDispatcherHosts", () => ({
+  useDispatcherHosts: vi.fn(),
+  useRotateDispatcher: vi.fn(),
+}));
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  usePrimaryEnvironmentId: () => null,
+  useEnvironmentProviders: () => new Map(),
+}));
+
+const laptop = EnvironmentId.make("laptop");
+const mini = EnvironmentId.make("mini");
+const firstThread = ThreadId.make("first");
+const nextThread = ThreadId.make("next");
+const time = "2026-12-06T00:00:00Z";
+const bound = {
+  slot: "primary",
+  revision: 1,
+  binding: {
+    threadId: firstThread,
+    projectId: ProjectId.make("project"),
+    threadCreatedAt: time,
+    updatedAt: time,
+  },
+  previousThreadId: null,
+  status: "ready",
+  modelSummary: {
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    model: "Sol",
+    effort: "xhigh",
+    serviceTier: "ultrafast",
+    fastMode: false,
+  },
+} satisfies DispatcherSlotState;
+const rotated = {
+  ...bound,
+  revision: 2,
+  binding: { ...bound.binding, threadId: nextThread },
+  previousThreadId: firstThread,
+};
+const rotate = vi.fn<ReturnType<typeof useRotateDispatcher>>();
+const open = vi.fn<(ref: ScopedThreadRef) => void>();
+const key = "jones.dispatcher.failover-order";
+const card = (activeThread: ScopedThreadRef | null = null) => (
+  <DispatcherSidebarCard activeThread={activeThread} onOpenThread={open} />
+);
+const host = (
+  slot: DispatcherSlotState,
+  environmentId = laptop,
+  extra: Partial<DispatcherHost> = {},
+) => ({
+  environmentId,
+  label: environmentId === laptop ? "MacBook Pro" : "Mac mini (2)",
+  available: true,
+  canRotate: true,
+  slot,
+  ...extra,
+});
+
+function useFixture() {
+  const previous = localStorage.getItem(key);
+  localStorage.removeItem(key);
+  vi.mocked(useDispatcherHosts).mockReturnValue([host(bound)]);
+  vi.mocked(useRotateDispatcher).mockReturnValue(rotate);
+  rotate.mockReset().mockResolvedValue({ kind: "result", result: AsyncResult.success(rotated) });
+  open.mockReset();
+  return {
+    [Symbol.dispose]() {
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    },
+  };
+}
+
+it("opens the active thread and reuses the Composer's two-bolt Ultrafast mark", async () => {
+  using _fixture = useFixture();
+  await using screen = await render(
+    <>
+      {card({ environmentId: laptop, threadId: firstThread })}
+      <div data-composer-bolt>
+        <FastBolt ultra />
+      </div>
+    </>,
+  );
+  const body = screen.getByRole("button", { name: /Dispatcher MacBook Pro/ });
+  await expect.element(body).toHaveAttribute("aria-current", "page");
+  await expect.element(screen.getByText("MacBook Pro · Sol xhigh")).toBeVisible();
+  await expect.element(screen.getByText("Ready", { exact: true })).not.toBeInTheDocument();
+  await expect.element(screen.locator.getByRole("img", { name: "Ultrafast" })).toBeVisible();
+  const icons = (selector: string) =>
+    Array.from(screen.container.querySelectorAll(selector), (icon) => icon.outerHTML);
+  expect(icons('[aria-label="Ultrafast"] svg')).toEqual(icons("[data-composer-bolt] svg"));
+  expect(icons('[aria-label="Ultrafast"] svg')).toHaveLength(2);
+  expect(screen.container.querySelector("[data-dispatcher-beam]")).toHaveClass("text-success");
+  await userEvent.click(body);
+  expect(open).toHaveBeenCalledExactlyOnceWith({ environmentId: laptop, threadId: firstThread });
+});
+
+it.each([
+  { serviceTier: "priority", fastMode: false },
+  { serviceTier: null, fastMode: true },
+] as const)("reuses the single Composer bolt for Fast settings %j", async (speed) => {
+  using _fixture = useFixture();
+  vi.mocked(useDispatcherHosts).mockReturnValue([
+    host({ ...bound, modelSummary: { ...bound.modelSummary, ...speed } }),
+  ]);
+  await using screen = await render(card());
+  await expect.element(screen.getByRole("img", { name: "Fast", exact: true })).toBeVisible();
+  expect(
+    screen.container.querySelectorAll('[aria-label="Fast"] svg[data-composer-control-icon]'),
+  ).toHaveLength(1);
+  await expect
+    .element(screen.getByRole("img", { name: "Ultrafast", exact: true }))
+    .not.toBeInTheDocument();
+});
+
+it.each([
+  ["routing", undefined, "Routing…", "text-info"],
+  ["needs_reset", "run_failed", "Failure", "text-destructive"],
+  ["needs_reset", "thread_unavailable", "Needs reset", "text-destructive"],
+  ["needs_reset", "checkout_unavailable", "Needs checkout", "text-destructive"],
+] as const)(
+  "renders %s / %s with the actual label and color",
+  async (status, issueReason, label, color) => {
+    using _fixture = useFixture();
+    vi.mocked(useDispatcherHosts).mockReturnValue([
+      host({
+        ...bound,
+        status,
+        ...(issueReason ? { issueReason } : {}),
+        modelSummary: {
+          ...bound.modelSummary,
+          model: "Neon",
+          effort: "High",
+          serviceTier: "default",
+        },
+      }),
+    ]);
+    await using screen = await render(card());
+    const beam = screen.container.querySelector("[data-dispatcher-beam]")!;
+    expect(beam).toHaveClass(color);
+    expect(beam.className).not.toMatch(/warning|amber|yellow/);
+    await expect.element(screen.getByText(label)).toHaveClass(color);
+    await expect.element(screen.getByRole("img", { name: /Fast/i })).not.toBeInTheDocument();
+  },
+);
+
+it.each(["ready", "routing"] as const)(
+  "confirms a %s rotation, then uses the new binding",
+  async (status) => {
+    using _fixture = useFixture();
+    vi.mocked(useDispatcherHosts).mockReturnValue([host({ ...bound, status })]);
+    await using screen = await render(card());
+    const rotateButton = screen.getByRole("button", { name: "Start new dispatcher thread" });
+    await userEvent.click(rotateButton);
+    await expect.element(page.getByText("Previous history stays in your threads.")).toBeVisible();
+    expect(rotate).not.toHaveBeenCalled();
+    await userEvent.click(page.getByRole("button", { name: "Cancel" }));
+    expect(rotate).not.toHaveBeenCalled();
+    await userEvent.click(rotateButton);
+    await userEvent.click(page.getByRole("button", { name: "Start new thread", exact: true }));
+    expect(rotate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        environmentId: laptop,
+        input: { expectedRevision: 1, clientRequestId: expect.any(String) },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(open).toHaveBeenCalledWith({ environmentId: laptop, threadId: nextThread }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: /Dispatcher MacBook Pro/ }));
+    expect(open.mock.calls).toEqual([
+      [{ environmentId: laptop, threadId: nextThread }],
+      [{ environmentId: laptop, threadId: nextThread }],
+    ]);
+  },
+);
+
+it("recovers a failure directly and replays the same request on the original host after failover", async () => {
+  using _fixture = useFixture();
+  const failure = host({ ...bound, status: "needs_reset", issueReason: "run_failed" });
+  vi.mocked(useDispatcherHosts).mockReturnValue([failure, host(bound, mini)]);
+  rotate.mockRejectedValueOnce(new Error("lost connection"));
+  await using screen = await render(card());
+  await userEvent.click(screen.getByRole("button", { name: "Start new dispatcher thread" }));
+  await expect.element(screen.getByText(/rotation.*unconfirmed/i)).toBeVisible();
+  expect(rotate).toHaveBeenCalledTimes(1);
+  vi.mocked(useDispatcherHosts).mockReturnValue([
+    { ...failure, available: false },
+    host(bound, mini),
+  ]);
+  await screen.rerender(card());
+  await expect.element(screen.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(rotate.mock.calls[1]?.[0]).toEqual(rotate.mock.calls[0]?.[0]);
+  expect(open).toHaveBeenCalledExactlyOnceWith({ environmentId: laptop, threadId: nextThread });
+});
+
+it("starts from the card body when the slot is unbound and disables actions for older hosts", async () => {
+  using _fixture = useFixture();
+  const unbound = host({ ...bound, status: "unbound", binding: null, modelSummary: null });
+  vi.mocked(useDispatcherHosts).mockReturnValue([unbound]);
+  await using screen = await render(card());
+  await userEvent.click(screen.getByRole("button", { name: /Dispatcher Set up/ }));
+  expect(rotate).toHaveBeenCalledTimes(1);
+  vi.mocked(useDispatcherHosts).mockReturnValue([
+    { ...unbound, available: false, slot: undefined },
+  ]);
+  await screen.rerender(card());
+  await expect
+    .element(screen.getByRole("button", { name: /Dispatcher Unavailable/ }))
+    .toBeDisabled();
+  await expect
+    .element(screen.getByRole("button", { name: "Start new dispatcher thread" }))
+    .toBeDisabled();
+});
+
+it("inspects another host and persists the edited automatic priority across remounts", async () => {
+  using _fixture = useFixture();
+  vi.mocked(useDispatcherHosts).mockReturnValue([host(bound), host(bound, mini)]);
+  {
+    await using screen = await render(card());
+    await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
+    await userEvent.click(page.getByRole("button", { name: "Mac mini (2)", exact: true }));
+    await expect.element(screen.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Follow failover order" }));
+    await expect.element(screen.getByText(/MacBook Pro · Sol/)).toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "Move Mac mini (2) up" }));
+    await expect.element(screen.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
+  }
+  await using next = await render(card());
+  await expect.element(next.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
+});

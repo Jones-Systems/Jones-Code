@@ -733,6 +733,7 @@ describe("Codex pre-ACK item reader progress", () => {
             cachedInputTokens: 10,
             outputTokens: 6,
             reasoningTokens: 0,
+            models: [modelSelection.model],
           },
         );
       }

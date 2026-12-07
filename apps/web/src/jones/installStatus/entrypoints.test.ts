@@ -2980,6 +2980,102 @@ describe("install entrypoint routing", () => {
       target,
     });
   });
+
+  it.each(["Earlier device work needs recovery.", undefined])(
+    "starts Laptop and reports an omitted follower (native reason: %s)",
+    async (reason) => {
+      const vps = {
+        environmentId: EnvironmentId.make("vps"),
+        label: "VPS",
+        route: "operations",
+      } as const;
+      const mini = {
+        environmentId: EnvironmentId.make("mini"),
+        label: "Mini",
+        route: "operations",
+      } as const;
+      const previewSelection = [vps, mini];
+      const state: JonesInstallPlanState = {
+        ...native(null),
+        recoveryHistory: [
+          {
+            planId: "22222222-2222-4222-8222-222222222222",
+            revision: 3,
+            targetVersion: "earlier build",
+            closedAt: plan.createdAt,
+            pendingLaptop: false,
+            pendingDevices: [{ environmentId: vps.environmentId, label: vps.label }],
+          },
+        ],
+      };
+      const bridge = {
+        installPlan: vi.fn(
+          async (request: JonesInstallPlanRequest): Promise<JonesInstallPlanResult> =>
+            request.type === "start"
+              ? {
+                  state: { ...state, current: plan },
+                  applied: [
+                    {
+                      environmentId: vps.environmentId,
+                      result: "not-selectable",
+                      ...(reason === undefined ? {} : { reason }),
+                    },
+                  ],
+                }
+              : { state },
+        ),
+      };
+      installStatusStore.bindDesk(bridge.installPlan);
+      installStatusStore.update({ previewSelection });
+      try {
+        await routeLaptopDownload(bridge, desktop);
+        expect(bridge.installPlan.mock.calls).toEqual([
+          [{ type: "read" }],
+          [
+            {
+              type: "start",
+              origin: "settings",
+              target,
+              select: previewSelection,
+              laptop: { action: "download" },
+            },
+          ],
+        ]);
+        expect(installStatusStore.get().previewSelection).toEqual([]);
+        const notice = installStatusStore.get().error;
+        expect(notice).toContain("Laptop download started. Skipped VPS.");
+        expect(notice).toContain(reason ?? "An earlier plan still needs recovery on this device.");
+        expect(notice).toContain("Review Recovery history");
+      } finally {
+        installStatusStore.update({ previewSelection: [], error: null });
+      }
+    },
+  );
+
+  it("refuses Laptop download before dispatch when Laptop has archived recovery work", async () => {
+    const bridge = {
+      installPlan: vi.fn(async (): Promise<JonesInstallPlanResult> => ({
+        state: {
+          ...native(null),
+          recoveryHistory: [
+            {
+              planId: "22222222-2222-4222-8222-222222222222",
+              revision: 3,
+              targetVersion: "earlier build",
+              closedAt: plan.createdAt,
+              pendingLaptop: true,
+              pendingDevices: [],
+            },
+          ],
+        },
+      })),
+    };
+    await expect(routeLaptopDownload(bridge, desktop)).rejects.toThrow(
+      "Review this device's outstanding work in Install status recovery history first.",
+    );
+    expect(bridge.installPlan).toHaveBeenCalledExactlyOnceWith({ type: "read" });
+  });
+
   it.each(["clone-required", null] as const)(
     "reviews a cold Laptop stage without creating a plan before recovery choice %s",
     async (policy) => {

@@ -8,6 +8,7 @@ import {
   type GitHubWorkflowRunApproval,
 } from "../server/gitHubPullRequestJson.ts";
 import { GitHubRest } from "../server/GitHubRest.ts";
+import { makeConditionalRestRead } from "./conditionalRestRead.ts";
 import { expectedRequiredChecks, requiredCheckState } from "./pullRequestCheckExpectations.ts";
 
 const CheckRun = Schema.Struct({
@@ -105,26 +106,33 @@ function checkStatus(status: string, conclusion: string | null): PullRequestChec
   }
 }
 
-/** Uses the API's existing REST policy; partial pages can prove failure, never completion. */
+/**
+ * Uses the API's existing REST policy; partial pages can prove failure, never completion.
+ * Every page is revalidated with its last ETag, so a watched pull request whose checks have not
+ * changed costs no primary quota however often it is read.
+ */
 export const makeCheckObservationReader = Effect.gen(function* () {
   const api = yield* GitHubRest;
+  const conditional = makeConditionalRestRead(api);
   return (input: CheckObservationInput) =>
     Effect.gen(function* () {
       const root = `repos/${input.repository}`;
       const read = <A>(path: string, schema: Schema.Decoder<A>) =>
-        api.rest({ host: input.host, operation: "getPullRequestCheckObservation", path }).pipe(
-          Effect.map((response) =>
-            response.status === 200 && !response.truncated && !response.invalidUtf8
-              ? Schema.decodeOption(Schema.fromJsonString(schema))(response.body)
-              : Option.none<A>(),
-          ),
-          Effect.catchIf(
-            (error) =>
-              error._tag !== "GitHubApiRateLimitError" &&
-              error._tag !== "SourceControlRateLimitPausedError",
-            () => Effect.succeed(Option.none<A>()),
-          ),
-        );
+        conditional
+          .read({ host: input.host, operation: "getPullRequestCheckObservation", path })
+          .pipe(
+            Effect.map((response) =>
+              response.status === 200 && !response.truncated && !response.invalidUtf8
+                ? Schema.decodeOption(Schema.fromJsonString(schema))(response.body)
+                : Option.none<A>(),
+            ),
+            Effect.catchIf(
+              (error) =>
+                error._tag !== "GitHubApiRateLimitError" &&
+                error._tag !== "SourceControlRateLimitPausedError",
+              () => Effect.succeed(Option.none<A>()),
+            ),
+          );
       const head = yield* read(`${root}/pulls/${input.number}`, Head);
       if (
         Option.isNone(head) ||

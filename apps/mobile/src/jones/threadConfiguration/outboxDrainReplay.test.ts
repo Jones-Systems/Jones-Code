@@ -52,6 +52,9 @@ const state = vi.hoisted(() => ({
   checkout: vi.fn(),
 }));
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
+vi.mock("../mobileOrchestrator/dispatcherRecoveryStore", () => ({
+  retainAcceptedDispatcherRequest: vi.fn(async () => {}),
+}));
 vi.mock("@effect/atom-react", async () => {
   const { appAtomRegistry } = await import("../../state/atom-registry");
   return { useAtomValue: <A>(atom: Atom.Atom<A>) => appAtomRegistry.get(atom) };
@@ -81,6 +84,25 @@ vi.mock("../../state/server", async () => {
   return {
     serverEnvironment: { configValueAtom: Atom.family(() => Atom.make(null)) },
     environmentServerConfigsAtom: Atom.make(new Map()),
+  };
+});
+// Delivery asks the host whether a queued message's thread exists; the runtime behind that answer
+// needs native modules, so every thread these fixtures queue for is reported as present.
+vi.mock("../../state/orchestration", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return {
+    orchestrationEnvironment: {
+      threadLinkMetadata: ({
+        input,
+      }: {
+        readonly input: { readonly threadIds: ReadonlyArray<string> };
+      }) =>
+        Atom.make(() =>
+          AsyncResult.success(
+            Object.fromEntries(input.threadIds.map((id) => [id, { title: id, projectId: null }])),
+          ),
+        ),
+    },
   };
 });
 vi.mock("../../state/threads", async () => {
@@ -217,6 +239,7 @@ vi.mock("../../state/use-thread-outbox", async () => {
 vi.mock("../../state/use-composer-drafts", async () => {
   const { Atom } = await import("effect/reactivity");
   return {
+    cloudOutboxArchiveFencesAtom: Atom.make(new Map()),
     composerDraftsAtom: Atom.make({}),
     removeDeliveredCloudQueuedMessage: async () => {},
     appendComposerDraftAttachments: vi.fn(),

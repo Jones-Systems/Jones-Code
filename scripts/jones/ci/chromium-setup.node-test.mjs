@@ -76,3 +76,58 @@ NodeTest.test("installer failure is preserved without attempting another browser
 NodeTest.test("unsupported workspaces fail before loading a package", () => {
   NodeAssert.throws(() => resolvePlaywright("apps/other"), /Unsupported Chromium workspace/);
 });
+
+const { headlessShellPath, run } = await import("./chromium-setup.mjs");
+
+function registry(path) {
+  return {
+    findExecutable(name) {
+      NodeAssert.equal(name, "chromium-headless-shell");
+      return path === null ? undefined : { executablePath: () => path };
+    },
+  };
+}
+
+NodeTest.test("path names the installed headless shell and refuses a missing one", () => {
+  const shell = "/cache/ms-playwright/chromium_headless_shell-1/chrome-headless-shell";
+  NodeAssert.equal(
+    headlessShellPath(registry(shell), (path) => path === shell),
+    shell,
+  );
+  NodeAssert.throws(() => headlessShellPath(registry(shell), () => false), /not installed at/);
+  NodeAssert.throws(() => headlessShellPath(registry(null), () => true), /not installed\.$/);
+  NodeAssert.throws(
+    () => headlessShellPath(registry("relative/shell"), () => true),
+    /not installed/,
+  );
+});
+
+NodeTest.test("modes dispatch without launching a browser for version or path", async () => {
+  // Any existing absolute file stands in for the installed shell.
+  let shell = process.execPath;
+  const lines = [];
+  const playwright = {
+    version: "1.2.3",
+    chromium: {
+      launch() {
+        throw new Error("a query mode must not launch a browser");
+      },
+    },
+    registry: () => registry(shell),
+  };
+  const resolve = (workspace) => {
+    NodeAssert.equal(workspace, "apps/server");
+    return playwright;
+  };
+  const log = (line) => lines.push(line);
+  await run(["apps/server", "version"], { resolve, log });
+  await run(["apps/server", "path"], { resolve, log });
+  NodeAssert.deepEqual(lines, ["1.2.3", process.execPath]);
+  shell = "/nonexistent/chrome-headless-shell";
+  await NodeAssert.rejects(run(["apps/server", "path"], { resolve, log }), /not installed at/);
+  await NodeAssert.rejects(
+    run(["apps/server", "other"], { resolve, log }),
+    /Unsupported Chromium setup mode: other/,
+  );
+  NodeAssert.deepEqual(lines, ["1.2.3", process.execPath]);
+});

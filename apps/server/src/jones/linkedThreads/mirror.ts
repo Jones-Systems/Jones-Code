@@ -23,8 +23,7 @@ export const mirrorFailureState = (error: OrchestratorMcpFailure): "unavailable"
     "thread_not_found",
     "target_required",
     "provider_not_found",
-  ].includes(error.code) ||
-  /unknown tool|not found|not linked|version mismatch|unsupported|forbidden/i.test(error.message)
+  ].includes(error.code)
     ? "unavailable"
     : "unknown";
 export const mirrorLink = Effect.fn("LinkedThreads.mirrorLink")(function* (

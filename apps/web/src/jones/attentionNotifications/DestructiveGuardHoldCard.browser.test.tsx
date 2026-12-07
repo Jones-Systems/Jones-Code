@@ -1,0 +1,212 @@
+import type { DestructiveBatchView } from "@t3tools/client-runtime/jones/attention-notifications";
+import { expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+
+import { render } from "../../../test/render";
+import { DestructiveGuardHoldCard } from "./DestructiveGuardHoldCard";
+
+const MB = 1024 * 1024;
+const GB = 1024 * MB;
+
+const batch: DestructiveBatchView = {
+  id: "batch-1",
+  shortTitle: "Clean up disk",
+  origin: {
+    kind: "voice",
+    device: "MacBook",
+    transcriptExcerpt: "delete the old build caches and simulators",
+  },
+  items: [
+    { id: "caches", label: "Old build caches", sizeBytes: Math.round(1.2 * GB) },
+    {
+      id: "sims",
+      label: "Unused simulators",
+      sizeBytes: 600 * MB,
+      members: [
+        { id: "ios16", label: "iOS 16.4", sizeBytes: 300 * MB },
+        { id: "ios17", label: "iOS 17.0", sizeBytes: 200 * MB },
+        { id: "ios17-2", label: "iOS 17.2", sizeBytes: 100 * MB },
+      ],
+    },
+    {
+      id: "modules",
+      label: "node_modules in archived projects",
+      sizeBytes: null,
+      expandedExplanation: "Only projects archived for over a year.",
+      bullets: ["old-site", "scratch-app"],
+    },
+    { id: "logs", label: "Stale logs", sizeBytes: 20 * MB },
+  ],
+};
+
+function card(overrides: Partial<Parameters<typeof DestructiveGuardHoldCard>[0]> = {}) {
+  return (
+    <DestructiveGuardHoldCard
+      batch={batch}
+      onApprove={vi.fn()}
+      onDenyAll={vi.fn()}
+      {...overrides}
+    />
+  );
+}
+
+it("names what it is and where the request came from, without a speaker verdict", async () => {
+  await using screen = await render(card());
+  await expect.element(screen.getByText("DESTRUCTIVE")).toBeVisible();
+  await expect.element(screen.getByText("Voice · MacBook")).toBeVisible();
+  expect(screen.container.textContent).not.toContain("Speaker unverified");
+});
+
+it("keeps the transcript behind a toggle until it is opened", async () => {
+  await using screen = await render(card());
+  expect(screen.container.textContent).not.toContain("delete the old build caches");
+  await screen.getByRole("button", { name: "Transcript snippet" }).click();
+  await expect.element(screen.getByText(/delete the old build caches/)).toBeVisible();
+});
+
+it("offers no transcript for a request that was not spoken", async () => {
+  await using screen = await render(
+    card({ batch: { ...batch, origin: { kind: "manual", device: "MacBook" } } }),
+  );
+  await expect.element(screen.getByText("Manual · MacBook")).toBeVisible();
+  expect(screen.container.querySelector('[data-slot="destructive-transcript-toggle"]')).toBeNull();
+});
+
+it("numbers the items and tags each known size on the right, leaving unknown sizes out", async () => {
+  await using screen = await render(card());
+  const rows = [...screen.container.querySelectorAll('[data-slot="destructive-item"]')];
+  expect(rows).toHaveLength(4);
+  expect(
+    rows.map((row) => row.querySelector('[data-slot="destructive-item-size"]')?.textContent),
+  ).toEqual(["~1.20 GB", "~600 MB", undefined, "~20.0 MB"]);
+  expect(screen.container.textContent).toContain("1.");
+  expect(screen.container.textContent).toContain("4.");
+});
+
+it("shows an expand chevron only for items that have details", async () => {
+  await using screen = await render(card());
+  const rows = [...screen.container.querySelectorAll('[data-slot="destructive-item"]')];
+  expect(
+    rows.map((row) => row.querySelector('[data-slot="destructive-item-expand"]') !== null),
+  ).toEqual([false, true, true, false]);
+});
+
+it("starts with everything approved and the note empty", async () => {
+  await using screen = await render(card());
+  const summary = screen.container.querySelector('[data-slot="destructive-summary"]')!;
+  expect(summary.textContent).toMatch(/4 selected \(~1\.81 GB\+ to remove\) · 0 skipped/);
+  await expect.element(screen.getByRole("button", { name: "Approve 4 of 4" })).toBeVisible();
+  const note = screen.getByRole("textbox", { name: "Note to the agent" });
+  await expect.element(note).toHaveValue("");
+});
+
+it("approves a subset: unchecking an item updates the count, size and button", async () => {
+  const onApprove = vi.fn();
+  await using screen = await render(card({ onApprove }));
+  await screen.getByRole("checkbox", { name: "Old build caches" }).click();
+
+  const summary = screen.container.querySelector('[data-slot="destructive-summary"]')!;
+  expect(summary.textContent).toMatch(/3 selected \(~620 MB\+ to remove\) · 1 skipped/);
+  await screen.getByRole("button", { name: "Approve 3 of 4" }).click();
+
+  expect(onApprove).toHaveBeenCalledOnce();
+  const [decision] = onApprove.mock.calls[0]!;
+  expect(decision.approvedItemIds).toEqual(["sims", "modules", "logs"]);
+  expect(decision.skippedItemIds).toEqual(["caches"]);
+  expect(decision.note).toBeNull();
+});
+
+it("expands an item into its members and recalculates the total as members are cleared", async () => {
+  const onApprove = vi.fn();
+  await using screen = await render(card({ onApprove }));
+  expect(screen.container.querySelector('[data-slot="destructive-members"]')).toBeNull();
+
+  await screen.getByRole("button", { name: "Show details for Unused simulators" }).click();
+  await expect.element(screen.getByRole("checkbox", { name: "iOS 17.0" })).toBeVisible();
+
+  await screen.getByRole("checkbox", { name: "iOS 17.0" }).click();
+  const summary = screen.container.querySelector('[data-slot="destructive-summary"]')!;
+  // The group is still selected, now partly; 200 MB came off the total.
+  expect(summary.textContent).toMatch(/4 selected \(~1\.61 GB\+ to remove\) · 0 skipped/);
+  const group = screen.getByRole("checkbox", { name: "Unused simulators" }).element();
+  expect(group.getAttribute("aria-checked")).toBe("mixed");
+
+  await screen.getByRole("button", { name: "Approve 4 of 4" }).click();
+  const [decision] = onApprove.mock.calls[0]!;
+  expect(decision.approvedMemberIds.sims).toEqual(["ios16", "ios17-2"]);
+});
+
+it("clearing every member skips the group", async () => {
+  await using screen = await render(card());
+  await screen.getByRole("button", { name: "Show details for Unused simulators" }).click();
+  for (const name of ["iOS 16.4", "iOS 17.0", "iOS 17.2"]) {
+    await screen.getByRole("checkbox", { name: name }).click();
+  }
+  const summary = screen.container.querySelector('[data-slot="destructive-summary"]')!;
+  expect(summary.textContent).toMatch(/3 selected .* · 1 skipped/);
+});
+
+it("shows an item's explanation and bullets when expanded", async () => {
+  await using screen = await render(card());
+  await screen
+    .getByRole("button", { name: "Show details for node_modules in archived projects" })
+    .click();
+  await expect.element(screen.getByText("Only projects archived for over a year.")).toBeVisible();
+  await expect.element(screen.getByText("scratch-app")).toBeVisible();
+});
+
+it("adds & Send to the approve button once a note is typed, and hands the note back", async () => {
+  const onApprove = vi.fn();
+  await using screen = await render(card({ onApprove }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Note to the agent" }), "keep the logs");
+
+  await screen.getByRole("button", { name: "Approve 4 of 4 & Send" }).click();
+  expect(onApprove.mock.calls[0]![0].note).toBe("keep the logs");
+});
+
+it("denies everything with the note, and approves nothing", async () => {
+  const onApprove = vi.fn();
+  const onDenyAll = vi.fn();
+  await using screen = await render(card({ onApprove, onDenyAll }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Note to the agent" }), "not now");
+  await screen.getByRole("button", { name: "Deny all" }).click();
+
+  expect(onApprove).not.toHaveBeenCalled();
+  expect(onDenyAll).toHaveBeenCalledWith("not now", []);
+});
+
+it("cannot approve when everything is skipped, but can still deny", async () => {
+  await using screen = await render(
+    card({ batch: { ...batch, items: [{ id: "only", label: "Only item", sizeBytes: 5 * MB }] } }),
+  );
+  await screen.getByRole("checkbox", { name: "Only item" }).click();
+  await expect.element(screen.getByRole("button", { name: "Approve 0 of 1" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Deny all" })).toBeEnabled();
+});
+
+it("shows the paperclip only when attachments are supported", async () => {
+  await using without = await render(card());
+  expect(without.container.querySelector('input[type="file"]')).toBeNull();
+  const onAttachFiles = vi.fn();
+  await using withFiles = await render(card({ onAttachFiles }));
+  expect(withFiles.container.querySelector('input[type="file"]')).not.toBeNull();
+  await expect
+    .element(withFiles.getByRole("button", { name: "Attach files to note" }))
+    .toBeVisible();
+});
+
+it("disables every control while the request is being sent", async () => {
+  await using screen = await render(card({ disabled: true }));
+  await expect.element(screen.getByRole("button", { name: "Deny all" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Approve 4 of 4" })).toBeDisabled();
+  await expect.element(screen.getByRole("textbox", { name: "Note to the agent" })).toBeDisabled();
+});
+
+it("draws the quiet rose outline and tints only the header band", async () => {
+  await using screen = await render(card({ header: <div data-testid="header">Header</div> }));
+  const root = screen.container.querySelector<HTMLElement>('[data-slot="destructive-hold-card"]')!;
+  expect(root.className).toContain("color-mix(in_srgb,var(--error)_30%,transparent)");
+  // The surface tint is cleared so only the header carries colour.
+  expect(root.className).toContain("--chat-composer-attached-tint:transparent");
+  await expect.element(screen.getByTestId("header")).toBeVisible();
+});

@@ -14,6 +14,7 @@ import { Route as WelcomeRouteImport } from './routes/welcome'
 import { Route as VoiceReviewRouteImport } from './routes/voice-review'
 import { Route as RequestsRouteImport } from './routes/requests'
 import { Route as PairRouteImport } from './routes/pair'
+import { Route as InstallStatusRouteImport } from './routes/install-status'
 import { Route as GuestRouteImport } from './routes/guest'
 import { Route as DesignRequestsRouteImport } from './routes/design-requests'
 import { Route as ConnectAgentRouteImport } from './routes/connect-agent'
@@ -32,6 +33,7 @@ import { Route as ChatConversationsRouteImport } from './routes/_chat.conversati
 import { Route as ThreadsEnvironmentIdThreadIdRouteImport } from './routes/threads.$environmentId.$threadId'
 import { Route as ChatSettingsWorktreesRouteImport } from './routes/_chat.settings.worktrees'
 import { Route as ChatSettingsVoiceRouteImport } from './routes/_chat.settings.voice'
+import { Route as ChatSettingsToolsRouteImport } from './routes/_chat.settings.tools'
 import { Route as ChatSettingsThreadsRouteImport } from './routes/_chat.settings.threads'
 import { Route as ChatSettingsStorageRouteImport } from './routes/_chat.settings.storage'
 import { Route as ChatSettingsSourceControlRouteImport } from './routes/_chat.settings.source-control'
@@ -86,6 +88,11 @@ const RequestsRoute = RequestsRouteImport.update({
 const PairRoute = PairRouteImport.update({
   id: '/pair',
   path: '/pair',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const InstallStatusRoute = InstallStatusRouteImport.update({
+  id: '/install-status',
+  path: '/install-status',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GuestRoute = GuestRouteImport.update({
@@ -176,6 +183,11 @@ const ChatSettingsWorktreesRoute = ChatSettingsWorktreesRouteImport.update({
 const ChatSettingsVoiceRoute = ChatSettingsVoiceRouteImport.update({
   id: '/voice',
   path: '/voice',
+  getParentRoute: () => ChatSettingsRoute,
+} as any)
+const ChatSettingsToolsRoute = ChatSettingsToolsRouteImport.update({
+  id: '/tools',
+  path: '/tools',
   getParentRoute: () => ChatSettingsRoute,
 } as any)
 const ChatSettingsThreadsRoute = ChatSettingsThreadsRouteImport.update({
@@ -345,6 +357,7 @@ export interface FileRoutesByFullPath {
   '/connect-agent': typeof ConnectAgentRoute
   '/design-requests': typeof DesignRequestsRoute
   '/guest': typeof GuestRoute
+  '/install-status': typeof InstallStatusRoute
   '/pair': typeof PairRoute
   '/requests': typeof RequestsRoute
   '/voice-review': typeof VoiceReviewRoute
@@ -386,6 +399,7 @@ export interface FileRoutesByFullPath {
   '/settings/source-control': typeof ChatSettingsSourceControlRoute
   '/settings/storage': typeof ChatSettingsStorageRoute
   '/settings/threads': typeof ChatSettingsThreadsRoute
+  '/settings/tools': typeof ChatSettingsToolsRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
@@ -398,6 +412,7 @@ export interface FileRoutesByTo {
   '/connect-agent': typeof ConnectAgentRoute
   '/design-requests': typeof DesignRequestsRoute
   '/guest': typeof GuestRoute
+  '/install-status': typeof InstallStatusRoute
   '/pair': typeof PairRoute
   '/requests': typeof RequestsRoute
   '/voice-review': typeof VoiceReviewRoute
@@ -440,6 +455,7 @@ export interface FileRoutesByTo {
   '/settings/source-control': typeof ChatSettingsSourceControlRoute
   '/settings/storage': typeof ChatSettingsStorageRoute
   '/settings/threads': typeof ChatSettingsThreadsRoute
+  '/settings/tools': typeof ChatSettingsToolsRoute
   '/settings/voice': typeof ChatSettingsVoiceRoute
   '/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
@@ -454,6 +470,7 @@ export interface FileRoutesById {
   '/connect-agent': typeof ConnectAgentRoute
   '/design-requests': typeof DesignRequestsRoute
   '/guest': typeof GuestRoute
+  '/install-status': typeof InstallStatusRoute
   '/pair': typeof PairRoute
   '/requests': typeof RequestsRoute
   '/voice-review': typeof VoiceReviewRoute
@@ -496,6 +513,7 @@ export interface FileRoutesById {
   '/_chat/settings/source-control': typeof ChatSettingsSourceControlRoute
   '/_chat/settings/storage': typeof ChatSettingsStorageRoute
   '/_chat/settings/threads': typeof ChatSettingsThreadsRoute
+  '/_chat/settings/tools': typeof ChatSettingsToolsRoute
   '/_chat/settings/voice': typeof ChatSettingsVoiceRoute
   '/_chat/settings/worktrees': typeof ChatSettingsWorktreesRoute
   '/threads/$environmentId/$threadId': typeof ThreadsEnvironmentIdThreadIdRoute
@@ -511,6 +529,7 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/design-requests'
     | '/guest'
+    | '/install-status'
     | '/pair'
     | '/requests'
     | '/voice-review'
@@ -552,6 +571,7 @@ export interface FileRouteTypes {
     | '/settings/source-control'
     | '/settings/storage'
     | '/settings/threads'
+    | '/settings/tools'
     | '/settings/voice'
     | '/settings/worktrees'
     | '/threads/$environmentId/$threadId'
@@ -564,6 +584,7 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/design-requests'
     | '/guest'
+    | '/install-status'
     | '/pair'
     | '/requests'
     | '/voice-review'
@@ -606,6 +627,7 @@ export interface FileRouteTypes {
     | '/settings/source-control'
     | '/settings/storage'
     | '/settings/threads'
+    | '/settings/tools'
     | '/settings/voice'
     | '/settings/worktrees'
     | '/threads/$environmentId/$threadId'
@@ -619,6 +641,7 @@ export interface FileRouteTypes {
     | '/connect-agent'
     | '/design-requests'
     | '/guest'
+    | '/install-status'
     | '/pair'
     | '/requests'
     | '/voice-review'
@@ -661,6 +684,7 @@ export interface FileRouteTypes {
     | '/_chat/settings/source-control'
     | '/_chat/settings/storage'
     | '/_chat/settings/threads'
+    | '/_chat/settings/tools'
     | '/_chat/settings/voice'
     | '/_chat/settings/worktrees'
     | '/threads/$environmentId/$threadId'
@@ -675,6 +699,7 @@ export interface RootRouteChildren {
   ConnectAgentRoute: typeof ConnectAgentRoute
   DesignRequestsRoute: typeof DesignRequestsRoute
   GuestRoute: typeof GuestRoute
+  InstallStatusRoute: typeof InstallStatusRoute
   PairRoute: typeof PairRoute
   RequestsRoute: typeof RequestsRoute
   VoiceReviewRoute: typeof VoiceReviewRoute
@@ -719,6 +744,13 @@ declare module '@tanstack/react-router' {
       path: '/pair'
       fullPath: '/pair'
       preLoaderRoute: typeof PairRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/install-status': {
+      id: '/install-status'
+      path: '/install-status'
+      fullPath: '/install-status'
+      preLoaderRoute: typeof InstallStatusRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/guest': {
@@ -845,6 +877,13 @@ declare module '@tanstack/react-router' {
       path: '/voice'
       fullPath: '/settings/voice'
       preLoaderRoute: typeof ChatSettingsVoiceRouteImport
+      parentRoute: typeof ChatSettingsRoute
+    }
+    '/_chat/settings/tools': {
+      id: '/_chat/settings/tools'
+      path: '/tools'
+      fullPath: '/settings/tools'
+      preLoaderRoute: typeof ChatSettingsToolsRouteImport
       parentRoute: typeof ChatSettingsRoute
     }
     '/_chat/settings/threads': {
@@ -1087,6 +1126,7 @@ interface ChatSettingsRouteChildren {
   ChatSettingsSourceControlRoute: typeof ChatSettingsSourceControlRoute
   ChatSettingsStorageRoute: typeof ChatSettingsStorageRoute
   ChatSettingsThreadsRoute: typeof ChatSettingsThreadsRoute
+  ChatSettingsToolsRoute: typeof ChatSettingsToolsRoute
   ChatSettingsVoiceRoute: typeof ChatSettingsVoiceRoute
   ChatSettingsWorktreesRoute: typeof ChatSettingsWorktreesRoute
   ChatSettingsJonesCodeAppearanceRoute: typeof ChatSettingsJonesCodeAppearanceRoute
@@ -1119,6 +1159,7 @@ const ChatSettingsRouteChildren: ChatSettingsRouteChildren = {
   ChatSettingsSourceControlRoute: ChatSettingsSourceControlRoute,
   ChatSettingsStorageRoute: ChatSettingsStorageRoute,
   ChatSettingsThreadsRoute: ChatSettingsThreadsRoute,
+  ChatSettingsToolsRoute: ChatSettingsToolsRoute,
   ChatSettingsVoiceRoute: ChatSettingsVoiceRoute,
   ChatSettingsWorktreesRoute: ChatSettingsWorktreesRoute,
   ChatSettingsJonesCodeAppearanceRoute: ChatSettingsJonesCodeAppearanceRoute,
@@ -1166,6 +1207,7 @@ const rootRouteChildren: RootRouteChildren = {
   ConnectAgentRoute: ConnectAgentRoute,
   DesignRequestsRoute: DesignRequestsRoute,
   GuestRoute: GuestRoute,
+  InstallStatusRoute: InstallStatusRoute,
   PairRoute: PairRoute,
   RequestsRoute: RequestsRoute,
   VoiceReviewRoute: VoiceReviewRoute,

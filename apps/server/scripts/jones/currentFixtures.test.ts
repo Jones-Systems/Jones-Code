@@ -273,7 +273,19 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 173, name: "TaskOwnedStops" },
           { id: 174, name: "TaskStopAttempts" },
           { id: 175, name: "ProjectRootRecovery" },
-          { id: 176, name: "UsageLimitRecovery" },
+          { id: 176, name: "AutoAccountBindings" },
+          { id: 177, name: "DirectRemoteChildSends" },
+          { id: 178, name: "RemoteAdmissionQuestionAnswers" },
+          { id: 179, name: "ThreadLinkMirrorRevision" },
+          { id: 180, name: "PeerLinkSourceReadGrants" },
+          { id: 181, name: "SlotPools" },
+          { id: 182, name: "WorkstreamRoutedUnseen" },
+          { id: 183, name: "UserResponseRequestCancellations" },
+          { id: 184, name: "WorktreePublish" },
+          { id: 185, name: "DispatcherSlots" },
+          { id: 186, name: "IngressProvenanceGuardHolds" },
+          { id: 187, name: "AccountRoutingPolicies" },
+          { id: 189, name: "UsageLimitRecovery" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

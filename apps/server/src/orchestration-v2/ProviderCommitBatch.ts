@@ -10,6 +10,8 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { withoutParentSpan } from "../serverActivation.ts";
+
 const MAX_EVENTS = 64;
 const MAX_BYTES = 1024 * 1024;
 // While another write waits, a shared transaction stops taking jobs after this long.
@@ -339,13 +341,28 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
               for (const replaced of superseded) yield* replaced.cancel;
               continue;
             }
-            const outcome = yield* (units.length > 1 ? isolate(job.execute) : job.execute).pipe(
+            let jobFailure: CommitBatchError | undefined;
+            const execute = job.execute.pipe(
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  jobFailure = error;
+                }),
+              ),
+            );
+            const outcome = yield* (units.length > 1 ? isolate(execute) : execute).pipe(
               Effect.exit,
             );
             outcomes.set(job, outcome);
             if (Exit.isFailure(outcome)) {
               job.stream.owner.active = false;
-              if (units.length === 1) return yield* Effect.failCause(outcome.cause);
+              // Only a job error returned unchanged by the savepoint can leave the prefix
+              // eligible to commit. Failed savepoint controls can leave partial writes in it.
+              const isolated =
+                jobFailure !== undefined &&
+                outcome.cause.reasons.every(
+                  (reason) => Cause.isFailReason(reason) && reason.error === jobFailure,
+                );
+              if (units.length === 1 || !isolated) return yield* Effect.failCause(outcome.cause);
             }
           }
         });
@@ -389,7 +406,7 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
         let units = batch.units;
         while (units.length > 0) units = units.slice(yield* commitPrefix(units, batch.reason));
       }),
-    ).pipe(Effect.ensuring(shutdown), Effect.forkScoped);
+    ).pipe(Effect.ensuring(shutdown), withoutParentSpan, Effect.forkScoped);
   }
   /**
    * Runs `effect` after queued snapshots for `threadIds` commit; omitted, after every queued
@@ -427,9 +444,13 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
     source: Stream.Stream<A, E, R>,
     process: (event: A) => Effect.Effect<void, E2, R2>,
     after: Effect.Effect<boolean, E2, R2>,
-    canBatch: Effect.Effect<boolean, never, R2> = Effect.succeed(true),
+    /** A snapshot that does not batch runs in order like a control, outside the shared commit. */
+    canBatch:
+      | Effect.Effect<boolean, never, R2>
+      | ((event: A) => Effect.Effect<boolean, never, R2>) = Effect.succeed(true),
     priority?: StreamPriority,
   ) {
+    const batches = Effect.isEffect(canBatch) ? () => canBatch : canBatch;
     if (!enabled)
       return yield* source.pipe(
         Stream.mapEffect((event) => process(event).pipe(Effect.andThen(after))),
@@ -461,7 +482,7 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
           let reply: Effect.Effect<boolean, E | E2 | CommitBatchError, R2>;
           let check = false;
           const snapshot =
-            signal._tag === "Event" && isSnapshot(signal.event) && (yield* canBatch)
+            signal._tag === "Event" && isSnapshot(signal.event) && (yield* batches(signal.event))
               ? signal.event
               : undefined;
           if (snapshot !== undefined) {

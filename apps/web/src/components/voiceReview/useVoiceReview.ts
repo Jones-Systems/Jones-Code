@@ -8,7 +8,7 @@ import {
   mutateVoiceReviewDraft,
   sendReviewedVoiceDraft,
   fetchVoiceReviewRecent,
-  fetchThreadRegistrySnapshot,
+  fetchThreadRegistrySnapshotPages,
   fetchThreadRegistryWorkstreams,
   fetchVoiceReviewDiagnostics,
   correctThreadRegistryAssociation,
@@ -84,7 +84,7 @@ const recent = createEnvironmentCommand(connectionAtomRuntime, {
 const registry = createEnvironmentCommand(connectionAtomRuntime, {
   label: "web-voice-review:registry",
   execute: Effect.fn("web-voice-review:registry")(function* () {
-    return yield* fetchThreadRegistrySnapshot({ ...(yield* requestContext), limit: 200 });
+    return yield* fetchThreadRegistrySnapshotPages({ ...(yield* requestContext), limit: 200 });
   }),
 });
 const workstreams = createEnvironmentCommand(connectionAtomRuntime, {

@@ -3,6 +3,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as Effect from "effect/Effect";
+import { ProviderWorkspaceMissingError } from "../../provider/Errors.ts";
 import { canonical, RuntimeUseError, runtimeUseError } from "./RuntimeUseProtocol.ts";
 
 export const captureRuntimeUseWorkspace = Effect.fn("RuntimeUseWorkspace.capture")(function* (
@@ -50,6 +51,37 @@ export const captureRuntimeUseWorkspace = Effect.fn("RuntimeUseWorkspace.capture
   );
   return { ...captured, revalidate };
 });
+
+export const captureProviderOpenWorkspace = Effect.fn("RuntimeUseWorkspace.captureProviderOpen")(
+  function* (path: string, threadId: string) {
+    return yield* captureRuntimeUseWorkspace(path).pipe(
+      Effect.catchTags({
+        RuntimeUseError: Effect.fn("RuntimeUseWorkspace.classifyOpenFailure")(function* (
+          error: RuntimeUseError,
+        ) {
+          // Classify absence only at the initial physical capture. Later identity
+          // checks and deletion conflicts must retain their admission failures.
+          if (
+            error.reason === "runtime_use_unavailable" ||
+            error.reason === "runtime_use_workspace_changed"
+          ) {
+            const missing = yield* Effect.promise(async () => {
+              try {
+                const info = await NodeFSP.lstat(path);
+                return !info.isDirectory() && !info.isSymbolicLink();
+              } catch (cause) {
+                const code = (cause as NodeJS.ErrnoException).code;
+                return code === "ENOENT" || code === "ENOTDIR";
+              }
+            });
+            if (missing) return yield* new ProviderWorkspaceMissingError({ threadId, cwd: path });
+          }
+          return yield* error;
+        }),
+      }),
+    );
+  },
+);
 
 /** Nullable provider cwd means the native server process default, not a path
  * supplied by its client. Prove that default names the intended physical target. */

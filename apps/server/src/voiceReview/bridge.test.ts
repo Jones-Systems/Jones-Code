@@ -54,6 +54,7 @@ const draft: VoiceReviewDraft = {
   reason: null,
   server_now: "2026-10-02T00:00:00Z",
 };
+const impossibleTimestamp = "2026-02-30T00:00:00Z";
 const withFixture = async (run: (tokenFile: string) => Promise<void>) => {
   const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "voice-review-"));
   try {
@@ -281,7 +282,11 @@ describe("voice review server bridge", () => {
   it("accepts scoped cookie bearer and DPoP principals across sessions and proof keys", async () =>
     withFixture(async (tokenFile) => {
       const fetcher = vi.fn<typeof fetch>(async (_url, init) =>
-        Response.json(init?.method === "POST" ? { draft, edit_handle: null } : draft),
+        Response.json(
+          init?.method === "POST"
+            ? { draft: { ...draft, state: "paused", revision: 2 }, edit_handle: null }
+            : draft,
+        ),
       );
       const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher);
       for (const method of [
@@ -301,7 +306,10 @@ describe("voice review server bridge", () => {
             await expect(bridge.get(device, "capture")).resolves.toEqual(draft);
             await expect(
               bridge.mutate(device, "capture", "pause", { expected_revision: 1 }),
-            ).resolves.toEqual({ draft, edit_handle: null });
+            ).resolves.toEqual({
+              draft: { ...draft, state: "paused", revision: 2 },
+              edit_handle: null,
+            });
           }
         }
       }
@@ -429,6 +437,121 @@ describe("voice review server bridge", () => {
       ).rejects.toMatchObject({ _tag: "VoiceReviewUnavailableError" });
       expect(fetcher).toHaveBeenCalledTimes(2);
     }));
+  it.each([
+    { name: "retained", overrides: {}, elapsed: 0, retained: true },
+    {
+      name: "retained on a leap day with an offset and fractional seconds",
+      overrides: {
+        server_now: "2028-02-29T01:02:03.123456+01:00",
+        expires_at: "2028-02-29T00:02:03.124Z",
+      },
+      elapsed: 0,
+      retained: true,
+    },
+    { name: "expired", overrides: { expires_at: draft.server_now }, elapsed: 0, retained: false },
+    { name: "deleted", overrides: { state: "deleted" }, elapsed: 0, retained: false },
+    {
+      name: "malformed broker clock",
+      overrides: { server_now: "unknown" },
+      elapsed: 0,
+      retained: false,
+    },
+    { name: "malformed expiry", overrides: { expires_at: "unknown" }, elapsed: 0, retained: false },
+    {
+      name: "impossible broker clock",
+      overrides: { server_now: impossibleTimestamp },
+      elapsed: 0,
+      retained: false,
+    },
+    {
+      name: "impossible expiry",
+      overrides: { server_now: "2026-02-28T00:00:00Z", expires_at: impossibleTimestamp },
+      elapsed: 0,
+      retained: false,
+    },
+    {
+      name: "expires during the read",
+      overrides: { expires_at: "2026-10-02T00:00:01Z" },
+      elapsed: 1000,
+      retained: false,
+    },
+  ])(
+    "projects $name text on draft reads and acknowledgements",
+    ({ overrides, elapsed, retained }) =>
+      withFixture(async (tokenFile) => {
+        let time = 0;
+        const current = { ...draft, ...overrides };
+        const state = overrides.state === "deleted" ? "deleted" : "paused";
+        const fetcher = vi.fn<typeof fetch>(async (url, init) => {
+          time += elapsed;
+          if (init?.method === "POST") {
+            return Response.json({
+              draft: {
+                ...current,
+                state: String(url).endsWith("/send-reviewed") ? "released" : state,
+                revision: 2,
+                command_id: "command",
+              },
+              edit_handle: null,
+            });
+          }
+          return Response.json(
+            String(url).includes("?scope")
+              ? {
+                  server_now:
+                    overrides.server_now === impossibleTimestamp
+                      ? draft.server_now
+                      : current.server_now,
+                  drafts: [current],
+                }
+              : current,
+          );
+        });
+        const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher, undefined, () => time);
+        const text = retained ? draft.text : null;
+        expect((await bridge.get(principal, draft.id)).text).toBe(text);
+        expect((await bridge.list(principal, "pending", 50)).drafts).toMatchObject([{ text }]);
+        expect(
+          (
+            await bridge.mutate(principal, draft.id, state === "deleted" ? "delete" : "pause", {
+              expected_revision: draft.revision,
+            })
+          ).draft.text,
+        ).toBe(text);
+        if (state !== "deleted") {
+          expect(
+            (
+              await bridge.sendReviewed(principal, draft.id, {
+                expected_revision: draft.revision,
+                workstream_id: null,
+              })
+            ).draft.text,
+          ).toBe(text);
+        }
+      }),
+  );
+
+  it.each([
+    { state: "held", revision: 2 },
+    { state: "paused", revision: 1 },
+  ])("rejects an unmatched pause acknowledgement at revision $revision ($state)", (overrides) =>
+    withFixture(async (tokenFile) => {
+      const fetcher = vi.fn<typeof fetch>(async (_url, init) =>
+        Response.json(
+          init?.method === "POST"
+            ? { draft: { ...draft, ...overrides }, edit_handle: null }
+            : draft,
+        ),
+      );
+      await expect(
+        makeVoiceReviewBridge(config(tokenFile), fetcher).mutate(principal, draft.id, "pause", {
+          expected_revision: draft.revision,
+        }),
+      ).rejects.toBeInstanceOf(VoiceReviewUnavailableError);
+      expect(fetcher.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
+    }),
+  );
+
   it("rejects oversized response before decoding", async () =>
     withFixture(async (tokenFile) => {
       const fetcher = vi.fn<typeof fetch>(
@@ -864,6 +987,78 @@ describe("voice command queue receipt enrichment", () => {
       }
     }));
 
+  it("withdraws retained text when the broker clock is unusable or enrichment outlasts retention", async () =>
+    withFixture(async (tokenFile) => {
+      let time = 0;
+      const nearExpiry = inlineEntry();
+      const entry = {
+        ...nearExpiry,
+        queue_delivery_links: undefined,
+        draft: { ...nearExpiry.draft, expires_at: "2026-10-02T00:00:01Z" },
+        original_source_text: "original transcript",
+      };
+      const fetcher = vi.fn<typeof fetch>(async (url) => {
+        if (String(url).includes("/recent?")) return Response.json(recent([entry]));
+        time += 1000;
+        return new Response(null, { status: 404 });
+      });
+      const bridge = makeVoiceReviewBridge(config(tokenFile), fetcher, undefined, () => time);
+      await expect(bridge.recent(principal)).resolves.toMatchObject({
+        entries: [
+          {
+            text: null,
+            text_state: "expired",
+            original_source_text: null,
+            text_origin: null,
+            draft: { text: null },
+            queue_delivery_omission: "text_retention",
+          },
+        ],
+      });
+      fetcher.mockResolvedValueOnce(Response.json({ ...recent([entry]), server_now: "unknown" }));
+      await expect(bridge.recent(principal)).resolves.toMatchObject({
+        entries: [{ text: null, text_state: "unavailable", original_source_text: null }],
+      });
+      expect(fetcher).toHaveBeenCalledTimes(3);
+    }));
+
+  it.each([
+    ["list clock", impossibleTimestamp, draft.server_now, draft.expires_at],
+    ["draft clock", draft.server_now, impossibleTimestamp, draft.expires_at],
+    ["expiry", "2026-02-28T00:00:00Z", "2026-02-28T00:00:00Z", impossibleTimestamp],
+  ])("redacts recent text with an impossible %s", (_field, listClock, draftClock, expiresAt) =>
+    withFixture(async (tokenFile) => {
+      const entry = inlineEntry();
+      const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+        Response.json({
+          ...recent([
+            {
+              ...entry,
+              original_source_text: "original transcript",
+              draft: { ...entry.draft, server_now: draftClock, expires_at: expiresAt },
+            },
+          ]),
+          server_now: listClock,
+        }),
+      );
+      await expect(
+        makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal),
+      ).resolves.toMatchObject({
+        entries: [
+          {
+            text: null,
+            text_state: "unavailable",
+            original_source_text: null,
+            text_origin: null,
+            draft: { text: null },
+            queue_delivery_omission: "text_retention",
+          },
+        ],
+      });
+      expect(fetcher).toHaveBeenCalledOnce();
+    }),
+  );
+
   it("degrades malformed inline receipt evidence to invalid_receipt without a legacy read", async () =>
     withFixture(async (tokenFile) => {
       const entry = inlineEntry();
@@ -1086,12 +1281,17 @@ describe("voice command queue receipt enrichment", () => {
         result.entries.slice(50).every((entry) => entry.queue_delivery_links?.reason === "limit"),
       ).toBe(true);
     }));
-  it("uses the overall deadline including the initial recent read", async () =>
+  it("gives receipt lookups their own budget after a slow recent read", async () =>
     withFixture(async (tokenFile) => {
       let time = 0;
-      const fetcher = vi.fn<typeof fetch>(async () => {
-        time = 10_000;
-        return Response.json(recent([recentEntry("command")]));
+      const fetcher = vi.fn<typeof fetch>(async (url) => {
+        if (String(url).includes("/recent?")) {
+          time = 9_950;
+          return Response.json(recent([recentEntry("command")]));
+        }
+        // The lookup itself takes a second, past the old shared 10 s deadline.
+        time += 1_000;
+        return Response.json(command());
       });
       const result = await makeVoiceReviewBridge(
         config(tokenFile),
@@ -1099,35 +1299,79 @@ describe("voice command queue receipt enrichment", () => {
         undefined,
         () => time,
       ).recent(principal);
-      expect(fetcher).toHaveBeenCalledTimes(1);
-      expect(result.entries[0]?.queue_delivery_links?.reason).toBe("limit");
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(result.entries[0]?.queue_delivery_links?.status).toBe("ready");
       expect(result.entries[0]?.text).toBe("retained transcript");
     }));
-  it("aborts in-flight lookups at the deadline without losing the recent response", async () =>
+  const hangingLookups = (recentReadMs: number, time: { value: number }) => {
+    const signals: AbortSignal[] = [];
+    let started: () => void = () => undefined;
+    const lookupStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const fetcher: typeof fetch = async (url, init) => {
+      if (String(url).includes("/recent?")) {
+        time.value = recentReadMs;
+        return Response.json(recent([recentEntry("command")]));
+      }
+      if (init?.signal) signals.push(init.signal);
+      started();
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new Error("deadline")), {
+          once: true,
+        });
+      });
+    };
+    return { fetcher, signals, lookupStarted };
+  };
+  it("reports a timed-out lookup as source_unavailable", async () =>
     withFixture(async (tokenFile) => {
       vi.useFakeTimers();
-      let started: () => void = () => undefined;
-      const pending = new Promise<void>((resolve) => {
-        started = resolve;
-      });
-      let signal: AbortSignal | null | undefined;
       try {
-        const fetcher: typeof fetch = async (url, init) => {
-          if (String(url).includes("/recent?"))
-            return Response.json(recent([recentEntry("command")]));
-          signal = init?.signal;
-          started();
-          return await new Promise<Response>((_resolve, reject) => {
-            signal?.addEventListener("abort", () => reject(new Error("deadline")), { once: true });
+        const time = { value: 0 };
+        const { fetcher, signals, lookupStarted } = hangingLookups(0, time);
+        const result = makeVoiceReviewBridge(
+          config(tokenFile),
+          fetcher,
+          undefined,
+          () => time.value,
+        ).recent(principal);
+        await lookupStarted;
+        await vi.advanceTimersByTimeAsync(4_000);
+        const [entry] = (await result).entries;
+        expect(entry?.queue_delivery_links).toEqual({
+          status: "unavailable",
+          reason: "source_unavailable",
+          deliveries: [],
+        });
+        expect(entry?.text).toBe("retained transcript");
+        expect(signals.every((signal) => signal.aborted)).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    }));
+  it("finishes a recent read within 13 s when lookups never answer", async () =>
+    withFixture(async (tokenFile) => {
+      vi.useFakeTimers();
+      try {
+        const time = { value: 0 };
+        const { fetcher, lookupStarted } = hangingLookups(10_000, time);
+        let settled = false;
+        const result = makeVoiceReviewBridge(
+          config(tokenFile),
+          fetcher,
+          undefined,
+          () => time.value,
+        )
+          .recent(principal)
+          .finally(() => {
+            settled = true;
           });
-        };
-        const result = makeVoiceReviewBridge(config(tokenFile), fetcher, undefined, () => 0).recent(
-          principal,
-        );
-        await pending;
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect((await result).entries[0]?.queue_delivery_links?.reason).toBe("limit");
-        expect(signal?.aborted).toBe(true);
+        await lookupStarted;
+        await vi.advanceTimersByTimeAsync(2_999);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect((await result).entries[0]?.queue_delivery_links?.reason).toBe("source_unavailable");
       } finally {
         vi.useRealTimers();
       }
@@ -1379,6 +1623,141 @@ describe("voice review responses across broker versions", () => {
         "capture",
       );
       expect(result).toMatchObject({ draft_revision: 3, current_draft_revision: 4 });
+    }));
+
+  const diagnosticsJob = (overrides: Record<string, unknown> = {}) => ({
+    job_id: "job-1",
+    state: "completed",
+    input_digest: "sha256:digest",
+    manifest: { attempt: 1, retried: false, deadline: null, model: "fixture-model" },
+    requested_model: "fixture-model",
+    observed_model: "fixture-model",
+    requested_effort: null,
+    observed_effort: null,
+    validation_outcome: "accepted",
+    void_reason: null,
+    usage: { input_tokens: 12, output_tokens: 3 },
+    ...overrides,
+  });
+  const diagnosticsBody = (jobs: unknown[], unavailable: string[] = []) => ({
+    schema: "voice.routing-diagnostics/v1",
+    draft_id: "capture",
+    source_id: "microphone",
+    draft_revision: 1,
+    routing_state: "proposed",
+    jobs,
+    unavailable,
+  });
+  const readDiagnostics = (tokenFile: string, current: unknown, body: unknown) =>
+    makeVoiceReviewBridge(config(tokenFile), async (url) =>
+      url === draftUrl ? Response.json(current) : Response.json(body),
+    ).diagnostics(principal, "capture");
+  const sentinel = "SENTINEL private prompt excerpt";
+
+  it("withholds diagnostics manifest text and digest after text retention ends", async () =>
+    withFixture(async (tokenFile) => {
+      const job = diagnosticsJob({ manifest: { attempt: 1, excerpt: sentinel, model: sentinel } });
+      for (const current of [
+        { ...draft, state: "expired" },
+        { ...draft, state: "deleted" },
+        { ...draft, server_now: draft.expires_at },
+        { ...draft, server_now: "unknown" },
+        { ...draft, expires_at: "unknown" },
+        { ...draft, server_now: impossibleTimestamp },
+        { ...draft, server_now: "2026-02-28T00:00:00Z", expires_at: impossibleTimestamp },
+      ]) {
+        const result = await readDiagnostics(tokenFile, current, diagnosticsBody([job]));
+        expect(JSON.stringify(result)).not.toContain(sentinel);
+        expect(JSON.stringify(result)).not.toContain("sha256:digest");
+        expect(result.jobs[0]).toMatchObject({ manifest: {}, input_digest: "" });
+        expect(result.unavailable).toContain("manifest");
+      }
+    }));
+
+  it("withdraws the manifest when retention ends during the diagnostics read", async () =>
+    withFixture(async (tokenFile) => {
+      let time = 0;
+      const bridge = makeVoiceReviewBridge(
+        config(tokenFile),
+        async (url) => {
+          if (url === draftUrl)
+            return Response.json({ ...draft, expires_at: "2026-10-02T00:00:01Z" });
+          time += 1000;
+          return Response.json(diagnosticsBody([diagnosticsJob()]));
+        },
+        undefined,
+        () => time,
+      );
+      await expect(bridge.diagnostics(principal, draft.id)).resolves.toMatchObject({
+        jobs: [{ manifest: {}, input_digest: "", usage: { input_tokens: 12 } }],
+        unavailable: ["manifest"],
+      });
+    }));
+
+  it("projects manifest and usage to scalar fields inside retention", async () =>
+    withFixture(async (tokenFile) => {
+      const result = await readDiagnostics(
+        tokenFile,
+        draft,
+        diagnosticsBody([
+          diagnosticsJob({
+            manifest: {
+              attempt: 1,
+              retried: false,
+              deadline: null,
+              model: "fixture-model",
+              excerpt: sentinel,
+              nested: { text: sentinel },
+              list: [sentinel],
+              language: "x".repeat(257),
+              count: "3",
+            },
+            usage: { input_tokens: 12, label: sentinel, nested: { tokens: 1 } },
+          }),
+        ]),
+      );
+      expect(JSON.stringify(result)).not.toContain(sentinel);
+      expect(result.jobs[0]?.manifest).toEqual({
+        attempt: 1,
+        retried: false,
+        deadline: null,
+        model: "fixture-model",
+      });
+      expect(result.jobs[0]?.usage).toEqual({ input_tokens: 12 });
+      expect(result.jobs[0]?.input_digest).toBe("sha256:digest");
+      expect(result.unavailable).toEqual(["manifest_detail", "usage_detail"]);
+    }));
+
+  it("caps diagnostics jobs at 50 and reports the truncation", async () =>
+    withFixture(async (tokenFile) => {
+      const jobs = Array.from({ length: 60 }, (_, i) => diagnosticsJob({ job_id: `job-${i}` }));
+      const result = await readDiagnostics(tokenFile, draft, diagnosticsBody(jobs));
+      expect(result.jobs).toHaveLength(50);
+      expect(result.jobs.at(-1)?.job_id).toBe("job-49");
+      expect(result.unavailable).toEqual(["jobs"]);
+
+      const mixed = await readDiagnostics(
+        tokenFile,
+        draft,
+        diagnosticsBody([diagnosticsJob(), { job_id: 7 }], ["jobs"]),
+      );
+      expect(mixed.jobs.map((job) => job.job_id)).toEqual(["job-1"]);
+      expect(mixed.unavailable).toEqual(["jobs"]);
+    }));
+
+  it("leaves a scalar-only diagnostics body unchanged", async () =>
+    withFixture(async (tokenFile) => {
+      const body = diagnosticsBody([diagnosticsJob(), diagnosticsJob({ job_id: "job-2" })]);
+      const result = await readDiagnostics(tokenFile, draft, body);
+      expect(result).toEqual({ ...body, current_draft_revision: 1 });
+    }));
+
+  it("refuses a diagnostics body over 2 MB", async () =>
+    withFixture(async (tokenFile) => {
+      const body = diagnosticsBody([diagnosticsJob({ state: "x".repeat(2_000_001) })]);
+      await expect(readDiagnostics(tokenFile, draft, body)).rejects.toBeInstanceOf(
+        VoiceReviewUnavailableError,
+      );
     }));
 
   it("treats a diagnostics route missing on an older broker as unavailable", async () =>

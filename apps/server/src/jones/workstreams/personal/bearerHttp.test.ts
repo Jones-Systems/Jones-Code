@@ -38,6 +38,7 @@ import lifecycleMigration from "../../persistence/Migrations/159_JonesWorkstream
 import snoozeMigration from "../../persistence/Migrations/160_JonesWorkstreamSnooze.ts";
 import nameIconMigration from "../../persistence/Migrations/161_JonesWorkstreamNameIcons.ts";
 import fleetMigration from "../../persistence/Migrations/168_JonesPersonalWorkstreamFleet.ts";
+import routedUnseenMigration from "../../persistence/Migrations/182_JonesWorkstreamRoutedUnseen.ts";
 import * as Agent from "./agentService.ts";
 import * as BearerHttp from "./bearerHttp.ts";
 import * as Personal from "./service.ts";
@@ -60,6 +61,7 @@ const database = Layer.effectDiscard(
     yield* snoozeMigration;
     yield* nameIconMigration;
     yield* fleetMigration;
+    yield* routedUnseenMigration;
   }),
 ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
 const dependencies = Layer.mergeAll(
@@ -103,7 +105,7 @@ const racing = (competitors: readonly (string | null)[]) => {
       const real = yield* Personal.PersonalWorkstreams;
       return Personal.PersonalWorkstreams.of({
         ...real,
-        assign: (input) =>
+        assign: (input, options) =>
           Effect.gen(function* () {
             if (writes++ === 0)
               for (const id of competitors) {
@@ -115,7 +117,7 @@ const racing = (competitors: readonly (string | null)[]) => {
                   expectedRevision: assignment.revision,
                 });
               }
-            return yield* real.assign(input);
+            return yield* real.assign(input, options);
           }),
       });
     }),
@@ -294,6 +296,16 @@ describe("personal Workstreams expecting assignment", () => {
         after?.assignments.find((a) => a.threadId === threadId),
         applied.assignment ?? undefined,
       );
+      const routedAt = applied.assignment?.updatedAt;
+      if (routedAt == null) throw new Error("Expected an assignment timestamp");
+      assert.deepEqual(after?.routedUnseen, [
+        {
+          threadId,
+          workstreamId: "zeta",
+          revision: 1,
+          routedAt,
+        },
+      ]);
     }).pipe(Effect.provide(services)),
   );
 

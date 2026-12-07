@@ -62,6 +62,8 @@ function fixture(
     readonly platform?: "linux" | "darwin";
     readonly foreignBase?: string;
     readonly foreground?: boolean;
+    readonly processStartTime?: string;
+    readonly runtimeStartedAt?: string;
     readonly unverified?: boolean;
     readonly initiallyInstalled?: boolean;
     readonly initiallyCurrent?: boolean;
@@ -70,6 +72,7 @@ function fixture(
 ) {
   const files = new Map<string, string>();
   const commands: string[][] = [];
+  const descriptorRequests: string[] = [];
   const writes: string[] = [];
   const installs: Array<{ readonly start?: boolean }> = [];
   let persisted: HostServiceConfig.HostServiceConfigData = claim;
@@ -106,7 +109,7 @@ function fixture(
         port: 4321,
         host: "127.0.0.1",
         origin: "http://127.0.0.1:4321",
-        startedAt: "2026-10-07T00:00:00Z",
+        startedAt: options.runtimeStartedAt ?? "2026-10-07T00:00:00Z",
         serviceManaged: false,
       }),
     );
@@ -196,6 +199,10 @@ function fixture(
       ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(off && options.offFails ? 1 : 0)),
+        exitStatus: Effect.map(
+          Effect.succeed(ChildProcessSpawner.ExitCode(off && options.offFails ? 1 : 0)),
+          (code) => ({ _tag: "Exited" as const, code }),
+        ),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         unref: Effect.succeed(Effect.void),
@@ -235,15 +242,17 @@ function fixture(
             return output(
               input.args[0] === "--version"
                 ? `t3 v${packageJson.version}\n`
-                : input.command === "loginctl"
-                  ? (options.linger ?? "yes")
-                  : input.command === "stat"
-                    ? "root"
-                    : input.command === "pmset"
-                      ? "AC Power:\n sleep 0\n disksleep 10\n"
-                      : input.command === "defaults"
-                        ? "synthetic-user"
-                        : "state = running\npid = 42",
+                : input.command === "ps"
+                  ? (options.processStartTime ?? "Tue Oct  6 23:59:55 2026")
+                  : input.command === "loginctl"
+                    ? (options.linger ?? "yes")
+                    : input.command === "stat"
+                      ? "root"
+                      : input.command === "pmset"
+                        ? "AC Power:\n sleep 0\n disksleep 10\n"
+                        : input.command === "defaults"
+                          ? "synthetic-user"
+                          : "state = running\npid = 42",
             );
           }),
       }),
@@ -251,7 +260,10 @@ function fixture(
     Layer.succeed(
       HttpClient.HttpClient,
       HttpClient.make((request) =>
-        Effect.succeed(HttpClientResponse.fromWeb(request, new Response("{}", { status: 503 }))),
+        Effect.sync(() => {
+          descriptorRequests.push(request.url);
+          return HttpClientResponse.fromWeb(request, new Response("{}", { status: 503 }));
+        }),
       ),
     ),
     Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -261,6 +273,7 @@ function fixture(
     files,
     dependencies,
     commands,
+    descriptorRequests,
     writes,
     installs,
     layer: HostService.layer.pipe(Layer.provide(dependencies)),
@@ -298,6 +311,42 @@ it.effect.each([
     expect(f.installs).toEqual([]);
     expect(f.commands.some((args) => args.includes("off") || args.includes("--bg"))).toBe(false);
   }),
+);
+
+it.effect("rejects recycled runtime PIDs before descriptor readback or setup", () =>
+  Effect.gen(function* () {
+    const f = fixture({
+      foreground: true,
+      initiallyInstalled: false,
+      runtimeStartedAt: "2026-10-07T00:00:00.100Z",
+      processStartTime: "Wed Oct  7 00:00:01 2026",
+    });
+    yield* Effect.gen(function* () {
+      const service = yield* HostService.HostService;
+      const status = yield* service.status({ baseDir });
+      expect(status.runtime).toBe("stopped");
+      expect(f.descriptorRequests.some((url) => url.startsWith("http://127.0.0.1:4321"))).toBe(
+        false,
+      );
+      yield* service.setup({ baseDir, port: 4321 });
+      expect(f.installs).toEqual([{ start: true }]);
+    }).pipe(Effect.provide(f.layer));
+  }),
+);
+
+it.effect.each(["", "Wed Oct  7 00:00:00 2026"])(
+  "reports a live PID with unavailable or ambiguous start time %j as unknown",
+  (processStartTime) =>
+    Effect.gen(function* () {
+      const f = fixture({ foreground: true, processStartTime });
+      const status = yield* Effect.flatMap(HostService.HostService, (service) =>
+        service.status({ baseDir }),
+      ).pipe(Effect.provide(f.layer));
+      expect(status.runtime).toBe("unknown");
+      expect(f.descriptorRequests.some((url) => url.startsWith("http://127.0.0.1:4321"))).toBe(
+        false,
+      );
+    }),
 );
 
 it.effect("status is read-only and reports failed probes as unknown", () =>

@@ -1,13 +1,16 @@
+import { DELEGATED_LAUNCH_LOOKUP_VERSION } from "./LaunchLookup.ts";
+import { forwardedRequestId } from "../mcp/callerKeyNamespace.ts";
+import { derive } from "@t3tools/provider-core/server/IdAllocator";
 import { DELEGATED_LAUNCH_CANCELLATION_VERSION } from "./LaunchCancellation.ts";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
-  NodeId,
   OrchestratorMcpFailure,
   RunId,
   ThreadId,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts";
+import type { McpThreadInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -19,6 +22,7 @@ import * as Scope from "effect/Scope";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { OrchestratorDispatchError } from "../../orchestration-v2/Orchestrator.ts";
+import type { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
 import * as Links from "../../peer/PeerLinks.ts";
@@ -33,7 +37,7 @@ const makeFixture = Effect.gen(function* () {
   const store = yield* Store.make;
   const sql = yield* SqlClient.SqlClient;
   const bound = yield* Deferred.make<void>();
-  const taskId = NodeId.make("reserved:task");
+  const taskId = derive.delegatedTaskNode({ commandId });
   let task: OrchestrationV2Subagent | undefined;
   let launches = 0;
   let remoteExecutions = 0;
@@ -62,6 +66,13 @@ const makeFixture = Effect.gen(function* () {
   const launchEntered = yield* Deferred.make<void>();
   const launchRelease = yield* Deferred.make<void>();
   const parked = yield* Deferred.make<void>();
+  const releasePark = yield* Deferred.make<void>();
+  const lookupEntered = yield* Deferred.make<void>();
+  const releaseLookup = yield* Deferred.make<void>();
+  let blockPark = false;
+  let blockLookup = false;
+  let shellOnly = false;
+  let shellCancellation: "closed" | "unknown" | undefined;
   let blockLaunch = false;
   let withdrawals = 0;
   const withdrew = yield* Deferred.make<void>();
@@ -77,6 +88,8 @@ const makeFixture = Effect.gen(function* () {
     modelSelection: envelope.launch.modelSelection,
     projectId: envelope.launch.projectId,
   } as Store.LaunchResult;
+  const readProjection: ProjectionStoreV2["Service"]["getThreadRecords"] = () =>
+    Effect.succeed({ subagents: task === undefined ? [] : [task] } as never);
   const dependencies = Layer.mergeAll(
     Layer.mock(Threads.ThreadManagementService)({
       dispatch: (command) =>
@@ -91,6 +104,7 @@ const makeFixture = Effect.gen(function* () {
               id: taskId,
               threadId: envelope.request.parentThreadId,
               runId: envelope.request.parentRunId,
+              parentNodeId: envelope.request.parentNodeId,
               origin: "app_owned",
               driver: "remote",
               result: null,
@@ -111,8 +125,10 @@ const makeFixture = Effect.gen(function* () {
               task = { ...task, status: "waiting", progress: command.progress };
           } else if (command.type === "message.dispatch") {
             notices.set(command.commandId, command.text);
-            if (command.commandId.endsWith(":reconciliation-notice"))
+            if (command.commandId.endsWith(":reconciliation-notice")) {
               yield* Deferred.succeed(parked, undefined);
+              if (blockPark) yield* Deferred.await(releasePark);
+            }
           } else if (command.type === "delegated_task.remote.bind") {
             if (task === undefined) return yield* Effect.die("No reservation");
             task = {
@@ -143,7 +159,11 @@ const makeFixture = Effect.gen(function* () {
     Layer.mock(Links.PeerLinks)({
       currentGeneration: () =>
         Effect.sync(() =>
-          linkState === "original" ? Option.some(envelope.linkGeneration!) : Option.none(),
+          linkState === "missing"
+            ? Option.none()
+            : Option.some(
+                linkState === "original" ? envelope.linkGeneration! : "replacement-generation",
+              ),
         ),
       get: () =>
         Effect.sync(() =>
@@ -170,7 +190,7 @@ const makeFixture = Effect.gen(function* () {
             },
           ],
         } as never),
-      call: (scope, tool, _environmentId, input) =>
+      call: (scope, tool, _environmentId, input, options) =>
         Effect.gen(function* () {
           const sentAt = yield* LinkedRequestSentAtOverride;
           if (tool.name === "t3_thread_launch") launchSentAts.push(sentAt);
@@ -187,6 +207,7 @@ const makeFixture = Effect.gen(function* () {
                 ? {
                     remoteTaskObservationVersion: "t3.remote-task-observation/v1",
                     delegatedLaunchCancellationVersion: DELEGATED_LAUNCH_CANCELLATION_VERSION,
+                    delegatedLaunchLookupVersion: DELEGATED_LAUNCH_LOOKUP_VERSION,
                   }
                 : {},
             } as never;
@@ -208,6 +229,41 @@ const makeFixture = Effect.gen(function* () {
               status: withdrawalStatus,
             } as never;
           }
+          if (tool.name === "t3_delegated_launch_lookup") {
+            if (unreachable)
+              return yield* new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Synthetic unreachable",
+              });
+            assert.isFalse(options?.recordLinkMetadata);
+            assert.deepEqual<unknown>(input, {
+              wireRequestId: forwardedRequestId(
+                envelope.scope.requestNamespace,
+                envelope.launch.clientRequestId!,
+              ),
+              projectId: result.projectId,
+            });
+            assert.equal(scope.requestNamespace, envelope.scope.requestNamespace);
+            assert.equal(options?.expectedGeneration, envelope.linkGeneration);
+            assert.equal(options?.existingTask, true);
+            if (blockLookup) {
+              yield* Deferred.succeed(lookupEntered, undefined);
+              yield* Deferred.await(releaseLookup);
+            }
+            if (shellCancellation !== undefined)
+              return {
+                state: "created",
+                projectId: result.projectId,
+                threadId: result.threadId,
+                runId: null,
+              } as never;
+            return {
+              state: remoteExecutions > 0 ? "created" : "unknown",
+              projectId: result.projectId,
+              threadId: remoteExecutions > 0 ? result.threadId : null,
+              runId: remoteExecutions > 0 ? result.runId : null,
+            } as never;
+          }
           if (tool.name === "t3_delegated_launch_cancel") {
             observations++;
             assert.deepEqual<unknown>(input, {
@@ -219,6 +275,8 @@ const makeFixture = Effect.gen(function* () {
                 code: "orchestration_error",
                 message: "Synthetic unreachable",
               });
+            if (shellCancellation !== undefined)
+              return { state: shellCancellation, projectId: result.projectId } as never;
             if (remoteExecutions > 0)
               return {
                 state: "started",
@@ -282,7 +340,7 @@ const makeFixture = Effect.gen(function* () {
                 code: "orchestration_error",
                 message: "Synthetic lost acknowledgement",
               });
-            return result as never;
+            return (shellOnly ? { ...result, runId: null } : result) as never;
           }).pipe(
             Effect.ensuring(
               Effect.sync(() => {
@@ -293,11 +351,12 @@ const makeFixture = Effect.gen(function* () {
         }),
     }),
   );
-  const create = () =>
+  const create = (onBound = () => Effect.void) =>
     Effect.gen(function* () {
       const lifetime = yield* Scope.make();
-      const lifecycle = yield* Lifecycle.make(() =>
-        Deferred.succeed(bound, undefined).pipe(Effect.asVoid),
+      const lifecycle = yield* Lifecycle.make(
+        () => onBound().pipe(Effect.andThen(Deferred.succeed(bound, undefined)), Effect.asVoid),
+        readProjection,
       ).pipe(Effect.provide(dependencies), Effect.provideService(Scope.Scope, lifetime));
       return { lifecycle, close: Scope.close(lifetime, Exit.succeed(undefined)) };
     });
@@ -316,6 +375,21 @@ const makeFixture = Effect.gen(function* () {
     launchSentAts,
     otherSentAts,
     parked,
+    releasePark,
+    lookupEntered,
+    releaseLookup,
+    shellOnly: () => {
+      shellOnly = true;
+    },
+    shellCancellation: (state: NonNullable<typeof shellCancellation>) => {
+      shellCancellation = state;
+    },
+    blockPark: () => {
+      blockPark = true;
+    },
+    blockLookup: () => {
+      blockLookup = true;
+    },
     launchEntered,
     launchRelease,
     dispatchRacedCancel: (status: "dispatched" | "dispatching" | "denied" = "dispatched") => {
@@ -466,7 +540,7 @@ it.effect(
         { task: "Inspect fixture" },
         envelope,
       );
-      assert.equal(submitted.taskId, "reserved:task");
+      assert.equal(submitted.taskId, derive.delegatedTaskNode({ commandId }));
       assert.equal((yield* fixture.store.get(commandId))?.launched, null);
       yield* first.close;
       yield* sql`DROP TRIGGER simulated_crash`;
@@ -1081,4 +1155,361 @@ it.effect(
       assert.deepEqual(yield* remaining, ["finished:recent"]);
       yield* later.close;
     }).pipe(Effect.provide(layer)),
+);
+
+// A provider restart re-issues the parent's credential: the same thread and key arrive under a new
+// command id and request namespace, which would forward under a different peer key.
+const reissuedId = CommandId.make("remote:intent:reissued");
+const reissuedEnvelope: Store.IntentEnvelope = {
+  ...envelope,
+  scope: {
+    ...envelope.scope,
+    requestNamespace: "provider:source:session-2",
+    thread: { ...envelope.scope.thread, providerSessionId: "session-2" },
+  },
+  request: { ...envelope.request, commandId: reissuedId },
+};
+
+it.effect(
+  "a same-key delegate after credential re-issue returns the original task and sends no second launch",
+  () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture;
+      const sql = yield* SqlClient.SqlClient;
+      // The remote child starts, but its reply is lost before it is recorded here.
+      yield* sql`CREATE TRIGGER simulated_crash BEFORE UPDATE OF launched_json ON jones_remote_delegation_intents BEGIN SELECT RAISE(ABORT, 'synthetic crash after remote launch'); END`;
+      const first = yield* fixture.create();
+      const original = yield* first.lifecycle.submit(
+        commandId,
+        { task: "Inspect fixture" },
+        envelope,
+      );
+      yield* first.close;
+      yield* sql`DROP TRIGGER simulated_crash`;
+      assert.equal((yield* fixture.store.get(commandId))?.launched, null);
+      const restarted = yield* fixture.create();
+      const retried = yield* restarted.lifecycle.submit(
+        reissuedId,
+        { task: "Inspect fixture" },
+        reissuedEnvelope,
+        reissuedEnvelope.launch.clientRequestId,
+      );
+      assert.equal(retried.taskId, original.taskId);
+      assert.isUndefined(yield* fixture.store.get(reissuedId));
+      // The retry resumes the original intent rather than leaving it for the next startup.
+      assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
+      assert.equal(fixture.getCounts().remoteExecutions, 1);
+      // Only the original intent's identity ever reaches the peer.
+      assert.deepEqual(new Set(fixture.namespaces), new Set([envelope.scope.requestNamespace]));
+      assert.deepEqual(new Set(fixture.keys), new Set([envelope.launch.clientRequestId]));
+      yield* restarted.close;
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "a same-key delegate after credential re-issue returns the recorded task without launching",
+  () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture;
+      const first = yield* fixture.create();
+      const original = yield* first.lifecycle.submit(
+        commandId,
+        { task: "Inspect fixture" },
+        envelope,
+      );
+      yield* Deferred.await(fixture.bound);
+      assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
+      yield* first.close;
+      const launches = fixture.getCounts().launches;
+      const restarted = yield* fixture.create();
+      const retried = yield* restarted.lifecycle.submit(
+        reissuedId,
+        { task: "Inspect fixture" },
+        reissuedEnvelope,
+        reissuedEnvelope.launch.clientRequestId,
+      );
+      assert.equal(retried.taskId, original.taskId);
+      assert.equal(fixture.getCounts().launches, launches);
+      assert.isUndefined(yield* fixture.store.get(reissuedId));
+      assert.deepEqual(new Set(fixture.namespaces), new Set([envelope.scope.requestNamespace]));
+      yield* restarted.close;
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("binds an already recorded remote run after its original link has been replaced", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeFixture;
+    const first = yield* fixture.create();
+    fixture.lostAcknowledgement();
+    yield* first.lifecycle.submit(commandId, {}, envelope);
+    yield* first.close;
+    const threadId = ThreadId.make("original:thread");
+    const runId = RunId.make("original:run");
+    yield* fixture.store.launched(commandId, {
+      threadId,
+      runId,
+      projectId: envelope.launch.projectId!,
+      modelSelection: envelope.launch.modelSelection!,
+      status: "running",
+    });
+    fixture.linkState("replaced");
+    const after = yield* fixture.create();
+    yield* after.lifecycle.start;
+    yield* Deferred.await(fixture.bound);
+    assert.deepEqual(fixture.getTask().remoteChild, {
+      environmentId: envelope.environmentId,
+      label: envelope.label,
+      threadId,
+      runId,
+      title: envelope.launch.title,
+    });
+    assert.equal(fixture.getCounts().launches, 1);
+    assert.equal((yield* fixture.store.get(commandId))?.status, "recorded");
+    yield* after.close;
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(["submission", "background recovery"] as const)(
+  "a cancel during a shell-only park in %s hands the owed Stop to the follower",
+  (worker) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture;
+      fixture.shellOnly();
+      fixture.blockPark();
+      if (worker === "background recovery")
+        fixture.launchFailure(
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Synthetic first attempt failure",
+          }),
+          1,
+        );
+      const stops: RunId[] = [];
+      const active = yield* fixture.create(() =>
+        Effect.sync(() => {
+          const { remoteChild } = fixture.getTask();
+          if (remoteChild?.stoppedThere === false && remoteChild.runId !== undefined)
+            stops.push(remoteChild.runId);
+        }),
+      );
+      const submission = yield* active.lifecycle
+        .submit(commandId, {}, envelope)
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(fixture.parked);
+      assert.isNull((yield* fixture.store.get(commandId))?.launched?.runId);
+      yield* active.lifecycle.cancelPending(fixture.getTask(), cancelId);
+      yield* Deferred.succeed(fixture.releasePark, undefined);
+      yield* Fiber.join(submission);
+      // No startup, replay, or other external activation follows the cancel.
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(stops, [RunId.make("remote:run")]);
+      assert.equal(fixture.getObservations(), 1);
+      yield* active.close;
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect.each(["closed", "closed offline", "unresolved"] as const)(
+  "lookup preserves a cancelled shell with %s receiver evidence across reconstruction",
+  (scenario) =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture;
+      fixture.shellOnly();
+      fixture.shellCancellation(scenario === "unresolved" ? "unknown" : "closed");
+      fixture.blockPark();
+      const scope: McpThreadInvocationScope = {
+        ...envelope.scope,
+        capabilities: new Set(["orchestration"]),
+        client: undefined,
+        issuedAt: 0,
+      };
+      const exactEnvelope: Store.IntentEnvelope = {
+        ...envelope,
+        launch: {
+          ...envelope.launch,
+          delegatedFrom: {
+            environmentId: scope.environmentId,
+            threadId: scope.thread.threadId,
+            title: "Parent",
+          },
+        },
+      };
+      const active = yield* fixture.create();
+      const submission = yield* active.lifecycle
+        .submit(commandId, {}, exactEnvelope)
+        .pipe(Effect.forkScoped);
+      yield* Deferred.await(fixture.parked);
+      assert.isNull((yield* fixture.store.get(commandId))?.launched?.runId);
+      yield* active.lifecycle.cancelPending(fixture.getTask(), cancelId);
+      yield* Deferred.succeed(fixture.releasePark, undefined);
+      yield* Fiber.join(submission);
+      yield* TestClock.adjust("1 second");
+      yield* active.close;
+
+      assert.equal(
+        (yield* fixture.store.get(commandId))?.status,
+        scenario === "unresolved" ? "pending" : "stopped",
+      );
+      assert.equal(fixture.getObservations(), 1);
+      if (scenario === "closed offline") fixture.unreachable(true);
+      const rebuilt = yield* fixture.create();
+      const launches = fixture.getCounts().launches;
+      assert.deepEqual(
+        yield* rebuilt.lifecycle.lookup(scope, {
+          clientRequestId: "exact-key",
+          environmentId: envelope.environmentId,
+        }),
+        {
+          outcome: "confirmed",
+          localTask: {
+            taskId: derive.delegatedTaskNode({ commandId }),
+            terminalStatus: "cancelled",
+          },
+          receiverThreadId: ThreadId.make("remote:child"),
+          receiverRunId: null,
+          stopDuty: scenario === "unresolved" ? "owed" : "none",
+        },
+      );
+      assert.equal(fixture.getCounts().launches, launches);
+      assert.equal(fixture.getObservations(), 1);
+      yield* rebuilt.close;
+    }).pipe(Effect.provide(layer)),
+);
+
+it.effect("a link replaced during shell-only lookup leaves the exact run unbound", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeFixture;
+    fixture.shellOnly();
+    const first = yield* fixture.create();
+    yield* first.lifecycle.submit(commandId, {}, envelope);
+    yield* first.close;
+
+    fixture.blockLookup();
+    const recovery = yield* fixture.create(() => Effect.die("A retired link started a follower"));
+    const retry = yield* recovery.lifecycle.submit(commandId, {}, envelope).pipe(Effect.forkScoped);
+    yield* Deferred.await(fixture.lookupEntered);
+    fixture.linkState("replaced");
+    yield* Deferred.succeed(fixture.releaseLookup, undefined);
+    yield* Fiber.join(retry);
+    assert.equal(fixture.getTask().status, "waiting");
+    assert.isUndefined(fixture.getTask().remoteChild);
+    const saved = yield* fixture.store.get(commandId);
+    assert.equal(saved?.status, "pending");
+    assert.isNull(saved?.launched?.runId);
+    yield* recovery.close;
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("lookup resolves a lost launch receipt without changing either side", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeFixture;
+    fixture.lostAcknowledgement();
+    const { lifecycle, close } = yield* fixture.create();
+    const scope: McpThreadInvocationScope = {
+      ...envelope.scope,
+      capabilities: new Set(["orchestration"]),
+      client: undefined,
+      issuedAt: 0,
+    };
+    const intentEnvelope: Store.IntentEnvelope = {
+      ...envelope,
+      launch: {
+        ...envelope.launch,
+        delegatedFrom: {
+          environmentId: scope.environmentId,
+          threadId: scope.thread.threadId,
+          title: "Parent",
+        },
+      },
+    };
+    const input = { clientRequestId: "exact-key", environmentId: envelope.environmentId };
+    yield* lifecycle.submit(commandId, {}, intentEnvelope);
+    yield* close;
+    const intent = yield* fixture.store.get(commandId);
+    const counts = fixture.getCounts();
+    assert.isNull(intent?.launched);
+    assert.deepEqual(yield* lifecycle.lookup(scope, input), {
+      outcome: "confirmed",
+      localTask: { taskId: derive.delegatedTaskNode({ commandId }), terminalStatus: null },
+      receiverThreadId: ThreadId.make("remote:child"),
+      receiverRunId: RunId.make("remote:run"),
+      stopDuty: "none",
+    });
+    assert.deepEqual(yield* fixture.store.get(commandId), intent);
+    assert.deepEqual(fixture.getCounts(), { ...counts, probes: counts.probes + 1 });
+
+    const historicalId = CommandId.make("earlier:authenticated:delegation");
+    yield* fixture.store.prepare(
+      historicalId,
+      {},
+      {
+        ...intentEnvelope,
+        request: { ...intentEnvelope.request, commandId: historicalId },
+      },
+    );
+    assert.deepEqual(yield* lifecycle.lookup(scope, input), {
+      outcome: "unknown",
+      localTask: null,
+      receiverThreadId: null,
+      receiverRunId: null,
+      stopDuty: "unknown",
+    });
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("lookup verifies the derived task through the reservation write gap", () =>
+  Effect.gen(function* () {
+    const fixture = yield* makeFixture;
+    const { lifecycle, close } = yield* fixture.create();
+    const scope: McpThreadInvocationScope = {
+      ...envelope.scope,
+      capabilities: new Set(["orchestration"]),
+      client: undefined,
+      issuedAt: 0,
+    };
+    const intentEnvelope: Store.IntentEnvelope = {
+      ...envelope,
+      launch: {
+        ...envelope.launch,
+        delegatedFrom: {
+          environmentId: scope.environmentId,
+          threadId: scope.thread.threadId,
+          title: "Parent",
+        },
+      },
+    };
+    const input = { clientRequestId: "exact-key", environmentId: envelope.environmentId };
+    fixture.blockReservationIndex();
+    const submission = yield* lifecycle
+      .submit(commandId, {}, intentEnvelope)
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(fixture.reservationVisible);
+    assert.isNull((yield* fixture.store.get(commandId))?.taskId);
+    assert.deepEqual(yield* lifecycle.lookup(scope, input), {
+      outcome: "unknown",
+      localTask: { taskId: derive.delegatedTaskNode({ commandId }), terminalStatus: null },
+      receiverThreadId: null,
+      receiverRunId: null,
+      stopDuty: "none",
+    });
+    const err = yield* lifecycle.addFailureEvidence(
+      scope,
+      input,
+      new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "Reservation persistence failed.",
+      }),
+    );
+    assert.equal(err.message, "Reservation persistence failed.");
+    assert.deepEqual(err.delegationLookup, {
+      ...input,
+      taskId: derive.delegatedTaskNode({ commandId }),
+    });
+    assert.isNull(
+      (yield* lifecycle.lookup(scope, { ...input, clientRequestId: "missing" })).localTask,
+    );
+    assert.deepEqual(fixture.getCounts().launches, 0);
+    yield* Deferred.succeed(fixture.releaseReservation, undefined);
+    yield* Fiber.join(submission);
+    yield* close;
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
