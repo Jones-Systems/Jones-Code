@@ -270,6 +270,8 @@ import {
 } from "./CommandPaletteThreadItems";
 import { useCommandPaletteSettingsItems } from "./CommandPaletteSettingsItems";
 import { useCommandPaletteThemeItems } from "./CommandPaletteThemeItems";
+import { useFocusModeCommandPaletteItem } from "../jones/focusMode/useFocusModeCommandPaletteItem";
+import { usePopoutCommandPaletteItems } from "../jones/popoutThreads/usePopoutCommandPaletteItems";
 import {
   PORT_FORWARD_GROUP_PREFIX,
   useCommandPalettePortForwardItem,
@@ -586,6 +588,10 @@ function OpenCommandPaletteDialog(props: {
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const providersByEnvironment = useEnvironmentProviders();
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
+  const focusModeItem = useFocusModeCommandPaletteItem();
+  const popoutItems = usePopoutCommandPaletteItems(
+    activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
+  );
   const portForwardItem = useCommandPalettePortForwardItem({
     activeThread: activeThread ?? null,
     query: deferredQuery,
@@ -1814,6 +1820,8 @@ function OpenCommandPaletteDialog(props: {
   actionItems.push(changeAppearanceItem);
 
   actionItems.push(themeEditorItem);
+  actionItems.push(focusModeItem);
+  actionItems.push(...popoutItems);
 
   if (environments.some((environment) => environment.serverConfig !== null)) {
     actionItems.push({

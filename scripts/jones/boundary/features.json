@@ -4,6 +4,47 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "ingress-provenance-guard-holds",
+      "tests": [
+        "packages/contracts/src/jones/ingressProvenance.test.ts",
+        "packages/contracts/src/jones/destructiveGuardHold.test.ts",
+        "packages/contracts/src/jones/attentionInbox.test.ts",
+        "apps/server/src/jones/ingressProvenance/principal.test.ts",
+        "apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts",
+        "apps/server/src/jones/ingressProvenance/mcp.test.ts",
+        "apps/server/src/jones/ingressProvenance/queueIngress.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/GuardHoldService.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/resolution.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/tools.test.ts",
+        "apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts",
+        "apps/server/src/jones/attentionInbox/ws.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts"
+      ]
+    },
+    {
+      "id": "focus-mode-shell",
+      "tests": [
+        "apps/web/src/jones/focusMode/resolveFocusLayout.test.ts",
+        "apps/web/src/jones/focusMode/focusModeSession.test.ts",
+        "apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
+        "apps/web/src/jones/focusMode/FocusShell.browser.test.tsx"
+      ],
+      "scope": "Focus Mode centers the workspace between black gutters, activated by macOS desktop fullscreen or a manual device-local toggle (settings, thread toolbar, command palette). Native window fullscreen that HTML element fullscreen causes is ignored. Pure geometry keeps the three tracks equal to the viewport, caps the sidebar inside the workspace without rewriting the saved windowed width, and falls back to the normal layout below 1200px. The inline right panel stays mounted in the thread view and is pinned to the right gutter's width while the workspace spans that track, so the chat column keeps its exact position; maximizing spans all three tracks. Preferences are browser-local with no contract or keybinding change."
+    },
+    {
+      "id": "jones-popout-threads",
+      "tests": [
+        "apps/web/src/jones/popoutThreads/popoutSlots.test.ts",
+        "apps/web/src/jones/popoutThreads/popoutThreadMenu.test.ts",
+        "apps/web/src/jones/popoutThreads/windowedDockLayout.test.ts",
+        "apps/web/src/jones/popoutThreads/popoutSlotStore.browser.test.ts",
+        "apps/web/src/jones/popoutThreads/PopoutThreads.browser.test.tsx"
+      ],
+      "scope": "Up to two threads pop out beside the main chat, one per slot (left and right), kept in browser-local storage as tagged thread slots with no contract change; a corrupt or unknown saved slot empties that slot alone. Focus Mode shows them in its gutters, where the inline right panel takes the right gutter and the right pop-out is unmounted, not hidden, while the slot and its composer draft stay. Outside Focus Mode a docked column opens beside the chat only when the sidebar and a usable chat column still fit, with Left and Right switcher pills, and the right panel turns into a sheet when the dock leaves it too little room. A pop-out whose thread is the main chat's is parked without a second composer. Each pane is an embedded chat that never hosts the main chat's right panel; its diff and shell requests open the thread in the main view. Entry points are the thread context menus and the command palette."
+    },
+    {
       "id": "first-party-dispatcher",
       "tests": [
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
@@ -555,6 +596,11 @@
       "scope": "Browser test setup retains the first failed discovery of the loopback fixture descriptor per page and folds its identical repeats. Other discovery failures and application logging remain visible. Production discovery and retry behavior stay intact."
     },
     {
+      "id": "html-preview-navigation",
+      "tests": ["apps/server/src/htmlRender/HtmlRender.test.ts"],
+      "scope": "The sandboxed server browser gate checks that the requested HTML still renders while local HTTP and UDP access stays blocked. Navigation cancellation and deadline diagnostics are a shared-file edit because they depend on the existing CDP request and capture lifecycle."
+    },
+    {
       "id": "word-ci-trace",
       "tests": [
         "apps/web/src/jones/wordCiTrace.test.ts",
@@ -1027,6 +1073,10 @@
       "id": "work-queue-preview",
       "tests": ["apps/web/src/components/workQueue/WorkQueuePage.browser.test.tsx"],
       "scope": "Explicit sample preview components remain covered by WorkQueuePage.test.tsx. Ordinary Prompts navigation uses UnifiedQueuePage with genuine voice review and read-only durable queue metadata; integration coverage belongs to work-queue-metadata."
+    },
+    {
+      "id": "ci-flake-census",
+      "tests": ["scripts/jones/ci/flake-census.node-test.mjs"]
     },
     {
       "id": "boundary-inventory",

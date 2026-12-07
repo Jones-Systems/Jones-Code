@@ -24,6 +24,11 @@ import { nextThreadStatusWakeAt } from "../jones/threadStatusFilter/model";
 import { useThreadStatusFilter } from "../jones/threadStatusFilter/useThreadStatusFilter";
 import { filterSidebarEnvironmentThreads } from "../jones/environmentFilters/model";
 import { useSidebarEnvironmentFilter } from "../jones/environmentFilters/useSidebarEnvironmentFilter";
+import {
+  isThreadPopoutMenuId,
+  runThreadPopoutMenuAction,
+  showThreadContextMenu,
+} from "../jones/popoutThreads/popoutThreadMenu";
 import { SETTLEMENT_RESTORE_MENU_ID } from "../jones/settlementRestore/menu";
 import {
   undoSettleFromMenu,
@@ -3611,7 +3616,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           AuthOrchestrationOperateScope,
         );
         const clicked = await settlePromise(() =>
-          api.contextMenu.show(
+          showThreadContextMenu(
+            api.contextMenu,
+            threadRef,
             withThreadSettlementRestore(
               buildThreadActionMenuItems({
                 canOperate,
@@ -3672,6 +3679,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ),
         );
         if (clicked._tag === "Failure" || clicked.value === null) return;
+        if (isThreadPopoutMenuId(clicked.value)) {
+          runThreadPopoutMenuAction(threadRef, clicked.value);
+          return;
+        }
         if (clicked.value === SETTLEMENT_RESTORE_MENU_ID) {
           if (!checkThreadOperations([thread])) return;
           await undoSettleFromMenu(threadRef, (error) =>

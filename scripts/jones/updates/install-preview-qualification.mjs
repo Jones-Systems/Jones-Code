@@ -282,23 +282,36 @@ async function unusedPort() {
 
 export function waitForFixtureStartup(child, label, signal, timeoutMs = 90_000) {
   let output = "";
+  let startupStdout = "";
+  let stdoutBytes = 0;
+  let stderrBytes = 0;
   let ready = false;
   let timer;
-  let collect, onError, onExit, onAbort;
+  let onStdout, onStderr, onError, onExit, onAbort;
   const detach = () => {
-    child.stdout.off("data", collect);
-    child.stderr.off("data", collect);
+    child.stdout.off("data", onStdout);
+    child.stderr.off("data", onStderr);
     child.off("error", onError);
     child.off("exit", onExit);
   };
   return new Promise((resolve, reject) => {
     const fail = (message) => reject(new Error(`Owned ${label} server ${message}`));
-    collect = (chunk) => {
-      output = (output + chunk.toString()).slice(-256_000);
-      if (output.includes("Startup pairing credential issued; credential output withheld.")) {
+    onStdout = (chunk) => {
+      const text = chunk.toString();
+      output = (output + text).slice(-256_000);
+      if (ready) return;
+      stdoutBytes += Buffer.byteLength(chunk);
+      startupStdout = (startupStdout + text).slice(-256_000);
+      // Headless serve announces readiness before the fixture runs its explicit pairing command.
+      if (/(?:^|\n)T3 Code server is ready\.\r?\n/.test(startupStdout)) {
         ready = true;
+        startupStdout = "";
         resolve(() => output);
       }
+    };
+    onStderr = (chunk) => {
+      output = (output + chunk.toString()).slice(-256_000);
+      if (!ready) stderrBytes += Buffer.byteLength(chunk);
     };
     onError = () => fail("could not start");
     onExit = (code) => {
@@ -306,12 +319,18 @@ export function waitForFixtureStartup(child, label, signal, timeoutMs = 90_000) 
       fail(`exited (${code})`);
     };
     onAbort = () => fail("startup cancelled");
-    child.stdout.on("data", collect);
-    child.stderr.on("data", collect);
+    child.stdout.on("data", onStdout);
+    child.stderr.on("data", onStderr);
     child.once("error", onError);
     child.once("exit", onExit);
     signal?.addEventListener("abort", onAbort, { once: true });
-    timer = setTimeout(() => fail("startup timed out"), timeoutMs);
+    timer = setTimeout(
+      () =>
+        fail(
+          `startup timed out waiting for the headless readiness banner on stdout (received ${stdoutBytes} stdout bytes and ${stderrBytes} stderr bytes)`,
+        ),
+      timeoutMs,
+    );
     if (signal?.aborted) onAbort();
   }).finally(() => {
     clearTimeout(timer);
