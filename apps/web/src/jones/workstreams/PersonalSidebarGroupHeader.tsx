@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react";
-import { BanIcon } from "lucide-react";
+import { BanIcon, PinIcon } from "lucide-react";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { observeResize } from "../../lib/observeResize";
@@ -20,6 +20,7 @@ export const personalStatusFilterLabels: Record<ActivePersonalStatusFilter, stri
   "hide-input": "Doesn’t need input",
   done: "Done",
   "hide-done": "Not done",
+  pinned: "Pinned",
 };
 
 const personalStatusFilterColors: Record<ActivePersonalStatusFilter, string> = {
@@ -29,10 +30,14 @@ const personalStatusFilterColors: Record<ActivePersonalStatusFilter, string> = {
   "hide-input": "text-waiting",
   done: "text-success-foreground",
   "hide-done": "text-success-foreground",
+  pinned: "text-warning-foreground",
 };
 
 export function PersonalStatusFilterIcon({ filter }: { filter: ActivePersonalStatusFilter }) {
   const color = personalStatusFilterColors[filter];
+  if (filter === "pinned") {
+    return <PinIcon aria-hidden="true" className={`size-3 shrink-0 ${color}`} />;
+  }
   return filter.startsWith("hide-") ? (
     <BanIcon aria-hidden="true" className={`size-3 shrink-0 ${color}`} />
   ) : (
@@ -52,7 +57,6 @@ export function PersonalSidebarGroupHeader({
   nameEditor,
   hasContextMenu,
   statusFilter = null,
-  effectiveStatusFilter = statusFilter,
   onStatusFilterChange,
   snoozeControl,
 }: {
@@ -68,16 +72,11 @@ export function PersonalSidebarGroupHeader({
   nameEditor?: ReactNode;
   hasContextMenu?: boolean;
   statusFilter?: PersonalStatusFilter | null;
-  effectiveStatusFilter?: PersonalStatusFilter | null;
   onStatusFilterChange?: (filter: PersonalStatusFilter | null) => void;
   snoozeControl?: ReactNode;
 }) {
   const appearance = useSidebarAppearancePresentation();
   const showFilterButtons = appearance?.workstreamFilterButtons === "visible";
-  const activeFilter = effectiveStatusFilter === "all" ? null : effectiveStatusFilter;
-  const filterDescription = activeFilter
-    ? `Filtered: ${personalStatusFilterLabels[activeFilter]}, right-click to change`
-    : undefined;
   const total = rosterTotal ?? summary.total;
   const numericCount = appearance?.countStyle === "numeric-right";
   const descriptionId = useId();
@@ -219,9 +218,6 @@ export function PersonalSidebarGroupHeader({
         <TooltipPopup side="right">
           <span className="block">{name}</span>
           <span className="block">{description}</span>
-          {!showFilterButtons && filterDescription ? (
-            <span className="block">{filterDescription}</span>
-          ) : null}
         </TooltipPopup>
       </Tooltip>
       <div
@@ -336,16 +332,6 @@ export function PersonalSidebarGroupHeader({
           data-personal-group-trailing
           className="pointer-events-none relative flex shrink-0 items-center gap-1.5"
         >
-          {activeFilter ? (
-            <span
-              role="img"
-              data-personal-group-filter-indicator={activeFilter}
-              aria-label={filterDescription}
-              className="flex items-center justify-center"
-            >
-              <PersonalStatusFilterIcon filter={activeFilter} />
-            </span>
-          ) : null}
           <div className="grid items-center justify-items-end [&:has([data-snooze-open])>[data-personal-group-count]]:opacity-0">
             <span
               data-personal-group-count="inline"
@@ -415,7 +401,6 @@ export function PersonalSidebarGroupHeader({
       )}
       <span id={descriptionId} className="sr-only">
         {description}
-        {!showFilterButtons && filterDescription ? ` ${filterDescription}.` : null}
       </span>
     </div>
   );
