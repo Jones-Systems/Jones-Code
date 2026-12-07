@@ -240,4 +240,23 @@ describe.each(["current", "legacy"] as const)("%s status shortcut", (layout) => 
     await clickAt(1100);
     expect(titles()).toEqual(["Working", "Input", "Done", "Idle"]);
   });
+  it("supports P2 pinned style showing the pin accent alongside live counts", async () => {
+    await using _fixture = await setupTest();
+    await act(
+      async () =>
+        await root.rerender(
+          <ThreadStatusFilterPill
+            counts={{ working: 4, input: 2, done: 9 }}
+            filter="pinned"
+            onCycle={() => {}}
+            boardAppearance={{ statusPillPinnedStyle: "counts" }}
+          />,
+        ),
+    );
+    const target = button();
+    expect(target.querySelector("[data-status-pill-pinned-prefix]")).not.toBeNull();
+    expect(target.querySelector("[data-status-pill-pinned-badge]")).toBeNull();
+    expect(target.textContent).toBe("429");
+    expect(target.querySelectorAll("[data-status-pill-dot]")).toHaveLength(3);
+  });
 });

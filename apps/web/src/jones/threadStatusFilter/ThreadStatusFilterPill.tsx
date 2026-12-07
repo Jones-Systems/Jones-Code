@@ -1,8 +1,15 @@
+import "../sidebarAppearance/statusPill.css";
+import type { CSSProperties } from "react";
 import { T } from "gt-react";
 import { PinIcon } from "lucide-react";
 import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
+import {
+  resolveStatusPillAppearance,
+  type ThreadBoardAppearance,
+} from "../sidebarAppearance/threadBoardAppearance";
+import { useStoredThreadBoardAppearance } from "../sidebarAppearance/useThreadBoardAppearance";
 import { DOUBLE_CLICK_WINDOW_MS, useTimedClick } from "../useTimedClick";
 import { nextThreadStatusFilter, type ThreadStatusCounts, type ThreadStatusFilter } from "./model";
 
@@ -14,26 +21,32 @@ const labels = {
   "hide-working": "Hide working",
   pinned: "pinned",
 };
-const colors = {
-  working: "text-sky-600 dark:text-sky-300/80",
-  input: "text-indigo-600 dark:text-indigo-300/90",
-  done: "text-emerald-600 dark:text-emerald-300/90",
-};
 
-const selectedNumbers = {
-  working: "bg-sky-600/30 dark:bg-sky-300/30",
-  input: "bg-indigo-600/30 dark:bg-indigo-300/30",
-  done: "bg-emerald-600/30 dark:bg-emerald-300/30",
-};
+const statuses = [
+  {
+    status: "working",
+    dot: "bg-info-foreground",
+    text: "text-info-foreground",
+    selectedSegment: "bg-info-foreground/20",
+    pillTone: "bg-info-foreground/15 ring-1 ring-inset ring-info-foreground/35",
+  },
+  {
+    status: "input",
+    dot: "bg-waiting",
+    text: "text-waiting",
+    selectedSegment: "bg-waiting/20",
+    pillTone: "bg-waiting/15 ring-1 ring-inset ring-waiting/35",
+  },
+  {
+    status: "done",
+    dot: "bg-success-foreground",
+    text: "text-success-foreground",
+    selectedSegment: "bg-success-foreground/20",
+    pillTone: "bg-success-foreground/15 ring-1 ring-inset ring-success-foreground/35",
+  },
+] as const;
 
-const backgrounds = {
-  all: "bg-muted/30 hover:bg-muted/60",
-  "hide-working": "bg-muted/60 ring-1 ring-foreground/40",
-  pinned: "bg-warning/15 ring-1 ring-warning/35",
-  working: "bg-sky-600/20 ring-1 ring-sky-600/30 dark:bg-sky-300/20 dark:ring-sky-300/30",
-  input: "bg-indigo-600/20 ring-1 ring-indigo-600/30 dark:bg-indigo-300/20 dark:ring-indigo-300/30",
-  done: "bg-emerald-600/20 ring-1 ring-emerald-600/30 dark:bg-emerald-300/20 dark:ring-emerald-300/30",
-};
+const headerSpacing = "var(--sidebar-header-spacing, 1)";
 
 export function ThreadStatusFilterPill({
   counts,
@@ -41,13 +54,17 @@ export function ThreadStatusFilterPill({
   onCycle,
   onHideWorking,
   onPinnedOnly,
+  boardAppearance,
 }: {
   counts: ThreadStatusCounts;
   filter: ThreadStatusFilter;
   onCycle: () => void;
   onHideWorking?: (() => void) | undefined;
   onPinnedOnly?: (() => void) | undefined;
+  boardAppearance?: ThreadBoardAppearance | undefined;
 }) {
+  const storedBoard = useStoredThreadBoardAppearance();
+  const resolved = resolveStatusPillAppearance(boardAppearance ?? storedBoard);
   const enabled = useClientSettings((settings) => settings.threadActivityWindowEnabled);
   const amount = useClientSettings((settings) => settings.threadActivityWindowAmount);
   const unit = useClientSettings((settings) => settings.threadActivityWindowUnit);
@@ -56,6 +73,35 @@ export function ThreadStatusFilterPill({
     : "";
   const timedClick = useTimedClick();
   const label = `${counts.working} working, ${counts.input} needs input, ${counts.done} done. Showing ${labels[filter]}. Next: ${labels[nextThreadStatusFilter(filter)]}. Double-click within ${DOUBLE_CLICK_WINDOW_MS} ms to hide working threads; triple-click for pinned only.${windowLabel}`;
+
+  const isIdle = filter === "all";
+  const isPinned = filter === "pinned";
+  const isPinnedBadge = isPinned && resolved.pinnedStyle === "badge";
+  const isPinnedCounts = isPinned && resolved.pinnedStyle === "counts";
+  const positiveEntry = statuses.find((entry) => entry.status === filter);
+  const pillToneClass = isPinnedBadge
+    ? "bg-warning/15 ring-1 ring-inset ring-warning/40"
+    : isPinnedCounts
+      ? "bg-warning/12 ring-1 ring-inset ring-warning/40"
+      : filter === "hide-working"
+        ? "bg-sidebar-foreground/14 ring-1 ring-inset ring-sidebar-foreground/30"
+        : positiveEntry
+          ? positiveEntry.pillTone
+          : "";
+
+  const pillStyle = {
+    height: `${resolved.height}px`,
+    fontSize: `${resolved.fontSize}px`,
+    paddingInline: `calc(${isPinnedBadge ? (resolved.itemPadding > 0 ? resolved.itemPadding + 3 : 0) : resolved.outerPadding}px * ${headerSpacing})`,
+    gap: `calc(${isPinnedBadge ? resolved.dotGap : resolved.itemGap}px * ${headerSpacing})`,
+    ...(isIdle
+      ? {
+          "--status-pill-idle-bg": `color-mix(in oklab, var(--sidebar-foreground) ${resolved.bgOpacity}%, transparent)`,
+          "--status-pill-idle-bg-hover": `color-mix(in oklab, var(--sidebar-foreground) ${Math.min(100, resolved.bgOpacity + 5)}%, transparent)`,
+        }
+      : {}),
+  } as CSSProperties;
+
   return (
     <Tooltip>
       <TooltipTrigger
@@ -63,48 +109,109 @@ export function ThreadStatusFilterPill({
           <button
             type="button"
             aria-label={label}
+            data-status-pill="option-c"
+            data-status-pill-idle={String(isIdle)}
+            data-status-pill-pinned-style={resolved.pinnedStyle}
             onClick={(event) => timedClick(event, onCycle, onHideWorking, onPinnedOnly)}
-            style={{ gap: "var(--sidebar-status-gap, 2px)" }}
+            style={pillStyle}
             className={cn(
-              "relative z-10 inline-flex h-6 shrink-0 cursor-pointer items-center rounded-full px-1 text-xs font-medium outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset [-webkit-app-region:no-drag]",
-              backgrounds[filter],
+              "relative z-10 inline-flex shrink-0 cursor-pointer items-center rounded-full leading-none font-medium tabular-nums outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset [-webkit-app-region:no-drag]",
+              pillToneClass,
             )}
           >
-            {filter === "pinned" ? (
+            {isPinnedBadge ? (
               <span
                 aria-hidden="true"
-                className="inline-flex items-center gap-1 px-1.5 font-semibold text-warning-foreground"
+                data-status-pill-pinned-badge
+                style={{ gap: `calc(${resolved.dotGap}px * ${headerSpacing})` }}
+                className="inline-flex shrink-0 items-center font-semibold text-warning-foreground"
               >
-                <PinIcon className="size-3 shrink-0" />
+                {resolved.pinIconSize > 0 ? (
+                  <PinIcon
+                    style={{
+                      width: `${resolved.pinIconSize}px`,
+                      height: `${resolved.pinIconSize}px`,
+                    }}
+                    className="shrink-0"
+                  />
+                ) : null}
                 <span>
                   <T>Pinned</T>
                 </span>
               </span>
             ) : (
-              (["working", "input", "done"] as const).map((status, index) => (
-                <span
-                  key={status}
-                  className="inline-flex items-center"
-                  aria-hidden="true"
-                  style={{ gap: "var(--sidebar-status-gap, 2px)" }}
-                >
-                  {index > 0 ? <span className="text-muted-foreground/60">·</span> : null}
+              <>
+                {isPinnedCounts ? (
                   <span
-                    style={{ paddingInline: "var(--sidebar-status-number-padding, 6px)" }}
-                    className={cn(
-                      "rounded-sm tabular-nums",
-                      filter === status && "font-semibold",
-                      filter === "hide-working" &&
-                        status === "working" &&
-                        "line-through decoration-2",
-                      filter === status && selectedNumbers[status],
-                      counts[status] > 0 ? colors[status] : "text-muted-foreground/60",
-                    )}
+                    aria-hidden="true"
+                    data-status-pill-pinned-prefix
+                    style={{
+                      height: `${resolved.innerHeight}px`,
+                      paddingInlineStart: `calc(${resolved.itemPadding > 0 ? 2 : 0}px * ${headerSpacing})`,
+                      paddingInlineEnd: `calc(${resolved.dotGap}px * ${headerSpacing})`,
+                      marginInlineEnd: `calc(1px * ${headerSpacing})`,
+                    }}
+                    className="inline-flex shrink-0 items-center border-r border-warning/30 text-warning-foreground"
                   >
-                    {counts[status]}
+                    {resolved.pinIconSize > 0 ? (
+                      <PinIcon
+                        style={{
+                          width: `${resolved.pinIconSize}px`,
+                          height: `${resolved.pinIconSize}px`,
+                        }}
+                        className="shrink-0"
+                      />
+                    ) : null}
                   </span>
-                </span>
-              ))
+                ) : null}
+                {statuses.map(({ status, dot, text, selectedSegment }) => {
+                  const countValue = counts[status];
+                  const active = filter === status;
+                  const dimmed = Boolean(positiveEntry && !active);
+                  const excluded = filter === "hide-working" && status === "working";
+                  return (
+                    <span
+                      key={status}
+                      aria-hidden="true"
+                      data-status-pill-segment={status}
+                      style={{
+                        height: `${resolved.innerHeight}px`,
+                        paddingInline: `calc(${resolved.itemPadding}px * ${headerSpacing})`,
+                        gap: `calc(${resolved.dotGap}px * ${headerSpacing})`,
+                      }}
+                      className={cn(
+                        "inline-flex shrink-0 items-center rounded-full leading-none",
+                        active && cn(selectedSegment, "font-semibold"),
+                        countValue > 0 || active ? text : "text-sidebar-muted-foreground/50",
+                        dimmed && "opacity-40",
+                        excluded && "opacity-50",
+                      )}
+                    >
+                      {resolved.dotSize > 0 ? (
+                        <span
+                          data-status-pill-dot={status}
+                          style={{
+                            width: `${resolved.dotSize}px`,
+                            height: `${resolved.dotSize}px`,
+                          }}
+                          className={cn(
+                            "shrink-0 rounded-full",
+                            dot,
+                            countValue === 0 && !active && "opacity-45",
+                            excluded && "opacity-50",
+                          )}
+                        />
+                      ) : null}
+                      <span
+                        data-status-pill-count={status}
+                        className={cn(excluded && "line-through decoration-2")}
+                      >
+                        {countValue}
+                      </span>
+                    </span>
+                  );
+                })}
+              </>
             )}
           </button>
         }

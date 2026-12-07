@@ -1,0 +1,8 @@
+/* Shared Option C idle frosted background for top-bar and Workstreams status filter pills. */
+[data-status-pill="option-c"][data-status-pill-idle="true"] {
+  background-color: var(--status-pill-idle-bg);
+}
+
+[data-status-pill="option-c"][data-status-pill-idle="true"]:hover {
+  background-color: var(--status-pill-idle-bg-hover);
+}

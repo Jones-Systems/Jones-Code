@@ -238,7 +238,7 @@ describe("Workstream appearance on real components", () => {
     const chromeBackground = getComputedStyle(chrome()).backgroundColor;
     const headerBackground = getComputedStyle(headerPill()).backgroundColor;
     const baseBackground = getComputedStyle(groupPill()).backgroundColor;
-    expect(baseBackground).toBe(chromeBackground);
+    expect(headerBackground).toBe(chromeBackground);
     for (const opacity of [30, 15, 4, 0] as const) {
       await screen.rerender(ui({ ...original, pillBackgroundOpacity: opacity }));
       const expected = document.createElement("span");

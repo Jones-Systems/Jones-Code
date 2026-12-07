@@ -10,8 +10,10 @@ import {
   sidebarAppearancePresetName,
   type SidebarAppearance,
 } from "./model";
+import { StatusPillAppearanceControls } from "./StatusPillAppearanceControls";
 import { ThreadTitleBrightnessSlider } from "./ThreadTitleBrightnessSlider";
 import { useSidebarAppearanceHostContext } from "./useSidebarAppearanceHost";
+import { useThreadBoardAppearanceControls } from "./useThreadBoardAppearance";
 import { useState } from "react";
 
 const labels = {
@@ -41,6 +43,7 @@ function optionLabel(field: LookField, value: string | number) {
 
 export function SidebarAppearanceControls() {
   const host = useSidebarAppearanceHostContext();
+  const boardControls = useThreadBoardAppearanceControls();
   const [message, setMessage] = useState("");
   const preset = sidebarAppearancePresetName(host.presented);
   const differences = (
@@ -161,6 +164,18 @@ export function SidebarAppearanceControls() {
             host.update({ threadTitleBrightnessBoost });
             setMessage("");
           }}
+        />
+      </section>
+      <section className="space-y-3">
+        <h3 className="text-sm font-medium">
+          <T>Status filter pills</T>
+        </h3>
+        <StatusPillAppearanceControls
+          appearance={boardControls.appearance}
+          onSet={boardControls.set}
+          onPatch={boardControls.patch}
+          variant="compact"
+          idPrefix="sidebar-panel"
         />
       </section>
       <section className="space-y-3">

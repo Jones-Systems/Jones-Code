@@ -6,12 +6,17 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { namedClipboardTarget, useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { PersonalSidebarGroupHeader } from "../workstreams/PersonalSidebarGroupHeader";
+import { PersonalStatusPill } from "../workstreams/PersonalStatusPill";
 import type { PersonalStatusFilter } from "../workstreams/personalStatusFilter";
+import { ThreadStatusFilterPill } from "../threadStatusFilter/ThreadStatusFilterPill";
+import type { ThreadStatusFilter } from "../threadStatusFilter/model";
 import { sidebarAppearanceScope, type SidebarAppearance } from "./model";
 import { SidebarAppearanceOverride } from "./SidebarAppearanceContext";
+import { StatusPillAppearanceControls } from "./StatusPillAppearanceControls";
 import {
   THREAD_BOARD_MEASUREMENTS,
   ThreadBoardColor,
+  getThreadBoardMeasurementStep,
   threadBoardAppearanceScope,
   type ThreadBoardAppearance,
   type ThreadBoardColorKey,
@@ -58,8 +63,6 @@ const measurementGroups = [
       ["headerGap", "Header title and filter spacing"],
       ["countSize", "Failed and total count size"],
       ["countGap", "Failed and total count spacing"],
-      ["filterSize", "Status filter text size"],
-      ["filterGap", "Status filter spacing"],
     ],
   },
 ] as const satisfies ReadonlyArray<{
@@ -184,7 +187,7 @@ function MeasurementControl({
               value={shown}
               min={min}
               max={max}
-              step={unit === "" ? 10 : 1}
+              step={getThreadBoardMeasurementStep(measurement)}
               aria-valuetext={`${shown}${unit}`}
               onChange={(event) => onChange(event.currentTarget.valueAsNumber)}
             />
@@ -315,8 +318,17 @@ function ThreadBoardPreview({
   board: ThreadBoardAppearance;
   sidebar: SidebarAppearance;
 }) {
+  const gt = useGT();
   const [collapsed, setCollapsed] = useState(false);
   const [filter, setFilter] = useState<PersonalStatusFilter | null>(null);
+  const previewPillFilter: ThreadStatusFilter =
+    filter === "working" ||
+    filter === "input" ||
+    filter === "done" ||
+    filter === "hide-working" ||
+    filter === "pinned"
+      ? filter
+      : "all";
   const showStatus = (status: "done" | "failed") =>
     !collapsed &&
     (filter === null ||
@@ -326,6 +338,12 @@ function ThreadBoardPreview({
       (filter.startsWith("hide-") && filter !== `hide-${status}`));
   const sidebarScope = sidebarAppearanceScope(sidebar);
   const boardScope = threadBoardAppearanceScope(board);
+  const previewStates: ReadonlyArray<readonly [PersonalStatusFilter | null, string]> = [
+    [null, gt`Idle`],
+    ["done", gt`Done`],
+    ["hide-working", gt`2× Hide`],
+    ["pinned", gt`3× Pinned`],
+  ];
   const card = (title: string, metadata: string) => (
     <div data-jones-sidebar-card>
       <div data-jones-sidebar-card-surface className="rounded-lg">
@@ -370,6 +388,63 @@ function ThreadBoardPreview({
         data-jones-thread-board
         className="max-w-80 space-y-2 rounded-lg bg-sidebar p-2 text-sidebar-foreground"
       >
+        <div
+          data-jones-board-preview-pills
+          className="space-y-1.5 rounded-md border border-border/50 bg-background/20 p-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-2xs font-medium text-sidebar-muted-foreground">
+              <T>Top bar</T>
+            </span>
+            <ThreadStatusFilterPill
+              counts={{ working: 15, input: 9, done: 43 }}
+              filter={previewPillFilter}
+              boardAppearance={board}
+              onCycle={() =>
+                setFilter(
+                  previewPillFilter === "all"
+                    ? "working"
+                    : previewPillFilter === "working"
+                      ? "input"
+                      : previewPillFilter === "input"
+                        ? "done"
+                        : null,
+                )
+              }
+              onHideWorking={() => setFilter("hide-working")}
+              onPinnedOnly={() => setFilter("pinned")}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-2xs font-medium text-sidebar-muted-foreground">
+              <T>Workstreams</T>
+            </span>
+            <PersonalStatusPill
+              surface="header"
+              summary={{ running: 9, attention: 9, done: 42 }}
+              statusFilter={filter}
+              boardAppearance={board}
+              onStatusFilterChange={setFilter}
+            />
+          </div>
+          <div
+            role="group"
+            aria-label={gt`Preview filter state`}
+            className="flex flex-wrap gap-1 pt-0.5"
+          >
+            {previewStates.map(([stateValue, stateLabel]) => (
+              <Button
+                key={stateValue ?? "idle"}
+                size="xs"
+                variant={filter === stateValue ? "secondary" : "ghost"}
+                aria-pressed={filter === stateValue}
+                onClick={() => setFilter(stateValue)}
+              >
+                {stateLabel}
+              </Button>
+            ))}
+          </div>
+        </div>
         <section
           data-jones-board-section="workstream"
           className="rounded-lg"
@@ -427,7 +502,7 @@ function ThreadBoardPreview({
 
 export function ThreadBoardAppearanceSettings() {
   const gt = useGT();
-  const { appearance, set, reset, saveFailed } = useThreadBoardAppearanceControls();
+  const { appearance, set, patch, reset, saveFailed } = useThreadBoardAppearanceControls();
   const { stored: sidebar } = useSidebarAppearanceStore();
   const [message, setMessage] = useState("");
   const { copyToClipboard, isCopied } = useCopyToClipboard({
@@ -483,6 +558,20 @@ export function ThreadBoardAppearanceSettings() {
             <ThreadBoardPreview board={appearance} sidebar={sidebar} />
           </aside>
           <div className="min-w-0 space-y-5 xl:col-start-1 xl:row-start-1">
+            <fieldset className="min-w-0 border-t border-border pb-1">
+              <legend className="pr-2 text-sm font-semibold">
+                <T>Status filter pills</T>
+              </legend>
+              <div className="pt-3">
+                <StatusPillAppearanceControls
+                  appearance={appearance}
+                  onSet={set}
+                  onPatch={patch}
+                  variant="settings"
+                  idPrefix="thread-board"
+                />
+              </div>
+            </fieldset>
             {measurementGroups.map(({ title, fields }) => (
               <fieldset key={title} className="min-w-0 border-t border-border pb-1">
                 <legend className="pr-2 text-sm font-semibold">{title}</legend>
