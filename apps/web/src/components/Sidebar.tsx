@@ -1609,6 +1609,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workstreamController.state,
     routeThreadRef?.environmentId ?? null,
     handleNewThread,
+    [
+      resolveThreadActionProjectRef({
+        activeDraftThread: newThreadContext.activeDraftThread,
+        activeThread: newThreadContext.activeThread ?? undefined,
+        defaultProjectRef: newThreadContext.defaultProjectRef,
+        handleNewThread,
+      }),
+      newThreadContext.defaultProjectRef,
+    ],
   );
   const workstreamsEnabled = workstreamController.state.environments.some(
     (entry) => entry.status !== "update_required",

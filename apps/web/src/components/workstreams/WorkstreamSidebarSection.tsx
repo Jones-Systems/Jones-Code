@@ -37,6 +37,7 @@ import {
 } from "lucide-react";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   Menu,
   MenuItem,
@@ -118,6 +119,9 @@ import {
 import { useRegisterNamedWorkstreamsReveal } from "../../jones/workstreams/workstreamSidebarFocus";
 import { useRegisterWorkstreamThreadReveal } from "../../jones/threadSidebarFocus/threadSidebarFocus";
 import { createSidebarDragAutoScroll } from "../../jones/workstreams/sidebarDragAutoScroll";
+
+const headerControlClassName =
+  "pointer-events-none grid size-5 cursor-pointer place-items-center rounded-sm text-sidebar-muted-foreground opacity-0 outline-none group-hover/ws-header:pointer-events-auto group-hover/ws-header:opacity-100 group-focus-within/ws-header:pointer-events-auto group-focus-within/ws-header:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring";
 
 function currentSnoozePresets(
   timestampFormat: Parameters<typeof resolveSnoozePresets>[1],
@@ -436,6 +440,7 @@ function Group<T extends PersonalThreadRef>({
   };
   const contextMenu = useHeaderContextMenu(refreshSnoozePresets);
   const canSnooze = state.canSnooze && !closing && !pending && Boolean(snoozeEnvironmentId);
+  const newThreadLabel = gt`New thread in ${{ name: item.name }}`;
   const snooze = async (preset: SnoozePreset | "custom") => {
     if (!controller.setSnoozedUntil || !snoozeEnvironmentId) return;
     const choice =
@@ -524,7 +529,7 @@ function Group<T extends PersonalThreadRef>({
                       draggable={false}
                       data-workstream-header-control
                       data-snooze-open={snoozeOpen ? "" : undefined}
-                      className="pointer-events-none grid size-5 cursor-pointer place-items-center rounded-sm text-sidebar-muted-foreground opacity-0 outline-none group-hover/ws-header:pointer-events-auto group-hover/ws-header:opacity-100 group-focus-within/ws-header:pointer-events-auto group-focus-within/ws-header:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-snooze-open:pointer-events-auto data-snooze-open:opacity-100"
+                      className={`${headerControlClassName} data-snooze-open:pointer-events-auto data-snooze-open:opacity-100`}
                       onPointerDown={(event) => event.stopPropagation()}
                       onClick={(event) => event.stopPropagation()}
                       onDoubleClick={(event) => event.stopPropagation()}
@@ -541,6 +546,53 @@ function Group<T extends PersonalThreadRef>({
                   {snoozeItems}
                 </MenuPopup>
               </Menu>
+            ) : null
+          }
+          newThreadControl={
+            newThreadAction && !closing && !pending ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={newThreadLabel}
+                      aria-disabled={"disabledReason" in newThreadAction || undefined}
+                      aria-description={
+                        "disabledReason" in newThreadAction
+                          ? newThreadAction.disabledReason
+                          : undefined
+                      }
+                      draggable={false}
+                      data-workstream-header-control
+                      className={`${headerControlClassName} aria-disabled:cursor-not-allowed aria-disabled:hover:bg-transparent aria-disabled:hover:text-sidebar-muted-foreground group-hover/ws-header:aria-disabled:opacity-40 group-focus-within/ws-header:aria-disabled:opacity-40`}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if ("run" in newThreadAction) newThreadAction.run();
+                      }}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                      onDragStart={(event) => {
+                        event.stopPropagation();
+                        event.preventDefault();
+                      }}
+                    />
+                  }
+                >
+                  <PlusIcon aria-hidden="true" className="size-3.5" />
+                </TooltipTrigger>
+                <TooltipPopup side="top">
+                  {"disabledReason" in newThreadAction ? (
+                    newThreadAction.disabledReason
+                  ) : (
+                    <>
+                      <span className="block">{newThreadLabel}</span>
+                      {newThreadAction.targetLabel ? (
+                        <span className="block">{newThreadAction.targetLabel}</span>
+                      ) : null}
+                    </>
+                  )}
+                </TooltipPopup>
+              </Tooltip>
             ) : null
           }
           {...(canEdit && !pending && !confirmingDelete ? { onRenameRequested: startRename } : {})}

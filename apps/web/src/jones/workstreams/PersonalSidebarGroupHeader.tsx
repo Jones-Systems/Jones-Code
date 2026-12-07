@@ -59,6 +59,7 @@ export function PersonalSidebarGroupHeader({
   statusFilter = null,
   onStatusFilterChange,
   snoozeControl,
+  newThreadControl,
 }: {
   name: string;
   collapsed: boolean;
@@ -74,6 +75,7 @@ export function PersonalSidebarGroupHeader({
   statusFilter?: PersonalStatusFilter | null;
   onStatusFilterChange?: (filter: PersonalStatusFilter | null) => void;
   snoozeControl?: ReactNode;
+  newThreadControl?: ReactNode;
 }) {
   const appearance = useSidebarAppearancePresentation();
   const showFilterButtons = appearance?.workstreamFilterButtons === "visible";
@@ -338,7 +340,7 @@ export function PersonalSidebarGroupHeader({
               data-jones-board-count
               aria-hidden="true"
               className={`col-start-1 row-start-1 whitespace-nowrap text-xs font-medium tabular-nums ${
-                snoozeControl
+                snoozeControl || newThreadControl
                   ? "group-hover/ws-header:opacity-0 group-focus-within/ws-header:opacity-0"
                   : ""
               }`}
@@ -356,8 +358,11 @@ export function PersonalSidebarGroupHeader({
               ) : null}
               <span className="text-muted-foreground">{total}</span>
             </span>
-            {snoozeControl ? (
-              <div className="col-start-1 row-start-1 flex">{snoozeControl}</div>
+            {snoozeControl || newThreadControl ? (
+              <div className="col-start-1 row-start-1 flex items-center gap-0.5">
+                {snoozeControl}
+                {newThreadControl}
+              </div>
             ) : null}
           </div>
         </div>
@@ -396,7 +401,12 @@ export function PersonalSidebarGroupHeader({
               ) : null}
             </span>
           )}
-          {snoozeControl ? <div className="flex shrink-0">{snoozeControl}</div> : null}
+          {snoozeControl || newThreadControl ? (
+            <div className="flex shrink-0 items-center gap-0.5">
+              {snoozeControl}
+              {newThreadControl}
+            </div>
+          ) : null}
         </div>
       )}
       <span id={descriptionId} className="sr-only">
