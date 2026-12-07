@@ -69,16 +69,7 @@ export function dismissDispatcherNotice(
   return isDispatcherNoticeDismissed(dismissals, notice) ? dismissals : [...dismissals, notice];
 }
 
-export const RetainedDispatcherAttention = Schema.Literals([
-  "needs-input",
-  "unconfirmed",
-  "destination_unreachable",
-  "held",
-  "declined",
-  "unknown",
-  "attach-required",
-]);
-export type DispatcherIssue = "failed" | "stopped" | typeof RetainedDispatcherAttention.Type;
+export type DispatcherIssue = "failed" | "stopped" | NonNullable<DispatcherRecovery["attention"]>;
 
 type DispatcherPresentation =
   | { readonly tile: "working"; readonly notification: null }

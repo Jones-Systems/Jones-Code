@@ -18,7 +18,6 @@ import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Schema from "effect/Schema";
 
 import { DispatcherRerouteOrigin, type QueuedThreadMessage } from "../../state/thread-outbox-model";
-import { RetainedDispatcherAttention } from "./dispatcherNoticePresentation";
 import {
   AnswerReplySchema,
   classifyOrchestratorPreamble,
@@ -41,6 +40,15 @@ const envelopeMetadata = {
   preamble: Schema.optionalKey(Schema.Literals(["full", "short"])),
   answerReply: Schema.optionalKey(AnswerReplySchema),
 };
+const RetainedDispatcherAttention = Schema.Literals([
+  "needs-input",
+  "unconfirmed",
+  "destination_unreachable",
+  "held",
+  "declined",
+  "unknown",
+  "attach-required",
+]);
 const recovery = Schema.Struct({
   ...identity,
   ...envelopeMetadata,
