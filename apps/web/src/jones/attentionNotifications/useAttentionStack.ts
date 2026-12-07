@@ -1,5 +1,9 @@
-import { dismissedNotificationKey } from "@t3tools/client-runtime/jones/attention-notifications";
-import { useGT } from "gt-react";
+import {
+  applyGuardHoldOverlay,
+  dismissedNotificationKey,
+  guardHoldBatchView,
+} from "@t3tools/client-runtime/jones/attention-notifications";
+import { useGT, useMessages } from "gt-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { resolveBackgroundThreadRequest } from "../../components/backgroundThreadAnnouncement";
@@ -8,13 +12,15 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useThreadRouteRef } from "../../hooks/useThreadRouteTarget";
 import { useThreadShells } from "../../state/entities";
 import { startAnswerDraftBridge } from "./answerDraftBridge";
+import { useAttentionInboxes } from "./attentionInbox";
 import {
   attentionKeysOf,
-  deriveInputEntries,
+  deriveAttentionEntries,
   draftKeyOf,
   visibleAttentionEntries,
   type AttentionEntry,
   type AttentionThreadInput,
+  type InboxThreadContext,
 } from "./attentionStack";
 import {
   getAnswerDraftStore,
@@ -24,6 +30,7 @@ import {
   wasAnsweredLocally,
 } from "./attentionStores";
 import { createTombstoneTracker } from "./attentionTombstones";
+import { getGuardHoldOverlay, useGuardHoldOverlayState } from "./guardHoldActions";
 
 /** The part of a key before its first colon: the environment, which never contains one. */
 function environmentOfKey(key: string): string {
@@ -34,10 +41,11 @@ function environmentOfKey(key: string): string {
 const NO_TOMBSTONES: ReadonlyArray<never> = [];
 
 /**
- * Every question a thread is blocked on, as stack entries: not archived or snoozed, and with a
- * request id so it can be hidden and answered by id.
+ * Everything waiting for the user, as stack entries. An environment whose server keeps an
+ * attention inbox is read from it, guard holds included; any other environment falls back to its
+ * thread shells, where only questions with a request id (to hide and answer by) are listed.
  */
-function useInputAttentionEntries(): {
+function useAttentionEntries(): {
   readonly entries: ReadonlyArray<AttentionEntry>;
   /** Environments that have reported threads, so a missing request there means it resolved. */
   readonly loadedEnvironmentIds: ReadonlySet<string>;
@@ -45,16 +53,22 @@ function useInputAttentionEntries(): {
   readonly threadKeys: ReadonlySet<string>;
   /** Every question still pending, including those on archived or snoozed threads. */
   readonly pendingRequestKeys: ReadonlySet<string>;
+  /** Every guard hold the inbox lists, as entry keys, answered here or not. */
+  readonly liveHoldKeys: ReadonlySet<string>;
 } {
   const gt = useGT();
+  const m = useMessages();
   const shells = useThreadShells();
   const nowMinute = useNowMinute();
+  const inboxes = useAttentionInboxes();
+  const overlay = useGuardHoldOverlayState();
   const untitled = gt`Untitled thread`;
   const now = Date.parse(`${nowMinute}:00.000Z`);
-  const inputs: AttentionThreadInput[] = [];
+  const threadInputs: AttentionThreadInput[] = [];
   const loadedEnvironmentIds = new Set<string>();
   const threadKeys = new Set<string>();
   const pendingRequestKeys = new Set<string>();
+  const threads = new Map<string, InboxThreadContext>();
   for (const shell of shells) {
     loadedEnvironmentIds.add(shell.environmentId);
     threadKeys.add(`${shell.environmentId}:${shell.id}`);
@@ -62,7 +76,15 @@ function useInputAttentionEntries(): {
     if (request === "input" && requestId !== null) {
       pendingRequestKeys.add(dismissedNotificationKey(shell.environmentId, requestId));
     }
-    inputs.push({
+    const archived = shell.archivedAt !== null;
+    const snoozed = isSnoozedForNotification(shell, null, now);
+    threads.set(`${shell.environmentId}:${shell.id}`, {
+      title: shell.title,
+      projectId: shell.projectId,
+      archived,
+      snoozed,
+    });
+    threadInputs.push({
       environmentId: shell.environmentId,
       threadId: shell.id,
       title: shell.title.trim().length > 0 ? shell.title : untitled,
@@ -70,16 +92,33 @@ function useInputAttentionEntries(): {
       request,
       requestId,
       waitingSince: shell.pendingUserInputAt ?? null,
-      archived: shell.archivedAt !== null,
-      snoozed: isSnoozedForNotification(shell, null, now),
+      archived,
+      snoozed,
     });
   }
-  return {
-    entries: deriveInputEntries(inputs),
-    loadedEnvironmentIds,
-    threadKeys,
-    pendingRequestKeys,
-  };
+  const liveHoldKeys = new Set<string>();
+  for (const inbox of inboxes.byEnvironment.values()) {
+    loadedEnvironmentIds.add(inbox.environmentId);
+    for (const item of inbox.items) {
+      if (item.kind === "guard_hold") {
+        liveHoldKeys.add(dismissedNotificationKey(item.environmentId, item.hold.holdId));
+      } else if (item.kind === "user_input") {
+        pendingRequestKeys.add(dismissedNotificationKey(item.environmentId, item.requestId));
+      }
+    }
+  }
+  const entries = deriveAttentionEntries({
+    threads: threadInputs,
+    inboxes: inboxes.byEnvironment,
+    context: {
+      threadOf: (environmentId, threadId) => threads.get(`${environmentId}:${threadId}`),
+      untitled,
+      acceptsGuardHolds: (environmentId) => inboxes.guardHoldEnvironments.has(environmentId),
+      holdOf: (key, hold) => applyGuardHoldOverlay(overlay, key, hold),
+      batchOf: (hold) => guardHoldBatchView(hold, m),
+    },
+  });
+  return { entries, loadedEnvironmentIds, threadKeys, pendingRequestKeys, liveHoldKeys };
 }
 
 /**
@@ -102,7 +141,8 @@ export function useAttentionStack(surface: "dock" | "popout") {
     loadedEnvironmentIds,
     threadKeys,
     pendingRequestKeys,
-  } = useInputAttentionEntries();
+    liveHoldKeys,
+  } = useAttentionEntries();
   const dismissedKeys = useDismissedNotificationKeys();
   const activeThread = useThreadRouteRef();
   const drafts = getAnswerDraftStore();
@@ -141,6 +181,12 @@ export function useAttentionStack(surface: "dock" | "popout") {
       ]),
     );
   }, [allEntries, drafts, loadedEnvironmentIds, surface]);
+
+  // Holds this window answered stay hidden only until the server stops listing them.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- forgets local answers and reloaded copies of holds the server no longer lists
+  useEffect(() => {
+    getGuardHoldOverlay().retain(liveHoldKeys);
+  }, [liveHoldKeys]);
 
   // A request that resolves in another window while this one holds an unsent draft for it leaves
   // a tombstone with the draft; the tracker decides, this feeds it each change.

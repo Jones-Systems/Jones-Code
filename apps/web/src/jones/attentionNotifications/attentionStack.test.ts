@@ -1,14 +1,26 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { guardHoldBatchView } from "@t3tools/client-runtime/jones/attention-notifications";
+import {
+  EnvironmentId,
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
+  type AttentionInboxItem,
+  type DestructiveGuardHold,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   attentionKeysOf,
+  deriveAttentionEntries,
+  deriveInboxEntries,
   deriveInputEntries,
   orderAttentionEntries,
   selectAttentionEntry,
   visibleAttentionEntries,
   type AttentionEntry,
   type AttentionThreadInput,
+  type InboxEntryContext,
+  type InboxThreadContext,
 } from "./attentionStack";
 
 const env = EnvironmentId.make("env-1");
@@ -216,5 +228,216 @@ describe("attentionKeysOf", () => {
     expect(attentionKeysOf([input("a"), input("b")])).toEqual(
       new Set(["env-1:request-a", "env-1:request-b"]),
     );
+  });
+});
+
+describe("visibleAttentionEntries with guard holds", () => {
+  it("keeps the open thread's guard hold in the dock, since the thread has no inline form for it", () => {
+    const hold = destructive("open");
+    const visible = visibleAttentionEntries({
+      entries: [input("a"), hold],
+      dismissedKeys: new Set(),
+      activeThread: { environmentId: "env-1", threadId: "thread-open" },
+      leaseOf: () => undefined,
+      surface: "dock",
+    });
+    expect(visible[0]).toBe(hold);
+  });
+});
+
+function inboxQuestion(id: string, createdAt: string, env = envId): AttentionInboxItem {
+  return {
+    environmentId: env,
+    kind: "user_input",
+    itemId: id,
+    threadId: ThreadId.make(`thread-${id}`),
+    threadTitle: `Server title ${id}`,
+    projectId: project,
+    createdAt,
+    requestId: RuntimeRequestId.make(id),
+    questionCount: 1,
+  };
+}
+
+function inboxHold(id: string, revision = 1, env = envId): AttentionInboxItem {
+  const hold = {
+    holdId: id,
+    revision,
+    environmentId: env,
+    threadId: ThreadId.make(`thread-${id}`),
+    status: "pending",
+    createdAt: "2026-12-06T12:00:00.000Z",
+    expiresAt: "2026-12-06T13:00:00.000Z",
+    origin: { channel: "interactive_ui", originLabel: "MacBook", isVoice: false },
+    items: [
+      {
+        itemId: "caches",
+        effectDigest: "a".repeat(64),
+        title: "Delete caches",
+        shortExplanation: "Build caches only.",
+        reversibility: "recoverable",
+      },
+    ],
+  } as unknown as DestructiveGuardHold;
+  return {
+    environmentId: env,
+    kind: "guard_hold",
+    itemId: id,
+    threadId: hold.threadId,
+    threadTitle: `Server title ${id}`,
+    projectId: project,
+    createdAt: hold.createdAt,
+    hold,
+  };
+}
+
+const envId = env;
+
+function context(overrides: Partial<InboxEntryContext> = {}): InboxEntryContext {
+  return {
+    threadOf: () => undefined,
+    untitled: "Untitled thread",
+    acceptsGuardHolds: () => true,
+    holdOf: (_key, hold) => hold,
+    batchOf: (hold) => guardHoldBatchView(hold),
+    ...overrides,
+  };
+}
+
+describe("deriveInboxEntries", () => {
+  it("turns server questions and guard holds into entries keyed like the shell ones", () => {
+    const entries = deriveInboxEntries(
+      [inboxHold("hold-1"), inboxQuestion("q1", "2026-12-06T09:00:00.000Z")],
+      context(),
+    );
+    expect(entries).toMatchObject([
+      {
+        kind: "destructive",
+        key: "env-1:hold-1",
+        requestId: "hold-1",
+        title: "Server title hold-1",
+      },
+      { kind: "input", key: "env-1:q1", requestId: "q1", waitingSince: "2026-12-06T09:00:00.000Z" },
+    ]);
+    const hold = entries[0];
+    expect(hold?.kind === "destructive" ? hold.batch.items.map((item) => item.id) : []).toEqual([
+      "caches",
+    ]);
+    expect(hold?.kind === "destructive" ? hold.hold?.revision : null).toBe(1);
+  });
+
+  it("prefers the thread's own title, and leaves out archived threads and snoozed questions", () => {
+    const threads: Record<string, InboxThreadContext> = {
+      "thread-q1": { title: "Local title", projectId: project, archived: false, snoozed: false },
+      "thread-q2": { title: "Archived", projectId: project, archived: true, snoozed: false },
+      "thread-q3": { title: "Snoozed", projectId: project, archived: false, snoozed: true },
+      "thread-hold-1": {
+        title: "Snoozed hold",
+        projectId: project,
+        archived: false,
+        snoozed: true,
+      },
+    };
+    const entries = deriveInboxEntries(
+      [
+        inboxHold("hold-1"),
+        inboxQuestion("q1", "2026-12-06T09:00:00.000Z"),
+        inboxQuestion("q2", "2026-12-06T09:00:00.000Z"),
+        inboxQuestion("q3", "2026-12-06T09:00:00.000Z"),
+      ],
+      context({ threadOf: (_env, threadId) => threads[threadId] }),
+    );
+    expect(entries.map((entry) => [entry.key, entry.title])).toEqual([
+      ["env-1:hold-1", "Snoozed hold"],
+      ["env-1:q1", "Local title"],
+    ]);
+  });
+
+  it("leaves out holds from an environment without guard holds, and holds answered here", () => {
+    const items = [inboxHold("hold-1"), inboxHold("hold-2")];
+    expect(deriveInboxEntries(items, context({ acceptsGuardHolds: () => false }))).toEqual([]);
+    const entries = deriveInboxEntries(
+      items,
+      context({ holdOf: (key, hold) => (key === "env-1:hold-1" ? null : hold) }),
+    );
+    expect(entries.map((entry) => entry.key)).toEqual(["env-1:hold-2"]);
+  });
+
+  it("shows a newer reloaded copy of a hold in place of the inbox's", () => {
+    const newer = { ...(inboxHold("hold-1", 4) as { hold: DestructiveGuardHold }).hold };
+    const [entry] = deriveInboxEntries([inboxHold("hold-1", 2)], context({ holdOf: () => newer }));
+    expect(entry?.kind === "destructive" ? entry.hold?.revision : null).toBe(4);
+  });
+
+  it("leaves tool approvals and secret requests to their own surfaces", () => {
+    const approval = {
+      ...inboxQuestion("a1", "2026-12-06T09:00:00.000Z"),
+      kind: "tool_approval",
+      requestKind: "command",
+      summary: "Run rm",
+    } as unknown as AttentionInboxItem;
+    const secret = {
+      ...inboxQuestion("s1", "2026-12-06T09:00:00.000Z"),
+      kind: "secret_request",
+      turnItemId: "s1",
+      label: "Token",
+    } as unknown as AttentionInboxItem;
+    expect(deriveInboxEntries([approval, secret], context())).toEqual([]);
+  });
+});
+
+describe("deriveAttentionEntries", () => {
+  const other = EnvironmentId.make("env-2");
+
+  it("reads an environment with an inbox from it, and falls back to shells everywhere else", () => {
+    const entries = deriveAttentionEntries({
+      threads: [
+        // env-1 has an inbox, so its shells are not read for questions.
+        thread({ threadId: "shell-1", requestId: "shell-req-1" }),
+        thread({ threadId: "shell-2", requestId: "shell-req-2", environmentId: other }),
+      ],
+      inboxes: new Map([
+        ["env-1", { items: [inboxQuestion("q1", "2026-12-06T09:00:00.000Z"), inboxHold("h1")] }],
+      ]),
+      context: context(),
+    });
+    expect(entries.map((entry) => entry.key).toSorted()).toEqual([
+      "env-1:h1",
+      "env-1:q1",
+      "env-2:shell-req-2",
+    ]);
+  });
+
+  it("uses shells alone when no environment offers an inbox (an older server)", () => {
+    const entries = deriveAttentionEntries({
+      threads: [thread({ threadId: "a" }), thread({ threadId: "b", request: "approval" })],
+      inboxes: new Map(),
+      context: context(),
+    });
+    expect(threadIds(entries)).toEqual(["a"]);
+  });
+
+  it("orders guard holds first alongside the questions of every environment", () => {
+    const entries = orderAttentionEntries(
+      deriveAttentionEntries({
+        threads: [
+          thread({
+            threadId: "old",
+            environmentId: other,
+            requestId: "old",
+            waitingSince: "2026-12-06T08:00:00.000Z",
+          }),
+        ],
+        inboxes: new Map([
+          ["env-1", { items: [inboxQuestion("q1", "2026-12-06T09:00:00.000Z"), inboxHold("h1")] }],
+        ]),
+        context: context(),
+      }),
+    );
+    expect(entries.map((entry) => [entry.kind, entry.key])).toEqual([
+      ["destructive", "env-1:h1"],
+      ["input", "env-2:old"],
+      ["input", "env-1:q1"],
+    ]);
   });
 });

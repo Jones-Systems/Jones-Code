@@ -35,6 +35,8 @@ export interface DestructiveHandlers {
     note: string | null,
     files: ReadonlyArray<File>,
   ) => void;
+  /** An answer to this hold is on its way, so the card stays still until it lands. */
+  readonly isResolving?: (entry: Extract<AttentionEntry, { kind: "destructive" }>) => boolean;
 }
 
 function Tombstone({
@@ -119,9 +121,11 @@ function AttentionCard({
     return (
       <div data-slot="attention-card" data-kind="destructive" {...scopeProps}>
         <DestructiveGuardHoldCard
+          // A new revision of the hold starts the checklist over, so no stale ticks carry across.
+          key={entry.hold?.revision ?? 0}
           batch={entry.batch}
           header={header}
-          disabled={destructive === undefined}
+          disabled={destructive === undefined || destructive.isResolving?.(entry) === true}
           onApprove={(decision, files) => destructive?.onApprove(entry, decision, files)}
           onDenyAll={(note, files) => destructive?.onDenyAll(entry, note, files)}
         />

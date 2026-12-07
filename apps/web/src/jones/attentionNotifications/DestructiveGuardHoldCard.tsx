@@ -40,7 +40,7 @@ function sizeLabel(bytes: number | null): string | null {
 
 /** The item's whole expected size; the footer totals what is still selected. */
 function ItemSize({ item }: { item: DestructiveBatchItem }) {
-  const label = sizeLabel(item.sizeBytes);
+  const label = sizeLabel(item.sizeBytes) ?? item.sizeSummary ?? null;
   if (label === null) return null;
   return (
     <span data-slot="destructive-item-size" className="text-xs text-muted-foreground tabular-nums">
@@ -91,8 +91,28 @@ function DestructiveItemRow({
           onCheckedChange={onToggleItem}
           className="mt-0.5"
         />
-        <span id={labelId} className="min-w-0 flex-1 text-sm wrap-anywhere">
-          {item.label}
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span id={labelId} className="min-w-0 text-sm wrap-anywhere">
+              {item.label}
+            </span>
+            {item.riskLabel ? (
+              <span
+                data-slot="destructive-item-risk"
+                className="rounded-full border border-border/70 px-1.5 text-2xs text-muted-foreground"
+              >
+                {item.riskLabel}
+              </span>
+            ) : null}
+          </span>
+          {item.description ? (
+            <span
+              data-slot="destructive-item-description"
+              className="text-xs text-muted-foreground wrap-anywhere"
+            >
+              {item.description}
+            </span>
+          ) : null}
         </span>
         <span className="flex shrink-0 flex-col items-end gap-0.5">
           <ItemSize item={item} />
@@ -149,6 +169,9 @@ function DestructiveItemRow({
                       className="min-w-0 flex-1 text-foreground/80 wrap-anywhere"
                     >
                       {member.label}
+                      {member.meta ? (
+                        <span className="text-muted-foreground"> · {member.meta}</span>
+                      ) : null}
                     </span>
                     {member.sizeBytes === null ? null : (
                       <span className="tabular-nums">{sizeLabel(member.sizeBytes)}</span>

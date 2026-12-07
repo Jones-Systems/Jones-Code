@@ -20,6 +20,10 @@ export interface DestructiveBatchMember {
   readonly label: string;
   /** Expected removal size in bytes; null when it cannot be known beforehand. */
   readonly sizeBytes: number | null;
+  /** A short secondary line, such as the branch or path. */
+  readonly meta?: string | undefined;
+  /** `false` starts the member skipped; anything else starts it approved. */
+  readonly defaultSelected?: boolean | undefined;
 }
 
 export interface DestructiveBatchItem {
@@ -27,6 +31,12 @@ export interface DestructiveBatchItem {
   readonly label: string;
   /** Expected removal size of the whole item in bytes; null when unknown. */
   readonly sizeBytes: number | null;
+  /** Display text for the size when bytes are unknown, such as `12 files`. */
+  readonly sizeSummary?: string | undefined;
+  /** One sentence under the label, so the user can decide without expanding. */
+  readonly description?: string | undefined;
+  /** A short flag that sets the item apart, such as `Unpushed` or `Irreversible`. */
+  readonly riskLabel?: string | undefined;
   readonly expandedExplanation?: string | undefined;
   readonly bullets?: ReadonlyArray<string> | undefined;
   readonly members?: ReadonlyArray<DestructiveBatchMember> | undefined;
@@ -56,7 +66,10 @@ export function itemHasDetails(item: DestructiveBatchItem): boolean {
   );
 }
 
-/** Everything starts approved; the user skips what they do not want removed. */
+/**
+ * Everything starts approved, except members the proposal marks as not selected by default; the
+ * user skips what they do not want removed.
+ */
 export function initialDestructiveSelection(
   items: ReadonlyArray<DestructiveBatchItem>,
 ): DestructiveSelection {
@@ -64,7 +77,11 @@ export function initialDestructiveSelection(
     items.map((item) => [
       item.id,
       item.members !== undefined && item.members.length > 0
-        ? new Set(item.members.map((member) => member.id))
+        ? new Set(
+            item.members
+              .filter((member) => member.defaultSelected !== false)
+              .map((member) => member.id),
+          )
         : true,
     ]),
   );

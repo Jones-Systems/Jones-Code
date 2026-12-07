@@ -287,47 +287,47 @@
         },
         {
           "path": "apps/web/src/i18n/translations/de.json",
-          "sha256": "639c64d51752e0c870399193b27d20a33b0305859ba0f12d2e9fc72392da1d43"
+          "sha256": "0b4702aeb64797cd8e3e517144b43d2868dedf545f0a3793a36419384539804e"
         },
         {
           "path": "apps/web/src/i18n/translations/en.json",
-          "sha256": "8a066b5fa33c692691c0b7855206fe973c5f9855fd63de1b20e8e301ec5eac80"
+          "sha256": "357d222e9770614f08483039b78651534f9afbfdb05c716a8f30bab5b3bebec8"
         },
         {
           "path": "apps/web/src/i18n/translations/es.json",
-          "sha256": "a6bdaa416271ab9b2a176dd6fdef5c249317575df3e847ff2d41cac8a55f617c"
+          "sha256": "5a0818f4a9bc79cfc654329b0a26d677eb9bf9d70fe47cc22621a95d6346e47b"
         },
         {
           "path": "apps/web/src/i18n/translations/fr.json",
-          "sha256": "7b9293e6972a7a3352eaf4b8f14a0a8acfd9057879888536d2b97c524010badb"
+          "sha256": "3995332360056a2ceb98d5e567bf70efd3b1db0a00539b4381ddd4d1828a25f2"
         },
         {
           "path": "apps/web/src/i18n/translations/ja.json",
-          "sha256": "814d0cd51353d66094612d614faf3ae1c35b52ebc6ca879ba9b6b0b9932b74e8"
+          "sha256": "986635076b2d28c162e8adefbadaeabb0835e79c800b7d311490e4c0ad2b3cd7"
         },
         {
           "path": "apps/web/src/i18n/translations/ko.json",
-          "sha256": "29f757235cae7ab457b214c1f4df47f30b9f41aa465d8a6199078e081ed50ce6"
+          "sha256": "66b05e8fc27444246f87edaeb7b405ffa903a3cdcaea5076ccbc0d1a8b765448"
         },
         {
           "path": "apps/web/src/i18n/translations/pl.json",
-          "sha256": "44c40369cef97cf52c59e00728eec84008ee3bbeb8fa4d5c43e3047a8f071c05"
+          "sha256": "e438635dfda482b332c6e7d084899fd5123a6d32755f49c3f030270c6a0a89cf"
         },
         {
           "path": "apps/web/src/i18n/translations/pt-BR.json",
-          "sha256": "74f34fd52ff3cab90ba1d314e7f456c262ff24be79541344a04a8e732eb8c2fe"
+          "sha256": "3f117fbc10eb98c20f57a866d6529977da12543cc5fe7dd63b4eb0422b73650d"
         },
         {
           "path": "apps/web/src/i18n/translations/ru.json",
-          "sha256": "2fec718654fe825f0e5f770b07d94410733bc8307db809efbf068ccbe242b097"
+          "sha256": "beeb02fef1a27f76e1bdc628e1d0113bc20998faf527eeda843d75c5e9b1916b"
         },
         {
           "path": "apps/web/src/i18n/translations/sv.json",
-          "sha256": "0e201ad872f9a980ef285f5a9c7674993543560430d9659bf0d96d94880b0d6a"
+          "sha256": "9fa1d73cd475c8da89c7564592da80eeb0ba4cc8ac9e31a9b505029801b5817d"
         },
         {
           "path": "apps/web/src/i18n/translations/zh.json",
-          "sha256": "ba464a8abed8461f82245cedd28b5283b1728bcba598dad53e71da67d50d51a0"
+          "sha256": "12b0af3ac8f4eb53eb7523dcd6d3c8924c01f071b2ead34792fb429a84bd82b5"
         }
       ],
       "targets": [

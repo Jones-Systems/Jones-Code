@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { AttentionNotificationDock } from "./AttentionNotificationDock";
 import { getAttentionPanelBridge } from "./attentionPanelBridge";
 import type { AttentionEntry } from "./attentionStack";
+import { useGuardHoldHandlers } from "./guardHoldActions";
+import { useGuardHoldDesktopNotifications } from "./guardHoldNotifications";
 import { useAnswerDraftBridge, useAttentionStack } from "./useAttentionStack";
 
 /**
@@ -17,6 +19,8 @@ export function AttentionNotificationCoordinator() {
   useAnswerDraftBridge();
   const dock = useAttentionStack("dock");
   const popout = useAttentionStack("popout");
+  const guardHolds = useGuardHoldHandlers();
+  useGuardHoldDesktopNotifications(dock.allEntries);
   const bridge = getAttentionPanelBridge();
   const [panelFailed, setPanelFailed] = useState(false);
   const popoutCount = popout.entries.length;
@@ -72,6 +76,7 @@ export function AttentionNotificationCoordinator() {
         onTogglePopout={dock.popOut}
         onHide={dock.hide}
         onDismissTombstone={dock.dismissTombstone}
+        destructive={guardHolds}
       />
       {popoutFloatsHere ? (
         <AttentionNotificationDock
@@ -83,6 +88,7 @@ export function AttentionNotificationCoordinator() {
           onTogglePopout={popout.dockBack}
           onHide={popout.hide}
           onDismissTombstone={popout.dismissTombstone}
+          destructive={guardHolds}
         />
       ) : null}
     </>
