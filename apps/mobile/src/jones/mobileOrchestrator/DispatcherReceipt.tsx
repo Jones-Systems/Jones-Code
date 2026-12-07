@@ -1,7 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
-import type { EnvironmentId, MessageId, OrchestrationV2RunStatus } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  MessageId,
+  OrchestrationV2RunStatus,
+  ScopedThreadRef,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT } from "gt-react-native";
@@ -72,6 +77,16 @@ export function DispatcherReceipt(props: {
   readonly latestSubmitted: MessageId | null;
   readonly onOpenDispatcher: () => void;
   readonly composerVisible?: boolean;
+  readonly fallbackLabel?: string | undefined;
+  readonly environmentLabel?: ((id: EnvironmentId) => string) | undefined;
+  readonly onStartOnFallback?:
+    | ((blocked: {
+        readonly requestId: string;
+        readonly messageId: MessageId;
+        readonly text: string;
+        readonly target: ScopedThreadRef;
+      }) => void)
+    | undefined;
 }) {
   const gt = useGT();
   const { environmentId, id } = props.thread;
@@ -107,7 +122,11 @@ export function DispatcherReceipt(props: {
     completed &&
     (outcomes.some(({ evidence }) => evidence?.kind === "routed") ||
       (recoveryRunId === receiptRunId && destinations.length > 0));
+  const blocked = outcomes
+    .map(({ evidence }) => evidence)
+    .find((evidence) => evidence?.kind === "destination_unreachable");
   const showUnconfirmed =
+    !blocked &&
     (failed || (completed && !sent)) &&
     !hasDirectAnswer(records ?? EMPTY_ANSWER_RECORDS, {
       environmentId,
@@ -122,6 +141,7 @@ export function DispatcherReceipt(props: {
     dispatcherProviderFailure(receipt.run, [], props.thread.source).reason ??
     (recoveryRunId === receiptRunId ? recovery?.failure?.message : undefined);
   const failureDetail = failed ? (failure ?? gt`Failure details unavailable.`) : undefined;
+  const fallback = props.fallbackLabel ?? environmentId;
   return (
     <View className="gap-1 rounded-2xl bg-grouped-card px-3 py-2">
       <DispatcherReceiptReader
@@ -152,6 +172,11 @@ export function DispatcherReceipt(props: {
         runOrdinal={receipt.run?.ordinal}
         originalOrdinal={receipt.superseded?.ordinal}
       />
+      {recovery?.reroutedFrom ? (
+        <Text className="text-sm text-foreground-muted">
+          {gt`Rerouted from ${{ host: props.environmentLabel?.(recovery.reroutedFrom.environmentId) ?? recovery.reroutedFrom.environmentId }}`}
+        </Text>
+      ) : null}
       {destinations.map((target) => (
         <Button
           key={JSON.stringify([target.environmentId, target.threadId])}
@@ -171,6 +196,20 @@ export function DispatcherReceipt(props: {
           destinations={destinations}
         />
       ))}
+      {completed && !sent && blocked && props.onStartOnFallback ? (
+        <Button
+          label={gt`Start on ${{ fallback }} instead`}
+          size="compact"
+          onPress={() =>
+            props.onStartOnFallback?.({
+              requestId: receipt.requestId,
+              messageId: receipt.messageId,
+              text: receipt.text,
+              target: blocked.target,
+            })
+          }
+        />
+      ) : null}
       <Button
         label={gt`Open dispatcher`}
         tone="text"
@@ -237,7 +276,7 @@ export function DispatcherReceiptReader(props: {
             props.getReply() ??
             [
               gt`No finalized dispatcher reply is available for this request.`,
-              props.failure?.replace(/[\\\x60*_{}\[\]<>()#+\-.!|~]/g, "\\$&"),
+              props.failure?.replace(/[\\\x60*_{}[\]<>()#+\-.!|~]/g, "\\$&"),
               props.routingSummary,
             ]
               .filter(Boolean)
@@ -375,6 +414,8 @@ function routingEvidenceDetail(
   gt: ReturnType<typeof useGT>,
 ) {
   switch (kind) {
+    case "destination_unreachable":
+      return gt`Target host unreachable. Held before send.`;
     case "held":
       return gt`The receiving environment is holding this request for review.`;
     case "declined":

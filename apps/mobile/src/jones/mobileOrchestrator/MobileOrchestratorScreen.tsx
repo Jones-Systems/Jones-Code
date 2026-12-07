@@ -68,6 +68,7 @@ import {
   type NewDispatcherSettings,
 } from "./NewDispatcherProjectPicker";
 import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
+import { DispatcherFailoverHosts, type FailoverHostRow } from "./DispatcherFailoverHosts";
 import { useDispatcherSlots } from "./dispatcherSync";
 import { useDispatcherSelection } from "./useDispatcherSelection";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -331,6 +332,15 @@ export function MobileOrchestratorScreen() {
           key={draftKey}
           thread={routingThread}
           savedTarget={targetRef}
+          dispatcherSlotRequest={
+            openedKey === null &&
+            targetRef !== null &&
+            dispatcher.hosts.some(
+              (host) =>
+                host.environmentId === targetRef.environmentId &&
+                host.slot?.binding?.threadId === targetRef.threadId,
+            )
+          }
           setupMessage={setupMessage}
           hidden={!composerVisible}
           keepStatusMounted={composerActive && directThreadOpen}
@@ -348,6 +358,7 @@ export function MobileOrchestratorScreen() {
           onOpenOrdinaryDraft={() => openOrdinaryDraft(draftKey, true)}
           coveredHeight={footerHeight}
           environmentLabel={targetRef ? dispatcherHostLabel(targetRef.environmentId) : undefined}
+          dispatcherHostLabel={dispatcherHostLabel}
           onAddEnvironment={
             canAddEnvironment ? () => navigation.navigate("ConnectionsNew") : undefined
           }
@@ -545,11 +556,18 @@ export function MobileOrchestratorScreen() {
           pendingStage={selection.pendingStage}
           createEnvironments={connectedForCreation}
           preferredEnvironment={targetRef?.environmentId ?? dispatcher.setupEnvironmentId}
-          failoverHosts={dispatcher.order.flatMap((id) =>
-            environments.some((item) => item.environmentId === id)
-              ? [{ id, label: dispatcherHostLabel(id) }]
-              : [],
-          )}
+          failoverHosts={dispatcher.order.map((id) => {
+            const host = dispatcher.hosts.find((item) => item.environmentId === id);
+            return {
+              id,
+              label: dispatcherHostLabel(id),
+              readiness: host?.readiness ?? "not_connected",
+            };
+          })}
+          onConnectHost={(id) => {
+            setPicker(null);
+            navigation.navigate("ConnectionsNew", { routeFor: id });
+          }}
           onOrderChange={(ids) => void selection.setHostOrder(ids)}
           onNew={() => {
             selection.clearError();
@@ -688,7 +706,8 @@ function RoutingThreadPicker(props: {
   readonly onBack: () => void;
   readonly onCreate: (project: EnvironmentProject, settings: NewDispatcherSettings) => void;
   readonly onRetrySelection: () => void;
-  readonly failoverHosts: readonly { readonly id: EnvironmentIdType; readonly label: string }[];
+  readonly failoverHosts: readonly FailoverHostRow[];
+  readonly onConnectHost: (id: EnvironmentIdType) => void;
   readonly onOrderChange: (ids: readonly EnvironmentIdType[]) => void;
   readonly saving: boolean;
   readonly error: string | null;
@@ -744,7 +763,11 @@ function RoutingThreadPicker(props: {
                   />
                 </View>
               </View>
-              {!props.creating && props.failoverHosts.length > 1 ? (
+              {!props.creating &&
+              (props.failoverHosts.length > 1 ||
+                props.failoverHosts.some(
+                  ({ readiness }) => readiness !== "ready" && readiness !== "routing",
+                )) ? (
                 <Button
                   label={showOrder ? gt`Choose dispatcher` : gt`Failover order`}
                   size="compact"
@@ -785,31 +808,12 @@ function RoutingThreadPicker(props: {
                 onCreate={props.onCreate}
               />
             ) : showOrder ? (
-              <ScreenScrollView className="flex-1 px-4">
-                {props.failoverHosts.map(({ id, label }, index) => (
-                  <View
-                    key={id}
-                    className="min-h-[44px] flex-row items-center justify-between gap-3 border-b border-divider"
-                  >
-                    <Text className="flex-1 text-foreground">{label}</Text>
-                    {index === 0 ? (
-                      <Text className="text-foreground-muted">{gt`Primary`}</Text>
-                    ) : (
-                      <Button
-                        label={gt`Move ${{ environment: label }} up`}
-                        size="compact"
-                        disabled={props.saving}
-                        onPress={() => {
-                          const next = props.failoverHosts.map((host) => host.id);
-                          next.splice(index, 1);
-                          next.splice(index - 1, 0, id);
-                          props.onOrderChange(next);
-                        }}
-                      />
-                    )}
-                  </View>
-                ))}
-              </ScreenScrollView>
+              <DispatcherFailoverHosts
+                hosts={props.failoverHosts}
+                saving={props.saving}
+                onConnect={props.onConnectHost}
+                onOrderChange={props.onOrderChange}
+              />
             ) : (
               // oxlint-disable-next-line t3code/require-registered-list-scroll -- The picker is a standalone page sheet.
               <LegendList

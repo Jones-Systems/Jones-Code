@@ -121,7 +121,7 @@ export function orchestratorRequest(
     "Verify the exact destination environment, thread, and permissions with Jones Code tools. For a Workstream, verify its ID and the thread's current membership. " +
     "Reuse threads via t3_thread_send with their existing settings and the exact verified createdAt as expectedThreadCreatedAt. " +
     "Launch a new independent thread only when the owner requests one. Use t3_thread_launch with Gemini Mode and a provider instance, model, and options verified in the destination catalog. " +
-    "Hold dispatch and report any unresolved route or unavailable Gemini model. " +
+    "If the destination host is unreachable during preflight, hold before sending and report the blocked destination. Hold dispatch and report any unresolved route or unavailable Gemini model. " +
     "Apply this mobile default here and pass it in each new thread's launch message: use a low-interruption posture between Standard and Goal Autonomy. Explicit Goal Autonomy or no responses mode takes full precedence. " +
     "Handle routine and reversible choices autonomously. Before asking about a nontrivial design or approach tradeoff, get independent recommendations from the Three-provider Council (Neon High, Astra Extra High, Fable 5.2 High). Have Neon High synthesize and proceed if a clear winner emerges. " +
     "Escalate via t3_request_user_response only when a genuinely incomplete or cut-off message leaves owner intent missing, the council remains split on a high-stakes arbitrary preference, or a real authority or safety boundary requires the owner. For missing intent, ask one free-text question (omit choices) and wait. " +

@@ -120,6 +120,26 @@
     {
       "from": "apps/mobile/src/persistence/mobile-preferences.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/clarificationReply.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFailover.ts"
+    },
+    {
+      "from": "apps/mobile/src/App.tsx",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFallbacks.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFallbacks.ts"
     }
   ]
 }
