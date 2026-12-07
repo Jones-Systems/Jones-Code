@@ -30,12 +30,14 @@ import {
 import { environmentCatalog } from "~/connection/catalog";
 import { ToastProvider, toastManager } from "~/components/ui/toast";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { sidebarRowsAreHeld } from "~/jones/navigation/steadySidebar";
 import { useThreadTitleDrag } from "~/jones/threadTitleDrag/threadTitleDrag";
 import { getRouter } from "~/router";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   readEnvironmentSupportsActiveReorder,
   readEnvironmentSupportsGuardedActiveReorder,
+  readEnvironmentSupportsPinReorder,
   readEnvironmentSupportsPinning,
   readThreadShells,
 } from "~/state/entities";
@@ -181,17 +183,39 @@ function dragLive() {
 }
 const positionNotice = () => page.getByText("Thread can't be placed here", { exact: true });
 
-async function beginDrag(from: HTMLElement) {
+async function waitForDragLayout(source: HTMLElement, destination?: HTMLElement) {
+  await vi.waitFor(() => {
+    expect(sidebarRowsAreHeld()).toBe(false);
+    // The board wrapper can still be translating even though its rows are visible.
+    const moving = document.getAnimations().some(({ effect, playState }) => {
+      if (!(effect instanceof KeyframeEffect) || !(effect.target instanceof Element)) return false;
+      return (
+        (effect.target.contains(source) ||
+          (destination !== undefined && effect.target.contains(destination))) &&
+        playState === "running" &&
+        Number.isFinite(effect.getComputedTiming().endTime)
+      );
+    });
+    expect(moving).toBe(false);
+  });
+}
+
+function startPress(row: HTMLElement, surface: HTMLElement, fraction: number) {
+  // The shift guard owns the 500 ms after a layout change. Start a new synthetic
+  // gesture after that window without sending a press the guard would swallow.
+  using _clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 500);
+  expect(press(row, "pointerdown", surface, fraction).defaultPrevented).toBe(false);
+}
+
+async function beginDrag(from: HTMLElement, destination?: HTMLElement) {
   const source = from.querySelector<HTMLElement>("[data-sidebar-row]") ?? from;
   const fromShelf = from.dataset.threadItem !== undefined;
   if (fromShelf) {
     await vi.waitFor(() => expect(readEnvironmentSupportsPinning(ENVIRONMENT_ID)).toBe(true));
   }
-  await act(async () => {
-    // A row that just moved during fixture hydration can temporarily suppress the press.
-    await vi.waitFor(() =>
-      expect(press(from, "pointerdown", source, 0.5).defaultPrevented).toBe(false),
-    );
+  await waitForDragLayout(from, destination);
+  await act(() => {
+    startPress(from, source, 0.5);
     if (fromShelf) press(document, "pointermove", source, 0.7);
   });
 }
@@ -222,6 +246,7 @@ function leaveShelfDrag(boundary: (typeof shelfBoundaries)[number], source: HTML
 async function previewDropAt(from: HTMLElement, neighbor: HTMLElement, after = false) {
   let fraction = after ? 0.8 : 0.2;
   if (from.dataset.personalThread !== undefined) {
+    await waitForDragLayout(from, neighbor);
     const source = from.getBoundingClientRect();
     const target = neighbor.getBoundingClientRect();
     const sourceBeforeNeighbor =
@@ -230,12 +255,8 @@ async function previewDropAt(from: HTMLElement, neighbor: HTMLElement, after = f
     const ghostTop = packedTop + target.height * (after ? 0.75 : 0.25);
     const grab = sourceBeforeNeighbor ? 0.9 : 0.15;
     fraction = (ghostTop + source.height * grab - target.top) / target.height;
-    await act(async () => {
-      await vi.waitFor(() =>
-        expect(press(from, "pointerdown", from, grab).defaultPrevented).toBe(false),
-      );
-    });
-  } else await beginDrag(from);
+    await act(() => startPress(from, from, grab));
+  } else await beginDrag(from, neighbor);
   let landing!: PointerEvent;
   await act(() => {
     landing = press(document, "pointermove", neighbor, fraction);
@@ -279,6 +300,7 @@ async function withSidebar(
     holdCommand,
     linkAlphaProject = false,
     canCreate = false,
+    viewportHeight = 1000,
   }: {
     threads: FakeThread[];
     assignments: Readonly<Record<string, string>>;
@@ -290,6 +312,7 @@ async function withSidebar(
     holdCommand?: (command: ReturnType<typeof dispatchedCommands>[number]) => boolean;
     linkAlphaProject?: boolean;
     canCreate?: boolean;
+    viewportHeight?: number;
   },
   inspect: (fixture: {
     assign: Mock<WorkstreamAssign>;
@@ -447,7 +470,7 @@ async function withSidebar(
     onboardingCompletedAt: at,
   });
   useUiStateStore.getState().setSidebarProjectScopeKeys([]);
-  await page.viewport(1400, 1000);
+  await page.viewport(1400, viewportHeight);
   const mount = async () => {
     const router = getRouter(
       createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${threads[0]!.id}`] }),
@@ -458,6 +481,11 @@ async function withSidebar(
     await expect.element(page.getByLabelText(/^Filter threads by project/)).toBeVisible();
     await refreshFakeServerConfig();
     await refreshFakeShell();
+    await vi.waitFor(() => {
+      expect(sidebarRowsAreHeld()).toBe(false);
+      expect(readEnvironmentSupportsActiveReorder(ENVIRONMENT_ID)).toBe(true);
+      expect(readEnvironmentSupportsPinReorder(ENVIRONMENT_ID)).toBe(true);
+    });
     return screen;
   };
   let screen = await mount();
@@ -1205,9 +1233,11 @@ it("allows a fresh Unassigned pin drag after the Workstream bridge arrives", asy
       expect(lane("alpha")).toBeUndefined();
       const pin = row("a2", true);
       await beginDrag(pin);
+      expect(dragLive()).toBe(true);
       await enableWorkstreams();
       await vi.waitFor(() => expect(rows("alpha")).toEqual(["a1", "a3"]));
       expect(dragLive()).toBe(false);
+      expect(row("a2")).not.toBe(pin);
       expect(await dropAt(row("a2"), row("a0"))).toBe(true);
       await vi.waitFor(() => expect(pinWrites().map(({ threadId }) => threadId)).toContain("a2"));
       expect({
@@ -1751,6 +1781,8 @@ it("keeps the hidden tail behind a window-edge drop and assigns through the coll
         ...initial.map((id, index) => makeThread(id, { activeOrderKey: "bdfhjl"[index]! })),
       ],
       assignments: Object.fromEntries(initial.map((id) => [id, "alpha"])),
+      // The five-row Workstream window stays truncated while its edge is above the bottom shelves.
+      viewportHeight: 1200,
     },
     async ({ assign, finishDrop, replaySavedOrder, remount }) => {
       await vi.waitFor(() => expect(rows("alpha")).toEqual(initial.slice(0, 5)));
