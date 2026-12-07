@@ -7,6 +7,7 @@ import type {
   RelayDeliveryResult,
   RelayPublishResponse,
 } from "@t3tools/contracts/relay";
+import type { DispatcherDegradation } from "@t3tools/contracts";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -39,6 +40,7 @@ export class AgentActivityPublisher extends Context.Service<
       readonly environmentPublicKey: string;
       readonly threadId: string;
       readonly state: RelayAgentActivityState | null;
+      readonly dispatcherDegradation?: DispatcherDegradation;
     }) => Effect.Effect<RelayPublishResponse, AgentActivityPublishError>;
     readonly replayForLiveActivityRegistration: (input: {
       readonly userId: string;
@@ -186,6 +188,43 @@ const make = Effect.gen(function* () {
         "relay.thread_id": input.threadId,
         "relay.agent_activity.phase": input.state?.phase ?? "deleted",
       });
+      if (input.dispatcherDegradation) {
+        const degradation = input.dispatcherDegradation;
+        const deliveryUsers = yield* links.listDeliveryUsersForEnvironment(input);
+        const now = yield* DateTime.now;
+        const deliveries = yield* Effect.forEach(
+          deliveryUsers.filter((user) => user.notificationsEnabled),
+          Effect.fnUntraced(function* (user) {
+            const targets = yield* liveActivities.listTargets({ userId: user.userId });
+            return yield* Effect.forEach(
+              targets,
+              Effect.fnUntraced(function* (target) {
+                const dispatcherAlert = {
+                  environmentId: input.environmentId,
+                  environmentPublicKey: input.environmentPublicKey,
+                  degradation,
+                };
+                if (target.platform === "android") {
+                  return yield* fcmDeliveries.enqueue({ target, state: null, dispatcherAlert });
+                }
+                return yield* apnsDeliveries.sendForTarget({
+                  target,
+                  aggregate: null,
+                  nowMs: now.epochMilliseconds,
+                  dispatcherAlert,
+                });
+              }),
+              { concurrency: 4 },
+            );
+          }),
+          { concurrency: 4 },
+        );
+        return {
+          ok: true,
+          dispatcherDegradationAccepted: true as const,
+          deliveries: deliveries.flat().filter((delivery) => delivery !== null),
+        };
+      }
       if (input.state) {
         // Retain terminal rows until cron pruning so completed threads remain visible alongside active ones.
         yield* rows.upsert({

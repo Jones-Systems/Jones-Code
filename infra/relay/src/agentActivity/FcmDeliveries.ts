@@ -25,6 +25,7 @@ import * as FcmClient from "./FcmClient.ts";
 import { androidActivityData, androidRecipientData, fitFcmData } from "./fcmPayloads.ts";
 import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
 import { isExpiredAgentActivityState, notificationForActivity } from "./agentActivityPayloads.ts";
+import { DispatcherAlert, dispatcherPush, dispatcherPushAllowed } from "./dispatcherDegradation.ts";
 import {
   alertForActivityRows,
   attentionTransitionRows,
@@ -39,6 +40,7 @@ export const FcmDeliveryJob = Schema.Struct({
   state: Schema.NullOr(RelayAgentActivityState),
   queuedAt: Schema.Number,
   replay: Schema.optional(Schema.Boolean),
+  dispatcherAlert: Schema.optionalKey(DispatcherAlert),
 });
 export type FcmDeliveryJob = typeof FcmDeliveryJob.Type;
 const decodeJob = Schema.decodeUnknownEffect(FcmDeliveryJob);
@@ -120,6 +122,7 @@ export class FcmDeliveries extends Context.Service<
       readonly target: LiveActivities.TargetRow;
       readonly state: RelayAgentActivityState | null;
       readonly replay?: boolean;
+      readonly dispatcherAlert?: DispatcherAlert;
     }) => Effect.Effect<RelayDeliveryResult | null, FcmDeliveryError>;
     readonly process: (
       body: unknown,
@@ -169,6 +172,7 @@ const make = Effect.gen(function* () {
           token: input.target.push_token,
           state: input.state,
           ...(input.replay ? { replay: true } : {}),
+          ...(input.dispatcherAlert && { dispatcherAlert: input.dispatcherAlert }),
           queuedAt: now.epochMilliseconds,
         })
         .pipe(Effect.mapError((cause) => new FcmDeliveryError({ operation: "enqueue", cause })));
@@ -214,7 +218,27 @@ const make = Effect.gen(function* () {
       let alert: ReturnType<typeof androidAlertForState | typeof androidAlertForAggregate> = null;
       // Deletions update the card but must not consume another thread's pending completion alert.
       let acknowledgeAggregate = job.state !== null || job.replay === true || aggregate === null;
-      if (job.state && preferences.value.notificationsEnabled) {
+      if (job.dispatcherAlert) {
+        const { environmentId, environmentPublicKey, degradation } = job.dispatcherAlert;
+        if (
+          !dispatcherPushAllowed(preferences.value, degradation.observedAt, now.epochMilliseconds)
+        )
+          return;
+        const users = yield* links.listDeliveryUsersForEnvironment({
+          environmentId,
+          environmentPublicKey,
+        });
+        if (!users.some((user) => user.userId === job.userId && user.notificationsEnabled)) return;
+        const push = dispatcherPush(environmentId, degradation);
+        alert = {
+          alert_id: push.id,
+          alert_group: `dispatcher:${environmentId}`,
+          alert_title: push.title,
+          alert_body: push.body,
+          alert_path: push.deepLink,
+        };
+        acknowledgeAggregate = false;
+      } else if (job.state && preferences.value.notificationsEnabled) {
         const state = yield* rows.getForUserThread({
           userId: job.userId,
           environmentId: job.state.environmentId,

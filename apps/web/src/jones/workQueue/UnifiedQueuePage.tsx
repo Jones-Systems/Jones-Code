@@ -48,6 +48,7 @@ import {
   EnvironmentVoiceReview,
   useVoiceReviewMetadata,
   type VoiceReviewMetadata,
+  VoiceDispatcherDeliveries,
 } from "../../components/voiceReview/VoiceReviewPage";
 import { RoutingDiagnostics } from "../../components/voiceReview/RoutingDiagnostics";
 import {
@@ -828,17 +829,19 @@ function EnvironmentPrompts({
           ) : null}
           <SentPrompts
             state={
-              snapshot
+              snapshot || built.sent.length > 0
                 ? {
                     status: "ready",
                     count: sentCurrent,
                     remembered: built.sent.length - sentCurrent,
                     omitted: built.sentOmitted,
-                    observation: {
-                      sampledAt: snapshot.observed_at_ms,
-                      coverage: metadata?.status === "partial" ? "partial" : snapshot.coverage,
-                      stale,
-                    },
+                    ...(snapshot && {
+                      observation: {
+                        sampledAt: snapshot.observed_at_ms,
+                        coverage: metadata?.status === "partial" ? "partial" : snapshot.coverage,
+                        stale,
+                      },
+                    }),
                   }
                 : queueLoading
                   ? { status: "loading" }
@@ -847,7 +850,10 @@ function EnvironmentPrompts({
           >
             {built.sent.length > 0 || (linkedKey && snapshot) ? stage("sent") : null}
           </SentPrompts>
-          {linkedKey && !snapshot && (queueFailed || !queueConfigured || metadata) ? (
+          {linkedKey &&
+          !linkedItem &&
+          !snapshot &&
+          (queueFailed || !queueConfigured || metadata) ? (
             <p role="status">This prompt is not in the current sample.</p>
           ) : null}
         </>
@@ -1338,6 +1344,7 @@ function PromptItemDetail({
       ) : (
         <p className="text-sm text-muted-foreground">{textStateLabel(item.text)}</p>
       )}
+      <VoiceDispatcherDeliveries receipts={item.entry?.direct_delivery_receipts ?? []} />
     </PromptDetail>
   );
 }

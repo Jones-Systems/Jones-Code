@@ -73,6 +73,13 @@
     {
       "id": "first-party-dispatcher",
       "tests": [
+        "packages/contracts/src/jones/dispatcher.test.ts",
+        "packages/shared/src/agentAwareness.test.ts",
+        "packages/shared/src/dispatcherFailoverOrder.test.ts",
+        "infra/relay/src/agentActivity/AgentActivityPublisher.test.ts",
+        "infra/relay/src/agentActivity/ApnsDeliveries.test.ts",
+        "infra/relay/src/agentActivity/FcmDeliveries.test.ts",
+        "infra/relay/src/environments/EnvironmentPublishSignatures.test.ts",
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
         "apps/web/src/jones/dispatcher/dispatcherAlertTransitions.test.ts",

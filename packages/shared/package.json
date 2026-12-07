@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./dispatcherFailoverOrder": {
+      "types": "./src/dispatcherFailoverOrder.ts",
+      "import": "./src/dispatcherFailoverOrder.ts"
+    },
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
       "import": "./src/formatBytes.ts"

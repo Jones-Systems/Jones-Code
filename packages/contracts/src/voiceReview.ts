@@ -8,6 +8,7 @@ import {
   NonNegativeInt,
   PositiveInt,
   IsoDateTime,
+  TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { knownOr } from "./jones/tolerantDecode.ts";
 
@@ -256,6 +257,36 @@ export const VoiceReviewError = Schema.Union(VoiceReviewErrors);
 export type VoiceReviewError = typeof VoiceReviewError.Type;
 
 const DeliveryId = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(512));
+const DirectRouteId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(512),
+  Schema.isPattern(/^(?!\.{1,2}$)[^\p{Cc}\p{Cs}]+$/u),
+);
+const DirectSequence = NonNegativeInt.check(Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER));
+const DirectFailureCategory = Schema.Literals([
+  "no_dispatcher_reachable",
+  "dispatcher_needs_reset",
+  "dispatcher_needs_checkout",
+  "dispatch_outcome_unknown",
+]);
+export const VoiceReviewDirectDeliveryReceipt = Schema.Union([
+  Schema.Struct({
+    environmentId: DirectRouteId,
+    threadId: DirectRouteId,
+    commandId: DeliveryId,
+    messageId: DeliveryId,
+    acceptedSequence: DirectSequence,
+    failureCategory: Schema.optionalKey(Schema.Null),
+  }),
+  Schema.Struct({
+    environmentId: Schema.optionalKey(Schema.NullOr(DirectRouteId)),
+    threadId: Schema.optionalKey(Schema.NullOr(DirectRouteId)),
+    commandId: Schema.optionalKey(Schema.NullOr(DeliveryId)),
+    messageId: Schema.optionalKey(Schema.NullOr(DeliveryId)),
+    failureCategory: DirectFailureCategory,
+  }),
+]);
+export type VoiceReviewDirectDeliveryReceipt = typeof VoiceReviewDirectDeliveryReceipt.Type;
+
 export const VoiceReviewQueueDelivery = Schema.Struct({
   delivery_id: DeliveryId,
   queue_request_id: DeliveryId,
@@ -304,6 +335,9 @@ export type VoiceReviewQueueDeliveryOmission =
   | "unknown";
 export const VoiceReviewRecentEntry = Schema.Struct({
   draft: VoiceReviewDraft,
+  direct_delivery_receipts: Schema.optionalKey(
+    ForwardCompatibleArray(VoiceReviewDirectDeliveryReceipt).check(Schema.isMaxLength(200)),
+  ),
   /** Links that cannot be read decode as unavailable with `invalid_receipt`. */
   queue_delivery_links: Schema.optionalKey(
     knownOr(Schema.UndefinedOr(Schema.NullOr(VoiceReviewQueueDeliveryLinks)), {

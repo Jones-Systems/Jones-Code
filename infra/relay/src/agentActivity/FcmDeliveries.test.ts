@@ -217,6 +217,38 @@ describe("Android delivery routing", () => {
     deepLink: "/threads/env/second-thread",
   };
 
+  it.effect("alerts for the same slot identity without a turn and honors revoked links", () => {
+    const fixture = harness();
+    return Effect.gen(function* () {
+      const deliveries = yield* FcmDeliveries.FcmDeliveries;
+      const dispatcherAlert = {
+        environmentId: state.environmentId,
+        environmentPublicKey: "key",
+        degradation: {
+          slot: "primary",
+          slotRevision: 3,
+          threadId: ThreadId.make("dispatcher:fixture"),
+          observedAt: state.updatedAt,
+          issue: { status: "needs_reset", reason: "thread_unavailable" },
+        },
+      } as const;
+      fixture.current.state = null;
+      const job = { ...fixture.job, state: null, dispatcherAlert };
+      yield* deliveries.process(job);
+      yield* deliveries.process(job);
+      expect(fixture.sent).toHaveLength(2);
+      expect(fixture.sent[0]?.data).toMatchObject({
+        alert_title: "Dispatcher needs attention",
+        alert_path: "/threads/env/dispatcher%3Afixture",
+      });
+      expect(fixture.sent[0]?.data.alert_id).toBe(fixture.sent[1]?.data.alert_id);
+      expect(fixture.marked).toHaveLength(0);
+      fixture.current.linked = false;
+      yield* deliveries.process(job);
+      expect(fixture.sent).toHaveLength(2);
+    }).pipe(Effect.provide(fixture.layer));
+  });
+
   it.effect.each([
     {
       firstPhase: "waiting_for_approval",

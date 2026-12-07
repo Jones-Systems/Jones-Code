@@ -361,6 +361,9 @@ const fixtureDispatcher = (host: string) => {
       const requests = new Map<string, DispatcherSlotState>();
       return DispatcherSlotService.of({
         get: Ref.get(current),
+        observeDegradation: () => Effect.void,
+        getFailoverOrder: Effect.succeed(null),
+        setFailoverOrder: () => Effect.die("Unexpected fixture failover write"),
         bind: () => Effect.die("Unexpected fixture bind"),
         subscribe: Stream.empty,
         rotate: ({ clientRequestId, expectedRevision }) =>

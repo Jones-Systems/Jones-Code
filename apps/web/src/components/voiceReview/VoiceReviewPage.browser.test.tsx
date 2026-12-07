@@ -8,6 +8,7 @@ import {
   EnvironmentVoiceReview,
   RELEASED_WAIT_MS,
   RELEASED_WAITING_LABEL,
+  VoiceDispatcherDeliveries,
 } from "./VoiceReviewPage";
 import { RoutingDiagnostics } from "./RoutingDiagnostics";
 import type { VoiceReviewTransport } from "./voiceReviewActions";
@@ -41,6 +42,34 @@ const draft: VoiceReviewDraft = {
 };
 const second = { ...draft, id: "second-prompt", routing_target: "Other fixture" } as const;
 const environmentId = EnvironmentId.make("fixture");
+
+it("opens the exact Dispatcher thread and discloses accepted and failed delivery evidence", async () => {
+  await using screen = await render(
+    <VoiceDispatcherDeliveries
+      receipts={[
+        {
+          environmentId: "linked-host",
+          threadId: "dispatcher:fixture",
+          commandId: "native-command",
+          messageId: "native-message",
+          acceptedSequence: 42,
+        },
+        { failureCategory: "dispatch_outcome_unknown" },
+      ]}
+    />,
+    { router: false },
+  );
+  void screen;
+  await expect
+    .element(page.getByRole("link", { name: "Open Dispatcher thread" }))
+    .toHaveAttribute("href", "/linked-host/dispatcher%3Afixture");
+  await page.getByText("Delivery receipt", { exact: true }).first().click();
+  await expect.element(page.getByText("native-message", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("42", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("Check the Dispatcher thread for your message before sending again."))
+    .toBeVisible();
+});
 const options = {
   schema: "voice.reviewed-send/v1",
   workstream_ids: ["local", "remote", "closed"],
