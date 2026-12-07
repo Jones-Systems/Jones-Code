@@ -585,11 +585,13 @@ describe("HtmlRender", () => {
       const address = server.address();
       const origin = `http://127.0.0.1:${typeof address === "object" && address ? address.port : 0}`;
       const stun = `stun:127.0.0.1:${udp.address().port}`;
-      yield* Effect.gen(function* () {
+      const pageHeight = 937;
+      const preview = yield* Effect.gen(function* () {
         const htmlRender = yield* HtmlRender.HtmlRender;
-        yield* htmlRender.preview({
+        return yield* htmlRender.preview({
           localImages: true,
           html: [
+            `<!doctype html><style>html{min-height:${pageHeight}px}</style>`,
             `<img src="${origin}/x.png"><iframe src="${origin}/"></iframe>`,
             `<script type="speculationrules">{"prefetch":[{"source":"list","urls":["${origin}/prefetch"]}]}</script>`,
             `<script>fetch("${origin}/").catch(() => {}); new WebSocket("ws${origin.slice(4)}/socket");`,
@@ -602,6 +604,7 @@ describe("HtmlRender", () => {
       }).pipe(Effect.provide(layerHtmlRender(executable)));
       expect(requests).toEqual([]);
       expect(datagrams).toEqual([]);
+      expect(preview.contentHeight).toBe(pageHeight);
     }),
   );
 });
