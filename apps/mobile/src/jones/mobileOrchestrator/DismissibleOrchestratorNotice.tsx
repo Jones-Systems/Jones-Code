@@ -6,6 +6,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
 
+const DISMISS_SWIPE_FRACTION = 0.33;
 const noop = () => {};
 
 export function DismissibleOrchestratorNotice(props: {
@@ -26,7 +27,9 @@ export function DismissibleOrchestratorNotice(props: {
         threadKey={props.noticeKey}
         threadTitle={props.title}
         backgroundColor={colors[props.card ? "--color-grouped-card" : "--color-screen"]}
+        enabled={width > 0}
         fullSwipeWidth={width}
+        fullSwipeThreshold={width * DISMISS_SWIPE_FRACTION}
         fullSwipeAction="primary"
         onDelete={noop}
         secondaryAction={null}
