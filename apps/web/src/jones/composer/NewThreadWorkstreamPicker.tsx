@@ -14,6 +14,7 @@ import {
 } from "../../components/ui/menu";
 import { Separator } from "../../components/ui/separator";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
+import { workstreamAssignDropHandlers } from "../workstreams/workstreamReferenceDrop";
 import {
   findWorkstreamNameIconProject,
   useWorkstreamNameIconProjects,
@@ -43,23 +44,24 @@ export function NewThreadWorkstreamPicker({
   const options = canAssign
     ? availableComposerWorkstreams(openPersonalWorkstreams(state), menuOpenedAt)
     : [];
-  if (!canAssign && value === null) return null;
 
   const selected = state.workstreams.find(({ id }) => id === value);
   const selectedIconProject = findWorkstreamNameIconProject(nameIconProjects, selected);
   const label = selected?.name ?? (value === null ? "Workstream" : "Unavailable Workstream");
-  return (
-    <div className="flex min-w-0 max-w-[38%] flex-initial items-center gap-1">
-      {showContextDivider ? (
-        <Separator orientation="vertical" className="mx-0.5 h-3.5!" data-composer-context-control />
-      ) : null}
+  const menu =
+    canAssign || value !== null ? (
       <Menu
         onOpenChange={(open) => {
           if (open) setMenuOpenedAt(Date.now());
         }}
       >
         <MenuTrigger
-          render={<ComposerControl size="xs" />}
+          render={
+            <ComposerControl
+              size="xs"
+              className="in-data-[workstream-assign-over]:text-foreground"
+            />
+          }
           className="min-w-0 shrink justify-start"
           aria-label={value === null ? "Workstream for new thread" : `Workstream: ${label}`}
           disabled={disabled}
@@ -94,6 +96,29 @@ export function NewThreadWorkstreamPicker({
           </MenuRadioGroup>
         </MenuPopup>
       </Menu>
+    ) : null;
+  if (menu === null) return null;
+
+  const assignDropHandlers = workstreamAssignDropHandlers({
+    canDrop: (reference) =>
+      !disabled &&
+      canAssign &&
+      availableComposerWorkstreams(openPersonalWorkstreams(state), Date.now()).some(
+        ({ id }) => id === reference.id,
+      ),
+    assign: (reference) => onChange(reference.id),
+  });
+  return (
+    <div className="flex min-w-0 max-w-[38%] flex-initial items-center gap-1">
+      {showContextDivider ? (
+        <Separator orientation="vertical" className="mx-0.5 h-3.5!" data-composer-context-control />
+      ) : null}
+      <div
+        className="flex min-w-0 max-w-full flex-initial items-center rounded-(--control-radius) data-[workstream-assign-over]:bg-accent/60 data-[workstream-assign-over]:ring-1 data-[workstream-assign-over]:ring-inset data-[workstream-assign-over]:ring-primary/70 forced-colors:data-[workstream-assign-over]:outline forced-colors:data-[workstream-assign-over]:outline-2 forced-colors:data-[workstream-assign-over]:-outline-offset-2 forced-colors:data-[workstream-assign-over]:outline-current"
+        {...assignDropHandlers}
+      >
+        {menu}
+      </div>
     </div>
   );
 }
