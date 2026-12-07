@@ -1,3 +1,4 @@
+import { useFocusSidebarLayout } from "../jones/focusMode/useFocusSidebarLayout";
 import { markHistoryShortcutNavigation } from "../jones/navigation/historyShortcutFocus";
 import { PanelFindProvider, PanelFindScope } from "../jones/panelFind/PanelFind";
 import { useAtomValue } from "@effect/atom-react";
@@ -459,7 +460,15 @@ export function AppSidebarLayout({
   const [brandWidth, setBrandWidth] = useState(0);
   const interfaceFontSize = useClientSettings((settings) => settings.fontSizeInterface);
   const sidebarMinimumWidth = resolveThreadSidebarMinimumWidth(brandWidth, interfaceFontSize);
-  const sidebarMaximumWidth = resolveThreadSidebarMaximumWidth(viewportWidth, sidebarMinimumWidth);
+  // Non-null only in Focus Mode, where the sidebar sizes to the centered workspace. It caps a copy
+  // of the saved width and saves its own drags apart, so the windowed width is never changed.
+  const focusSidebar = useFocusSidebarLayout({
+    savedWidth: sidebarWidth,
+    minimumWidth: sidebarMinimumWidth,
+  });
+  const sidebarMaximumWidth =
+    focusSidebar?.maximumWidth ??
+    resolveThreadSidebarMaximumWidth(viewportWidth, sidebarMinimumWidth);
   const resetSidebarWidth = () => {
     try {
       removeLocalStorageItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY);
@@ -472,13 +481,15 @@ export function AppSidebarLayout({
     subscribeToWindowFullscreen,
     readWindowFullscreen,
   );
-  const windowControlsInsetStyle = (
-    isMacosDesktop && !isWindowFullscreen
-      ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
-      : {}
-  ) as CSSProperties;
+  const windowControlsInsetStyle =
+    // The traffic lights sit in the Focus Mode gutter, clear of the workspace.
+    (
+      isMacosDesktop && !isWindowFullscreen && !(focusSidebar && focusSidebar.coreLeft > 0)
+        ? { "--workspace-controls-left": MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
+        : {}
+    ) as CSSProperties;
   const sidebarProviderStyle = {
-    "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
+    "--sidebar-width": `${focusSidebar?.width ?? clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
     ...windowControlsInsetStyle,
   } as CSSProperties;
@@ -505,11 +516,13 @@ export function AppSidebarLayout({
                 resizable={{
                   maxWidth: sidebarMaximumWidth,
                   minWidth: sidebarMinimumWidth,
-                  shouldAcceptWidth: ({ currentWidth, nextWidth, wrapper }) =>
-                    nextWidth <= currentWidth ||
-                    wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
-                  storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
-                  onResize: setSidebarWidth,
+                  shouldAcceptWidth:
+                    focusSidebar?.shouldAcceptWidth ??
+                    (({ currentWidth, nextWidth, wrapper }) =>
+                      nextWidth <= currentWidth ||
+                      wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH),
+                  ...(focusSidebar ? {} : { storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY }),
+                  onResize: focusSidebar?.onResize ?? setSidebarWidth,
                 }}
                 style={windowControlsInsetStyle}
               >

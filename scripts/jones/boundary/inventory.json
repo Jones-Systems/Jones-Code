@@ -7,6 +7,7 @@
   },
   "baseline": "72d473b6e10d29d7fa96e45a23af687f78b4867d",
   "paths": {
+    "scripts/jones/boundary/fragments/focus-mode-shell.json": "jones-owned",
     "scripts/jones/boundary/fragments/scheduled-task-timing-reliability.json": "jones-owned",
     "apps/server/src/jones/scheduledTasks/dueDispatch.ts": "jones-owned",
     "apps/server/src/jones/scheduledTasks/dispatchTimeout.ts": "jones-owned",
