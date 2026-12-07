@@ -1,0 +1,25 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "jones-popout-threads",
+  "jonesOwnedPaths": ["apps/web/src/jones/popoutThreads/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/src/components/AppSidebarLayout.tsx",
+      "to": "apps/web/src/jones/popoutThreads/WindowedPopoutDock.tsx"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "apps/web/src/jones/popoutThreads/windowedDockLayout.ts"
+    },
+    {
+      "from": "apps/web/src/components/CommandPalette.tsx",
+      "to": "apps/web/src/jones/popoutThreads/usePopoutCommandPaletteItems.tsx"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/popoutThreads/popoutThreadMenu.ts"
+    }
+  ]
+}

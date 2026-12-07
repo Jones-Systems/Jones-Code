@@ -122,6 +122,12 @@ export const NativeBootstrapCreationCapability = nativeBootstrapCapabilityStruct
 export type NativeBootstrapCreationCapability = typeof NativeBootstrapCreationCapability.Type;
 
 export const ExecutionEnvironmentCapabilities = Schema.Struct({
+  /** Destructive batch holds: `guardHold.*` RPCs and the agent tool to propose them. */
+  supportsDestructiveGuardHolds: Schema.optionalKey(Schema.Boolean),
+  /** The server-authoritative `attentionInbox.*` RPCs. */
+  supportsAttentionInbox: Schema.optionalKey(Schema.Boolean),
+  /** Queue dispatch accepts an optional `ingressProvenance` and records it beside the command. */
+  supportsIngressProvenance: Schema.optionalKey(Schema.Boolean),
   dispatcherSlotVersion: Schema.optionalKey(Schema.Literal(DISPATCHER_SLOT_VERSION)),
   workstreamsPersonal: Schema.optionalKey(Schema.Struct({ version: Schema.Literal(1) })),
   workstreamsPersonalFleet: Schema.optionalKey(Schema.Struct({ version: Schema.Literal(1) })),

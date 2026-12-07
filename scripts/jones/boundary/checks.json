@@ -2,6 +2,31 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "jones-ingress-provenance-guard-holds",
+      "tests": [
+        "packages/contracts/src/jones/ingressProvenance.test.ts",
+        "packages/contracts/src/jones/destructiveGuardHold.test.ts",
+        "packages/contracts/src/jones/attentionInbox.test.ts",
+        "apps/server/src/jones/ingressProvenance/principal.test.ts",
+        "apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts",
+        "apps/server/src/jones/ingressProvenance/mcp.test.ts",
+        "apps/server/src/jones/ingressProvenance/queueIngress.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/GuardHoldService.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/resolution.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/tools.test.ts",
+        "apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts",
+        "apps/server/src/jones/attentionInbox/ws.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts"
+      ],
+      "commands": [
+        "cd packages/contracts && vp test run --maxWorkers=1 --no-file-parallelism src/jones/ingressProvenance.test.ts src/jones/destructiveGuardHold.test.ts src/jones/attentionInbox.test.ts",
+        "cd apps/server && vp test run --maxWorkers=1 --no-file-parallelism src/jones/ingressProvenance/principal.test.ts src/jones/ingressProvenance/IngressProvenanceService.test.ts src/jones/ingressProvenance/mcp.test.ts src/jones/ingressProvenance/queueIngress.test.ts src/jones/destructiveGuardHold/GuardHoldService.test.ts src/jones/destructiveGuardHold/resolution.test.ts src/jones/destructiveGuardHold/tools.test.ts src/jones/attentionInbox/AttentionInboxService.test.ts src/jones/attentionInbox/ws.test.ts src/jones/persistence/Migrations.test.ts src/jones/persistence/UpstreamIsolation.test.ts src/jones/updates/migrationPlan.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "focus-mode-shell",
       "tests": [
         "apps/web/src/jones/focusMode/resolveFocusLayout.test.ts",
@@ -12,6 +37,22 @@
       "commands": [
         "vp test run apps/web/src/jones/focusMode/resolveFocusLayout.test.ts apps/web/src/jones/focusMode/focusModeSession.test.ts apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
         "vp run --filter @t3tools/web test src/jones/focusMode/FocusShell.browser.test.tsx src/components/AppSidebarLayout.browser.test.tsx src/components/ui/sidebar.browser.test.tsx src/components/RightPanelTabs.browser.test.tsx",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-popout-threads",
+      "tests": [
+        "apps/web/src/jones/popoutThreads/popoutSlots.test.ts",
+        "apps/web/src/jones/popoutThreads/popoutThreadMenu.test.ts",
+        "apps/web/src/jones/popoutThreads/windowedDockLayout.test.ts",
+        "apps/web/src/jones/popoutThreads/popoutSlotStore.browser.test.ts",
+        "apps/web/src/jones/popoutThreads/PopoutThreads.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/popoutThreads/popoutSlots.test.ts apps/web/src/jones/popoutThreads/popoutThreadMenu.test.ts apps/web/src/jones/popoutThreads/windowedDockLayout.test.ts",
+        "vp run --filter @t3tools/web test src/jones/popoutThreads/popoutSlotStore.browser.test.ts src/jones/popoutThreads/PopoutThreads.browser.test.tsx src/jones/focusMode/FocusShell.browser.test.tsx src/components/chat/useChatShortcuts.browser.test.tsx src/components/AppSidebarLayout.browser.test.tsx",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
@@ -1477,6 +1518,11 @@
       "commands": [
         "vp test run packages/shared/src/jones/jonesActions.test.ts packages/shared/src/jones/jonesActionsStage.test.ts apps/desktop/src/jones/updates/jonesMacStaging.test.ts apps/desktop/src/jones/updates/jonesMacStagingLifecycle.test.ts apps/desktop/src/jones/updates/JonesDesktopUpdates.test.ts"
       ]
+    },
+    {
+      "id": "ci-flake-census",
+      "tests": ["scripts/jones/ci/flake-census.node-test.mjs"],
+      "commands": ["node --test scripts/jones/ci/flake-census.node-test.mjs"]
     },
     {
       "id": "jones-boundary",
