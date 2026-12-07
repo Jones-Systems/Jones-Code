@@ -209,6 +209,48 @@ describe("dispatcher reader replies", () => {
     expect(identities[0]?.key).not.toBe(identities[2]?.key);
   });
 
+  it("dates a request from its own routing activity inside a shared run", () => {
+    const requestedAt = DateTime.makeUnsafe("2026-11-29T12:00:00Z");
+    const routedAt = DateTime.makeUnsafe("2026-11-29T12:01:00Z");
+    const unrelatedAt = DateTime.makeUnsafe("2026-11-29T12:02:00Z");
+    const original = {
+      ...assistant,
+      id: request.messageId,
+      role: "user",
+      createdBy: "user",
+      creationSource: "mobile",
+      text: orchestratorRequest("Review the build.", request.requestId),
+      createdAt: requestedAt,
+      updatedAt: requestedAt,
+    } as const;
+    const unrelated = {
+      ...original,
+      id: MessageId.make("other-request"),
+      text: orchestratorRequest("Check the logs.", "request-10"),
+    };
+    const projection = {
+      thread,
+      messages: [original, unrelated],
+      runs: [{ ...run, completedAt: unrelatedAt }],
+      turnItems: [
+        { ...item, updatedAt: routedAt },
+        {
+          ...item,
+          id: TurnItemId.make("other-routing-call"),
+          input: { ...args, clientRequestId: "request-10:send" },
+          updatedAt: unrelatedAt,
+        },
+      ],
+      runtimeRequests: [],
+    } as unknown as NonNullable<Parameters<typeof recentOrchestratorReceipt>[1]>;
+    expect(recentOrchestratorReceipt(dispatcher, projection, original.id)?.activityAt).toBe(
+      DateTime.toEpochMillis(routedAt),
+    );
+    expect(recentOrchestratorReceipt(dispatcher, projection, unrelated.id)?.activityAt).toBe(
+      DateTime.toEpochMillis(unrelatedAt),
+    );
+  });
+
   it("prefers the bound final reply over later commentary, async and partial items", () => {
     const extras = [
       { phase: "commentary", text: "Intermediate update" },

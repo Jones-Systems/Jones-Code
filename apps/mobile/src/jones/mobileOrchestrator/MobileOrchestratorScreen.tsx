@@ -403,6 +403,40 @@ export function MobileOrchestratorScreen() {
             selection.clearError();
             setPicker("threads");
           }}
+          otherDrafts={
+            otherDrafts.length > 0 ? (
+              <View className="gap-1">
+                <Text className="font-t3-medium text-foreground">
+                  {gt`Other dispatcher requests and drafts`}
+                </Text>
+                {otherDrafts.map(({ key, owner, thread, reply }, index) => (
+                  <OrchestratorThreadRow
+                    key={key}
+                    title={
+                      reply
+                        ? gt`Replying to ${{ title: reply.originTitle }}`
+                        : (thread?.title ??
+                          (owner ? gt`Unavailable dispatcher` : gt`Unassigned draft`))
+                    }
+                    subtitle={reply?.excerpt}
+                    thread={thread}
+                    environmentId={owner?.environmentId}
+                    environmentLabel={
+                      owner
+                        ? savedConnectionsById[owner.environmentId]?.environmentLabel
+                        : undefined
+                    }
+                    separated={index > 0}
+                    onPress={() => {
+                      Keyboard.dismiss();
+                      if (reply) openReply(reply);
+                      else openOrdinaryDraft(key);
+                    }}
+                  />
+                ))}
+              </View>
+            ) : null
+          }
           leading={
             openedKey !== null &&
             (!savedTarget || orchestratorDraftKey(savedTarget) !== draftKey) ? (
@@ -445,36 +479,6 @@ export function MobileOrchestratorScreen() {
             />
           ) : !routingThread && family.error ? (
             <Button label={gt`Retry dispatcher`} size="compact" onPress={family.refresh} />
-          ) : null}
-          {otherDrafts.length > 0 ? (
-            <View className="gap-1">
-              <Text className="font-t3-medium text-foreground">
-                {gt`Other dispatcher requests and drafts`}
-              </Text>
-              {otherDrafts.map(({ key, owner, thread, reply }, index) => (
-                <OrchestratorThreadRow
-                  key={key}
-                  title={
-                    reply
-                      ? gt`Replying to ${{ title: reply.originTitle }}`
-                      : (thread?.title ??
-                        (owner ? gt`Unavailable dispatcher` : gt`Unassigned draft`))
-                  }
-                  subtitle={reply?.excerpt}
-                  thread={thread}
-                  environmentId={owner?.environmentId}
-                  environmentLabel={
-                    owner ? savedConnectionsById[owner.environmentId]?.environmentLabel : undefined
-                  }
-                  separated={index > 0}
-                  onPress={() => {
-                    Keyboard.dismiss();
-                    if (reply) openReply(reply);
-                    else openOrdinaryDraft(key);
-                  }}
-                />
-              ))}
-            </View>
           ) : null}
         </OrchestratorComposer>
       </View>

@@ -17,6 +17,7 @@ import {
   threadLinkCandidates,
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
+import * as DateTime from "effect/DateTime";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
@@ -396,6 +397,12 @@ export function resolveDispatcherReply(
   return legacy;
 }
 
+export function latestDispatcherActivity(...dates: readonly (DateTime.Utc | null | undefined)[]) {
+  return Math.max(
+    ...dates.map((at) => (at ? DateTime.toEpochMillis(at) : Number.NEGATIVE_INFINITY)),
+  );
+}
+
 export function recentOrchestratorReceipt(
   environmentId: EnvironmentId,
   projection: OrchestrationV2ThreadProjection | undefined,
@@ -453,6 +460,16 @@ export function recentOrchestratorReceipt(
     const preflight =
       calls.length === 0 ? blockedPreflight(environmentId, projection, message, run) : null;
     if (preflight) entries.push(preflight);
+    const attributedEntries = sharedRun
+      ? entries.map((entry) =>
+          matchesRequest(
+            readT3ToolCall(entry.item.input, undefined).args?.clientRequestId,
+            request.id,
+          )
+            ? entry
+            : { ...entry, unattributed: true },
+        )
+      : entries;
     return {
       messageId: message.id,
       text: request.text,
@@ -469,16 +486,16 @@ export function recentOrchestratorReceipt(
       ),
       requestId: request.id,
       attachments: message.attachments.map(({ name }) => name),
-      entries: sharedRun
-        ? entries.map((entry) =>
-            matchesRequest(
-              readT3ToolCall(entry.item.input, undefined).args?.clientRequestId,
-              request.id,
-            )
-              ? entry
-              : { ...entry, unattributed: true },
-          )
-        : entries,
+      entries: attributedEntries,
+      activityAt: latestDispatcherActivity(
+        message.updatedAt,
+        message.createdAt,
+        sharedRun ? undefined : run?.startedAt,
+        sharedRun ? undefined : run?.completedAt,
+        ...attributedEntries
+          .filter((entry) => !entry.unattributed)
+          .map(({ item }) => item.updatedAt),
+      ),
     };
   }
   return null;

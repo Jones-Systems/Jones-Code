@@ -4,10 +4,11 @@ import {
   dispatcherSlotFailure,
   type DispatcherFailureRecovery,
 } from "@t3tools/client-runtime/jones/dispatcher";
+import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { useGT, useMessages } from "gt-react-native";
-import { useRef, useState, type ReactNode } from "react";
+import { useRef, useState } from "react";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
@@ -16,11 +17,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { useThreadShell } from "../../state/entities";
 import { useTurnItemDetail } from "../../state/queries";
 import { readEnvironmentScope } from "../../state/session";
-import {
-  environmentThreadDetails,
-  threadEnvironment,
-  useEnvironmentThread,
-} from "../../state/threads";
+import { environmentThreadDetails, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useComposerDraftSettings } from "../../state/use-composer-drafts";
 import {
@@ -36,7 +33,7 @@ import {
   dispatcherRecoveryNoticeRequest,
   type DispatcherNoticeRequest,
 } from "./dispatcherNoticePresentation";
-import { observedRoutingEvidence } from "./receipts";
+import { latestDispatcherActivity, observedRoutingEvidence } from "./receipts";
 import { confirmedDestinations } from "./DispatcherReceipt";
 import { resolveRequestIdentity, type RequestIdentity } from "./requestIdentity";
 
@@ -45,38 +42,32 @@ interface Actions {
   readonly composerVisible?: boolean | undefined;
   readonly onChangeModel: (ref: ScopedThreadRef) => void;
   readonly onOpenDispatcher: (ref: ScopedThreadRef) => void;
-  readonly onRotateDispatcher: ((target: DispatcherRecoveryTarget) => void) | undefined;
-  readonly rotationPending: boolean | undefined;
-  readonly rotationBusy: boolean | undefined;
-  readonly onRetryRotation: (() => void) | undefined;
+  readonly onRotateDispatcher?: ((target: DispatcherRecoveryTarget) => void) | undefined;
+  readonly rotationPending?: boolean | undefined;
+  readonly rotationBusy?: boolean | undefined;
+  readonly onRetryRotation?: (() => void) | undefined;
 }
 
-export interface ProjectedDispatcherNotice {
-  readonly requestKey: string | undefined;
-  readonly card: ReactNode;
-}
-
-export function ProjectedDispatcherFailure({
+export function projectedDispatcherNotice({
   localRecords,
-  renderRequests,
+  state,
+  shell,
+  m,
   ...actions
 }: Actions & {
   readonly localRecords: readonly DispatcherRecovery[];
-  readonly renderRequests: (notice?: ProjectedDispatcherNotice) => ReactNode;
+  readonly state: EnvironmentThreadState;
+  readonly shell: ReturnType<typeof useThreadShell>;
+  readonly m: ReturnType<typeof useMessages>;
 }) {
-  const m = useMessages();
   const { target } = actions;
-  const shell = useThreadShell(target);
   const kind = dispatcherSlotFailure(target.slot);
   const observe =
     kind === "run_failed" || kind === "needs_checkout" || shell?.latestRun?.status === "failed";
-  const state = useEnvironmentThread(
-    observe ? target.environmentId : null,
-    observe ? target.threadId : null,
-  );
+  const projection = observe ? Option.getOrUndefined(state.data) : undefined;
   const recovery = deriveMobileDispatcherFailure(
     target,
-    Option.getOrUndefined(state.data),
+    projection,
     state.status === "live",
     shell?.runtime,
   );
@@ -94,32 +85,43 @@ export function ProjectedDispatcherFailure({
       (record) => dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record)) === key,
     );
   const projected = recovery && !claimedLocally ? recovery : null;
-  return renderRequests(
-    projected
-      ? {
-          requestKey: key,
-          card: (
-            <ProjectedRecoveryCard
-              key={key ?? projected.runId ?? projected.kind}
-              {...actions}
-              request={request}
-              identity={
-                request && original
-                  ? resolveRequestIdentity(
-                      { ...request, sourceMessageId: original.id },
-                      { ...request, messages: [original] },
-                      m,
-                    )
-                  : undefined
-              }
-              text={envelope?.text ?? projected.preview ?? ""}
-              recovery={projected}
-              shell={shell}
-            />
-          ),
+  if (!projected) return undefined;
+  const ownRun =
+    original &&
+    projection?.runs.find(
+      (run) =>
+        run.id === projected.runId &&
+        run.threadId === target.threadId &&
+        run.userMessageId === original.id,
+    );
+  return {
+    requestKey: key,
+    activityAt: latestDispatcherActivity(
+      original?.updatedAt,
+      original?.createdAt,
+      ownRun?.startedAt,
+      ownRun?.completedAt,
+    ),
+    card: (
+      <ProjectedRecoveryCard
+        key={key ?? projected.runId ?? projected.kind}
+        {...actions}
+        request={request}
+        identity={
+          request && original
+            ? resolveRequestIdentity(
+                { ...request, sourceMessageId: original.id },
+                { ...request, messages: [original] },
+                m,
+              )
+            : undefined
         }
-      : undefined,
-  );
+        text={envelope?.text ?? projected.preview ?? ""}
+        recovery={projected}
+        shell={shell}
+      />
+    ),
+  };
 }
 
 function RecoveryDestination({

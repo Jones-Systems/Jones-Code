@@ -27,7 +27,7 @@ import { compactT3McpToolOutput } from "@t3tools/shared/toolOutput";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { AsyncResult, AtomRegistry, type Atom } from "effect/reactivity";
+import { AsyncResult, AtomRegistry, Atom } from "effect/reactivity";
 import {
   act,
   createContext,
@@ -698,20 +698,23 @@ vi.mock("../../state/atom-registry", () => ({
 vi.mock("../../state/composer-attachment-uploads", () => ({
   composerAttachmentUploadsAtom: () => ({}),
 }));
+function threadShell(ref: ScopedThreadRef | null) {
+  return ref && !mocks.missingShell
+    ? presentThreadShell(
+        ref.environmentId,
+        makeRawThreadShell({
+          id: ref.threadId,
+          title: ref.threadId === newTarget.threadId ? "Fresh dispatcher" : "Dispatcher",
+          threadMessagesBlocked: mocks.blocked,
+        }),
+      )
+    : null;
+}
+
 vi.mock("../../state/entities", () => ({
   resolveThreadLink: () => routedTarget,
   useProject: () => undefined,
-  useThreadShell: (ref: ScopedThreadRef | null) =>
-    ref && !mocks.missingShell
-      ? presentThreadShell(
-          ref.environmentId,
-          makeRawThreadShell({
-            id: ref.threadId,
-            title: ref.threadId === newTarget.threadId ? "Fresh dispatcher" : "Dispatcher",
-            threadMessagesBlocked: mocks.blocked,
-          }),
-        )
-      : null,
+  useThreadShell: threadShell,
 }));
 vi.mock("../../state/environments", () => ({
   useEnvironments: () => ({ presentationById: new Map() }),
@@ -761,8 +764,28 @@ vi.mock("expo-sqlite/kv-store", () => ({
     },
   },
 }));
+const threadObservationRevision = Atom.make(0);
+function scopedThreadDetail(environmentId: string | null, threadId: string | null) {
+  return environmentId === target.environmentId && threadId === target.threadId
+    ? threadDetail()
+    : { ...threadDetail(), data: Option.none(), status: "empty" };
+}
+
 vi.mock("../../state/threads", () => ({
-  environmentThreadShells: { threadShellAtom: vi.fn() },
+  environmentThreadShells: {
+    threadShellAtom: (ref: ScopedThreadRef) =>
+      Atom.make((get) => {
+        get(threadObservationRevision);
+        return threadShell(ref);
+      }),
+  },
+  environmentThreads: {
+    stateAtom: (environmentId: string, threadId: string) =>
+      Atom.make((get) => {
+        get(threadObservationRevision);
+        return AsyncResult.success(scopedThreadDetail(environmentId, threadId));
+      }),
+  },
   startOpeningEnvironmentThread: vi.fn(),
   threadFamilies: {},
   threadEnvironment: {
@@ -772,10 +795,7 @@ vi.mock("../../state/threads", () => ({
     dispatchPreparedTurn: mocks.dispatchPrepared,
   },
   environmentThreadDetails: { stateAtom: () => "origin-detail" },
-  useEnvironmentThread: (environmentId: string | null, threadId: string | null) =>
-    environmentId === target.environmentId && threadId === target.threadId
-      ? threadDetail()
-      : { ...threadDetail(), data: Option.none(), status: "empty" },
+  useEnvironmentThread: scopedThreadDetail,
 }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: (fn: unknown) => fn }));
 vi.mock("../../state/use-composer-drafts", () => ({
@@ -1001,6 +1021,7 @@ function mountScreen() {
   document.body.append(container);
   const root = createRoot(container);
   const render = (active = true, state?: NavigationState) => {
+    testRegistry.update(threadObservationRevision, (revision) => revision + 1);
     const top = state?.routes[state.index];
     root.render(
       <RegistryContext value={testRegistry}>
@@ -2562,6 +2583,107 @@ describe("Dispatcher failure and selection", () => {
       rows().filter((row) => row.getAttribute("aria-label") === "Dispatcher sent"),
     ).toHaveLength(4);
     expect(button(screen.container, "Dispatcher is working")).toBeDefined();
+  });
+
+  it("orders results across dispatchers by their latest activity and puts drafts after every result", () => {
+    const { origin, run } = currentReceiptRun();
+    const at = (minutes: number) =>
+      DateTime.makeUnsafe(`2026-12-02T09:${String(minutes).padStart(2, "0")}:00Z`);
+    const newerResult = {
+      ...ownerMessage(1, orchestratorRequest("Newest delivery", "routing-request")),
+      id: run.userMessageId,
+      runId: run.id,
+    };
+    mocks.origin = {
+      ...origin,
+      messages: [newerResult],
+      runs: [{ ...run, status: "completed", completedAt: at(10) }],
+    };
+    mocks.dispatcherSlot = {
+      ...readySlot,
+      status: "needs_reset",
+      modelSummary: null,
+    };
+    drafts[UNASSIGNED_ORCHESTRATOR_DRAFT] = { text: "Local draft", attachments: [] };
+    const older = {
+      ...routedTarget,
+      messageId: MessageId.make("older-message"),
+      routingRequestId: "older-request",
+      text: "Earlier delivery",
+      attachmentNames: [],
+      terminalStatus: "completed",
+      destinations: [target],
+      activityAt: DateTime.toEpochMillis(at(3)),
+    } satisfies DispatcherRecovery;
+    const awaitingAnswer = {
+      ...older,
+      messageId: MessageId.make("awaiting-answer"),
+      routingRequestId: "awaiting-answer",
+      text: "Independent delivery",
+      activityAt: DateTime.toEpochMillis(at(4)),
+    };
+    const makeAnswer = (
+      record: DispatcherRecovery,
+      label: string,
+      minute: number,
+    ): AnswerNotice => ({
+      ...routedTarget,
+      kind: "answer",
+      direct: true,
+      requestId: record.routingRequestId,
+      title: label,
+      preview: label,
+      markdown: label,
+      answeredAt: DateTime.toEpochMillis(at(minute)),
+    });
+    const earlierAnswer = makeAnswer(older, "Earlier answer", 5);
+    mocks.recoveries = [older, awaitingAnswer];
+    mocks.answers = [earlierAnswer];
+
+    using screen = mountScreen();
+    const elements = () => [...screen.container.querySelectorAll<HTMLElement>("*")];
+    const result = (title: string) =>
+      elements().find(
+        (element) =>
+          element.getAttribute("aria-label") === "Dispatcher sent" &&
+          element.textContent?.includes(title),
+      );
+    const visible = (title: string) =>
+      elements().find(
+        (element) => element.childElementCount === 0 && element.textContent === title,
+      );
+    const expectOrder = (items: (HTMLElement | undefined)[]) => {
+      expect(items).not.toContain(undefined);
+      const ordered = elements();
+      const indexes = items.map((element) => ordered.indexOf(element!));
+      expect(indexes).toEqual(indexes.toSorted((a, b) => a - b));
+    };
+    const otherRows = () => [
+      screen.container.querySelector<HTMLElement>('[aria-label^="Dispatcher needs reset"]') ??
+        undefined,
+      visible("Other dispatcher requests and drafts"),
+      visible("Unassigned draft"),
+    ];
+    const independentResult = result("Independent delivery");
+    expectOrder([
+      result("Newest delivery"),
+      visible("Earlier answer"),
+      result("Earlier delivery"),
+      independentResult,
+      ...otherRows(),
+    ]);
+
+    mocks.answers = [makeAnswer(awaitingAnswer, "Just arrived", 12), earlierAnswer];
+    screen.render();
+    expect(result("Independent delivery")).toBe(independentResult);
+    expectOrder([
+      visible("Just arrived"),
+      result("Independent delivery"),
+      result("Newest delivery"),
+      visible("Earlier answer"),
+      result("Earlier delivery"),
+      ...otherRows(),
+    ]);
   });
 
   it("clears an observed local working tile after normal completion and after relaunch", async () => {

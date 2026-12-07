@@ -1,10 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
+import { dispatcherSlotFailure } from "@t3tools/client-runtime/jones/dispatcher";
 import {
   readPreparedThreadTurnDeliveryEvidence,
   threadTurnDeliveryStatus,
 } from "@t3tools/client-runtime/jones/deliveryEvidence";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
+import {
+  EMPTY_ENVIRONMENT_THREAD_STATE,
+  type EnvironmentThreadState,
+} from "@t3tools/client-runtime/state/threads";
 import {
   CommandId,
   EnvironmentId,
@@ -17,7 +21,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
 import {
   Fragment,
@@ -39,6 +43,8 @@ import { useThreadShell } from "../../state/entities";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import {
   environmentThreadDetails,
+  environmentThreadShells,
+  environmentThreads,
   threadEnvironment,
   useEnvironmentThread,
 } from "../../state/threads";
@@ -55,10 +61,7 @@ import {
   type DispatcherRecovery,
   type DispatcherRecoveryTarget,
 } from "./dispatcherFailure";
-import {
-  ProjectedDispatcherFailure,
-  type ProjectedDispatcherNotice,
-} from "./ProjectedDispatcherFailure";
+import { projectedDispatcherNotice } from "./ProjectedDispatcherFailure";
 import { answerNoticeKey, type AnswerNotice } from "./answerNotices";
 import { resolveRequestIdentity } from "./requestIdentity";
 import { nextDispatcherPreamble } from "./dispatcherPreamble";
@@ -108,6 +111,38 @@ interface RecoveryActions {
   readonly onOpenDispatcher: (ref: ScopedThreadRef) => void;
 }
 
+interface ScopeObservation extends ScopedThreadRef {
+  readonly observeDetail: boolean;
+  readonly observeShellFailure: boolean;
+}
+
+const dispatcherObservations = Atom.family((key: string) => {
+  const scopes: readonly ScopeObservation[] = JSON.parse(key);
+  return Atom.make(
+    (get) =>
+      new Map(
+        scopes.map(({ environmentId, threadId, observeDetail, observeShellFailure }) => {
+          const shell = get(environmentThreadShells.threadShellAtom({ environmentId, threadId }));
+          const state =
+            observeDetail || (observeShellFailure && shell?.latestRun?.status === "failed")
+              ? AsyncResult.getOrElse(
+                  get(environmentThreads.stateAtom(environmentId, threadId)),
+                  () => EMPTY_ENVIRONMENT_THREAD_STATE,
+                )
+              : EMPTY_ENVIRONMENT_THREAD_STATE;
+          return [scopedThreadKey(environmentId, threadId), { shell, state }] as const;
+        }),
+      ),
+  ).pipe(Atom.setIdleTTL(0));
+});
+
+interface DispatcherScope extends ScopedThreadRef {
+  target?: DispatcherRecoveryTarget;
+  receipt?: DispatcherReceiptProps;
+  readonly records: DispatcherRecovery[];
+  readonly answers: AnswerNotice[];
+}
+
 export function DispatcherFailureRecovery(
   props: RecoveryActions & {
     readonly receipt?: DispatcherReceiptProps | undefined;
@@ -115,173 +150,163 @@ export function DispatcherFailureRecovery(
     readonly renderAnswer?: ((answer: AnswerNotice) => ReactNode) | undefined;
   },
 ) {
+  const m = useMessages();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const outbox = useThreadOutboxMessages();
-  if (!AsyncResult.isSuccess(preferences)) return null;
-
-  const scopes = new Set<string>();
-  const answersByScope = new Map<string, AnswerNotice[]>();
-  for (const answer of props.answers ?? []) {
-    const scope = scopedThreadKey(
-      EnvironmentId.make(answer.environmentId),
-      ThreadId.make(answer.threadId),
-    );
-    scopes.add(scope);
-    const scopedAnswers = answersByScope.get(scope);
-    if (scopedAnswers) scopedAnswers.push(answer);
-    else answersByScope.set(scope, [answer]);
+  const scopes = new Map<string, DispatcherScope>();
+  const scopeFor = (environmentId: EnvironmentId, threadId: ThreadId) => {
+    const key = scopedThreadKey(environmentId, threadId);
+    const existing = scopes.get(key);
+    if (existing) return existing;
+    const scope: DispatcherScope = { environmentId, threadId, answers: [], records: [] };
+    scopes.set(key, scope);
+    return scope;
+  };
+  if (AsyncResult.isSuccess(preferences)) {
+    for (const answer of props.answers ?? []) {
+      scopeFor(
+        EnvironmentId.make(answer.environmentId),
+        ThreadId.make(answer.threadId),
+      ).answers.push(answer);
+    }
+    for (const record of latestDispatcherRecoveries(
+      preferences.value.mobileDispatcherRecoveries ?? [],
+    )) {
+      scopeFor(record.environmentId, record.threadId).records.push(record);
+    }
+    for (const target of props.recoveryTargets ?? []) {
+      scopeFor(target.environmentId, target.threadId).target = target;
+    }
+    if (props.receipt) {
+      scopeFor(props.receipt.thread.environmentId, props.receipt.thread.id).receipt = props.receipt;
+    }
   }
 
-  const recordsByScope = new Map<string, DispatcherRecovery[]>();
-  for (const record of latestDispatcherRecoveries(
-    preferences.value.mobileDispatcherRecoveries ?? [],
-  )) {
-    const key = scopedThreadKey(record.environmentId, record.threadId);
-    scopes.add(key);
-    const scopedRecords = recordsByScope.get(key);
-    if (scopedRecords) scopedRecords.push(record);
-    else recordsByScope.set(key, [record]);
-  }
-  const projectedTargets = new Map(
-    props.recoveryTargets?.map((target) => {
-      const key = scopedThreadKey(target.environmentId, target.threadId);
-      scopes.add(key);
-      return [key, target] as const;
-    }),
+  const observed = useAtomValue(
+    dispatcherObservations(
+      JSON.stringify(
+        [...scopes.values()]
+          .map(({ environmentId, threadId, receipt, records, target }) => {
+            const failure = dispatcherSlotFailure(target?.slot);
+            return {
+              environmentId,
+              threadId,
+              observeShellFailure: target !== undefined,
+              observeDetail:
+                !!receipt ||
+                records.some((record) => !record.dismissed) ||
+                failure === "run_failed" ||
+                failure === "needs_checkout",
+            } satisfies ScopeObservation;
+          })
+          .sort(
+            (a, b) =>
+              a.environmentId.localeCompare(b.environmentId) ||
+              a.threadId.localeCompare(b.threadId),
+          ),
+      ),
+    ),
   );
-  const receipt = props.receipt;
-  const receiptScope = receipt
-    ? scopedThreadKey(receipt.thread.environmentId, receipt.thread.id)
-    : null;
-  if (receiptScope) scopes.add(receiptScope);
 
-  return [...scopes].map((scope) => {
-    const records = recordsByScope.get(scope) ?? [];
-    const target = projectedTargets.get(scope);
-    const scopedReceipt = receiptScope === scope ? receipt : undefined;
-    const renderRequests = (projected?: ProjectedDispatcherNotice) => (
-      <DispatcherScopeRequests
-        actions={props}
-        answers={answersByScope.get(scope) ?? []}
-        records={records}
-        receipt={scopedReceipt}
-        projected={projected}
-        outboxIds={new Set(outbox[scope]?.map((row) => row.messageId))}
-        renderAnswer={props.renderAnswer}
-      />
-    );
-
-    return target ? (
-      <ProjectedDispatcherFailure
-        key={scope}
-        target={target}
-        localRecords={records}
-        composerVisible={props.composerVisible}
-        onChangeModel={props.onChangeModel}
-        onOpenDispatcher={props.onOpenDispatcher}
-        onRotateDispatcher={props.onRotateDispatcher}
-        rotationBusy={props.rotationBusy}
-        rotationPending={props.rotationPending}
-        onRetryRotation={props.onRetryRotation}
-        renderRequests={renderRequests}
-      />
-    ) : (
-      <Fragment key={scope}>{renderRequests()}</Fragment>
-    );
-  });
-}
-
-function DispatcherScopeRequests({
-  actions,
-  answers,
-  records,
-  receipt,
-  projected,
-  outboxIds,
-  renderAnswer,
-}: {
-  readonly actions: RecoveryActions;
-  readonly answers: readonly AnswerNotice[];
-  readonly records: readonly DispatcherRecovery[];
-  readonly receipt: DispatcherReceiptProps | undefined;
-  readonly projected: ProjectedDispatcherNotice | undefined;
-  readonly outboxIds: ReadonlySet<MessageId>;
-  readonly renderAnswer: ((answer: AnswerNotice) => ReactNode) | undefined;
-}) {
-  const environmentId = receipt?.thread.environmentId;
-  const threadId = receipt?.thread.id;
-  const detail = useEnvironmentThread(environmentId ?? null, threadId ?? null);
-  const projection = Option.getOrUndefined(detail.data);
-  const groups = new Map<string, ReactNode[]>();
-  for (const answer of answers) {
-    groups.set(answerNoticeKey(answer), [
-      <Fragment key="answer">{renderAnswer?.(answer)}</Fragment>,
-    ]);
+  const groups = new Map<string, { activityAt: number; nodes: ReactNode[] }>();
+  const fallback: ReactNode[] = [];
+  function add(key: string, activityAt: number, node: ReactNode) {
+    const group = groups.get(key) ?? { activityAt: Number.NEGATIVE_INFINITY, nodes: [] };
+    group.activityAt = Math.max(group.activityAt, activityAt);
+    group.nodes.push(node);
+    groups.set(key, group);
   }
+  for (const [scopeKey, { environmentId, threadId, answers, records, receipt, target }] of scopes) {
+    const { shell, state } = observed.get(scopeKey) ?? {
+      shell: null,
+      state: EMPTY_ENVIRONMENT_THREAD_STATE,
+    };
+    const projection = Option.getOrUndefined(state.data);
+    const outboxIds = new Set(outbox[scopeKey]?.map((row) => row.messageId));
+    for (const answer of answers) {
+      add(
+        answerNoticeKey(answer),
+        answer.answeredAt,
+        <Fragment key="answer">{props.renderAnswer?.(answer)}</Fragment>,
+      );
+    }
 
-  function addDispatcher(key: string, node: ReactNode) {
-    const group = groups.get(key);
-    if (group) group.push(node);
-    else groups.set(key, [node]);
-  }
-
-  if (projected?.requestKey) addDispatcher(projected.requestKey, projected.card);
-  const claimed = new Set(projected?.requestKey ? [projected.requestKey] : []);
-  for (const record of records) {
-    const key = dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record));
-    claimed.add(key);
-    if (!record.dismissed) {
-      addDispatcher(
+    const projected =
+      target &&
+      projectedDispatcherNotice({
+        ...props,
+        target,
+        shell,
+        state,
+        localRecords: records,
+        m,
+      });
+    if (projected?.requestKey) add(projected.requestKey, projected.activityAt, projected.card);
+    else if (projected) fallback.push(<Fragment key={scopeKey}>{projected.card}</Fragment>);
+    const claimed = new Set(projected?.requestKey ? [projected.requestKey] : []);
+    for (const record of records) {
+      const key = dispatcherNoticeKey(dispatcherRecoveryNoticeRequest(record));
+      claimed.add(key);
+      if (record.dismissed) continue;
+      const candidate = recentOrchestratorReceipt(environmentId, projection, record.messageId);
+      const exactReceipt = candidate?.requestId === record.routingRequestId ? candidate : null;
+      add(
         key,
+        Math.max(exactReceipt?.activityAt ?? -Infinity, record.activityAt ?? -Infinity),
         <DispatcherFailureCard
           key={dispatcherRecoveryKey(record)}
+          {...props}
           record={record}
-          {...actions}
           receipt={receipt}
+          observedReceipt={exactReceipt}
+          state={state}
+          shell={shell}
           suppressPresentation={outboxIds.has(record.messageId) || projected?.requestKey === key}
         />,
       );
     }
-  }
 
-  if (receipt && environmentId && threadId && projection?.thread.id === threadId) {
-    const latest = recentOrchestratorReceipt(
-      environmentId,
-      projection,
-      receipt.latestSubmitted,
-      "request",
-    );
-    function addReceipt(candidate: typeof latest) {
-      if (!candidate || !receipt || !environmentId || !threadId) return;
-      const key = dispatcherNoticeKey({ environmentId, threadId, requestId: candidate.requestId });
-      if (claimed.has(key) || outboxIds.has(candidate.messageId)) return;
-      claimed.add(key);
-      addDispatcher(
-        key,
-        <DispatcherReceipt
-          key="receipt"
-          {...receipt}
-          receipt={candidate}
-          projection={projection}
-        />,
-      );
-    }
-    addReceipt(latest);
-    for (const answer of answers) {
-      if (!claimed.has(answerNoticeKey(answer))) {
-        addReceipt(
-          recentOrchestratorReceipt(environmentId, projection, null, "request", answer.requestId),
+    if (receipt && projection?.thread.id === threadId) {
+      const addReceipt = (candidate: ReturnType<typeof recentOrchestratorReceipt>) => {
+        if (!candidate) return;
+        const key = dispatcherNoticeKey({
+          environmentId,
+          threadId,
+          requestId: candidate.requestId,
+        });
+        if (claimed.has(key) || outboxIds.has(candidate.messageId)) return;
+        claimed.add(key);
+        add(
+          key,
+          candidate.activityAt,
+          <DispatcherReceipt
+            key="receipt"
+            {...receipt}
+            receipt={candidate}
+            projection={projection}
+          />,
         );
+      };
+      addReceipt(
+        recentOrchestratorReceipt(environmentId, projection, receipt.latestSubmitted, "request"),
+      );
+      for (const answer of answers) {
+        if (!claimed.has(answerNoticeKey(answer))) {
+          addReceipt(
+            recentOrchestratorReceipt(environmentId, projection, null, "request", answer.requestId),
+          );
+        }
       }
     }
   }
-
   return (
     <>
-      {projected && !projected.requestKey ? projected.card : null}
-      {[...groups].map(([key, nodes]) => (
-        <Fragment key={key}>{nodes}</Fragment>
-      ))}
+      {[...groups]
+        .sort(([, a], [, b]) => b.activityAt - a.activityAt)
+        .map(([key, group]) => (
+          <Fragment key={key}>{group.nodes}</Fragment>
+        ))}
+      {fallback}
     </>
   );
 }
@@ -289,26 +314,25 @@ function DispatcherScopeRequests({
 function DispatcherFailureCard({
   record,
   receipt: fallback,
+  observedReceipt: receipt,
+  state,
+  shell: thread,
   suppressPresentation,
   ...actions
 }: RecoveryActions & {
   readonly record: DispatcherRecovery;
   readonly receipt: DispatcherReceiptProps | undefined;
+  readonly observedReceipt: ReturnType<typeof recentOrchestratorReceipt>;
+  readonly state: EnvironmentThreadState;
+  readonly shell: ReturnType<typeof useThreadShell>;
   readonly suppressPresentation: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
-  const thread = useThreadShell(record);
-  const state = useEnvironmentThread(record.environmentId, record.threadId);
   const projection = Option.getOrUndefined(state.data);
   const observation = observeDispatcherRequest(record, projection, thread?.source);
   const calls = dispatcherRoutingCalls(record, projection);
-  const candidateReceipt = recentOrchestratorReceipt(
-    record.environmentId,
-    projection,
-    record.messageId,
-  );
-  const receipt = candidateReceipt?.requestId === record.routingRequestId ? candidateReceipt : null;
+  const activityAt = receipt?.activityAt;
   const entries =
     receipt?.entries ??
     routingReceiptEntries(record.environmentId, record.routingRequestId, calls).map((entry) => ({
@@ -445,6 +469,7 @@ function DispatcherFailureCard({
   useEffect(() => {
     if (state.status !== "live") return;
     const needsSave =
+      (activityAt !== undefined && activityAt > (record.activityAt ?? Number.NEGATIVE_INFINITY)) ||
       (runId !== undefined && record.runId !== runId) ||
       (attachments !== undefined && record.attachments === undefined) ||
       (runStatus !== undefined &&
@@ -458,6 +483,10 @@ function DispatcherFailureCard({
     void editRecord((current) => {
       return {
         ...current,
+        ...(activityAt !== undefined &&
+        activityAt > (current.activityAt ?? Number.NEGATIVE_INFINITY)
+          ? { activityAt }
+          : {}),
         ...(runId === undefined ? {} : { runId }),
         ...(attachments === undefined
           ? {}
@@ -488,6 +517,7 @@ function DispatcherFailureCard({
   }, [
     record,
     state.status,
+    activityAt,
     runId,
     attachments,
     routingObserved,
@@ -619,6 +649,7 @@ function DispatcherFailureCard({
       return;
     }
     const next = { ...identity, preamble, ...(answerReply ? { answerReply } : {}) };
+    const activityAt = Date.parse(metadata.createdAt);
     const stillSafe = () => {
       const live: EnvironmentThreadState = appAtomRegistry.get(
         environmentThreadDetails.stateAtom(record),
@@ -671,6 +702,7 @@ function DispatcherFailureCard({
               dismissDispatcherRecovery(current),
               {
                 ...next,
+                activityAt,
                 text: rawText,
                 attachmentIds: current.attachmentIds,
                 attachmentNames: current.attachmentNames,
