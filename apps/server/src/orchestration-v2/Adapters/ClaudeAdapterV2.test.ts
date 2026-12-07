@@ -24,7 +24,11 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { toolOutputImages, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
+import { reactiveAccountLimit } from "../../jones/accountRouting/reactiveAccountLimits.ts";
+import { availableRoutingPolicyStore } from "../../jones/accountRouting/routingPolicyStore.ts";
+import routingMigration from "../../jones/persistence/Migrations/187_JonesAccountRoutingPolicies.ts";
 import {
   ChatAttachmentId,
   type ChatAttachment,
@@ -4570,10 +4574,33 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             initialAccount.email,
             initialAccount.organization,
           )!;
+          const digest = accountIdentityDigest("claudeAgent", identity);
+          yield* routingMigration;
+          const store = (yield* availableRoutingPolicyStore)!;
+          const issued = yield* DateTime.now;
+          const policy = {
+            schemaVersion: 1,
+            family: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            agentPins: "honor",
+            exclude: [],
+            rules: [],
+            billingSafetyAttestations: [
+              {
+                accountKey: digest,
+                paidSafety: "owner_attested_off",
+                issuedAt: DateTime.formatIso(issued),
+                expiresAt: DateTime.formatIso(DateTime.add(issued, { days: 1 })),
+              },
+            ],
+          } as const;
+          yield* store.save(policy, 0, DateTime.toEpochMillis(issued));
           let observedOrganization = initialAccount.organization;
           let accountChecks = 0;
           let allowanceChecks = 0;
-          let usage: ReturnType<typeof autoClaudeUsage> | undefined = autoClaudeUsage(false);
+          let usage:
+            | ReturnType<typeof autoClaudeUsage>
+            | { rate_limits_available: false; rate_limits: null }
+            | undefined = autoClaudeUsage(false);
           let stopAtAllowance = false;
           let admitted = true;
           const harness = yield* makeWakeHarnessWithOptions({
@@ -4600,7 +4627,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
                 runtimePolicy: {
                   ...turn.runtimePolicy,
                   cwd: homePath,
-                  autoAccountDigest: accountIdentityDigest("claudeAgent", identity),
+                  autoAccountDigest: digest,
                 },
                 revalidateStartAdmission: Effect.suspend(() =>
                   admitted
@@ -4696,11 +4723,43 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           assert.lengthOf(harness.offeredMessages, 2);
           assert.lengthOf(harness.processQueues, 2);
 
-          usage = autoClaudeUsage(false);
+          usage = { rate_limits_available: false, rate_limits: null };
           yield* startAuto(9);
           assert.equal(allowanceChecks, 7);
           assert.lengthOf(harness.offeredMessages, 3);
-        }),
+
+          const now = DateTime.toEpochMillis(yield* DateTime.now);
+          const resetSeconds = Math.ceil(now / 1_000) + 300;
+          yield* harness.offerAndWait({
+            type: "rate_limit_event",
+            session_id: WAKE_NATIVE_SESSION,
+            uuid: "00000000-0000-4000-8000-000000000789",
+            rate_limit_info: {
+              status: "rejected",
+              resetsAt: resetSeconds,
+              rateLimitType: "five_hour",
+            },
+          });
+          assert.deepEqual(reactiveAccountLimit(ClaudeAdapterV2.CLAUDE_PROVIDER, digest, now), {
+            status: "blocked",
+            resetsAt: resetSeconds * 1_000,
+          });
+          assert.isUndefined(
+            reactiveAccountLimit(ClaudeAdapterV2.CLAUDE_PROVIDER, digest, resetSeconds * 1_000),
+          );
+          yield* harness.offerAndWait(
+            makeResultFrame({ uuid: "auto-limit-terminal", result: "Limit" }),
+          );
+          yield* Queue.take(harness.terminalReceipts);
+          yield* store.save({ ...policy, billingSafetyAttestations: [] }, 1, now);
+          const revoked = yield* startAuto(10).pipe(Effect.flip);
+          assert.equal(revoked._tag, "ProviderAdapterTurnStartError");
+          if (revoked._tag === "ProviderAdapterTurnStartError") {
+            assert.isTrue(revoked.refusedBeforePrompt);
+            assert.propertyVal(revoked.cause, "method", "verifyAutoAllowance");
+          }
+          assert.lengthOf(harness.offeredMessages, 3);
+        }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
     );
 
     it.effect("keeps ordinary output compatible and reopens an idle unobserved query cold", () =>

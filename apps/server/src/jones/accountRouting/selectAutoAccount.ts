@@ -24,8 +24,10 @@ import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { selectionAdmissionReason } from "../threadConfiguration/selectionAdmission.ts";
 import { accountIdentityDigest, type AutoLaunchWorkspace } from "./accountBinding.ts";
-import { accountObserverFor, type AccountObservation } from "./accountObservation.ts";
-import { chooseAccount } from "./policy.ts";
+import { familyAdapterFor, type AccountObservation } from "./accountObservation.ts";
+import { readRoutingEvidence } from "./policy.ts";
+import { evaluateRoutingPolicy } from "./routingPolicy.ts";
+import type { makeRoutingPolicyStore } from "./routingPolicyStore.ts";
 
 export class AccountAutoRoutingError extends Schema.TaggedError<AccountAutoRoutingError>()(
   "AccountAutoRoutingError",
@@ -77,6 +79,8 @@ export interface SelectAutoAccountInput {
   readonly expectedWorkspace?: AutoLaunchWorkspace;
   readonly selectionForCandidate?: (provider: ServerProvider) => ModelSelection;
   readonly candidateAllowed?: (provider: ServerProvider, selection: ModelSelection) => boolean;
+  readonly preferredInstanceId?: ModelSelection["instanceId"];
+  readonly routingPolicyStore?: Pick<ReturnType<typeof makeRoutingPolicyStore>, "evaluate">;
 }
 
 interface CandidateObservation {
@@ -145,16 +149,11 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
   }
 
   const representative = yield* registry.getInstance(input.modelSelection.instanceId);
-  const driver =
-    representative?.driverKind === "codex"
-      ? "codex"
-      : representative?.driverKind === "claudeAgent"
-        ? "claudeAgent"
-        : undefined;
-  if (driver === undefined) {
+  const family = representative && familyAdapterFor(representative);
+  if (family === undefined) {
     return yield* new AccountAutoRoutingError({
       code: "unsupported_provider",
-      message: "Auto account routing requires a configured Codex or Claude provider instance.",
+      message: "Auto account routing requires a configured provider instance that supports it.",
     });
   }
 
@@ -169,7 +168,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     textGeneratorForSelection(settings, instanceId) === undefined;
   const candidates = (yield* registry.listInstances).filter(
     (instance) =>
-      instance.driverKind === driver &&
+      instance.driverKind === family.driverKind &&
       instance.enabled &&
       projectEnabled(instance.instanceId, initialSettings),
   );
@@ -183,8 +182,8 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
   const traversal = yield* Effect.forEach(
     candidates,
     Effect.fnUntraced(function* (instance, index) {
-      const observe = accountObserverFor(instance);
-      if (!observe) return;
+      const adapter = familyAdapterFor(instance);
+      if (!adapter) return;
       const snapshot = yield* instance.snapshot.getSnapshot;
       if (
         snapshot.availability === "unavailable" ||
@@ -192,7 +191,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
         (input.interactionMode === "plan" && snapshot.showInteractionModeToggle === false)
       )
         return;
-      const observation = yield* observe(physicalCwd, input.runtimeMode);
+      const observation = yield* adapter.observe(physicalCwd, input.runtimeMode, snapshot);
       if (observation === undefined) return;
       const limits = yield* instance.runtimeModeLimitsForCwd?.(physicalCwd) ?? Effect.succeed([]);
       if (limits.some((limit) => limit.mode === input.runtimeMode)) return;
@@ -252,28 +251,52 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
     )
       continue;
     const allowance = observation.allowance(selection.model, now);
-    if (allowance !== undefined)
+    if (allowance !== undefined) {
+      const evidence = readRoutingEvidence(allowance);
       members.push({
         instanceId: instance.instanceId,
         allowance,
-        identity: observation.accountIdentity,
+        accountIdentityDigest: accountIdentityDigest(
+          family.driverKind,
+          observation.accountIdentity,
+        ),
+        ...(observation.billingSafety === undefined
+          ? {}
+          : { billingSafety: observation.billingSafety }),
+        allowanceKey: selection.model,
+        ...(evidence === undefined ? {} : { evidence }),
         selection,
       });
+    }
   }
 
-  const winner = chooseAccount(driver, members, now);
+  const evaluationInput = {
+    family: family.driverKind,
+    traits: family,
+    candidates: members,
+    ...(input.preferredInstanceId === undefined
+      ? {}
+      : { preferredInstanceId: input.preferredInstanceId }),
+  };
+  const evaluated = yield* (
+    (input.routingPolicyStore ?? registry.accountRoutingPolicyStore)
+      ?.evaluate(evaluationInput)
+      .pipe(Effect.mapError(verificationUnavailable)) ?? Effect.void
+  );
+  const evaluation =
+    evaluated ?? evaluateRoutingPolicy({ ...evaluationInput, now: yield* Clock.currentTimeMillis });
+  const winner = evaluation.decision;
   if (deadlineReached) {
     // A candidate that never answered might have had allowance, so an absent or merely
     // unknown allowance among the answers is not evidence that no account qualifies.
-    const selected =
-      "instanceId" in winner
-        ? members.find((member) => member.instanceId === winner.instanceId)
-        : undefined;
-    if (selected?.allowance.status !== "eligible") return yield* verificationUnavailable();
-    yield* Effect.logWarning(
-      "Auto account routing chose among completed verified observations after its deadline",
-      { completed: observations.length, candidates: candidates.length },
-    );
+    if ("instanceId" in winner && winner.allowanceVerified) {
+      yield* Effect.logWarning(
+        "Auto account routing chose among completed verified observations after its deadline",
+        { completed: observations.length, candidates: candidates.length },
+      );
+    } else if ("instanceId" in winner || winner.reason !== "ruleComplete") {
+      return yield* verificationUnavailable();
+    }
   }
   if ("instanceId" in winner) {
     const selected = members.find((member) => member.instanceId === winner.instanceId);
@@ -282,7 +305,7 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
       modelSelection: selected.selection,
       binding: {
         instanceId: winner.instanceId,
-        digest: accountIdentityDigest(driver, selected.identity),
+        digest: selected.accountIdentityDigest,
       },
       workspace: {
         projectRoot,
@@ -291,18 +314,37 @@ export const selectAutoAccount = Effect.fn("AccountRouting.selectAutoAccount")(f
       },
     };
   }
+  if (evaluation.candidates.length === 0 && winner.reason !== "ruleComplete") {
+    return yield* new AccountAutoRoutingError({
+      code: "no_verified_account",
+      message:
+        "Auto account routing could not verify an account for this model and launch mode. Check provider sign-in and project settings, or select an account explicitly.",
+    });
+  }
   const nextResetAt =
     winner.nextReset === null
       ? undefined
       : DateTime.formatIso(DateTime.makeUnsafe(winner.nextReset));
+  if (winner.reason !== "noAllowance") {
+    const reason =
+      winner.reason === "ruleComplete"
+        ? "Auto account routing is on hold because its active rule has completed."
+        : "Auto account routing is waiting for an available account in its active phase.";
+    return yield* new AccountAutoRoutingError({
+      code: "no_available_allowance",
+      message:
+        winner.nextReset === null
+          ? reason
+          : `${reason} The next known reset is ${resetDisplay.format(winner.nextReset)}.`,
+      ...(nextResetAt === undefined ? {} : { nextResetAt }),
+    });
+  }
   return yield* new AccountAutoRoutingError({
-    code: members.length === 0 ? "no_verified_account" : "no_available_allowance",
+    code: "no_available_allowance",
     message:
-      members.length === 0
-        ? "No native subscription account could be verified for this model and launch mode. Check provider sign-in and project settings, or select an account explicitly."
-        : winner.nextReset === null
-          ? "No verified account has enough ordinary subscription allowance. Try after your provider limits reset or select an account explicitly."
-          : `No verified account has enough ordinary subscription allowance. The next known eligible reset is ${resetDisplay.format(winner.nextReset)}. Try after it resets or select an account explicitly.`,
+      winner.nextReset === null
+        ? "No verified account has enough ordinary subscription allowance. Try after your provider limits reset or select an account explicitly."
+        : `No verified account has enough ordinary subscription allowance. The next known eligible reset is ${resetDisplay.format(winner.nextReset)}. Try after it resets or select an account explicitly.`,
     ...(nextResetAt === undefined ? {} : { nextResetAt }),
   });
 });

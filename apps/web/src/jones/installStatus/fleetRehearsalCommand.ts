@@ -236,6 +236,7 @@ let active:
       readonly fleet: Fleet;
       readonly modules: FleetModules;
       laptopStaged: boolean;
+      laptopQueue: Promise<unknown>;
       followerRunsNewerOnStart?: RehearsalLabel;
     }
   | undefined;
@@ -244,6 +245,14 @@ const requireFleet = () => {
   if (active === undefined) throw new Error("No install rehearsal fleet is running.");
   return active;
 };
+
+function laptopStep<A>(current: NonNullable<typeof active>, work: () => Promise<A>) {
+  // The manual closeout uses a separate store instance with a nonwaiting journal lock.
+  // Model the desktop being offline during that closeout, including background reads.
+  const result = current.laptopQueue.then(work);
+  current.laptopQueue = result.catch(() => undefined);
+  return result;
+}
 
 const endpointFor = (fleet: Fleet, environmentId: EnvironmentId) => {
   const found = fleet.endpoints.find((e) => e.host.environmentId === environmentId);
@@ -481,11 +490,14 @@ export async function installRehearsalCommand(
   if (active !== undefined) syncClock(active.fleet);
   switch (operation.op) {
     case "start": {
-      if (active !== undefined) await active.fleet.close().catch(() => {});
+      if (active !== undefined) {
+        await active.laptopQueue;
+        await active.fleet.close().catch(() => {});
+      }
       active = undefined;
       const modules = await load();
       const fleet = await modules.rehearsal.startFleet(operation.labels);
-      active = { fleet, modules, laptopStaged: false };
+      active = { fleet, modules, laptopStaged: false, laptopQueue: Promise.resolve() };
       try {
         // L1's own steps on L1's own clock; its Laptop review is dated at that clock's start.
         if (operation.history === "vps-directive-unknown") {
@@ -523,8 +535,10 @@ export async function installRehearsalCommand(
         laptop: laptopView(active),
       } satisfies RehearsalStart;
     }
-    case "desktop":
-      return desktop(requireFleet(), operation.request);
+    case "desktop": {
+      const current = requireFleet();
+      return laptopStep(current, () => desktop(current, operation.request));
+    }
     case "laptop":
       return laptopView(requireFleet());
     case "observe":
@@ -577,11 +591,15 @@ export async function installRehearsalCommand(
     }
     case "effect": {
       const current = requireFleet();
-      await applyEffect(current, operation.effect);
-      return {
-        state: (await current.fleet.send({ type: "read" })).state satisfies JonesInstallPlanState,
-        laptop: laptopView(current),
-      };
+      return laptopStep(current, async () => {
+        await applyEffect(current, operation.effect);
+        const read = await current.fleet.send({ type: "read" });
+        if (read.refused !== undefined) throw new Error(read.refused.message);
+        return {
+          state: read.state satisfies JonesInstallPlanState,
+          laptop: laptopView(current),
+        };
+      });
     }
     case "evidence": {
       const { host, proxy } = requireFleet().fleet.endpoint(operation.label);
@@ -594,6 +612,7 @@ export async function installRehearsalCommand(
     case "close": {
       const current = active;
       active = undefined;
+      await current?.laptopQueue;
       await current?.fleet.close();
       return null;
     }

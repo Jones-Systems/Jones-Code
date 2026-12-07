@@ -4,6 +4,31 @@ const ACCOUNT_EVIDENCE_MAX_AGE_MS = 120_000;
 const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 
+export interface FamilyRoutingTraits {
+  readonly shortResetSessionDetour?: boolean;
+  readonly allowUnknownInRules?: boolean;
+  readonly requiresPaidSafety?: boolean;
+}
+
+export type PaidSafety = "verified_off" | "owner_attested_off" | "unknown" | "on";
+export type ObservedPaidSafety =
+  | { readonly status: "verified_off" | "on" }
+  | { readonly status: "unknown"; readonly attestationAllowed: boolean };
+
+export function paidSafetyStatus(
+  observation: ObservedPaidSafety,
+  hasActiveOwnerAttestation: boolean,
+): PaidSafety {
+  return observation.status === "unknown" &&
+    observation.attestationAllowed &&
+    hasActiveOwnerAttestation
+    ? "owner_attested_off"
+    : observation.status;
+}
+
+export const isPaidSafetyOff = (status: PaidSafety) =>
+  status === "verified_off" || status === "owner_attested_off";
+
 export interface AllowanceWindow {
   readonly usedPercent: number;
   readonly resetsAt: number | null;
@@ -18,6 +43,30 @@ export type AccountAllowance =
       readonly weekly: ReadonlyArray<AllowanceWindow>;
       readonly session?: AllowanceWindow;
     };
+
+export interface AccountQuotaWindow extends AllowanceWindow {
+  readonly scope: "weekly" | "account";
+}
+
+export interface RoutingAllowanceEvidence {
+  readonly observedAt: number;
+  readonly windows: ReadonlyArray<AccountQuotaWindow>;
+  readonly zeroAllowance?: AccountAllowance;
+}
+
+// Keep native observation metadata private to routing and preserve the allowance shape
+// used by existing observers and admission checks.
+const routingEvidence = new WeakMap<AccountAllowance, RoutingAllowanceEvidence>();
+
+export function withRoutingEvidence(
+  allowance: AccountAllowance,
+  evidence: RoutingAllowanceEvidence,
+): AccountAllowance {
+  routingEvidence.set(allowance, evidence);
+  return allowance;
+}
+
+export const readRoutingEvidence = (allowance: AccountAllowance) => routingEvidence.get(allowance);
 
 export function currentObservation(observedAt: number, now: number): boolean {
   return observedAt <= now && now - observedAt <= ACCOUNT_EVIDENCE_MAX_AGE_MS;
@@ -41,12 +90,15 @@ export function claudeAllowance(input: {
   readonly weekly: ReadonlyArray<AllowanceWindow>;
   readonly hasOverallWeek: boolean;
   readonly hasUnreadableWindows?: boolean;
+  readonly drainToZero?: boolean;
   readonly now: number;
 }): AccountAllowance {
   const { session, weekly, hasOverallWeek, now } = input;
   const blockers = [
-    ...(session && session.usedPercent > 70 ? [session] : []),
-    ...weekly.filter((window) => window.usedPercent >= 90),
+    ...(session && (input.drainToZero ? session.usedPercent >= 100 : session.usedPercent > 70)
+      ? [session]
+      : []),
+    ...weekly.filter((window) => window.usedPercent >= (input.drainToZero ? 100 : 90)),
   ].filter((window) => window.resetsAt === null || window.resetsAt > now);
   if (blockers.length > 0) {
     return {
@@ -77,7 +129,7 @@ function pace(window: AllowanceWindow, now: number) {
 }
 
 export function chooseAccount(
-  driver: "codex" | "claudeAgent",
+  traits: FamilyRoutingTraits,
   members: ReadonlyArray<{
     readonly instanceId: ProviderInstanceId;
     readonly allowance: AccountAllowance;
@@ -104,7 +156,8 @@ export function chooseAccount(
     .sort((a, b) => b.score - a.score);
   const normal = eligible[0];
   if (normal) {
-    if (driver !== "claudeAgent" || !normal.session) return { instanceId: normal.instanceId };
+    if (!traits.shortResetSessionDetour || !normal.session)
+      return { instanceId: normal.instanceId };
     const normalReset = normal.session.resetsAt;
     const behind = normal.weeklyPace.filter((entry) => entry.ahead < 0);
     if (

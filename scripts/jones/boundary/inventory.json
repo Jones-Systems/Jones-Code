@@ -4199,6 +4199,7 @@
     "apps/web/src/components/settings/SidebarNavigationSettings.browser.test.tsx": "jones-tests-in-upstream",
     "packages/client-runtime/src/work-log/threadFeed.test.ts": "jones-tests-in-upstream",
     "apps/server/src/htmlRender/HtmlRender.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/htmlRender/headlessChrome.ts": "accepted-shared",
     "apps/server/src/mcp/McpGateway.test.ts": "jones-tests-in-upstream",
     "apps/server/src/peer/handoff/HandoffImport.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts": "jones-tests-in-upstream",

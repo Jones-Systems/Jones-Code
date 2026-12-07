@@ -4,7 +4,9 @@ import { ProjectId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/cont
 import type { ServerProvider } from "@t3tools/contracts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { createModelCapabilities } from "@t3tools/shared/model";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Deferred from "effect/Deferred";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -13,15 +15,25 @@ import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import * as ManagedProjectFolders from "../../project/ManagedProjectFolders.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import routingMigration from "../persistence/Migrations/187_JonesAccountRoutingPolicies.ts";
 import { accountIdentityDigest } from "./accountBinding.ts";
-import { registerAccountObserver, type AccountObservation } from "./accountObservation.ts";
-import type { AccountAllowance } from "./policy.ts";
-import { AccountAutoRoutingError, selectAutoAccount } from "./selectAutoAccount.ts";
+import { observeAntigravityAccount } from "./antigravityEvidence.ts";
+import { recordReactiveAccountLimit } from "./reactiveAccountLimits.ts";
+import { registerFamilyAdapter, type AccountObservation } from "./accountObservation.ts";
+import type { AccountAllowance, FamilyRoutingTraits, ObservedPaidSafety } from "./policy.ts";
+import { makeRoutingPolicyStore } from "./routingPolicyStore.ts";
+import {
+  AccountAutoRoutingError,
+  selectAutoAccount,
+  type SelectAutoAccountInput,
+} from "./selectAutoAccount.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const projectId = ProjectId.make("auto-project");
@@ -64,46 +76,69 @@ const fast = (id: string, allowance: AccountAllowance | undefined): Candidate =>
 /** A candidate whose native probe never answers within the test. */
 const lagging = (id: string): Candidate => ({ id, observe: Effect.never });
 
-const providerFor = (instanceId: ProviderInstanceId): ServerProvider => ({
+const providerFor = (instanceId: ProviderInstanceId, family = driver): ServerProvider => ({
   instanceId,
-  driver,
+  driver: family,
   status: "ready",
   enabled: true,
   installed: true,
-  auth: { status: "authenticated" },
+  auth: {
+    status: "authenticated",
+    ...(family === "antigravity" ? { type: "oauth-personal" } : {}),
+  },
   checkedAt: "2026-06-10T00:00:00.000Z",
   version: "1.0.0",
-  models: [],
+  models: observation("synthetic", eligible).models,
   slashCommands: [],
   skills: [],
 });
 
-const makeInstance = (candidate: Candidate): ProviderInstance => {
+const makeInstance = (
+  candidate: Candidate,
+  family: ProviderDriverKind,
+  traits?: FamilyRoutingTraits,
+): ProviderInstance => {
   const instanceId = ProviderInstanceId.make(candidate.id);
   const instance: ProviderInstance = {
     instanceId,
-    driverKind: driver,
-    continuationIdentity: { driverKind: driver, continuationKey: `codex:${candidate.id}` },
+    driverKind: family,
+    continuationIdentity: { driverKind: family, continuationKey: `${family}:${candidate.id}` },
     displayName: undefined,
     enabled: true,
     snapshot: {
-      getSnapshot: Effect.succeed(providerFor(instanceId)),
-      refresh: Effect.succeed(providerFor(instanceId)),
+      getSnapshot: Effect.succeed(providerFor(instanceId, family)),
+      refresh: Effect.succeed(providerFor(instanceId, family)),
       streamChanges: Stream.empty,
       applyUsageLimits: () => Effect.void,
     } as unknown as ProviderInstance["snapshot"],
     orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
     textGeneration: {} as ProviderInstance["textGeneration"],
   };
-  registerAccountObserver(instance.orchestrationAdapter, () => candidate.observe);
+  registerFamilyAdapter(instance.orchestrationAdapter, {
+    driverKind: family,
+    ...traits,
+    observe: () => candidate.observe,
+  });
   return instance;
 };
 
-const run = (candidates: ReadonlyArray<Candidate>) => {
-  const instances = candidates.map(makeInstance);
+const run = (
+  candidates: ReadonlyArray<Candidate>,
+  options?: Pick<SelectAutoAccountInput, "preferredInstanceId"> & {
+    readonly routingPolicyStore?: ReturnType<typeof makeRoutingPolicyStore>;
+  },
+  family = driver,
+  traits?: FamilyRoutingTraits,
+) => {
+  const instances = candidates.map((candidate) => makeInstance(candidate, family, traits));
   const [representative] = instances;
   const layer = Layer.mergeAll(
     Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+      ...(options?.routingPolicyStore === undefined
+        ? {}
+        : {
+            accountRoutingPolicyStore: options.routingPolicyStore,
+          }),
       getInstance: (id) => Effect.succeed(instances.find((instance) => instance.instanceId === id)),
       getCatalogSource: (id) => instances.find((instance) => instance.instanceId === id),
       listInstances: Effect.succeed(instances),
@@ -113,7 +148,7 @@ const run = (candidates: ReadonlyArray<Candidate>) => {
     }),
     ServerSettings.layerTest({
       providerInstances: Object.fromEntries(
-        candidates.map(({ id }) => [id, { driver: "codex", enabled: true }]),
+        candidates.map(({ id }) => [id, { driver: family, enabled: true }]),
       ),
     }),
     Layer.mock(ProjectStore.ProjectStoreV2)({
@@ -133,8 +168,77 @@ const run = (candidates: ReadonlyArray<Candidate>) => {
     projectId,
     modelSelection: { instanceId: representative!.instanceId, model },
     runtimeMode: "full-access",
+    ...(options?.preferredInstanceId === undefined
+      ? {}
+      : { preferredInstanceId: options.preferredInstanceId }),
   }).pipe(Effect.provide(layer));
 };
+
+it.effect("launches a deterministic representative of a single verified account", () =>
+  Effect.gen(function* () {
+    const alias = ProviderInstanceId.make("codex_malcolm_codex");
+    const members = [alias, ProviderInstanceId.make("codex")].map((id) => ({
+      id,
+      observe: Effect.succeed(observation("synthetic-logical-account", eligible)),
+    }));
+    const standard = yield* run(members);
+    assert.equal(standard.binding.instanceId, "codex");
+    const preferred = yield* run(members, { preferredInstanceId: alias });
+    assert.deepEqual(preferred.binding, { ...standard.binding, instanceId: alias });
+  }),
+);
+
+it.effect("reads the policy clock after an in-flight probe crosses expiry", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* routingMigration;
+    const store = makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
+    const ruleAccount = accountIdentityDigest("codex", "codex_z-identity");
+    yield* store.save(
+      {
+        schemaVersion: 1,
+        family: driver,
+        agentPins: "honor",
+        exclude: [],
+        rules: [
+          {
+            id: "short-rule",
+            label: "Synthetic short rule",
+            enabled: true,
+            expiresAt: DateTime.formatIso(DateTime.makeUnsafe(5_000)),
+            phases: [
+              {
+                id: "prefer-z",
+                accounts: [ruleAccount],
+                strategy: "ordered",
+                drainTo: "normal",
+                until: "allHitWeeklyZero",
+                whenStalled: "wait",
+              },
+            ],
+            onComplete: "hold",
+          },
+        ],
+      },
+      0,
+      0,
+    );
+    const a = fast("codex_a", eligible);
+    const z = fast("codex_z", eligible);
+    const active = yield* run([a, z], { routingPolicyStore: store });
+    assert.equal(active.binding.instanceId, "codex_z");
+
+    const pending = yield* Deferred.make<void>();
+    const launch = yield* run(
+      [a, { ...z, observe: Deferred.await(pending).pipe(Effect.andThen(z.observe)) }],
+      { routingPolicyStore: store },
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    yield* TestClock.adjust("5 seconds");
+    yield* Deferred.succeed(pending, undefined);
+    assert.equal((yield* Fiber.join(launch)).binding.instanceId, "codex_a");
+    assert.equal((yield* store.read(driver, 5_000))?.policy.epoch, 2);
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
 
 const isRoutingError = Schema.is(AccountAutoRoutingError);
 
@@ -242,3 +346,202 @@ describe("selectAutoAccount deadline", () => {
     }),
   );
 });
+
+const orderedPhase = (accounts: ReadonlyArray<string>) =>
+  ({
+    id: "first",
+    accounts,
+    strategy: "ordered",
+    drainTo: "zero",
+    until: "allHitWeeklyZero",
+    whenStalled: "wait",
+  }) as const;
+const orderedRule = (accounts: ReadonlyArray<string>) =>
+  ({
+    id: "ordered",
+    label: "Synthetic ordered rule",
+    enabled: true,
+    phases: [orderedPhase(accounts)],
+    onComplete: "hold",
+  }) as const;
+
+it.effect(
+  "routes fleet Claude by attested identity, skips reactive blocks, and expires the attestation",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* routingMigration;
+      const store = makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
+      const family = ProviderDriverKind.make("claudeAgent");
+      const traits = { requiresPaidSafety: true, allowUnknownInRules: true };
+      const fleetKey = accountIdentityDigest(family, "fleet-identity");
+      const standardKey = accountIdentityDigest(family, "standard-identity");
+      const attestation = {
+        accountKey: fleetKey,
+        paidSafety: "owner_attested_off",
+        issuedAt: DateTime.formatIso(DateTime.makeUnsafe(0)),
+        expiresAt: DateTime.formatIso(DateTime.makeUnsafe(12_000)),
+      } as const;
+      const policy = {
+        schemaVersion: 1,
+        family,
+        agentPins: "honor",
+        exclude: [],
+        rules: [orderedRule([fleetKey, standardKey])],
+        billingSafetyAttestations: [attestation],
+      } as const;
+      yield* store.save(policy, 0, 0);
+      assert.isTrue(yield* store.hasClaudeBillingAttestation(fleetKey));
+      assert.isFalse(yield* store.hasClaudeBillingAttestation(standardKey));
+      assert.deepEqual((yield* store.read(family, 0))?.policy.billingSafetyAttestations, [
+        attestation,
+      ]);
+      const excessive = {
+        ...policy,
+        billingSafetyAttestations: [
+          { ...attestation, expiresAt: DateTime.formatIso(DateTime.makeUnsafe(31 * DAY_MS)) },
+        ],
+      };
+      assert.equal(
+        (yield* store.save(excessive, 1, 0).pipe(Effect.flip))._tag,
+        "InvalidRoutingPolicy",
+      );
+
+      const candidate = (
+        id: string,
+        identity: string,
+        allowance: AccountAllowance,
+        billingSafety: ObservedPaidSafety,
+      ): Candidate => ({
+        id,
+        observe: Effect.succeed({
+          ...observation(identity, allowance),
+          billingSafety: () => billingSafety,
+        }),
+      });
+      const standard = candidate("claude_standard", "standard-identity", eligible, {
+        status: "verified_off",
+      });
+      const fleet = candidate(
+        "claude_fleet",
+        "fleet-identity",
+        { status: "unknown" },
+        {
+          status: "unknown",
+          attestationAllowed: true,
+        },
+      );
+      const select = (candidates: ReadonlyArray<Candidate>) =>
+        run(candidates, { routingPolicyStore: store }, family, traits);
+      assert.equal((yield* select([standard, fleet])).binding.instanceId, fleet.id);
+      recordReactiveAccountLimit(family, fleetKey, 5_000, 0);
+      // A duplicate alias sees the same rejection and cannot win a zero-drain phase.
+      assert.equal(
+        (yield* select([standard, fleet, { ...fleet, id: "claude_alias" }])).binding.instanceId,
+        standard.id,
+      );
+      yield* TestClock.adjust("5 seconds");
+      assert.equal((yield* select([standard, fleet])).binding.instanceId, fleet.id);
+      for (const unsafe of [
+        candidate("claude_on", "fleet-identity", eligible, { status: "on" }),
+        candidate("claude_unknown", "fleet-identity", eligible, {
+          status: "unknown",
+          attestationAllowed: false,
+        }),
+        { id: "claude_unverified", observe: Effect.undefined },
+        candidate("claude_other", "different-identity", eligible, {
+          status: "unknown",
+          attestationAllowed: true,
+        }),
+      ]) {
+        const error = yield* fail(select([unsafe]));
+        assert.equal(error.code, "no_verified_account");
+      }
+      const onAlias = candidate("claude_paid_alias", "fleet-identity", eligible, { status: "on" });
+      assert.equal((yield* select([standard, fleet, onAlias])).binding.instanceId, standard.id);
+
+      // The third provider needs no inventory entry outside its live registry configuration.
+      const third = candidate("claude_third", "third-identity", eligible, {
+        status: "verified_off",
+      });
+      yield* store.save(
+        {
+          ...policy,
+          rules: [
+            orderedRule([accountIdentityDigest(family, "third-identity"), fleetKey, standardKey]),
+          ],
+        },
+        1,
+        5_000,
+      );
+      assert.equal((yield* select([standard, fleet, third])).binding.instanceId, third.id);
+
+      yield* TestClock.adjust("7 seconds");
+      assert.isFalse(yield* store.hasClaudeBillingAttestation(fleetKey));
+      const expired = yield* fail(select([fleet]));
+      assert.equal(expired.code, "no_verified_account");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect(
+  "discovers Antigravity OAuth profiles, excludes and deduplicates them, and honors phase order",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* routingMigration;
+      const store = makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
+      const family = ProviderDriverKind.make("antigravity");
+      const fixture = (
+        id: string,
+        physicalPath: string,
+        auth?: ServerProvider["auth"],
+      ): Candidate => ({
+        id,
+        observe: observeAntigravityAccount(`/profiles/${id}`, {
+          ...providerFor(ProviderInstanceId.make(id), family),
+          ...(auth === undefined ? {} : { auth }),
+        }).pipe(
+          Effect.provide(
+            FileSystem.layerNoop({
+              realPath: () => Effect.succeed(physicalPath),
+              stat: () => Effect.succeed({ type: "Directory" } as FileSystem.File.Info),
+            }),
+          ),
+        ),
+      });
+      const primary = fixture("antigravity_a", "/profiles/shared");
+      const duplicate = fixture("antigravity_b", "/profiles/shared");
+      const ordered = fixture("antigravity_z", "/profiles/ordered");
+      const excluded = fixture("antigravity_excluded", "/profiles/excluded");
+      const signedOut = fixture("antigravity_signed_out", "/profiles/signed-out", {
+        status: "unauthenticated",
+      });
+      const apiKey = fixture("antigravity_api_key", "/profiles/api", {
+        status: "authenticated",
+        type: "gemini-api-key",
+      });
+      const sharedKey = accountIdentityDigest(family, "/profiles/shared");
+      const orderedKey = accountIdentityDigest(family, "/profiles/ordered");
+      const excludedKey = accountIdentityDigest(family, "/profiles/excluded");
+      const edit = {
+        schemaVersion: 1,
+        family,
+        agentPins: "honor",
+        exclude: [excludedKey],
+        rules: [orderedRule([orderedKey, sharedKey])],
+      } as const;
+      yield* store.save(edit, 0, 0);
+      const select = (candidates: ReadonlyArray<Candidate>) =>
+        run(candidates, { routingPolicyStore: store }, family, { allowUnknownInRules: true });
+      assert.equal(
+        (yield* select([primary, duplicate, ordered, excluded])).binding.instanceId,
+        ordered.id,
+      );
+      assert.deepEqual((yield* select([duplicate, primary, excluded])).binding, {
+        instanceId: primary.id,
+        digest: sharedKey,
+      });
+      const unavailable = yield* fail(select([excluded, signedOut, apiKey]));
+      assert.equal(unavailable.code, "no_verified_account");
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);

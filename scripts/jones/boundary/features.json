@@ -13,6 +13,19 @@
       "scope": "Removes the Command+1..9 thread-jump feature and Command-hold hotkey hint badges on sidebar thread and draft rows, stops terminal/composer from yielding thread.jump.* chords to the sidebar, hides thread.jump.* from Settings -> Keybindings and Settings Search, and disables hardware-keyboard thread-jump registration on mobile and mobile-nitro thread lists while keeping contracts, keybindings.json decoding, adjacent thread traversal, and numbered pickers (Command Palette, SSH host suggestions) intact."
     },
     {
+      "id": "account-routing-claude-antigravity",
+      "tests": [
+        "apps/server/src/jones/accountRouting/claudeEvidence.test.ts",
+        "apps/server/src/jones/accountRouting/policy.test.ts",
+        "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts",
+        "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
+        "apps/server/src/provider/ClaudeCapabilitiesProbe.test.ts",
+        "apps/server/src/provider/Drivers/AntigravityDriver.test.ts"
+      ],
+      "scope": "Separates Claude identity, billing safety and allowance. The configured fleet launcher and its local receiver bind an owner-attested token identity to native account metadata. The policy store rechecks account-bound 30-day billing attestations before a Claude prompt. Native usage rejection temporarily blocks all aliases of the selected account. The Antigravity driver registers isolated signed-in OAuth profiles with unknown allowance and the ACP adapter rechecks the profile at startup. The shared registry and provider adapters expose the hooks into Jones-owned routing."
+    },
+    {
       "id": "ingress-provenance-guard-holds",
       "tests": [
         "packages/contracts/src/jones/ingressProvenance.test.ts",
@@ -48,10 +61,12 @@
         "apps/web/src/jones/popoutThreads/popoutSlots.test.ts",
         "apps/web/src/jones/popoutThreads/popoutThreadMenu.test.ts",
         "apps/web/src/jones/popoutThreads/windowedDockLayout.test.ts",
+        "apps/web/src/jones/popoutThreads/threadPaneDrop.test.ts",
         "apps/web/src/jones/popoutThreads/popoutSlotStore.browser.test.ts",
-        "apps/web/src/jones/popoutThreads/PopoutThreads.browser.test.tsx"
+        "apps/web/src/jones/popoutThreads/PopoutThreads.browser.test.tsx",
+        "apps/web/src/jones/popoutThreads/threadPaneDrop.browser.test.tsx"
       ],
-      "scope": "Up to two threads pop out beside the main chat, one per slot (left and right), kept in browser-local storage as tagged thread slots with no contract change; a corrupt or unknown saved slot empties that slot alone. Focus Mode shows them in its gutters, where the inline right panel takes the right gutter and the right pop-out is unmounted, not hidden, while the slot and its composer draft stay. Outside Focus Mode a docked column opens beside the chat only when the sidebar and a usable chat column still fit, with Left and Right switcher pills, and the right panel turns into a sheet when the dock leaves it too little room. A pop-out whose thread is the main chat's is parked without a second composer. Each pane is an embedded chat that never hosts the main chat's right panel; its diff and shell requests open the thread in the main view. Entry points are the thread context menus and the command palette."
+      "scope": "Up to two threads pop out beside the main chat, one per slot (left and right), kept in browser-local storage as tagged thread slots with no contract change; a corrupt or unknown saved slot empties that slot alone. Focus Mode shows them in its gutters, where the inline right panel takes the right gutter and the right pop-out is unmounted, not hidden, while the slot and its composer draft stay. Outside Focus Mode a docked column opens beside the chat only when the sidebar and a usable chat column still fit, with Left and Right switcher pills, and the right panel turns into a sheet when the dock leaves it too little room. A pop-out whose thread is the main chat's is parked without a second composer. Each pane is an embedded chat that never hosts the main chat's right panel; its diff and shell requests open the thread in the main view. Entry points are the thread context menus and the command palette. A thread dragged out of a sidebar also reaches a pane through the existing thread-context drop protocol, unchanged and with the composers and the question footer keeping every drop that lands on them: an empty Focus Mode gutter opens it, an occupied pop-out's header or transcript swaps it in, and the main chat's transcript (not the margins beside its centered composer, not drafts, Settings overlays or side chats) navigates the main route to it; the first thread of a multiple drag is used, no thread ever lands in two places, and the right panel is never a target. One document-level marker, set while a thread drag is in flight, lets styles outline empty gutters and make the composer overlay catch the pointer so its margins take no drop."
     },
     {
       "id": "first-party-dispatcher",
@@ -161,9 +176,14 @@
     {
       "id": "account-auto-routing",
       "tests": [
+        "apps/server/scripts/jones/currentFixtures.test.ts",
         "apps/server/src/jones/accountRouting/policy.test.ts",
         "apps/server/src/jones/accountRouting/launchIngress.test.ts",
         "apps/server/src/jones/accountRouting/accountBindingStore.test.ts",
+        "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
         "apps/server/src/provider/CodexProvider.test.ts",
         "apps/server/src/provider/ClaudeCapabilitiesProbe.test.ts",
@@ -603,6 +623,11 @@
         "scripts/jones/ci/browser-gates.node-test.mjs"
       ],
       "scope": "Browser test setup retains the first failed discovery of the loopback fixture descriptor per page and folds its identical repeats. Other discovery failures and application logging remain visible. Production discovery and retry behavior stay intact."
+    },
+    {
+      "id": "html-preview-navigation",
+      "tests": ["apps/server/src/htmlRender/HtmlRender.test.ts"],
+      "scope": "The sandboxed server browser gate checks that the requested HTML still renders while local HTTP and UDP access stays blocked. Navigation cancellation and deadline diagnostics are a shared-file edit because they depend on the existing CDP request and capture lifecycle."
     },
     {
       "id": "word-ci-trace",

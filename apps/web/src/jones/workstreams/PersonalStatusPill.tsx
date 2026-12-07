@@ -1,6 +1,9 @@
-import { useRef, type Ref } from "react";
+import { T, useGT } from "gt-react";
+import { useRef, type MouseEvent, type Ref } from "react";
+import { PinIcon } from "lucide-react";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
+import { DOUBLE_CLICK_WINDOW_MS } from "../useTimedClick";
 import type { PersonalThreadSummary } from "./personalPresentation";
 import type { PersonalStatusFilter } from "./personalStatusFilter";
 
@@ -9,26 +12,34 @@ const statuses = [
     status: "working",
     name: "Working",
     count: "running",
-    color: "text-info-foreground",
-    selected: "bg-info-foreground/15",
+    dot: "bg-info-foreground",
+    activeText: "text-info-foreground",
+    selectedSegment: "bg-info-foreground/15",
+    pillTone: "bg-info-foreground/12 ring-info-foreground/35",
   },
   {
     status: "input",
     name: "Needs input",
     count: "attention",
-    color: "text-waiting",
-    selected: "bg-waiting/15",
+    dot: "bg-waiting",
+    activeText: "text-waiting",
+    selectedSegment: "bg-waiting/15",
+    pillTone: "bg-waiting/12 ring-waiting/35",
   },
   {
     status: "done",
     name: "Done",
     count: "done",
-    color: "text-success-foreground",
-    selected: "bg-success-foreground/15",
+    dot: "bg-success-foreground",
+    activeText: "text-success-foreground",
+    selectedSegment: "bg-success-foreground/15",
+    pillTone: "bg-success-foreground/12 ring-success-foreground/35",
   },
 ] as const;
+
 const filterSpacing = "var(--jones-board-filter-spacing-factor, var(--personal-status-spacing, 1))";
-const filterPadding = `calc(6px * ${filterSpacing})`;
+const segmentPadding = `calc(5px * ${filterSpacing})`;
+const dotGap = `calc(3px * ${filterSpacing})`;
 
 export function observePersonalStatusSpacing(
   pill: HTMLElement,
@@ -61,15 +72,17 @@ export function observePersonalStatusSpacing(
 }
 
 /**
- * Status counters that double as filters, shared by each Workstream header and
- * the Workstreams header. Click selects or clears a status; a second click on
- * the same status within 250 ms excludes it.
+ * Status counters that double as filters, shared by the Workstreams header and
+ * optional per-Workstream headers. Click selects or clears a status (or resets
+ * from hide-working / pinned); double-click anywhere within 250 ms hides
+ * working threads; triple-click anywhere filters to pinned threads only.
  */
 export function PersonalStatusPill({
   summary,
   statusFilter = null,
   onStatusFilterChange,
   onInteract,
+  surface = "group",
   ref,
 }: {
   summary: Pick<PersonalThreadSummary, "running" | "attention" | "done">;
@@ -77,20 +90,70 @@ export function PersonalStatusPill({
   onStatusFilterChange?: (filter: PersonalStatusFilter | null) => void;
   // Lets a host discard state that a counter click supersedes, such as a pending title-click undo.
   onInteract?: () => void;
+  surface?: "header" | "group";
   ref?: Ref<HTMLSpanElement>;
 }) {
-  const pointerSequence = useRef<{ status: string; at: number; consumed: boolean } | null>(null);
+  const gt = useGT();
+  const pointerSequence = useRef<{ at: number; count: number } | null>(null);
+  const effectiveFilter = statusFilter === "all" ? null : statusFilter;
+  const isPinned = effectiveFilter === "pinned";
+  const isExcludedMode =
+    effectiveFilter === "hide-working" ||
+    effectiveFilter === "hide-input" ||
+    effectiveFilter === "hide-done";
+  const positiveEntry = statuses.find((entry) => entry.status === effectiveFilter);
+  const idleTone =
+    surface === "header"
+      ? "bg-muted/40 ring-sidebar-foreground/12 hover:bg-muted/60 hover:ring-sidebar-foreground/20"
+      : "ring-sidebar-foreground/10 hover:ring-sidebar-foreground/20";
+  const pillToneClass = isPinned
+    ? "bg-warning/15 ring-warning/40"
+    : isExcludedMode
+      ? "bg-muted/60 ring-foreground/35"
+      : positiveEntry
+        ? positiveEntry.pillTone
+        : idleTone;
+
+  const handleTimedAction = (event: MouseEvent<HTMLElement>, onSingle: () => void) => {
+    event.stopPropagation();
+    onInteract?.();
+    if (!onStatusFilterChange) return;
+    if (event.detail === 0) {
+      pointerSequence.current = null;
+      onSingle();
+      return;
+    }
+    const previous = pointerSequence.current;
+    const rapid =
+      previous !== null &&
+      event.timeStamp >= previous.at &&
+      event.timeStamp - previous.at <= DOUBLE_CLICK_WINDOW_MS;
+    const count = rapid ? previous.count + 1 : 1;
+    pointerSequence.current = { at: event.timeStamp, count };
+    if (count === 1) onSingle();
+    else if (count === 2) onStatusFilterChange("hide-working");
+    else if (count === 3) onStatusFilterChange("pinned");
+  };
+
   return (
     <span
       ref={ref}
       data-workstream-header-control
       data-personal-status-pill
+      data-personal-status-surface={surface}
       style={{
-        gap: `calc(var(--jones-board-filter-gap, 2px) * ${filterSpacing})`,
-        backgroundColor:
-          "color-mix(in oklab, var(--color-muted) var(--jones-pill-bg, 30%), transparent)",
+        gap: `calc(var(--jones-board-filter-gap, 1px) * ${filterSpacing})`,
+        ...(surface === "group" && effectiveFilter === null
+          ? {
+              backgroundColor:
+                "color-mix(in oklab, var(--color-muted) var(--jones-pill-bg, 30%), transparent)",
+            }
+          : {}),
       }}
-      className="pointer-events-auto relative inline-flex h-6 cursor-default shrink-0 items-center rounded-full px-1 text-xs font-medium tabular-nums [-webkit-app-region:no-drag]"
+      className={cn(
+        "pointer-events-auto relative inline-flex h-6 cursor-default shrink-0 items-center rounded-full px-1 text-xs font-medium tabular-nums ring-1 ring-inset [-webkit-app-region:no-drag]",
+        pillToneClass,
+      )}
       draggable={false}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => event.stopPropagation()}
@@ -100,66 +163,101 @@ export function PersonalStatusPill({
         event.stopPropagation();
       }}
     >
-      {statuses.map(({ status, name: statusName, count, color, selected }, index) => {
-        const excluded = statusFilter === `hide-${status}`;
-        const active = statusFilter === status;
-        const state = active
-          ? "selected"
-          : excluded
-            ? "excluded"
-            : statusFilter === null
-              ? "using global status filter"
-              : "not selected";
-        return (
-          <span key={status} className="contents">
-            {index > 0 ? (
-              <span aria-hidden className="text-sidebar-muted-foreground/60">
-                ·
-              </span>
-            ) : null}
-            {onStatusFilterChange ? (
-              <button
-                type="button"
-                aria-label={`${statusName}: ${summary[count]}, ${state}. Click to ${active ? "use global status filter" : "show only " + statusName.toLowerCase()}; double-click within 250 ms to exclude ${statusName.toLowerCase()}.`}
-                aria-pressed={active || excluded}
-                className={cn(
-                  "shrink-0 cursor-pointer rounded-sm outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                  color,
-                  active && selected,
-                  excluded && "line-through decoration-2",
-                )}
-                style={{ paddingInline: filterPadding }}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onInteract?.();
-                  if (event.detail === 0) {
-                    pointerSequence.current = null;
-                    onStatusFilterChange(active ? null : status);
-                    return;
-                  }
-                  const previous = pointerSequence.current;
-                  const rapid =
-                    previous !== null &&
-                    previous.status === status &&
-                    event.timeStamp - previous.at <= 250;
-                  pointerSequence.current = { status, at: event.timeStamp, consumed: rapid };
-                  if (!rapid) onStatusFilterChange(active ? null : status);
-                  else if (!previous.consumed) onStatusFilterChange(`hide-${status}`);
-                }}
-              >
-                {summary[count]}
-              </button>
-            ) : (
-              <span
-                className={cn("shrink-0 cursor-default rounded-sm", color)}
-                style={{ paddingInline: filterPadding }}
-              >
-                {summary[count]}
-              </span>
-            )}
+      {isPinned ? (
+        onStatusFilterChange ? (
+          <button
+            type="button"
+            aria-label={gt`Pinned threads only. Click to use global status filter; double-click within ${DOUBLE_CLICK_WINDOW_MS} ms to hide working threads; triple-click for pinned only.`}
+            aria-pressed="true"
+            className="inline-flex h-4.5 shrink-0 cursor-pointer items-center gap-1 rounded-full px-1.5 font-semibold text-warning-foreground outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            onClick={(event) => handleTimedAction(event, () => onStatusFilterChange(null))}
+          >
+            <PinIcon aria-hidden="true" className="size-3 shrink-0" />
+            <span>
+              <T>Pinned</T>
+            </span>
+          </button>
+        ) : (
+          <span className="inline-flex h-4.5 shrink-0 cursor-default items-center gap-1 rounded-full px-1.5 font-semibold text-warning-foreground">
+            <PinIcon aria-hidden="true" className="size-3 shrink-0" />
+            <span>
+              <T>Pinned</T>
+            </span>
           </span>
-        );
-      })}
+        )
+      ) : (
+        statuses.map(({ status, name: statusName, count, dot, activeText, selectedSegment }) => {
+          const countValue = summary[count];
+          const excluded = effectiveFilter === `hide-${status}`;
+          const active = effectiveFilter === status;
+          const dimmed = Boolean(positiveEntry && !active);
+          const state = active
+            ? "selected"
+            : excluded
+              ? "excluded"
+              : effectiveFilter === null
+                ? "using global status filter"
+                : "not selected";
+          const actionText =
+            active || isExcludedMode
+              ? "use global status filter"
+              : `show only ${statusName.toLowerCase()}`;
+          const segmentLabel = gt`${statusName}: ${countValue}, ${state}. Click to ${actionText}; double-click within ${DOUBLE_CLICK_WINDOW_MS} ms to hide working threads; triple-click for pinned only.`;
+          const content = (
+            <>
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  dot,
+                  countValue === 0 && !active && "opacity-45",
+                  excluded && "opacity-40",
+                )}
+              />
+              <span className={cn(excluded && "line-through decoration-2")}>{countValue}</span>
+            </>
+          );
+          const segmentClass = cn(
+            "inline-flex h-4.5 shrink-0 items-center rounded-full leading-none transition-colors",
+            active
+              ? cn(selectedSegment, activeText, "font-semibold")
+              : countValue > 0
+                ? "text-sidebar-foreground/90"
+                : "text-sidebar-muted-foreground/50",
+            dimmed && "opacity-45 hover:opacity-85",
+            excluded && "opacity-60",
+          );
+          return onStatusFilterChange ? (
+            <button
+              key={status}
+              type="button"
+              aria-label={segmentLabel}
+              aria-pressed={active || excluded}
+              className={cn(
+                segmentClass,
+                "cursor-pointer outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                !active && "hover:bg-sidebar-foreground/[0.06]",
+              )}
+              style={{ paddingInline: segmentPadding, gap: dotGap }}
+              onClick={(event) =>
+                handleTimedAction(event, () =>
+                  onStatusFilterChange(active || isExcludedMode ? null : status),
+                )
+              }
+            >
+              {content}
+            </button>
+          ) : (
+            <span
+              key={status}
+              className={cn(segmentClass, "cursor-default")}
+              style={{ paddingInline: segmentPadding, gap: dotGap }}
+            >
+              {content}
+            </span>
+          );
+        })
+      )}
     </span>
   );
 }

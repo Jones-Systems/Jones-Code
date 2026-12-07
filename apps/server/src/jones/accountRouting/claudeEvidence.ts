@@ -30,8 +30,13 @@ import {
   claudeAllowance,
   currentObservation,
   isReportedUsagePercent,
+  withRoutingEvidence,
   type AllowanceWindow,
+  type AccountAllowance,
+  type ObservedPaidSafety,
 } from "./policy.ts";
+
+import { claudeFleetLauncherAlias, readClaudeFleetIdentity } from "./claudeFleetIdentity.ts";
 
 const SUBSCRIPTION_TYPES = new Set([
   "pro",
@@ -87,9 +92,14 @@ const ALTERNATE_CREDENTIALS = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "ANTHROPIC_CUSTOM_HEADERS",
+  "ANTHROPIC_PROFILE",
+  "ANTHROPIC_FEDERATION_RULE_ID",
+  "ANTHROPIC_ORGANIZATION_ID",
   "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CODE_OAUTH_TOKEN_FILE",
   "CLAUDE_CODE_OAUTH_TOKEN_FD",
+  "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+  "CCR_OAUTH_TOKEN_FILE",
   "CLAUDE_CONFIG_DIR",
   "ANTHROPIC_MODEL",
   "ANTHROPIC_DEFAULT_HAIKU_MODEL",
@@ -100,6 +110,8 @@ const ALTERNATE_PROVIDERS = [
   "CLAUDE_CODE_USE_BEDROCK",
   "CLAUDE_CODE_USE_VERTEX",
   "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+  "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
 ];
 
 function hasAlternateRoute(
@@ -211,35 +223,55 @@ const decodeClaudeAccountMetadata = Schema.decodeUnknownEffect(
   ),
 );
 
-export const readClaudeAutoIdentity = Effect.fn("AccountRouting.readClaudeAutoIdentity")(function* (
-  configPath: string,
-  account?: Pick<ClaudeSubscriptionAccount, "email" | "organization">,
+const readClaudeAccountMetadata = Effect.fn("AccountRouting.readClaudeAccountMetadata")(function* (
+  path: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  return yield* fs.readFileString(configPath).pipe(
+  return yield* fs.readFileString(path).pipe(
     Effect.flatMap(decodeClaudeAccountMetadata),
-    Effect.map(({ oauthAccount }) => {
-      const identity = claudeAutoAccountIdentity(
-        oauthAccount.organizationUuid,
-        oauthAccount.emailAddress,
-        oauthAccount.organizationName,
-      );
-      // SDK AccountInfo.organization is the native organization name. The CLI
-      // does not report its UUID here, so same-email, same-name orgs cannot be
-      // distinguished by native evidence alone. Bind the local UUID as well.
-      return account === undefined ||
-        identity ===
-          claudeAutoAccountIdentity(
-            oauthAccount.organizationUuid,
-            account.email,
-            account.organization,
-          )
-        ? identity
-        : undefined;
-    }),
+    Effect.map(({ oauthAccount }) => oauthAccount),
     Effect.orElseSucceed(() => undefined),
   );
 });
+
+export const verifyClaudeAutoIdentity = Effect.fn("AccountRouting.verifyClaudeAutoIdentity")(
+  function* (input: {
+    readonly accountConfigPath: string;
+    readonly configDir: string;
+    readonly binaryPath: string;
+    readonly environment: NodeJS.ProcessEnv;
+    readonly account: ClaudeSubscriptionAccount;
+  }) {
+    const metadata = yield* readClaudeAccountMetadata(input.accountConfigPath);
+    if (!metadata) return undefined;
+    const { organizationUuid, organizationName, emailAddress } = metadata;
+    const identity = claudeAutoAccountIdentity(organizationUuid, emailAddress, organizationName);
+    if (!identity) return undefined;
+
+    const account = input.account;
+    if (hasClaudeSubscription(account)) {
+      return identity ===
+        claudeAutoAccountIdentity(organizationUuid, account.email, account.organization)
+        ? identity
+        : undefined;
+    }
+    if (claudeFleetLauncherAlias(input.binaryPath) === undefined) return undefined;
+    const token = account.tokenSource?.toLowerCase().replace(/[.\s_-]+/g, "");
+    if (
+      (account.apiProvider !== undefined && account.apiProvider !== "firstParty") ||
+      (account.apiKeySource && account.apiKeySource !== "none") ||
+      (token && !["oauth", "claudeai", "oauthtoken", "claudecodeoauthtoken"].includes(token)) ||
+      (account.subscriptionType &&
+        !SUBSCRIPTION_TYPES.has(account.subscriptionType.toLowerCase().replace(/[\s_-]+/g, ""))) ||
+      (account.email && account.email.trim().toLowerCase() !== emailAddress.trim().toLowerCase()) ||
+      (account.organization && account.organization.trim() !== organizationName.trim())
+    )
+      return undefined;
+    return (yield* readClaudeFleetIdentity({ ...input, email: emailAddress }))
+      ? identity
+      : undefined;
+  },
+);
 
 export function claudeAutoModels(
   catalog: ClaudeModelCatalog,
@@ -332,8 +364,14 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
     const { configDir, accountConfigPath } = yield* resolveClaudeAccountFiles(input);
     const routeSettings = yield* readNativeClaudeRoute({ ...input, configDir });
     if (!routeSettings) return undefined;
-    const priorIdentity = yield* readClaudeAutoIdentity(accountConfigPath);
-    if (!priorIdentity) return undefined;
+    const prior = yield* readClaudeAccountMetadata(accountConfigPath);
+    if (!prior) return undefined;
+    const identityInput = {
+      configDir,
+      accountConfigPath,
+      binaryPath: input.settings.binaryPath,
+      environment: input.environment,
+    };
     const observedAt = yield* Clock.currentTimeMillis;
     const verified = yield* probeClaudeCapabilities(
       input.settings,
@@ -342,14 +380,23 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
       true,
       true,
     ).pipe(Effect.orElseSucceed(() => undefined));
+    if (!verified) return undefined;
+    if (!verified.settingsForRouting?.every((settings) => !hasAlternateSettings(settings)))
+      return undefined;
+    const accountIdentity = yield* verifyClaudeAutoIdentity({
+      ...identityInput,
+      account: verified,
+    });
     if (
-      !verified ||
-      !hasClaudeSubscription(verified) ||
-      !claudePaidFallbackDisabled(verified.usage)
+      accountIdentity === undefined ||
+      accountIdentity !==
+        claudeAutoAccountIdentity(
+          prior.organizationUuid,
+          prior.emailAddress,
+          prior.organizationName,
+        )
     )
       return undefined;
-    const accountIdentity = yield* readClaudeAutoIdentity(accountConfigPath, verified);
-    if (accountIdentity !== priorIdentity) return undefined;
     const { effortCapSources: managedCaps, ...uncapped } = verified;
     const draft = yield* checkClaudeProviderStatus(
       input.settings,
@@ -364,6 +411,11 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
     });
     return {
       accountIdentity,
+      billingSafety: (now: number): ObservedPaidSafety =>
+        currentObservation(observedAt, now) &&
+        currentObservation(Date.parse(verified.usageCheckedAt ?? ""), now)
+          ? claudeObservedPaidSafety(verified.usage)
+          : { status: "unknown", attestationAllowed: false },
       models: claudeAutoModels(input.catalog, draft.models, {
         ...verified,
         effortCapSources: [...(launchCaps ?? []), ...(managedCaps ?? [])],
@@ -374,17 +426,30 @@ export const observeClaudeNativeAccount = Effect.fn("AccountRouting.observeClaud
   },
 );
 
-export function claudePaidFallbackDisabled(usage: ClaudeCapabilitiesProbe["usage"]): boolean {
-  if (usage?.rate_limits_available !== true || !usage.rate_limits) return false;
-  const limits = usage.rate_limits as typeof usage.rate_limits & { readonly spend?: unknown };
-  const spend = asSettings(limits.spend);
-  const extraUsageDisabled = limits.extra_usage?.is_enabled === false;
-  const spendDisabled = spend._tag === "Some" && spend.value.enabled === false;
-  return (
-    (extraUsageDisabled || spendDisabled) &&
-    (limits.extra_usage == null || extraUsageDisabled) &&
-    (limits.spend == null || spendDisabled)
-  );
+export function claudeObservedPaidSafety(
+  usage: ClaudeCapabilitiesProbe["usage"],
+): ObservedPaidSafety {
+  const limits = usage?.rate_limits as
+    | (NonNullable<NonNullable<ClaudeCapabilitiesProbe["usage"]>["rate_limits"]> & {
+        readonly spend?: unknown;
+      })
+    | null
+    | undefined;
+  const spend = asSettings(limits?.spend);
+  const extra = limits?.extra_usage?.is_enabled;
+  const spending = spend._tag === "Some" ? spend.value.enabled : undefined;
+  if (extra === true || spending === true) return { status: "on" };
+  if (
+    usage?.rate_limits_available === true &&
+    (extra === false || spending === false) &&
+    (limits?.extra_usage == null || extra === false) &&
+    (limits?.spend == null || spending === false)
+  )
+    return { status: "verified_off" };
+  return {
+    status: "unknown",
+    attestationAllowed: usage?.rate_limits_available === false && limits === null,
+  };
 }
 
 export function claudeProbeAllowance(
@@ -392,14 +457,12 @@ export function claudeProbeAllowance(
   model: string,
   observedAt: number,
   now: number,
-) {
-  if (!currentObservation(observedAt, now) || !hasClaudeSubscription(capabilities)) {
-    return undefined;
-  }
-  const checkedAt = capabilities.usageCheckedAt ?? "";
-  if (!currentObservation(Date.parse(checkedAt), now)) return undefined;
+): AccountAllowance | undefined {
+  if (!currentObservation(observedAt, now)) return undefined;
+  const checkedAt = Date.parse(capabilities.usageCheckedAt ?? "");
+  if (!currentObservation(checkedAt, now)) return { status: "unknown" };
   const limits = capabilities.usage?.rate_limits;
-  if (!limits || !claudePaidFallbackDisabled(capabilities.usage)) return undefined;
+  if (capabilities.usage?.rate_limits_available !== true || !limits) return { status: "unknown" };
   const modelNames = [model];
   for (const reported of capabilities.models ?? []) {
     if (reported.value === model && reported.resolvedModel) modelNames.push(reported.resolvedModel);
@@ -425,12 +488,17 @@ export function claudeProbeAllowance(
     id === undefined ? undefined : readWindow(value, week),
   );
   const weekly = [overallWeek, ...scopedWindows].filter((window) => window !== undefined);
-  return claudeAllowance({
+  const allowanceInput = {
     session,
     weekly,
     hasOverallWeek: !!overallWeek,
     hasUnreadableWindows: scopedWindows.some((window) => window === undefined),
     now,
+  };
+  return withRoutingEvidence(claudeAllowance(allowanceInput), {
+    observedAt: checkedAt,
+    windows: overallWeek ? [{ ...overallWeek, scope: "weekly" }] : [],
+    zeroAllowance: claudeAllowance({ ...allowanceInput, drainToZero: true }),
   });
 }
 
