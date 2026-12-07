@@ -6,7 +6,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { Button } from "../../components/ui/Button";
 
-interface RecoveryAction {
+export interface RecoveryAction {
   readonly label: string;
   readonly onPress: () => void;
   readonly disabled?: boolean;

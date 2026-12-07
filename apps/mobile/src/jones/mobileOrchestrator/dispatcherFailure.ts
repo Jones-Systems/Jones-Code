@@ -40,6 +40,15 @@ const envelopeMetadata = {
   preamble: Schema.optionalKey(Schema.Literals(["full", "short"])),
   answerReply: Schema.optionalKey(AnswerReplySchema),
 };
+const RetainedDispatcherAttention = Schema.Literals([
+  "needs-input",
+  "unconfirmed",
+  "destination_unreachable",
+  "held",
+  "declined",
+  "unknown",
+  "attach-required",
+]);
 const recovery = Schema.Struct({
   ...identity,
   ...envelopeMetadata,
@@ -50,6 +59,10 @@ const recovery = Schema.Struct({
   // Stored message references are reusable on their owning environment.
   attachments: Schema.optional(Schema.Array(ChatAttachment)),
   runId: Schema.optional(RunId),
+  terminalStatus: Schema.optional(
+    Schema.Literals(["completed", "cancelled", "interrupted", "rolled_back"]),
+  ),
+  attention: Schema.optional(RetainedDispatcherAttention),
   failure: Schema.optional(Schema.Struct({ message: Schema.optional(Schema.String) })),
   routingObserved: Schema.optional(Schema.Literal(true)),
   destinations: Schema.optional(

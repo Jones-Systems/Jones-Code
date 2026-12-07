@@ -112,7 +112,7 @@ describe("mobile preferences state", () => {
   );
 
   it.effect(
-    "reloads dispatcher failure records after concurrent serialized preference updates",
+    "reloads validated notice dismissals and dispatcher recoveries after concurrent preference writes",
     () =>
       Effect.gen(function* () {
         let stored: StoredPreferencesJson | undefined = {
@@ -169,6 +169,12 @@ describe("mobile preferences state", () => {
           attachmentNames: ["snapshot.png"],
           failure: { message: "Queued provider could not start" },
         };
+        const dismissal = {
+          environmentId,
+          threadId: original.threadId,
+          requestId: original.routingRequestId,
+          kind: "failure",
+        } as const;
         const replacement = { environmentId, threadId: ThreadId.make("new-dispatcher") };
         yield* provideStore(
           Effect.gen(function* () {
@@ -182,11 +188,25 @@ describe("mobile preferences state", () => {
                   ],
                 })),
                 store.savePatch({ mobileOrchestratorTarget: replacement }),
+                store.update(() => ({ mobileOrchestratorNoticeDismissals: [dismissal] })),
               ],
               { concurrency: "unbounded" },
             );
           }),
         );
+        stored = {
+          ...stored!,
+          payload: JSON.stringify({
+            ...JSON.parse(stored!.payload),
+            mobileOrchestratorNoticeDismissals: [
+              dismissal,
+              dismissal,
+              { ...dismissal, kind: "finished" },
+              { ...dismissal, requestId: "" },
+              { ...dismissal, environmentId: 0 },
+            ],
+          }),
+        };
         const read = provideStore(
           Effect.flatMap(MobilePreferences.MobilePreferencesStore, (store) => store.load),
         );
@@ -194,6 +214,7 @@ describe("mobile preferences state", () => {
           dispatcherFailoverOrder: order,
           mobileOrchestratorTarget: replacement,
           mobileDispatcherRecoveries: [original],
+          mobileOrchestratorNoticeDismissals: [dismissal],
         });
         yield* provideStore(
           Effect.flatMap(MobilePreferences.MobilePreferencesStore, (store) =>
@@ -204,6 +225,7 @@ describe("mobile preferences state", () => {
           dispatcherFailoverOrder: order,
           mobileOrchestratorTarget: replacement,
           mobileDispatcherRecoveries: [],
+          mobileOrchestratorNoticeDismissals: [dismissal],
         });
       }),
   );

@@ -103,7 +103,10 @@ import { dismissClarificationReply } from "./clarificationReplyStore";
 import { queuedThreadDeliveryStatus } from "../threadConfiguration/outboxDelivery";
 import type { DispatcherRecoveryTarget } from "./dispatcherFailure";
 import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
-import { DispatcherReceipt } from "./DispatcherReceipt";
+import {
+  SwipeableScrollGateProvider,
+  useSwipeableScrollGate,
+} from "../../features/home/thread-swipe-actions";
 import { readObservedDispatcherSlot } from "./dispatcherSync";
 import {
   ORCHESTRATOR_DIRECT_THREAD_ROUTE,
@@ -277,7 +280,9 @@ export function OrchestratorComposer(props: {
   const promptTraits = getPromptControlledTraits(descriptors, text);
   const inFlight = useRef(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [lastSubmitted, setLastSubmitted] = useState<MessageId | null>(null);
+  const [lastSubmitted, setLastSubmitted] = useState<
+    (ScopedThreadRef & { readonly messageId: MessageId }) | null
+  >(null);
   const [dismissedNotices, setDismissedNotices] = useState<ReadonlySet<string>>(() => new Set());
   const threadKey = props.savedTarget
     ? scopedThreadKey(props.savedTarget.environmentId, props.savedTarget.threadId)
@@ -432,7 +437,7 @@ export function OrchestratorComposer(props: {
     } else if (deliveryError?.messageId == null) {
       clearThreadComposerError(key);
     }
-    setLastSubmitted(messageId);
+    setLastSubmitted({ ...dispatcherRef, messageId });
   };
   const send = async () => {
     if (inFlight.current || draftBlocked || voice.blocksSubmission || !canQueue) return;
@@ -500,7 +505,7 @@ export function OrchestratorComposer(props: {
               dispatchMode: "queue",
               createdAt: metadata.createdAt,
             });
-            setLastSubmitted(messageId);
+            setLastSubmitted({ ...dispatcherRef, messageId });
           },
           gt`Could not save the new request.`,
         ),
@@ -529,6 +534,12 @@ export function OrchestratorComposer(props: {
   ) : pending.length > unknown.length ? (
     <Notice message={gt`Waiting to reach the dispatcher.`} />
   ) : null;
+  const latestSubmitted =
+    lastSubmitted &&
+    lastSubmitted.environmentId === dispatcherRef?.environmentId &&
+    lastSubmitted.threadId === dispatcherRef?.threadId
+      ? lastSubmitted.messageId
+      : null;
   const quickOptions = selection && optionsKey ? descriptors.filter(isQuickModelOption) : [];
   const recoveryBlocked = saving || draftBlocked || voice.blocksSubmission || pendingImageCount > 0;
   const dismissNotice = (key: string) =>
@@ -640,6 +651,19 @@ export function OrchestratorComposer(props: {
               {props.children}
               <DispatcherFailureRecovery
                 composerVisible={!props.hidden}
+                receipt={
+                  target
+                    ? {
+                        thread: target,
+                        latestSubmitted,
+                        composerVisible: !props.hidden,
+                        fallbackLabel: props.environmentLabel,
+                        environmentLabel: props.dispatcherHostLabel,
+                        onStartOnFallback: fallbackAvailable ? startOnFallback : undefined,
+                        onOpenDispatcher: () => openDispatcher(dispatcherRef),
+                      }
+                    : undefined
+                }
                 recoveryTargets={props.recoveryTargets}
                 rotationPending={props.rotationPending}
                 rotationBusy={props.rotationBusy}
@@ -835,17 +859,6 @@ export function OrchestratorComposer(props: {
                   </OrchestratorRecoveryNotice>
                 );
               })}
-              {target ? (
-                <DispatcherReceipt
-                  thread={target}
-                  latestSubmitted={lastSubmitted}
-                  composerVisible={!props.hidden}
-                  fallbackLabel={props.environmentLabel}
-                  environmentLabel={props.dispatcherHostLabel}
-                  onStartOnFallback={fallbackAvailable ? startOnFallback : undefined}
-                  onOpenDispatcher={() => openDispatcher(dispatcherRef)}
-                />
-              ) : null}
             </View>
           </OrchestratorStatusScroll>
         ) : null}
@@ -1158,6 +1171,9 @@ function OrchestratorStatusScroll({
   readonly openThread: ((params: OrchestratorDirectThreadParams) => void) | null;
   readonly afterEditorFlush: (action: () => void) => void;
 }) {
+  const { swipeEnabled, scrollGateHandlers } = useSwipeableScrollGate({
+    onScrollBeginDrag: onDismissKeyboard,
+  });
   return (
     <ScreenScrollView
       className="flex-1 bg-screen"
@@ -1166,12 +1182,15 @@ function OrchestratorStatusScroll({
       keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="always"
       contentContainerStyle={{ flexGrow: 1 }}
-      onScrollBeginDrag={onDismissKeyboard}
+      scrollEventThrottle={16}
+      {...scrollGateHandlers}
     >
       <Pressable accessible={false} style={{ flexGrow: 1 }} onPress={onDismissKeyboard}>
         <OrchestratorThreadLinkContext value={openThread}>
           <OrchestratorDraftSwitchContext value={afterEditorFlush}>
-            {children}
+            <SwipeableScrollGateProvider enabled={swipeEnabled}>
+              {children}
+            </SwipeableScrollGateProvider>
           </OrchestratorDraftSwitchContext>
         </OrchestratorThreadLinkContext>
       </Pressable>

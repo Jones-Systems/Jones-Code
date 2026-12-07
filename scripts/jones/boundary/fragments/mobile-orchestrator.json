@@ -140,6 +140,10 @@
     {
       "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFallbacks.ts"
+    },
+    {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.ts"
     }
   ]
 }
