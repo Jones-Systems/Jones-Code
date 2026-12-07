@@ -35,7 +35,9 @@ function appearanceStorage(): Disposable {
 it("shares the native slider's persisted value across settings and the live panel", async () => {
   using _storage = appearanceStorage();
   await using screen = await render(<Fixture />);
-  const sliders = screen.container.querySelectorAll<HTMLInputElement>('input[type="range"]');
+  const sliders = screen.container.querySelectorAll<HTMLInputElement>(
+    'input[type="range"][aria-label="Sidebar thread title brightness"]',
+  );
   expect(sliders).toHaveLength(2);
   for (const slider of sliders) {
     expect([slider.min, slider.max, slider.step]).toEqual(["0", "100", "5"]);
