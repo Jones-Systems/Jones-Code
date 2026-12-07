@@ -5,6 +5,8 @@ import {
   AuthOrchestrationOperateScope,
   ChatAttachmentId,
   CommandId,
+  AuthOrchestrationReadScope,
+  DISPATCHER_SLOT_VERSION,
   EnvironmentId,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
@@ -13,6 +15,7 @@ import {
   ThreadId,
   type DispatcherFailoverOrder,
   type DispatcherSlotState,
+  type ServerConfig,
 } from "@t3tools/contracts";
 import { attachmentUploadError } from "@t3tools/client-runtime/state/attachment-uploads";
 import * as Effect from "effect/Effect";
@@ -22,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import {
   automaticLaunchNeedsReconciliation,
   queuedThreadDeliveryStatus,
+  withIssuedQueuedThreadTurn,
 } from "../jones/threadConfiguration/outboxDelivery";
 import {
   decodeQueuedThreadMessage,
@@ -99,6 +103,19 @@ const state = vi.hoisted(() => ({
 vi.mock("../jones/mobileOrchestrator/dispatcherRecoveryStore", () => ({
   retainAcceptedDispatcherRequest: vi.fn(async () => {}),
 }));
+vi.mock("../jones/mobileOrchestrator/dispatcherSync", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    observedDispatcherSlotAtom: Atom.family((_: EnvironmentId) =>
+      Atom.make<DispatcherSlotState | undefined>(undefined).pipe(Atom.keepAlive),
+    ),
+  };
+});
+vi.mock("./preferences", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return { mobilePreferencesAtom: Atom.make(AsyncResult.success({})) };
+});
+vi.mock("./shell", () => ({ environmentShell: {} }));
 
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 vi.mock("./session", async () => {
@@ -107,7 +124,7 @@ vi.mock("./session", async () => {
   // A session's state is reduced to whether it grants the operate scope.
   const sessionStateAtom = Atom.family((_id: string) => Atom.make(false).pipe(Atom.keepAlive));
   const sessionHasScope = (granted: boolean, scope: string) =>
-    granted && scope === AuthOrchestrationOperateScope;
+    granted && (scope === AuthOrchestrationOperateScope || scope === AuthOrchestrationReadScope);
   return {
     environmentSession: { sessionStateAtom },
     sessionHasScope,
@@ -273,7 +290,11 @@ vi.mock("./use-composer-drafts", async () => {
 import { appAtomRegistry } from "./atom-registry";
 import { environmentServerConfigsAtom } from "./server";
 import { environmentSession } from "./session";
-import { dispatchingQueuedMessageIdsAtom, editingQueuedMessageIdsAtom } from "./use-thread-outbox";
+import {
+  dispatchingQueuedMessageIdsAtom,
+  editingQueuedMessageIdsAtom,
+  threadOutboxShellStatusesAtom,
+} from "./use-thread-outbox";
 
 const sendingMessageIds = () => Object.keys(appAtomRegistry.get(dispatchingQueuedMessageIdsAtom));
 import { threadComposerErrorsAtom } from "./thread-composer-error";
@@ -282,6 +303,7 @@ import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { cloudOutboxArchiveFencesAtom } from "./use-composer-drafts";
 import { workspaceConnections } from "./workspace";
 import { orchestratorRequest } from "../jones/mobileOrchestrator/draft";
+import { observedDispatcherSlotAtom } from "../jones/mobileOrchestrator/dispatcherSync";
 import {
   dispatcherHostOrder,
   resolveDispatcherHost,
@@ -335,6 +357,87 @@ function startDelivery(): void {
     delivery.dispose();
     state.delivery = null;
   });
+}
+
+function dispatcherOutage() {
+  const laptop = EnvironmentId.make("primary");
+  const mini = EnvironmentId.make("secondary");
+  const vps = EnvironmentId.make("tertiary");
+  const threadId = ThreadId.make("thread");
+  const at = "2026-12-07T00:00:00Z";
+  const slot: DispatcherSlotState = {
+    slot: "primary",
+    status: "ready",
+    revision: 1,
+    previousThreadId: null,
+    modelSummary: null,
+    binding: { threadId, projectId: ProjectId.make("project"), threadCreatedAt: at, updatedAt: at },
+  };
+  const set = <A>(atom: Atom.Atom<A>, value: A) => {
+    const writable = atom as Atom.Writable<A>;
+    const previous = appAtomRegistry.get(atom);
+    appAtomRegistry.set(writable, value);
+    state.cleanups.push(() => appAtomRegistry.set(writable, previous));
+  };
+  const connections = workspaceConnections.environmentsAtom;
+  const connection = (
+    environmentId: EnvironmentId,
+    connectionState: "offline" | "connected",
+  ): Atom.Type<typeof connections>[number] => ({
+    environmentId,
+    environmentLabel: environmentId,
+    displayUrl: "",
+    isRelayManaged: false,
+    isEnabled: true,
+    connectionState,
+    connectionError: null,
+    connectionErrorTraceId: null,
+  });
+  const routes = (miniConnected: boolean) => [
+    connection(laptop, "offline"),
+    connection(mini, miniConnected ? "connected" : "offline"),
+    connection(vps, "connected"),
+  ];
+  const config = {
+    ...state.config,
+    environment: { capabilities: { dispatcherSlotVersion: DISPATCHER_SLOT_VERSION } },
+  } as unknown as ServerConfig;
+  set(connections, routes(true));
+  set(
+    environmentServerConfigsAtom,
+    new Map([
+      [mini, config],
+      [vps, config],
+    ]),
+  );
+  set(
+    threadOutboxShellStatusesAtom,
+    new Map([
+      [mini, "live"],
+      [vps, "live"],
+    ]),
+  );
+  set(observedDispatcherSlotAtom(mini), slot);
+  set(observedDispatcherSlotAtom(vps), slot);
+  appAtomRegistry.set(state.threadShells, [state.thread, { ...state.thread, environmentId: vps }]);
+  setOperateGrant(mini, true);
+  setOperateGrant(vps, true);
+  return {
+    laptop,
+    mini,
+    takeMiniOffline: () =>
+      appAtomRegistry.set(
+        connections as Atom.Writable<Atom.Type<typeof connections>>,
+        routes(false),
+      ),
+    request: message({
+      environmentId: laptop,
+      threadId: ThreadId.make("laptop-dispatcher"),
+      fromOrchestrator: true,
+      dispatcherSlotRequest: true,
+      text: orchestratorRequest("Route this", "command"),
+    }),
+  };
 }
 
 beforeEach(() => {
@@ -768,7 +871,7 @@ describe("queued task operation access", () => {
       revision: 2,
       updatedAt,
     };
-    const miniOrder = { environmentIds: [mini, laptop], revision: 3, updatedAt };
+    const miniOrder = { environmentIds: [mini, laptop], revision: 2, updatedAt };
     const observation = Promise.withResolvers<DispatcherFailoverOrder>();
     const readMini = vi.fn(() => observation.promise);
     const sync = syncDispatcherFailoverOrder(
@@ -827,6 +930,7 @@ describe("queued task operation access", () => {
     setOperateGrant(laptop, true);
     const request = message({
       fromOrchestrator: true,
+      dispatcherSlotRequest: true,
       text: orchestratorRequest("Route this", "command"),
     });
     await state.manager.enqueue(request);
@@ -846,6 +950,133 @@ describe("queued task operation access", () => {
     state.delivery!.drain();
     expect(state.start).toHaveBeenCalledTimes(1);
     expect(remaining()).toEqual([pinned]);
+  });
+
+  it("durably retargets the unissued slot request before dispatching once to Mini", async () => {
+    const { request, laptop, mini } = dispatcherOutage();
+    await state.manager.enqueue(request);
+    const removed = Promise.withResolvers<void>();
+    const unsubscribe = appAtomRegistry.subscribe(
+      state.manager.queuedMessagesByThreadKeyAtom,
+      () => {
+        if (remaining().length === 0) removed.resolve();
+      },
+    );
+    let recordedAtDispatch: QueuedThreadMessage | undefined;
+    state.start.mockImplementationOnce(async () => {
+      recordedAtDispatch = savedMessage(request.messageId);
+      return AsyncResult.success({});
+    });
+    startDelivery();
+    await removed.promise.finally(unsubscribe);
+    expect(recordedAtDispatch).toMatchObject({
+      environmentId: mini,
+      threadId: state.thread.id,
+      commandId: request.commandId,
+      issuance: { state: "issued" },
+      reroutedFrom: { environmentId: laptop, threadId: request.threadId, at: expect.any(String) },
+    });
+    expect(remaining()).toEqual([]);
+    expect(state.start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        environmentId: mini,
+        input: expect.objectContaining({
+          payload: expect.objectContaining({
+            threadId: state.thread.id,
+            commandId: request.commandId,
+            messageId: request.messageId,
+          }),
+        }),
+      }),
+    );
+    expect(
+      state.beforeWrite.mock.calls.filter(
+        ([row]) => row.reroutedFrom && row.issuance?.state === "unissued",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("keeps the moved row on Mini after a second outage and a cold start", async () => {
+    const { request, mini, takeMiniOffline } = dispatcherOutage();
+    await state.manager.enqueue(request);
+    state.beforeWrite.mockImplementationOnce(() => takeMiniOffline());
+    await runDrain();
+    const rerouted = savedMessage(request.messageId);
+    expect(rerouted).toMatchObject({
+      environmentId: mini,
+      issuance: { state: "unissued" },
+      reroutedFrom: { environmentId: request.environmentId, threadId: request.threadId },
+    });
+    state.restartManager();
+    await state.manager.load();
+    state.delivery!.drain();
+    expect(remaining()).toEqual([rerouted]);
+    expect(state.start).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "staged attachment",
+    "pinned thread",
+    "answer reply",
+    "legacy ambiguity",
+    "issued with unknown delivery",
+  ] as const)("keeps a slot candidate with %s pinned to the offline Laptop", async (kind) => {
+    const { request } = dispatcherOutage();
+    let pinned = { ...request };
+    if (kind === "pinned thread") delete pinned.dispatcherSlotRequest;
+    if (kind === "legacy ambiguity") delete pinned.issuance;
+    if (kind === "issued with unknown delivery") {
+      pinned = withIssuedQueuedThreadTurn(
+        request,
+        decodePreparedThreadTurn({
+          method: ORCHESTRATION_V2_WS_METHODS.dispatchCommand,
+          payload: {
+            type: "message.dispatch",
+            threadId: request.threadId,
+            messageId: request.messageId,
+            commandId: request.commandId,
+            text: request.text,
+            attachments: [],
+            createdBy: "user",
+            creationSource: "mobile",
+            dispatchMode: { type: "queue_after_active" },
+          },
+        }),
+      );
+      expect(queuedThreadDeliveryStatus(pinned)).toBe("unknown");
+    }
+    if (kind === "staged attachment")
+      pinned.attachments = [
+        {
+          id: "local-image",
+          type: "image",
+          name: "local.png",
+          mimeType: "image/png",
+          sizeBytes: 1,
+          previewUri: "file:///draft/local.png",
+          fileUri: "file:///draft/local.png",
+        },
+      ];
+    if (kind === "answer reply")
+      pinned.text = orchestratorRequest("Reply", request.commandId, undefined, {
+        environmentId: request.environmentId,
+        threadId: request.threadId,
+        requestId: "origin-request",
+        originTitle: "Pinned answer",
+        excerpt: "",
+      });
+    await state.manager.enqueue(pinned);
+    state.beforeWrite.mockClear();
+    startDelivery();
+    expect(remaining()).toEqual([expect.objectContaining(pinned)]);
+    expect(savedMessage(pinned.messageId)).toMatchObject({
+      environmentId: request.environmentId,
+      threadId: request.threadId,
+      commandId: request.commandId,
+      messageId: request.messageId,
+    });
+    expect(state.beforeWrite).not.toHaveBeenCalled();
+    expect(state.start).not.toHaveBeenCalled();
   });
 
   it("drains cold-start dispatcher requests in saved order and replays the original issued payload after a lost acknowledgment", async () => {

@@ -332,6 +332,15 @@ export function MobileOrchestratorScreen() {
           key={draftKey}
           thread={routingThread}
           savedTarget={targetRef}
+          dispatcherSlotRequest={
+            openedKey === null &&
+            targetRef !== null &&
+            dispatcher.hosts.some(
+              (host) =>
+                host.environmentId === targetRef.environmentId &&
+                host.slot?.binding?.threadId === targetRef.threadId,
+            )
+          }
           setupMessage={setupMessage}
           hidden={!composerVisible}
           keepStatusMounted={composerActive && directThreadOpen}
@@ -349,6 +358,7 @@ export function MobileOrchestratorScreen() {
           onOpenOrdinaryDraft={() => openOrdinaryDraft(draftKey, true)}
           coveredHeight={footerHeight}
           environmentLabel={targetRef ? dispatcherHostLabel(targetRef.environmentId) : undefined}
+          dispatcherHostLabel={dispatcherHostLabel}
           onAddEnvironment={
             canAddEnvironment ? () => navigation.navigate("ConnectionsNew") : undefined
           }

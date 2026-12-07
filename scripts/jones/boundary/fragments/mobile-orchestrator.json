@@ -124,6 +124,18 @@
     {
       "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFailover.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFailover.ts"
     }
   ]
 }

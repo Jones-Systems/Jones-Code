@@ -1,6 +1,7 @@
 import type { DispatcherFailoverOrder } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import {
+  editDispatcherFailoverOrder,
   mergeDispatcherFailoverOrder,
   migrateDispatcherFailoverOrder,
   syncDispatcherFailoverOrder,
@@ -28,26 +29,54 @@ function fixturePeer(initial: DispatcherFailoverOrder | null, canWrite = true) {
   let order = initial;
   const read = vi.fn(async () => order);
   const write = vi.fn(async (next: DispatcherFailoverOrder) => {
-    if (!order || next.revision > order.revision) order = next;
+    order = mergeDispatcherFailoverOrder(order, [next]) ?? next;
     return order;
   });
   return { read, ...(canWrite ? { write } : {}), stored: () => order };
 }
 
-it("converges equal revisions using the deterministic winner and a single increment", async () => {
-  const cached = { ...legacy, revision: 5 };
-  const laptop = fixturePeer(cached);
-  const mini = fixturePeer({ environmentIds: ["mini", "laptop"], revision: 5, updatedAt: time });
-  let cache: DispatcherFailoverOrder | null = cached;
-  const updateCache = async (update: (order: typeof cache) => typeof cache) =>
-    (cache = update(cache));
-  await syncDispatcherFailoverOrder([laptop, mini], updateCache, new AbortController().signal);
-  expect(cache).toEqual({ environmentIds: ["mini", "laptop"], revision: 6, updatedAt: time });
-  expect(laptop.stored()).toEqual(cache);
-  expect(mini.stored()).toEqual(cache);
-  await syncDispatcherFailoverOrder([mini, laptop], updateCache, new AbortController().signal);
-  expect(laptop.write).toHaveBeenCalledOnce();
-  expect(mini.write).toHaveBeenCalledOnce();
+it("converges partitioned client edits on every host at the edited revision", async () => {
+  const previous = { ...legacy, revision: 4, environmentIds: [] };
+  let webCache: DispatcherFailoverOrder | null = {
+    ...editDispatcherFailoverOrder(previous, ["laptop", "mini"]),
+    updatedAt: time,
+  };
+  let mobileCache: DispatcherFailoverOrder | null = {
+    ...editDispatcherFailoverOrder(previous, ["mini", "laptop"]),
+    updatedAt: time,
+  };
+  const laptop = fixturePeer(previous);
+  const mini = fixturePeer(previous);
+  const syncWeb = (peers: readonly (typeof laptop)[]) =>
+    syncDispatcherFailoverOrder(
+      peers,
+      async (update) => (webCache = update(webCache)),
+      new AbortController().signal,
+    );
+  const syncMobile = (peers: readonly (typeof mini)[]) =>
+    syncDispatcherFailoverOrder(
+      peers,
+      async (update) => (mobileCache = update(mobileCache)),
+      new AbortController().signal,
+    );
+  await Promise.all([syncWeb([laptop]), syncMobile([mini])]);
+  expect(laptop.stored()).toEqual(webCache);
+  expect(mini.stored()).toEqual(mobileCache);
+  const winner = { environmentIds: ["mini", "laptop"], revision: 5, updatedAt: time };
+  await Promise.all([syncWeb([laptop, mini]), syncMobile([mini, laptop])]);
+  expect([webCache, mobileCache, laptop.stored(), mini.stored()]).toEqual([
+    winner,
+    winner,
+    winner,
+    winner,
+  ]);
+  expect(laptop.write).toHaveBeenLastCalledWith(winner);
+  laptop.write?.mockClear();
+  mini.write?.mockClear();
+  await Promise.all([syncMobile([laptop, mini]), syncWeb([mini, laptop])]);
+  expect(laptop.write).not.toHaveBeenCalled();
+  expect(mini.write).not.toHaveBeenCalled();
+  expect(editDispatcherFailoverOrder(webCache, ["laptop", "mini"]).revision).toBe(6);
 });
 
 it("migrates legacy order, adopts a read-only host's winner and fills an empty host", async () => {
@@ -88,7 +117,7 @@ it("merges a winning CAS receipt and catches stale hosts up after reconnect", as
   expect(laptop.stored()).toEqual(later);
 });
 
-it("raises the revision when a losing equal-revision row first appears in a write receipt", async () => {
+it("keeps its revision when an older server returns a losing equal-revision receipt", async () => {
   const preferred = { ...legacy, revision: 3, updatedAt: time };
   const concurrent = { ...legacy, revision: 3, environmentIds: ["mini", "laptop"] };
   const racing = { read: async () => null, write: async () => concurrent };
@@ -98,5 +127,5 @@ it("raises the revision when a losing equal-revision row first appears in a writ
     async (update) => (cache = update(cache)),
     new AbortController().signal,
   );
-  expect(cache).toEqual({ ...preferred, revision: 4 });
+  expect(cache).toEqual(preferred);
 });

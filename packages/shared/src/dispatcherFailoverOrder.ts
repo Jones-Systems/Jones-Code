@@ -108,48 +108,27 @@ export async function syncDispatcherFailoverOrder(
 
   const mergeObserved = (
     current: DispatcherFailoverOrder | null,
-    observations: readonly {
-      readonly peer: DispatcherFailoverPeer;
-      readonly order: DispatcherFailoverOrder | null | undefined;
-    }[],
-  ) => {
-    if (signal.aborted) return current;
-    const merged = mergeDispatcherFailoverOrder(
+    orders: readonly (DispatcherFailoverOrder | null | undefined)[],
+  ) => (signal.aborted ? current : mergeDispatcherFailoverOrder(current, orders));
+  const winner = await updateCache((current) =>
+    mergeObserved(
       current,
       observations.map(({ order }) => order),
-    );
-    if (
-      merged &&
-      merged.revision < Number.MAX_SAFE_INTEGER &&
-      observations.some(
-        ({ peer, order }) =>
-          peer.write &&
-          order &&
-          order.revision === merged.revision &&
-          !sameDispatcherFailoverOrder(order, merged),
-      )
-    ) {
-      // The server refuses even the deterministic winner at the same revision.
-      return { ...merged, revision: merged.revision + 1 };
-    }
-    return merged;
-  };
-  const winner = await updateCache((current) => mergeObserved(current, observations));
+    ),
+  );
   if (!winner || signal.aborted) return;
 
   const receipts = await Promise.all(
-    observations.map(async ({ peer, order }) => ({
-      peer,
-      order:
-        order !== undefined && (order === null || order.revision < winner.revision)
-          ? await peer.write?.(winner).catch(() => undefined)
-          : undefined,
-    })),
+    observations.map(({ peer, order }) =>
+      order !== undefined && mergeDispatcherFailoverOrder(order, [winner]) !== order
+        ? peer.write?.(winner).catch(() => undefined)
+        : undefined,
+    ),
   );
   // The server returns its actual row if another writer won the CAS.
   if (
     !signal.aborted &&
-    receipts.some(({ order }) => order && !sameDispatcherFailoverOrder(order, winner))
+    receipts.some((order) => mergeDispatcherFailoverOrder(winner, [order]) !== winner)
   ) {
     await updateCache((current) => mergeObserved(current, receipts));
   }

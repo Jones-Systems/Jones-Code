@@ -1,5 +1,10 @@
 import { retainAcceptedDispatcherRequest } from "../jones/mobileOrchestrator/dispatcherRecoveryStore";
 import { dispatcherWaitReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
+import {
+  dispatcherOutboxFallbacksAtom,
+  mayRerouteDispatcherRequest,
+  retargetDispatcherRequest,
+} from "../jones/mobileOrchestrator/dispatcherOutboxFailover";
 import { revalidateDispatcherPreamble } from "../jones/mobileOrchestrator/dispatcherPreamble";
 import {
   queuedOrchestratorDraft,
@@ -284,6 +289,7 @@ class ThreadOutboxStorageError extends Schema.TaggedError<ThreadOutboxStorageErr
     operation: Schema.Literals([
       "forget-sign-out-snapshot",
       "persist-issued-request",
+      "reroute-dispatcher-request",
       "refresh-dispatcher-preamble",
       "persist-delivery-evidence",
       "remove-delivered",
@@ -843,6 +849,19 @@ const deliveryInputsAtom = Atom.make((get) => {
     }
   }
   const queuedMessagesByThreadKey = get(threadOutboxManager.queuedMessagesByThreadKeyAtom);
+  const offline = new Set(
+    connectedEnvironments
+      .filter(
+        ({ isEnabled, connectionState }) =>
+          isEnabled && (connectionState === "offline" || connectionState === "reconnecting"),
+      )
+      .map(({ environmentId }) => environmentId),
+  );
+  const dispatcherFallbacks = Object.values(queuedMessagesByThreadKey).some(
+    ([head]) => head && offline.has(head.environmentId) && mayRerouteDispatcherRequest(head),
+  )
+    ? get(dispatcherOutboxFallbacksAtom)
+    : null;
   const legacyStates = new Map<MessageId, ReturnType<typeof getLegacyThreadState>>();
   function getLegacyThreadState(message: QueuedThreadMessage) {
     return get(
@@ -879,6 +898,8 @@ const deliveryInputsAtom = Atom.make((get) => {
     serverConfigs: get(environmentServerConfigsAtom),
     connectedEnvironments,
     operableEnvironments,
+    offline,
+    dispatcherFallbacks,
   };
 }).pipe(Atom.withLabel("mobile:thread-outbox:delivery-inputs"));
 
@@ -960,7 +981,7 @@ type ThreadDeliveryStep =
   /** The head failed without a send; back off before trying it again. */
   | { readonly _tag: "Backoff"; readonly messageId: MessageId }
   | {
-      readonly _tag: "Dispatch";
+      readonly _tag: "Dispatch" | "Reroute";
       readonly messageId: MessageId;
       /** Succeeds once the message is handled (sent, removed or handed back). */
       readonly run: Effect.Effect<void, DeliveryRetry>;
@@ -1072,6 +1093,35 @@ export function createThreadOutboxDelivery(): {
           : null,
       }) === null
     );
+  }
+
+  function findDispatcherFallback(
+    message: QueuedThreadMessage,
+    {
+      offline,
+      dispatcherFallbacks,
+      operableEnvironments,
+      cloudOutboxArchiveFences,
+    }: Atom.Type<typeof deliveryInputsAtom>,
+  ) {
+    if (
+      !dispatcherFallbacks ||
+      !offline.has(message.environmentId) ||
+      !mayRerouteDispatcherRequest(message)
+    )
+      return;
+    const { order, readyHosts } = dispatcherFallbacks;
+    const origin = order.indexOf(message.environmentId);
+    if (origin < 0) return;
+    for (const environmentId of order.slice(origin + 1)) {
+      const thread = readyHosts.get(environmentId);
+      if (
+        thread &&
+        operableEnvironments.has(environmentId) &&
+        !cloudOutboxArchiveFences.has(environmentId)
+      )
+        return thread;
+    }
   }
 
   const deliverPreparedMessage = Effect.fn("ThreadOutbox.deliverPreparedMessage")(
@@ -1667,6 +1717,12 @@ export function createThreadOutboxDelivery(): {
     if (editingQueuedMessageIds[messageId]) {
       return { _tag: "Wait" };
     }
+    if (
+      nextQueuedMessage.reroutedFrom &&
+      appAtomRegistry.get(dispatchingQueuedMessageIdsAtom)[messageId]
+    ) {
+      return { _tag: "Wait" };
+    }
     const blockedRecovery = blockedRecoveries.get(messageId);
     if (blockedRecovery) {
       if (blockedRecovery.message === nextQueuedMessage) {
@@ -1674,6 +1730,29 @@ export function createThreadOutboxDelivery(): {
       }
       blockedRecoveries.delete(messageId);
       blockedRecovery.unsubscribe();
+    }
+    if (
+      findDispatcherFallback(nextQueuedMessage, inputs) &&
+      retryNotBefore(messageId) <= Date.now()
+    ) {
+      return {
+        _tag: "Reroute",
+        messageId,
+        run: storage("reroute-dispatcher-request", messageId, () =>
+          modifyThreadOutboxMessage(messageId, (current) => {
+            if (current !== nextQueuedMessage || isEditingQueuedMessage(messageId)) return null;
+            const live = appAtomRegistry.get(deliveryInputsAtom);
+            if (live.cloudOutboxArchiveFences.has(current.environmentId)) return null;
+            const fallback = findDispatcherFallback(current, live);
+            return fallback
+              ? retargetDispatcherRequest(current, fallback, new Date().toISOString())
+              : null;
+          }),
+        ).pipe(
+          Effect.asVoid,
+          Effect.catch(() => retryDelivery),
+        ),
+      };
     }
     if (retryNotBefore(messageId) > Date.now()) {
       return { _tag: "Wait", until: retryNotBefore(messageId) };
@@ -2022,6 +2101,8 @@ export function createThreadOutboxDelivery(): {
         );
         if (sent) clearRetry(step.messageId);
         else scheduleRetry(step.messageId);
+        // The replacement queue may have started while this fiber still owned the message.
+        if (step._tag === "Reroute") wakeThreads();
       }),
     );
 

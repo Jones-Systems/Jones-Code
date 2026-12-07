@@ -6,6 +6,7 @@ import {
   CommandId,
   MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  type EnvironmentId,
   type ModelSelection,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -30,6 +31,7 @@ import {
 } from "../../components/ComposerToolbar";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { confirm } from "../../components/ui/Dialog";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { Notice } from "../../components/ui/Notice";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
@@ -69,7 +71,7 @@ import {
   threadComposerErrorsAtom,
 } from "../../state/thread-composer-error";
 import { environmentThreadShells } from "../../state/threads";
-import { threadOutboxManager } from "../../state/thread-outbox";
+import { enqueueThreadOutboxMessage, threadOutboxManager } from "../../state/thread-outbox";
 import {
   clearComposerDraft,
   composerDraftsLoadedAtom,
@@ -102,6 +104,7 @@ import { queuedThreadDeliveryStatus } from "../threadConfiguration/outboxDeliver
 import type { DispatcherRecoveryTarget } from "./dispatcherFailure";
 import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
 import { DispatcherReceipt } from "./DispatcherReceipt";
+import { readObservedDispatcherSlot } from "./dispatcherSync";
 import {
   ORCHESTRATOR_DIRECT_THREAD_ROUTE,
   OrchestratorThreadLinkContext,
@@ -134,8 +137,10 @@ function dismissComposerKeyboard(editor: ComposerEditorHandle | null) {
 export function OrchestratorComposer(props: {
   readonly thread: EnvironmentThreadShell | undefined;
   readonly savedTarget: ScopedThreadRef | null;
+  readonly dispatcherSlotRequest?: boolean;
   readonly onChooseThread: () => void;
   readonly environmentLabel: string | undefined;
+  readonly dispatcherHostLabel?: (id: EnvironmentId) => string;
   readonly setupMessage: string | null;
   readonly onCreateChat: (() => void) | undefined;
   readonly onAddEnvironment: (() => void) | undefined;
@@ -314,6 +319,14 @@ export function OrchestratorComposer(props: {
     selection,
   });
   const blockedReason = dispatcherRef && waitReason ? messages(waitReason) : null;
+  const fallbackAvailable =
+    waitReason === null &&
+    props.recoveryTargets?.some(
+      ({ environmentId, threadId, slot }) =>
+        environmentId === dispatcherRef?.environmentId &&
+        threadId === dispatcherRef.threadId &&
+        (slot?.status === "ready" || slot?.status === "routing"),
+    );
   const limitedRouting = target && config && !config.environment.capabilities?.workstreamsPersonal;
   const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
   const stripAttachments = composerStripAttachments(attachments, (attachment) =>
@@ -399,6 +412,11 @@ export function OrchestratorComposer(props: {
       text: request,
       attachments: snapshot.attachments,
       fromOrchestrator: true,
+      ...(props.dispatcherSlotRequest &&
+      key === dispatcherDraftKey &&
+      !snapshot.orchestratorAnswerReply
+        ? { dispatcherSlotRequest: true }
+        : {}),
       ...(options.modelSelection ? { modelSelection: options.modelSelection } : {}),
       modelSelectionExplicit: options.modelSelection !== undefined,
       ...(options.runtimeMode ? { runtimeMode: options.runtimeMode } : {}),
@@ -426,6 +444,67 @@ export function OrchestratorComposer(props: {
       },
       gt`Could not save the message. Your draft is still here.`,
     );
+  };
+  const startOnFallback = (blocked: {
+    readonly requestId: string;
+    readonly messageId: MessageId;
+    readonly text: string;
+    readonly target: ScopedThreadRef;
+  }) => {
+    if (!dispatcherRef || waitReason !== null || inFlight.current) return;
+    const { environmentId, threadId } = dispatcherRef;
+    const label = props.environmentLabel ?? environmentId;
+    const startLabel = gt`Start on ${{ fallback: label }} instead`;
+    confirm({
+      title: startLabel,
+      message: gt`Start a fresh thread on ${{ fallback: label }} using the original request. Attachments stay with the original message.`,
+      confirmText: startLabel,
+      onConfirm: () =>
+        void runComposerAction(
+          async () => {
+            const slot = readObservedDispatcherSlot(environmentId);
+            if (
+              !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+              slot?.binding?.threadId !== threadId ||
+              (slot.status !== "ready" && slot.status !== "routing")
+            ) {
+              setFeedback(
+                gt`The fallback dispatcher is unavailable. Try again when it reconnects.`,
+              );
+              return;
+            }
+            const metadata = makeQueuedMessageMetadata();
+            const instructions =
+              `Start a new independent thread on this Dispatcher’s environment (${JSON.stringify(environmentId)}). ` +
+              `The original request ${JSON.stringify(blocked.requestId)} (message ${JSON.stringify(blocked.messageId)} in this Dispatcher thread) was blocked before send to ${JSON.stringify(blocked.target)}. ` +
+              "Leave the original target untouched. Attachments stay on the original message.";
+            const withOriginalText = orchestratorRequest(
+              `${instructions}\n\nOriginal request:\n${blocked.text}`,
+              metadata.commandId,
+            );
+            const text =
+              blocked.text.trim() && withOriginalText.length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+                ? withOriginalText
+                : orchestratorRequest(
+                    `${instructions} Read the original user message in this Dispatcher thread for the full request.`,
+                    metadata.commandId,
+                  );
+            const messageId = MessageId.make(metadata.messageId);
+            await enqueueThreadOutboxMessage({
+              ...dispatcherRef,
+              messageId,
+              commandId: CommandId.make(metadata.commandId),
+              text,
+              fromOrchestrator: true,
+              attachments: [],
+              dispatchMode: "queue",
+              createdAt: metadata.createdAt,
+            });
+            setLastSubmitted(messageId);
+          },
+          gt`Could not save the new request.`,
+        ),
+    });
   };
   const nativeImageSubmit = useSubmitAfterNativeImages({
     draftKey,
@@ -743,6 +822,11 @@ export function OrchestratorComposer(props: {
                       },
                     ]}
                   >
+                    {message.reroutedFrom ? (
+                      <Text className="text-sm text-foreground-muted">
+                        {gt`Rerouted from ${{ host: props.dispatcherHostLabel?.(message.reroutedFrom.environmentId) ?? message.reroutedFrom.environmentId }}`}
+                      </Text>
+                    ) : null}
                     {message.attachments.length ? (
                       <Text className="text-sm text-foreground-muted">
                         {message.attachments.map(({ name }) => name).join(", ")}
@@ -756,6 +840,9 @@ export function OrchestratorComposer(props: {
                   thread={target}
                   latestSubmitted={lastSubmitted}
                   composerVisible={!props.hidden}
+                  fallbackLabel={props.environmentLabel}
+                  environmentLabel={props.dispatcherHostLabel}
+                  onStartOnFallback={fallbackAvailable ? startOnFallback : undefined}
                   onOpenDispatcher={() => openDispatcher(dispatcherRef)}
                 />
               ) : null}

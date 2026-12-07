@@ -38,6 +38,25 @@ export interface ThreadOutboxManagerOptions {
   readonly warn?: (message: string, error: unknown) => void;
 }
 
+function preserveQueuedDelivery(
+  previous: QueuedThreadMessage | undefined,
+  next: QueuedThreadMessage,
+) {
+  const origin = previous?.reroutedFrom;
+  return preserveQueuedThreadIssuance(
+    previous,
+    origin
+      ? {
+          ...next,
+          environmentId: previous.environmentId,
+          threadId: previous.threadId,
+          commandId: previous.commandId,
+          reroutedFrom: origin,
+        }
+      : next,
+  );
+}
+
 export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
   const queuedMessagesByThreadKeyAtom = Atom.make<
     Record<string, ReadonlyArray<QueuedThreadMessage>>
@@ -124,7 +143,7 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
     ) {
       message = { ...message, enqueueOrder: previous?.enqueueOrder ?? ++lastEnqueueOrder };
     }
-    message = preserveQueuedThreadIssuance(previous, message);
+    message = preserveQueuedDelivery(previous, message);
     bumpRevision(message.messageId);
     setMessages([
       ...messages.filter((candidate) => candidate.messageId !== message.messageId),
@@ -179,7 +198,7 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
       if (staleOrMissing()) {
         return false;
       }
-      message = preserveQueuedThreadIssuance(
+      message = preserveQueuedDelivery(
         currentMessages().find((candidate) => candidate.messageId === message.messageId),
         message,
       );
@@ -225,7 +244,7 @@ export function createThreadOutboxManager(options: ThreadOutboxManagerOptions) {
       const current = currentMessages().find((candidate) => candidate.messageId === messageId);
       const changed = current === undefined ? null : change(current);
       if (current === undefined || changed === null) return false;
-      const next = preserveQueuedThreadIssuance(current, changed);
+      const next = preserveQueuedDelivery(current, changed);
       const revision = revisions.get(messageId) ?? 0;
       try {
         await options.storage.write(next);

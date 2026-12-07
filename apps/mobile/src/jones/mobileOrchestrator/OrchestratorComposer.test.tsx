@@ -126,6 +126,11 @@ const mocks = vi.hoisted(() => ({
 }));
 const screenState = createContext({ keyboardShowing: false, screenFocused: true });
 const navigationState = createContext<NavigationState | undefined>(undefined);
+const fallbackAction = vi.hoisted(() => ({
+  confirm: vi.fn<(request: { onConfirm: () => void }) => void>(),
+  enqueue: vi.fn(async (_message: QueuedThreadMessage) => {}),
+}));
+vi.mock("../../components/ui/Dialog", () => ({ confirm: fallbackAction.confirm }));
 
 const target = { environmentId: EnvironmentId.make("vps"), threadId: ThreadId.make("dispatcher") };
 const routedTarget = {
@@ -136,6 +141,19 @@ const thread = presentThreadShell(
   target.environmentId,
   makeRawThreadShell({ id: target.threadId, title: "Dispatcher" }),
 );
+const readySlot: DispatcherSlotState = {
+  slot: "primary",
+  revision: 1,
+  binding: {
+    threadId: target.threadId,
+    projectId: thread.projectId,
+    threadCreatedAt: thread.createdAt,
+    updatedAt: thread.updatedAt,
+  },
+  status: "ready",
+  previousThreadId: null,
+  modelSummary: null,
+};
 const newTarget = { environmentId: target.environmentId, threadId: ThreadId.make("fixture-id") };
 const draftKey = orchestratorDraftKey(target);
 const recoveryKey = orchestratorRecoveryDraftKey(target);
@@ -596,6 +614,7 @@ vi.mock("../../state/thread-composer-error", () => ({
   threadComposerErrorsAtom: () => ({}),
 }));
 vi.mock("../../state/thread-outbox", () => ({
+  enqueueThreadOutboxMessage: fallbackAction.enqueue,
   threadOutboxRevision: vi.fn(),
   threadOutboxManager: {
     load: async () => true,
@@ -918,6 +937,7 @@ describe("dispatcher preamble in the composer", () => {
   it("recovers a nested editor draft and refreshes on a fresh device with paged history", async () => {
     const nested = orchestratorRequest(orchestratorRequest(text, "inner"), "outer");
     drafts[draftKey] = { text: nested, attachments: [] };
+    mocks.dispatcherSlot = readySlot;
     mocks.origin = {
       messages: [
         ownerMessage(2, orchestratorRequest("Earlier", "earlier", undefined, undefined, "short")),
@@ -930,6 +950,7 @@ describe("dispatcher preamble in the composer", () => {
     await act(async () => screen.sends()[0]!.click());
     const [, original, queued] = mocks.storeRequest.mock.lastCall!;
     expect(original).toBe(nested);
+    expect(queued.dispatcherSlotRequest).toBe(true);
     expect(classifyOrchestratorPreamble(queued.text)).toBe("full");
     expect(readOrchestratorRequest(queued.text)).toEqual({ id: "fixture-id", text });
   });
@@ -1461,6 +1482,7 @@ describe("Orchestrator answer replies", () => {
     await act(async () => screen.sends()[0]!.click());
     const queued = mocks.storeRequest.mock.calls[0]?.[2] as QueuedThreadMessage | undefined;
     expect(queued).toMatchObject({ ...routedTarget, attachments: [], fromOrchestrator: true });
+    expect(queued?.dispatcherSlotRequest).toBeUndefined();
     expect(readOrchestratorRequest(queued!.text)).toEqual({
       id: "fixture-id",
       text: "Draft reply B",
@@ -2024,7 +2046,7 @@ describe("Dispatcher failure and selection", () => {
     expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("ConnectionsNew", { routeFor: mini });
   });
 
-  it("shows the fallback Dispatcher finished while its Laptop-only destination was held before send", () => {
+  it("starts a fresh pinned request on the fallback only after confirming a typed blocked receipt", async () => {
     const { origin, run } = currentReceiptRun();
     const preflight = {
       ...origin.turnItems![0]!,
@@ -2046,11 +2068,13 @@ describe("Dispatcher failure and selection", () => {
       }),
     } as OrchestrationV2TurnItem;
     mocks.origin = { ...origin, runs: [{ ...run, status: "completed" }], turnItems: [preflight] };
+    mocks.dispatcherSlot = readySlot;
     using screen = mountScreen();
     expect(screen.container.textContent).toContain("Dispatcher finished");
     expect(screen.container.textContent).toContain("Target host unreachable. Held before send.");
     expect(screen.container.textContent).not.toContain("Destination unconfirmed");
     expect(button(screen.container, "Open routed thread")).toBeUndefined();
+    expect(button(screen.container, "Start on vps instead")).toBeDefined();
 
     // Without the transport disposition, a generic failed preflight proves no outage.
     mocks.origin = {
@@ -2060,6 +2084,24 @@ describe("Dispatcher failure and selection", () => {
     screen.render();
     expect(screen.container.textContent).toContain("Destination unconfirmed");
     expect(screen.container.textContent).not.toContain("Held before send");
+    expect(button(screen.container, "Start on vps instead")).toBeUndefined();
+    mocks.origin = { ...mocks.origin, turnItems: [preflight] };
+    screen.render();
+    screen.click("Start on vps instead");
+    expect(fallbackAction.enqueue).not.toHaveBeenCalled();
+    await act(async () => fallbackAction.confirm.mock.calls[0]![0].onConfirm());
+    expect(fallbackAction.enqueue).toHaveBeenCalledOnce();
+    const [fresh] = fallbackAction.enqueue.mock.calls[0]!;
+    expect(fresh).toMatchObject({
+      ...target,
+      fromOrchestrator: true,
+      attachments: [],
+      commandId: "fixture-id",
+    });
+    expect(fresh.dispatcherSlotRequest).toBeUndefined();
+    expect(readOrchestratorRequest(fresh.text)?.text).toContain(JSON.stringify(routedTarget));
+    expect(readOrchestratorRequest(fresh.text)?.text).toContain("routing-message");
+    expect(readOrchestratorRequest(fresh.text)?.text).toContain("Route a request");
   });
 
   it("reads the dispatch reply after flushing the editor and restores the reader after a thread visit", async () => {

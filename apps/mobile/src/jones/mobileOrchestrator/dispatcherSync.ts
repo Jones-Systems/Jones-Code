@@ -56,9 +56,15 @@ const setFailoverOrder = createEnvironmentRpcCommand(connectionAtomRuntime, {
 });
 const quiet = { reportFailure: false, reportDefect: false } as const;
 
+export const observedDispatcherSlotAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => {
+    const state = get(subscribe({ environmentId, input: {} }));
+    return AsyncResult.isSuccess(state) && !state.waiting ? state.value : undefined;
+  }).pipe(Atom.setIdleTTL(0)),
+);
+
 export function readObservedDispatcherSlot(environmentId: EnvironmentId) {
-  const state = appAtomRegistry.get(subscribe({ environmentId, input: {} }));
-  return AsyncResult.isSuccess(state) && !state.waiting ? state.value : undefined;
+  return appAtomRegistry.get(observedDispatcherSlotAtom(environmentId));
 }
 
 export function useDispatcherSlots(
@@ -77,12 +83,10 @@ export function useDispatcherSlots(
             config &&
             config.environment.capabilities.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION;
           const connected = isEnabled && connectionState === "connected";
-          const state =
-            connected && supported && readable.has(environmentId)
-              ? get(subscribe({ environmentId, input: {} }))
-              : undefined;
           const slot =
-            state && AsyncResult.isSuccess(state) && !state.waiting ? state.value : undefined;
+            connected && supported && readable.has(environmentId)
+              ? get(observedDispatcherSlotAtom(environmentId))
+              : undefined;
           const canRead = readable.has(environmentId);
           const canOperate = permitted.has(environmentId);
           const syncGeneration =

@@ -81,6 +81,9 @@ const harness = vi.hoisted(() => ({
 vi.mock("../jones/mobileOrchestrator/dispatcherRecoveryStore", () => ({
   retainAcceptedDispatcherRequest: harness.retainAccepted,
 }));
+vi.mock("../jones/mobileOrchestrator/dispatcherOutboxFailover", () => ({
+  mayRerouteDispatcherRequest: () => false,
+}));
 
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 
