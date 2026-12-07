@@ -17,6 +17,7 @@ import {
   threadLinkCandidates,
   threadLinkRefs,
 } from "@t3tools/shared/threadLinks";
+import * as DateTime from "effect/DateTime";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
@@ -47,6 +48,59 @@ interface RoutingReceiptEntry {
 function routingTool(toolName: string | null) {
   const tool = resolveT3McpToolId(toolName);
   return tool === "t3_thread_send" || tool === "t3_thread_launch" ? tool : null;
+}
+
+export function dispatcherSendCandidates(
+  environmentId: EnvironmentId,
+  projection: OrchestrationV2ThreadProjection,
+  item: OrchestrationV2TurnItem,
+) {
+  if (
+    item.type !== "dynamic_tool" ||
+    item.threadId !== projection.thread.id ||
+    item.status !== "completed" ||
+    !routingTool(item.toolName)
+  ) {
+    return [];
+  }
+  const { args } = readT3ToolCall(item.input, undefined);
+  return projection.messages.flatMap((message) => {
+    if (message.role !== "user" || message.creationSource !== "mobile") return [];
+    const request = readOrchestratorRequest(message.text);
+    if (
+      !request ||
+      (!matchesRequest(args?.clientRequestId, request.id) &&
+        !(args?.truncated === true && item.runId !== null && message.runId === item.runId))
+    ) {
+      return [];
+    }
+    const receipt = recentOrchestratorReceipt(environmentId, projection, message.id);
+    const entry = receipt?.entries.find(({ key }) => key === item.id);
+    return receipt && entry ? [{ receipt, entry }] : [];
+  });
+}
+
+export function verifiedSentDestination(
+  environmentId: EnvironmentId,
+  requestId: string,
+  entry: RoutingReceiptEntry,
+  fetched?: OrchestrationV2TurnItem | null,
+) {
+  const evidence = resolveRoutingReceiptEntry(environmentId, requestId, entry, fetched);
+  if (evidence?.kind !== "routed") return undefined;
+  const item = entry.evidence ? entry.item : fetched;
+  if (item?.type !== "dynamic_tool") return undefined;
+  const { result } = readT3ToolCall(item.input, item.output);
+  const output = result.data;
+  const sent =
+    routingTool(item.toolName) === "t3_thread_send"
+      ? output?.delivery === "started" ||
+        output?.delivery === "steered" ||
+        output?.delivery === "restarted"
+      : output?.status === "running" ||
+        output?.status === "waiting" ||
+        output?.status === "completed";
+  return sent ? evidence.target : undefined;
 }
 
 function matchesRequest(operationId: unknown, requestId: string): operationId is string {
@@ -396,6 +450,12 @@ export function resolveDispatcherReply(
   return legacy;
 }
 
+export function latestDispatcherActivity(...dates: readonly (DateTime.Utc | null | undefined)[]) {
+  return Math.max(
+    ...dates.map((at) => (at ? DateTime.toEpochMillis(at) : Number.NEGATIVE_INFINITY)),
+  );
+}
+
 export function recentOrchestratorReceipt(
   environmentId: EnvironmentId,
   projection: OrchestrationV2ThreadProjection | undefined,
@@ -453,6 +513,16 @@ export function recentOrchestratorReceipt(
     const preflight =
       calls.length === 0 ? blockedPreflight(environmentId, projection, message, run) : null;
     if (preflight) entries.push(preflight);
+    const attributedEntries = sharedRun
+      ? entries.map((entry) =>
+          matchesRequest(
+            readT3ToolCall(entry.item.input, undefined).args?.clientRequestId,
+            request.id,
+          )
+            ? entry
+            : { ...entry, unattributed: true },
+        )
+      : entries;
     return {
       messageId: message.id,
       text: request.text,
@@ -469,16 +539,16 @@ export function recentOrchestratorReceipt(
       ),
       requestId: request.id,
       attachments: message.attachments.map(({ name }) => name),
-      entries: sharedRun
-        ? entries.map((entry) =>
-            matchesRequest(
-              readT3ToolCall(entry.item.input, undefined).args?.clientRequestId,
-              request.id,
-            )
-              ? entry
-              : { ...entry, unattributed: true },
-          )
-        : entries,
+      entries: attributedEntries,
+      activityAt: latestDispatcherActivity(
+        message.updatedAt,
+        message.createdAt,
+        sharedRun ? undefined : run?.startedAt,
+        sharedRun ? undefined : run?.completedAt,
+        ...attributedEntries
+          .filter((entry) => !entry.unattributed)
+          .map(({ item }) => item.updatedAt),
+      ),
     };
   }
   return null;

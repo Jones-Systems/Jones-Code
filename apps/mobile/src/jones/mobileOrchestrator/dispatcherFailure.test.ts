@@ -229,6 +229,7 @@ describe("accepted dispatcher request recovery", () => {
     );
     expect(acceptedDispatcherRequest({ ...queued, fromOrchestrator: undefined })).toBeNull();
     const accepted = acceptedDispatcherRequest(queued)!;
+    expect(accepted.activityAt).toBe(DateTime.toEpochMillis(now));
     expect(observeDispatcherRequest(accepted, projection([], []))?.failure).toBeUndefined();
     expect(
       observeDispatcherRequest(accepted, projection([], [{ ...run, status: "queued" }]))?.failure,

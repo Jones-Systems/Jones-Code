@@ -1,9 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
-import { use, useState } from "react";
+import { use, useMemo, useState } from "react";
 import { Keyboard, Platform, Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
@@ -19,7 +20,10 @@ import { RequestCardHeading, requestAccentRail } from "./RequestCardHeading";
 import { resolveRequestIdentity } from "./requestIdentity";
 
 import { DismissibleOrchestratorNotice } from "./DismissibleOrchestratorNotice";
-import { OrchestratorNotification } from "./OrchestratorNotification";
+import { confirmedDestinations, useRoutingOutcomes } from "./DispatcherReceipt";
+import { verifiedRoutingMarkdown } from "./DispatcherRequestNotice";
+import { dispatcherRecoveryNoticeRequest } from "./dispatcherNoticePresentation";
+import { recentOrchestratorReceipt } from "./receipts";
 
 export function OrchestratorAnswerNotice(props: {
   readonly answer: AnswerNotice;
@@ -68,6 +72,30 @@ export function OrchestratorAnswerNotice(props: {
       : undefined,
     m,
   );
+  const showRouting = open && authorized && !!(projectionThreadId || dispatcherShell);
+  const retained = showRouting
+    ? recoveries?.findLast(
+        (record) => answerNoticeKey(dispatcherRecoveryNoticeRequest(record)) === identity.key,
+      )
+    : undefined;
+  const receipt = useMemo(
+    () =>
+      showRouting
+        ? recentOrchestratorReceipt(
+            dispatcher.environmentId,
+            Option.getOrUndefined(detail.data),
+            null,
+            "request",
+            answer.requestId,
+          )
+        : null,
+    [showRouting, dispatcher.environmentId, detail.data, answer.requestId],
+  );
+  const routing = useRoutingOutcomes(dispatcher.environmentId, answer.requestId, receipt?.entries);
+  const links = verifiedRoutingMarkdown(confirmedDestinations(routing, retained?.destinations), gt);
+  const routingDetails = links
+    ? `${links}\n\n${formatThreadLink(dispatcher, gt`Open dispatcher`)}`
+    : undefined;
   const verifiedTitle =
     originShell?.title.trim() ||
     origin?.title.trim() ||
@@ -108,10 +136,6 @@ export function OrchestratorAnswerNotice(props: {
 
   return (
     <>
-      <OrchestratorNotification
-        notice={{ ...dispatcher, requestId: answer.requestId, kind: "answer" }}
-        onOpen={openAnswer}
-      />
       <DismissibleOrchestratorNotice
         noticeKey={`orchestrator-answer:${answerNoticeKey(answer)}`}
         title={title}
@@ -134,11 +158,9 @@ export function OrchestratorAnswerNotice(props: {
               identity={identity}
               status={verifiedTitle ? gt`Answer · ${{ title: verifiedTitle }}` : title}
             />
-            {excerpt ? (
-              <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-                {excerpt}
-              </Text>
-            ) : null}
+            <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+              {answer.preview}
+            </Text>
           </Pressable>
         )}
       </DismissibleOrchestratorNotice>
@@ -146,6 +168,7 @@ export function OrchestratorAnswerNotice(props: {
         <OrchestratorMessageSheet
           title={title}
           markdown={answer.markdown}
+          routingDetails={routingDetails}
           original={identity}
           environmentId={dispatcher.environmentId}
           visible={props.composerVisible !== false && pendingReply === null}

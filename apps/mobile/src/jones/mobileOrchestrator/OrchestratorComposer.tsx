@@ -170,6 +170,7 @@ export function OrchestratorComposer(props: {
   readonly leading?: ReactNode;
   /** More status rows, shown between the dispatcher's state and its latest receipt. */
   readonly children?: ReactNode;
+  readonly otherDrafts?: ReactNode;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -865,6 +866,7 @@ export function OrchestratorComposer(props: {
                   </OrchestratorRecoveryNotice>
                 );
               })}
+              {props.otherDrafts}
             </OrchestratorTabSwipeExclusion>
           </OrchestratorStatusScroll>
         ) : null}

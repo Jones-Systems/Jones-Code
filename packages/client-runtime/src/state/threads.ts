@@ -249,9 +249,16 @@ function hasMissingPendingQuestionCard(projection: OrchestrationV2ThreadProjecti
   return true;
 }
 
+type ObserveLiveTurnItems = (
+  environmentId: EnvironmentIdType,
+  projection: OrchestrationV2ThreadProjection,
+  items: readonly OrchestrationV2TurnItem[],
+) => void;
+
 export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make")(function* (
   threadId: ThreadIdType,
   resumeCache?: ThreadResumeCache,
+  observeLiveTurnItems?: ObserveLiveTurnItems,
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
   const cache = yield* Persistence.EnvironmentCacheStore;
@@ -710,6 +717,19 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
         ),
       );
     }
+    // Older peers can replay events without a marker identifying the end of catch-up.
+    if (result._tag === "applied" && observeLiveTurnItems && live && hasCompletionMarker) {
+      const updates = fresh.flatMap(({ event }) =>
+        event.type === "turn-item.updated" ? [event.payload] : [],
+      );
+      if (updates.length > 0) {
+        yield* Effect.try(() =>
+          observeLiveTurnItems(environmentId, result.projection, updates),
+        ).pipe(
+          Effect.catch((error) => Effect.logWarning("Could not observe live thread items.", error)),
+        );
+      }
+    }
   });
 
   const applyItemLocked = Effect.fn("EnvironmentThreadState.applyItemLocked")(function* (
@@ -756,9 +776,11 @@ export const makeEnvironmentThreadState = Effect.fn("EnvironmentThreadState.make
   // Hold catch-up until its marker so a replay-only resume publishes once.
   // Reset the buffer under the apply lock before a successor reads the cursor.
   let catchUp: OrchestrationV2ThreadStreamItem[] | undefined;
+  let hasCompletionMarker = false;
   const beginCatchUp = (expectsCompletionMarker: boolean) =>
     applyLock.withPermits(1)(
       Effect.sync(() => {
+        hasCompletionMarker = expectsCompletionMarker;
         catchUp = expectsCompletionMarker ? [] : undefined;
       }),
     );
@@ -1350,12 +1372,15 @@ function threadStateChanges(
   environmentId: EnvironmentIdType,
   threadId: ThreadIdType,
   resumeCache?: ThreadResumeCache,
+  observeLiveTurnItems?: ObserveLiveTurnItems,
 ) {
   return Stream.merge(
     followStreamInEnvironment(
       environmentId,
       Stream.unwrap(
-        makeEnvironmentThreadState(threadId, resumeCache).pipe(Effect.map(SubscriptionRef.changes)),
+        makeEnvironmentThreadState(threadId, resumeCache, observeLiveTurnItems).pipe(
+          Effect.map(SubscriptionRef.changes),
+        ),
       ),
     ),
     environmentRemovals(environmentId).pipe(Stream.as(EMPTY_ENVIRONMENT_THREAD_STATE)),
@@ -1370,6 +1395,7 @@ export function createEnvironmentThreadStateAtoms<R, E>(
     | R,
     E
   >,
+  observeLiveTurnItems?: ObserveLiveTurnItems,
 ) {
   // Cache definitions must outlive collectible live-atom definitions. The
   // registry retains these nodes without retaining environment or RPC scopes.
@@ -1390,7 +1416,7 @@ export function createEnvironmentThreadStateAtoms<R, E>(
         (get) => {
           get.mount(resumeAtom);
           const resume = get.once(resumeAtom);
-          const live = threadStateChanges(environmentId, threadId, resume);
+          const live = threadStateChanges(environmentId, threadId, resume, observeLiveTurnItems);
           return resume.snapshot === undefined
             ? live
             : Stream.concat(Stream.succeed(cachedThreadState(resume.snapshot.state)), live);

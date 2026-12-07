@@ -53,6 +53,7 @@ const recovery = Schema.Struct({
   ...identity,
   ...envelopeMetadata,
   text: Schema.String,
+  activityAt: Schema.optionalKey(Schema.Finite),
   reroutedFrom: Schema.optionalKey(DispatcherRerouteOrigin),
   attachmentIds: Schema.optional(Schema.Array(Schema.String)),
   attachmentNames: Schema.Array(Schema.String),
@@ -122,6 +123,7 @@ export function acceptedDispatcherRequest(message: QueuedThreadMessage): Dispatc
         messageId: message.messageId,
         routingRequestId: request.id,
         text: request.text,
+        activityAt: Date.parse(message.createdAt),
         ...(message.reroutedFrom ? { reroutedFrom: message.reroutedFrom } : {}),
         ...dispatcherEnvelopeMetadata(message.text),
         attachmentIds: message.attachments.map(

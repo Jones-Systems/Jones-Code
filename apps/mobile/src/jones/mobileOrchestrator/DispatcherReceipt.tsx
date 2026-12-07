@@ -121,6 +121,7 @@ export function dispatcherFallbackAction(
 export function DispatcherReceipt(
   props: DispatcherReceiptProps & {
     readonly receipt: Receipt;
+    readonly answered?: boolean;
     readonly projection: OrchestrationV2ThreadProjection | undefined;
   },
 ) {
@@ -132,6 +133,7 @@ export function DispatcherReceipt(
   const routing = useRoutingOutcomes(environmentId, receipt.requestId, receipt.entries);
   const destinations = confirmedDestinations(routing);
   const presentation = dispatcherNoticePresentation({
+    answered: props.answered === true,
     status: receipt.status,
     failed: receipt.status === "failed",
     needsInput: receipt.waitingForInput,
@@ -145,7 +147,7 @@ export function DispatcherReceipt(
     ? dispatcherIssueTitle(issue, receipt.status, receipt.beforeStart, gt)
     : presentation.tile === "working"
       ? gt`Dispatcher is working`
-      : gt`Dispatcher sent`;
+      : gt`Routing receipt`;
   const failure =
     receipt.failure ?? dispatcherProviderFailure(receipt.run, [], props.thread.source).reason;
   return (
@@ -162,6 +164,7 @@ export function DispatcherReceipt(
       composerVisible={props.composerVisible}
       tile={presentation.tile !== "clear"}
       notification={presentation.notification}
+      copyMessage={issue === "unconfirmed" || issue === "unknown"}
       detail={issue ? dispatcherIssueDetail(issue, failure, gt) : undefined}
       text={receipt.text}
       attachmentNames={receipt.attachments}

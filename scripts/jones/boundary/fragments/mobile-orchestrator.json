@@ -15,6 +15,7 @@
     "apps/mobile/modules/t3-composer-editor/android/src/main/java/expo/modules/t3composereditor/T3ComposerEditorView.kt",
     "apps/mobile/src/components/ComposerEditor.ios.test.tsx",
     "apps/mobile/src/features/threads/useOpenThreadLink.ts",
+    "apps/mobile/src/state/threads.ts",
     "apps/mobile/src/native/T3ComposerEditor.native.tsx",
     "apps/mobile/src/native/T3ComposerEditor.types.ts",
     "apps/mobile/src/App.tsx"
@@ -72,6 +73,14 @@
     {
       "from": "apps/mobile/src/Stack.tsx",
       "to": "apps/mobile/src/jones/mobileOrchestrator/OrchestratorThreadScreen.tsx"
+    },
+    {
+      "from": "apps/mobile/src/Stack.tsx",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/DispatcherSentNotificationOverlay.tsx"
+    },
+    {
+      "from": "apps/mobile/src/state/threads.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherSentNotifications.ts"
     },
     {
       "from": "apps/mobile/src/Stack.tsx",

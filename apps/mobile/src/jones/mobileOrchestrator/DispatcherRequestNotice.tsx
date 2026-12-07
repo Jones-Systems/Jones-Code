@@ -77,6 +77,47 @@ export function dispatcherIssueDetail(
 const escapeMarkdown = (text: string) =>
   text.replace(/[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/g, "\\$&");
 
+export function verifiedRoutingMarkdown(
+  destinations: readonly ScopedThreadRef[],
+  gt: ReturnType<typeof useGT>,
+) {
+  return destinations.length === 0
+    ? undefined
+    : [
+        gt`Verified routing`,
+        ...destinations.map(
+          (target) =>
+            `- ${formatThreadLink(target, gt`Open routed thread ${{ thread: target.threadId }}`)}`,
+        ),
+      ].join("\n\n");
+}
+
+export function dispatcherReceiptMarkdown(
+  receipt: {
+    readonly requestId?: string | undefined;
+    readonly attachments: readonly string[];
+    readonly provenance?: string | undefined;
+    readonly detail?: string | undefined;
+    readonly destinations: readonly ScopedThreadRef[];
+    readonly reply?: string | undefined;
+  },
+  gt: ReturnType<typeof useGT>,
+) {
+  const { requestId, attachments, provenance, detail, destinations, reply } = receipt;
+  return [
+    requestId ? escapeMarkdown(gt`Request ID ${{ id: requestId }}`) : undefined,
+    attachments.length > 0
+      ? escapeMarkdown(gt`Attachments: ${{ names: attachments.join(", ") }}`)
+      : undefined,
+    provenance && escapeMarkdown(provenance),
+    detail && escapeMarkdown(detail),
+    verifiedRoutingMarkdown(destinations, gt),
+    reply ?? gt`No finalized dispatcher reply is available for this request.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 export function DispatcherRequestNotice(props: {
   readonly request?: DispatcherNoticeRequest | undefined;
   readonly identity?: RequestIdentity | undefined;
@@ -86,6 +127,7 @@ export function DispatcherRequestNotice(props: {
   readonly composerVisible?: boolean | undefined;
   readonly tile: boolean;
   readonly notification: "sent" | "failure" | null;
+  readonly copyMessage?: boolean;
   readonly text: string;
   readonly attachmentNames?: readonly string[] | undefined;
   readonly destinations?: readonly ScopedThreadRef[] | undefined;
@@ -119,26 +161,17 @@ export function DispatcherRequestNotice(props: {
   const destinations = props.destinations ?? [];
   const title = props.title;
   const markdown = open
-    ? [
-        requestId ? escapeMarkdown(gt`Request ID ${{ id: requestId }}`) : undefined,
-        attachments.length > 0
-          ? escapeMarkdown(gt`Attachments: ${{ names: attachments.join(", ") }}`)
-          : undefined,
-        props.provenance && escapeMarkdown(props.provenance),
-        props.detail && escapeMarkdown(props.detail),
-        destinations.length > 0
-          ? [
-              gt`Verified routing`,
-              ...destinations.map(
-                (target) =>
-                  `- ${formatThreadLink(target, gt`Open routed thread ${{ thread: target.threadId }}`)}`,
-              ),
-            ].join("\n\n")
-          : undefined,
-        props.getReply?.() ?? gt`No finalized dispatcher reply is available for this request.`,
-      ]
-        .filter(Boolean)
-        .join("\n\n")
+    ? dispatcherReceiptMarkdown(
+        {
+          requestId,
+          attachments,
+          provenance: props.provenance,
+          detail: props.detail,
+          destinations,
+          reply: props.getReply?.(),
+        },
+        gt,
+      )
     : "";
 
   return (
@@ -185,6 +218,7 @@ export function DispatcherRequestNotice(props: {
             </Pressable>
           }
           text={props.text}
+          copyMessage={props.copyMessage === true}
           danger={props.detail !== undefined}
           detail={props.detail}
           actions={props.actions}

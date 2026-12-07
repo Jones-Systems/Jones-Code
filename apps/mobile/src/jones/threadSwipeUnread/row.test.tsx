@@ -6,16 +6,22 @@ import {
   act,
   useImperativeHandle,
   useLayoutEffect,
+  useRef,
   useState,
   type ComponentProps,
   type ReactNode,
 } from "react";
 import { createRoot } from "react-dom/client";
-import type ReanimatedSwipeable from "react-native-gesture-handler/ReanimatedSwipeable";
+import {
+  SwipeDirection,
+  type default as ReanimatedSwipeable,
+} from "react-native-gesture-handler/ReanimatedSwipeable";
+import type { LayoutChangeEvent } from "react-native";
 import type { SharedValue } from "react-native-reanimated";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
+import { DismissibleOrchestratorNotice } from "../mobileOrchestrator/DismissibleOrchestratorNotice";
 import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import { readThread } from "./fixture";
 import { useThreadMarkUnread } from "./useThreadMarkUnread";
@@ -45,11 +51,28 @@ vi.mock("expo-haptics", () => ({
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: Host }));
 vi.mock("../../components/ui/Menu", () => ({ Menu: Host }));
+vi.mock("../../components/ui/useControlTheme", () => ({
+  useControlTheme: () => ({ colors: { "--color-screen": "transparent" } }),
+}));
 vi.mock("../../features/settings/appearance/useScaledTextRole", () => ({
   useScaledTextRole: () => ({ lineHeight: 14 }),
 }));
 
-function Host({ children, style }: { children?: ReactNode; style?: { height?: number } }) {
+let layoutWidth = 390;
+function Host({
+  children,
+  style,
+  onLayout,
+}: {
+  children?: ReactNode;
+  style?: { height?: number };
+  onLayout?: (event: LayoutChangeEvent) => void;
+}) {
+  useLayoutEffect(() => {
+    onLayout?.({
+      nativeEvent: { layout: { x: 0, y: 0, width: layoutWidth, height: 48 } },
+    } as LayoutChangeEvent);
+  }, [onLayout]);
   return <div style={style?.height === 0 ? { height: 0 } : undefined}>{children}</div>;
 }
 
@@ -79,6 +102,8 @@ function mutable<T>(value: T): SharedValue<T> {
   };
 }
 
+let runArmingReaction: (() => void) | undefined;
+
 vi.mock("react-native-reanimated", async () => {
   const { useState } = await import("react");
   return {
@@ -90,7 +115,22 @@ vi.mock("react-native-reanimated", async () => {
     interpolate: () => 1,
     runOnJS: (callback: unknown) => callback,
     runOnUI: (callback: unknown) => callback,
-    useAnimatedReaction: () => undefined,
+    useAnimatedReaction: (
+      prepare: () => boolean,
+      react: (current: boolean, previous: boolean | null) => void,
+    ) => {
+      const previous = useRef<boolean | null>(null);
+      useLayoutEffect(() => {
+        runArmingReaction = () => {
+          const current = prepare();
+          react(current, previous.current);
+          previous.current = current;
+        };
+        return () => {
+          runArmingReaction = undefined;
+        };
+      }, [prepare, react]);
+    },
     useAnimatedStyle: () => undefined,
     useSharedValue: <T,>(value: T) => useState(() => mutable(value))[0],
     withTiming: (value: unknown) => value,
@@ -100,9 +140,12 @@ vi.mock("react-native-reanimated", async () => {
 type NativeProps = ComponentProps<typeof ReanimatedSwipeable>;
 let native: {
   activate: () => void;
+  beginLeftDrag: () => void;
+  move: (dx: number) => void;
   release: (dx: number, dy: number, canceled: boolean) => boolean;
 };
 vi.mock("react-native-gesture-handler/ReanimatedSwipeable", () => ({
+  SwipeDirection: { LEFT: "left", RIGHT: "right" },
   default: function NativeSwipeable(props: NativeProps) {
     const [panel, setPanel] = useState<"left" | "right" | "closed">("closed");
     const [translation] = useState(() => mutable(0));
@@ -117,9 +160,15 @@ vi.mock("react-native-gesture-handler/ReanimatedSwipeable", () => ({
     useLayoutEffect(() => {
       native = {
         activate: () => props.onSwipeableActivate?.(),
+        beginLeftDrag: () => props.onSwipeableOpenStartDrag?.(SwipeDirection.LEFT),
+        move(dx) {
+          translation.set(dx);
+          runArmingReaction?.();
+        },
         release(translationX, translationY, canceled) {
           const side = translationX > 0 ? "left" : "right";
-          if (side === "left" && !props.renderLeftActions) return false;
+          if (props.enabled === false || (side === "left" && !props.renderLeftActions))
+            return false;
           translation.set(translationX);
           if (!canceled) setPanel(side);
           return (
@@ -133,6 +182,7 @@ vi.mock("react-native-gesture-handler/ReanimatedSwipeable", () => ({
     return (
       <div data-panel={panel}>
         {panel === "left" ? leading?.(progress, translation, methods) : null}
+        {props.renderRightActions?.(progress, translation, methods)}
         {props.children}
       </div>
     );
@@ -234,6 +284,7 @@ function setup() {
 }
 
 afterEach(() => {
+  layoutWidth = 390;
   vi.clearAllMocks();
   vi.unstubAllGlobals();
 });
@@ -312,4 +363,82 @@ it("lets a short swipe reveal Unread and skips the leading action on rows withou
   act(() => row.button("Mark unread").click());
   expect(mocks.command).toHaveBeenCalledTimes(1);
   expect(row.panel()).toBe("closed");
+});
+
+function setupNotice(width: number) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  layoutWidth = width;
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const dismiss = vi.fn();
+  act(() =>
+    root.render(
+      <DismissibleOrchestratorNotice
+        noticeKey="orchestrator:notice"
+        title="Answer"
+        dismissLabel="Dismiss answer"
+        onDismiss={dismiss}
+      >
+        {() => <span>Answer preview</span>}
+      </DismissibleOrchestratorNotice>,
+    ),
+  );
+  return {
+    dismiss,
+    tapDismiss: () =>
+      act(() => host.querySelector<HTMLButtonElement>('[aria-label="Dismiss answer"]')!.click()),
+    [Symbol.dispose]: () => act(() => root.unmount()),
+  };
+}
+
+it.each([288, 361, 398])(
+  "arms and dismisses an Orchestrator notice at 33%% of a %i-point row",
+  (width) => {
+    using notice = setupNotice(width);
+    const threshold = width * 0.33;
+    const below = threshold - 0.5;
+    act(() => native.beginLeftDrag());
+    act(() => native.move(-below));
+    expect(mocks.haptic).not.toHaveBeenCalled();
+    act(() => {
+      expect(native.release(-below, 0, false)).toBe(false);
+    });
+    expect(notice.dismiss).not.toHaveBeenCalled();
+
+    act(() => native.beginLeftDrag());
+    act(() => native.move(-threshold));
+    expect(mocks.haptic).toHaveBeenCalledExactlyOnceWith("medium");
+    expect(notice.dismiss).not.toHaveBeenCalled();
+    act(() => {
+      expect(native.release(-threshold, 0, true)).toBe(false);
+    });
+    expect(notice.dismiss).not.toHaveBeenCalled();
+
+    act(() => native.beginLeftDrag());
+    act(() => native.move(-threshold));
+    act(() => {
+      expect(native.release(-threshold, 0, false)).toBe(true);
+    });
+    expect(notice.dismiss).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("keeps tap-to-dismiss available before the notice is measured", () => {
+  using notice = setupNotice(0);
+  act(() => {
+    expect(native.release(-130, 0, false)).toBe(false);
+  });
+  expect(notice.dismiss).not.toHaveBeenCalled();
+  notice.tapDismiss();
+  expect(notice.dismiss).toHaveBeenCalledTimes(1);
+});
+
+it("preserves the shared thread row's 58% full swipe default", () => {
+  using row = setup();
+  row.render();
+  row.release(-390 * 0.33);
+  row.release(-(390 * 0.58 - 0.5));
+  expect(row.settle).not.toHaveBeenCalled();
+  row.release(-390 * 0.58);
+  expect(row.settle).toHaveBeenCalledTimes(1);
 });

@@ -78,6 +78,7 @@ type DispatcherPresentation =
 
 export function dispatcherNoticePresentation(input: {
   readonly status: OrchestrationV2RunStatus | null;
+  readonly answered?: boolean;
   readonly failed: boolean;
   readonly needsInput: boolean;
   readonly retryUnconfirmed?: boolean;
@@ -103,7 +104,8 @@ export function dispatcherNoticePresentation(input: {
   if (input.retryUnconfirmed) return issue("unconfirmed");
   const unresolved = input.routing.find((evidence) => evidence && evidence.kind !== "routed");
   if (unresolved && unresolved.kind !== "routed") return issue(unresolved.kind);
+  if (input.status === "completed" && input.routingUnconfirmed) return issue("unconfirmed");
+  if (input.answered) return { tile: "clear", notification: null };
   if (input.status !== "completed") return { tile: "working", notification: null };
-  if (input.routingUnconfirmed) return issue("unconfirmed");
   return { tile: "clear", notification: input.confirmed ? "sent" : null };
 }

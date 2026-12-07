@@ -131,6 +131,7 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
   /** The test sends the completion marker itself instead of the fake server sending it first. */
   readonly completionMarker?: boolean;
   readonly resumeCache?: NonNullable<Parameters<typeof makeEnvironmentThreadState>[1]>;
+  readonly observeLiveTurnItems?: NonNullable<Parameters<typeof makeEnvironmentThreadState>[2]>;
   readonly loadCached?: ReturnType<Persistence.EnvironmentCacheStore["Service"]["loadThread"]>;
   readonly saveThread?: Persistence.EnvironmentCacheStore["Service"]["saveThread"];
   readonly historyPaging?: "enabled" | "no-http" | "no-controller";
@@ -269,7 +270,11 @@ const makeHarness = Effect.fn("TestEnvironmentThreads.makeHarness")(function* (o
     clearVcsRefs: () => Effect.void,
     clear: () => Effect.void,
   });
-  let makeThreadState = makeEnvironmentThreadState(THREAD_ID, options?.resumeCache).pipe(
+  let makeThreadState = makeEnvironmentThreadState(
+    THREAD_ID,
+    options?.resumeCache,
+    options?.observeLiveTurnItems,
+  ).pipe(
     Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
     Effect.provideService(Persistence.EnvironmentCacheStore, cache),
     Effect.provideService(ThreadSnapshotLoader.ThreadSnapshotLoader, snapshotLoader),
@@ -2167,6 +2172,50 @@ describe("EnvironmentThreads", () => {
       expect(toServerClock(PREPARED.environmentId, 0)).toBe(
         DateTime.toEpochMillis(Option.getOrThrow(next.data).thread.updatedAt),
       );
+    }),
+  );
+
+  it.effect("observes only committed turn item updates after each thread catch-up marker", () =>
+    Effect.gen(function* () {
+      const observedItems = yield* Queue.unbounded<string>();
+      const harness = yield* makeHarness({
+        completionMarker: true,
+        observeLiveTurnItems: (_environmentId, projection, items) => {
+          for (const item of items) {
+            if (projection.turnItems.some(({ id }) => id === item.id)) {
+              Queue.offerUnsafe(observedItems, item.id);
+            }
+          }
+        },
+      });
+      const update = (id: string, sequence: number): OrchestrationV2ThreadStreamItem => ({
+        kind: "event",
+        sequence,
+        event: {
+          id: EventId.make(id),
+          type: "turn-item.updated",
+          threadId: THREAD_ID,
+          occurredAt: v2Now,
+          payload: { ...QUESTION_CARD, id: TurnItemId.make(id), ordinal: sequence },
+        },
+      });
+      yield* Queue.offerAll(harness.inputs, [
+        snapshot(BASE_PROJECTION),
+        update("first-replay", 2),
+        synchronized(),
+        update("first-live", 3),
+      ]);
+      expect(yield* Queue.take(observedItems)).toBe("first-live");
+
+      yield* harness.replaceSession;
+      yield* awaitSubscriptionCount(harness, 2);
+      yield* Queue.offerAll(harness.inputs, [
+        update("reconnected-replay", 4),
+        synchronized(),
+        update("reconnected-live", 5),
+      ]);
+      expect(yield* Queue.take(observedItems)).toBe("reconnected-live");
+      expect(yield* Queue.size(observedItems)).toBe(0);
     }),
   );
 
