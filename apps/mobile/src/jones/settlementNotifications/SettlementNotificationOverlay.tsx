@@ -14,7 +14,7 @@ import type {
 import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useGT } from "gt-react-native";
 import { LegendList } from "@legendapp/list/react-native";
 import { Pressable, StyleSheet, View, useWindowDimensions } from "react-native";
@@ -208,7 +208,6 @@ function SettlementBanner(props: { readonly entries: readonly SettlementEntry[] 
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(new Set());
   const { environments } = useEnvironments();
   const { state } = usePersonalMobileBinding(environments.map((entry) => entry.environmentId));
-  const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const single = props.entries.length === 1 ? props.entries[0] : undefined;
   const shownIds = props.entries.map((entry) => entry.id);
@@ -224,74 +223,69 @@ function SettlementBanner(props: { readonly entries: readonly SettlementEntry[] 
   }
 
   return (
-    <View
-      className="absolute inset-x-3 z-[100]"
-      style={{ top: insets.top + APP_BAR_HEIGHT + 8 }}
-      pointerEvents="box-none"
-    >
-      <GlassSurface className="p-3" style={{ borderRadius: MOBILE_SHAPE.toast }}>
-        <View className="flex-row items-center gap-3">
-          <SymbolView name="checkmark.circle" size={20} tintColorClassName="accent-icon" />
-          <View className="min-w-0 flex-1" accessibilityLiveRegion="polite">
-            {single ? (
-              <AppText textRole="footnote" className="font-t3-semibold">
+    <GlassSurface className="p-3" style={{ borderRadius: MOBILE_SHAPE.toast }}>
+      <View className="flex-row items-center gap-3">
+        <SymbolView name="checkmark.circle" size={20} tintColorClassName="accent-icon" />
+        <View className="min-w-0 flex-1" accessibilityLiveRegion="polite">
+          {single ? (
+            <AppText textRole="footnote" className="font-t3-semibold">
+              {title}
+            </AppText>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={title}
+              accessibilityState={{ expanded }}
+              onPress={() => setExpanded((value) => !value)}
+              className="min-h-11 flex-row items-center justify-between gap-2"
+            >
+              <AppText textRole="footnote" className="font-t3-semibold flex-1">
                 {title}
               </AppText>
-            ) : (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={title}
-                accessibilityState={{ expanded }}
-                onPress={() => setExpanded((value) => !value)}
-                className="min-h-11 flex-row items-center justify-between gap-2"
-              >
-                <AppText textRole="footnote" className="font-t3-semibold flex-1">
-                  {title}
-                </AppText>
-                <SymbolView
-                  name={expanded ? "chevron.up" : "chevron.down"}
-                  size={16}
-                  tintColorClassName="accent-icon"
-                />
-              </Pressable>
-            )}
-          </View>
-          <IconButton
-            accessibilityLabel="Dismiss settlement notification"
-            icon="xmark"
-            onPress={() => controller.dismiss(shownIds)}
-          />
+              <SymbolView
+                name={expanded ? "chevron.up" : "chevron.down"}
+                size={16}
+                tintColorClassName="accent-icon"
+              />
+            </Pressable>
+          )}
         </View>
-        {single || expanded ? (
-          // oxlint-disable-next-line t3code/require-registered-list-scroll -- The notification overlay sits above navigation and scrolls independently of the screen header.
-          <LegendList
-            data={props.entries}
-            keyExtractor={(entry) => entry.id}
-            renderItem={({ item }) => {
-              const workstreamId = state.assignmentsByThreadKey.get(
-                personalThreadKey({ environmentId: item.environmentId, id: item.threadId }),
-              )?.workstreamId;
-              return (
-                <SettlementRow
-                  entry={item}
-                  workstream={state.workstreams.find(({ id }) => id === workstreamId)}
-                  collapsed={collapsedIds.has(item.id)}
-                  onToggle={() => toggle(item.id)}
-                />
-              );
-            }}
-            style={{ maxHeight: Math.min(560, height * 0.65), flexGrow: 0 }}
-            keyboardShouldPersistTaps="handled"
-          />
-        ) : null}
-      </GlassSurface>
-    </View>
+        <IconButton
+          accessibilityLabel="Dismiss settlement notification"
+          icon="xmark"
+          onPress={() => controller.dismiss(shownIds)}
+        />
+      </View>
+      {single || expanded ? (
+        // oxlint-disable-next-line t3code/require-registered-list-scroll -- The notification overlay sits above navigation and scrolls independently of the screen header.
+        <LegendList
+          data={props.entries}
+          keyExtractor={(entry) => entry.id}
+          renderItem={({ item }) => {
+            const workstreamId = state.assignmentsByThreadKey.get(
+              personalThreadKey({ environmentId: item.environmentId, id: item.threadId }),
+            )?.workstreamId;
+            return (
+              <SettlementRow
+                entry={item}
+                workstream={state.workstreams.find(({ id }) => id === workstreamId)}
+                collapsed={collapsedIds.has(item.id)}
+                onToggle={() => toggle(item.id)}
+              />
+            );
+          }}
+          style={{ maxHeight: Math.min(560, height * 0.65), flexGrow: 0 }}
+          keyboardShouldPersistTaps="handled"
+        />
+      ) : null}
+    </GlassSurface>
   );
 }
 
-export function SettlementNotificationOverlay() {
+export function SettlementNotificationOverlay({ children }: { readonly children?: ReactNode }) {
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const insets = useSafeAreaInsets();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the persisted notification catalog only after both catalog and persistence are ready.
   useEffect(() => {
     if (catalog.isReady && snapshot.persistence !== "loading") {
@@ -299,18 +293,23 @@ export function SettlementNotificationOverlay() {
     }
   }, [catalog, snapshot.persistence]);
 
-  if (snapshot.persistence === "loading") return null;
-
   return (
-    <>
-      {[...enabledEnvironmentIds(catalog)].map((environmentId) => (
-        <EnvironmentObserver
-          key={environmentId}
-          environmentId={environmentId}
-          entries={snapshot.visible}
-        />
-      ))}
+    <View
+      className="absolute inset-x-3 z-[100] gap-2"
+      style={{ top: insets.top + APP_BAR_HEIGHT + 8 }}
+      pointerEvents="box-none"
+    >
+      {snapshot.persistence === "loading"
+        ? null
+        : [...enabledEnvironmentIds(catalog)].map((environmentId) => (
+            <EnvironmentObserver
+              key={environmentId}
+              environmentId={environmentId}
+              entries={snapshot.visible}
+            />
+          ))}
+      {children}
       {snapshot.visible.length > 0 ? <SettlementBanner entries={snapshot.visible} /> : null}
-    </>
+    </View>
   );
 }

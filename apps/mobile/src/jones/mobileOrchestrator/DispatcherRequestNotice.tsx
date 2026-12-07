@@ -92,6 +92,32 @@ export function verifiedRoutingMarkdown(
       ].join("\n\n");
 }
 
+export function dispatcherReceiptMarkdown(
+  receipt: {
+    readonly requestId?: string | undefined;
+    readonly attachments: readonly string[];
+    readonly provenance?: string | undefined;
+    readonly detail?: string | undefined;
+    readonly destinations: readonly ScopedThreadRef[];
+    readonly reply?: string | undefined;
+  },
+  gt: ReturnType<typeof useGT>,
+) {
+  const { requestId, attachments, provenance, detail, destinations, reply } = receipt;
+  return [
+    requestId ? escapeMarkdown(gt`Request ID ${{ id: requestId }}`) : undefined,
+    attachments.length > 0
+      ? escapeMarkdown(gt`Attachments: ${{ names: attachments.join(", ") }}`)
+      : undefined,
+    provenance && escapeMarkdown(provenance),
+    detail && escapeMarkdown(detail),
+    verifiedRoutingMarkdown(destinations, gt),
+    reply ?? gt`No finalized dispatcher reply is available for this request.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 export function DispatcherRequestNotice(props: {
   readonly request?: DispatcherNoticeRequest | undefined;
   readonly identity?: RequestIdentity | undefined;
@@ -135,18 +161,17 @@ export function DispatcherRequestNotice(props: {
   const destinations = props.destinations ?? [];
   const title = props.title;
   const markdown = open
-    ? [
-        requestId ? escapeMarkdown(gt`Request ID ${{ id: requestId }}`) : undefined,
-        attachments.length > 0
-          ? escapeMarkdown(gt`Attachments: ${{ names: attachments.join(", ") }}`)
-          : undefined,
-        props.provenance && escapeMarkdown(props.provenance),
-        props.detail && escapeMarkdown(props.detail),
-        verifiedRoutingMarkdown(destinations, gt),
-        props.getReply?.() ?? gt`No finalized dispatcher reply is available for this request.`,
-      ]
-        .filter(Boolean)
-        .join("\n\n")
+    ? dispatcherReceiptMarkdown(
+        {
+          requestId,
+          attachments,
+          provenance: props.provenance,
+          detail: props.detail,
+          destinations,
+          reply: props.getReply?.(),
+        },
+        gt,
+      )
     : "";
 
   return (

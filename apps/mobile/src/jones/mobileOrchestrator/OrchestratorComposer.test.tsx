@@ -17,6 +17,7 @@ import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   type OrchestrationV2UserInputQuestion,
   ProjectId,
@@ -45,6 +46,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import type { DraftComposerAttachment } from "../../lib/composerImages";
 import type { ComposerEditorProps } from "../../native/T3ComposerEditor.types";
 import type { Preferences } from "../../persistence/mobile-preferences";
+import { orchestrationEnvironment } from "../../state/orchestration";
 import {
   isPresentedRoute,
   nativeStackPopAction,
@@ -75,6 +77,12 @@ import type { DispatcherRecovery } from "./dispatcherFailure";
 import type { DispatcherNoticeDismissal } from "./dispatcherNoticePresentation";
 import type { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
 import { MobileOrchestratorScreen } from "./MobileOrchestratorScreen";
+import { DispatcherSentNotificationOverlay } from "./DispatcherSentNotificationOverlay";
+import {
+  dispatcherSentNotifications,
+  observeLiveDispatcherSends,
+  pendingDispatcherSentNotifications,
+} from "./dispatcherSentNotifications";
 import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./directThreadNavigation";
 import {
   OrchestratorDirectThreadScreen,
@@ -120,6 +128,8 @@ const mocks = vi.hoisted(() => ({
   flushPendingInput: vi.fn(async () => {}),
   storeRequest: vi.fn<typeof import("./draftSubmission").storeOrchestratorRequest>(async () => {}),
   copyText: vi.fn<typeof import("../../lib/copyTextWithHaptic").tryCopyTextWithHaptic>(),
+  announce: vi.fn(),
+  appActive: true,
   loadHistory: vi.fn(),
   create: vi.fn(),
   prepare: vi.fn(),
@@ -268,6 +278,12 @@ function Pressable({
 }
 
 vi.mock("react-native", () => ({
+  AccessibilityInfo: { announceForAccessibility: mocks.announce },
+  AppState: {
+    get currentState() {
+      return mocks.appActive ? "active" : "background";
+    },
+  },
   Keyboard: { dismiss: mocks.dismiss },
   Modal: ({
     children,
@@ -391,10 +407,14 @@ vi.mock("@react-navigation/native", async () => {
 });
 vi.mock("expo-glass-effect", () => ({ isGlassEffectAPIAvailable: () => false }));
 vi.mock("@effect/atom-react", async (importOriginal) => {
-  const { useAtomValue: readAtom, RegistryContext } =
-    await importOriginal<typeof import("@effect/atom-react")>();
+  const {
+    useAtomValue: readAtom,
+    RegistryContext,
+    useAtomMount,
+  } = await importOriginal<typeof import("@effect/atom-react")>();
   return {
     RegistryContext,
+    useAtomMount,
     useAtom: () => useState("compose"),
     useAtomValue: (
       source: (() => unknown) | Atom.Atom<unknown>,
@@ -409,6 +429,8 @@ vi.mock("@legendapp/list/react-native", () => ({ LegendList: Host }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaProvider: Host, SafeAreaView: Host }));
 vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../../components/ui/GlassSurface", () => ({ GlassSurface: Host }));
+vi.mock("../../components/ui/IconButton", () => ({ IconButton: Pressable }));
 vi.mock("../../features/settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({ appearance: { baseFontSize: 16 } }),
 }));
@@ -707,9 +729,17 @@ vi.mock("../../state/atom-registry", () => ({
             connectionState: mocks.connected ? "connected" : "disconnected",
           },
         ];
-      return atom === structuredSubmissionsAtom ? testRegistry.get(atom) : thread;
+      if (
+        atom === structuredSubmissionsAtom ||
+        atom === dispatcherSentNotifications ||
+        atom === pendingDispatcherSentNotifications
+      )
+        return testRegistry.get(atom);
+      return thread;
     },
     set: <A,>(atom: Atom.Writable<A>, value: A) => testRegistry.set(atom, value),
+    update: <A,>(atom: Atom.Writable<A>, update: (value: A) => A) =>
+      testRegistry.update(atom, update),
   },
 }));
 vi.mock("../../state/composer-attachment-uploads", () => ({
@@ -999,6 +1029,8 @@ beforeEach(() => {
   mocks.prepare.mockReset();
   mocks.dispatchPrepared.mockReset();
   mocks.copyText.mockReset().mockResolvedValue(true);
+  mocks.appActive = true;
+  vi.mocked(orchestrationEnvironment.turnItem).mockReset();
   mocks.loadHistory.mockReset().mockResolvedValue(AsyncResult.success({ _tag: "ok" }));
   mocks.connected = true;
   mocks.missingShell = false;
@@ -1037,7 +1069,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-function mountScreen() {
+function mountScreen({ away = false }: { readonly away?: boolean } = {}) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -1055,7 +1087,7 @@ function mountScreen() {
                 screenFocused: top ? top.name === "Home" : mocks.screenFocused,
               }}
             >
-              <MobileOrchestratorScreen />
+              {away ? <main>Threads tab</main> : <MobileOrchestratorScreen />}
             </screenState.Provider>
           </NativeWorkspaceTabActivityContext>
           {top?.name === ORCHESTRATOR_DIRECT_THREAD_ROUTE ? (
@@ -1063,6 +1095,7 @@ function mountScreen() {
               route={top as ComponentProps<typeof OrchestratorDirectThreadScreen>["route"]}
             />
           ) : null}
+          {away ? <DispatcherSentNotificationOverlay /> : null}
         </navigationState.Provider>
       </RegistryContext>,
     );
@@ -2480,6 +2513,133 @@ describe("Dispatcher failure and selection", () => {
     return { origin, run: origin.runs[0] as OrchestrationV2Run };
   }
 
+  it("shows one foreground notification per verified request while the Threads tab is open", () => {
+    const { origin, run } = currentReceiptRun();
+    const routed = origin.turnItems![0]!;
+    if (routed.type !== "dynamic_tool") throw new Error("Expected a routing tool item.");
+    const started = {
+      ...routed,
+      output: {
+        threadId: routedTarget.threadId,
+        runId: "routed-run",
+        delivery: "started",
+        link: "t3-thread://v2/laptop/routed",
+      },
+    };
+    const projection = {
+      ...normalizeProjection({ ...origin, runs: [{ ...run, status: "completed" }] }),
+      thread: { ...thread, id: target.threadId, title: "Dispatcher" },
+      turnItems: [started],
+    } as unknown as OrchestrationV2ThreadProjection;
+    using screen = mountScreen({ away: true });
+    expect(screen.container.textContent).toContain("Threads tab");
+    expect(screen.editor()).toBeNull();
+    expect(button(screen.container, "Dispatcher sent")).toBeUndefined();
+
+    const sendWith = (item: OrchestrationV2TurnItem) =>
+      act(() =>
+        observeLiveDispatcherSends(target.environmentId, { ...projection, turnItems: [item] }, [
+          item,
+        ]),
+      );
+    sendWith({ ...started, output: { ...started.output, delivery: "queued" } });
+    sendWith({ ...started, output: { ...started.output, preparation: "unknown_effect" } });
+    sendWith({ ...started, output: { ...started.output, code: "remote_admission_pending" } });
+    sendWith({ ...started, input: { ...routedTarget, clientRequestId: "unrelated:send" } });
+    mocks.appActive = false;
+    sendWith(started);
+    mocks.appActive = true;
+    expect(button(screen.container, "Dispatcher sent")).toBeUndefined();
+    sendWith(started);
+    sendWith(started);
+    expect(screen.container.querySelectorAll('[aria-label="Dispatcher sent"]')).toHaveLength(1);
+    expect(mocks.announce).toHaveBeenCalledExactlyOnceWith("Dispatcher sent");
+    screen.click("Dispatcher sent");
+    const receipt = screen.container.querySelector('[role="dialog"]');
+    expect(receipt?.textContent).toContain("Route a request");
+    expect(receipt?.querySelector("pre")?.textContent).toContain("Verified routing");
+    expect(receipt?.querySelector("pre")?.textContent).toContain("t3-thread://v2/laptop/routed");
+    screen.click("Close");
+    screen.click("Dismiss Dispatcher sent notification");
+    screen.render();
+    sendWith(started);
+    expect(button(screen.container, "Dispatcher sent")).toBeUndefined();
+
+    const anotherDispatcher = ThreadId.make("another-dispatcher");
+    const otherItem = { ...started, threadId: anotherDispatcher };
+    act(() =>
+      observeLiveDispatcherSends(
+        target.environmentId,
+        {
+          ...projection,
+          thread: { ...projection.thread, id: anotherDispatcher },
+          turnItems: [otherItem],
+          messages: projection.messages.map((message) => ({
+            ...message,
+            threadId: anotherDispatcher,
+          })),
+          runs: projection.runs.map((run) => ({ ...run, threadId: anotherDispatcher })),
+        },
+        [otherItem],
+      ),
+    );
+    expect(button(screen.container, "Dispatcher sent")).toBeDefined();
+    expect(mocks.announce).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for matching full work-log evidence before announcing a compact send", () => {
+    const { origin, run } = currentReceiptRun();
+    const routed = origin.turnItems![0]!;
+    if (routed.type !== "dynamic_tool") throw new Error("Expected a routing tool item.");
+    const requestId = "compact-dispatch";
+    const item = {
+      ...routed,
+      input: { ...routedTarget, clientRequestId: `${requestId}:send` },
+      output: undefined,
+      outputOmitted: true,
+    };
+    const detail = Atom.make<AsyncResult.AsyncResult<{ item: OrchestrationV2TurnItem | null }>>(
+      AsyncResult.initial(),
+    );
+    vi.mocked(orchestrationEnvironment.turnItem).mockReturnValue(detail);
+    const projection = {
+      ...normalizeProjection({
+        ...origin,
+        runs: [{ ...run, status: "completed" }],
+        messages: [
+          {
+            ...origin.messages![0]!,
+            text: orchestratorRequest("Check the full receipt", requestId),
+          },
+        ],
+      }),
+      thread: { ...thread, id: target.threadId, title: "Dispatcher" },
+      turnItems: [item],
+    } as unknown as OrchestrationV2ThreadProjection;
+    using screen = mountScreen({ away: true });
+    const observe = () => observeLiveDispatcherSends(target.environmentId, projection, [item]);
+    act(observe);
+    expect(button(screen.container, "Dispatcher sent")).toBeUndefined();
+    expect(orchestrationEnvironment.turnItem).toHaveBeenCalledWith({
+      environmentId: target.environmentId,
+      input: expect.objectContaining({ threadId: target.threadId, itemId: item.id }),
+    });
+    const full = { ...routed, input: item.input };
+    act(() =>
+      testRegistry.set(
+        detail,
+        AsyncResult.success({
+          item: { ...full, input: { ...routedTarget, clientRequestId: "unrelated:send" } },
+        }),
+      ),
+    );
+    expect(button(screen.container, "Dispatcher sent")).toBeUndefined();
+    act(() => testRegistry.set(detail, AsyncResult.initial()));
+    act(observe);
+    act(() => testRegistry.set(detail, AsyncResult.success({ item: full })));
+    expect(button(screen.container, "Dispatcher sent")).toBeDefined();
+  });
+
   it("copies the full attempted message from a retained routing recovery and preserves the draft", async () => {
     const attempted =
       "Check the preview build.\n\n  Keep this indentation.\nInclude the last line.";
@@ -2564,7 +2724,7 @@ describe("Dispatcher failure and selection", () => {
 
     mocks.origin = { ...receipt, turnItems: [routed] };
     screen.render();
-    expect(button(screen.container, "Dispatcher sent")).toBeDefined();
+    expect(button(screen.container, "Routing receipt")).toBeDefined();
     expect(button(screen.container, "Copy message")).toBeUndefined();
   });
 
@@ -2647,11 +2807,11 @@ describe("Dispatcher failure and selection", () => {
     using screen = mountScreen();
     const rows = () => [
       ...screen.container.querySelectorAll<HTMLButtonElement>(
-        '[aria-label="Open the full answer"], [aria-label="Dispatcher sent"], [aria-label="Dispatcher is working"]',
+        '[aria-label="Open the full answer"], [aria-label="Routing receipt"], [aria-label="Dispatcher is working"]',
       ),
     ];
     const sentCount = () =>
-      rows().filter((row) => row.getAttribute("aria-label") === "Dispatcher sent").length;
+      rows().filter((row) => row.getAttribute("aria-label") === "Routing receipt").length;
     const expectAnswer = async (answer: AnswerNotice, detail: string) => {
       const cards = rows().filter(
         (row) =>
@@ -2684,7 +2844,7 @@ describe("Dispatcher failure and selection", () => {
     expect(sentCount()).toBe(2);
     expect(
       rows()
-        .filter((row) => row.getAttribute("aria-label") === "Dispatcher sent")
+        .filter((row) => row.getAttribute("aria-label") === "Routing receipt")
         .map((row) => row.textContent?.includes(sameTitle)),
     ).toEqual([true, true]);
     expect(button(screen.container, "Dispatcher is working")).toBeDefined();
@@ -2694,7 +2854,7 @@ describe("Dispatcher failure and selection", () => {
     screen.render();
     expect(sentCount()).toBe(2);
     using refreshed = mountScreen();
-    expect(refreshed.container.querySelectorAll('[aria-label="Dispatcher sent"]')).toHaveLength(2);
+    expect(refreshed.container.querySelectorAll('[aria-label="Routing receipt"]')).toHaveLength(2);
     expect(
       refreshed.container.querySelectorAll('[aria-label="Open the full answer"]'),
     ).toHaveLength(1);
@@ -2760,7 +2920,7 @@ describe("Dispatcher failure and selection", () => {
     const result = (title: string) =>
       elements().find(
         (element) =>
-          element.getAttribute("aria-label") === "Dispatcher sent" &&
+          element.getAttribute("aria-label") === "Routing receipt" &&
           element.textContent?.includes(title),
       );
     const visible = (title: string) =>
@@ -2875,13 +3035,13 @@ describe("Dispatcher failure and selection", () => {
       ],
     };
     await act(async () => screen.render());
-    expect(screen.container.querySelectorAll('[aria-label="Dispatcher sent"]')).toHaveLength(1);
+    expect(screen.container.querySelectorAll('[aria-label="Routing receipt"]')).toHaveLength(1);
     expect(screen.container.textContent).not.toMatch(/Dispatcher (?:failed|finished)/);
-    screen.click("Dismiss sent notification");
+    screen.click("Dismiss routing receipt");
     screen.render();
-    expect(screen.container.querySelector('[aria-label="Dispatcher sent"]')).toBeNull();
+    expect(screen.container.querySelector('[aria-label="Routing receipt"]')).toBeNull();
     await act(async () => screen.render());
-    expect(screen.container.querySelector('[aria-label="Dispatcher sent"]')).toBeNull();
+    expect(screen.container.querySelector('[aria-label="Routing receipt"]')).toBeNull();
     expect(mocks.recoveries[1]?.destinations).toEqual([routedTarget]);
   });
 
@@ -2985,7 +3145,7 @@ describe("Dispatcher failure and selection", () => {
     mocks.linkedReader = true;
     using screen = mountNavigationScreen();
     const dialog = () => screen.container.querySelector('[role="dialog"]');
-    expect(button(screen.container, "Dispatcher sent")?.textContent).toContain("Route a request");
+    expect(button(screen.container, "Routing receipt")?.textContent).toContain("Route a request");
     expect(dialog()).toBeNull();
 
     let finishFlush = () => {};
@@ -2995,7 +3155,7 @@ describe("Dispatcher failure and selection", () => {
           finishFlush = resolve;
         }),
     );
-    screen.click("Dispatcher sent");
+    screen.click("Routing receipt");
     expect(mocks.flushPendingInput).toHaveBeenCalled();
     expect(dialog()).toBeNull();
     mocks.dismiss.mockClear();
@@ -3025,7 +3185,7 @@ describe("Dispatcher failure and selection", () => {
   });
 
   it.each([
-    ["completed", false, "Dispatcher sent"],
+    ["completed", false, "Routing receipt"],
     ["cancelled", true, "Cancelled before start"],
     ["cancelled", false, "Dispatcher cancelled"],
     ["interrupted", false, "Dispatcher interrupted"],
@@ -3040,7 +3200,7 @@ describe("Dispatcher failure and selection", () => {
     using screen = mountScreen();
     expect(screen.container.textContent).toContain(title);
     if (status !== "completed")
-      expect(screen.container.textContent).not.toContain("Dispatcher sent");
+      expect(screen.container.textContent).not.toContain("Routing receipt");
     expect(button(screen.container, "Open dispatcher")).toBeDefined();
   });
 
@@ -3111,7 +3271,7 @@ describe("Dispatcher failure and selection", () => {
         "Dispatcher failed",
         reasonAvailable ? "Provider connection closed." : "Failure details unavailable.",
       ]);
-      expect(screen.container.textContent).not.toContain("Dispatcher sent");
+      expect(screen.container.textContent).not.toContain("Routing receipt");
       expect(screen.container.textContent).not.toContain("Unrelated queued error");
       expect(button(screen.container, "Open routed thread routed")).toBeDefined();
       await act(async () => button(screen.container, "Dispatcher failure")!.click());

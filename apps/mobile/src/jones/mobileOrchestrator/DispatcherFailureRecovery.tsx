@@ -737,7 +737,7 @@ function DispatcherFailureCard({
     ? dispatcherIssueTitle(issue, status, observation?.run?.startedAt === null, gt)
     : presentation.tile === "working"
       ? gt`Dispatcher is working`
-      : gt`Dispatcher sent`;
+      : gt`Routing receipt`;
   const failureDetail = issue
     ? dispatcherIssueDetail(issue, failure?.message || retainedFailure?.message, gt)
     : undefined;

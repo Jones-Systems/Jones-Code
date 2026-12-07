@@ -147,7 +147,7 @@ export function DispatcherReceipt(
     ? dispatcherIssueTitle(issue, receipt.status, receipt.beforeStart, gt)
     : presentation.tile === "working"
       ? gt`Dispatcher is working`
-      : gt`Dispatcher sent`;
+      : gt`Routing receipt`;
   const failure =
     receipt.failure ?? dispatcherProviderFailure(receipt.run, [], props.thread.source).reason;
   return (

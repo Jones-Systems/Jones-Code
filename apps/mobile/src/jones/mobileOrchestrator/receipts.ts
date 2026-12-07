@@ -50,6 +50,59 @@ function routingTool(toolName: string | null) {
   return tool === "t3_thread_send" || tool === "t3_thread_launch" ? tool : null;
 }
 
+export function dispatcherSendCandidates(
+  environmentId: EnvironmentId,
+  projection: OrchestrationV2ThreadProjection,
+  item: OrchestrationV2TurnItem,
+) {
+  if (
+    item.type !== "dynamic_tool" ||
+    item.threadId !== projection.thread.id ||
+    item.status !== "completed" ||
+    !routingTool(item.toolName)
+  ) {
+    return [];
+  }
+  const { args } = readT3ToolCall(item.input, undefined);
+  return projection.messages.flatMap((message) => {
+    if (message.role !== "user" || message.creationSource !== "mobile") return [];
+    const request = readOrchestratorRequest(message.text);
+    if (
+      !request ||
+      (!matchesRequest(args?.clientRequestId, request.id) &&
+        !(args?.truncated === true && item.runId !== null && message.runId === item.runId))
+    ) {
+      return [];
+    }
+    const receipt = recentOrchestratorReceipt(environmentId, projection, message.id);
+    const entry = receipt?.entries.find(({ key }) => key === item.id);
+    return receipt && entry ? [{ receipt, entry }] : [];
+  });
+}
+
+export function verifiedSentDestination(
+  environmentId: EnvironmentId,
+  requestId: string,
+  entry: RoutingReceiptEntry,
+  fetched?: OrchestrationV2TurnItem | null,
+) {
+  const evidence = resolveRoutingReceiptEntry(environmentId, requestId, entry, fetched);
+  if (evidence?.kind !== "routed") return undefined;
+  const item = entry.evidence ? entry.item : fetched;
+  if (item?.type !== "dynamic_tool") return undefined;
+  const { result } = readT3ToolCall(item.input, item.output);
+  const output = result.data;
+  const sent =
+    routingTool(item.toolName) === "t3_thread_send"
+      ? output?.delivery === "started" ||
+        output?.delivery === "steered" ||
+        output?.delivery === "restarted"
+      : output?.status === "running" ||
+        output?.status === "waiting" ||
+        output?.status === "completed";
+  return sent ? evidence.target : undefined;
+}
+
 function matchesRequest(operationId: unknown, requestId: string): operationId is string {
   return (
     typeof operationId === "string" &&

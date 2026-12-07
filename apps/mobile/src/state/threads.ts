@@ -17,6 +17,7 @@ import { msg } from "gt-react-native";
 
 import { createEnvironmentCommand } from "@t3tools/client-runtime/state/runtime";
 import { observeAutomaticLaunch } from "../jones/accountRouting/observeLaunch";
+import { observeLiveDispatcherSends } from "../jones/mobileOrchestrator/dispatcherSentNotifications";
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { m } from "../i18n/messages";
@@ -49,7 +50,10 @@ export const observeMobileAutomaticLaunch = createEnvironmentCommand(connectionA
   label: m(msg("Observe automatic account launch")),
   execute: observeAutomaticLaunch,
 });
-export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
+export const environmentThreads = createEnvironmentThreadStateAtoms(
+  connectionAtomRuntime,
+  observeLiveDispatcherSends,
+);
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(
   environmentThreads.stateAtom,
 );

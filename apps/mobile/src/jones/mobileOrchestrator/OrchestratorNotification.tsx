@@ -4,8 +4,6 @@ import { useGT } from "gt-react-native";
 import { Pressable } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
-import { useControlTheme } from "../../components/ui/useControlTheme";
-import { themeAccentWithContrast } from "../../lib/mobileTheme";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { RequestIdentityCue, requestAccentRail } from "./RequestCardHeading";
@@ -28,7 +26,6 @@ export function OrchestratorNotification({
   readonly identity?: RequestIdentity | undefined;
 }) {
   const gt = useGT();
-  const { colors } = useControlTheme();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const save = useAtomCommand(saveMobilePreferences);
   const stored = AsyncResult.isSuccess(preferences)
@@ -38,10 +35,9 @@ export function OrchestratorNotification({
     return null;
   }
 
-  const surface = colors["--color-screen"];
   const sent = notice.kind === "sent";
-  const label = sent ? gt`Dispatcher sent` : gt`Dispatcher failure`;
-  const dismissLabel = sent ? gt`Dismiss sent notification` : gt`Dismiss failure notification`;
+  const label = sent ? gt`Routing receipt` : gt`Dispatcher failure`;
+  const dismissLabel = sent ? gt`Dismiss routing receipt` : gt`Dismiss failure notification`;
   return (
     <DismissibleOrchestratorNotice
       noticeKey={`${notice.kind}:${dispatcherNoticeKey(notice)}`}
@@ -71,11 +67,10 @@ export function OrchestratorNotification({
         >
           {identity ? <RequestIdentityCue identity={identity} /> : null}
           <Text
-            accessibilityLiveRegion="polite"
+            accessibilityLiveRegion={sent ? undefined : "polite"}
             className={
               sent ? "font-t3-medium text-foreground" : "font-t3-medium text-danger-foreground"
             }
-            style={sent ? { color: themeAccentWithContrast("#168545", [surface]) } : undefined}
           >
             {label}
           </Text>

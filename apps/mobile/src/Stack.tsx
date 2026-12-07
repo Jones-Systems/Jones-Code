@@ -1,5 +1,6 @@
 import { isDraftThreadRoute } from "./features/threads/thread-route-state";
 import { SettlementNotificationOverlay } from "./jones/settlementNotifications/SettlementNotificationOverlay";
+import { DispatcherSentNotificationOverlay } from "./jones/mobileOrchestrator/DispatcherSentNotificationOverlay";
 import { ComponentCatalogScreen } from "./features/development/ComponentCatalogScreen";
 import { PullRequestGuideStopScreen } from "./features/pull-requests/guide/PullRequestGuideScreen";
 import { PullRequestInlineCommentScreen } from "./features/pull-requests/PullRequestInlineCommentScreen";
@@ -530,7 +531,9 @@ function RootStackLayout(props: {
             </AndroidWorkspaceTabsProvider>
           </WorkspaceConnectionStatusProvider>
         </SettingsEnvironmentFilterProvider>
-        <SettlementNotificationOverlay />
+        <SettlementNotificationOverlay>
+          <DispatcherSentNotificationOverlay />
+        </SettlementNotificationOverlay>
       </HardwareKeyboardCommandProvider>
     </NewTaskFlowProvider>
   );
