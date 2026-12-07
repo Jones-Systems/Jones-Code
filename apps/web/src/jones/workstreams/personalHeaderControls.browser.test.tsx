@@ -133,11 +133,8 @@ describe("personal Workstream header controls", () => {
       expect(getComputedStyle(element).cursor).toBe("pointer");
     const group = pill(header);
     expect(getComputedStyle(group).cursor).toBe("default");
-    const separator = [...group.querySelectorAll("span")].find(
-      (element) => element.textContent === "·",
-    )!;
-    const rect = separator.getBoundingClientRect();
-    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)!;
+    const rect = group.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + 1, rect.top + rect.height / 2)!;
     expect(getComputedStyle(hit).cursor).toBe("default");
     for (const element of screen.container.querySelectorAll("[data-read-only] span"))
       expect(getComputedStyle(element).cursor).toBe("default");
@@ -166,7 +163,7 @@ describe("personal Workstream header controls", () => {
     ["Needs input", "input", 2],
     ["Done", "done", 8],
   ] as const)(
-    "selects, clears and excludes %s without collapsing or renaming",
+    "selects %s, hides working on double-click, filters pinned on triple-click, and resets without collapsing or renaming",
     async (name, status, count) => {
       const rename = vi.fn();
       await using screen = await render(<Header onRename={rename} />);
@@ -187,26 +184,49 @@ describe("personal Workstream header controls", () => {
       await expect
         .element(page.getByRole("status", { name: "Local status" }))
         .toHaveTextContent("inherit");
+      // Double-click anywhere on the pill always hides working threads.
       await clickAt(target, 2000);
       await clickAt(target, 2250);
-      expect(target.getAttribute("aria-pressed")).toBe("true");
-      expect(target.getAttribute("aria-label")).toContain(`${count}, excluded`);
-      expect(getComputedStyle(target).textDecorationLine).toContain("line-through");
+      const workingButton = counter(screen.container, "Working");
+      expect(workingButton.getAttribute("aria-pressed")).toBe("true");
+      expect(workingButton.getAttribute("aria-label")).toContain("3, excluded");
+      const struckCount = [...workingButton.querySelectorAll("span")].find((node) =>
+        node.classList.contains("line-through"),
+      )!;
+      expect(getComputedStyle(struckCount).textDecorationLine).toContain("line-through");
       await expect
         .element(page.getByRole("status", { name: "Local status" }))
-        .toHaveTextContent(`hide-${status}`);
-      await clickAt(target, 2300);
+        .toHaveTextContent("hide-working");
+      // Triple-click within 250 ms filters to pinned threads only; a fourth rapid click stays pinned.
+      await clickAt(target, 2400);
       await expect
         .element(page.getByRole("status", { name: "Local status" }))
-        .toHaveTextContent(`hide-${status}`);
-      await clickAt(target, 2551);
-      expect(target.getAttribute("aria-label")).toContain(`${count}, selected`);
-      await act(() => target.focus());
+        .toHaveTextContent("pinned");
+      const pinnedButton = screen.container.querySelector<HTMLButtonElement>(
+        'button[aria-label^="Pinned threads only"]',
+      )!;
+      expect(pinnedButton.textContent).toBe("Pinned");
+      expect(pinnedButton.getAttribute("aria-pressed")).toBe("true");
+      await clickAt(pinnedButton, 2500);
+      await expect
+        .element(page.getByRole("status", { name: "Local status" }))
+        .toHaveTextContent("pinned");
+      // Clicking again after the rapid window resets directly back to normal.
+      await clickAt(pinnedButton, 2800);
+      await expect
+        .element(page.getByRole("status", { name: "Local status" }))
+        .toHaveTextContent("inherit");
+      const restored = counter(screen.container, name);
+      await act(() => restored.focus());
+      await userEvent.keyboard("{Enter}");
+      await expect
+        .element(page.getByRole("status", { name: "Local status" }))
+        .toHaveTextContent(status);
       await userEvent.keyboard("{Enter}");
       await expect
         .element(page.getByRole("status", { name: "Local status" }))
         .toHaveTextContent("inherit");
-      expect(target.getAttribute("aria-pressed")).toBe("false");
+      expect(restored.getAttribute("aria-pressed")).toBe("false");
       await expect.element(page.getByText("Member threads", { exact: true })).toBeVisible();
       expect(rename).not.toHaveBeenCalled();
       const transfer = new DataTransfer();
@@ -216,7 +236,7 @@ describe("personal Workstream header controls", () => {
           cancelable: true,
           dataTransfer: transfer,
         });
-        target.dispatchEvent(event);
+        restored.dispatchEvent(event);
         expect(event.defaultPrevented).toBe(true);
       });
       await userEvent.click(page.getByRole("button", { name: "Collapse Alpha", exact: true }));
@@ -226,15 +246,18 @@ describe("personal Workstream header controls", () => {
     },
   );
 
-  it("keeps independent clicks on different counters independent within 250 ms", async () => {
+  it("resets hide-working back to inherit on a single click on any counter", async () => {
     await using screen = await render(<Header />);
-    await clickAt(counter(screen.container, "Working"), 1000);
-    await clickAt(counter(screen.container, "Done"), 1100);
+    const done = counter(screen.container, "Done");
+    await clickAt(done, 1000);
+    await clickAt(done, 1150);
     await expect
       .element(page.getByRole("status", { name: "Local status" }))
-      .toHaveTextContent("done");
-    expect(counter(screen.container, "Working").getAttribute("aria-pressed")).toBe("false");
-    expect(counter(screen.container, "Done").getAttribute("aria-label")).toContain("selected");
+      .toHaveTextContent("hide-working");
+    await clickAt(done, 1500);
+    await expect
+      .element(page.getByRole("status", { name: "Local status" }))
+      .toHaveTextContent("inherit");
   });
 
   it("defaults to a single title and count row, with compact failure metadata", async () => {
@@ -266,7 +289,7 @@ describe("personal Workstream header controls", () => {
     await expect.element(page.getByText("Member threads", { exact: true })).not.toBeInTheDocument();
   });
 
-  it("matches the real top-bar pill's standard geometry when the title has room", async () => {
+  it("renders a dot-and-number pill matching the top-bar height and typography", async () => {
     await using screen = await render(
       <>
         <Header width={420} />
@@ -281,22 +304,18 @@ describe("personal Workstream header controls", () => {
     );
     const group = pill(screen.container);
     const standard = screen.container.querySelector<HTMLElement>("[data-standard-pill] button")!;
-    expect(group.getBoundingClientRect().width).toBeCloseTo(
-      standard.getBoundingClientRect().width,
-      1,
-    );
     expect(group.getBoundingClientRect().height).toBe(24);
-    expect(getComputedStyle(group).gap).toBe(getComputedStyle(standard).gap);
     expect(getComputedStyle(group).fontSize).toBe("12px");
     expect(getComputedStyle(group).fontWeight).toBe(getComputedStyle(standard).fontWeight);
     expect(getComputedStyle(group).backgroundColor).toBe(
       getComputedStyle(standard).backgroundColor,
     );
-    expect(getComputedStyle(counter(screen.container, "Working")).paddingLeft).toBe("6px");
-    expect(group.textContent).toBe("3·2·8");
+    expect(getComputedStyle(counter(screen.container, "Working")).paddingLeft).toBe("5px");
+    expect(group.querySelectorAll("button span.rounded-full")).toHaveLength(3);
+    expect(group.textContent).toBe("328");
     const minimum = minimumLayout(screen.container);
-    expect(minimum.width).toBeGreaterThanOrEqual(47);
-    expect(minimum.width).toBeLessThan(54);
+    expect(minimum.width).toBeGreaterThanOrEqual(52);
+    expect(minimum.width).toBeLessThan(68);
   });
 
   it.each([undefined, "Arial", "monospace", "serif"])(
@@ -398,7 +417,7 @@ describe("personal Workstream header controls", () => {
         counts={{ total: 123456, running: 1234, attention: 5678, done: 9012, failed: 1 }}
       />,
     );
-    expect(group.textContent).toBe("1234·5678·9012");
+    expect(group.textContent).toBe("123456789012");
     for (const name of ["Working", "Needs input", "Done"]) {
       const target = counter(screen.container, name);
       expect(target.scrollWidth).toBeLessThanOrEqual(target.clientWidth);
@@ -454,21 +473,19 @@ describe("personal Workstream header controls", () => {
   );
 });
 
-it("keeps the roster total visible when a status filter hides every member", async () => {
-  await using _screen = await render(
+it("keeps the roster total visible without a filter dot when a status filter hides every member", async () => {
+  await using screen = await render(
     <PersonalSidebarGroupHeader
       name="JC Sync"
       collapsed={false}
       onToggle={() => {}}
       summary={{ total: 0, running: 0, attention: 0, done: 0, failed: 0 }}
       rosterTotal={3}
-      effectiveStatusFilter="hide-input"
+      statusFilter="done"
     />,
   );
   await expect.element(page.getByText("3", { exact: true })).toBeVisible();
-  await expect
-    .element(page.getByRole("img", { name: /Filtered: Doesn’t need input/ }))
-    .toHaveAttribute("data-personal-group-filter-indicator", "hide-input");
+  expect(screen.container.querySelector("[data-personal-group-filter-indicator]")).toBeNull();
   expect(document.body.textContent).not.toContain("0 of 3");
 });
 

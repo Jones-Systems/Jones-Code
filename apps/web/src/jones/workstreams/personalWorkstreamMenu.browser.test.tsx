@@ -704,7 +704,7 @@ describe("Workstream options and header ordering", () => {
     expect(getComputedStyle(row!).gridRowStart).toBe("2");
   });
 
-  it("shows the inherited filter and clears or toggles a local choice back to all", async () => {
+  it("manages per-workstream filter choices in the menu without rendering row indicator dots", async () => {
     using setup = fixture();
     setSharedPersonalStatusFilter(
       groups.map(({ id }) => id),
@@ -713,10 +713,7 @@ describe("Workstream options and header ordering", () => {
     await using screen = await render(setup.ui);
     const indicator = () =>
       section(screen.container, "Alpha").querySelector("[data-personal-group-filter-indicator]");
-    expect(indicator()?.getAttribute("data-personal-group-filter-indicator")).toBe("working");
-    expect(indicator()?.getAttribute("aria-label")).toBe(
-      "Filtered: Working, right-click to change",
-    );
+    expect(indicator()).toBeNull();
     const filter = async (label: string, choice: string) => {
       await options();
       await userEvent.click(page.getByRole("menuitem", { name: label, exact: true }));
@@ -726,9 +723,12 @@ describe("Workstream options and header ordering", () => {
         .not.toBeInTheDocument();
     };
     await filter("Filter Working", "Not working");
-    expect(indicator()?.getAttribute("data-personal-group-filter-indicator")).toBe("hide-working");
-    expect(indicator()?.querySelector("svg")).not.toBeNull();
-    await filter("Filter Not working", "Not working");
+    expect(indicator()).toBeNull();
+    expect(readPersonalStatusFilter("menu-Alpha")).toBe("hide-working");
+    await filter("Filter Not working", "Pinned");
+    expect(indicator()).toBeNull();
+    expect(readPersonalStatusFilter("menu-Alpha")).toBe("pinned");
+    await filter("Filter Pinned", "Pinned");
     expect(indicator()).toBeNull();
     expect(readPersonalStatusFilter("menu-Alpha")).toBe("all");
     await act(() =>
@@ -738,7 +738,8 @@ describe("Workstream options and header ordering", () => {
       ),
     );
     await filter("Filter", "Needs input");
-    expect(indicator()?.getAttribute("data-personal-group-filter-indicator")).toBe("input");
+    expect(indicator()).toBeNull();
+    expect(readPersonalStatusFilter("menu-Alpha")).toBe("input");
     await filter("Filter Needs input", "All");
     expect(indicator()).toBeNull();
     expect(readPersonalStatusFilter("menu-Alpha")).toBeNull();

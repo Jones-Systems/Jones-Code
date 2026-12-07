@@ -603,6 +603,7 @@ function useSidebarThreads(input: {
     statusFilter,
     cycleStatusFilter,
     hideWorkingThreads,
+    filterPinnedThreads,
     counts: statusCounts,
     threads: globallyVisibleThreads,
   } = useThreadStatusFilter(sidebarThreads, "current", statusWakeAt, routeRowThreadKey);
@@ -792,6 +793,7 @@ function useSidebarThreads(input: {
     statusFilter,
     cycleStatusFilter,
     hideWorkingThreads,
+    filterPinnedThreads,
     statusCounts,
     workingShelfEnabled,
     searchableThreads: [
@@ -1666,6 +1668,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     statusFilter,
     cycleStatusFilter,
     hideWorkingThreads,
+    filterPinnedThreads,
     statusCounts,
   } = useSidebarThreads({
     excludedEnvironmentIds,
@@ -4092,6 +4095,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           statusFilter={statusFilter}
           onCycleStatusFilter={cycleStatusFilter}
           onHideWorkingThreads={hideWorkingThreads}
+          onFilterPinnedThreads={filterPinnedThreads}
         />
         <SidebarContent
           ref={sidebarContentRef}
