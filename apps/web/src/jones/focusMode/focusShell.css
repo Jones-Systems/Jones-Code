@@ -14,3 +14,16 @@
   > [role="separator"] {
   display: none;
 }
+
+/* Reserve room for the active title and let the host status fallback fit the space left over. */
+[data-focus-mode="active"] [data-chat-header] nav [aria-current="page"] {
+  min-inline-size: min(8rem, 75%);
+}
+
+[data-focus-mode="active"] [data-chat-header] > div > [role="status"] {
+  flex: 1 1 0;
+  min-inline-size: 2.25rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

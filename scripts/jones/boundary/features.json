@@ -29,7 +29,8 @@
         "apps/web/src/jones/focusMode/resolveFocusLayout.test.ts",
         "apps/web/src/jones/focusMode/focusModeSession.test.ts",
         "apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
-        "apps/web/src/jones/focusMode/FocusShell.browser.test.tsx"
+        "apps/web/src/jones/focusMode/FocusShell.browser.test.tsx",
+        "apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx"
       ],
       "scope": "Focus Mode centers the workspace between black gutters, activated by macOS desktop fullscreen or a manual device-local toggle (settings, thread toolbar, command palette). Native window fullscreen that HTML element fullscreen causes is ignored. Pure geometry keeps the three tracks equal to the viewport, caps the sidebar inside the workspace without rewriting the saved windowed width, and falls back to the normal layout below 1200px. The inline right panel stays mounted in the thread view and is pinned to the right gutter's width while the workspace spans that track, so the chat column keeps its exact position; maximizing spans all three tracks. Preferences are browser-local with no contract or keybinding change."
     },
@@ -42,6 +43,7 @@
         "apps/web/src/jones/popoutThreads/threadPaneDrop.test.ts",
         "apps/web/src/jones/popoutThreads/popoutSlotStore.browser.test.ts",
         "apps/web/src/jones/popoutThreads/PopoutThreads.browser.test.tsx",
+        "apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx",
         "apps/web/src/jones/popoutThreads/threadPaneDrop.browser.test.tsx"
       ],
       "scope": "Up to two threads pop out beside the main chat, one per slot (left and right), kept in browser-local storage as tagged thread slots with no contract change; a corrupt or unknown saved slot empties that slot alone. Focus Mode shows them in its gutters, where the inline right panel takes the right gutter and the right pop-out is unmounted, not hidden, while the slot and its composer draft stay. Outside Focus Mode a docked column opens beside the chat only when the sidebar and a usable chat column still fit, with Left and Right switcher pills, and the right panel turns into a sheet when the dock leaves it too little room. A pop-out whose thread is the main chat's is parked without a second composer. Each pane is an embedded chat that never hosts the main chat's right panel; its diff and shell requests open the thread in the main view. Entry points are the thread context menus and the command palette. A thread dragged out of a sidebar also reaches a pane through the existing thread-context drop protocol, unchanged and with the composers and the question footer keeping every drop that lands on them: an empty Focus Mode gutter opens it, an occupied pop-out's header or transcript swaps it in, and the main chat's transcript (not the margins beside its centered composer, not drafts, Settings overlays or side chats) navigates the main route to it; the first thread of a multiple drag is used, no thread ever lands in two places, and the right panel is never a target. One document-level marker, set while a thread drag is in flight, lets styles outline empty gutters and make the composer overlay catch the pointer so its margins take no drop."
@@ -993,6 +995,7 @@
         "apps/server/src/hostStatus/gateway.test.ts",
         "apps/web/src/hostStatus.test.ts",
         "apps/web/src/components/ChatView.browser.test.tsx",
+        "apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx",
         "apps/web/src/components/chat/HostStatusIndicators.browser.test.tsx",
         "apps/web/src/jones/hostStatus/GlobalHostStatusIndicators.browser.test.tsx",
         "apps/web/src/jones/hostStatus/responsiveLayout.test.ts",

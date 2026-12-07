@@ -1,8 +1,21 @@
-import { createContext, use, useLayoutEffect } from "react";
+import {
+  createContext,
+  use,
+  useLayoutEffect,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 
 import type { PreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
 import type { ResizableWidthHandlers } from "../../hooks/useResizableWidth";
 import { fullWidthLayout, type FocusLayout } from "./resolveFocusLayout";
+
+export interface FocusRightPanelPlacement {
+  readonly owner: symbol;
+  readonly occupied: boolean;
+  readonly maximized: boolean;
+}
 
 export interface FocusModeLayoutContextValue {
   /** True when Focus Mode is wanted and the viewport can hold it. */
@@ -18,8 +31,7 @@ export interface FocusModeLayoutContextValue {
   readonly rightPanelOccupied: boolean;
   /** The right panel is maximized and takes the whole width, gutters included. */
   readonly rightPanelMaximized: boolean;
-  readonly setRightPanelOccupied: (occupied: boolean) => void;
-  readonly setRightPanelMaximized: (maximized: boolean) => void;
+  readonly setRightPanelPlacement: Dispatch<SetStateAction<FocusRightPanelPlacement | null>>;
 }
 
 const NOOP = () => {};
@@ -31,8 +43,7 @@ const INACTIVE_FOCUS_MODE_LAYOUT: FocusModeLayoutContextValue = {
   coreLeft: 0,
   rightPanelOccupied: false,
   rightPanelMaximized: false,
-  setRightPanelOccupied: NOOP,
-  setRightPanelMaximized: NOOP,
+  setRightPanelPlacement: NOOP,
 };
 
 export const FocusModeLayoutContext = createContext<FocusModeLayoutContextValue>(
@@ -45,27 +56,26 @@ export function useFocusModeLayout(): FocusModeLayoutContextValue {
 
 /**
  * Called by the mounted, visible thread view to say where its inline right panel is. `occupied`
- * means open beside the chat; `maximized` means it fills the workspace. Cleared on unmount, so a
- * thread view that goes away cannot leave the shell reserving the gutter.
+ * means open beside the chat; `maximized` means it fills the workspace. The active reporter owns
+ * both values until it unmounts or another enabled reporter replaces it.
  */
-export function useReportFocusRightPanel(input: {
+export function useReportFocusRightPanel({
+  enabled,
+  occupied,
+  maximized,
+}: {
   readonly enabled: boolean;
   readonly occupied: boolean;
   readonly maximized: boolean;
 }): void {
-  const { setRightPanelOccupied, setRightPanelMaximized } = useFocusModeLayout();
-  const occupied = input.enabled && input.occupied;
-  const maximized = input.enabled && input.maximized;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the rendered right panel placement to the Focus Mode shell before paint, so the shell's grid and the panel change in one frame; cleared on unmount
+  const { setRightPanelPlacement } = useFocusModeLayout();
+  const [owner] = useState(() => Symbol("Focus right panel reporter"));
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the rendered right panel placement before paint so the grid and panel change together
   useLayoutEffect(() => {
-    setRightPanelOccupied(occupied);
-    return () => setRightPanelOccupied(false);
-  }, [occupied, setRightPanelOccupied]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the maximized right panel state to the Focus Mode shell before paint; cleared on unmount
-  useLayoutEffect(() => {
-    setRightPanelMaximized(maximized);
-    return () => setRightPanelMaximized(false);
-  }, [maximized, setRightPanelMaximized]);
+    if (!enabled) return;
+    setRightPanelPlacement({ owner, occupied, maximized });
+    return () => setRightPanelPlacement((current) => (current?.owner === owner ? null : current));
+  }, [enabled, occupied, maximized, owner, setRightPanelPlacement]);
 }
 
 /** The gutter width is fixed by the layout, so the panel has no drag to offer. */
