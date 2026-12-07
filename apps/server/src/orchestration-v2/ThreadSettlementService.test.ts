@@ -494,6 +494,7 @@ interface HarnessOptions {
   readonly hasActiveSubprocess?: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
   readonly currentThreads?: ReadonlyArray<OrchestrationV2AppThread>;
   readonly projections?: ProjectionStore.ProjectionStoreV2Shape;
+  readonly useRecoveryStore?: boolean;
 }
 
 const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options: HarnessOptions) {
@@ -707,6 +708,16 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       ),
     ),
   );
+  // Retirement receipts need settlement intents written by the event store. The retirement
+  // suites cover that path, so the other harnesses only use SQL for the queue.
+  const settlement = options.useRecoveryStore
+    ? ThreadSettlementService.make
+    : ThreadSettlementService.make.pipe(
+        Effect.updateContext(
+          (context: Context.Context<Effect.Services<typeof ThreadSettlementService.make>>) =>
+            Context.omit(SqlClient.SqlClient)(context),
+        ),
+      );
 
   return {
     activation,
@@ -733,18 +744,9 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
       number: 42,
       mergedAt: NOW,
     }),
-    layer: Layer.effect(
-      ThreadSettlementService.ThreadSettlementServiceV2,
-      // The queue keeps the shared database, but the service runs without workspace-retirement
-      // receipts: those need settlement intents that only the event store's write records, and
-      // the retirement suites cover that path.
-      ThreadSettlementService.make.pipe(
-        Effect.updateContext(
-          (context: Context.Context<Effect.Services<typeof ThreadSettlementService.make>>) =>
-            Context.omit(SqlClient.SqlClient)(context),
-        ),
-      ),
-    ).pipe(Layer.provideMerge(layerDependencies)),
+    layer: Layer.effect(ThreadSettlementService.ThreadSettlementServiceV2, settlement).pipe(
+      Layer.provideMerge(layerDependencies),
+    ),
   };
 });
 
@@ -967,6 +969,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
       const fixture = yield* makeHarness({
         // The candidate snapshot predates the recovery rows. The decision must recheck them.
         snapshot: makeSnapshot([ordinary, delegated, control]),
+        useRecoveryStore: true,
         settings: {
           ...DEFAULT_SERVER_SETTINGS,
           sidebarAutoSettleAfterDays: null,
@@ -985,9 +988,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
           control.id,
         ]);
         expect(terminals).toEqual([control.id]);
-      }).pipe(
-        Effect.provide(fixture.layer.pipe(Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)))),
-      );
+      }).pipe(Effect.provide(fixture.layer));
     }).pipe(Effect.provide(projectionStoreSql)),
   );
 
