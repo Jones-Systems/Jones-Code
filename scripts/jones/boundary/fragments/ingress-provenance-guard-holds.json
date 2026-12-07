@@ -1,0 +1,57 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "ingress-provenance-guard-holds",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/ingressProvenance/",
+    "apps/server/src/jones/destructiveGuardHold/",
+    "apps/server/src/jones/attentionInbox/"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/attentionInbox/registration.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/ingressProvenance/IngressProvenanceService.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/attentionInbox/ws.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/destructiveGuardHold/tools.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/destructiveGuardHold/GuardHoldService.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpToolAccess.ts",
+      "to": "apps/server/src/jones/ingressProvenance/mcp.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/ingressProvenance.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/destructiveGuardHold.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/attentionInbox.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/attentionInboxRpc.ts"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/attentionInboxRpc.ts"
+    }
+  ]
+}

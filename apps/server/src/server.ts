@@ -1,4 +1,6 @@
 import * as Dispatcher from "./jones/dispatcher/DispatcherSlotService.ts";
+import * as AttentionRegistration from "./jones/attentionInbox/registration.ts";
+import * as IngressProvenance from "./jones/ingressProvenance/IngressProvenanceService.ts";
 import * as ThreadAttachmentForwarding from "./jones/mcp/ThreadAttachmentForwarding.ts";
 import * as LinkedAttachmentSend from "./jones/mcp/LinkedAttachmentSend.ts";
 import * as SearchGitProbe from "./jones/workspace/SearchGitProbe.ts";
@@ -1005,6 +1007,7 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
 
 const layerRuntimeDependencies = PersonalWorkstreams.layer.pipe(
   Layer.merge(Dispatcher.layer),
+  Layer.merge(AttentionRegistration.layer),
   Layer.provideMerge(layerRuntimeCoreDependencies),
   Layer.provideMerge(layerUsage),
   Layer.provideMerge(JonesHttp.tokenAccountingLayer),
@@ -1190,6 +1193,8 @@ const layerMakeRoutes = Layer.mergeAll(
         Layer.provide(layerProjectCloneTracker),
         // Jones: routes queue-dispatched threads to a clearly matching Workstream.
         Layer.provide(WorkstreamAutoRoute.layer),
+        // Jones: records queue-dispatch provenance before the command runs.
+        Layer.provide(IngressProvenance.layer),
       ),
     ),
   );

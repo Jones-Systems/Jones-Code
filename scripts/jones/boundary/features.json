@@ -4,6 +4,26 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "ingress-provenance-guard-holds",
+      "tests": [
+        "packages/contracts/src/jones/ingressProvenance.test.ts",
+        "packages/contracts/src/jones/destructiveGuardHold.test.ts",
+        "packages/contracts/src/jones/attentionInbox.test.ts",
+        "apps/server/src/jones/ingressProvenance/principal.test.ts",
+        "apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts",
+        "apps/server/src/jones/ingressProvenance/mcp.test.ts",
+        "apps/server/src/jones/ingressProvenance/queueIngress.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/GuardHoldService.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/resolution.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/tools.test.ts",
+        "apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts",
+        "apps/server/src/jones/attentionInbox/ws.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts"
+      ]
+    },
+    {
       "id": "first-party-dispatcher",
       "tests": [
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",

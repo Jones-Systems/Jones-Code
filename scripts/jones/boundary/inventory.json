@@ -2912,6 +2912,7 @@
     "scripts/jones/boundary/fragments/editor-serialization-efficiency.json": "jones-owned",
     "scripts/jones/boundary/fragments/environment-sidebar-filters.json": "jones-owned",
     "scripts/jones/boundary/fragments/first-party-dispatcher.json": "jones-owned",
+    "scripts/jones/boundary/fragments/ingress-provenance-guard-holds.json": "jones-owned",
     "apps/web/src/jones/dispatcher/DispatcherSidebarCard.tsx": "jones-owned",
     "scripts/jones/boundary/fragments/fleet-update-access.json": "jones-owned",
     "scripts/jones/boundary/fragments/incremental-typecheck.json": "jones-owned",
