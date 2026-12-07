@@ -11,6 +11,47 @@ import { ModelSelection } from "../modelSelection.ts";
 import { ProviderInstanceId } from "../providerInstance.ts";
 
 export const DISPATCHER_SLOT_VERSION = "jones.dispatcher-slot/v1";
+export const DISPATCHER_FAILOVER_SYNC_VERSION = "jones.dispatcher-failover-sync/v1";
+
+export const DispatcherFailoverOrder = Schema.Struct({
+  environmentIds: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(256))).check(
+    Schema.isMaxLength(256),
+    Schema.makeFilter((ids) => new Set(ids).size === ids.length),
+  ),
+  revision: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(Number.MAX_SAFE_INTEGER),
+  ),
+  updatedAt: IsoDateTime.check(
+    Schema.isMaxLength(40),
+    Schema.isPattern(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/),
+    Schema.makeFilter((value) => Number.isFinite(Date.parse(value))),
+  ),
+});
+export type DispatcherFailoverOrder = typeof DispatcherFailoverOrder.Type;
+
+export const DispatcherDegradation = Schema.Struct({
+  slot: Schema.Literal("primary"),
+  slotRevision: NonNegativeInt,
+  threadId: ThreadId,
+  observedAt: IsoDateTime,
+  issue: Schema.Union([
+    Schema.Struct({
+      status: Schema.Literal("needs_reset"),
+      reason: Schema.Literal("thread_unavailable"),
+    }),
+    Schema.Struct({
+      status: Schema.Literal("needs_checkout"),
+      reason: Schema.Literal("checkout_unavailable"),
+    }),
+  ]),
+});
+export type DispatcherDegradation = typeof DispatcherDegradation.Type;
+
+// A legacy relay reads the event as a tombstone for this reserved activity key.
+export const DISPATCHER_AWARENESS_THREAD_KEY = ThreadId.make(
+  "jones:dispatcher:slot:primary:awareness",
+);
 
 export const DispatcherSlotId = Schema.Literal("primary");
 export type DispatcherSlotId = typeof DispatcherSlotId.Type;

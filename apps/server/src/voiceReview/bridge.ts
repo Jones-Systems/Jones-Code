@@ -2,6 +2,7 @@ import {
   acknowledgesVoiceReviewAction,
   VoiceReviewRecentList,
   VoiceReviewRecentEntry,
+  VoiceReviewDirectDeliveryReceipt,
   VoiceReviewQueueDeliveryLinks,
   VoiceReviewDiagnostics,
   ThreadRegistrySnapshot,
@@ -97,18 +98,30 @@ const isVoiceReviewForbiddenError = Schema.is(VoiceReviewForbiddenError);
 const decodeDeliveryLinks = Schema.decodeUnknownSync(VoiceReviewQueueDeliveryLinks);
 const CommandDelivery = Schema.Struct({
   id: Schema.String,
-  queue_request_id: Schema.NullOr(Schema.String),
-  payload_hash: Schema.String,
+  queue_request_id: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  payload_hash: Schema.optionalKey(Schema.String),
   queue_payload_sha256: Schema.optional(
     Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
   ),
-  destination: Schema.Struct({
-    backend: Schema.String,
-    instance: Schema.String,
-    thread_id: Schema.NullOr(Schema.String),
-    project_id: Schema.NullOr(Schema.String),
-  }),
-});
+  destination: Schema.optionalKey(
+    Schema.Struct({
+      backend: Schema.String,
+      instance: Schema.String,
+      thread_id: Schema.NullOr(Schema.String),
+      project_id: Schema.NullOr(Schema.String),
+    }),
+  ),
+  direct_delivery_receipt: Schema.optionalKey(Schema.Unknown),
+}).check(
+  Schema.makeFilter(
+    (delivery) =>
+      (delivery.queue_request_id == null && "direct_delivery_receipt" in delivery) ||
+      (delivery.queue_request_id !== undefined &&
+        delivery.payload_hash !== undefined &&
+        delivery.destination !== undefined),
+  ),
+);
+const decodeDirectDeliveryReceipt = Schema.decodeUnknownOption(VoiceReviewDirectDeliveryReceipt);
 const decodeCommand = Schema.decodeUnknownSync(
   Schema.Struct({
     id: Schema.String,
@@ -160,8 +173,9 @@ const projectDraftText = (draft: VoiceReviewDraft, brokerNow: number): VoiceRevi
 const projectRecentText = (entry: VoiceReviewRecentEntry, brokerNow: number) => {
   const textState = textRetentionState(entry, brokerNow);
   if (textState === "available" && entry.text !== null) return entry;
+  const { direct_delivery_receipts: _withheldReceipts, ...retained } = entry;
   return {
-    ...entry,
+    ...retained,
     text: null,
     original_source_text: null,
     text_origin: null,
@@ -479,8 +493,15 @@ export const makeVoiceReviewBridge = (
       if (entry.command_id !== null) advertisedCommands.add(entry.command_id);
       if (entry.draft.command_id !== null) advertisedCommands.add(entry.draft.command_id);
     }
-    const projected = entries.map((entry) => {
-      const { command_id: id, queue_delivery_links: embedded, draft } = entry;
+    const projected = entries.map((original): VoiceReviewRecentEntry => {
+      const { command_id: id, queue_delivery_links: embedded, draft } = original;
+      const { direct_delivery_receipts: direct, ...base } = original;
+      const bound =
+        draft.state === "released" && id !== null && id === draft.command_id && id === draft.id;
+      const entry =
+        direct && bound && !withholdsLinksAfterRetention(original, brokerNow)
+          ? { ...base, direct_delivery_receipts: direct }
+          : base;
       const annotated = { ...entry, queue_delivery_omission: "none" as const };
       if (embedded !== undefined) {
         if (embedded?.status !== "ready") return annotated;
@@ -490,7 +511,7 @@ export const makeVoiceReviewBridge = (
             queue_delivery_links: null,
             queue_delivery_omission: "text_retention" as const,
           };
-        if (draft.state !== "released" || id === null || id !== draft.command_id || id !== draft.id)
+        if (!bound)
           return { ...annotated, queue_delivery_links: unavailableLinks("invalid_receipt") };
         return annotated;
       }
@@ -511,6 +532,7 @@ export const makeVoiceReviewBridge = (
     });
 
     const links = new Map<string, VoiceReviewQueueDeliveryLinks>();
+    const directReceipts = new Map<string, readonly VoiceReviewDirectDeliveryReceipt[]>();
     const commands = Array.from(
       new Set(
         projected.flatMap((entry) =>
@@ -587,29 +609,39 @@ export const makeVoiceReviewBridge = (
               links.set(id, unavailableLinks("invalid_receipt"));
               continue;
             }
-            // Only explicit queue relations and submitted-byte digests can match; envelope hashes are not queue digests.
-            // Count unlinked siblings without exposing broker text or results.
-            const deliveries = command.deliveries.flatMap((delivery) =>
-              delivery.queue_request_id === null || delivery.queue_payload_sha256 == null
-                ? []
-                : [
+            const receipts: VoiceReviewDirectDeliveryReceipt[] = [];
+            let unlinked = 0;
+            const deliveries = command.deliveries.flatMap((delivery) => {
+              if (delivery.queue_request_id != null) {
+                if (delivery.queue_payload_sha256 != null && delivery.destination)
+                  return [
                     {
                       delivery_id: delivery.id,
                       queue_request_id: delivery.queue_request_id,
                       payload_sha256: delivery.queue_payload_sha256,
                       destination: delivery.destination,
                     },
-                  ],
-            );
+                  ];
+              } else {
+                const receipt = decodeDirectDeliveryReceipt(delivery.direct_delivery_receipt);
+                if (Option.isSome(receipt)) {
+                  receipts.push(receipt.value);
+                  return [];
+                }
+              }
+              unlinked++;
+              return [];
+            });
             links.set(
               id,
               decodeDeliveryLinks({
                 status: "ready",
                 reason: null,
                 deliveries,
-                unlinked_delivery_count: command.deliveries.length - deliveries.length,
+                unlinked_delivery_count: unlinked,
               }),
             );
+            if (receipts.length > 0) directReceipts.set(id, receipts);
           } catch {
             links.set(id, unavailableLinks("invalid_receipt"));
           }
@@ -625,14 +657,20 @@ export const makeVoiceReviewBridge = (
         clearTimeout(timeout);
       }
     }
-    return projected.map((entry) =>
-      entry.queue_delivery_links !== undefined || entry.command_id === null
-        ? entry
-        : {
-            ...entry,
-            queue_delivery_links: links.get(entry.command_id) ?? unavailableLinks("limit"),
-          },
-    );
+    return projected.map((entry) => {
+      const { command_id: id, draft } = entry;
+      if (entry.queue_delivery_links !== undefined || id === null) return entry;
+      const direct =
+        id === draft.id && id === draft.command_id && draft.state === "released"
+          ? directReceipts.get(id)
+          : undefined;
+      return {
+        ...entry,
+        queue_delivery_links: links.get(id) ?? unavailableLinks("limit"),
+        ...(direct &&
+          entry.direct_delivery_receipts === undefined && { direct_delivery_receipts: direct }),
+      };
+    });
   };
   const brokerTimeAtReturn = (serverNow: string, startedAt: number) =>
     parseBrokerTimestamp(serverNow) + Math.max(0, now() - startedAt);

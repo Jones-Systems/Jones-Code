@@ -99,6 +99,7 @@ import {
 import { clarificationReplyKey } from "./clarificationReply";
 import { dismissClarificationReply } from "./clarificationReplyStore";
 import { queuedThreadDeliveryStatus } from "../threadConfiguration/outboxDelivery";
+import type { DispatcherRecoveryTarget } from "./dispatcherFailure";
 import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
 import { DispatcherReceipt } from "./DispatcherReceipt";
 import {
@@ -144,6 +145,11 @@ export function OrchestratorComposer(props: {
   /** Height of the screen's rows under this layout; the keyboard covers them with the options. */
   readonly coveredHeight: number;
   readonly answerReplyDraftKey?: string | undefined;
+  readonly recoveryTargets?: readonly DispatcherRecoveryTarget[];
+  readonly rotationPending?: boolean;
+  readonly rotationBusy?: boolean;
+  readonly onRetryRotation?: () => void;
+  readonly onRotateDispatcher?: (target: DispatcherRecoveryTarget) => void;
   readonly focusRequest?: { readonly draftKey: string } | null;
   readonly onOpenReply?: (reply: AnswerReply) => void;
   readonly onRemoveReply?: () => void;
@@ -555,6 +561,11 @@ export function OrchestratorComposer(props: {
               {props.children}
               <DispatcherFailureRecovery
                 composerVisible={!props.hidden}
+                recoveryTargets={props.recoveryTargets}
+                rotationPending={props.rotationPending}
+                rotationBusy={props.rotationBusy}
+                onRetryRotation={props.onRetryRotation}
+                onRotateDispatcher={props.onRotateDispatcher}
                 onChangeModel={openModelPicker}
                 onChangeDispatcher={chooseThread}
                 onOpenDispatcher={openDispatcher}

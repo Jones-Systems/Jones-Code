@@ -44,6 +44,8 @@ export function promptAttention(
       return { needsYou: false, band: "paused" };
     return { needsYou: false, band: "other" };
   }
+  if (item.entry?.direct_delivery_receipts?.some((receipt) => receipt.failureCategory != null))
+    return { needsYou: true, band: "needs-you" };
   if (item.stage === "queued") {
     if (item.destinations.some(destinationNeedsAttention))
       return { needsYou: true, band: "needs-you" };

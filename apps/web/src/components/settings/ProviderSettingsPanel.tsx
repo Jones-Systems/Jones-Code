@@ -3,6 +3,7 @@ import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { SettingsFileHealthNotice } from "~/jones/settings/SettingsFileHealthNotice";
 import { SortableProviderRows } from "~/jones/settings/SortableProviderRows";
+import { AccountRoutingSettings } from "~/jones/accountRouting/AccountRoutingSettings";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import {
   AuthSettingsWriteScope,
@@ -594,6 +595,10 @@ export function EnvironmentProviderSettings({
   const toggleModelFavorite = useToggleEnvironmentModelFavorite(environmentId);
   const persistProviderInstance = usePersistEnvironmentProviderInstanceMutation(environmentId);
   const serverProviders = useAtomValue(providersIgnoringCheckedAtAtom(environmentId));
+  const supportsAccountRouting = useAtomValue(
+    serverEnvironment.configValueAtom(environmentId),
+    (config) => config?.environment.capabilities.accountAutoRouting === true,
+  );
   // Hide overrides on older servers that silently ignore providerInstances patches.
   const supportsProjectProviderOverrides = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
@@ -1161,6 +1166,15 @@ export function EnvironmentProviderSettings({
           </div>
         </SettingsGroup>
       </SettingsSection>
+
+      {supportsAccountRouting ? (
+        <AccountRoutingSettings
+          environmentId={environmentId}
+          providers={serverProviders}
+          settings={settings}
+          readOnly={readOnly}
+        />
+      ) : null}
 
       <UsageProviderSettings
         key={environmentId}

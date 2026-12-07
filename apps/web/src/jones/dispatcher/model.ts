@@ -1,3 +1,4 @@
+import { dispatcherSlotFailure } from "@t3tools/client-runtime/jones/dispatcher";
 import { msg, type Msg } from "gt-react";
 import type { DispatcherSlotState, EnvironmentId } from "@t3tools/contracts";
 
@@ -6,6 +7,7 @@ export interface DispatcherHost {
   readonly label: string;
   readonly available: boolean;
   readonly canRotate: boolean;
+  readonly pending?: boolean;
   readonly slot?: DispatcherSlotState | undefined;
 }
 
@@ -37,7 +39,14 @@ export function selectDispatcherHost(
     ordered.find(
       (host): host is DispatcherHost & { readonly slot: DispatcherSlotState } =>
         host.environmentId === inspection && usable(host),
-    ) ?? ordered.find(usable)
+    ) ??
+    ordered.find(
+      (host): host is DispatcherHost & { readonly slot: DispatcherSlotState } =>
+        usable(host) &&
+        !!host.slot.binding &&
+        (host.slot.status === "ready" || host.slot.status === "routing"),
+    ) ??
+    ordered.find(usable)
   );
 }
 
@@ -52,16 +61,18 @@ export function dispatcherPresentation(slot: DispatcherSlotState | undefined): {
       return { tone: "routing", label: msg`Routing…` };
     case "unbound":
       return { tone: "issue", label: msg`Set up` };
-    case "needs_reset":
+    case "needs_reset": {
+      const failure = dispatcherSlotFailure(slot);
       return {
         tone: "issue",
         label:
-          slot.issueReason === "checkout_unavailable"
+          failure === "needs_checkout"
             ? msg`Needs checkout`
-            : slot.issueReason === "run_failed" || (!slot.issueReason && slot.modelSummary)
+            : failure === "run_failed"
               ? msg`Failure`
               : msg`Needs reset`,
       };
+    }
     default:
       return { tone: "unavailable", label: msg`Unavailable` };
   }

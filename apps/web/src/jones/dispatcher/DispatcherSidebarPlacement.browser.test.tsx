@@ -64,27 +64,30 @@ it.each([true, false])(
       state,
       controller: { ...personalWorkstreamsController, state: Atom.make(state) },
     });
-    vi.mocked(useDispatcherHosts).mockReturnValue([
-      {
-        environmentId,
-        label: "Mac mini (2)",
-        available: true,
-        canRotate: true,
-        slot: {
-          slot: "primary",
-          status: "ready",
-          revision: 1,
-          previousThreadId: null,
-          modelSummary: null,
-          binding: {
-            threadId,
-            projectId: fixture.projectId,
-            threadCreatedAt: fixture.createdAt,
-            updatedAt: fixture.updatedAt,
+    vi.mocked(useDispatcherHosts).mockReturnValue({
+      hosts: [
+        {
+          environmentId,
+          label: "Mac mini (2)",
+          available: true,
+          canRotate: true,
+          slot: {
+            slot: "primary",
+            status: "ready",
+            revision: 1,
+            previousThreadId: null,
+            modelSummary: null,
+            binding: {
+              threadId,
+              projectId: fixture.projectId,
+              threadCreatedAt: fixture.createdAt,
+              updatedAt: fixture.updatedAt,
+            },
           },
-        },
-      } satisfies DispatcherHost,
-    ]);
+        } satisfies DispatcherHost,
+      ],
+      isReady: true,
+    });
 
     await using screen = await render(
       <SidebarProvider>

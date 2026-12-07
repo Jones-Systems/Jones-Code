@@ -427,6 +427,12 @@ export function destinationNeedsAttention(destination: PromptDestination) {
 
 /** Badge for a queued or sent item. Pending items use `draftStatus`. */
 export function itemStatus(item: PromptItem, resolve: MessageResolver = m): PromptStatus {
+  const direct = item.entry?.direct_delivery_receipts ?? [];
+  if (item.destinations.length === 0 && direct.length > 0) {
+    return direct.some((receipt) => receipt.failureCategory != null)
+      ? { label: resolve(msg("Dispatcher needs attention")), tone: "warning", explanation: null }
+      : { label: resolve(msg("Dispatcher accepted")), tone: "success", explanation: null };
+  }
   if (item.stage === "sent") {
     const turn = item.destinations.find((destination) =>
       turnNeedsAttention(destination.handoff?.providerState),
@@ -506,6 +512,8 @@ export function promptProgressSteps(
   const released = draft !== null && (draft.state === "released" || draft.command_id !== null);
   const queueItem = destination?.queueItem ?? null;
   const handoff = destination?.handoff ?? null;
+  const direct = destination === null ? (item.entry?.direct_delivery_receipts ?? []) : [];
+  const directAccepted = direct.some((receipt) => receipt.failureCategory == null);
   const queueState =
     queueItem?.queue_state === "observed_terminal" && handoff
       ? "Queue entry ended"
@@ -552,23 +560,30 @@ export function promptProgressSteps(
     {
       key: "queued",
       label: "In queue",
-      status: queueItem ? "observed" : "not_observed",
+      status: queueItem ? "observed" : direct.length > 0 ? "not_applicable" : "not_observed",
       detail: queueItem
         ? `${queueState} · ${queueItem.lane === "high" ? "high" : "normal"} lane`
-        : item.confirmation === "remembered"
-          ? resolve(msg("No longer in the queue sample"))
-          : "Queue intake not observed",
+        : direct.length > 0
+          ? resolve(msg("Direct Dispatcher delivery"))
+          : item.confirmation === "remembered"
+            ? resolve(msg("No longer in the queue sample"))
+            : "Queue intake not observed",
       time: queueItem?.submitted_at_ms ?? null,
     },
     {
       key: "handoff",
       label: "Handed to thread",
-      status: handoff || item.confirmation === "remembered" ? "observed" : "not_observed",
+      status:
+        handoff || directAccepted || item.confirmation === "remembered"
+          ? "observed"
+          : "not_observed",
       detail: handoff
         ? "Handoff confirmed"
-        : item.confirmation === "remembered"
-          ? resolve(msg("Confirmed by an earlier sample · no longer in the queue sample"))
-          : "Handoff not confirmed in this sample",
+        : directAccepted
+          ? resolve(msg("Dispatcher accepted the message"))
+          : item.confirmation === "remembered"
+            ? resolve(msg("Confirmed by an earlier sample · no longer in the queue sample"))
+            : "Handoff not confirmed in this sample",
       time:
         handoff?.sentAt ??
         (item.confirmation === "remembered" ? (destination?.rememberedSentAt ?? null) : null),

@@ -123,6 +123,48 @@ const notificationsDisabledPreferences = JSON.stringify({
   notifyOnFailure: true,
 });
 
+it.effect("queues a stable standalone push for a slot failure even with a Live Activity", () => {
+  const queuedJobs: SignedApnsDeliveryJob[] = [];
+  return Effect.gen(function* () {
+    const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+    const dispatcherAlert = {
+      environmentId: state.environmentId,
+      environmentPublicKey: "environment-key",
+      degradation: {
+        slot: "primary",
+        slotRevision: 2,
+        threadId: state.threadId,
+        observedAt: state.updatedAt,
+        issue: { status: "needs_checkout", reason: "checkout_unavailable" },
+      },
+    } as const;
+    for (const slotRevision of [2, 2, 3]) {
+      yield* deliveries.sendForTarget({
+        target: {
+          ...target,
+          push_token: "device-token",
+          last_aggregate_json: JSON.stringify(aggregate),
+        },
+        aggregate,
+        nowMs: 0,
+        dispatcherAlert: {
+          ...dispatcherAlert,
+          degradation: { ...dispatcherAlert.degradation, slotRevision },
+        },
+      });
+    }
+    expect(queuedJobs).toHaveLength(3);
+    const jobs = queuedJobs.map((job) => job.payload);
+    expect(jobs[0]).toMatchObject({
+      kind: "push_notification",
+      aggregate: null,
+      notification: { deepLink: "/threads/env/thread", threadId: state.threadId },
+    });
+    expect(jobs[0]?.jobId).toBe(jobs[1]?.jobId);
+    expect(jobs[0]?.jobId).not.toBe(jobs[2]?.jobId);
+  }).pipe(Effect.provide(layerFor({ attempts: [], queuedJobs })));
+});
+
 const target: LiveActivities.TargetRow = {
   user_id: "dev:julius",
   device_id: "device-1",

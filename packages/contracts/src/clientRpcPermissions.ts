@@ -22,6 +22,8 @@ import { WS_METHODS } from "./rpc.ts";
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
   "jones.dispatcher.get": AuthOrchestrationReadScope,
+  "jones.dispatcher.getFailoverOrder": AuthOrchestrationReadScope,
+  "jones.dispatcher.setFailoverOrder": AuthOrchestrationOperateScope,
   "jones.dispatcher.subscribe": AuthOrchestrationReadScope,
   "jones.dispatcher.bind": AuthOrchestrationOperateScope,
   "jones.dispatcher.rotate": AuthOrchestrationOperateScope,

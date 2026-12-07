@@ -1,3 +1,4 @@
+import { DISPATCHER_AWARENESS_THREAD_KEY } from "@t3tools/contracts";
 import {
   RelayAgentActivityPublishProofPayload,
   RelayAgentActivityPublishProofInvalidReason,
@@ -148,6 +149,10 @@ const make = Effect.gen(function* () {
         proof.threadId !== input.threadId ||
         proof.sub !== input.environmentId ||
         stableStringify(proof.state) !== stableStringify(input.request.state) ||
+        stableStringify(proof.dispatcherDegradation ?? null) !==
+          stableStringify(input.request.dispatcherDegradation ?? null) ||
+        (input.request.dispatcherDegradation !== undefined &&
+          (input.threadId !== DISPATCHER_AWARENESS_THREAD_KEY || input.request.state !== null)) ||
         (input.request.state !== null &&
           (input.request.state.environmentId !== input.environmentId ||
             input.request.state.threadId !== input.threadId))

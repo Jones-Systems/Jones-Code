@@ -1,4 +1,4 @@
-import { DISPATCHER_SLOT_VERSION } from "./jones/dispatcher.ts";
+import { DISPATCHER_FAILOVER_SYNC_VERSION, DISPATCHER_SLOT_VERSION } from "./jones/dispatcher.ts";
 import { ThreadMonitorGuardedSettleCapability } from "./jones/guardedThreadSettlement.ts";
 import { LinkedThreadsCapability } from "./jones/linkedThreadsCapability.ts";
 import { QueuedSteerBatchCapability } from "./jones/queuedSteerBatch.ts";
@@ -129,6 +129,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Queue dispatch accepts an optional `ingressProvenance` and records it beside the command. */
   supportsIngressProvenance: Schema.optionalKey(Schema.Boolean),
   dispatcherSlotVersion: Schema.optionalKey(Schema.Literal(DISPATCHER_SLOT_VERSION)),
+  dispatcherFailoverSyncVersion: ForwardCompatibleOptional(
+    Schema.Literal(DISPATCHER_FAILOVER_SYNC_VERSION),
+  ),
   workstreamsPersonal: Schema.optionalKey(Schema.Struct({ version: Schema.Literal(1) })),
   workstreamsPersonalFleet: Schema.optionalKey(Schema.Struct({ version: Schema.Literal(1) })),
   /** Bearer HTTP list/assign for personal Workstreams; a later version stays decodable. */

@@ -13,6 +13,7 @@ import {
   RunId,
   RuntimeRequestId,
   TurnItemId,
+  type DispatcherSlotState,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2RuntimeRequest,
@@ -110,6 +111,7 @@ const mocks = vi.hoisted(() => ({
   blocked: false,
   savedTarget: undefined as ScopedThreadRef | undefined,
   recoveries: [] as readonly DispatcherRecovery[],
+  dispatcherSlot: undefined as DispatcherSlotState | undefined,
   answers: [] as readonly AnswerNotice[],
   outbox: {} as Record<string, readonly QueuedThreadMessage[]>,
 
@@ -158,7 +160,7 @@ type DispatcherFixture = {
     OrchestrationV2ConversationMessage,
     "id" | "threadId" | "role" | "creationSource" | "text"
   > &
-    Partial<Pick<OrchestrationV2ConversationMessage, "runId">>)[];
+    Partial<Pick<OrchestrationV2ConversationMessage, "runId" | "createdBy">>)[];
 };
 
 function subscribeDrafts(listener: () => void) {
@@ -701,6 +703,7 @@ vi.mock("./dispatcherRecoveryStore", () => ({
 vi.mock("./dispatcherSync", () => ({
   bindDispatcher: vi.fn(),
   rotateDispatcher: vi.fn(),
+  readObservedDispatcherSlot: () => mocks.dispatcherSlot,
   useDispatcherSlots: () => ({
     target: mocks.savedTarget ?? null,
     setupEnvironmentId: null,
@@ -708,7 +711,8 @@ vi.mock("./dispatcherSync", () => ({
       {
         environmentId: target.environmentId,
         reachable: mocks.connected && mocks.canOperate,
-        supported: false,
+        supported: mocks.dispatcherSlot !== undefined,
+        slot: mocks.dispatcherSlot,
       },
     ],
     order: [target.environmentId],
@@ -776,6 +780,7 @@ beforeEach(() => {
   mocks.canOperate = true;
   mocks.savedTarget = target;
   mocks.recoveries = [];
+  mocks.dispatcherSlot = undefined;
   mocks.answers = [];
   mocks.outbox = {};
   mocks.origin = undefined;
@@ -2161,6 +2166,56 @@ describe("Dispatcher failure and selection", () => {
       expect(screen.container.textContent).toContain("Original queued run #2");
     },
   );
+
+  it("recovers a Jarvis failure on the bound slot with no local outbox record", () => {
+    const { origin, run } = currentReceiptRun();
+    mocks.origin = {
+      ...origin,
+      messages: [
+        {
+          ...ownerMessage(
+            1,
+            "**T3M** · From unavailable · Sent: 12/07 00:27:00\n\nRoute my voice request",
+          ),
+          id: run.userMessageId,
+          runId: run.id,
+          creationSource: "mcp",
+          createdBy: "agent",
+        },
+      ],
+      runtimeRequests: [],
+      runs: [{ ...run, status: "failed", completedAt: run.requestedAt }],
+    };
+    mocks.dispatcherSlot = {
+      slot: "primary",
+      revision: 2,
+      binding: {
+        threadId: target.threadId,
+        projectId: thread.projectId,
+        threadCreatedAt: thread.createdAt,
+        updatedAt: thread.updatedAt,
+      },
+      status: "needs_reset",
+      issueReason: "run_failed",
+      previousThreadId: null,
+      modelSummary: null,
+    };
+    using screen = mountScreen();
+    expect(screen.container.textContent).toContain("Dispatcher turn failed · Voice / Jarvis");
+    expect(screen.container.textContent).toContain("Route my voice request");
+    expect(button(screen.container, "Open routed thread routed")).toBeDefined();
+    expect(button(screen.container, "Rotate Dispatcher")).toBeDefined();
+    expect(button(screen.container, "Retry prompt")).toBeUndefined();
+    screen.click("Switch model / provider");
+    expect(mocks.dispatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          name: "ThreadSettingsSheet",
+          params: expect.objectContaining(target),
+        }),
+      }),
+    );
+  });
 
   const originalFailure = {
     ...target,

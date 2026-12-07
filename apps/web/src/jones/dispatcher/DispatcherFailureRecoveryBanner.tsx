@@ -1,0 +1,293 @@
+import {
+  deriveDispatcherFailureRecovery,
+  dispatcherRetryInput,
+  dispatcherRoutingDestinations,
+  dispatcherSlotFailure,
+  type DispatcherFailureRecovery,
+} from "@t3tools/client-runtime/jones/dispatcher";
+import type { DispatcherSlotState, ScopedThreadRef } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
+import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
+import * as Option from "effect/Option";
+import { useGT } from "gt-react";
+import { RotateCwIcon } from "lucide-react";
+import { useRef, useState } from "react";
+
+import { MarkdownThreadLink } from "../../components/chat/MarkdownThreadLink";
+import { Button } from "../../components/ui/button";
+import { useComposerHandleContext } from "../../composerHandleContext";
+import { useComposerDraftModelState } from "../../composerDraftStore";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { useThreadShell } from "../../state/entities";
+import { useTurnItemDetail } from "../../state/queries";
+import { environmentThreadDetails, useEnvironmentThread } from "../../state/threads";
+import { buildThreadRouteParams } from "../../threadRoutes";
+import { usePendingTurn } from "../pendingSends/usePendingTurn";
+import type { DispatcherHost } from "./model";
+import { readObservedDispatcherSlot, useDispatcherHostForThread } from "./useDispatcherHosts";
+import { useDispatcherRotation } from "./useDispatcherRotation";
+
+function Destination({
+  threadRef,
+  target,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly target: ScopedThreadRef;
+}) {
+  const gt = useGT();
+  return (
+    <MarkdownThreadLink
+      environmentId={threadRef.environmentId}
+      threadRef={threadRef}
+      link={target}
+      label={gt`Open routed thread ${{ thread: target.threadId }}`}
+    />
+  );
+}
+
+function DeferredDestination({
+  threadRef,
+  call,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly call: DispatcherFailureRecovery["calls"][number];
+}) {
+  const detail = useTurnItemDetail({
+    environmentId: threadRef.environmentId,
+    threadId: threadRef.threadId,
+    itemId: call.id,
+    revision: turnItemDetailRevision(call),
+  });
+  const item = detail.data?.item;
+  return item?.type === "dynamic_tool" && item.id === call.id && item.runId === call.runId
+    ? dispatcherRoutingDestinations(threadRef, [item]).map((target) => (
+        <Destination key={JSON.stringify(target)} threadRef={threadRef} target={target} />
+      ))
+    : null;
+}
+
+export function DispatcherFailureRecoveryBanner({
+  threadRef,
+}: {
+  readonly threadRef: ScopedThreadRef;
+}) {
+  const { host } = useDispatcherHostForThread(threadRef);
+  if (!host?.slot || !host.available) return null;
+  return (
+    <BoundDispatcherRecovery
+      key={JSON.stringify(threadRef)}
+      threadRef={threadRef}
+      host={host}
+      slot={host.slot}
+    />
+  );
+}
+
+function BoundDispatcherRecovery({
+  threadRef,
+  host,
+  slot,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly host: DispatcherHost;
+  readonly slot: DispatcherSlotState;
+}) {
+  const shell = useThreadShell(threadRef);
+  const kind = dispatcherSlotFailure(slot);
+  const observe =
+    kind === "run_failed" || kind === "needs_checkout" || shell?.latestRun?.status === "failed";
+  const state = useEnvironmentThread(
+    observe ? threadRef.environmentId : null,
+    observe ? threadRef.threadId : null,
+  );
+  const recovery = deriveDispatcherFailureRecovery({
+    ref: threadRef,
+    projection: Option.getOrUndefined(state.data),
+    slotFailure: kind,
+    threadError: shell?.runtime,
+    live: state.status === "live",
+  });
+  return recovery ? (
+    <DispatcherRecoveryContent
+      key={recovery.runId ?? recovery.kind}
+      {...{ threadRef, recovery, host, slot }}
+      shell={shell}
+    />
+  ) : null;
+}
+
+function DispatcherRecoveryContent({
+  threadRef,
+  recovery,
+  host,
+  slot,
+  shell,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly recovery: DispatcherFailureRecovery;
+  readonly host: DispatcherHost;
+  readonly slot: DispatcherSlotState;
+  readonly shell: ReturnType<typeof useThreadShell>;
+}) {
+  const gt = useGT();
+  const navigate = useNavigate();
+  const composer = useComposerHandleContext();
+  const draft = useComposerDraftModelState(threadRef);
+  const send = usePendingTurn();
+  const rotation = useDispatcherRotation((ref) =>
+    navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(ref),
+    }),
+  );
+  const started = useRef(false);
+  const [feedback, setFeedback] = useState<
+    "sending" | "submitted" | "uncertain" | "changed" | null
+  >(null);
+  const title =
+    recovery.kind === "needs_checkout"
+      ? gt`Dispatcher needs checkout`
+      : recovery.kind === "needs_reset"
+        ? gt`Dispatcher needs reset`
+        : gt`Dispatcher turn failed`;
+  const source =
+    recovery.source === "voice"
+      ? gt`Voice / Jarvis`
+      : recovery.source === "mobile"
+        ? gt`Mobile`
+        : gt`Desktop/Web`;
+
+  function currentRetry() {
+    const observed = readObservedDispatcherSlot(threadRef.environmentId);
+    if (observed?.binding?.threadId !== threadRef.threadId || observed.revision !== slot.revision) {
+      return null;
+    }
+    const current = appAtomRegistry.get(environmentThreadDetails.stateAtom(threadRef));
+    return deriveDispatcherFailureRecovery({
+      ref: threadRef,
+      projection: Option.getOrUndefined(current.data),
+      slotFailure: dispatcherSlotFailure(observed),
+      live: current.status === "live",
+    })?.retryId;
+  }
+
+  async function retryPrompt() {
+    if (!shell || !host.canRotate || !recovery.retryId || started.current) return;
+    if (currentRetry() !== recovery.retryId) {
+      setFeedback("changed");
+      return;
+    }
+    const modelPick = draft.activeProvider
+      ? draft.modelSelectionByProvider[draft.activeProvider]
+      : undefined;
+    const input = dispatcherRetryInput(threadRef, recovery, {
+      modelSelection: modelPick ?? shell.modelSelection,
+      modelSelectionExplicit: draft.modelSelectionExplicit,
+      runtimeMode: shell.runtimeMode,
+      interactionMode: shell.interactionMode,
+    });
+    if (!input) return;
+    started.current = true;
+    setFeedback("sending");
+    let stale = false;
+    try {
+      const result = await send({
+        environmentId: threadRef.environmentId,
+        input,
+        beforeDispatch: async () => {
+          stale = currentRetry() !== recovery.retryId;
+          if (stale) throw new Error("Dispatcher recovery changed.");
+        },
+      });
+      setFeedback(result._tag === "Success" ? "submitted" : stale ? "changed" : "uncertain");
+    } catch {
+      setFeedback("uncertain");
+    }
+  }
+
+  return (
+    <section
+      aria-label={title}
+      className="pointer-events-auto mx-3 mt-2 max-h-[40vh] overflow-auto rounded-lg border border-destructive/25 bg-card p-3 text-sm shadow-sm"
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <h2 className="font-semibold text-destructive">{title}</h2>
+        {recovery.source && (
+          <span className="rounded bg-muted px-1.5 text-xs text-muted-foreground">{source}</span>
+        )}
+      </div>
+      {recovery.preview && (
+        <p className="mt-1 line-clamp-2 whitespace-pre-wrap break-words">{recovery.preview}</p>
+      )}
+      <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted-foreground">
+        {recovery.reason ??
+          (recovery.kind === "needs_checkout"
+            ? gt`The workspace or worktree is unavailable.`
+            : recovery.kind === "needs_reset"
+              ? gt`The backing thread is unavailable.`
+              : gt`Failure details unavailable.`)}
+      </p>
+      {!!recovery.message?.attachments.length && (
+        <p className="mt-1 break-words text-xs text-muted-foreground">
+          {recovery.message.attachments.map(({ name }) => name).join(", ")}
+        </p>
+      )}
+      <div className="mt-1 flex flex-wrap gap-x-3 text-xs">
+        {recovery.destinations.map((target) => (
+          <Destination key={JSON.stringify(target)} threadRef={threadRef} target={target} />
+        ))}
+        {recovery.calls
+          .filter((item) => item.outputOmitted)
+          .map((call) => (
+            <DeferredDestination key={call.id} threadRef={threadRef} call={call} />
+          ))}
+        {recovery.calls.length > 0 && !recovery.destinations.length && (
+          <span>{gt`Routing was attempted. Check the turn before retrying.`}</span>
+        )}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-1">
+        {recovery.retryId && shell && host.canRotate && (
+          <Button
+            size="compact"
+            onClick={() => void retryPrompt()}
+            disabled={feedback !== null || rotation.busy || !!rotation.retry}
+          >
+            {gt`Retry prompt`}
+          </Button>
+        )}
+        {shell && composer && host.canRotate && (
+          <Button
+            size="compact"
+            variant="outline"
+            onClick={() => composer.current?.openModelPicker()}
+          >
+            {gt`Switch model / provider`}
+          </Button>
+        )}
+        {host.canRotate && (
+          <Button
+            size="compact"
+            variant="outline"
+            disabled={rotation.busy || feedback === "sending"}
+            onClick={rotation.retry ? rotation.retryRequest : () => rotation.start(host, slot)}
+          >
+            <RotateCwIcon aria-hidden="true" />
+            {rotation.retry ? gt`Retry rotation` : gt`Rotate Dispatcher`}
+          </Button>
+        )}
+      </div>
+      {(feedback || rotation.error) && (
+        <p className="mt-1 text-xs text-muted-foreground" role="status">
+          {rotation.error ??
+            (feedback === "sending"
+              ? gt`Submitting retry…`
+              : feedback === "submitted"
+                ? gt`Retry submitted.`
+                : feedback === "changed"
+                  ? gt`The Dispatcher turn changed. Check its latest state.`
+                  : gt`Retry delivery is unconfirmed. Check the Dispatcher before sending again.`)}
+        </p>
+      )}
+    </section>
+  );
+}

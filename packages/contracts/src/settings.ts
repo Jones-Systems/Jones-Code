@@ -449,6 +449,9 @@ export const ClientSettingsSchema = Schema.Struct({
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
+  dispatcherFailureNotifications: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
@@ -2283,6 +2286,7 @@ export const ClientSettingsPatch = Schema.Struct({
   showWorkButton: Schema.optionalKey(Schema.Boolean),
   promptsDefaultStage: Schema.optionalKey(Schema.Literals(["pending", "queued", "sent"])),
   notificationMode: Schema.optionalKey(NotificationMode),
+  dispatcherFailureNotifications: Schema.optionalKey(Schema.Boolean),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),
   chatWidth: Schema.optionalKey(ChatWidth),

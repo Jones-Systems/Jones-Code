@@ -2,6 +2,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
+  type DispatcherDegradation,
   EventId,
   MessageId,
   ProjectId,
@@ -15,6 +17,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
@@ -35,6 +38,8 @@ import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import * as Providers from "../../provider/testUtils/providerRegistryMock.ts";
 import * as Dispatcher from "./DispatcherSlotService.ts";
 import { dispatcherDigest, ROTATION_COMMAND_PREFIX } from "./slotStore.ts";
+import { isDegradationPending, markDegradationPublished } from "./degradationAlerts.ts";
+import { dispatcherRpcHandlers } from "./ws.ts";
 
 const projectId = ProjectId.make("dispatcher-fixture-project");
 const threadId = ThreadId.make("original-dispatcher");
@@ -109,6 +114,36 @@ const seedProject = Effect.gen(function* () {
     },
   });
 });
+
+it.effect(
+  "replicates a failover order via RPC without allowing a stale or equal revision to win",
+  () =>
+    Effect.gen(function* () {
+      const rpc = yield* dispatcherRpcHandlers;
+      assert.isNull(yield* rpc["jones.dispatcher.getFailoverOrder"]());
+      const newest = {
+        environmentIds: ["vps", "mini", "laptop"],
+        revision: 4,
+        updatedAt: "2026-12-02T15:00:00.000Z",
+      };
+      yield* Effect.all(
+        [
+          rpc["jones.dispatcher.setFailoverOrder"]({ ...newest, revision: 2 }),
+          rpc["jones.dispatcher.setFailoverOrder"](newest),
+        ],
+        { concurrency: "unbounded" },
+      );
+      assert.deepEqual(
+        yield* rpc["jones.dispatcher.setFailoverOrder"]({
+          environmentIds: ["laptop"],
+          revision: 4,
+          updatedAt: "2026-12-03T15:00:00.000Z",
+        }),
+        newest,
+      );
+      assert.deepEqual(yield* rpc["jones.dispatcher.getFailoverOrder"](), newest);
+    }).pipe(Effect.provide(layer)),
+);
 
 it.effect("binds, observes live run and model changes, then rotates with a durable replay", () =>
   Effect.gen(function* () {
@@ -315,6 +350,24 @@ it.effect(
         status: "needs_reset",
         issueReason: "checkout_unavailable",
       });
+      const environmentId = EnvironmentId.make("test-host");
+      const alerts = yield* Queue.unbounded<DispatcherDegradation>();
+      const observer = yield* dispatcher
+        .observeDegradation(environmentId, (event) =>
+          Queue.offer(alerts, event).pipe(Effect.as(false)),
+        )
+        .pipe(Effect.forkScoped);
+      const alert = yield* Queue.take(alerts);
+      assert.deepInclude(alert, {
+        threadId,
+        slotRevision: 1,
+        issue: { status: "needs_checkout", reason: "checkout_unavailable" },
+      });
+      yield* Fiber.interrupt(observer);
+      assert.isTrue(yield* isDegradationPending(environmentId, alert));
+      yield* markDegradationPublished(environmentId, alert);
+      assert.isFalse(yield* isDegradationPending(environmentId, alert));
+      assert.isTrue(yield* isDegradationPending(EnvironmentId.make("other-host"), alert));
       const rotated = yield* dispatcher.rotate({
         clientRequestId: "recover-missing-checkout",
         expectedRevision: 1,
@@ -324,5 +377,6 @@ it.effect(
       assert.isNull(replacement.worktreePath);
       assert.deepEqual(replacement.modelSelection, selection);
       assert.strictEqual((yield* dispatcher.get).status, "ready");
+      assert.isFalse(yield* isDegradationPending(environmentId, alert));
     }).pipe(Effect.provide(layer)),
 );

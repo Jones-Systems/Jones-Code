@@ -1,6 +1,8 @@
 import {
   isListedThreadLineage,
   type EnvironmentId,
+  type DispatcherDegradation,
+  type DispatcherSlotState,
   isProviderNativeSubagentThread,
   type OrchestrationV2ThreadShell,
   type Project,
@@ -74,11 +76,34 @@ export interface AgentAwarenessState {
   readonly deepLink: string;
 }
 
-function buildAgentAwarenessDeepLink(input: {
+export function buildAgentAwarenessDeepLink(input: {
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
 }): string {
   return `/threads/${encodeURIComponent(input.environmentId)}/${encodeURIComponent(input.threadId)}`;
+}
+
+export function dispatcherDegradationFromSlot(
+  state: DispatcherSlotState,
+): Omit<DispatcherDegradation, "observedAt"> | null {
+  if (state.status !== "needs_reset" || state.binding === null) return null;
+  const base = { slot: state.slot, slotRevision: state.revision, threadId: state.binding.threadId };
+  switch (state.issueReason) {
+    case "thread_unavailable":
+      return { ...base, issue: { status: "needs_reset", reason: state.issueReason } };
+    case "checkout_unavailable":
+      return { ...base, issue: { status: "needs_checkout", reason: state.issueReason } };
+    default:
+      return null;
+  }
+}
+
+export function dispatcherDegradationAlertId(
+  environmentId: string,
+  degradation: Pick<DispatcherDegradation, "slotRevision" | "issue">,
+): string {
+  const { slotRevision, issue } = degradation;
+  return JSON.stringify(["dispatcher", environmentId, slotRevision, issue.status, issue.reason]);
 }
 
 export interface ProjectThreadAwarenessV2Input {

@@ -21,8 +21,9 @@ environment keeps its last observation and disables actions.
 Pending, Queued and Sent are tabs over one item model,
 [buildPromptItems](../../apps/web/src/jones/workQueue/promptItems.ts). Sent uses
 [classifySentPrompts](../../apps/web/src/jones/workQueue/classifySentPrompts.ts)
-unchanged: voice text is attached only for one exact delivery match on a queue
-source bound to the native environment. Tab counts appear once a source reports;
+for queue handoffs. Voice text is attached for one exact delivery match on a
+queue source bound to the native environment. A direct Dispatcher acceptance
+can place a voice prompt in Sent without a queue request. Tab counts appear once a source reports;
 `+` marks a capped or partial sample and `?` marks an unread or stale source.
 Sent has no count because the sample is not a complete history.
 
@@ -64,6 +65,11 @@ Do not release real prompts.
 7. Hold focus on a prompt row and refresh the source with a changed sample.
    The focused rows stay in order, and a row that moved becomes unavailable
    until focus leaves.
+8. Seed a direct Dispatcher acceptance and a delivery with an unknown outcome.
+   Open **Delivery receipt** on the accepted prompt to inspect the native
+   command, message and sequence. **Open Dispatcher thread** navigates to the
+   receipt's destination environment and thread. On the unknown outcome, the
+   detail asks the reviewer to check the Dispatcher thread before sending again.
 
 ## Evidence
 

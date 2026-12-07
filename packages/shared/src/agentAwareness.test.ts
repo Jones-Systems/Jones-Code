@@ -2,20 +2,58 @@ import { describe, expect, it } from "@effect/vitest";
 
 import type {
   EnvironmentId,
+  DispatcherSlotState,
   OrchestrationV2ThreadShell,
   Project,
   ThreadId,
 } from "@t3tools/contracts";
-import { ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
+import { ProjectId, ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { projectThreadAwarenessV2 } from "./agentAwareness.ts";
+import {
+  dispatcherDegradationAlertId,
+  dispatcherDegradationFromSlot,
+  projectThreadAwarenessV2,
+} from "./agentAwareness.ts";
 
 const NOW = "2026-05-22T12:00:00.000Z";
 
 const project = {
   title: "t3code",
 } satisfies Pick<Project, "title">;
+
+it("gives missing threads and checkouts distinct slot alert IDs without treating run failures as slot failures", () => {
+  const base = {
+    slot: "primary",
+    status: "needs_reset",
+    revision: 2,
+    binding: {
+      threadId: "dispatcher" as ThreadId,
+      threadCreatedAt: NOW,
+      projectId: ProjectId.make("project"),
+      updatedAt: NOW,
+    },
+    previousThreadId: null,
+    modelSummary: null,
+  } satisfies DispatcherSlotState;
+  const missingThread = dispatcherDegradationFromSlot({
+    ...base,
+    issueReason: "thread_unavailable",
+  });
+  const missingCheckout = dispatcherDegradationFromSlot({
+    ...base,
+    issueReason: "checkout_unavailable",
+  });
+  expect(missingThread?.issue).toEqual({ status: "needs_reset", reason: "thread_unavailable" });
+  expect(missingCheckout?.issue).toEqual({
+    status: "needs_checkout",
+    reason: "checkout_unavailable",
+  });
+  expect(dispatcherDegradationAlertId("host", missingThread!)).not.toBe(
+    dispatcherDegradationAlertId("host", missingCheckout!),
+  );
+  expect(dispatcherDegradationFromSlot({ ...base, issueReason: "run_failed" })).toBeNull();
+});
 
 describe("projectThreadAwarenessV2", () => {
   const updatedAt = DateTime.makeUnsafe(NOW);
