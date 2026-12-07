@@ -16,6 +16,7 @@ import * as CompanionChannels from "./jones/previewCompanion/channels.ts";
 import { createSuperwhisperBridge } from "./jones/superwhisper/preloadBridge.ts";
 import { createDesktopUpdateBridge } from "./jones/updates/updateBridge.ts";
 import { mergeLegacyLocalStorage } from "./legacyLocalStorageMerge.ts";
+import { createAttentionPanelBridge } from "./jones/attentionPanel/bridge.ts";
 import { createThreadMonitorMainBridge } from "./jones/threadMonitor/mainBridge.ts";
 
 const SNAP_SHOT_EVENT_TYPES = new Set([
@@ -105,6 +106,11 @@ function unwrapEnsureSshEnvironmentResult(result: unknown) {
     throw new Error(message);
   }
   return result as Awaited<ReturnType<DesktopBridge["ensureSshEnvironment"]>>;
+}
+
+// Its own global, so the shared desktop bridge contract stays unchanged.
+if (process.isMainFrame) {
+  contextBridge.exposeInMainWorld("jonesAttentionPanel", createAttentionPanelBridge());
 }
 
 contextBridge.exposeInMainWorld("desktopBridge", {

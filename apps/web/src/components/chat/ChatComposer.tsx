@@ -259,7 +259,7 @@ import {
 } from "./ComposerAttachmentStrip";
 import { CollapsedComposerStopAction, ComposerPrimaryActions } from "./ComposerPrimaryActions";
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
-import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
+import { InlinePendingUserInputPanel } from "../../jones/attentionNotifications/InlinePendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
 import { getComposerPromptInjectionState, getComposerReasoningStep } from "./composerProviderState";
@@ -4238,7 +4238,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     {questionCard}
                   </div>
                 ) : pendingUserInputs.length > 0 ? (
-                  <ComposerPendingUserInputPanel
+                  <InlinePendingUserInputPanel
                     pendingUserInputs={pendingUserInputs}
                     cwd={gitCwd ?? undefined}
                     threadRef={routeThreadRef}

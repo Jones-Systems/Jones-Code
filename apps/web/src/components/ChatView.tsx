@@ -8,7 +8,7 @@ import {
 } from "../jones/pendingSends/newThread";
 import { PanelFindScope, openFocusedPanelFind } from "../jones/panelFind/PanelFind";
 import type { EnvironmentContextRecord } from "@t3tools/contracts";
-import { ComposerPendingUserInputPanel } from "./chat/ComposerPendingUserInputPanel";
+import { InlinePendingUserInputPanel } from "../jones/attentionNotifications/InlinePendingUserInputPanel";
 import { usePendingUserInputDraft } from "./chat/usePendingThreadRequests";
 import {
   INERT_QUESTION_COMPOSER_PROPS,
@@ -4375,7 +4375,7 @@ export default function ChatView(props: ChatViewProps) {
                                 )}
                                 questionCard={
                                   pendingUserInputs.length > 0 ? (
-                                    <ComposerPendingUserInputPanel
+                                    <InlinePendingUserInputPanel
                                       pendingUserInputs={pendingUserInputs}
                                       cwd={gitCwd ?? undefined}
                                       threadRef={scopeThreadRef(environmentId, threadId)}
