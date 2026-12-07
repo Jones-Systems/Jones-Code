@@ -183,6 +183,12 @@ it("leaves room for the active title alongside unavailable host status in Focus 
     await expect.element(page.elementLocator(status()!)).toBeVisible();
     await expect.poll(() => title()?.textContent).toBe(alpha.title);
     await expect.poll(() => title()!.clientWidth).toBeGreaterThanOrEqual(80);
-    expect(title()!.scrollWidth).toBe(title()!.clientWidth);
+    const activeTitle = title()!;
+    expect(activeTitle.scrollWidth).toBe(activeTitle.clientWidth);
+
+    // Exercise wider title metrics even when the platform's default font fits.
+    activeTitle.style.letterSpacing = "0.1em";
+    expect(activeTitle.scrollWidth).toBe(activeTitle.clientWidth);
+    activeTitle.style.removeProperty("letter-spacing");
   }
 });
