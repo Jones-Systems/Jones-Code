@@ -1,7 +1,7 @@
 import { retainAcceptedDispatcherRequest } from "../jones/mobileOrchestrator/dispatcherRecoveryStore";
 import { dispatcherWaitReason } from "../jones/mobileOrchestrator/dispatcherAvailability";
 import {
-  dispatcherOutboxFallbacksAtom,
+  type DispatcherOutboxFallbacks,
   mayRerouteDispatcherRequest,
   retargetDispatcherRequest,
 } from "../jones/mobileOrchestrator/dispatcherOutboxFailover";
@@ -835,7 +835,10 @@ const preserveUploadedAttachmentsForEditor = Effect.fn(
 // Everything delivery decides from. Each queued environment's session is read
 // here so a granted or revoked operate scope wakes delivery.
 
-const deliveryInputsAtom = Atom.make((get) => {
+function readDeliveryInputs(
+  get: Atom.AtomContext,
+  dispatcherFallbacksAtom: Atom.Atom<DispatcherOutboxFallbacks | null> | undefined,
+) {
   const connectedEnvironments = get(workspaceConnections.environmentsAtom);
   const operableEnvironments = new Set<EnvironmentId>();
   for (const { environmentId } of connectedEnvironments) {
@@ -857,11 +860,13 @@ const deliveryInputsAtom = Atom.make((get) => {
       )
       .map(({ environmentId }) => environmentId),
   );
-  const dispatcherFallbacks = Object.values(queuedMessagesByThreadKey).some(
-    ([head]) => head && offline.has(head.environmentId) && mayRerouteDispatcherRequest(head),
-  )
-    ? get(dispatcherOutboxFallbacksAtom)
-    : null;
+  const dispatcherFallbacks =
+    dispatcherFallbacksAtom &&
+    Object.values(queuedMessagesByThreadKey).some(
+      ([head]) => head && offline.has(head.environmentId) && mayRerouteDispatcherRequest(head),
+    )
+      ? get(dispatcherFallbacksAtom)
+      : null;
   const legacyStates = new Map<MessageId, ReturnType<typeof getLegacyThreadState>>();
   function getLegacyThreadState(message: QueuedThreadMessage) {
     return get(
@@ -901,7 +906,7 @@ const deliveryInputsAtom = Atom.make((get) => {
     offline,
     dispatcherFallbacks,
   };
-}).pipe(Atom.withLabel("mobile:thread-outbox:delivery-inputs"));
+}
 
 // Read through the shell atom, not once: the shell often lands before the
 // outcome is recorded, and that entry must still be collected when it does.
@@ -993,10 +998,15 @@ type ThreadDeliveryStep =
  * failure, and otherwise waits until an input changes (outbox, locks, shells, projects,
  * configs, connections, scopes).
  */
-export function createThreadOutboxDelivery(): {
+export function createThreadOutboxDelivery(
+  dispatcherFallbacksAtom?: Atom.Atom<DispatcherOutboxFallbacks | null>,
+): {
   readonly drain: () => void;
   readonly dispose: () => void;
 } {
+  const deliveryInputsAtom = Atom.make((get) =>
+    readDeliveryInputs(get, dispatcherFallbacksAtom),
+  ).pipe(Atom.withLabel("mobile:thread-outbox:delivery-inputs"));
   let disposed = false;
   const retries = new Map<MessageId, ThreadOutboxRetry>();
   let readyEnvironmentIds = new Set<EnvironmentId>();
@@ -2224,10 +2234,12 @@ function loadThreadOutbox(isActive: () => boolean): void {
 }
 
 /** App-lifetime: loads the persisted outbox and delivers queued messages. */
-export function installThreadOutboxDelivery(): () => void {
+export function installThreadOutboxDelivery(
+  dispatcherFallbacksAtom: Atom.Atom<DispatcherOutboxFallbacks | null>,
+): () => void {
   let active = true;
   loadThreadOutbox(() => active);
-  const delivery = createThreadOutboxDelivery();
+  const delivery = createThreadOutboxDelivery(dispatcherFallbacksAtom);
   return () => {
     active = false;
     delivery.dispose();

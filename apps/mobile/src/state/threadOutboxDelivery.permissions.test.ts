@@ -303,6 +303,7 @@ import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { cloudOutboxArchiveFencesAtom } from "./use-composer-drafts";
 import { workspaceConnections } from "./workspace";
 import { orchestratorRequest } from "../jones/mobileOrchestrator/draft";
+import { dispatcherOutboxFallbacksAtom } from "../jones/mobileOrchestrator/dispatcherOutboxFallbacks";
 import { observedDispatcherSlotAtom } from "../jones/mobileOrchestrator/dispatcherSync";
 import {
   dispatcherHostOrder,
@@ -351,7 +352,7 @@ function startDelivery(): void {
     state.delivery.drain();
     return;
   }
-  const delivery = createThreadOutboxDelivery();
+  const delivery = createThreadOutboxDelivery(dispatcherOutboxFallbacksAtom);
   state.delivery = delivery;
   state.cleanups.push(() => {
     delivery.dispose();

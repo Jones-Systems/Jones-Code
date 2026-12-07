@@ -134,8 +134,12 @@
       "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFailover.ts"
     },
     {
-      "from": "apps/mobile/src/state/threadOutboxDelivery.test.ts",
-      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFailover.ts"
+      "from": "apps/mobile/src/App.tsx",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFallbacks.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherOutboxFallbacks.ts"
     }
   ]
 }
