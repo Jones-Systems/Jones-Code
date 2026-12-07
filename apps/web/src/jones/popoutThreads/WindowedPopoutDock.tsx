@@ -14,7 +14,7 @@ import {
   type PopoutSlotName,
   type PopoutSlot,
 } from "./popoutSlots";
-import { resolveWindowedDockWidth, setWindowedDockWidth } from "./windowedDockLayout";
+import { resolveWindowedDockWidth, setDockedMainOutletWidth } from "./windowedDockLayout";
 import { useMainThreadRef } from "./useMainThreadRef";
 
 function subscribeToViewportWidth(onChange: () => void): () => void {
@@ -48,19 +48,21 @@ export function WindowedPopoutDock({ sidebarWidth }: { readonly sidebarWidth: nu
   const liveSlots = POPOUT_SLOT_NAMES.filter(
     (name) => resolvePopoutSlotPresence(slots[name], mainThreadRef) === "live",
   );
+  const sidebarSpace = isMobile || !open ? 0 : sidebarWidth;
   const width =
     isFocusModeActive || liveSlots.length === 0
       ? 0
       : resolveWindowedDockWidth({
           viewportWidth,
-          sidebarWidth: isMobile || !open ? 0 : sidebarWidth,
+          sidebarWidth: sidebarSpace,
         });
+  const outletWidth = width > 0 ? viewportWidth - sidebarSpace - width : null;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the dock's width to the thread view before paint, so its right panel chooses sheet or inline in the same frame; cleared on unmount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the space left for chat before paint so the panel and dock change together
   useLayoutEffect(() => {
-    setWindowedDockWidth(width);
-    return () => setWindowedDockWidth(0);
-  }, [width]);
+    setDockedMainOutletWidth(outletWidth);
+    return () => setDockedMainOutletWidth(null);
+  }, [outletWidth]);
   // The thread view's titlebar controls are fixed to the window's right edge; with the dock there
   // they move to the dock's left edge, as Focus Mode moves them to the workspace's.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves the fixed titlebar controls off the dock for as long as it is open; the property is removed on cleanup

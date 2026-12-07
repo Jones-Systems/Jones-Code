@@ -1,0 +1,285 @@
+/**
+ * Unsent answer drafts, one per pending request, shared by the inline composer, the dock and the
+ * pop-out through a same-origin `BroadcastChannel` (window-local without one). Nothing here is
+ * sent to a server: the request stays pending until a surface submits it.
+ */
+
+/** A surface that can edit a request's answer. */
+export type AnswerSurface = "inline" | "dock" | "popout";
+
+export interface AnswerDraftQuestion {
+  readonly selectedOptionValues?: ReadonlyArray<string>;
+  readonly customAnswer?: string;
+}
+
+export interface AnswerDraftEntry {
+  readonly answers: Readonly<Record<string, AnswerDraftQuestion>>;
+  readonly questionIndex: number;
+  /** The surface that last claimed editing. A pop-out stays until it is explicitly docked back. */
+  readonly lease: AnswerSurface;
+  /** Counts local writes to this entry; with `writer` it orders concurrent edits across windows. */
+  readonly revision: number;
+  readonly writer: string;
+}
+
+export function answerDraftKey(environmentId: string, threadId: string, requestId: string): string {
+  return `${environmentId}:${threadId}:${requestId}`;
+}
+
+/** The request id inside a draft key, or null when the key is malformed. */
+export function requestIdOfAnswerDraftKey(key: string): string | null {
+  const parts = key.split(":");
+  return parts.length >= 3 ? parts.slice(2).join(":") : null;
+}
+
+/** True when the draft holds something the user typed or chose, so losing it would cost them. */
+export function answerDraftHasContent(entry: AnswerDraftEntry | undefined): boolean {
+  if (entry === undefined) return false;
+  return Object.values(entry.answers).some(
+    (answer) =>
+      (answer.customAnswer ?? "").trim().length > 0 ||
+      (answer.selectedOptionValues ?? []).length > 0,
+  );
+}
+
+/** Flattens a draft to plain text for copying: typed text first, chosen option values otherwise. */
+export function answerDraftAsText(entry: AnswerDraftEntry | undefined): string {
+  if (entry === undefined) return "";
+  return Object.values(entry.answers)
+    .map((answer) => {
+      const typed = (answer.customAnswer ?? "").trim();
+      if (typed.length > 0) return typed;
+      return (answer.selectedOptionValues ?? []).join(", ");
+    })
+    .filter((line) => line.length > 0)
+    .join("\n");
+}
+
+type AnswerDraftMessage =
+  | { readonly kind: "put"; readonly key: string; readonly entry: AnswerDraftEntry }
+  | { readonly kind: "delete"; readonly key: string }
+  | { readonly kind: "hello"; readonly from: string }
+  | {
+      readonly kind: "snapshot";
+      readonly to: string;
+      readonly entries: Readonly<Record<string, AnswerDraftEntry>>;
+    };
+
+/** The slice of `BroadcastChannel` the store uses, so tests can supply a fake. */
+export interface AnswerDraftChannel {
+  postMessage(message: unknown): void;
+  addEventListener(type: "message", listener: (event: { readonly data: unknown }) => void): void;
+  removeEventListener(type: "message", listener: (event: { readonly data: unknown }) => void): void;
+  close(): void;
+}
+
+const ANSWER_DRAFT_CHANNEL_NAME = "jones-attention-answer-drafts-v1";
+
+function defaultChannelFactory(): AnswerDraftChannel | null {
+  try {
+    return typeof BroadcastChannel === "undefined"
+      ? null
+      : new BroadcastChannel(ANSWER_DRAFT_CHANNEL_NAME);
+  } catch {
+    return null;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isEntry(value: unknown): value is AnswerDraftEntry {
+  return (
+    isRecord(value) &&
+    isRecord(value.answers) &&
+    typeof value.questionIndex === "number" &&
+    (value.lease === "inline" || value.lease === "dock" || value.lease === "popout") &&
+    typeof value.revision === "number" &&
+    typeof value.writer === "string"
+  );
+}
+
+function decodeMessage(data: unknown): AnswerDraftMessage | null {
+  if (!isRecord(data)) return null;
+  if (data.kind === "put" && typeof data.key === "string" && isEntry(data.entry)) {
+    return { kind: "put", key: data.key, entry: data.entry };
+  }
+  if (data.kind === "delete" && typeof data.key === "string") {
+    return { kind: "delete", key: data.key };
+  }
+  if (data.kind === "hello" && typeof data.from === "string") {
+    return { kind: "hello", from: data.from };
+  }
+  if (data.kind === "snapshot" && typeof data.to === "string" && isRecord(data.entries)) {
+    const entries: Record<string, AnswerDraftEntry> = {};
+    for (const [key, value] of Object.entries(data.entries)) {
+      if (isEntry(value)) entries[key] = value;
+    }
+    return { kind: "snapshot", to: data.to, entries };
+  }
+  return null;
+}
+
+/** Whether `incoming` should replace `current`: newer revision wins, the writer id breaks ties. */
+function supersedes(incoming: AnswerDraftEntry, current: AnswerDraftEntry | undefined): boolean {
+  if (current === undefined) return true;
+  if (incoming.revision !== current.revision) return incoming.revision > current.revision;
+  return incoming.writer > current.writer;
+}
+
+const EMPTY_ENTRY = {
+  answers: {},
+  questionIndex: 0,
+  lease: "inline",
+} as const satisfies Pick<AnswerDraftEntry, "answers" | "questionIndex" | "lease">;
+
+export interface AnswerDraftStore {
+  get(key: string): AnswerDraftEntry | undefined;
+  /** Replaces one question's draft. */
+  setAnswer(key: string, questionId: string, answer: AnswerDraftQuestion): void;
+  /** Replaces every question's draft at once, for adopting an existing draft store's contents. */
+  replaceAnswers(key: string, answers: Readonly<Record<string, AnswerDraftQuestion>>): void;
+  setQuestionIndex(key: string, questionIndex: number): void;
+  /**
+   * Claims editing for a surface. A pop-out keeps its lease against inline and dock claims, so
+   * focusing the thread behind it does not silently take the request back; pass `force` to
+   * dock it back on purpose.
+   */
+  claimLease(key: string, surface: AnswerSurface, options?: { readonly force?: boolean }): void;
+  /** Returns a pop-out lease to the thread's own surfaces. */
+  dockBack(key: string): void;
+  remove(key: string): void;
+  /** Drops drafts whose request is no longer pending. */
+  prune(liveKeys: ReadonlySet<string>): void;
+  keys(): ReadonlyArray<string>;
+  subscribe(listener: () => void): () => void;
+  /** A monotonic counter that changes on every mutation, for `useSyncExternalStore`. */
+  version(): number;
+  dispose(): void;
+}
+
+export function createAnswerDraftStore(
+  options: {
+    readonly windowId?: string;
+    readonly createChannel?: () => AnswerDraftChannel | null;
+  } = {},
+): AnswerDraftStore {
+  // A per-window id that tells this window's broadcasts from another's; it is not a security token.
+  const windowId =
+    // @effect-diagnostics-next-line globalDate:off globalRandom:off -- a browser store's window identity, outside any Effect runtime.
+    options.windowId ?? `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const entries = new Map<string, AnswerDraftEntry>();
+  const listeners = new Set<() => void>();
+  let version = 0;
+  let disposed = false;
+  const channel = (options.createChannel ?? defaultChannelFactory)();
+
+  const emit = () => {
+    version += 1;
+    for (const listener of listeners) listener();
+  };
+  const post = (message: AnswerDraftMessage) => {
+    if (channel === null || disposed) return;
+    try {
+      // oxlint-disable-next-line unicorn/require-post-message-target-origin -- BroadcastChannel.postMessage takes no target origin
+      channel.postMessage(message);
+    } catch {
+      // A closed or unavailable channel leaves the store window-local.
+    }
+  };
+  const write = (key: string, update: (entry: AnswerDraftEntry) => AnswerDraftEntry) => {
+    const current = entries.get(key);
+    const base: AnswerDraftEntry = current ?? { ...EMPTY_ENTRY, revision: 0, writer: windowId };
+    const next = { ...update(base), revision: base.revision + 1, writer: windowId };
+    entries.set(key, next);
+    post({ kind: "put", key, entry: next });
+    emit();
+  };
+
+  const onMessage = (event: { readonly data: unknown }) => {
+    const message = decodeMessage(event.data);
+    if (message === null || disposed) return;
+    if (message.kind === "put") {
+      if (!supersedes(message.entry, entries.get(message.key))) return;
+      entries.set(message.key, message.entry);
+      emit();
+      return;
+    }
+    if (message.kind === "delete") {
+      if (entries.delete(message.key)) emit();
+      return;
+    }
+    if (message.kind === "hello") {
+      if (message.from === windowId || entries.size === 0) return;
+      post({ kind: "snapshot", to: message.from, entries: Object.fromEntries(entries) });
+      return;
+    }
+    if (message.to !== windowId) return;
+    let changed = false;
+    for (const [key, entry] of Object.entries(message.entries)) {
+      if (!supersedes(entry, entries.get(key))) continue;
+      entries.set(key, entry);
+      changed = true;
+    }
+    if (changed) emit();
+  };
+  channel?.addEventListener("message", onMessage);
+  // A window opened after drafts exist asks its peers for them.
+  post({ kind: "hello", from: windowId });
+
+  return {
+    get: (key) => entries.get(key),
+    setAnswer: (key, questionId, answer) =>
+      write(key, (entry) => ({ ...entry, answers: { ...entry.answers, [questionId]: answer } })),
+    replaceAnswers: (key, answers) => write(key, (entry) => ({ ...entry, answers })),
+    setQuestionIndex: (key, questionIndex) => {
+      if (entries.get(key)?.questionIndex === questionIndex) return;
+      write(key, (entry) => ({ ...entry, questionIndex }));
+    },
+    claimLease: (key, surface, claim) => {
+      const current = entries.get(key);
+      if (current?.lease === surface) return;
+      if (current?.lease === "popout" && surface !== "popout" && claim?.force !== true) return;
+      write(key, (entry) => ({ ...entry, lease: surface }));
+    },
+    dockBack: (key) => {
+      if (entries.get(key)?.lease !== "popout") return;
+      write(key, (entry) => ({ ...entry, lease: "dock" }));
+    },
+    remove: (key) => {
+      if (!entries.delete(key)) return;
+      post({ kind: "delete", key });
+      emit();
+    },
+    prune: (liveKeys) => {
+      let removed = false;
+      for (const key of entries.keys()) {
+        if (liveKeys.has(key)) continue;
+        entries.delete(key);
+        post({ kind: "delete", key });
+        removed = true;
+      }
+      if (removed) emit();
+    },
+    keys: () => [...entries.keys()],
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    version: () => version,
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      channel?.removeEventListener("message", onMessage);
+      try {
+        channel?.close();
+      } catch {
+        // Already closed.
+      }
+      listeners.clear();
+    },
+  };
+}

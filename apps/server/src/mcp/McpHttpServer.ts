@@ -1,3 +1,4 @@
+import * as AccountRoutingControl from "../jones/mcp/accountRoutingControl.ts";
 import * as DispatcherTools from "../jones/dispatcher/tools.ts";
 import { DispatcherSlotService } from "../jones/dispatcher/DispatcherSlotService.ts";
 import * as GuardHoldTools from "../jones/destructiveGuardHold/tools.ts";
@@ -1914,6 +1915,7 @@ export const layerTools = Layer.mergeAll(
   ),
   layerAttachmentToolkit,
   layerProjectRegistration,
+  toolkitRegistration(AccountRoutingControl.toolkit, AccountRoutingControl.handlers),
   layerFeedbackToolkit,
   layerEnvironmentToolkit,
   layerThemeToolkit,

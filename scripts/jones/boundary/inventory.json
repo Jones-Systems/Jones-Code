@@ -7,6 +7,7 @@
   },
   "baseline": "72d473b6e10d29d7fa96e45a23af687f78b4867d",
   "paths": {
+    "scripts/jones/boundary/fragments/remove-thread-jump-shortcuts.json": "jones-owned",
     "scripts/jones/boundary/fragments/focus-mode-shell.json": "jones-owned",
     "scripts/jones/boundary/fragments/jones-popout-threads.json": "jones-owned",
     "scripts/jones/boundary/fragments/scheduled-task-timing-reliability.json": "jones-owned",
@@ -1279,6 +1280,7 @@
     "apps/server/src/mcp/ThreadMetadataMcpService.ts": "accepted-shared",
     "apps/server/src/mcp/WorktreeMcpService.test.ts": "jones-tests-in-upstream",
     "apps/server/src/mcp/WorktreeMcpService.ts": "accepted-shared",
+    "apps/server/src/mcp/advertisedJsonSchema.test.ts": "jones-tests-in-upstream",
     "apps/server/src/mcp/delegatedTaskModes.ts": "accepted-shared",
     "apps/server/src/mcp/linkOrigin.test.ts": "jones-tests-in-upstream",
     "apps/server/src/mcp/linkOrigin.ts": "accepted-shared",

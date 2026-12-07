@@ -157,7 +157,58 @@ async function focusFixture(options: { readonly viewport: number; readonly manua
   };
 }
 
+function PlacementReporter({
+  enabled = true,
+  maximized = false,
+}: {
+  readonly enabled?: boolean;
+  readonly maximized?: boolean;
+}) {
+  useReportFocusRightPanel({ enabled, occupied: !maximized, maximized });
+  return null;
+}
+
+const placement = () =>
+  document.querySelector("[data-focus-core]")?.getAttribute("data-focus-right-panel");
+
 describe("FocusShell layout", () => {
+  it.each(["gutter", "maximized"] as const)(
+    "keeps the main reporter's %s placement when a disabled reporter unmounts",
+    async (expected) => {
+      await using _fixture = await focusFixture({ viewport: 1512, manual: true });
+      const app = (embedded: boolean) => (
+        <FocusShell>
+          {embedded ? <PlacementReporter enabled={false} /> : null}
+          <PlacementReporter maximized={expected === "maximized"} />
+        </FocusShell>
+      );
+      await using screen = await render(app(true));
+      expect(placement()).toBe(expected);
+      await screen.rerender(app(false));
+      expect(placement()).toBe(expected);
+      await screen.rerender(app(true));
+      expect(placement()).toBe(expected);
+    },
+  );
+
+  it("ignores an outgoing reporter's cleanup after its replacement reports", async () => {
+    await using _fixture = await focusFixture({ viewport: 1512, manual: true });
+    const app = (old: boolean, replacement: boolean) => (
+      <FocusShell>
+        {old ? <PlacementReporter key="outgoing" /> : null}
+        {replacement ? <PlacementReporter key="incoming" maximized /> : null}
+      </FocusShell>
+    );
+    await using screen = await render(app(true, false));
+    expect(placement()).toBe("gutter");
+    await screen.rerender(app(true, true));
+    expect(placement()).toBe("maximized");
+    await screen.rerender(app(false, true));
+    expect(placement()).toBe("maximized");
+    await screen.rerender(app(false, false));
+    expect(placement()).toBe("none");
+  });
+
   it.each([
     { viewport: 1512, left: 453, core: 605, right: 454, sidebarWidth: 245 },
     { viewport: 1920, left: 576, core: 768, right: 576, sidebarWidth: 256 },

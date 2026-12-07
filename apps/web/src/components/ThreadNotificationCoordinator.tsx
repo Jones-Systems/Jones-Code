@@ -29,8 +29,14 @@ import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import {
+  createNotificationHandleRegistry,
+  deliveredNotificationKey,
+  resolvedRequestKeys,
+} from "@t3tools/client-runtime/jones/attention-notifications";
+import {
   hasDesktopNotifications,
   hasNotificationSound,
+  notificationTag,
   playNotificationSound,
   setNotificationBadge,
   threadNotificationTag,
@@ -73,20 +79,26 @@ export function startThreadNotifications(
   registry: AtomRegistry.AtomRegistry,
   router: AnyRouter,
 ): () => void {
-  const pending = new Map<
-    string,
-    { environmentId: EnvironmentId; threadId: ThreadId; notification: Notification }
+  // Desktop notifications by delivered key, so each closes the moment its request resolves.
+  const pending = createNotificationHandleRegistry<
+    Notification,
+    { environmentId: EnvironmentId; threadId: ThreadId }
   >();
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
 
   const trackNotification = (
+    key: string,
     environmentId: EnvironmentId,
     threadId: ThreadId,
     notification: Notification,
   ) => {
-    pending.get(notification.tag)?.notification.close();
-    pending.set(notification.tag, { environmentId, threadId, notification });
-    setNotificationBadge(pending.size);
+    pending.retain(key, notification, { environmentId, threadId });
+    setNotificationBadge(pending.size());
+  };
+  const closeResolvedNotifications = (keys: ReadonlyArray<string>) => {
+    let closed = false;
+    for (const key of keys) closed = pending.close(key) || closed;
+    if (closed) setNotificationBadge(pending.size());
   };
   // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
   const openToasts = new Map<string, Array<ToastId>>();
@@ -122,17 +134,12 @@ export function startThreadNotifications(
       : null;
     const shouldClose = (key: string) => hidden.has(key) || (live !== null && !live.has(key));
     closeToasts(shouldClose);
-    const count = pending.size;
-    for (const [tag, entry] of pending) {
-      if (!shouldClose(threadKey(entry))) continue;
-      entry.notification.close();
-      pending.delete(tag);
-    }
-    if (count !== pending.size) setNotificationBadge(pending.size);
+    const count = pending.size();
+    pending.closeWhere((_key, entry) => shouldClose(threadKey(entry)));
+    if (count !== pending.size()) setNotificationBadge(pending.size());
   };
   const clearPending = () => {
-    for (const { notification } of pending.values()) notification.close();
-    pending.clear();
+    pending.closeWhere(() => true);
     setNotificationBadge(0);
   };
 
@@ -215,15 +222,23 @@ export function startThreadNotifications(
       Notification.permission !== "granted"
     )
       return;
+    // A request is keyed by itself, so a second request in the same run replaces nothing.
+    const deliveryKey =
+      kind === "input" && state.attention !== null
+        ? state.attention
+        : `${kind}:${environmentId}:${thread.id}`;
     try {
       const notification = new Notification(title, {
         body: thread.title,
-        tag: threadNotificationTag(environmentId, thread.id),
+        tag:
+          kind === "input" && state.attention !== null
+            ? notificationTag(deliveryKey)
+            : threadNotificationTag(environmentId, thread.id),
         silent: true,
         // Windows drops clicks after a toast moves into Notification Center.
         requireInteraction: kind === "completion" && isWindowsPlatform(navigator.platform),
       });
-      trackNotification(environmentId, thread.id, notification);
+      trackNotification(deliveryKey, environmentId, thread.id, notification);
       notification.addEventListener("click", () => {
         notification.close();
         window.focus();
@@ -285,9 +300,12 @@ export function startThreadNotifications(
       // with an id is keyed by that id alone and announces once.
       const attention = !needsAttention
         ? null
-        : requestId !== null
-          ? `${status}:${requestId}`
-          : `${thread.latestRun?.runId ?? ""}:${status}`;
+        : deliveredNotificationKey({
+            environmentId,
+            requestId,
+            runId: thread.latestRun?.runId ?? null,
+            status,
+          });
       // Jones keeps a thread visibly waiting while a monitor runs. An unawaited monitor
       // must still let the originating turn notify once; only progress wakes are held.
       const unawaitedMonitorOnly =
@@ -317,6 +335,26 @@ export function startThreadNotifications(
     entry.reconnecting = false;
     entry.previous = next;
     entry.gate.retain(new Set(next.keys()));
+    // A request answered on any surface, or one that left with its thread, takes its desktop
+    // notification with it.
+    closeResolvedNotifications([
+      ...changed.flatMap(([prior, state]) =>
+        resolvedRequestKeys({
+          environmentId,
+          priorRequestId: prior?.requestId,
+          nextRequestId: state.requestId,
+        }),
+      ),
+      ...[...previous].flatMap(([threadId, prior]) =>
+        next.has(threadId)
+          ? []
+          : resolvedRequestKeys({
+              environmentId,
+              priorRequestId: prior.requestId,
+              nextRequestId: null,
+            }),
+      ),
+    ]);
     const now = Date.now();
     for (const [prior, state] of changed) {
       entry.gate.observe(state.thread.id, prior, state, {
@@ -393,13 +431,9 @@ export function startThreadNotifications(
   const pruneRemovedEnvironments = () => {
     const activeIds = new Set(registry.get(environmentSummaries.environmentIdsAtom));
     closeToasts((key) => !activeIds.has(parseThreadKey(key).environmentId));
-    const count = pending.size;
-    for (const [tag, entry] of pending) {
-      if (activeIds.has(entry.environmentId)) continue;
-      entry.notification.close();
-      pending.delete(tag);
-    }
-    if (count !== pending.size) setNotificationBadge(pending.size);
+    const count = pending.size();
+    pending.closeWhere((_key, entry) => !activeIds.has(entry.environmentId));
+    if (count !== pending.size()) setNotificationBadge(pending.size());
   };
 
   // Listeners that only exist for some notification modes, rebuilt when the mode changes.

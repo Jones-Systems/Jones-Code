@@ -1,4 +1,9 @@
-import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
+import type {
+  AccountKey,
+  FamilyRoutingPolicy,
+  ProviderDriverKind,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -14,72 +19,15 @@ import {
   type AccountQuotaWindow,
   type RoutingAllowanceEvidence,
 } from "./policy.ts";
-
 import { reactiveAccountLimit } from "./reactiveAccountLimits.ts";
 
-const AccountKey = Schema.NonEmptyString;
-export type AccountKey = typeof AccountKey.Type;
+export { FamilyRoutingPolicy } from "@t3tools/contracts";
+export type { AccountKey, AccountRoutingPhase, AccountRoutingRule } from "@t3tools/contracts";
 
-const RoutingStrategy = Schema.Literals(["ordered", "balanced"]);
-export type RoutingStrategy = typeof RoutingStrategy.Type;
-
-const PhaseUntil = Schema.Literals(["allHitWeeklyZero", "allHitAnyAccountWindowZero"]);
-export type PhaseUntil = typeof PhaseUntil.Type;
-
-const DrainTo = Schema.Literals(["zero", "normal"]);
-export type DrainTo = typeof DrainTo.Type;
-
-const WhenStalled = Schema.Literals(["spill", "wait"]);
-export type WhenStalled = typeof WhenStalled.Type;
-
-const OnComplete = Schema.Literals(["baseline", "hold"]);
-export type OnComplete = typeof OnComplete.Type;
-
-const AgentPinMode = Schema.Literals(["honor", "reroute_during_rules", "always_reroute"]);
-export type AgentPinMode = typeof AgentPinMode.Type;
-
-const AccountRoutingPhase = Schema.Struct({
-  id: Schema.NonEmptyString,
-  accounts: Schema.Array(AccountKey),
-  strategy: RoutingStrategy,
-  drainTo: DrainTo,
-  until: PhaseUntil,
-  whenStalled: WhenStalled,
-});
-export type AccountRoutingPhase = typeof AccountRoutingPhase.Type;
-
-const AccountRoutingRule = Schema.Struct({
-  id: Schema.NonEmptyString,
-  label: Schema.String,
-  enabled: Schema.Boolean,
-  startsAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  expiresAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  phases: Schema.Array(AccountRoutingPhase),
-  onComplete: OnComplete,
-  refreshLongRunners: Schema.optionalKey(Schema.Boolean),
-});
-export type AccountRoutingRule = typeof AccountRoutingRule.Type;
-
-const BillingSafetyAttestation = Schema.Struct({
-  accountKey: AccountKey,
-  paidSafety: Schema.Literal("owner_attested_off"),
-  issuedAt: Schema.String,
-  expiresAt: Schema.String,
-});
+type BillingSafetyAttestation = NonNullable<
+  FamilyRoutingPolicy["billingSafetyAttestations"]
+>[number];
 const MAX_ATTESTATION_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-
-export const FamilyRoutingPolicy = Schema.Struct({
-  schemaVersion: Schema.Literal(1),
-  family: ProviderDriverKind,
-  revision: Schema.Int,
-  epoch: Schema.Int,
-  updatedAt: Schema.String,
-  agentPins: AgentPinMode,
-  exclude: Schema.Array(AccountKey),
-  billingSafetyAttestations: Schema.optionalKey(Schema.Array(BillingSafetyAttestation)),
-  rules: Schema.Array(AccountRoutingRule),
-});
-export type FamilyRoutingPolicy = typeof FamilyRoutingPolicy.Type;
 
 export const PhaseLatchReason = Schema.Literals(["weeklyZero", "accountWindowZero"]);
 export interface PhaseAccountLatch {
@@ -109,7 +57,7 @@ function timestamp(value: string | null | undefined, fallback: number): number {
   return Date.parse(value);
 }
 
-function validBillingAttestation(attestation: typeof BillingSafetyAttestation.Type): boolean {
+function validBillingAttestation(attestation: BillingSafetyAttestation): boolean {
   const issuedAt = timestamp(attestation.issuedAt, NaN);
   const expiresAt = timestamp(attestation.expiresAt, NaN);
   return expiresAt > issuedAt && expiresAt - issuedAt <= MAX_ATTESTATION_AGE_MS;
@@ -232,6 +180,13 @@ export function activeRoutingRule(policy: FamilyRoutingPolicy, now: number) {
       rule.enabled &&
       now >= timestamp(rule.startsAt, -Infinity) &&
       now < timestamp(rule.expiresAt, Infinity),
+  );
+}
+
+export function reroutesAgentPins(policy: FamilyRoutingPolicy | undefined, now: number): boolean {
+  return (
+    policy?.agentPins === "always_reroute" ||
+    (policy?.agentPins === "reroute_during_rules" && activeRoutingRule(policy, now) !== undefined)
   );
 }
 

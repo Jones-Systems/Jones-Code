@@ -1,0 +1,355 @@
+import {
+  ProviderDriverKind,
+  type ModelSelection,
+  type ProjectId,
+  type RuntimeMode,
+  type ThreadId,
+} from "@t3tools/contracts";
+import {
+  AccountRoutingControlError,
+  AutoRoutingFamily,
+  type AccountRoutingPreview,
+  type AccountRoutingPreviewInput,
+  type AccountRoutingRearmInput,
+  type AccountRoutingUpdateInput,
+  type FamilyRoutingPolicy,
+} from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import { ProviderInstanceRegistry } from "../../provider/ProviderInstanceRegistry.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { makeAccountBindingStore } from "./accountBindingStore.ts";
+import { activeRoutingRule, isAccountInPreferredSet, reroutesAgentPins } from "./routingPolicy.ts";
+import {
+  InvalidRoutingPolicy,
+  RoutingPolicyRevisionConflict,
+  RoutingPolicyStore,
+} from "./routingPolicyStore.ts";
+import { observeRoutingAccounts, previewRoutingPolicy } from "./selectAutoAccount.ts";
+
+const unavailable = () =>
+  new AccountRoutingControlError({
+    code: "verification_unavailable",
+    message: "Account routing could not verify the current server policy or account evidence.",
+  });
+
+const invalid = (message: string) =>
+  new AccountRoutingControlError({ code: "invalid_request", message });
+
+const conflict = (actualRevision: number) =>
+  new AccountRoutingControlError({
+    code: "revision_conflict",
+    message: `The account routing policy changed. Read revision ${actualRevision} before retrying.`,
+    actualRevision,
+  });
+
+const isControlError = Schema.is(AccountRoutingControlError);
+const isRevisionConflict = Schema.is(RoutingPolicyRevisionConflict);
+const isInvalidPolicy = Schema.is(InvalidRoutingPolicy);
+
+const fromStore = (error: { readonly _tag: string; readonly message?: string }) => {
+  if (isControlError(error)) return error;
+  if (isRevisionConflict(error)) return conflict(error.actualRevision);
+  if (isInvalidPolicy(error)) return invalid(error.message);
+  return unavailable();
+};
+
+const make = Effect.gen(function* () {
+  const store = yield* RoutingPolicyStore;
+  const sql = yield* SqlClient.SqlClient;
+  const bindings = makeAccountBindingStore(sql, makeJonesTablePresence(sql));
+  const registry = yield* ProviderInstanceRegistry;
+  const probeContext = yield* Effect.context<
+    Effect.Services<ReturnType<typeof previewRoutingPolicy>> | RoutingPolicyStore
+  >();
+
+  const epochSummary = (
+    family: AutoRoutingFamily,
+    policy: FamilyRoutingPolicy | undefined,
+    now: number,
+  ) => {
+    const rule = policy && activeRoutingRule(policy, now);
+    return {
+      family,
+      epoch: policy?.epoch ?? 0,
+      activeRule: rule ? { id: rule.id, label: rule.label } : null,
+    };
+  };
+
+  const status = Effect.fn("AccountRoutingControl.read")(function* (family: AutoRoutingFamily) {
+    const now = yield* Clock.currentTimeMillis;
+    const saved = yield* store
+      .read(ProviderDriverKind.make(family), now)
+      .pipe(Effect.mapError(fromStore));
+    return {
+      ...epochSummary(family, saved?.policy, now),
+      revision: saved?.policy.revision ?? 0,
+      policy: saved?.policy ?? null,
+      latches: saved?.latches ?? [],
+    };
+  });
+
+  const epochs = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    return yield* Effect.forEach(AutoRoutingFamily.literals, (family) =>
+      store.readEpoch(ProviderDriverKind.make(family), now).pipe(
+        Effect.map((policy) => epochSummary(family, policy, now)),
+        Effect.mapError(fromStore),
+      ),
+    );
+  });
+
+  const preview = Effect.fn("AccountRoutingControl.preview")(function* (
+    input: AccountRoutingPreviewInput,
+  ) {
+    const { projectId, runtimeMode = "approval-required", interactionMode, ...selection } = input;
+    const { evaluation, provenance } = yield* previewRoutingPolicy({
+      projectId,
+      modelSelection: selection,
+      runtimeMode,
+      ...(interactionMode === undefined ? {} : { interactionMode }),
+    }).pipe(
+      Effect.provide(probeContext),
+      Effect.mapError(
+        (cause) =>
+          new AccountRoutingControlError({
+            code:
+              cause.code === "verification_unavailable"
+                ? "verification_unavailable"
+                : "invalid_request",
+            message: cause.message,
+          }),
+      ),
+    );
+    const decision = evaluation.decision;
+    return {
+      ...provenance,
+      preferredAccounts: evaluation.preferredAccounts,
+      ...("instanceId" in decision
+        ? {
+            eligible: true,
+            selectedInstanceId: decision.instanceId,
+            reason: "selected",
+            nextReset: null,
+          }
+        : {
+            eligible: false,
+            selectedInstanceId: null,
+            reason: decision.reason,
+            nextReset: decision.nextReset,
+          }),
+    } satisfies typeof AccountRoutingPreview.Type;
+  });
+
+  const rearm = Effect.fn("AccountRoutingControl.rearm")(
+    function* (input: typeof AccountRoutingRearmInput.Type) {
+      return yield* store
+        .rearm(
+          ProviderDriverKind.make(input.family),
+          input.ruleId,
+          input.expectedRevision,
+          yield* Clock.currentTimeMillis,
+        )
+        .pipe(Effect.mapError(fromStore), Effect.andThen(status(input.family)));
+    },
+    sql.withTransaction,
+    Effect.mapError(fromStore),
+  );
+
+  const resolveAliases = Effect.fn("AccountRoutingControl.resolveAliases")(function* (
+    input: AccountRoutingUpdateInput,
+    previous: FamilyRoutingPolicy | undefined,
+  ) {
+    const instances = (yield* registry.listInstances).filter(
+      (instance) => instance.driverKind === input.family,
+    );
+    const ids = instances.map(({ instanceId }) => instanceId);
+    const bound = yield* bindings.listAccountKeys(ids).pipe(Effect.mapError(unavailable));
+    const live =
+      input.context === undefined
+        ? []
+        : (yield* observeRoutingAccounts({
+            projectId: input.context.projectId,
+            modelSelection: { family: input.family, model: input.context.model },
+            runtimeMode: input.context.runtimeMode ?? "approval-required",
+          }).pipe(Effect.provide(probeContext), Effect.mapError(unavailable))).accounts;
+    const liveIds = new Set(live.map(({ instanceId }) => instanceId));
+    const accounts = [...live, ...bound.filter(({ instanceId }) => !liveIds.has(instanceId))];
+    const labels = new Map(
+      yield* Effect.forEach(instances, (instance) =>
+        instance.snapshot.getSnapshot.pipe(
+          Effect.map((snapshot) => [instance.instanceId, snapshot.displayName] as const),
+        ),
+      ),
+    );
+    const aliases = new Map<string, Set<string>>();
+    const add = (alias: string, digest: string) => {
+      const keys = aliases.get(alias) ?? new Set();
+      keys.add(digest);
+      aliases.set(alias, keys);
+    };
+    for (const { instanceId, digest } of accounts) {
+      add(digest, digest);
+      add(instanceId, digest);
+      const label = labels.get(instanceId);
+      if (label !== undefined) add(label, digest);
+    }
+    // A saved rule may contain an identity whose instance has since been disabled or removed.
+    for (const key of [
+      ...(previous?.exclude ?? []),
+      ...(previous?.rules.flatMap(({ phases }) => phases.flatMap(({ accounts }) => accounts)) ??
+        []),
+    ])
+      add(key, key);
+    return (alias: string) => {
+      const keys = aliases.get(alias);
+      const key = keys?.size === 1 ? [...keys][0] : undefined;
+      return key === undefined
+        ? Effect.fail(
+            invalid(
+              `Account "${alias}" is unknown or ambiguous. Use a verified provider instance ID or account key.`,
+            ),
+          )
+        : Effect.succeed(key);
+    };
+  });
+
+  const update = Effect.fn("AccountRoutingControl.update")(function* (
+    input: AccountRoutingUpdateInput,
+  ) {
+    const { action, family, expectedRevision } = input;
+    if (action.type === "rearm")
+      return yield* rearm({ family, ruleId: action.ruleId, expectedRevision });
+    const driver = ProviderDriverKind.make(family);
+    const previous = (yield* store.peek(driver).pipe(Effect.mapError(fromStore)))?.policy;
+    const revision = previous?.revision ?? 0;
+    if (revision !== expectedRevision) return yield* conflict(revision);
+    let agentPins = previous?.agentPins ?? "honor";
+    let exclude = previous?.exclude ?? [];
+    let rules = previous?.rules ?? [];
+    if (action.type === "off") {
+      rules = rules.map((rule) => ({ ...rule, enabled: false }));
+    } else {
+      const resolve = yield* resolveAliases(input, previous);
+      const phases = (input: FamilyRoutingPolicy["rules"][number]["phases"]) =>
+        Effect.forEach(input, (phase) =>
+          Effect.forEach(phase.accounts, resolve).pipe(
+            Effect.map((accounts) => ({ ...phase, accounts })),
+          ),
+        );
+      switch (action.type) {
+        case "replace":
+          agentPins = action.agentPins;
+          exclude = yield* Effect.forEach(action.exclude, resolve);
+          rules = yield* Effect.forEach(action.rules, (rule) =>
+            phases(rule.phases).pipe(Effect.map((phases) => ({ ...rule, phases }))),
+          );
+          break;
+        case "exclude":
+          exclude = yield* Effect.forEach(action.accounts, resolve);
+          break;
+        case "burn":
+        case "phases": {
+          const activePhases = yield* phases(
+            action.type === "phases"
+              ? action.phases
+              : [
+                  {
+                    id: "burn",
+                    accounts: [action.account],
+                    strategy: "ordered",
+                    drainTo: "zero",
+                    until: "allHitWeeklyZero",
+                    whenStalled: "wait",
+                  },
+                ],
+          );
+          rules = [
+            {
+              id: `rule-${revision + 1}`,
+              label: action.label,
+              enabled: true,
+              ...(action.expiresAt === undefined ? {} : { expiresAt: action.expiresAt }),
+              phases: activePhases,
+              onComplete: action.onComplete ?? "baseline",
+            },
+            ...rules.map((rule) => ({ ...rule, enabled: false })),
+          ];
+          break;
+        }
+      }
+    }
+    return yield* store
+      .save(
+        {
+          schemaVersion: 1,
+          family: driver,
+          agentPins,
+          exclude,
+          rules,
+          ...(previous?.billingSafetyAttestations === undefined
+            ? {}
+            : { billingSafetyAttestations: previous.billingSafetyAttestations }),
+        },
+        expectedRevision,
+        yield* Clock.currentTimeMillis,
+      )
+      .pipe(Effect.andThen(status(family)), sql.withTransaction, Effect.mapError(fromStore));
+  });
+
+  const advisory = Effect.fn("AccountRoutingControl.advisory")(function* (thread: {
+    readonly id: ThreadId;
+    readonly projectId: ProjectId;
+    readonly modelSelection: ModelSelection;
+    readonly runtimeMode: RuntimeMode;
+    readonly worktreePath: string | null;
+  }) {
+    const boundKey = yield* bindings.read(thread.id, thread.modelSelection.instanceId);
+    if (boundKey === undefined) return {};
+    const provenance = yield* bindings.readProvenance(thread.id);
+    const result = yield* previewRoutingPolicy({
+      projectId: thread.projectId,
+      modelSelection: thread.modelSelection,
+      runtimeMode: thread.runtimeMode,
+      ...(thread.worktreePath === null ? {} : { cwd: thread.worktreePath }),
+    }).pipe(Effect.provide(probeContext), Effect.option);
+    return {
+      ...(provenance === undefined ? {} : { accountRoutingProvenance: provenance }),
+      ...(result._tag === "None"
+        ? {}
+        : {
+            routingStale: !isAccountInPreferredSet(result.value.evaluation, boundKey),
+          }),
+    };
+  });
+
+  return { status, epochs, preview, update, rearm, advisory };
+});
+
+export class AccountRoutingControlService extends Context.Service<
+  AccountRoutingControlService,
+  Effect.Success<typeof make>
+>()("t3/jones/accountRouting/AccountRoutingControlService") {}
+
+export const layer = Layer.effect(AccountRoutingControlService, make);
+
+export const unavailableAccountRoutingControl = unavailable;
+
+export const supportedAgentRoutingFamily = Schema.is(AutoRoutingFamily);
+
+export const shouldRerouteAgentPin = Effect.fn("AccountRouting.shouldRerouteAgentPin")(function* (
+  family: string | undefined,
+) {
+  if (!supportedAgentRoutingFamily(family)) return false;
+  const store = yield* Effect.serviceOption(RoutingPolicyStore);
+  if (store._tag === "None") return false;
+  const saved = yield* store.value
+    .peek(ProviderDriverKind.make(family))
+    .pipe(Effect.mapError(fromStore));
+  const now = yield* Clock.currentTimeMillis;
+  return reroutesAgentPins(saved?.policy, now);
+});

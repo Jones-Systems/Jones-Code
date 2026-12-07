@@ -108,7 +108,7 @@ it("leaves thread shortcuts and their hints to the preview when their rules excl
   await vi.waitFor(() =>
     expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${second.id}`),
   );
-  await whileHoldingControl(() => expect(jumpHint()).not.toBeNull());
+  await whileHoldingControl(() => expect(jumpHint()).toBeNull());
 });
 
 it("keeps custom thread shortcuts working after the composer takes focus", async () => {

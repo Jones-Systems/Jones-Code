@@ -6,6 +6,8 @@ import type {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import { AccountRoutingProvenance } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -23,8 +25,13 @@ class AccountBindingMismatch extends Data.TaggedError("AccountBindingMismatch")<
   readonly message: string;
 }> {}
 
+const ProvenanceJson = Schema.fromJsonString(AccountRoutingProvenance);
+const decodeProvenance = Schema.decodeEffect(ProvenanceJson);
+const encodeProvenance = Schema.encodeEffect(ProvenanceJson);
+
 export const makeAccountBindingStore = (sql: SqlClient.SqlClient, tables: JonesTablePresence) => {
   const available = tables("jones_auto_account_bindings");
+  const provenanceTable = tables("jones_account_routing_provenance");
   const launchTable = tables("jones_auto_account_launches");
   const readKeyedLaunch = Effect.fn("AccountBindingStore.readKeyedLaunch")(function* (
     commandId: CommandId,
@@ -54,6 +61,23 @@ export const makeAccountBindingStore = (sql: SqlClient.SqlClient, tables: JonesT
     return rows[0]?.account_digest;
   });
 
+  const readProvenance = Effect.fn("AccountBindingStore.readProvenance")(function* (
+    threadId: ThreadId,
+  ) {
+    if (!(yield* provenanceTable)) return undefined;
+    const [row] = yield* sql<{ readonly provenance_json: string }>`SELECT provenance_json
+      FROM jones_account_routing_provenance WHERE thread_id = ${threadId}`;
+    return row === undefined ? undefined : yield* decodeProvenance(row.provenance_json);
+  });
+  const listAccountKeys = Effect.fn("AccountBindingStore.listAccountKeys")(function* (
+    instances: ReadonlyArray<ProviderInstanceId>,
+  ) {
+    if (instances.length === 0 || !(yield* available)) return [];
+    return yield* sql<{ readonly instanceId: ProviderInstanceId; readonly digest: string }>`
+      SELECT DISTINCT provider_instance_id AS "instanceId", account_digest AS digest
+      FROM jones_auto_account_bindings WHERE ${sql.in("provider_instance_id", instances)}`;
+  });
+
   // Called inside the event, receipt and outbox transaction for the fresh creation.
   const commit = Effect.fn("AccountBindingStore.commit")(function* (
     binding: AccountBinding,
@@ -75,6 +99,11 @@ export const makeAccountBindingStore = (sql: SqlClient.SqlClient, tables: JonesT
     yield* sql`INSERT INTO jones_auto_account_bindings
       (thread_id, provider_instance_id, account_digest)
       VALUES (${creation.threadId}, ${binding.instanceId}, ${binding.digest})`;
+    if (binding.provenance !== undefined && (yield* provenanceTable)) {
+      const json = yield* encodeProvenance(binding.provenance);
+      yield* sql`INSERT INTO jones_account_routing_provenance (thread_id, provenance_json)
+        VALUES (${creation.threadId}, ${json})`;
+    }
   });
   const recordPreparationWorkspace = Effect.fn("AccountBindingStore.recordPreparationWorkspace")(
     function* (threadId: ThreadId, runId: RunId, workspace: AutoLaunchWorkspace) {
@@ -150,6 +179,8 @@ export const makeAccountBindingStore = (sql: SqlClient.SqlClient, tables: JonesT
     );
   return {
     read,
+    readProvenance,
+    listAccountKeys,
     commit,
     readLaunch,
     readKeyedLaunch,

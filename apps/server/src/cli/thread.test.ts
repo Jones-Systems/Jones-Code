@@ -22,6 +22,7 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 import { vi } from "vite-plus/test";
 
+import { routingCommand } from "../jones/cli/accountRouting.ts";
 import * as McpBridge from "../mcp/AcpMcpStdioBridge.ts";
 import {
   makePersistedServerRuntimeState,
@@ -566,11 +567,118 @@ it.effect(
     ),
 );
 
-it.effect.each([true, false])("start gates Auto on the destination capability (%s)", (supported) =>
+it.effect.each([
+  { supported: true, familyOnly: false },
+  { supported: false, familyOnly: false },
+  { supported: true, familyOnly: true },
+  { supported: false, familyOnly: true },
+])(
+  "gates Auto launches on the destination capability ($supported, family=$familyOnly)",
+  ({ supported, familyOnly }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-auto-" });
+      yield* persistServerRuntimeState({
+        path: path.join(baseDir, "userdata", "server-runtime.json"),
+        state: yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        }),
+      });
+      const projectId = ProjectId.make("auto-project");
+      const threadId = ThreadId.make("auto-thread");
+      const modelSelection = { instanceId: "codex-winner", model: "gpt-6.2-sol" };
+      const call = vi.fn<McpBridge.McpToolSession["call"]>((tool) => {
+        switch (tool) {
+          case "orchestrator_capabilities":
+            return Effect.succeed({
+              structuredContent: {
+                features: {
+                  ...(supported || familyOnly ? { accountAutoRouting: true } : {}),
+                  ...(supported && familyOnly ? { accountRoutingFamilyLaunch: true } : {}),
+                },
+              },
+            });
+          case "t3_project_list":
+            return Effect.succeed({
+              structuredContent: {
+                projects: [{ id: projectId, title: "Auto", workspaceRoot: baseDir }],
+                nextCursor: null,
+              },
+            });
+          case "t3_thread_launch":
+            return Effect.succeed({
+              structuredContent: { threadId, projectId, runId: null, modelSelection },
+            });
+          default:
+            return Effect.die(`unexpected tool ${tool}`);
+        }
+      });
+      using session = vi
+        .spyOn(McpBridge, "mcpToolSession")
+        .mockReturnValue(Effect.succeed({ call }));
+      const launch = Command.runWith(threadCommand, { version: "0.0.0" })([
+        "start",
+        projectId,
+        "Inspect the project",
+        ...(familyOnly ? ["--family", "codex"] : ["--provider", "codex-representative"]),
+        "--model",
+        modelSelection.model,
+        ...(familyOnly ? ["--worktree", "main"] : ["--account-routing", "auto"]),
+        "--json",
+        "--base-dir",
+        baseDir,
+      ]);
+      if (!supported) {
+        const error = yield* Effect.flip(launch);
+        assert.include(error.message, "does not support Auto account routing");
+        assert.deepEqual(call.mock.calls, [["orchestrator_capabilities", {}]]);
+      } else {
+        yield* launch;
+        assert.deepEqual(
+          call.mock.calls.map(([tool]) => tool),
+          ["orchestrator_capabilities", "t3_project_list", "t3_thread_launch"],
+        );
+        assert.deepEqual(call.mock.calls[2]?.[1], {
+          projectId,
+          title: "Inspect the project",
+          message: "Inspect the project",
+          ...(familyOnly
+            ? {
+                workspaceStrategy: { type: "worktree", baseRef: "main" },
+                modelSelection: { family: "codex", model: modelSelection.model },
+              }
+            : {
+                workspaceStrategy: { type: "root" },
+                accountRouting: { mode: "auto" },
+                modelSelection: { instanceId: "codex-representative", model: modelSelection.model },
+              }),
+        });
+        assert.strictEqual(
+          (yield* TestConsole.logLines).at(-1),
+          JSON.stringify({ threadId, projectId, runId: null, modelSelection }),
+        );
+      }
+      assert.strictEqual(session.mock.calls.length, 1);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          NetService.layer,
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
+        ),
+      ),
+    ),
+);
+
+it.effect("passes the policy revision and burn-down rule through the running server", () =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
-    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-auto-" });
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-routing-test-" });
     yield* persistServerRuntimeState({
       path: path.join(baseDir, "userdata", "server-runtime.json"),
       state: yield* makePersistedServerRuntimeState({
@@ -578,69 +686,47 @@ it.effect.each([true, false])("start gates Auto on the destination capability (%
         port: 3_773,
       }),
     });
-    const projectId = ProjectId.make("auto-project");
-    const threadId = ThreadId.make("auto-thread");
-    const modelSelection = { instanceId: "codex-winner", model: "gpt-6.2-sol" };
-    const call = vi.fn<McpBridge.McpToolSession["call"]>((tool) => {
-      switch (tool) {
-        case "orchestrator_capabilities":
-          return Effect.succeed({
-            structuredContent: { features: supported ? { accountAutoRouting: true } : {} },
-          });
-        case "t3_project_list":
-          return Effect.succeed({
-            structuredContent: {
-              projects: [{ id: projectId, title: "Auto", workspaceRoot: baseDir }],
-              nextCursor: null,
-            },
-          });
-        case "t3_thread_launch":
-          return Effect.succeed({
-            structuredContent: { threadId, projectId, runId: null, modelSelection },
-          });
-        default:
-          return Effect.die(`unexpected tool ${tool}`);
-      }
-    });
-    using session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(Effect.succeed({ call }));
-    const launch = Command.runWith(threadCommand, { version: "0.0.0" })([
-      "start",
-      projectId,
-      "Inspect the project",
-      "--provider",
-      "codex-representative",
-      "--model",
-      modelSelection.model,
-      "--account-routing",
-      "auto",
-      "--json",
+    const status = {
+      family: "codex",
+      epoch: 2,
+      activeRule: null,
+      revision: 2,
+      policy: null,
+      latches: [],
+    };
+    const call = vi.fn<McpBridge.McpToolSession["call"]>(() =>
+      Effect.succeed({ structuredContent: status }),
+    );
+    using _session = vi
+      .spyOn(McpBridge, "mcpToolSession")
+      .mockReturnValue(Effect.succeed({ call }));
+    yield* Command.runWith(routingCommand, { version: "0.0.0" })([
+      "burn",
+      "codex",
+      "codex-account",
+      "--expected-revision",
+      "1",
+      "--on-complete",
+      "hold",
       "--base-dir",
       baseDir,
     ]);
-    if (!supported) {
-      const error = yield* Effect.flip(launch);
-      assert.include(error.message, "does not support Auto account routing");
-      assert.deepEqual(call.mock.calls, [["orchestrator_capabilities", {}]]);
-    } else {
-      yield* launch;
-      assert.deepEqual(
-        call.mock.calls.map(([tool]) => tool),
-        ["orchestrator_capabilities", "t3_project_list", "t3_thread_launch"],
-      );
-      assert.deepEqual(call.mock.calls[2]?.[1], {
-        projectId,
-        title: "Inspect the project",
-        message: "Inspect the project",
-        workspaceStrategy: { type: "root" },
-        accountRouting: { mode: "auto" },
-        modelSelection: { instanceId: "codex-representative", model: modelSelection.model },
-      });
-      assert.strictEqual(
-        (yield* TestConsole.logLines).at(-1),
-        JSON.stringify({ threadId, projectId, runId: null, modelSelection }),
-      );
-    }
-    assert.strictEqual(session.mock.calls.length, 1);
+    assert.deepEqual(call.mock.calls, [
+      [
+        "t3_account_routing_update",
+        {
+          family: "codex",
+          expectedRevision: 1,
+          action: {
+            type: "burn",
+            account: "codex-account",
+            label: "Account burn-down",
+            onComplete: "hold",
+          },
+        },
+      ],
+    ]);
+    assert.equal((yield* TestConsole.logLines).at(-1), JSON.stringify(status));
   }).pipe(
     Effect.scoped,
     Effect.provide(

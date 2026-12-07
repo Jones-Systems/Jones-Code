@@ -21,7 +21,7 @@ import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLay
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import { threadSlot } from "./popoutSlots";
 import { usePopoutCommandPaletteItems } from "./usePopoutCommandPaletteItems";
-import { setWindowedDockWidth, usePopoutAwareSheetPreference } from "./windowedDockLayout";
+import { setDockedMainOutletWidth, usePopoutAwareSheetPreference } from "./windowedDockLayout";
 
 // What the pop-outs read from the app, held where the tests can change it.
 const harness = vi.hoisted(() => {
@@ -249,7 +249,7 @@ function resetState() {
   harness.setMain(null);
   harness.navigate.mockClear();
   harness.shortcuts.length = 0;
-  setWindowedDockWidth(0);
+  setDockedMainOutletWidth(null);
 }
 
 async function fixture(options: { readonly viewport: number; readonly focus?: boolean }) {
@@ -552,10 +552,15 @@ describe("windowed dock", () => {
       .poll(() => document.querySelector("[data-testid=sheet]")?.textContent)
       .toBe("true");
 
-    await setViewport(1512);
+    await setViewport(1920);
     await expect
       .poll(() => document.querySelector("[data-testid=sheet]")?.textContent)
       .toBe("false");
+
+    await setViewport(1512);
+    await expect
+      .poll(() => document.querySelector("[data-testid=sheet]")?.textContent)
+      .toBe("true");
 
     await userEvent.click(closeButtonIn("right")!);
     await expect.poll(dock).toBeNull();

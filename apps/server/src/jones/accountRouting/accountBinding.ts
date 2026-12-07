@@ -10,6 +10,7 @@ import type {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import type { AccountRoutingProvenance } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -23,6 +24,7 @@ import {
 export interface AccountBinding {
   readonly instanceId: ProviderInstanceId;
   readonly digest: string;
+  readonly provenance?: AccountRoutingProvenance;
 }
 
 export interface AccountLaunchAdmission {

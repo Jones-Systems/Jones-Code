@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../../rightPanelLayout";
@@ -22,22 +21,13 @@ export function resolveWindowedDockWidth(input: {
   return room < MIN_WINDOWED_DOCK_WIDTH ? 0 : Math.min(PREFERRED_WINDOWED_DOCK_WIDTH, room);
 }
 
-/** The width of the open dock, published by the dock itself so the thread view can read it. */
-const useWindowedDockWidthStore = create<{ readonly width: number }>(() => ({ width: 0 }));
+/** Usable outlet width beside the open dock and sidebar, or null when the dock is absent. */
+const useDockedMainOutletStore = create<{ readonly width: number | null }>(() => ({ width: null }));
 
-export function setWindowedDockWidth(width: number): void {
-  if (useWindowedDockWidthStore.getState().width !== width) {
-    useWindowedDockWidthStore.setState({ width });
+export function setDockedMainOutletWidth(width: number | null): void {
+  if (useDockedMainOutletStore.getState().width !== width) {
+    useDockedMainOutletStore.setState({ width });
   }
-}
-
-function subscribeToViewportWidth(onChange: () => void): () => void {
-  window.addEventListener("resize", onChange);
-  return () => window.removeEventListener("resize", onChange);
-}
-
-function readViewportWidth(): number {
-  return window.innerWidth;
 }
 
 /** The viewport width at which the right panel turns from an inline column into a sheet. */
@@ -46,14 +36,10 @@ const RIGHT_PANEL_SHEET_MAX_WIDTH = Number(
 );
 
 /**
- * Whether the right panel should be a sheet. `prefersSheet` is the window-wide answer; this adds
- * the dock, which takes its width from the workspace, so an inline panel never crushes the chat
- * column beside it. Outside a windowed dock the answer is unchanged.
+ * Whether the right panel should be a sheet. When the dock is open, the same breakpoint applies
+ * to the outlet width left by both the dock and the sidebar.
  */
 export function usePopoutAwareSheetPreference(prefersSheet: boolean): boolean {
-  const dockWidth = useWindowedDockWidthStore((state) => state.width);
-  const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
-  return (
-    prefersSheet || (dockWidth > 0 && viewportWidth - dockWidth <= RIGHT_PANEL_SHEET_MAX_WIDTH)
-  );
+  const outletWidth = useDockedMainOutletStore((state) => state.width);
+  return prefersSheet || (outletWidth !== null && outletWidth <= RIGHT_PANEL_SHEET_MAX_WIDTH);
 }

@@ -1,3 +1,4 @@
+import { AccountRoutingProvenance } from "@t3tools/contracts";
 import { claimForCaller } from "../../linkedThreads/launch.ts";
 import {
   CommandId,
@@ -20,13 +21,15 @@ import * as Receipts from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import { ProviderRegistry } from "../../../provider/ProviderRegistry.ts";
+import { providerOptionDescriptors, refuseAgentModePick } from "../../../mcp/delegatedTaskModes.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as Git from "../../../vcs/GitVcsDriver.ts";
 import type { Caller } from "../../../mcp/threadAccess.ts";
 import { unavailable } from "../../../mcp/threadAccess.ts";
 import { callerLinkOrigin } from "../../../mcp/linkOrigin.ts";
-import { existingAccountRoutingWorkspaceRequired } from "../accountRouting.ts";
+import { existingAccountRoutingWorkspaceRequired, launchRoutingIntent } from "../accountRouting.ts";
 import { resolveAutoLaunchModel } from "../launchModelSelection.ts";
 import {
   isPhysicalLaunchWorkspaceCurrent,
@@ -57,6 +60,7 @@ const AutoAdmission = Schema.fromJsonString(
     worktreePath: Schema.NullOr(Schema.NonEmptyString),
     modelSelection: ModelSelection,
     accountDigest: Schema.NonEmptyString,
+    provenance: Schema.optionalKey(AccountRoutingProvenance),
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
   }),
@@ -343,8 +347,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
     if (problem !== null)
       return yield* new OrchestratorMcpFailure({ code: "invalid_request", message: problem });
   }
-  const autoModelSelection = input.accountRouting === undefined ? undefined : input.modelSelection;
-  if (input.accountRouting !== undefined && autoModelSelection === undefined)
+  if (input.accountRouting !== undefined && input.modelSelection === undefined)
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",
       message:
@@ -374,6 +377,13 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       code: "request_conflict",
       message: "The key belongs to a different launch request.",
     });
+  const explicitAuto =
+    input.accountRouting !== undefined ||
+    (input.modelSelection !== undefined && "family" in input.modelSelection);
+  const routing =
+    priorClaim === undefined && receipt?.status !== "accepted"
+      ? yield* launchRoutingIntent(input.modelSelection, input.accountRouting !== undefined, true)
+      : undefined;
   const launches = yield* ThreadLaunch.ThreadLaunchService;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const workspaceStrategy = input.workspaceStrategy ?? { type: "root" as const };
@@ -431,7 +441,10 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       !(yield* isPhysicalLaunchWorkspaceCurrent(admission))
     )
       return yield* unavailableWorkspace();
-    if (workspaceStrategy.type === "root" && admission.worktreePath === null)
+    if (
+      (workspaceStrategy.type === "root" || workspaceStrategy.type === "worktree") &&
+      admission.worktreePath === null
+    )
       return workspaceStrategy;
     if (workspaceStrategy.type !== "existing_worktree" || admission.worktreePath === null)
       return yield* unavailableWorkspace();
@@ -455,6 +468,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       {
         instanceId: admission.modelSelection.instanceId,
         digest: admission.accountDigest,
+        ...(admission.provenance === undefined ? {} : { provenance: admission.provenance }),
       },
       {
         projectRoot: admission.projectRoot,
@@ -490,7 +504,8 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       state.initialMessage === "pending" ||
       (state.initialMessage === "accepted" && state.preparation === "unscheduled")
     ) {
-      const accepted = autoModelSelection === undefined ? undefined : yield* readOriginal();
+      const accepted =
+        explicitAuto || claim.auto_admission !== null ? yield* readOriginal() : undefined;
       const admission = accepted?.admission;
       const request = {
         ...common,
@@ -511,14 +526,11 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
   } else {
     const preflight = Effect.gen(function* () {
       const project = yield* getProject;
-      if (
-        autoModelSelection !== undefined &&
-        (workspaceStrategy.type === "worktree" || workspaceStrategy.type === "auto")
-      )
+      if (routing !== undefined && workspaceStrategy.type === "auto")
         return yield* existingAccountRoutingWorkspaceRequired();
       const fs = yield* FileSystem.FileSystem;
       const physicalRoot =
-        autoModelSelection === undefined
+        routing === undefined
           ? project.workspaceRoot
           : yield* fs.realPath(project.workspaceRoot).pipe(Effect.mapError(unavailableWorkspace));
       let cwd = physicalRoot;
@@ -536,7 +548,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
             code: "invalid_request",
             message: "worktreePath must be one of the project's git worktrees.",
           });
-        cwd = autoModelSelection === undefined ? registered : requested;
+        cwd = routing === undefined ? registered : requested;
       }
       if (workspaceStrategy.type === "worktree")
         yield* launches.checkWorktreeBase({ projectId, workspaceStrategy }).pipe(
@@ -556,7 +568,30 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
         modes,
         Effect.succeed(project),
       );
-      if (autoModelSelection === undefined) return { modelSelection, runtimeMode };
+      if (routing === undefined) {
+        const selection = input.modelSelection;
+        if (
+          priorClaim === undefined &&
+          selection !== undefined &&
+          "instanceId" in selection &&
+          selection.options?.length &&
+          caller.limits.runtimeMode !== "full-access"
+        ) {
+          const providers = yield* (yield* ProviderRegistry).getProviders;
+          yield* refuseAgentModePick({
+            callerRuntimeMode: caller.limits.runtimeMode,
+            picked: selection.options,
+            descriptors: providerOptionDescriptors(
+              providers.find((provider) => provider.instanceId === selection.instanceId),
+            ),
+            held:
+              caller.caller?.modelSelection.instanceId === selection.instanceId
+                ? caller.caller.modelSelection.options
+                : undefined,
+          });
+        }
+        return { modelSelection, runtimeMode };
+      }
       const workspace = {
         projectRoot: project.workspaceRoot,
         physicalRoot,
@@ -565,7 +600,7 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       const routed = yield* resolveAutoLaunchModel({
         caller,
         projectId,
-        modelSelection: autoModelSelection,
+        ...routing,
         runtimeMode,
         interactionMode: modes.interactionMode,
         cwd,
@@ -578,6 +613,9 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
           ...workspace,
           modelSelection: routed.modelSelection,
           accountDigest: routed.binding.digest,
+          ...(routed.binding.provenance === undefined
+            ? {}
+            : { provenance: routed.binding.provenance }),
           runtimeMode,
           interactionMode: modes.interactionMode,
         } satisfies AutoAdmission,
@@ -585,14 +623,13 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
     });
     // A pending Auto key already owns a binding. Only new proposals inspect usage
     // and resolve an alias. Concurrent proposals use the winner inside the transaction.
-    const proposal =
-      autoModelSelection !== undefined && priorClaim !== undefined ? undefined : yield* preflight;
+    const proposal = priorClaim?.auto_admission != null ? undefined : yield* preflight;
     const sql = yield* SqlClient.SqlClient;
     const claim = yield* sql
       .withTransaction(
         Effect.gen(function* () {
           const currentReceipt = yield* readReceipt(ids.commandId);
-          if (autoModelSelection !== undefined) {
+          if (proposal?.autoAdmission !== undefined || priorClaim?.auto_admission != null) {
             const receipts = yield* Receipts.CommandReceiptStoreV2;
             const projectReceipt = yield* receipts
               .getProjectByCommandId(ids.commandId)
@@ -652,7 +689,9 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
       yield* continueAccepted();
     } else {
       const admission =
-        autoModelSelection === undefined ? undefined : yield* requireStoredAutoAdmission(claim);
+        explicitAuto || claim.auto_admission !== null
+          ? yield* requireStoredAutoAdmission(claim)
+          : undefined;
       const modelSelection = admission?.modelSelection ?? proposal?.modelSelection;
       const runtimeMode = admission?.runtimeMode ?? proposal?.runtimeMode;
       if (modelSelection === undefined || runtimeMode === undefined) return yield* unavailable();
@@ -698,9 +737,9 @@ export const launch = Effect.fn("jones.clientLaunch.launch")(function* (
   const shell = yield* threads.getThreadShell(ids.threadId).pipe(Effect.mapError(unavailable));
   if (shell === null) return yield* unavailable();
   const modelSelection =
-    autoModelSelection === undefined
-      ? shell.modelSelection
-      : (yield* readOriginal()).original.modelSelection;
+    explicitAuto || (yield* readClaim(ids.commandId))?.auto_admission != null
+      ? (yield* readOriginal()).original.modelSelection
+      : shell.modelSelection;
   return {
     threadId: ids.threadId,
     projectId: shell.projectId,
