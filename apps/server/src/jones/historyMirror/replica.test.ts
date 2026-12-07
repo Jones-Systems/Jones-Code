@@ -120,6 +120,7 @@ describe("history mirror replica", () => {
     expect(rebuilt).toBe(false);
     expect(replica.path).toBe(replicaPath(dir, source));
     expect(NodeFS.statSync(NodePath.join(dir, REPLICA_DIRECTORY)).mode & 0o777).toBe(0o700);
+    expect(NodeFS.statSync(replica.path).mode & 0o777).toBe(0o600);
     replica.close();
     for (const file of QUALIFIED_STARTUP_STATE_FILES) {
       expect(file.includes(REPLICA_DIRECTORY)).toBe(false);

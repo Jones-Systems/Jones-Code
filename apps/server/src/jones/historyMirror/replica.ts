@@ -247,6 +247,9 @@ export class Replica {
   }
 
   static #connect(path: string): NodeSqlite.DatabaseSync {
+    // Owner-only before SQLite opens it; SQLite gives its -wal and -shm files the same mode.
+    NodeFS.closeSync(NodeFS.openSync(path, "a", 0o600));
+    NodeFS.chmodSync(path, 0o600);
     const db = new NodeSqlite.DatabaseSync(path);
     try {
       db.exec("PRAGMA auto_vacuum = INCREMENTAL");
