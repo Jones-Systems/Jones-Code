@@ -1,6 +1,7 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 
 import { cn } from "../../lib/utils";
+import { PopoutGutterDropZone } from "./PopoutGutterDropZone";
 import { PopoutParkedPane, PopoutThreadPane } from "./PopoutThreadPane";
 import { usePopoutSlot } from "./popoutSlotStore";
 import { resolvePopoutSlotPresence, type PopoutSlotName } from "./popoutSlots";
@@ -8,14 +9,14 @@ import { useMainThreadRef } from "./useMainThreadRef";
 
 /**
  * What a Focus Mode gutter holds: its slot's thread, a parked marker while that thread is the
- * main chat's, or nothing, which leaves the gutter black. The shell renders it only while the
- * gutter is visible, so a gutter the right panel covers mounts no chat at all.
+ * main chat's, or nothing but a black place to drop a thread onto. The shell renders it only while
+ * the gutter is visible, so a gutter the right panel covers mounts no chat and takes no drop.
  */
 export function PopoutGutterSlot({ slot }: { readonly slot: PopoutSlotName }) {
   const entry = usePopoutSlot(slot);
   const mainThreadRef = useMainThreadRef();
   const presence = resolvePopoutSlotPresence(entry, mainThreadRef);
-  if (entry === null || presence === "empty") return null;
+  if (entry === null || presence === "empty") return <PopoutGutterDropZone slot={slot} />;
   return (
     <div
       className={cn(

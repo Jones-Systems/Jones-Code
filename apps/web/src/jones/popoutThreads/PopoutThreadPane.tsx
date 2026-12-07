@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
@@ -22,6 +23,11 @@ import {
 } from "../../threadRoutes";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import type { PopoutSlotName } from "./popoutSlots";
+import {
+  PopoutPaneDropContext,
+  usePopoutDropHandler,
+  useThreadDropSurface,
+} from "./useThreadPaneDrop";
 
 /** Takes the thread to the main view, which is where its panels, terminal and checkout are. */
 function useOpenThreadInMain(threadRef: ScopedThreadRef): () => void {
@@ -30,15 +36,44 @@ function useOpenThreadInMain(threadRef: ScopedThreadRef): () => void {
     void navigate({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(threadRef) });
 }
 
+/**
+ * A drop on the pane's header or transcript swaps its thread. The composer is not part of either,
+ * so a thread dropped on it is added to the draft as everywhere else.
+ */
+function usePopoutSwapDrop<Element extends HTMLElement>(
+  threadRef: ScopedThreadRef,
+  region: string,
+  onDropThread: (dropped: ScopedThreadRef) => void,
+) {
+  const gt = useGT();
+  return useThreadDropSurface<Element>({
+    environmentId: threadRef.environmentId,
+    targetKey: `${scopedThreadKey(threadRef)}:${region}`,
+    enabled: true,
+    kind: "swap",
+    label: gt`Drop to swap thread`,
+    onDrop: onDropThread,
+  });
+}
+
 function PopoutPaneHeader(props: {
   readonly slot: PopoutSlotName;
+  readonly threadRef: ScopedThreadRef;
   readonly title: string;
+  readonly onDropThread: (dropped: ScopedThreadRef) => void;
   readonly onOpenInMain?: (() => void) | undefined;
   readonly onClose?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const { attach, props: dropProps } = usePopoutSwapDrop<HTMLElement>(
+    props.threadRef,
+    "header",
+    props.onDropThread,
+  );
   return (
     <header
+      ref={attach}
+      {...dropProps}
       className="flex h-9 shrink-0 items-center gap-1 border-b border-border pr-1 pl-3 transition-colors group-focus-within/popout:bg-muted/50 wco:pr-(--workspace-native-controls-inset)"
       data-jones-popout-header=""
     >
@@ -91,6 +126,29 @@ function PopoutPaneFrame(props: {
   );
 }
 
+/** The pane's stand-in for a chat that is not mounted, which fills the pane so it takes a drop. */
+function PopoutPaneNotice(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly onDropThread: (dropped: ScopedThreadRef) => void;
+  readonly children: ReactNode;
+}) {
+  const { attach, props: dropProps } = usePopoutSwapDrop<HTMLParagraphElement>(
+    props.threadRef,
+    "notice",
+    props.onDropThread,
+  );
+  return (
+    <p
+      ref={attach}
+      {...dropProps}
+      className="min-h-0 flex-1 p-3 text-xs text-muted-foreground"
+      role="status"
+    >
+      {props.children}
+    </p>
+  );
+}
+
 /**
  * A thread beside the main chat, with its own transcript and composer. It embeds the same chat the
  * workflow run feed does, and like it never becomes a host for the main thread's right panel:
@@ -106,6 +164,7 @@ export function PopoutThreadPane(props: {
   const { slot, threadRef, showClose = true } = props;
   const gt = useGT();
   const openInMain = useOpenThreadInMain(threadRef);
+  const onDropThread = usePopoutDropHandler(slot);
   const closeSlot = usePopoutSlotStore((state) => state.closeSlot);
   const shell = useQuietThreadShell(threadRef);
   const bootstrapComplete = isThreadRouteSnapshotAuthoritative(
@@ -138,29 +197,33 @@ export function PopoutThreadPane(props: {
     <PopoutPaneFrame slot={slot} state="live">
       <PopoutPaneHeader
         slot={slot}
+        threadRef={threadRef}
         title={title}
+        onDropThread={onDropThread}
         onOpenInMain={renderState === "ready" ? openInMain : undefined}
         onClose={showClose ? () => closeSlot(slot) : undefined}
       />
       {renderState === "ready" ? (
         <BackgroundThreadContext value>
           <ComposerHandleContext value={null}>
-            <ChatView
-              environmentId={threadRef.environmentId}
-              threadId={threadRef.threadId}
-              routeKind="server"
-              embedded={panel}
-            />
+            <PopoutPaneDropContext value={onDropThread}>
+              <ChatView
+                environmentId={threadRef.environmentId}
+                threadId={threadRef.threadId}
+                routeKind="server"
+                embedded={panel}
+              />
+            </PopoutPaneDropContext>
           </ComposerHandleContext>
         </BackgroundThreadContext>
       ) : (
-        <p className="p-3 text-xs text-muted-foreground" role="status">
+        <PopoutPaneNotice threadRef={threadRef} onDropThread={onDropThread}>
           {renderState === "loading"
             ? gt`Loading the thread…`
             : renderState === "unreachable"
               ? gt`This thread's machine is not connected right now.`
               : gt`This thread is no longer there.`}
-        </p>
+        </PopoutPaneNotice>
       )}
     </PopoutPaneFrame>
   );
@@ -178,18 +241,21 @@ export function PopoutParkedPane(props: {
 }) {
   const { slot, threadRef, showClose = true } = props;
   const gt = useGT();
+  const onDropThread = usePopoutDropHandler(slot);
   const closeSlot = usePopoutSlotStore((state) => state.closeSlot);
   const shell = useQuietThreadShell(threadRef);
   return (
     <PopoutPaneFrame slot={slot} state="parked">
       <PopoutPaneHeader
         slot={slot}
+        threadRef={threadRef}
         title={shell?.title ?? gt`Thread`}
+        onDropThread={onDropThread}
         onClose={showClose ? () => closeSlot(slot) : undefined}
       />
-      <p className="p-3 text-xs text-muted-foreground" role="status">
+      <PopoutPaneNotice threadRef={threadRef} onDropThread={onDropThread}>
         {gt`This thread is open in the main view. It returns here when you open another thread.`}
-      </p>
+      </PopoutPaneNotice>
     </PopoutPaneFrame>
   );
 }
