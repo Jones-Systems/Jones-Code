@@ -65,6 +65,7 @@ function Fixture({
         filter={state.statusFilter}
         onCycle={state.cycleStatusFilter}
         onHideWorking={state.hideWorkingThreads}
+        onPinnedOnly={state.filterPinnedThreads}
       />
       <ul>
         {state.threads.map((row) => (
@@ -112,9 +113,12 @@ async function setupTest(): Promise<AsyncDisposable> {
 }
 
 describe.each(["current", "legacy"] as const)("%s status shortcut", (layout) => {
-  it("applies the first click immediately, accepts 250 ms, consumes a third click and reverses", async () => {
+  it("applies the first click immediately, hides working on double click, filters pinned on triple click, consumes a fourth click and resets", async () => {
     await using _fixture = await setupTest();
-    await act(async () => await root.rerender(<Fixture layout={layout} />));
+    const pinnedDone = { ...done, pinnedAt: "2026-10-17T11:30:00.000Z" };
+    const pinnedIdle = { ...idle, pinnedAt: "2026-10-17T11:20:00.000Z" };
+    const rows = [working, input, pinnedDone, pinnedIdle];
+    await act(async () => await root.rerender(<Fixture layout={layout} rows={rows} />));
     const target = button();
     const bounds = target.getBoundingClientRect();
     expect(getComputedStyle(target).cursor).toBe("pointer");
@@ -133,20 +137,27 @@ describe.each(["current", "legacy"] as const)("%s status shortcut", (layout) => 
       node.classList.contains("line-through"),
     )!;
     expect(getComputedStyle(workingNumber).textDecorationLine).toContain("line-through");
-    await clickAt(1300);
-    expect(titles()).toEqual(["Input", "Done", "Idle"]);
+    await clickAt(1400);
+    expect(titles()).toEqual(["Done", "Idle"]);
+    expect(target.textContent).toContain("Pinned");
+    expect(target.getAttribute("aria-label")).toContain(
+      "1 working, 1 needs input, 1 done. Showing pinned. Next: all threads.",
+    );
+    await clickAt(1500);
+    expect(titles()).toEqual(["Done", "Idle"]);
     await act(
       async () =>
         await root.rerender(
           <Fixture
             layout={layout}
-            rows={[working, input, done, { ...idle, runtime: working.runtime }]}
+            rows={[working, input, pinnedDone, { ...pinnedIdle, runtime: working.runtime }]}
           />,
         ),
     );
-    expect(titles()).toEqual(["Input", "Done"]);
-    await clickAt(1551);
+    expect(titles()).toEqual(["Done", "Idle"]);
+    await clickAt(1751);
     expect(titles()).toEqual(["Working", "Input", "Done", "Idle"]);
+    expect(target.getAttribute("aria-label")).toContain("Showing all threads.");
   });
   it("counts Waiting on the first click, hides it on double click, and restores roster order", async () => {
     await using _fixture = await setupTest();

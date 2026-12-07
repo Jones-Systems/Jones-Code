@@ -13,10 +13,11 @@ import {
 } from "../../components/Sidebar.logic";
 
 type ThreadStatus = "working" | "input" | "done";
-export type ThreadStatusFilter = "all" | ThreadStatus | "hide-working";
+export type ThreadStatusFilter = "all" | ThreadStatus | "hide-working" | "pinned";
 export type ThreadStatusCounts = Record<ThreadStatus, number>;
 export type StatusThread = Parameters<typeof resolveThreadStatusPill>[0]["thread"] & {
   latestUserMessageAt?: string | null | undefined;
+  pinnedAt?: string | null | undefined;
   source?: SidebarThreadSummary["source"] | undefined;
 } & Pick<SidebarThreadSummary, "settledOverride"> &
   Pick<ThreadSnoozeShell, "snoozedAt" | "snoozedUntil" | "pendingUserInputAt">;
@@ -66,6 +67,7 @@ export function nextThreadStatusFilter(filter: ThreadStatusFilter): ThreadStatus
       return "done";
     case "done":
     case "hide-working":
+    case "pinned":
       return "all";
   }
 }
@@ -142,13 +144,24 @@ export function selectThreadStatus<T>(
   scopedThreads: ReadonlyArray<T>,
   filter: ThreadStatusFilter,
   classify: (thread: T) => ThreadStatus | null,
+  isPinned?: (thread: T) => boolean,
 ): { counts: ThreadStatusCounts; threads: ReadonlyArray<T> } {
   const counts: ThreadStatusCounts = { working: 0, input: 0, done: 0 };
   const selected: T[] = [];
   for (const thread of scopedThreads) {
     const status = classify(thread);
     if (status !== null) counts[status] += 1;
-    if (filter === "hide-working" ? status !== "working" : status === filter) {
+    const matches =
+      filter === "hide-working"
+        ? status !== "working"
+        : filter === "pinned"
+          ? isPinned
+            ? isPinned(thread)
+            : (thread as { pinnedAt?: string | null; settledOverride?: string | null }).pinnedAt !=
+                null &&
+              (thread as { settledOverride?: string | null }).settledOverride !== "settled"
+          : status === filter;
+    if (matches) {
       selected.push(thread);
     }
   }

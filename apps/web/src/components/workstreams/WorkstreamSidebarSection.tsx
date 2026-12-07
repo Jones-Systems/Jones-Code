@@ -132,7 +132,7 @@ function currentSnoozePresets(
 
 const lifecycles = ["planned", "active", "paused", "completed", "deferred", "abandoned"] as const;
 const lifecycleLabel = (value: string) => value[0]!.toUpperCase() + value.slice(1);
-const menuStatusFilters = ["working", "hide-working", "input", "done"] as const;
+const menuStatusFilters = ["working", "hide-working", "input", "done", "pinned"] as const;
 
 function useHeaderContextMenu(onOpen?: () => void) {
   const [open, setOpen] = useState(false);
