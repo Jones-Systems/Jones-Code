@@ -2203,6 +2203,7 @@
         "apps/web/src/jones/questionAnswer/QuestionAnswerCard.browser.test.tsx",
         "apps/web/src/jones/questionAnswer/QuestionAnswerInteractions.browser.test.tsx",
         "apps/web/src/jones/questionAnswer/questionAnswerCard.test.ts",
+        "apps/web/src/jones/questionAnswer/questionNavigation.browser.test.tsx",
         "apps/web/src/components/chat/ComposerPendingUserInputPanel.navigation.browser.test.tsx",
         "apps/web/src/jones/questionAnswer/ComposerPendingUserInputPanel.permissions.browser.test.tsx",
         "apps/web/src/pendingUserInput.test.ts",

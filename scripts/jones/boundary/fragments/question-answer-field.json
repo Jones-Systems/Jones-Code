@@ -19,6 +19,8 @@
     "apps/web/src/jones/questionAnswer/QuestionAnswerInteractions.browser.test.tsx",
     "apps/web/src/jones/questionAnswer/questionAnswerCard.test.ts",
     "apps/web/src/jones/questionAnswer/questionAnswerCard.ts",
+    "apps/web/src/jones/questionAnswer/questionNavigation.browser.test.tsx",
+    "apps/web/src/jones/questionAnswer/questionNavigation.ts",
     "apps/web/src/jones/questionAnswer/useQuestionAnswerAttachments.ts",
     "apps/web/src/jones/questionAnswer/workspaceFileDragLifecycle.ts",
     "apps/web/src/jones/questionAnswer/threadReferenceAnswer.ts",
@@ -91,6 +93,14 @@
     {
       "from": "apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx",
       "to": "apps/web/src/jones/questionAnswer/questionAnswerCard.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/ComposerPendingUserInputPanel.tsx",
+      "to": "apps/web/src/jones/questionAnswer/questionNavigation.ts"
+    },
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/questionAnswer/questionNavigation.ts"
     },
     {
       "from": "apps/mobile/src/state/use-thread-composer-state.ts",
