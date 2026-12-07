@@ -11,6 +11,7 @@ import { Button } from "../../components/ui/Button";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
+import { useScaledTextRole } from "../../features/settings/appearance/useScaledTextRole";
 import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { normalizeNativeMarkdownUrl } from "../../lib/markdownLinks";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
@@ -19,11 +20,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { resolveThreadLink } from "../../state/entities";
 import { OrchestratorThreadLinkContext } from "./directThreadNavigation";
 import { RequestIdentityCue } from "./RequestCardHeading";
-import {
-  originalRequestText,
-  type OrchestratorMatchingVariant,
-  type RequestIdentity,
-} from "./requestIdentity";
+import { originalRequestText, type RequestIdentity } from "./requestIdentity";
 import { useSheetScrollReturn } from "./useSheetScrollReturn";
 
 export function OrchestratorMessageSheet(props: {
@@ -34,9 +31,10 @@ export function OrchestratorMessageSheet(props: {
   readonly onClose: () => void;
   readonly subtitle?: string | undefined;
   readonly footer?: ReactNode;
+  readonly originalMessage?: string | undefined;
+  readonly fullScreen?: boolean;
   readonly onDismiss?: (() => void) | undefined;
   readonly original?: RequestIdentity;
-  readonly variant?: OrchestratorMatchingVariant;
 }) {
   const gt = useGT();
   const { colors } = useControlTheme();
@@ -46,14 +44,11 @@ export function OrchestratorMessageSheet(props: {
   const openDirectThread = use(OrchestratorThreadLinkContext);
   const scroll = useSheetScrollReturn();
   const [originalOpen, setOriginalOpen] = useState(false);
-  const { original, variant = "inline" } = props;
-  const segmented = variant === "tabs" && original !== undefined;
-  const showAnswer = !segmented || !originalOpen;
+  const { original } = props;
   const originalLabel = gt`Original request`;
-  const segments = [
-    { label: gt`Answer`, original: false },
-    { label: originalLabel, original: true },
-  ];
+  const titleText = useScaledTextRole("title");
+  const subtitleText = useScaledTextRole("footnote");
+  const bodyText = useScaledTextRole("body");
   function openLink(href: string) {
     const link = parseThreadLinkHref(href);
     if (link) {
@@ -74,7 +69,7 @@ export function OrchestratorMessageSheet(props: {
     <Modal
       visible={props.visible}
       animationType="slide"
-      presentationStyle="pageSheet"
+      presentationStyle={props.fullScreen ? "fullScreen" : "pageSheet"}
       backdropColor={colors["--color-screen"]}
       onRequestClose={props.onClose}
       onDismiss={props.onDismiss}
@@ -86,12 +81,13 @@ export function OrchestratorMessageSheet(props: {
               <Text
                 accessibilityRole="header"
                 numberOfLines={2}
-                className="text-xl font-t3-semibold text-foreground"
+                className="font-t3-semibold text-foreground"
+                style={titleText}
               >
                 {props.title}
               </Text>
               {props.subtitle ? (
-                <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+                <Text className="text-foreground-muted" style={subtitleText} numberOfLines={2}>
                   {props.subtitle}
                 </Text>
               ) : null}
@@ -100,56 +96,36 @@ export function OrchestratorMessageSheet(props: {
           </View>
           {original ? (
             <View className="px-4 pb-2">
-              <RequestIdentityCue identity={original} variant={variant} />
-            </View>
-          ) : null}
-          {segmented ? (
-            <View
-              accessibilityRole="tablist"
-              className="mx-4 flex-row rounded-xl bg-grouped-card p-1"
-            >
-              {segments.map((segment) => (
-                <Pressable
-                  key={segment.label}
-                  accessibilityRole="tab"
-                  accessibilityLabel={segment.label}
-                  accessibilityState={{ selected: originalOpen === segment.original }}
-                  className={
-                    originalOpen === segment.original
-                      ? "min-h-11 flex-1 items-center justify-center rounded-lg bg-screen px-1"
-                      : "min-h-11 flex-1 items-center justify-center px-1 active:opacity-70"
-                  }
-                  onPress={() => setOriginalOpen(segment.original)}
-                >
-                  <Text
-                    className={
-                      originalOpen === segment.original
-                        ? "text-center font-t3-semibold text-foreground"
-                        : "text-center text-foreground-muted"
-                    }
-                  >
-                    {segment.label}
-                  </Text>
-                </Pressable>
-              ))}
+              <RequestIdentityCue identity={original} style={bodyText} />
             </View>
           ) : null}
           <ScreenScrollView
-            key={showAnswer ? "answer" : "original"}
             style={{ flex: 1 }}
             contentContainerStyle={{ flexGrow: 1, padding: 16, gap: 16 }}
-            contentOffset={showAnswer ? scroll.contentOffset : undefined}
-            onScroll={showAnswer ? scroll.onScroll : undefined}
+            contentOffset={scroll.contentOffset}
+            onScroll={scroll.onScroll}
             scrollEventThrottle={16}
           >
-            {showAnswer ? (
-              <SelectableMarkdownText
-                markdown={props.markdown}
-                textStyle={styles.nativeTextStyle}
-                onLinkPress={openLink}
-              />
+            {props.originalMessage !== undefined ? (
+              <View className="mb-4 gap-2">
+                <Text
+                  accessibilityRole="header"
+                  className="font-t3-semibold text-foreground"
+                  style={bodyText}
+                >
+                  {gt`Original message`}
+                </Text>
+                <Text selectable className="text-foreground" style={bodyText}>
+                  {props.originalMessage || gt`Attachments without a message`}
+                </Text>
+              </View>
             ) : null}
-            {original && !segmented ? (
+            <SelectableMarkdownText
+              markdown={props.markdown}
+              textStyle={styles.nativeTextStyle}
+              onLinkPress={openLink}
+            />
+            {original ? (
               <View className="gap-2">
                 <View className="h-px bg-foreground-muted" />
                 <Pressable
@@ -159,7 +135,9 @@ export function OrchestratorMessageSheet(props: {
                   className="min-h-11 flex-row items-center justify-between gap-3 active:opacity-70"
                   onPress={() => setOriginalOpen((open) => !open)}
                 >
-                  <Text className="font-t3-semibold text-foreground">{originalLabel}</Text>
+                  <Text className="flex-1 font-t3-semibold text-foreground" style={bodyText}>
+                    {originalLabel}
+                  </Text>
                   <SymbolView
                     name={originalOpen ? "chevron.up" : "chevron.down"}
                     size={12}
@@ -169,7 +147,6 @@ export function OrchestratorMessageSheet(props: {
                 {originalOpen ? <OriginalRequestBody original={original} /> : null}
               </View>
             ) : null}
-            {original && !showAnswer ? <OriginalRequestBody original={original} /> : null}
           </ScreenScrollView>
           {props.footer}
         </SafeAreaView>
@@ -181,22 +158,23 @@ export function OrchestratorMessageSheet(props: {
 function OriginalRequestBody({ original }: { readonly original: RequestIdentity }) {
   const gt = useGT();
   const m = useMessages();
+  const bodyText = useScaledTextRole("body");
+  const attachmentText = useScaledTextRole("footnote");
   const names =
     original.availability === "unavailable" ? [] : original.attachments.map(({ name }) => name);
   return (
     <View className="gap-3">
       <Text
         selectable
+        style={bodyText}
         className={
-          original.availability === "resolved"
-            ? "text-base text-foreground"
-            : "text-base text-foreground-muted"
+          original.availability === "resolved" ? "text-foreground" : "text-foreground-muted"
         }
       >
         {originalRequestText(original, m)}
       </Text>
       {names.length > 0 ? (
-        <Text selectable className="text-sm text-foreground-muted">
+        <Text selectable className="text-foreground-muted" style={attachmentText}>
           {gt`Attachments: ${{ names: names.join(", ") }}`}
         </Text>
       ) : null}

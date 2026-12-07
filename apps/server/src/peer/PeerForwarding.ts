@@ -245,7 +245,11 @@ const make = Effect.gen(function* () {
   const newestPage = (toolName: string, params: unknown) => {
     if (toolName !== "t3_thread_read") return undefined;
     const input = params as OrchestratorMcpThreadReadInput;
-    return input.afterPosition === undefined && input.beforePosition === undefined
+    // An item or evidence read names its own page; a cursor there would change what it reads.
+    return input.afterPosition === undefined &&
+      input.beforePosition === undefined &&
+      input.itemId === undefined &&
+      input.contentEvidence === undefined
       ? { ...input, beforePosition: Number.MAX_SAFE_INTEGER }
       : undefined;
   };

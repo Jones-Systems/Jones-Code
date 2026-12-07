@@ -1,4 +1,5 @@
 import { DISPATCHER_FAILOVER_SYNC_VERSION, DISPATCHER_SLOT_VERSION } from "./jones/dispatcher.ts";
+import { THREAD_HISTORY_MIRROR_VERSION } from "./jones/historyMirror.ts";
 import { ThreadMonitorGuardedSettleCapability } from "./jones/guardedThreadSettlement.ts";
 import { LinkedThreadsCapability } from "./jones/linkedThreadsCapability.ts";
 import { QueuedSteerBatchCapability } from "./jones/queuedSteerBatch.ts";
@@ -153,6 +154,10 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   linkedThreads: Schema.optionalKey(LinkedThreadsCapability),
   workspaceInspectionVersion: Schema.optionalKey(Schema.String),
   workspaceFetchVersion: Schema.optionalKey(Schema.String),
+  /** Peer-link thread-history mirror routes (sync, inventory, reader tickets, query). */
+  threadHistoryMirrorVersion: ForwardCompatibleOptional(
+    Schema.Literal(THREAD_HISTORY_MIRROR_VERSION),
+  ),
   worktreePublishVersion: Schema.optionalKey(Schema.String),
   repoFreshness: Schema.optionalKey(Schema.Boolean),
   repoFreshnessHealth: Schema.optionalKey(Schema.Boolean),

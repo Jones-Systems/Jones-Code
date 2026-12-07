@@ -6,11 +6,8 @@ import { useGT, useMessages } from "gt-react-native";
 import { use, useState } from "react";
 import { Keyboard, Platform, Pressable, View } from "react-native";
 
-import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
-import { useControlTheme } from "../../components/ui/useControlTheme";
-import { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
 import { useThreadShell } from "../../state/entities";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { useEnvironmentThread } from "../../state/threads";
@@ -19,9 +16,10 @@ import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
 import { ANSWER_REPLY_EXCERPT_LIMIT, type AnswerReply } from "./draft";
 import { OrchestratorMessageSheet } from "./OrchestratorMessageSheet";
 import { RequestCardHeading, requestAccentRail } from "./RequestCardHeading";
-import { resolveRequestIdentity, type OrchestratorMatchingVariant } from "./requestIdentity";
+import { resolveRequestIdentity } from "./requestIdentity";
 
-const noop = () => {};
+import { DismissibleOrchestratorNotice } from "./DismissibleOrchestratorNotice";
+import { OrchestratorNotification } from "./OrchestratorNotification";
 
 export function OrchestratorAnswerNotice(props: {
   readonly answer: AnswerNotice;
@@ -30,16 +28,13 @@ export function OrchestratorAnswerNotice(props: {
   readonly replyEnabled: boolean;
   readonly composerVisible?: boolean;
   readonly canReadOriginal: boolean;
-  readonly variant?: OrchestratorMatchingVariant;
 }) {
   const gt = useGT();
   const m = useMessages();
   const [open, setOpen] = useState(false);
   const [pendingReply, setPendingReply] = useState<AnswerReply | null>(null);
-  const [width, setWidth] = useState(0);
   const afterEditorFlush = use(OrchestratorDraftSwitchContext);
-  const { colors } = useControlTheme();
-  const { answer, canReadOriginal, onDismiss, variant = "inline" } = props;
+  const { answer, canReadOriginal, onDismiss } = props;
   const dispatcher = {
     environmentId: EnvironmentId.make(answer.environmentId),
     threadId: ThreadId.make(answer.threadId),
@@ -97,77 +92,61 @@ export function OrchestratorAnswerNotice(props: {
           ? { origin: dispatcher }
           : {}),
       excerpt,
-      ...(variant === "tabs" ? { matchingVariant: variant } : {}),
     };
     // UIKit releases the next editor's keyboard only once the sheet has dismissed.
     if (Platform.OS === "ios") setPendingReply(reply);
     else finishReply(reply);
   }
+  function openAnswer() {
+    const show = () => {
+      Keyboard.dismiss();
+      setOpen(true);
+    };
+    if (afterEditorFlush) afterEditorFlush(show);
+    else show();
+  }
+
   return (
-    <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
-      <ThreadSwipeable
-        threadKey={`orchestrator-answer:${answerNoticeKey(answer)}`}
-        threadTitle={title}
-        backgroundColor={colors["--color-screen"]}
-        fullSwipeWidth={width}
-        fullSwipeAction="primary"
-        onDelete={noop}
-        secondaryAction={null}
-        primaryAction={{
-          label: gt`Dismiss`,
-          accessibilityLabel: dismissLabel,
-          icon: "xmark",
-          onPress: onDismiss,
-        }}
+    <>
+      <OrchestratorNotification
+        notice={{ ...dispatcher, requestId: answer.requestId, kind: "answer" }}
+        onOpen={openAnswer}
+      />
+      <DismissibleOrchestratorNotice
+        noticeKey={`orchestrator-answer:${answerNoticeKey(answer)}`}
+        title={title}
+        dismissLabel={dismissLabel}
+        onDismiss={onDismiss}
+        card
+        accentRail={requestAccentRail(identity)}
       >
         {(closeSwipe) => (
-          <View
-            className="flex-row items-start gap-2 rounded-2xl bg-grouped-card p-3"
-            style={requestAccentRail(identity, variant)}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityHint={gt`Open the full answer`}
+            className="min-w-0 flex-1 gap-1"
+            onPress={() => {
+              closeSwipe();
+              openAnswer();
+            }}
           >
-            <Pressable
-              accessibilityRole="button"
-              accessibilityHint={gt`Open the full answer`}
-              className="min-w-0 flex-1 gap-1"
-              onPress={() => {
-                const openSheet = () => {
-                  closeSwipe();
-                  Keyboard.dismiss();
-                  setOpen(true);
-                };
-                if (afterEditorFlush) afterEditorFlush(openSheet);
-                else openSheet();
-              }}
-            >
-              <RequestCardHeading
-                identity={identity}
-                variant={variant}
-                status={verifiedTitle ? gt`Answer · ${{ title: verifiedTitle }}` : title}
-              />
-              {excerpt ? (
-                <Text className="text-sm text-foreground-muted" numberOfLines={2}>
-                  {excerpt}
-                </Text>
-              ) : null}
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={dismissLabel}
-              hitSlop={10}
-              className="min-h-6 min-w-6 items-center justify-center active:opacity-60"
-              onPress={onDismiss}
-            >
-              <SymbolView name="xmark" size={14} tintColorClassName="accent-icon-muted" />
-            </Pressable>
-          </View>
+            <RequestCardHeading
+              identity={identity}
+              status={verifiedTitle ? gt`Answer · ${{ title: verifiedTitle }}` : title}
+            />
+            {excerpt ? (
+              <Text className="text-sm text-foreground-muted" numberOfLines={2}>
+                {excerpt}
+              </Text>
+            ) : null}
+          </Pressable>
         )}
-      </ThreadSwipeable>
+      </DismissibleOrchestratorNotice>
       {open ? (
         <OrchestratorMessageSheet
           title={title}
           markdown={answer.markdown}
           original={identity}
-          variant={variant}
           environmentId={dispatcher.environmentId}
           visible={props.composerVisible !== false && pendingReply === null}
           onClose={() => setOpen(false)}
@@ -184,6 +163,6 @@ export function OrchestratorAnswerNotice(props: {
           }
         />
       ) : null}
-    </View>
+    </>
   );
 }

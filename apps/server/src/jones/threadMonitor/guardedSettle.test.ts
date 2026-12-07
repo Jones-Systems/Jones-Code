@@ -19,7 +19,11 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import type { RecordedThreadProjection } from "../../orchestration-v2/RecordedTypes.ts";
-import { monitorSettlementBlocker, readMonitorSettlementBlocker } from "./guardedSettle.ts";
+import {
+  monitorSettlementBlocker,
+  monitorSettlementBlockerMessage,
+  readMonitorSettlementBlocker,
+} from "./guardedSettle.ts";
 const now = DateTime.makeUnsafe("2026-10-26T07:00:00Z");
 const threadId = ThreadId.make("guard-pure");
 const instanceId = ProviderInstanceId.make("codex");
@@ -187,6 +191,18 @@ describe("guarded settle completeness policy", () => {
     ).toBe("background");
   });
 
+  it.effect("reports the recovery reason before evaluating other settlement work", () =>
+    Effect.gen(function* () {
+      const blocker = yield* readMonitorSettlementBlocker(
+        { getThreadRecords: () => Effect.die("Recovery must block before reading other work") },
+        threadId,
+        DateTime.formatIso(now),
+        () => Effect.succeed("unknown_reset"),
+      );
+      expect(blocker && monitorSettlementBlockerMessage(blocker)).toContain("unknown_reset");
+    }),
+  );
+
   it.effect("does not assume a terminal task proves its child or remote lifetime is safe", () =>
     Effect.gen(function* () {
       yield* Effect.gen(function* () {
@@ -234,6 +250,15 @@ describe("guarded settle completeness policy", () => {
         expect(
           yield* readMonitorSettlementBlocker(store, threadId, DateTime.formatIso(now)),
         ).toBeNull();
+        const recoveryBlocker = yield* readMonitorSettlementBlocker(
+          store,
+          threadId,
+          DateTime.formatIso(now),
+          (id) => Effect.succeed(id === child.id ? "waiting_reset" : null),
+        );
+        expect(recoveryBlocker && monitorSettlementBlockerMessage(recoveryBlocker)).toContain(
+          "waiting_reset",
+        );
         for (const status of ["pending", "sent", "dismissed"] as const) {
           yield* store.apply({
             id: EventId.make(`child-guest-${status}`),

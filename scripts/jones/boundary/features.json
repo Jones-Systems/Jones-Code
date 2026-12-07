@@ -4,6 +4,15 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "mobile-thread-swipe-unread",
+      "tests": [
+        "apps/mobile/src/jones/threadSwipeUnread/policy.test.ts",
+        "apps/mobile/src/jones/threadSwipeUnread/row.test.tsx",
+        "apps/mobile/src/reactCompilerCoverage.test.ts"
+      ],
+      "scope": "Home and sidebar thread cards in Jones Code mobile opt into a leading swipe that marks a completed thread unread. The native pan supplies activation and release coordinates through the existing gesture-handler patch. The context menu and swipe share live permission, completion and duplicate checks."
+    },
+    {
       "id": "remove-thread-jump-shortcuts",
       "tests": [
         "apps/web/src/jones/navigation/threadJumpPolicy.test.ts",
@@ -81,6 +90,7 @@
         "infra/relay/src/agentActivity/FcmDeliveries.test.ts",
         "infra/relay/src/environments/EnvironmentPublishSignatures.test.ts",
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
+        "apps/server/src/jones/dispatcher/failoverOrderStore.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
         "apps/web/src/jones/dispatcher/dispatcherAlertTransitions.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
@@ -89,6 +99,11 @@
         "apps/web/src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx",
         "apps/web/src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
         "apps/server/src/peer/PeerForwarding.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx",
+        "apps/mobile/src/state/preferences.test.ts",
+        "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+        "apps/server/src/jones/peerTransport/PeerMcpSessions.test.ts",
+        "packages/shared/src/toolOutput.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts",
@@ -154,6 +169,21 @@
         "apps/server/src/usage/UsageLimitSources.test.ts"
       ],
       "scope": "Deferred MCP tools read provider and hub limits and spend one banked reset credit through the same dispatch as WebSocket. The MCP registration and WebSocket hooks delegate to Jones-owned modules. The Claude allowlist admits the read tool, and the shared context budget fixture measures the registered tool definitions and agent instructions."
+    },
+    {
+      "id": "history-mirror",
+      "tests": [
+        "apps/server/src/jones/historyMirror/HistoryMirror.integration.test.ts",
+        "apps/server/src/jones/historyMirror/replica.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts",
+        "apps/server/scripts/jones/currentFixtures.test.ts",
+        "apps/server/src/peer/PeerForwarding.test.ts",
+        "packages/client-runtime/src/jones/historyMirror/model.test.ts",
+        "apps/web/src/jones/historyMirror/HistoryMirrorSettings.browser.test.tsx"
+      ],
+      "scope": "A source environment that grants a linked mirror (off by default) serves bounded, redacted thread history pages, tombstones and an inventory over peer-link routes. The mirror keeps them in a separate per-source SQLite replica outside qualified backups, purges on revocation, unlink or lease expiry, and answers thread list, search and read with read-only provenance only when the source is unreachable. A third peer reads a mirror only with a short-lived ticket the source signed for it. Settings → Connections shows the controls only for a server that advertises the mirror: inbound grants (sync and offline read, retention, excluded projects), each linked environment's mirror state with sync and purge, and the offline mirror route a third peer uses."
     },
     {
       "id": "workspace-inspection",
@@ -298,8 +328,10 @@
         "apps/mobile/src/jones/mobileOrchestrator/clarificationReply.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/composeLayout.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherNoticePresentation.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/draft.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/hiddenItems.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/orchestratorTabSwipe.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/preambleCadence.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/queues.test.ts",
         "apps/mobile/src/components/ComposerEditor.ios.test.tsx",
@@ -316,7 +348,7 @@
         "apps/mobile/src/features/layout/workspace/workspace-tabs-state.test.ts",
         "apps/mobile/app.config.test.ts"
       ],
-      "scope": "The native Orchestrator uses the shared composer, dictation, navigation and explicit scoped dispatcher selection. The compact iOS tab bar registers Orchestrator so iPhone users can open it. The dispatcher modal owns its safe-area layout so its list remains visible on iOS. Sends use the ordinary durable outbox, inherit untouched desktop settings, and restore unsent text and images under their original environment and dispatcher. Images pasted into the editor travel with the dispatcher message. The prompt tells the dispatcher to reference the original images when the destination needs them and apply the mobile council-first posture. Clarification cards open a focused sheet with the original message, dispatcher questions and a separate saved draft per request. Supported replies use the exact existing native request. Fully selectable prompts accept literal choices directly or submit one complete batch. Checkout recovery binds to its recorded message. Failed commands preserve selections and show an inline error; unconfirmed commands retain their request and command identity for retry in the app session. Open dispatcher remains available for mixed, custom and non-resumable prompts. On iOS, direct thread opens from the Composer and its notices use a swipe-back card that preserves the Composer and any still-open clarification or answer. Queued messages retain a device-local enqueue order, wait for their exact authorized dispatcher, and replay issued messages using their original prepared command and message IDs. Unissued requests can be moved to their original draft after a dispatcher switch. Dispatcher requests preserve the v1 envelope and refresh the full preamble every 25 owner requests, with a bounded device-local anchor for paged history. The outbox rechecks short requests before issuance, and retry retains the routing ID and answer binding. Clarification replies retain a native request and command identity in mobile preferences and drain independently of the message queue. The app startup hook installs their delivery worker. Existing outbox and draft persistence hooks assign queue order and transfer attachment ownership durably. The compose view keeps the composer above the keyboard with the dispatcher's status in a bounded scroll region above it. A persisted draft handoff avoids duplicate sends after restart. The Android bridge reuses the iOS reset-generation and native snapshot contract to keep delayed edits from overwriting restored or submitted drafts. The authoritative message run follows queue-to-steer reassignment. Request keys preserve confirmed routing and correlate tool results, with existing work-log reads for compacted results. Ambiguous clarifications open the dispatcher for an answer. Accepted dispatcher submissions retain their original recovery record across app restarts. The failure notice checks routing evidence on the original dispatcher and permits retry only for proven pre-start failures. The dispatcher picker can create an idle chat and confirms creation and preference persistence before switching. Input uses native requests. Done excludes settled, active and queued threads and sorts by recorded completion within three hours. Both queues support event-scoped Hide and Restore with a collapsed Hidden shelf. The mobile preferences store preserves hides for known runs and direct requests. Child request rollup hides last for the session. The existing owner-controlled iOS profile can build through a manual GitHub Actions workflow. The optional outbox origin is device-local and the common parser exposes existing tool evidence. Completed answers show their verified thread title in a bounded Markdown sheet. Each answer reply keeps its own draft and is restored with the same answer context when moved from the outbox or rejected. Wire and database contracts are unchanged."
+      "scope": "The native Orchestrator uses the shared composer, dictation, navigation and explicit scoped dispatcher selection. The compact iOS tab bar registers Orchestrator so iPhone users can open it. The dispatcher modal owns its safe-area layout so its list remains visible on iOS. Sends use the ordinary durable outbox, inherit untouched desktop settings, and restore unsent text and images under their original environment and dispatcher. Images pasted into the editor travel with the dispatcher message. The prompt tells the dispatcher to reference the original images when the destination needs them and apply the mobile council-first posture. Clarification cards open a focused sheet with the original message, dispatcher questions and a separate saved draft per request. Supported replies use the exact existing native request. Fully selectable prompts accept literal choices directly or submit one complete batch. Checkout recovery binds to its recorded message. Failed commands preserve selections and show an inline error; unconfirmed commands retain their request and command identity for retry in the app session. Open dispatcher remains available for mixed, custom and non-resumable prompts. On iOS, direct thread opens from the Composer and its notices use a swipe-back card that preserves the Composer and any still-open clarification or answer. Queued messages retain a device-local enqueue order. A fresh, unissued slot request without attachments can move once to the next healthy dispatcher while its original host is offline. The outbox and accepted recovery record retain the original host and thread. Issued requests replay on their original host with the same prepared command and message IDs. Unissued requests can be moved back to a dispatcher draft. A finished receipt that proves the destination was unreachable before send offers a confirmed fresh start on the fallback host. Dispatcher requests preserve the v1 envelope and refresh the full preamble every 25 owner requests, with a bounded device-local anchor for paged history. The outbox rechecks short requests before issuance, and retry retains the routing ID and answer binding. Clarification replies retain a native request and command identity in mobile preferences and drain independently of the message queue. The app startup hook installs their delivery worker. Existing outbox and draft persistence hooks assign queue order and transfer attachment ownership durably. The compose view keeps the composer above the keyboard with the dispatcher's status in a bounded scroll region above it. A persisted draft handoff avoids duplicate sends after restart. The Android bridge reuses the iOS reset-generation and native snapshot contract to keep delayed edits from overwriting restored or submitted drafts. The authoritative message run follows queue-to-steer reassignment. Request keys preserve confirmed routing and correlate tool results, with existing work-log reads for compacted results. Ambiguous clarifications open the dispatcher for an answer. Accepted dispatcher submissions retain their original recovery record across app restarts. The failure notice checks routing evidence on the original dispatcher and permits retry only for proven pre-start failures. The dispatcher picker can create an idle chat and confirms creation and preference persistence before switching. Input uses native requests. Done excludes settled, active and queued threads and sorts by recorded completion within three hours. Both queues support event-scoped Hide and Restore with a collapsed Hidden shelf. The mobile preferences store preserves hides for known runs and direct requests. Child request rollup hides last for the session. The existing owner-controlled iOS profile can build through a manual GitHub Actions workflow. The optional outbox origin is device-local and the common parser exposes existing tool evidence. Completed answers show their verified thread title in a bounded Markdown sheet. Each answer reply keeps its own draft and is restored with the same answer context when moved from the outbox or rejected. Wire and database contracts are unchanged."
     },
     {
       "id": "thread-title-drag",
@@ -4340,9 +4372,11 @@
       "tests": [
         "apps/server/src/jones/orchestration/LimitResumeOutcome.test.ts",
         "apps/server/src/jones/orchestration/LimitedChildResult.test.ts",
+        "apps/server/src/jones/usageLimitRecovery/Recovery.integration.test.ts",
+        "apps/server/src/jones/usageLimitRecovery/Store.test.ts",
         "apps/server/src/orchestration-v2/UsageLimitRecoveryWorker.test.ts"
       ],
-      "scope": "A scheduled usage-limit resume that can never qualify again, because the saved provider instance, the limited run or its failure changed, disarms auto-resume in the same recorded update that declines it, so the thread leaves the sweep and stops promising a resume while still showing the limit. The sweep records its idle hint after a declined or refused dispatch instead of re-running every tick. A delegated child that hit a usage limit the server will resume by itself tells its parent to wait instead of resend. The decider stays pure; the orchestrator integration scenario and delegated completion test exercise the hooks."
+      "scope": "A scheduled usage-limit resume that can never qualify again, because the saved provider instance, the limited run or its failure changed, disarms auto-resume in the same recorded update that declines it, so the thread leaves the sweep and stops promising a resume while still showing the limit. The sweep records its idle hint after a declined or refused dispatch instead of re-running every tick. A delegated child that hit a usage limit the server will resume by itself tells its parent to wait instead of resend. The decider stays pure. The recovery store and integration suites cover durable obligations, generation claims, settlement holds, Stop, and restart."
     },
     {
       "id": "codex-undecodable-lifecycle",

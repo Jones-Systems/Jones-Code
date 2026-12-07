@@ -4,8 +4,10 @@ import {
   LiveCodexServiceTierResult,
   ThreadConfigurationEvidence,
 } from "@t3tools/contracts";
+import { HistoryProvenance } from "@t3tools/contracts/jones/historyMirror";
 import {
   OrchestratorMcpEnvironmentTarget,
+  OrchestratorMcpHistorySource,
   ScheduledTaskId,
   ScheduledTask,
   OrchestrationSearchThreadsInput,
@@ -236,6 +238,7 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...OrchestrationSearchThreadsInput.fields,
     projectId: Schema.optional(ProjectId),
+    historySource: OrchestratorMcpHistorySource,
   }),
   success: Schema.Struct({
     currentThreadId: Schema.optional(Schema.NullOr(ThreadId)),
@@ -250,6 +253,7 @@ const ThreadSearchTool = Tool.make("t3_thread_search", {
         messageCreatedAt: Schema.optional(OrchestrationThreadSearchMatch.fields.messageCreatedAt),
       }),
     ),
+    historyProvenance: Schema.optional(HistoryProvenance),
   }),
   dependencies: [...commandTool.dependencies, ThreadSearch.ThreadSearch],
 })

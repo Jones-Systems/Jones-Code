@@ -108,6 +108,7 @@ const Failure = Schema.Struct({
   code: OrchestratorMcpFailure.fields.code,
   message: Schema.String,
   remoteAdmission: OrchestratorMcpFailure.fields.remoteAdmission,
+  deliveryDisposition: OrchestratorMcpFailure.fields.deliveryDisposition,
 });
 const decodeJson = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
 const encodeSessionKey = Schema.encodeSync(
@@ -139,13 +140,25 @@ const NOTHING_SENT =
 const OUTCOME_UNKNOWN =
   "The call was not replayed and may still have run there. Retry a read once. Reconcile a send or launch with the linked environment. If it confirms the operation did not run, retry with the same operation key. If the outcome remains unknown, tell the user.";
 
-const transportFailure = (message: string) =>
-  new OrchestratorMcpFailure({ code: "orchestration_error", message });
+// Failures where the call never got a usable answer from the peer: offline, asleep, timed out.
+const transportFailures = new WeakSet<object>();
+const transportFailure = (
+  message: string,
+  details?: Pick<OrchestratorMcpFailure, "deliveryDisposition">,
+) => {
+  const failure = new OrchestratorMcpFailure({ code: "orchestration_error", message, ...details });
+  transportFailures.add(failure);
+  return failure;
+};
+/** Whether `failure` means the peer could not be reached, as opposed to the peer refusing. */
+export const isPeerTransportFailure = (failure: unknown) =>
+  typeof failure === "object" && failure !== null && transportFailures.has(failure);
 /** Shared by live peer calls and the linked-environment eval fixtures. */
 export const peerTransportFailures = {
   unreachable: (detail: string) =>
     transportFailure(
       `${detail} It may be offline or asleep, or its address may have changed, and the call did not run there. Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.`,
+      { deliveryDisposition: "destination_unreachable" },
     ),
   sessionNotStarted: () =>
     transportFailure(

@@ -1,4 +1,5 @@
 import { DISPATCHER_FAILOVER_SYNC_VERSION, DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
+import { THREAD_HISTORY_MIRROR_VERSION } from "@t3tools/contracts/jones/historyMirror";
 import {
   WORKSPACE_FETCH_VERSION,
   WORKSPACE_INSPECTION_VERSION,
@@ -250,6 +251,7 @@ export const make = Effect.gen(function* () {
       workspaceInspectionVersion: WORKSPACE_INSPECTION_VERSION,
       workspaceFetchVersion: WORKSPACE_FETCH_VERSION,
       worktreePublishVersion: WORKTREE_PUBLISH_VERSION,
+      threadHistoryMirrorVersion: THREAD_HISTORY_MIRROR_VERSION,
       repoFreshness: true,
       repoFreshnessHealth: true,
       workQueueMetadata: true,

@@ -249,6 +249,7 @@ import {
   readableDelegatedTaskId,
   threadNotFound,
 } from "./threadAccess.ts";
+import { THREAD_HISTORY_MIRROR_VERSION } from "@t3tools/contracts/jones/historyMirror";
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -3585,6 +3586,7 @@ const make = Effect.gen(function* () {
           workspaceInspectionVersion: WORKSPACE_INSPECTION_VERSION,
           workspaceFetchVersion: WORKSPACE_FETCH_VERSION,
           worktreePublishVersion: WORKTREE_PUBLISH_VERSION,
+          threadHistoryMirrorVersion: THREAD_HISTORY_MIRROR_VERSION,
           structuredWorkflowOutput: true,
           remoteTaskObservationVersion: ObservationSupport.version,
           remoteTaskNamedSettlementVersion: REMOTE_TASK_NAMED_SETTLEMENT_VERSION,

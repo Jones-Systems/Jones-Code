@@ -12,6 +12,15 @@ export function selectedAnswerReplyDraftKey(drafts: Readonly<Record<string, Comp
   });
 }
 
+export function existingAnswerReplyDraftBinding(
+  drafts: Readonly<Record<string, ComposerDraft>>,
+  binding: AnswerReply,
+): AnswerReply {
+  if (drafts[answerReplyDraftKey(binding)]) return binding;
+  const reviewKey = answerReplyDraftKey({ ...binding, matchingVariant: "tabs" });
+  return drafts[reviewKey]?.orchestratorAnswerReply?.binding ?? binding;
+}
+
 /** Switch editor ownership without moving text or attachments between drafts. */
 export function selectAnswerReplyDraft(
   binding: AnswerReply | null,

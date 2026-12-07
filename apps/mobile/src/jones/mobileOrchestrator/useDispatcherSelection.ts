@@ -12,6 +12,7 @@ import {
   type EnvironmentId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { editDispatcherFailoverOrder } from "@t3tools/shared/dispatcherFailoverOrder";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react-native";
 import { useRef, useState } from "react";
@@ -57,9 +58,12 @@ export function useDispatcherSelection(
       optimistic: false,
       transform: (current) => ({
         ...(legacy ? { mobileOrchestratorTarget: ref } : {}),
-        failoverEnvironmentIds: [
-          ...new Set([ref.environmentId, ...(current.failoverEnvironmentIds ?? order)]),
-        ],
+        dispatcherFailoverOrder: editDispatcherFailoverOrder(current.dispatcherFailoverOrder, [
+          ref.environmentId,
+          ...(current.dispatcherFailoverOrder?.environmentIds ?? order).filter(
+            (id) => id !== ref.environmentId,
+          ),
+        ]),
       }),
     });
     if (result._tag !== "Success") {
@@ -226,7 +230,12 @@ export function useDispatcherSelection(
       run(async () => {
         const result = await savePreferences({
           optimistic: false,
-          transform: () => ({ failoverEnvironmentIds: ids }),
+          transform: (current) => ({
+            dispatcherFailoverOrder: editDispatcherFailoverOrder(
+              current.dispatcherFailoverOrder,
+              ids,
+            ),
+          }),
         });
         if (result._tag !== "Success") setError(gt`Could not save the dispatcher failover order.`);
       }),

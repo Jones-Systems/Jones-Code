@@ -7,12 +7,15 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   DISPATCHER_SLOT_VERSION,
+  DISPATCHER_FAILOVER_SYNC_VERSION,
   type EnvironmentId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { dispatcherHostReadiness } from "@t3tools/shared/dispatcherFailoverOrder";
 import { AsyncResult } from "effect/reactivity";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { environmentCatalog } from "../../connection/catalog";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { readEnvironment, useEnvironments } from "../../state/environments";
@@ -27,6 +30,9 @@ const subscribe = createEnvironmentRpcSubscriptionAtomFamily(connectionAtomRunti
 });
 const subscriptions = environmentAtomList("web-dispatcher-slots", (environmentId) =>
   subscribe({ environmentId, input: {} }),
+);
+const syncGenerations = environmentAtomList("web-dispatcher-sync-generations", (environmentId) =>
+  environmentCatalog.sessionGenerationAtom(environmentId),
 );
 const rotate = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "web:rotate-dispatcher",
@@ -43,27 +49,55 @@ export function useDispatcherHosts(onlyEnvironment?: EnvironmentId | null) {
   const operable = useEnvironmentsWithScope(environments, AuthOrchestrationOperateScope);
   const subscribed = environments
     .filter(
-      ({ environmentId, connection, serverConfig }) =>
+      ({ environmentId, connection, serverConfig, entry }) =>
+        entry.enabled &&
         connection.phase === "connected" &&
         serverConfig?.environment.capabilities.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION &&
         readable.has(environmentId),
     )
     .map(({ environmentId }) => environmentId);
+  const syncIds = environments
+    .filter(
+      ({ environmentId, entry, connection, serverConfig }) =>
+        entry.enabled &&
+        connection.phase === "connected" &&
+        readable.has(environmentId) &&
+        serverConfig?.environment.capabilities.dispatcherFailoverSyncVersion ===
+          DISPATCHER_FAILOVER_SYNC_VERSION,
+    )
+    .map(({ environmentId }) => environmentId);
+  const generations = useAtomValue(syncGenerations(environmentIdsKey(syncIds)));
+  const generationById = new Map(syncIds.map((id, index) => [id, generations[index]]));
   const slots = useAtomValue(subscriptions(environmentIdsKey(subscribed)));
   const byId = new Map(subscribed.map((id, index) => [id, slots[index]]));
   const hosts: readonly DispatcherHost[] = environments.map(
-    ({ environmentId, displayLabel, connection, serverConfig }) => {
+    ({ environmentId, displayLabel, connection, serverConfig, entry }) => {
       const state = byId.get(environmentId);
+      const slot =
+        state && AsyncResult.isSuccess(state) && !state.waiting ? state.value : undefined;
+      const canRotate = operable.has(environmentId);
       return {
         environmentId,
         label: displayLabel,
         available: byId.has(environmentId),
-        canRotate: operable.has(environmentId),
+        canRotate,
+        syncGeneration: generationById.get(environmentId),
+        readiness: dispatcherHostReadiness({
+          isEnabled: entry.enabled,
+          connected: connection.phase === "connected",
+          canRead: readable.has(environmentId),
+          canOperate: canRotate,
+          supported: serverConfig
+            ? serverConfig.environment.capabilities.dispatcherSlotVersion ===
+              DISPATCHER_SLOT_VERSION
+            : undefined,
+          slot,
+        }),
         pending:
           connection.phase === "connected" &&
           (!serverConfig ||
             (state !== undefined && (AsyncResult.isInitial(state) || state.waiting))),
-        slot: state && AsyncResult.isSuccess(state) && !state.waiting ? state.value : undefined,
+        slot,
       };
     },
   );

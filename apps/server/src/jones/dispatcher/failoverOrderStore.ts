@@ -1,4 +1,5 @@
 import { DispatcherFailoverOrder, DispatcherSlotError } from "@t3tools/contracts";
+import { mergeDispatcherFailoverOrder } from "@t3tools/shared/dispatcherFailoverOrder";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -40,6 +41,16 @@ export const writeFailoverOrder = Effect.fn("DispatcherFailoverOrderStore.write"
       `;
       const current = yield* readFailoverOrder();
       if (!current) return yield* new DispatcherSlotError({ code: "storage_unavailable" });
+      // The upsert acquires the SQLite writer lock before this read. Use the
+      // same Date.parse and canonical JSON ordering as reconnecting clients.
+      if (mergeDispatcherFailoverOrder(current, [order]) === order) {
+        yield* sql`
+          UPDATE jones_dispatcher_failover_order
+          SET environment_ids_json = ${environmentIdsJson}, updated_at = ${order.updatedAt}
+          WHERE slot_id = 'primary'
+        `;
+        return order;
+      }
       return current;
     }),
   );

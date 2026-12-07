@@ -59,8 +59,11 @@ import { useEnvironmentsWithScope } from "../../state/session";
 import { startOpeningEnvironmentThread, threadFamilies } from "../../state/threads";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
 import { useWorkspaceState } from "../../state/workspace";
-import { answerNoticeKey } from "./answerNotices";
-import { selectAnswerReplyDraft, selectedAnswerReplyDraftKey } from "./answerReplyDrafts";
+import {
+  existingAnswerReplyDraftBinding,
+  selectAnswerReplyDraft,
+  selectedAnswerReplyDraftKey,
+} from "./answerReplyDrafts";
 import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
 import { restingFooterClearance } from "./composeLayout";
 import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./directThreadNavigation";
@@ -69,6 +72,7 @@ import {
   type NewDispatcherSettings,
 } from "./NewDispatcherProjectPicker";
 import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
+import { DispatcherFailoverHosts, type FailoverHostRow } from "./DispatcherFailoverHosts";
 import { useDispatcherSlots } from "./dispatcherSync";
 import { useDispatcherSelection } from "./useDispatcherSelection";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -76,6 +80,11 @@ import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
 import { OrchestratorComposer } from "./OrchestratorComposer";
 import { OrchestratorHiddenShelf } from "./OrchestratorHiddenShelf";
 import { OrchestratorSwipeRow } from "./OrchestratorSwipeRow";
+import {
+  OrchestratorTabSwipeExclusion,
+  OrchestratorTabSwipeSurface,
+} from "./OrchestratorTabSwipeSurface";
+import type { OrchestratorTab } from "./orchestratorTabSwipe";
 import {
   finishedAt,
   isOrchestratorConversation,
@@ -85,7 +94,6 @@ import {
 } from "./queues";
 import { orchestratorViewAtom, useOrchestratorQueues } from "./useOrchestratorQueues";
 import { useOrchestratorAnswers } from "./useOrchestratorAnswers";
-import type { OrchestratorMatchingVariant } from "./requestIdentity";
 
 const threadKey = (thread: EnvironmentThreadShell) =>
   scopedThreadKey(thread.environmentId, thread.id);
@@ -109,7 +117,6 @@ export function MobileOrchestratorScreen() {
   const preferences = useAtomValue(mobilePreferencesAtom);
   const [picker, setPicker] = useState<"threads" | "new" | null>(null);
   const [openedDraftKey, setOpenedDraftKey] = useState<string | null>(null);
-  const [reviewVariant, setReviewVariant] = useState<OrchestratorMatchingVariant | null>(null);
   const [focusRequest, setFocusRequest] = useState<{ readonly draftKey: string } | null>(null);
   const drafts = useAtomValue(composerDraftsAtom);
   const draftsLoaded = useAtomValue(composerDraftsLoadedAtom);
@@ -140,10 +147,6 @@ export function MobileOrchestratorScreen() {
     savedConnectionsById[id]?.environmentLabel ??
     id;
   const replyDraftKey = selectedAnswerReplyDraftKey(drafts);
-  const activeReply = replyDraftKey
-    ? drafts[replyDraftKey]?.orchestratorAnswerReply?.binding
-    : undefined;
-  const matchingVariant = reviewVariant ?? activeReply?.matchingVariant ?? "inline";
   const openedKey = replyDraftKey ?? openedDraftKey;
   const target = openedKey === null ? savedTarget : readOrchestratorDraftKey(openedKey);
   const targetRef = target
@@ -184,9 +187,9 @@ export function MobileOrchestratorScreen() {
     setFocusRequest(null);
     setPicker(null);
   });
-  function openReply(reply: AnswerReply) {
+  function openReply(answer: AnswerReply) {
+    const reply = existingAnswerReplyDraftBinding(drafts, answer);
     selectAnswerReplyDraft(reply);
-    setReviewVariant(reply.matchingVariant ?? "inline");
     const key = orchestratorDraftKey(reply);
     setOpenedDraftKey(savedTarget && orchestratorDraftKey(savedTarget) === key ? null : key);
     setFocusRequest({ draftKey: answerReplyDraftKey(reply) });
@@ -195,21 +198,6 @@ export function MobileOrchestratorScreen() {
     selectAnswerReplyDraft(null, removeEmptyReply);
     setOpenedDraftKey(savedTarget && orchestratorDraftKey(savedTarget) === key ? null : key);
     setFocusRequest(focus ? { draftKey: key } : null);
-  }
-  function changeReviewVariant() {
-    const next = matchingVariant === "inline" ? "tabs" : "inline";
-    setReviewVariant(next);
-    if (activeReply) {
-      const { matchingVariant: _previous, ...reply } = activeReply;
-      const nextReply: AnswerReply = next === "tabs" ? { ...reply, matchingVariant: next } : reply;
-      const nextKey = answerReplyDraftKey(nextReply);
-      if (drafts[nextKey]) {
-        selectAnswerReplyDraft(nextReply);
-        setFocusRequest(null);
-      } else {
-        openOrdinaryDraft(draftKey);
-      }
-    }
   }
   const connectedForCreation = new Set(
     environments
@@ -346,8 +334,19 @@ export function MobileOrchestratorScreen() {
     );
   };
 
+  const selectTab = (next: OrchestratorTab) => {
+    if (next === view) return;
+    Keyboard.dismiss();
+    setView(next);
+  };
+
   return (
-    <View className="flex-1 bg-screen">
+    <OrchestratorTabSwipeSurface
+      className="flex-1 bg-screen"
+      enabled={tabActive && screenFocused && picker === null}
+      tab={view}
+      onSelect={selectTab}
+    >
       {Platform.OS === "android" ? <AppBar embedded title={gt`Orchestrator`} /> : null}
       {/* Hidden, not unmounted: the draft editor and a running dictation outlive a queue visit. */}
       <View className={view === "compose" ? "flex-1" : "hidden"}>
@@ -355,12 +354,30 @@ export function MobileOrchestratorScreen() {
           key={draftKey}
           thread={routingThread}
           savedTarget={targetRef}
+          dispatcherSlotRequest={
+            openedKey === null &&
+            targetRef !== null &&
+            dispatcher.hosts.some(
+              (host) =>
+                host.environmentId === targetRef.environmentId &&
+                host.slot?.binding?.threadId === targetRef.threadId,
+            )
+          }
           setupMessage={setupMessage}
           hidden={!composerVisible}
           keepStatusMounted={composerActive && directThreadOpen}
           answerReplyDraftKey={replyDraftKey}
-          matchingVariant={matchingVariant}
-          canReadOriginal={targetRef !== null && readable.has(targetRef.environmentId)}
+          answers={answers.notices}
+          renderAnswer={(answer) => (
+            <OrchestratorAnswerNotice
+              answer={answer}
+              canReadOriginal={readable.has(EnvironmentId.make(answer.environmentId))}
+              composerVisible={composerVisible}
+              replyEnabled={draftsLoaded}
+              onReply={openReply}
+              onDismiss={() => answers.dismiss(answer)}
+            />
+          )}
           recoveryTargets={recoveryTargets}
           rotationPending={selection.pendingStage !== null}
           rotationBusy={selection.saving}
@@ -374,6 +391,7 @@ export function MobileOrchestratorScreen() {
           onOpenOrdinaryDraft={() => openOrdinaryDraft(draftKey, true)}
           coveredHeight={footerHeight}
           environmentLabel={targetRef ? dispatcherHostLabel(targetRef.environmentId) : undefined}
+          dispatcherHostLabel={dispatcherHostLabel}
           onAddEnvironment={
             canAddEnvironment ? () => navigation.navigate("ConnectionsNew") : undefined
           }
@@ -397,21 +415,6 @@ export function MobileOrchestratorScreen() {
             ) : undefined
           }
         >
-          {Platform.OS === "ios" ? (
-            <MatchingReviewToggle variant={matchingVariant} onToggle={changeReviewVariant} />
-          ) : null}
-          {answers.notices.map((answer) => (
-            <OrchestratorAnswerNotice
-              key={answerNoticeKey(answer)}
-              answer={answer}
-              variant={matchingVariant}
-              canReadOriginal={readable.has(EnvironmentId.make(answer.environmentId))}
-              composerVisible={composerVisible}
-              replyEnabled={draftsLoaded}
-              onReply={openReply}
-              onDismiss={() => answers.dismiss(answer)}
-            />
-          ))}
           {!targetRef &&
           setupHost &&
           !selection.pendingStage &&
@@ -498,7 +501,9 @@ export function MobileOrchestratorScreen() {
                 </Text>
               </View>
               {incompleteQueues ? (
-                <Notice message={gt`Some environments are offline or still syncing.`} />
+                <OrchestratorTabSwipeExclusion>
+                  <Notice message={gt`Some environments are offline or still syncing.`} />
+                </OrchestratorTabSwipeExclusion>
               ) : null}
               <SwipeableScrollGateProvider enabled={swipeEnabled}>
                 {queues[view].visible.length === 0 && queues[view].hidden.length === 0 ? (
@@ -514,22 +519,24 @@ export function MobileOrchestratorScreen() {
                     }
                   />
                 ) : queues[view].visible.length > 0 ? (
-                  <View>
+                  <OrchestratorTabSwipeExclusion>
                     {queues[view].visible.map((thread, index) =>
                       renderQueueRow(view, thread, false, index),
                     )}
-                  </View>
+                  </OrchestratorTabSwipeExclusion>
                 ) : null}
                 {queues[view].hidden.length > 0 ? (
-                  <OrchestratorHiddenShelf
-                    key={view}
-                    count={queues[view].hidden.length}
-                    renderRows={() =>
-                      queues[view].hidden.map((thread, index) =>
-                        renderQueueRow(view, thread, true, index),
-                      )
-                    }
-                  />
+                  <OrchestratorTabSwipeExclusion>
+                    <OrchestratorHiddenShelf
+                      key={view}
+                      count={queues[view].hidden.length}
+                      renderRows={() =>
+                        queues[view].hidden.map((thread, index) =>
+                          renderQueueRow(view, thread, true, index),
+                        )
+                      }
+                    />
+                  </OrchestratorTabSwipeExclusion>
                 ) : null}
               </SwipeableScrollGateProvider>
             </View>
@@ -547,7 +554,7 @@ export function MobileOrchestratorScreen() {
           }),
         }}
       >
-        <SegmentedControl<"compose" | "done" | "input">
+        <SegmentedControl<OrchestratorTab>
           role="tab"
           variant="card"
           selected={view}
@@ -556,11 +563,7 @@ export function MobileOrchestratorScreen() {
             { value: "compose", label: gt`Composer` },
             { value: "input", label: gt`Input ${{ count: queues.input.visible.length }}` },
           ]}
-          onSelect={(next) => {
-            if (next === view) return;
-            Keyboard.dismiss();
-            setView(next);
-          }}
+          onSelect={selectTab}
         />
       </View>
       {picker ? (
@@ -576,11 +579,18 @@ export function MobileOrchestratorScreen() {
           pendingStage={selection.pendingStage}
           createEnvironments={connectedForCreation}
           preferredEnvironment={targetRef?.environmentId ?? dispatcher.setupEnvironmentId}
-          failoverHosts={dispatcher.order.flatMap((id) =>
-            environments.some((item) => item.environmentId === id)
-              ? [{ id, label: dispatcherHostLabel(id) }]
-              : [],
-          )}
+          failoverHosts={dispatcher.order.map((id) => {
+            const host = dispatcher.hosts.find((item) => item.environmentId === id);
+            return {
+              id,
+              label: dispatcherHostLabel(id),
+              readiness: host?.readiness ?? "not_connected",
+            };
+          })}
+          onConnectHost={(id) => {
+            setPicker(null);
+            navigation.navigate("ConnectionsNew", { routeFor: id });
+          }}
           onOrderChange={(ids) => void selection.setHostOrder(ids)}
           onNew={() => {
             selection.clearError();
@@ -594,7 +604,7 @@ export function MobileOrchestratorScreen() {
           }
         />
       ) : null}
-    </View>
+    </OrchestratorTabSwipeSurface>
   );
 }
 
@@ -603,30 +613,6 @@ const STATUS_TEXT = {
   input: "text-adaptive-sky-600-400",
   issue: "text-warning-foreground",
 } as const;
-
-function MatchingReviewToggle(props: {
-  readonly variant: OrchestratorMatchingVariant;
-  readonly onToggle: () => void;
-}) {
-  const gt = useGT();
-  const afterEditorFlush = use(OrchestratorDraftSwitchContext);
-  return (
-    <View className="items-start">
-      <Button
-        label={props.variant === "inline" ? gt`S2 review · Version A` : gt`S2 review · Version B`}
-        accessibilityHint={
-          props.variant === "inline" ? gt`Switch to Version B` : gt`Switch to Version A`
-        }
-        size="compact"
-        tone="text"
-        onPress={() => {
-          if (afterEditorFlush) afterEditorFlush(props.onToggle);
-          else props.onToggle();
-        }}
-      />
-    </View>
-  );
-}
 
 function BackToSavedDispatcher(props: { readonly onPress: () => void }) {
   const gt = useGT();
@@ -743,7 +729,8 @@ function RoutingThreadPicker(props: {
   readonly onBack: () => void;
   readonly onCreate: (project: EnvironmentProject, settings: NewDispatcherSettings) => void;
   readonly onRetrySelection: () => void;
-  readonly failoverHosts: readonly { readonly id: EnvironmentIdType; readonly label: string }[];
+  readonly failoverHosts: readonly FailoverHostRow[];
+  readonly onConnectHost: (id: EnvironmentIdType) => void;
   readonly onOrderChange: (ids: readonly EnvironmentIdType[]) => void;
   readonly saving: boolean;
   readonly error: string | null;
@@ -799,7 +786,11 @@ function RoutingThreadPicker(props: {
                   />
                 </View>
               </View>
-              {!props.creating && props.failoverHosts.length > 1 ? (
+              {!props.creating &&
+              (props.failoverHosts.length > 1 ||
+                props.failoverHosts.some(
+                  ({ readiness }) => readiness !== "ready" && readiness !== "routing",
+                )) ? (
                 <Button
                   label={showOrder ? gt`Choose dispatcher` : gt`Failover order`}
                   size="compact"
@@ -840,31 +831,12 @@ function RoutingThreadPicker(props: {
                 onCreate={props.onCreate}
               />
             ) : showOrder ? (
-              <ScreenScrollView className="flex-1 px-4">
-                {props.failoverHosts.map(({ id, label }, index) => (
-                  <View
-                    key={id}
-                    className="min-h-[44px] flex-row items-center justify-between gap-3 border-b border-divider"
-                  >
-                    <Text className="flex-1 text-foreground">{label}</Text>
-                    {index === 0 ? (
-                      <Text className="text-foreground-muted">{gt`Primary`}</Text>
-                    ) : (
-                      <Button
-                        label={gt`Move ${{ environment: label }} up`}
-                        size="compact"
-                        disabled={props.saving}
-                        onPress={() => {
-                          const next = props.failoverHosts.map((host) => host.id);
-                          next.splice(index, 1);
-                          next.splice(index - 1, 0, id);
-                          props.onOrderChange(next);
-                        }}
-                      />
-                    )}
-                  </View>
-                ))}
-              </ScreenScrollView>
+              <DispatcherFailoverHosts
+                hosts={props.failoverHosts}
+                saving={props.saving}
+                onConnect={props.onConnectHost}
+                onOrderChange={props.onOrderChange}
+              />
             ) : (
               // oxlint-disable-next-line t3code/require-registered-list-scroll -- The picker is a standalone page sheet.
               <LegendList

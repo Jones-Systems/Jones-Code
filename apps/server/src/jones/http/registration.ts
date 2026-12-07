@@ -23,6 +23,7 @@ import { makeRuntimeReader } from "../../tokenAccounting/RuntimeReader.ts";
 import * as WorkspaceSnapshot from "../workspaceInspection/snapshotHttp.ts";
 import * as WorkspaceInspection from "../workspaceInspection/WorkspaceInspection.ts";
 import * as WorktreePublishRegistration from "../worktreePublish/registration.ts";
+import * as HistoryMirrorHttp from "../historyMirror/http.ts";
 
 const workspaceSnapshotRouteLayer = WorkspaceSnapshot.routeLayer.pipe(
   Layer.provide(WorkspaceInspection.layer),
@@ -34,6 +35,7 @@ export const provideConversationAndVoiceReview = <A, E, R>(api: Layer.Layer<A, E
     Layer.provide(WorktreePublishRegistration.routeLayer),
     Layer.provide(WorktreePublishRegistration.reconcileLayer),
     Layer.provide(workspaceSnapshotRouteLayer),
+    Layer.provide(HistoryMirrorHttp.routeLayer),
     Layer.provide(PersonalWorkstreamsBearerHttp.layer.pipe(Layer.provide(AgentWorkstreams.layer))),
     Layer.provide(voiceReviewResponseHeadersLayer),
     Layer.provide(settlementOriginsHttpApiLayer.pipe(Layer.provide(SettlementOrigins.layer))),

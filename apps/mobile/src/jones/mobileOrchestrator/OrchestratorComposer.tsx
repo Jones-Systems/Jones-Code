@@ -6,6 +6,7 @@ import {
   CommandId,
   MessageId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
+  type EnvironmentId,
   type ModelSelection,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -30,6 +31,7 @@ import {
 } from "../../components/ComposerToolbar";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { confirm } from "../../components/ui/Dialog";
 import { FilePreviewModal, type FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import { Notice } from "../../components/ui/Notice";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
@@ -69,7 +71,7 @@ import {
   threadComposerErrorsAtom,
 } from "../../state/thread-composer-error";
 import { environmentThreadShells } from "../../state/threads";
-import { threadOutboxManager } from "../../state/thread-outbox";
+import { enqueueThreadOutboxMessage, threadOutboxManager } from "../../state/thread-outbox";
 import {
   clearComposerDraft,
   composerDraftsLoadedAtom,
@@ -100,9 +102,13 @@ import { clarificationReplyKey } from "./clarificationReply";
 import { dismissClarificationReply } from "./clarificationReplyStore";
 import { queuedThreadDeliveryStatus } from "../threadConfiguration/outboxDelivery";
 import type { DispatcherRecoveryTarget } from "./dispatcherFailure";
+import type { AnswerNotice } from "./answerNotices";
 import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
-import { DispatcherReceipt } from "./DispatcherReceipt";
-import type { OrchestratorMatchingVariant } from "./requestIdentity";
+import {
+  SwipeableScrollGateProvider,
+  useSwipeableScrollGate,
+} from "../../features/home/thread-swipe-actions";
+import { readObservedDispatcherSlot } from "./dispatcherSync";
 import {
   ORCHESTRATOR_DIRECT_THREAD_ROUTE,
   OrchestratorThreadLinkContext,
@@ -122,6 +128,7 @@ import {
 import { editSavedOrchestratorRequest, storeOrchestratorRequest } from "./draftSubmission";
 import { OrchestratorClarificationSheet } from "./OrchestratorClarificationSheet";
 import { OrchestratorRecoveryNotice } from "./OrchestratorRecoveryNotice";
+import { OrchestratorTabSwipeExclusion } from "./OrchestratorTabSwipeSurface";
 import { attachOrchestratorPastedImages } from "./pastedImages";
 import { isUnknownOrchestratorDelivery } from "./requestRecovery";
 import { useDispatcherClarification } from "./useDispatcherClarification";
@@ -135,8 +142,10 @@ function dismissComposerKeyboard(editor: ComposerEditorHandle | null) {
 export function OrchestratorComposer(props: {
   readonly thread: EnvironmentThreadShell | undefined;
   readonly savedTarget: ScopedThreadRef | null;
+  readonly dispatcherSlotRequest?: boolean;
   readonly onChooseThread: () => void;
   readonly environmentLabel: string | undefined;
+  readonly dispatcherHostLabel?: (id: EnvironmentId) => string;
   readonly setupMessage: string | null;
   readonly onCreateChat: (() => void) | undefined;
   readonly onAddEnvironment: (() => void) | undefined;
@@ -146,8 +155,8 @@ export function OrchestratorComposer(props: {
   /** Height of the screen's rows under this layout; the keyboard covers them with the options. */
   readonly coveredHeight: number;
   readonly answerReplyDraftKey?: string | undefined;
-  readonly canReadOriginal?: boolean;
-  readonly matchingVariant?: OrchestratorMatchingVariant;
+  readonly answers?: readonly AnswerNotice[];
+  readonly renderAnswer?: (answer: AnswerNotice) => ReactNode;
   readonly recoveryTargets?: readonly DispatcherRecoveryTarget[];
   readonly rotationPending?: boolean;
   readonly rotationBusy?: boolean;
@@ -275,7 +284,9 @@ export function OrchestratorComposer(props: {
   const promptTraits = getPromptControlledTraits(descriptors, text);
   const inFlight = useRef(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [lastSubmitted, setLastSubmitted] = useState<MessageId | null>(null);
+  const [lastSubmitted, setLastSubmitted] = useState<
+    (ScopedThreadRef & { readonly messageId: MessageId }) | null
+  >(null);
   const [dismissedNotices, setDismissedNotices] = useState<ReadonlySet<string>>(() => new Set());
   const threadKey = props.savedTarget
     ? scopedThreadKey(props.savedTarget.environmentId, props.savedTarget.threadId)
@@ -317,6 +328,14 @@ export function OrchestratorComposer(props: {
     selection,
   });
   const blockedReason = dispatcherRef && waitReason ? messages(waitReason) : null;
+  const fallbackAvailable =
+    waitReason === null &&
+    props.recoveryTargets?.some(
+      ({ environmentId, threadId, slot }) =>
+        environmentId === dispatcherRef?.environmentId &&
+        threadId === dispatcherRef.threadId &&
+        (slot?.status === "ready" || slot?.status === "routing"),
+    );
   const limitedRouting = target && config && !config.environment.capabilities?.workstreamsPersonal;
   const uploadStates = useAtomValue(composerAttachmentUploadsAtom);
   const stripAttachments = composerStripAttachments(attachments, (attachment) =>
@@ -402,6 +421,11 @@ export function OrchestratorComposer(props: {
       text: request,
       attachments: snapshot.attachments,
       fromOrchestrator: true,
+      ...(props.dispatcherSlotRequest &&
+      key === dispatcherDraftKey &&
+      !snapshot.orchestratorAnswerReply
+        ? { dispatcherSlotRequest: true }
+        : {}),
       ...(options.modelSelection ? { modelSelection: options.modelSelection } : {}),
       modelSelectionExplicit: options.modelSelection !== undefined,
       ...(options.runtimeMode ? { runtimeMode: options.runtimeMode } : {}),
@@ -417,7 +441,7 @@ export function OrchestratorComposer(props: {
     } else if (deliveryError?.messageId == null) {
       clearThreadComposerError(key);
     }
-    setLastSubmitted(messageId);
+    setLastSubmitted({ ...dispatcherRef, messageId });
   };
   const send = async () => {
     if (inFlight.current || draftBlocked || voice.blocksSubmission || !canQueue) return;
@@ -429,6 +453,67 @@ export function OrchestratorComposer(props: {
       },
       gt`Could not save the message. Your draft is still here.`,
     );
+  };
+  const startOnFallback = (blocked: {
+    readonly requestId: string;
+    readonly messageId: MessageId;
+    readonly text: string;
+    readonly target: ScopedThreadRef;
+  }) => {
+    if (!dispatcherRef || waitReason !== null || inFlight.current) return;
+    const { environmentId, threadId } = dispatcherRef;
+    const label = props.environmentLabel ?? environmentId;
+    const startLabel = gt`Start on ${{ fallback: label }} instead`;
+    confirm({
+      title: startLabel,
+      message: gt`Start a fresh thread on ${{ fallback: label }} using the original request. Attachments stay with the original message.`,
+      confirmText: startLabel,
+      onConfirm: () =>
+        void runComposerAction(
+          async () => {
+            const slot = readObservedDispatcherSlot(environmentId);
+            if (
+              !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+              slot?.binding?.threadId !== threadId ||
+              (slot.status !== "ready" && slot.status !== "routing")
+            ) {
+              setFeedback(
+                gt`The fallback dispatcher is unavailable. Try again when it reconnects.`,
+              );
+              return;
+            }
+            const metadata = makeQueuedMessageMetadata();
+            const instructions =
+              `Start a new independent thread on this Dispatcher’s environment (${JSON.stringify(environmentId)}). ` +
+              `The original request ${JSON.stringify(blocked.requestId)} (message ${JSON.stringify(blocked.messageId)} in this Dispatcher thread) was blocked before send to ${JSON.stringify(blocked.target)}. ` +
+              "Leave the original target untouched. Attachments stay on the original message.";
+            const withOriginalText = orchestratorRequest(
+              `${instructions}\n\nOriginal request:\n${blocked.text}`,
+              metadata.commandId,
+            );
+            const text =
+              blocked.text.trim() && withOriginalText.length <= PROVIDER_SEND_TURN_MAX_INPUT_CHARS
+                ? withOriginalText
+                : orchestratorRequest(
+                    `${instructions} Read the original user message in this Dispatcher thread for the full request.`,
+                    metadata.commandId,
+                  );
+            const messageId = MessageId.make(metadata.messageId);
+            await enqueueThreadOutboxMessage({
+              ...dispatcherRef,
+              messageId,
+              commandId: CommandId.make(metadata.commandId),
+              text,
+              fromOrchestrator: true,
+              attachments: [],
+              dispatchMode: "queue",
+              createdAt: metadata.createdAt,
+            });
+            setLastSubmitted({ ...dispatcherRef, messageId });
+          },
+          gt`Could not save the new request.`,
+        ),
+    });
   };
   const nativeImageSubmit = useSubmitAfterNativeImages({
     draftKey,
@@ -453,6 +538,12 @@ export function OrchestratorComposer(props: {
   ) : pending.length > unknown.length ? (
     <Notice message={gt`Waiting to reach the dispatcher.`} />
   ) : null;
+  const latestSubmitted =
+    lastSubmitted &&
+    lastSubmitted.environmentId === dispatcherRef?.environmentId &&
+    lastSubmitted.threadId === dispatcherRef?.threadId
+      ? lastSubmitted.messageId
+      : null;
   const quickOptions = selection && optionsKey ? descriptors.filter(isQuickModelOption) : [];
   const recoveryBlocked = saving || draftBlocked || voice.blocksSubmission || pendingImageCount > 0;
   const dismissNotice = (key: string) =>
@@ -475,7 +566,7 @@ export function OrchestratorComposer(props: {
             afterEditorFlush={afterEditorFlush}
             onDismissKeyboard={showHideKeyboard ? dismissKeyboard : undefined}
           >
-            <View className="w-full max-w-[720px] gap-3 self-center px-4 py-3">
+            <OrchestratorTabSwipeExclusion className="w-full max-w-[720px] gap-3 self-center px-4 py-3">
               {props.leading}
               <View className="flex-row items-center gap-2">
                 <View className="min-w-0 flex-1 gap-2">
@@ -563,7 +654,22 @@ export function OrchestratorComposer(props: {
               ) : null}
               {props.children}
               <DispatcherFailureRecovery
+                answers={props.answers}
+                renderAnswer={props.renderAnswer}
                 composerVisible={!props.hidden}
+                receipt={
+                  target
+                    ? {
+                        thread: target,
+                        latestSubmitted,
+                        composerVisible: !props.hidden,
+                        fallbackLabel: props.environmentLabel,
+                        environmentLabel: props.dispatcherHostLabel,
+                        onStartOnFallback: fallbackAvailable ? startOnFallback : undefined,
+                        onOpenDispatcher: () => openDispatcher(dispatcherRef),
+                      }
+                    : undefined
+                }
                 recoveryTargets={props.recoveryTargets}
                 rotationPending={props.rotationPending}
                 rotationBusy={props.rotationBusy}
@@ -746,6 +852,11 @@ export function OrchestratorComposer(props: {
                       },
                     ]}
                   >
+                    {message.reroutedFrom ? (
+                      <Text className="text-sm text-foreground-muted">
+                        {gt`Rerouted from ${{ host: props.dispatcherHostLabel?.(message.reroutedFrom.environmentId) ?? message.reroutedFrom.environmentId }}`}
+                      </Text>
+                    ) : null}
                     {message.attachments.length ? (
                       <Text className="text-sm text-foreground-muted">
                         {message.attachments.map(({ name }) => name).join(", ")}
@@ -754,20 +865,10 @@ export function OrchestratorComposer(props: {
                   </OrchestratorRecoveryNotice>
                 );
               })}
-              {target ? (
-                <DispatcherReceipt
-                  thread={target}
-                  latestSubmitted={lastSubmitted}
-                  composerVisible={!props.hidden}
-                  canReadOriginal={props.canReadOriginal !== false}
-                  variant={props.matchingVariant ?? "inline"}
-                  onOpenDispatcher={() => openDispatcher(dispatcherRef)}
-                />
-              ) : null}
-            </View>
+            </OrchestratorTabSwipeExclusion>
           </OrchestratorStatusScroll>
         ) : null}
-        <View className="w-full max-w-[720px] gap-2 self-center px-4 pb-2 pt-2">
+        <OrchestratorTabSwipeExclusion className="w-full max-w-[720px] gap-2 self-center px-4 pb-2 pt-2">
           {notice}
           {answerReply ? (
             <View className="flex-row items-center gap-2 rounded-xl bg-grouped-card px-3 py-2">
@@ -950,12 +1051,12 @@ export function OrchestratorComposer(props: {
               )}
             </OrchestratorDock>
           </ComposerSurface>
-        </View>
+        </OrchestratorTabSwipeExclusion>
       </Animated.View>
       <View onLayout={(event) => setOptionsHeight(event.nativeEvent.layout.height)}>
         {selection && optionsKey && quickOptions.length > 0 ? (
           <View className="w-full max-w-[720px] self-center px-4 pt-1">
-            <View className="rounded-2xl bg-grouped-card">
+            <OrchestratorTabSwipeExclusion className="rounded-2xl bg-grouped-card">
               {quickOptions.map((descriptor) => (
                 <QuickModelOption
                   key={descriptor.id}
@@ -990,7 +1091,7 @@ export function OrchestratorComposer(props: {
                   }}
                 />
               ))}
-            </View>
+            </OrchestratorTabSwipeExclusion>
           </View>
         ) : null}
       </View>
@@ -1076,6 +1177,9 @@ function OrchestratorStatusScroll({
   readonly openThread: ((params: OrchestratorDirectThreadParams) => void) | null;
   readonly afterEditorFlush: (action: () => void) => void;
 }) {
+  const { swipeEnabled, scrollGateHandlers } = useSwipeableScrollGate({
+    onScrollBeginDrag: onDismissKeyboard,
+  });
   return (
     <ScreenScrollView
       className="flex-1 bg-screen"
@@ -1084,12 +1188,15 @@ function OrchestratorStatusScroll({
       keyboardDismissMode="on-drag"
       keyboardShouldPersistTaps="always"
       contentContainerStyle={{ flexGrow: 1 }}
-      onScrollBeginDrag={onDismissKeyboard}
+      scrollEventThrottle={16}
+      {...scrollGateHandlers}
     >
       <Pressable accessible={false} style={{ flexGrow: 1 }} onPress={onDismissKeyboard}>
         <OrchestratorThreadLinkContext value={openThread}>
           <OrchestratorDraftSwitchContext value={afterEditorFlush}>
-            {children}
+            <SwipeableScrollGateProvider enabled={swipeEnabled}>
+              {children}
+            </SwipeableScrollGateProvider>
           </OrchestratorDraftSwitchContext>
         </OrchestratorThreadLinkContext>
       </Pressable>

@@ -316,8 +316,9 @@ const unreachedPort = () =>
  */
 const noOrchestratorPorts: Pick<
   Orchestrator.OrchestratorV2Shape,
-  "remoteSendReceipts" | "followUpCommandOwner"
+  "remoteSendReceipts" | "followUpCommandOwner" | "recoverUsageLimitObligations"
 > = {
+  recoverUsageLimitObligations: Effect.void,
   remoteSendReceipts: {
     available: Effect.succeed(false),
     lookup: unreachedPort,
@@ -1050,6 +1051,18 @@ it.effect("runs any tool that takes a linked environment there", () =>
       expect((yield* Ref.get(seen)).reads).toEqual([
         { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
         { beforePosition: Number.MAX_SAFE_INTEGER, limit: 10, view: "messages" },
+      ]);
+      // An item read names its own page, and `historySource` stays on this side of the link.
+      const itemRead = yield* a.call("thread:laptop-full", "t3_thread_read", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        itemId: "item-synthetic",
+        historySource: "live",
+      });
+      expect(itemRead.isError).toBe(false);
+      // No forwarded newest-page cursor: the box applies its own unbounded item lookup.
+      expect((yield* Ref.get(seen)).reads.slice(2)).toEqual([
+        { beforePosition: Infinity, itemId: "item-synthetic", limit: 10, view: "messages" },
       ]);
 
       // This environment's own id keeps the call here.

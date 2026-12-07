@@ -1,3 +1,4 @@
+import * as HistoryMirrorSignals from "../jones/historyMirror/signals.ts";
 import { peerEnvironmentLinksTable } from "../jones/peerPersistence/table.ts";
 import * as InFlight from "../jones/peerTransport/InFlight.ts";
 import {
@@ -269,6 +270,10 @@ const make = Effect.gen(function* () {
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const isOwnLoopback = yield* LoopbackHost;
+  // Jones: the history mirror catches up when a peer answers and purges when a link ends.
+  const mirrorSignals = yield* Effect.serviceOption(HistoryMirrorSignals.HistoryMirrorSignals);
+  const signalMirror = (signal: HistoryMirrorSignals.HistoryMirrorSignal) =>
+    Option.isSome(mirrorSignals) ? mirrorSignals.value.publish(signal) : Effect.void;
   const enabled = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
     Effect.orElseSucceed(() => false),
@@ -804,6 +809,7 @@ const make = Effect.gen(function* () {
         return { row, token };
       }).pipe(Effect.uninterruptible);
       if (forgotten === undefined) return { removed: false, endedThere: false };
+      yield* signalMirror({ _tag: "unlinked", environmentId });
       const { row, token } = forgotten;
       const endedThere =
         Option.isSome(token) &&
@@ -914,6 +920,9 @@ const make = Effect.gen(function* () {
             `,
       ),
       Effect.asVoid,
+      Effect.tap(() =>
+        outcome.error === null ? signalMirror({ _tag: "reachable", environmentId }) : Effect.void,
+      ),
       Effect.ignoreCause({ log: true }),
     );
 

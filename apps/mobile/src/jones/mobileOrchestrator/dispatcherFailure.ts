@@ -17,7 +17,7 @@ import {
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Schema from "effect/Schema";
 
-import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
+import { DispatcherRerouteOrigin, type QueuedThreadMessage } from "../../state/thread-outbox-model";
 import {
   AnswerReplySchema,
   classifyOrchestratorPreamble,
@@ -40,15 +40,29 @@ const envelopeMetadata = {
   preamble: Schema.optionalKey(Schema.Literals(["full", "short"])),
   answerReply: Schema.optionalKey(AnswerReplySchema),
 };
+const RetainedDispatcherAttention = Schema.Literals([
+  "needs-input",
+  "unconfirmed",
+  "destination_unreachable",
+  "held",
+  "declined",
+  "unknown",
+  "attach-required",
+]);
 const recovery = Schema.Struct({
   ...identity,
   ...envelopeMetadata,
   text: Schema.String,
+  reroutedFrom: Schema.optionalKey(DispatcherRerouteOrigin),
   attachmentIds: Schema.optional(Schema.Array(Schema.String)),
   attachmentNames: Schema.Array(Schema.String),
   // Stored message references are reusable on their owning environment.
   attachments: Schema.optional(Schema.Array(ChatAttachment)),
   runId: Schema.optional(RunId),
+  terminalStatus: Schema.optional(
+    Schema.Literals(["completed", "cancelled", "interrupted", "rolled_back"]),
+  ),
+  attention: Schema.optional(RetainedDispatcherAttention),
   failure: Schema.optional(Schema.Struct({ message: Schema.optional(Schema.String) })),
   routingObserved: Schema.optional(Schema.Literal(true)),
   destinations: Schema.optional(
@@ -108,6 +122,7 @@ export function acceptedDispatcherRequest(message: QueuedThreadMessage): Dispatc
         messageId: message.messageId,
         routingRequestId: request.id,
         text: request.text,
+        ...(message.reroutedFrom ? { reroutedFrom: message.reroutedFrom } : {}),
         ...dispatcherEnvelopeMetadata(message.text),
         attachmentIds: message.attachments.map(
           (attachment) => attachment.uploadedAttachmentId ?? attachment.id,

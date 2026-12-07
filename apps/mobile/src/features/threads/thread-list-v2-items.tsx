@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { settlementRestoreMenuItems } from "../../jones/settlementRestore/menu";
+import { useThreadMarkUnread } from "../../jones/threadSwipeUnread/useThreadMarkUnread";
 import {
   RoutedThreadPill,
   ThreadRowEnvironmentMetadata,
@@ -1142,7 +1143,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     .join(", ");
 
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
-  const markThreadUnread = useAtomCommand(threadEnvironment.markUnread, { reportFailure: false });
+  const { available: canMarkUnread, commit: markThreadUnread } = useThreadMarkUnread({
+    thread,
+    canOperate: props.canOperateThread,
+    preview: props.preview === true,
+  });
   const handleAcknowledgeWoke = useCallback(() => {
     if (props.preview || props.wokeAt === null) return;
     void visitThread({
@@ -1336,7 +1341,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         },
         m,
       ),
-      ...(thread.latestRun?.completedAt != null && threadCanArchive(thread.runtime)
+      ...(canMarkUnread
         ? [{ id: "mark-unread", title: gt`Mark unread`, image: "envelope.badge" }]
         : []),
       ...(canTurnIntoProject
@@ -1352,10 +1357,10 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ],
     [
       canTurnIntoProject,
+      canMarkUnread,
       gt,
       m,
       props.titleRegenerationSupported,
-      thread.latestRun,
       thread.runtime,
       isRegeneratingTitle,
     ],
@@ -1531,12 +1536,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "rename") handleRename();
       if (nativeEvent.event === "regenerate-title") handleRegenerateTitle();
       if (nativeEvent.event === "turn-into-project") void turnThreadIntoProject(thread);
-      if (nativeEvent.event === "mark-unread") {
-        void markThreadUnread({
-          environmentId: thread.environmentId,
-          input: { threadId: thread.id },
-        });
-      }
+      if (nativeEvent.event === "mark-unread") markThreadUnread();
       if (nativeEvent.event === "copy-thread") {
         const target = threadChipCopyTarget(
           { environmentId: thread.environmentId, threadId: thread.id },
@@ -1683,6 +1683,15 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   );
   const canSwipe =
     canOperateThread || (triageOnly && TRIAGE_MENU_ACTION_IDS.has(swipeActions.primary));
+  const canSwipeToMarkUnread = variant === "card" && canMarkUnread && status === "ready";
+  const leadingAction = canSwipeToMarkUnread
+    ? {
+        accessibilityLabel: gt`Mark unread`,
+        icon: "envelope.badge" as const,
+        label: gt({ context: "swipe action that marks a thread unread" })`Unread`,
+        onPress: markThreadUnread,
+      }
+    : undefined;
   const swipeAccessibilityHint = !canSwipe
     ? gt`Opens the thread`
     : secondaryAction === null
@@ -2043,6 +2052,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         enableTrackpadSwipe
         fullSwipeAction="primary"
         fullSwipeWidth={props.fullSwipeWidth ?? windowWidth - 32}
+        leadingAction={leadingAction}
         listAnimatesLayout
         onDelete={handleDelete}
         onSwipeableClose={props.onSwipeableClose}

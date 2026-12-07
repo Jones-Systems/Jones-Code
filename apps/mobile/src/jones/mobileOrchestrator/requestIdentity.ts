@@ -5,8 +5,6 @@ import { mFallback, msg, type M } from "gt-react-native";
 import type { DispatcherRecovery } from "./dispatcherFailure";
 import { readOrchestratorRequest } from "./draft";
 
-export type OrchestratorMatchingVariant = "inline" | "tabs";
-
 type RequestScope = {
   readonly environmentId: string;
   readonly threadId: string;

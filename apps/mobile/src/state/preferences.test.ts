@@ -112,10 +112,13 @@ describe("mobile preferences state", () => {
   );
 
   it.effect(
-    "reloads dispatcher failure records after concurrent serialized preference updates",
+    "reloads validated notice dismissals and dispatcher recoveries after concurrent preference writes",
     () =>
       Effect.gen(function* () {
-        let stored: StoredPreferencesJson | undefined;
+        let stored: StoredPreferencesJson | undefined = {
+          payload: JSON.stringify({ failoverEnvironmentIds: ["laptop", "mini", "mini", " "] }),
+          updatedAt: 1,
+        };
         const unexpected = () => Effect.die("Unexpected cache operation");
         const database = MobileDatabase.of({
           loadCache: unexpected,
@@ -145,6 +148,15 @@ describe("mobile preferences state", () => {
             Effect.provideService(MobileDatabase, database),
             Effect.provideService(MobileSecureStorage, secureStorage),
           );
+        const order = {
+          environmentIds: ["laptop", "mini"],
+          revision: 1,
+          updatedAt: "1970-01-01T00:00:00.000Z",
+        };
+        expect(
+          yield* provideStore(MobilePreferences.MobilePreferencesStore.use((store) => store.load)),
+        ).toEqual({ dispatcherFailoverOrder: order });
+        expect(JSON.parse(stored!.payload)).toEqual({ dispatcherFailoverOrder: order });
         const environmentId = EnvironmentId.make("vps");
         const original = {
           environmentId,
@@ -157,6 +169,12 @@ describe("mobile preferences state", () => {
           attachmentNames: ["snapshot.png"],
           failure: { message: "Queued provider could not start" },
         };
+        const dismissal = {
+          environmentId,
+          threadId: original.threadId,
+          requestId: original.routingRequestId,
+          kind: "failure",
+        } as const;
         const replacement = { environmentId, threadId: ThreadId.make("new-dispatcher") };
         yield* provideStore(
           Effect.gen(function* () {
@@ -170,17 +188,33 @@ describe("mobile preferences state", () => {
                   ],
                 })),
                 store.savePatch({ mobileOrchestratorTarget: replacement }),
+                store.update(() => ({ mobileOrchestratorNoticeDismissals: [dismissal] })),
               ],
               { concurrency: "unbounded" },
             );
           }),
         );
+        stored = {
+          ...stored!,
+          payload: JSON.stringify({
+            ...JSON.parse(stored!.payload),
+            mobileOrchestratorNoticeDismissals: [
+              dismissal,
+              dismissal,
+              { ...dismissal, kind: "finished" },
+              { ...dismissal, requestId: "" },
+              { ...dismissal, environmentId: 0 },
+            ],
+          }),
+        };
         const read = provideStore(
           Effect.flatMap(MobilePreferences.MobilePreferencesStore, (store) => store.load),
         );
         expect(yield* read).toEqual({
+          dispatcherFailoverOrder: order,
           mobileOrchestratorTarget: replacement,
           mobileDispatcherRecoveries: [original],
+          mobileOrchestratorNoticeDismissals: [dismissal],
         });
         yield* provideStore(
           Effect.flatMap(MobilePreferences.MobilePreferencesStore, (store) =>
@@ -188,8 +222,10 @@ describe("mobile preferences state", () => {
           ),
         );
         expect(yield* read).toEqual({
+          dispatcherFailoverOrder: order,
           mobileOrchestratorTarget: replacement,
           mobileDispatcherRecoveries: [],
+          mobileOrchestratorNoticeDismissals: [dismissal],
         });
       }),
   );

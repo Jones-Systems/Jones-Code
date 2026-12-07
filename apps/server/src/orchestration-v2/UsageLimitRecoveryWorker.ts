@@ -43,13 +43,15 @@ export function limitRecoveryCommand(
   )
     return null;
   const identity = `${thread.id}:${thread.latestRunId}:${resetMs}`;
+  const generation =
+    thread.recoveryGeneration === undefined ? "" : `:generation:${thread.recoveryGeneration}`;
   const recovery = thread.limitRecovery;
   if (recovery?.runId !== thread.latestRunId || recovery.resetAt !== thread.usageLimitResetAt) {
     if (nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
     if (!autoResume && (!snooze || resetMs <= nowMs)) return null;
     return {
       type: "thread.metadata.update",
-      commandId: CommandId.make(`limit-arm:${identity}`),
+      commandId: CommandId.make(`limit-arm:${identity}${generation}`),
       threadId: thread.id,
       limitRecovery: {
         runId: thread.latestRunId,
@@ -65,7 +67,7 @@ export function limitRecoveryCommand(
     (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs)
   )
     return null;
-  const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}`;
+  const deliveryIdentity = `${identity}:${recovery.requestId ?? "legacy"}${generation}`;
   return {
     type: "message.dispatch",
     commandId: CommandId.make(`limit-resume:${deliveryIdentity}`),
