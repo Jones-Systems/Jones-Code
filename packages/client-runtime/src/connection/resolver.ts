@@ -140,9 +140,7 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
       return yield* new ConnectionBlockedError({
         reason: "configuration",
         ...translatableDetail(
-          msg("Connection profile {connectionId} is not a bearer connection.", {
-            connectionId: target.connectionId,
-          }),
+          msg`Connection profile ${{ connectionId: target.connectionId }} is not a bearer connection.`,
         ),
       });
     }
@@ -224,9 +222,7 @@ const makeSshBroker = Effect.fn("clientRuntime.connection.broker.makeSsh")(funct
       return yield* new ConnectionBlockedError({
         reason: "configuration",
         ...translatableDetail(
-          msg("Connection profile {connectionId} is not an SSH connection.", {
-            connectionId: target.connectionId,
-          }),
+          msg`Connection profile ${{ connectionId: target.connectionId }} is not an SSH connection.`,
         ),
       });
     }

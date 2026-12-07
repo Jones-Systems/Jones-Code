@@ -178,6 +178,7 @@ export const p1Services = Effect.gen(function* () {
         sql,
         yield* Receipts.CommandReceiptStoreV2,
         yield* Projections.ProjectionStoreV2,
+        p1Scope.environmentId,
       ),
     ),
   };

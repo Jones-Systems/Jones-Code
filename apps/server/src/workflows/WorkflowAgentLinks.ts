@@ -56,7 +56,11 @@ const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "invalid_request";
 
 // The other machine asleep or a dropped route is worth a few more tries before the run pauses.
-const retried = { schedule: Schedule.exponential("2 seconds"), times: 5 };
+const retried = {
+  schedule: Schedule.exponential("2 seconds"),
+  times: 5,
+  while: (error: OrchestratorMcpFailure) => !isFinal(error),
+};
 const decodeSend = Schema.decodeUnknownEffect(OrchestratorMcpThreadSendInput);
 const encodeSend = Schema.encodeEffect(OrchestratorMcpThreadSendInput);
 const structuredOutputCapability = Schema.Struct({
@@ -89,7 +93,7 @@ export const make = Effect.gen(function* () {
         success,
       })
       .pipe(
-        Effect.retry({ ...retried, while: (error) => !isFinal(error) }),
+        Effect.retry(retried),
         Effect.mapError(
           (error) =>
             new WorkflowAgentError({
@@ -513,15 +517,18 @@ export const make = Effect.gen(function* () {
     yield* requireOriginalPairing(route);
     const ended = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
     /** The result a later turn submits, or nothing once the thread has been quiet. */
-    const owed = Effect.fn("WorkflowAgentLinks.owed")(function* (quiet: Duration.Duration) {
+    const owed = Effect.fn("WorkflowAgentLinks.owed")(function* (
+      turnId: string,
+      quiet: Duration.Duration,
+    ) {
       let left = Duration.toMillis(quiet);
       // The newest turn already seen to end without the result, so quiet is not restarted by it.
-      let counted = turn.turnId;
+      let counted = turnId;
       while (true) {
         const piece = Math.min(left, Duration.toMillis(WAIT_PIECE));
         const waited = yield* read(route, "t3_thread_wait", OrchestratorMcpThreadWaitResult, {
           threadId: turn.threadId,
-          runId: turn.turnId,
+          runId: turnId,
           untilOutput: true,
           timeoutMs: piece,
         });
@@ -549,26 +556,28 @@ export const make = Effect.gen(function* () {
         timeoutMs: Duration.toMillis(WAIT_PIECE),
       });
       if (waited.timedOut) continue;
+      // The wait follows restart continuations, so the run it names may be a later one.
+      const turnId = waited.runId ?? turn.turnId;
       const page = yield* read(route, "t3_thread_read", OrchestratorMcpThreadReadResult, {
         threadId: turn.threadId,
         limit: 1,
         runLimit: 50,
       });
-      const status = page.recentRuns.find((run) => run.runId === turn.turnId)?.status;
+      const status = page.recentRuns.find((run) => run.runId === turnId)?.status;
       if (status === undefined) {
         return yield* new WorkflowAgentError({
-          reason: `Thread ${turn.threadId} in ${environment} no longer lists turn ${turn.turnId}.`,
+          reason: `Thread ${turn.threadId} in ${environment} no longer lists turn ${turnId}.`,
         });
       }
       if (status === "completed") {
         const output =
           waited.output !== undefined || options?.quiet === undefined
             ? Option.fromUndefinedOr(waited.output)
-            : yield* owed(options.quiet);
+            : yield* owed(turnId, options.quiet);
         return {
           ending: "completed",
           detail: "",
-          reply: yield* reply(turn, route),
+          reply: yield* reply({ ...turn, turnId }, route),
           ...(Option.isNone(output) ? {} : { output: output.value }),
         };
       }
@@ -588,6 +597,7 @@ export const make = Effect.gen(function* () {
   const interrupt = Effect.fn("WorkflowAgentLinks.interrupt")(function* (
     target: Parameters<Service["interrupt"]>[0],
     environment: string,
+    _options?: Parameters<Service["interrupt"]>[1],
   ) {
     const { threadId, turnId, workflowRunId } = target;
     if (turnId === undefined || workflowRunId === undefined) {
@@ -626,12 +636,22 @@ export const make = Effect.gen(function* () {
       uncertain,
     );
     if (!intent.first) return yield* uncertain;
-    const stopped = yield* write(
+    // The write is never retried, so `once` needs no separate path here.
+    const outcome = yield* write(
       intent,
       "t3_thread_interrupt",
       OrchestratorMcpThreadInterruptResult,
       args,
-    ).pipe(Effect.mapError(() => uncertain));
+    ).pipe(
+      Effect.map((stopped) => ({ stopped })),
+      Effect.catch((error) =>
+        error.code === "thread_not_found" || error.code === "run_not_found"
+          ? Effect.succeed("ended" as const)
+          : Effect.fail(uncertain),
+      ),
+    );
+    if (outcome === "ended") return "ended" as const;
+    const { stopped } = outcome;
     if (stopped.threadId !== threadId || (stopped.runId !== null && stopped.runId !== turnId))
       return yield* uncertain;
     return stopped.status === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);

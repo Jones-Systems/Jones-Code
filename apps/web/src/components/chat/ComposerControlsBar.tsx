@@ -260,7 +260,7 @@ export function ComposerControlsBar(props: {
     <>
       <ComposerControl
         type="button"
-        aria-label={providerSetupInstanceId ? gt("Open provider settings") : undefined}
+        aria-label={providerSetupInstanceId ? gt`Open provider settings` : undefined}
         disabled={!providerSetupInstanceId}
         onClick={() => {
           if (providerSetupInstanceId) {
@@ -271,7 +271,7 @@ export function ComposerControlsBar(props: {
         className="shrink-0"
       >
         <CircleAlertIcon className="size-4" />
-        {providerSetupInstanceId ? gt("Provider unavailable") : gt("No provider available")}
+        {providerSetupInstanceId ? gt`Provider unavailable` : gt`No provider available`}
       </ComposerControl>
       {composerModelPicker}
     </>

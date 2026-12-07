@@ -97,22 +97,19 @@ function FleetControls({
     <>
       {fleet ? (
         <SettingsRow
-          title={gt("Workstream authority")}
-          description={gt("Definition changes are saved here and synced to enrolled environments.")}
+          title={gt`Workstream authority`}
+          description={gt`Definition changes are saved here and synced to enrolled environments.`}
           control={<span className="text-sm">{label(fleet.authorityEnvironmentId)}</span>}
         />
       ) : authorityReady && manage && authorityId !== null ? (
         <SettingsRow
-          title={gt("Use this environment as the Workstream authority")}
+          title={gt`Use this environment as the Workstream authority`}
           description={
             linked.isSuccess
               ? links.length
-                ? gt(
-                    "Enrolls {environments}. Approve the link in Workstreams settings on each environment.",
-                    { environments: links.map((link) => link.label).join(", ") },
-                  )
-                : gt("This environment will be the only participant. Add others in Connections.")
-              : gt("Checking which linked environments to enroll.")
+                ? gt`Enrolls ${{ environments: links.map((link) => link.label).join(", ") }}. Approve the link in Workstreams settings on each environment.`
+                : gt`This environment will be the only participant. Add others in Connections.`
+              : gt`Checking which linked environments to enroll.`
           }
           control={
             <Button
@@ -138,17 +135,8 @@ function FleetControls({
       {proposals.map(({ entry, proposal }) => (
         <SettingsRow
           key={`${entry.environmentId}:${proposal.sessionId}`}
-          title={gt("Approve Workstream sync on {environment}", {
-            environment: label(entry.environmentId),
-          })}
-          description={gt(
-            "{name} ({environmentId}) is asking to manage Workstream definitions on this environment. Link session {session}.",
-            {
-              name: proposal.label,
-              environmentId: proposal.authorityEnvironmentId,
-              session: proposal.sessionId.slice(-8),
-            },
-          )}
+          title={gt`Approve Workstream sync on ${{ environment: label(entry.environmentId) }}`}
+          description={gt`${{ name: proposal.label }} (${{ environmentId: proposal.authorityEnvironmentId }}) is asking to manage Workstream definitions on this environment. Link session ${{ session: proposal.sessionId.slice(-8) }}.`}
           control={
             manage && access.has(entry.environmentId) ? (
               <Button
@@ -191,13 +179,8 @@ function FleetControls({
         return (
           <SettingsRow
             key={`follower:${entry.environmentId}`}
-            title={gt("{environment} follows {authority}", {
-              environment: label(entry.environmentId),
-              authority: label(following),
-            })}
-            description={gt(
-              "Disconnecting sync here keeps the existing copies. Reload the app to work with this environment independently.",
-            )}
+            title={gt`${{ environment: label(entry.environmentId) }} follows ${{ authority: label(following) }}`}
+            description={gt`Disconnecting sync here keeps the existing copies. Reload the app to work with this environment independently.`}
             control={
               <Button
                 variant="outline"
@@ -206,10 +189,7 @@ function FleetControls({
                 onClick={() => {
                   if (
                     !window.confirm(
-                      gt("Stop following {authority} on {environment}?", {
-                        authority: label(following),
-                        environment: label(entry.environmentId),
-                      }),
+                      gt`Stop following ${{ authority: label(following) }} on ${{ environment: label(entry.environmentId) }}?`,
                     )
                   )
                     return;
@@ -237,9 +217,7 @@ function FleetControls({
             <SettingsRow
               key={id}
               title={label(id)}
-              description={
-                enrolled ? gt("Enrolled for Workstream sync") : gt("Available to enroll")
-              }
+              description={enrolled ? gt`Enrolled for Workstream sync` : gt`Available to enroll`}
               control={
                 manage ? (
                   <div className="flex gap-2">
@@ -277,10 +255,10 @@ function FleetControls({
                         }
                       >
                         {refresh
-                          ? gt("Refresh enrollment")
-                          : gt("Enroll", {
-                              $context: "verb, enroll an environment in Workstream sync",
-                            })}
+                          ? gt`Refresh enrollment`
+                          : gt({
+                              context: "verb, enroll an environment in Workstream sync",
+                            })`Enroll`}
                       </Button>
                     )}
                   </div>
@@ -302,12 +280,12 @@ function FleetControls({
             key={operation.requestId}
             title={
               discovered
-                ? gt("{name} · Found on an enrolled environment", { name })
+                ? gt`${{ name }} · Found on an enrolled environment`
                 : operation.kind === "close"
-                  ? gt("{name} · Close requested", { name })
+                  ? gt`${{ name }} · Close requested`
                   : operation.kind === "recovery"
-                    ? gt("{name} · Restoring a cancelled close", { name })
-                    : gt("{name} · Sync pending", { name })
+                    ? gt`${{ name }} · Restoring a cancelled close`
+                    : gt`${{ name }} · Sync pending`
             }
             description={
               <span className="block space-y-2">
@@ -368,9 +346,7 @@ function FleetControls({
                                   if (
                                     peer.observed?.deleted &&
                                     !window.confirm(
-                                      gt("Delete {name} and clear its saved assignments?", {
-                                        name,
-                                      }),
+                                      gt`Delete ${{ name }} and clear its saved assignments?`,
                                     )
                                   )
                                     return;
@@ -385,15 +361,13 @@ function FleetControls({
                                 }}
                               >
                                 {peer.observed?.deleted
-                                  ? gt("Apply peer deletion")
+                                  ? gt`Apply peer deletion`
                                   : discovered
                                     ? peer.observed?.lifecycle === "completed" ||
                                       peer.observed?.lifecycle === "abandoned"
-                                      ? gt("Import as Active")
-                                      : gt("Import to authority")
-                                    : gt("Use {environment}’s version", {
-                                        environment: label(peer.environmentId),
-                                      })}
+                                      ? gt`Import as Active`
+                                      : gt`Import to authority`
+                                    : gt`Use ${{ environment: label(peer.environmentId) }}’s version`}
                               </Button>
                             )}
                           </span>

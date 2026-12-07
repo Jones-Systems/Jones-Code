@@ -85,9 +85,10 @@ it.effect.each([false, true])(
           const additions = actual.threads.filter(
             (thread) => !baseline.threads.some((row) => row.id === thread.id),
           );
+          // A retained owner returns with every subagent above it, so a chain walk meets no gap.
           expect(additions.map((thread) => thread.id)).toEqual(
             nestedOwner && flags.omitIdleSubagents
-              ? [harness.leaf.id]
+              ? [harness.middle.id, harness.leaf.id]
               : !nestedOwner && flags.omitOlderSettled
                 ? [parent.id]
                 : [],

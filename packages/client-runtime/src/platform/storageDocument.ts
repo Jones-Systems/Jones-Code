@@ -236,7 +236,7 @@ export function removeConnectionProfileFromCatalog(
   };
 }
 
-function replaceCatalogValue<A>(
+export function replaceCatalogValue<A>(
   values: ReadonlyArray<A>,
   key: (value: A) => string,
   next: A,

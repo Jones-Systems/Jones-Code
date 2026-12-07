@@ -16,6 +16,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -43,7 +44,7 @@ import {
 
 const makeRunRequest = (
   index: number,
-  lane: "worker_launch" | "owner_input" | "control" = "worker_launch",
+  lane: "worker_launch" | "owner_input" | "control" | "scheduled_wake" = "worker_launch",
 ) => ({
   key: `run:r-${index}`,
   threadId: ThreadId.make(`thread:t-${index}`),
@@ -532,75 +533,209 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
       ),
   );
 
+  it.effect("classifies owner messages as owner_input and scheduled wakes as scheduled_wake", () =>
+    Effect.gen(function* () {
+      const ownerThread = ThreadId.make("thread:human");
+      const ownerRun = RunId.make("run:human");
+      const ownerMsg = MessageId.make("msg:human");
+      const scheduledRun = RunId.make("run:sched");
+      const scheduledMsg = MessageId.make("msg:sched");
+
+      const fakeProjection = {
+        findThread: (threadId: ThreadId) =>
+          Effect.succeed({
+            id: threadId,
+            createdBy: "user",
+          } as unknown as OrchestrationV2AppThread),
+        getRun: (_threadId: ThreadId, runId: RunId) =>
+          Effect.succeed({
+            id: runId,
+            threadId: ownerThread,
+            userMessageId: runId === ownerRun ? ownerMsg : scheduledMsg,
+          } as unknown as OrchestrationV2Run),
+        getMessagesById: (_threadId: ThreadId, messageIds: ReadonlyArray<MessageId>) =>
+          Effect.succeed(
+            new Map(
+              messageIds.map((id) => [
+                id,
+                {
+                  id,
+                  createdBy: id === ownerMsg ? "user" : "agent",
+                  ...(id === scheduledMsg ? { scheduledTaskId: "sched:1" } : {}),
+                } as unknown as OrchestrationV2ConversationMessage,
+              ]),
+            ),
+          ),
+      } as unknown as ProjectionStore.ProjectionStoreV2["Service"];
+
+      const baseEffect = (runId: RunId): EffectOutbox.OrchestrationEffectV2 => ({
+        id: `eff:${runId}`,
+        commandId: CommandId.make(`cmd:${runId}`),
+        threadId: ownerThread,
+        request: { type: "provider-turn.start", runId },
+        status: "running",
+        attemptCount: 1,
+        availableAt: "2026-12-02T00:00:00.000Z",
+        leaseOwner: "worker",
+        createdAt: "2026-12-02T00:00:00.000Z",
+        updatedAt: "2026-12-02T00:00:00.000Z",
+        completedAt: null,
+        lastError: null,
+      });
+
+      const ownerClass = yield* classifyStartEffect(baseEffect(ownerRun), fakeProjection);
+      assert.deepEqual(ownerClass, {
+        kind: "check",
+        key: `run:${ownerRun}`,
+        runId: ownerRun,
+        lane: "owner_input",
+      });
+
+      const schedClass = yield* classifyStartEffect(baseEffect(scheduledRun), fakeProjection);
+      assert.deepEqual(schedClass, {
+        kind: "check",
+        key: `run:${scheduledRun}`,
+        runId: scheduledRun,
+        lane: "scheduled_wake",
+      });
+    }),
+  );
+});
+
+describe("HostStartAdmissionBroker scheduled wakes", () => {
   it.effect(
-    "classifies owner messages as owner_input and agent/delegated/scheduled as worker_launch",
+    "admits a scheduled wake through a worker batch cooldown without charging the batch",
     () =>
       Effect.gen(function* () {
-        const ownerThread = ThreadId.make("thread:human");
-        const ownerRun = RunId.make("run:human");
-        const ownerMsg = MessageId.make("msg:human");
-        const scheduledRun = RunId.make("run:sched");
-        const scheduledMsg = MessageId.make("msg:sched");
+        const broker = yield* HostStartAdmissionBroker;
+        for (let i = 1; i <= 4; i++) {
+          assert.isTrue((yield* broker.tryAdmit(makeRunRequest(i))).admitted);
+        }
+        assert.isFalse((yield* broker.tryAdmit(makeRunRequest(5))).admitted);
 
-        const fakeProjection = {
-          findThread: (threadId: ThreadId) =>
-            Effect.succeed({
-              id: threadId,
-              createdBy: "user",
-            } as unknown as OrchestrationV2AppThread),
-          getRun: (_threadId: ThreadId, runId: RunId) =>
-            Effect.succeed({
-              id: runId,
-              threadId: ownerThread,
-              userMessageId: runId === ownerRun ? ownerMsg : scheduledMsg,
-            } as unknown as OrchestrationV2Run),
-          getMessagesById: (_threadId: ThreadId, messageIds: ReadonlyArray<MessageId>) =>
-            Effect.succeed(
-              new Map(
-                messageIds.map((id) => [
-                  id,
-                  {
-                    id,
-                    createdBy: id === ownerMsg ? "user" : "agent",
-                    ...(id === scheduledMsg ? { scheduledTaskId: "sched:1" } : {}),
-                  } as unknown as OrchestrationV2ConversationMessage,
-                ]),
-              ),
-            ),
-        } as unknown as ProjectionStore.ProjectionStoreV2["Service"];
-
-        const baseEffect = (runId: RunId): EffectOutbox.OrchestrationEffectV2 => ({
-          id: `eff:${runId}`,
-          commandId: CommandId.make(`cmd:${runId}`),
-          threadId: ownerThread,
-          request: { type: "provider-turn.start", runId },
-          status: "running",
-          attemptCount: 1,
-          availableAt: "2026-12-02T00:00:00.000Z",
-          leaseOwner: "worker",
-          createdAt: "2026-12-02T00:00:00.000Z",
-          updatedAt: "2026-12-02T00:00:00.000Z",
-          completedAt: null,
-          lastError: null,
-        });
-
-        const ownerClass = yield* classifyStartEffect(baseEffect(ownerRun), fakeProjection);
-        assert.deepEqual(ownerClass, {
-          kind: "check",
-          key: `run:${ownerRun}`,
-          runId: ownerRun,
-          lane: "owner_input",
-        });
-
-        const schedClass = yield* classifyStartEffect(baseEffect(scheduledRun), fakeProjection);
-        assert.deepEqual(schedClass, {
-          kind: "check",
-          key: `run:${scheduledRun}`,
-          runId: scheduledRun,
-          lane: "worker_launch",
-        });
-      }),
+        const wake = yield* broker.tryAdmit(makeRunRequest(50, "scheduled_wake"));
+        assert.isTrue(wake.admitted);
+        const snap = yield* broker.snapshot;
+        assert.equal(snap!.batchUsed, 4);
+        assert.equal(snap!.queueDepth, 1);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerWithOptions({
+            policy: resolveHostAdmissionPolicy({ os: "darwin", machineKind: "laptop" }),
+          }).pipe(Layer.provideMerge(TestClock.layer())),
+        ),
+      ),
   );
+
+  it.effect("does not let scheduled wakes fill the batch cap and start a cooldown", () =>
+    Effect.gen(function* () {
+      const broker = yield* HostStartAdmissionBroker;
+      for (let i = 1; i <= 8; i++) {
+        assert.isTrue((yield* broker.tryAdmit(makeRunRequest(i, "scheduled_wake"))).admitted);
+      }
+      assert.equal((yield* broker.snapshot)!.batchUsed, 0);
+      for (let i = 11; i <= 14; i++) {
+        assert.isTrue((yield* broker.tryAdmit(makeRunRequest(i))).admitted);
+      }
+      assert.isFalse((yield* broker.tryAdmit(makeRunRequest(15))).admitted);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        layerWithOptions({
+          policy: resolveHostAdmissionPolicy({ os: "darwin", machineKind: "laptop" }),
+        }).pipe(Layer.provideMerge(TestClock.layer())),
+      ),
+    ),
+  );
+
+  it.effect("ignores reserved worker capacity but still tracks the wake in flight", () =>
+    Effect.gen(function* () {
+      const broker = yield* HostStartAdmissionBroker;
+      const worker = yield* broker.tryAdmit({
+        ...makeRunRequest(1),
+        trackInFlight: true,
+        maxConcurrentWorkerStarts: 1,
+      });
+      assert.isTrue(worker.admitted);
+
+      const second = yield* broker.tryAdmit({
+        ...makeRunRequest(2),
+        trackInFlight: true,
+        maxConcurrentWorkerStarts: 1,
+      });
+      assert.isFalse(second.admitted);
+      if (!second.admitted) assert.equal(second.status.reason, "reserved_capacity");
+
+      const wake = yield* broker.tryAdmit({
+        ...makeRunRequest(3, "scheduled_wake"),
+        trackInFlight: true,
+        maxConcurrentWorkerStarts: 1,
+      });
+      assert.isTrue(wake.admitted);
+      assert.equal((yield* broker.snapshot)!.activeStarts, 2);
+      if (wake.admitted) yield* wake.release;
+      assert.equal((yield* broker.snapshot)!.activeStarts, 1);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        layerWithOptions({
+          policy: resolveHostAdmissionPolicy({ os: "linux", machineKind: "cloud" }),
+        }).pipe(Layer.provideMerge(TestClock.layer())),
+      ),
+    ),
+  );
+
+  it.effect("holds a scheduled wake for a macOS swap hold and logs how long it waited", () => {
+    const logged: Array<{ message: string; fields: Record<string, unknown> }> = [];
+    return Effect.gen(function* () {
+      const broker = yield* HostStartAdmissionBroker;
+      yield* broker.recordSwapSample(200);
+      const held = yield* broker.tryAdmit(makeRunRequest(1, "scheduled_wake"));
+      assert.isFalse(held.admitted);
+      if (!held.admitted) assert.equal(held.status.reason, "macos_swap_hold");
+
+      // A second look while still held does not repeat the held log.
+      yield* TestClock.adjust("10 seconds");
+      assert.isFalse((yield* broker.tryAdmit(makeRunRequest(1, "scheduled_wake"))).admitted);
+
+      yield* TestClock.adjust("20 seconds");
+      assert.isTrue((yield* broker.tryAdmit(makeRunRequest(1, "scheduled_wake"))).admitted);
+
+      assert.deepEqual(
+        logged.map(({ message, fields }) => [message, fields.reason ?? fields.waitedMs]),
+        [
+          ["scheduled-task.host-admission-held", "macos_swap_hold"],
+          ["scheduled-task.host-admission-admitted", 30_000],
+        ],
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        layerWithOptions({
+          policy: resolveHostAdmissionPolicy({ os: "darwin", machineKind: "mac-mini" }),
+        }).pipe(
+          Layer.provideMerge(TestClock.layer()),
+          Layer.provideMerge(
+            Logger.layer([
+              Logger.make(({ message }) => {
+                if (
+                  Array.isArray(message) &&
+                  typeof message[0] === "string" &&
+                  message[0].startsWith("scheduled-task.host-admission-")
+                ) {
+                  logged.push({
+                    message: message[0],
+                    fields: message[1] as Record<string, unknown>,
+                  });
+                }
+              }),
+            ]),
+          ),
+        ),
+      ),
+    );
+  });
 });
 
 describe("HostStartAdmissionBroker live mode switching", () => {

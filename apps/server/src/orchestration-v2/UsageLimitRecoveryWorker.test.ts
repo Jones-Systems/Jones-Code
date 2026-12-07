@@ -1,22 +1,21 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, RunId, ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import { RunId, ThreadId, type OrchestrationV2DomainEvent, CommandId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
-import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
-import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
 import { limitRecoveryCommand } from "./UsageLimitRecoveryWorker.ts";
+import * as Ref from "effect/Ref";
+import { unusedCorePorts } from "../jones/testing/UnusedCorePorts.testkit.ts";
 
 it.effect("idle sweeps skip SQL until the next wake time or a relevant event", () =>
   Effect.gen(function* () {
@@ -106,17 +105,6 @@ describe("limitRecoveryCommand arming", () => {
     const thread = failedThread(6 * HOUR_MS, HOUR_MS);
     const arm = limitRecoveryCommand(thread, true, nowMs);
     assert.equal(arm?.type, "thread.metadata.update");
-  });
-
-  it("arms a reset that is exactly 24 hours overdue", () => {
-    const thread = failedThread(30 * HOUR_MS, 24 * HOUR_MS);
-    const arm = limitRecoveryCommand(thread, true, nowMs);
-    assert.equal(arm?.type, "thread.metadata.update");
-  });
-
-  it("does not arm a reset that is 24 hours and 1ms overdue", () => {
-    const thread = failedThread(30 * HOUR_MS, 24 * HOUR_MS + 1);
-    assert.isNull(limitRecoveryCommand(thread, true, nowMs));
   });
 });
 

@@ -1,3 +1,4 @@
+import { DISPATCHER_SLOT_VERSION } from "./jones/dispatcher.ts";
 import { ThreadMonitorGuardedSettleCapability } from "./jones/guardedThreadSettlement.ts";
 import { LinkedThreadsCapability } from "./jones/linkedThreadsCapability.ts";
 import { QueuedSteerBatchCapability } from "./jones/queuedSteerBatch.ts";
@@ -121,6 +122,7 @@ export const NativeBootstrapCreationCapability = nativeBootstrapCapabilityStruct
 export type NativeBootstrapCreationCapability = typeof NativeBootstrapCreationCapability.Type;
 
 export const ExecutionEnvironmentCapabilities = Schema.Struct({
+  dispatcherSlotVersion: Schema.optionalKey(Schema.Literal(DISPATCHER_SLOT_VERSION)),
   workstreamsPersonal: Schema.optionalKey(Schema.Struct({ version: Schema.Literal(1) })),
   workstreamsPersonalFleet: Schema.optionalKey(Schema.Struct({ version: Schema.Literal(1) })),
   /** Bearer HTTP list/assign for personal Workstreams; a later version stays decodable. */
@@ -256,6 +258,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   projectCloneTracking: Schema.optionalKey(Schema.Boolean),
   /** Server keeps `pinned` and `archived` from project.update. Older servers drop them. */
   projectOrganization: Schema.optionalKey(Schema.Boolean),
+  threadWorkspaceMoves: Schema.optionalKey(Schema.Boolean),
   /** Server answers projects.listIgnoredFiles. */
   ignoredFileListing: Schema.optionalKey(Schema.Boolean),
   /** projects.listIgnoredFiles honors `query`. Older servers ignore it. */

@@ -59,7 +59,7 @@ export function SettingsEnvironmentOrderList(props: {
     savingRef.current = false;
     if (result._tag === "Failure") {
       setPending(null);
-      Dialog.alert(gt("Could not reorder environments"), gt("Your previous order was kept."));
+      Dialog.alert(gt`Could not reorder environments`, gt`Your previous order was kept.`);
     }
   };
 

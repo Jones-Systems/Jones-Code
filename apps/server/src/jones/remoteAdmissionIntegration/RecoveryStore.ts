@@ -13,7 +13,9 @@ import {
   evidenceDigest,
   type LaunchEvidenceInput,
 } from "./LaunchRecovery.ts";
-import { reconcileDispatchOutcome } from "./DispatchOutcome.ts";
+import { isUnresolvedDispatchOutcome, reconcileDispatchOutcome } from "./DispatchOutcome.ts";
+import { withGrantDestination } from "./grantSource.ts";
+import { recordedLaunchResult } from "./recordedResult.ts";
 import { canonicalJsonStrict } from "../remoteDelegation/shared.ts";
 
 // Import the runtime schema separately so DTO namespace stays type-only.
@@ -150,7 +152,8 @@ export const makeRecoveryStore = (
     const ext = (yield* sql<{
       outcome: string | null;
     }>`SELECT outcome FROM jones_remote_admission_extensions WHERE admission_id=${record.id}`)[0];
-    if (ext?.outcome !== "unknown") return yield* new RecoveryConflict({ reason: "state_changed" });
+    if (!isUnresolvedDispatchOutcome(ext?.outcome))
+      return yield* new RecoveryConflict({ reason: "state_changed" });
     const now = yield* nowIso;
     const settled = yield* reconcileDispatchOutcome(sql, record, now, (id, at) =>
       admissions.access.bumpInTransaction("admission", id, at),
@@ -176,7 +179,6 @@ export const makeRecoveryStore = (
           return yield* new RecoveryConflict({ reason: "state_changed" });
         // Reading and recording what the receiver's own journal proves needs no sender authority.
         // Only activating a grant does, so a lost authority never hides an observed result.
-        const authorized = yield* reader.authorize(record);
         const raw = yield* reader.read(record);
         if (raw.liveClaim || !raw.readsComplete)
           return inconclusive(raw.liveClaim ? "claim_live" : "read_deferred", raw.observedAt);
@@ -188,9 +190,31 @@ export const makeRecoveryStore = (
             classified.evidence.contradictions,
           );
         const prior = yield* recovered(record.id);
+        let launchResult = classified.result;
+        if (
+          launchResult.outcome === "created" &&
+          launchResult.stages.initialMessage === "unconfirmed"
+        ) {
+          const original = yield* recordedLaunchResult(sql, record.id);
+          const threadId = launchResult.threadId;
+          const acceptedEarlier =
+            (original?.outcome === "created" &&
+              original.threadId === threadId &&
+              original.stages.initialMessage === "accepted") ||
+            (yield* sql`SELECT 1 FROM jones_remote_admission_recovered_results
+              WHERE admission_id=${record.id} AND json_extract(result_json,'$.threadId')=${threadId}
+              AND json_extract(result_json,'$.outcome')='created'
+              AND json_extract(result_json,'$.stages.initialMessage')='accepted' LIMIT 1`).length >
+              0;
+          if (acceptedEarlier)
+            launchResult = {
+              ...launchResult,
+              stages: { ...launchResult.stages, initialMessage: "accepted" },
+            };
+        }
         // observedAt changes alone do not create another recovered revision.
         const digest = evidenceDigest({
-          result: { ...classified.result, recordedAt: null },
+          result: { ...launchResult, recordedAt: null },
           evidence: { ...classified.evidence, observedAt: null, evidenceDigest: null },
         });
         const existing = yield* sql<{
@@ -204,9 +228,9 @@ export const makeRecoveryStore = (
           now: string,
         ) {
           if (
-            !authorized ||
             result.result.outcome !== "created" ||
             result.result.threadId === null ||
+            result.result.stages.availability !== "available" ||
             result.evidence.contradictions.length
           )
             return;
@@ -214,10 +238,17 @@ export const makeRecoveryStore = (
             generation: number;
             state: string;
             destination_thread_id: string | null;
-          }>`SELECT generation,state,destination_thread_id FROM jones_remote_admission_grants WHERE admission_id=${record.id}`)[0];
+            binding_json: string;
+          }>`SELECT generation,state,destination_thread_id,binding_json FROM jones_remote_admission_grants WHERE admission_id=${record.id}`)[0];
           if (!grant) return;
           if (grant.destination_thread_id === result.result.threadId && grant.state !== "pending")
             return;
+          const current = withGrantDestination(
+            record,
+            yield* decodeAccessBindingJson(grant.binding_json),
+            result.result.threadId,
+          );
+          if (!(yield* reader.authorize(current).pipe(Effect.orElseSucceed(() => false)))) return;
           yield* admissions.access.activateInTransaction({
             admissionId: record.id,
             expectedGeneration: grant.generation,
@@ -239,7 +270,7 @@ export const makeRecoveryStore = (
           admissionId: record.id,
           revision: (prior?.revision ?? 0) + 1,
           evidence: { ...classified.evidence, evidenceDigest: digest },
-          result: classified.result,
+          result: launchResult,
         };
         const now = yield* nowIso;
         const root = yield* reader.root(record);

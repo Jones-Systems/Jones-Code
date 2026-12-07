@@ -215,7 +215,9 @@ const environments: ReturnType<
   },
 }));
 const emptyFavicon = Atom.make<string | null>(null);
-const fixtureProjectsAtom = Atom.make<ReadonlyArray<Project>>([]);
+// Nothing subscribes before the panel mounts, and the stale scenario advances the registry's
+// scheduler first, which would otherwise reset an unobserved atom to its empty initial value.
+const fixtureProjectsAtom = Atom.make<ReadonlyArray<Project>>([]).pipe(Atom.keepAlive);
 const searchAtoms = new Map<string, ReturnType<typeof projectEnvironment.searchEntries>>();
 const searchSources = new Map<string, ReturnType<typeof projectEnvironment.searchEntries>>();
 

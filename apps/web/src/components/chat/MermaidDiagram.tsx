@@ -235,7 +235,7 @@ export function MermaidDiagram({
   const type = core.status === "loaded" ? detectDiagramType(core.pele, trimmedSource) : null;
   const load = core.status === "loaded" && type ? use(loadDiagramType(core.pele, type)) : core;
   const math = trimmedSource.includes("$$") ? use(loadMath()) : null;
-  const fallbackRenderError = gt("The diagram could not be rendered.");
+  const fallbackRenderError = gt`The diagram could not be rendered.`;
 
   // Re-created, and so remounted, whenever the renderer, math support or source changes.
   const mountDiagram = (container: HTMLSpanElement) => {
@@ -257,7 +257,7 @@ export function MermaidDiagram({
   if (load.status === "failed") {
     return (
       <DiagramError
-        message={gt("The diagram renderer failed to load.")}
+        message={gt`The diagram renderer failed to load.`}
         source={source}
         onRetry={() => {
           if (core.status === "failed") coreLoad = null;
@@ -277,7 +277,7 @@ export function MermaidDiagram({
       {renderError ? <DiagramError message={renderError} source={source} /> : null}
       <button
         type="button"
-        aria-label={gt("Expand diagram")}
+        aria-label={gt`Expand diagram`}
         hidden={renderError !== null}
         className="block w-full cursor-zoom-in rounded-md focus-visible:outline-2 focus-visible:outline-ring"
         onClick={(event) => {

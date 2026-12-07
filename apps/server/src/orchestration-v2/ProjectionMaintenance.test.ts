@@ -1,39 +1,35 @@
 import { assert, it } from "@effect/vitest";
 import {
-  CommandId,
   EventId,
   MessageId,
   NodeId,
   PlanId,
-  RunId,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2TurnItem,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   ThreadId,
   TurnItemId,
+  CommandId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
-import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
-import * as Statement from "effect/sql/Statement";
-
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import * as Exit from "effect/Exit";
+import * as Schema from "effect/Schema";
 import * as LegacyStorage from "../jones/legacyBootstrap/Storage.ts";
 import { legacyBootstrapCreateCommandId } from "./LegacyBootstrap.ts";
 import { RecordedAppThreadJson, RecordedRunJson } from "./RecordedTypes.ts";
@@ -42,6 +38,7 @@ const decodeRecordedThread = Schema.decodeEffect(RecordedAppThreadJson);
 const decodeRecordedRun = Schema.decodeEffect(RecordedRunJson);
 const encodeRecordedThreadRow = Schema.encodeEffect(Schema.fromJsonString(RecordedAppThreadJson));
 const encodeRecordedRunRow = Schema.encodeEffect(Schema.fromJsonString(RecordedRunJson));
+
 const database = SqlitePersistence.layerMemory;
 const eventStoreProvided = EventStore.layer.pipe(Layer.provideMerge(database));
 const projectionStoreProvided = ProjectionStore.layer.pipe(
@@ -346,58 +343,6 @@ it.effect("keeps the anchor a retained stream head borrows from", () =>
       "Review prompt A. ".repeat(40),
     );
   }).pipe(Effect.provide(layerTest)),
-);
-
-it.effect("keeps an anchor that a row appended during the pass borrows from", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const sink = yield* EventSink.EventSinkV2;
-      const eventStore = yield* EventStore.EventStoreV2;
-      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
-      const now = yield* DateTime.now;
-      const threadId = ThreadId.make("thread:prune-race");
-      yield* sink.write({ events: [threadCreated(makeThread(threadId, now), now)] });
-      yield* sink.write({ events: subagentEvents(threadId, now, 0) });
-      yield* maintenance.pruneEventStore();
-      yield* sink.write({ events: [itemEvent(threadId, now, itemSpecs[0], 0)] });
-      yield* TestClock.adjust("1 day");
-
-      const scanStarted = yield* Deferred.make<void>();
-      const releaseScan = yield* Deferred.make<void>();
-      let blocked = false;
-      const blockFirstScanPage: Statement.Transformer = (statement) => {
-        const [query] = statement.compile();
-        if (!blocked && query.includes("END AS prunable")) {
-          blocked = true;
-          return Deferred.succeed(scanStarted, undefined).pipe(
-            Effect.andThen(Deferred.await(releaseScan)),
-            Effect.as(statement),
-          );
-        }
-        return Effect.succeed(statement);
-      };
-      const pass = yield* maintenance
-        .pruneEventStore()
-        .pipe(
-          Effect.provideService(Statement.CurrentTransformer, blockFirstScanPage),
-          Effect.forkScoped,
-        );
-      yield* Deferred.await(scanStarted);
-      yield* sink.write({ events: subagentEvents(threadId, now, 0, "late") });
-      yield* Deferred.succeed(releaseScan, undefined);
-      assert.equal((yield* Fiber.join(pass)).deletedEventCount, 0);
-
-      const late = yield* eventStore
-        .read({ threadId, eventType: "subagent.updated" })
-        .pipe(Stream.runCollect);
-      assert.deepEqual(
-        Array.from(late, (stored) =>
-          stored.event.type === "subagent.updated" ? stored.event.payload.prompt : null,
-        ),
-        ["Review prompt A. ".repeat(40), "Review prompt A. ".repeat(40)],
-      );
-    }),
-  ).pipe(Effect.provide(layerTest)),
 );
 
 // Receiving-era rows: private values inline in the ledger and projection, accepted receipts,

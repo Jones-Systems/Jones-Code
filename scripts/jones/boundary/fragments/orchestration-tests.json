@@ -77,10 +77,6 @@
       "to": "apps/server/src/jones/testing/UnusedCorePorts.testkit.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ThreadIssueService.test.ts",
-      "to": "apps/server/src/jones/testing/UnusedCorePorts.testkit.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ThreadPullRequestService.test.ts",
       "to": "apps/server/src/jones/testing/UnusedCorePorts.testkit.ts"
     },

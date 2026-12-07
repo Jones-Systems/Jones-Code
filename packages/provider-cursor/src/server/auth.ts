@@ -32,13 +32,13 @@ const AUTH_TIMEOUT_MS = 300_000;
 const loginFailureDetail = (cause: unknown) => {
   if (isCursorSdkError(cause, "CursorSdkError")) {
     if (cause.message.startsWith("Login succeeded, but creating an SDK API key failed")) {
-      return "Cursor signed you in but could not create an API key. Your team's settings may restrict API keys: ask a team admin, or add CURSOR_API_KEY in provider settings.";
+      return "Grok Build signed you in but could not create an API key. Your team's settings may restrict API keys: ask a team admin, or add CURSOR_API_KEY in provider settings.";
     }
     if (cause.message.startsWith("Login failed or timed out")) {
-      return "Cursor sign-in failed or timed out. Check that this machine can reach Cursor, then start sign-in again.";
+      return "Grok Build sign-in failed or timed out. Check that this machine can reach Grok Build, then start sign-in again.";
     }
   }
-  return "Cursor sign-in failed. Start sign-in again.";
+  return "Grok Build sign-in failed. Start sign-in again.";
 };
 
 interface AuthFlow {
@@ -100,7 +100,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
         new ProviderSetupError({
           instanceId: options.instanceId,
           operation: "credentials",
-          detail: "Could not read the Cursor sign-in. Try signing in again.",
+          detail: "Could not read the Grok Build sign-in. Try signing in again.",
           cause,
         }),
     });
@@ -116,7 +116,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
       return yield* new ProviderSetupError({
         instanceId: options.instanceId,
         operation: "credentials",
-        detail: "Cursor sign-in or sign-out is in progress. Try again after it finishes.",
+        detail: "Grok Build sign-in or sign-out is in progress. Try again after it finishes.",
       });
     }
     const apiKey = yield* readApiKey;
@@ -124,7 +124,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
       return yield* new ProviderSetupError({
         instanceId: options.instanceId,
         operation: "credentials",
-        detail: "Sign in with Cursor or add CURSOR_API_KEY in provider settings.",
+        detail: "Sign in with Grok Build or add CURSOR_API_KEY in provider settings.",
       });
     }
     return apiKey;
@@ -141,7 +141,8 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
               return yield* new ProviderSetupError({
                 instanceId: options.instanceId,
                 operation: "session",
-                detail: "Cursor sign-in or sign-out is in progress. Try again after it finishes.",
+                detail:
+                  "Grok Build sign-in or sign-out is in progress. Try again after it finishes.",
               });
             // Jones: the parent joins this close, so a failed startup teardown stays failed.
             const child = yield* makeCredentialAccessScope(parent);
@@ -197,7 +198,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
                 phase: "waiting",
                 authorizationUrl,
                 message:
-                  "Open the Cursor sign-in page and finish signing in. This page updates automatically.",
+                  "Open the Grok Build sign-in page and finish signing in. This page updates automatically.",
               });
             }),
           ),
@@ -231,7 +232,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
           yield* publish(flow, {
             phase: "verifying",
             authorizationUrl: null,
-            message: "Checking Cursor sign-in.",
+            message: "Checking Grok Build sign-in.",
           });
           yield* Effect.tryPromise({
             try: async () => {
@@ -243,7 +244,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
               new ProviderSetupError({
                 instanceId: options.instanceId,
                 operation: "start",
-                detail: "Could not save the Cursor sign-in. Try again.",
+                detail: "Could not save the Grok Build sign-in. Try again.",
                 cause,
               }),
           });
@@ -255,7 +256,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
                 new ProviderSetupError({
                   instanceId: options.instanceId,
                   operation: "start",
-                  detail: "Could not clear the rejected Cursor sign-in. Try signing out.",
+                  detail: "Could not clear the rejected Grok Build sign-in. Try signing out.",
                   cause,
                 }),
             });
@@ -267,7 +268,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
             phase: "succeeded",
             authorizationUrl: null,
             expiresAt: null,
-            message: "Signed in with Cursor.",
+            message: "Signed in with Grok Build.",
           });
         }).pipe(Effect.uninterruptible),
       );
@@ -282,7 +283,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
               new ProviderSetupError({
                 instanceId: options.instanceId,
                 operation: "start",
-                detail: "Cursor sign-in expired. Start sign-in again.",
+                detail: "Grok Build sign-in expired. Start sign-in again.",
               }),
             ),
         }),
@@ -299,9 +300,9 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
                 authorizationUrl: null,
                 expiresAt: null,
                 message: Exit.isSuccess(result)
-                  ? "Signed in with Cursor."
+                  ? "Signed in with Grok Build."
                   : Option.match(Cause.findErrorOption(result.cause), {
-                      onNone: () => "Cursor sign-in failed or expired. Start sign-in again.",
+                      onNone: () => "Grok Build sign-in failed or expired. Start sign-in again.",
                       onSome: (error) => error.detail,
                     }),
               });
@@ -340,7 +341,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
               return yield* new ProviderSetupError({
                 instanceId: options.instanceId,
                 operation: "start",
-                detail: "Enable Cursor before signing in.",
+                detail: "Enable Grok Build before signing in.",
               });
             if (configuredKey)
               return yield* new ProviderSetupError({
@@ -354,7 +355,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
               return yield* new ProviderSetupError({
                 instanceId: options.instanceId,
                 operation: "start",
-                detail: "Cursor setup is already in progress.",
+                detail: "Grok Build setup is already in progress.",
               });
             const id = yield* random.uuidV4().pipe(
               Effect.mapError(
@@ -362,7 +363,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
                   new ProviderSetupError({
                     instanceId: options.instanceId,
                     operation: "start",
-                    detail: "Could not start Cursor sign-in. Try again.",
+                    detail: "Could not start Grok Build sign-in. Try again.",
                     cause,
                   }),
               ),
@@ -378,7 +379,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
               phase: "starting",
               flowId: id,
               expiresAt,
-              message: "Starting Cursor sign-in.",
+              message: "Starting Grok Build sign-in.",
             };
             yield* SubscriptionRef.set(snapshot, { owner, state });
             flow.fiber = yield* runLogin(flow, stopSessions).pipe(
@@ -394,7 +395,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
         new ProviderSetupError({
           instanceId: options.instanceId,
           operation: "complete",
-          detail: "Finish signing in on the Cursor website. No redirect URL is needed.",
+          detail: "Finish signing in on the page that opened. No redirect URL is needed.",
         }),
       ),
     cancel: (owner, id) =>
@@ -409,7 +410,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
                 phase: "cancelled",
                 authorizationUrl: null,
                 expiresAt: null,
-                message: "Cursor sign-in was cancelled.",
+                message: "Grok Build sign-in was cancelled.",
               });
               return flow;
             }),
@@ -435,7 +436,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
                 return yield* new ProviderSetupError({
                   instanceId: options.instanceId,
                   operation: "logout",
-                  detail: "Cursor setup is already stopping.",
+                  detail: "Grok Build setup is already stopping.",
                 });
               operation = "stopping";
               const flow = active;
@@ -454,7 +455,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
                 new ProviderSetupError({
                   instanceId: options.instanceId,
                   operation: "logout",
-                  detail: "Could not clear the Cursor sign-in. Try again.",
+                  detail: "Could not clear the Grok Build sign-in. Try again.",
                   cause,
                 }),
             });
@@ -465,8 +466,8 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
             ...emptyState,
             phase: Exit.isSuccess(result) ? "idle" : "failed",
             message: Exit.isSuccess(result)
-              ? "Signed out of Cursor."
-              : "Cursor sign-out failed. Try again.",
+              ? "Signed out of Grok Build."
+              : "Grok Build sign-out failed. Try again.",
           };
           yield* SubscriptionRef.set(snapshot, { owner: null, state });
           if (Exit.isFailure(result)) return yield* Effect.failCause(result.cause);
@@ -482,7 +483,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
             methods: [
               {
                 id: "browser",
-                name: "Sign in with Cursor",
+                name: "Sign in with Grok Build",
                 description: null,
                 type: "agent" as const,
               },

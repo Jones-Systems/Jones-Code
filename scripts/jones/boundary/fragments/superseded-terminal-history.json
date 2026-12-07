@@ -18,6 +18,10 @@
       "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
     },
     {
+      "from": "apps/server/src/mcp/McpGateway.test.ts",
+      "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
+    },
+    {
       "from": "apps/server/src/mcp/McpHttpServer.test.ts",
       "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
     },
@@ -43,10 +47,6 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/ProjectionControlReads.test.ts",
-      "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.regression.test.ts",
       "to": "apps/server/src/jones/orchestration/SupersededTerminalTrace.ts"
     },
     {

@@ -158,14 +158,28 @@ const label = Command.make("label", {
     }),
   ),
 );
-const dismiss = Command.make("dismiss", targetFlags).pipe(
-  Command.withDescription(
-    "Hide an eligible completed request from the inbox while retaining its evidence.",
-  ),
-  Command.withHandler(({ baseDir, ...target }) =>
-    withOwnerServer({ baseDir }, { ...target, action: "dismiss" }),
-  ),
-);
+const dismiss = (run: typeof withOwnerServer) =>
+  Command.make("dismiss", {
+    ...targetFlags,
+    acknowledgeUnknown: Flag.Boolean("acknowledge-unknown").pipe(
+      Flag.withDescription("Acknowledge that the request's outcome remains unknown."),
+      Flag.withDefault(false),
+    ),
+  }).pipe(
+    Command.withDescription(
+      "Hide an eligible completed request from the inbox while retaining its evidence.",
+    ),
+    Command.withHandler(({ baseDir, acknowledgeUnknown, ...target }) =>
+      run(
+        { baseDir },
+        {
+          ...target,
+          action: "dismiss",
+          ...(acknowledgeUnknown ? { acknowledgeUnknown: true } : {}),
+        },
+      ),
+    ),
+  );
 const restore = Command.make("restore", targetFlags).pipe(
   Command.withDescription("Return a dismissed request to the inbox."),
   Command.withHandler(({ baseDir, ...target }) =>
@@ -173,7 +187,10 @@ const restore = Command.make("restore", targetFlags).pipe(
   ),
 );
 
-export const requestsCommand = Command.make("requests").pipe(
-  Command.withDescription("Inspect and manage local Jones Code Requests."),
-  Command.withSubcommands([list, inspect, label, dismiss, restore]),
-);
+export const makeRequestsCommand = (run: typeof withOwnerServer) =>
+  Command.make("requests").pipe(
+    Command.withDescription("Inspect and manage local Jones Code Requests."),
+    Command.withSubcommands([list, inspect, label, dismiss(run), restore]),
+  );
+
+export const requestsCommand = makeRequestsCommand(withOwnerServer);

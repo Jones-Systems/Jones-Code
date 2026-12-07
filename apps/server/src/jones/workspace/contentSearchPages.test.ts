@@ -148,7 +148,8 @@ it.effect(
             mode: "plain",
             smartCase: true,
             pageSize: 2,
-            maxMatchesPerFile: 2,
+            // One past the per-file cap, so a file with more hits than it reports truncation.
+            maxMatchesPerFile: 3,
           }),
         );
       }),
@@ -319,7 +320,7 @@ it.effect(
           expect(query).toBe(String.raw`(?-u)\bneedle\b`);
           expect(options?.mode).toBe("regex");
           expect(options?.pageSize).toBe(100);
-          expect(options?.maxMatchesPerFile).toBe(100);
+          expect(options?.maxMatchesPerFile).toBe(101);
           return {
             ok: true,
             value:

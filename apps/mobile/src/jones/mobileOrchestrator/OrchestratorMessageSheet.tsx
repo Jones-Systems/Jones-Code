@@ -78,7 +78,7 @@ export function OrchestratorMessageSheet(props: {
                 </Text>
               ) : null}
             </View>
-            <Button label={gt("Close")} size="compact" onPress={props.onClose} />
+            <Button label={gt`Close`} size="compact" onPress={props.onClose} />
           </View>
           <ScreenScrollView
             style={{ flex: 1 }}

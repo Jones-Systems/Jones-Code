@@ -21,22 +21,22 @@ export const sourcePins = {
     "apps/desktop/src/snapShot/DesktopSnapShot.ts":
       "f255cc9ff0b848e98a8940cca8a1fa36543313e1283c72bae93bd0c40bba357b",
     "scripts/build-desktop-artifact.ts":
-      "7f05572efa4d4f15fbd650b863ab26e3b173d7f71f1c19ab3944c8b9355b306a",
+      "54288d0b690b473a63b76f98bf258bee6a671faa671be6860ad9b3e8e8cbe253",
   },
   pgrep: {
     "apps/desktop/scripts/electron-launcher.test.mjs":
-      "bb700a999ff5b196c822cb164dba5980fb75c6178e9cafc6f794f32a2c50f61f",
+      "4c3ca64525fb747b8c68578d74b689d6b6cce3be41f541fa658280ca8fbe8ecf",
   },
   hyprctl: {
     "apps/desktop/src/app/DesktopPreReadyPlatform.ts":
-      "6e71e9b21ef42b679f725783b24aad1275eae4255b946019af98ce8a9b1a4300",
+      "a71d8eb79376be178e41b6fd36c19caf88764e6b51a8c3a84ffd81c2ea03e49d",
     "apps/desktop/src/app/DesktopEarlyElectronStartup.ts":
       "b89a17714fd4dd24061f07dd395e8900a27366e0a6111a4c8c20700076343b9a",
   },
   compiler: {
     "tsconfig.base.json": "68c74b9c2b2295b28221b027a457f3837da638b59d89ee8a88a745cd1c981fe3",
     "apps/web/tsconfig.json": "1e5e5fdefc5fc64d79f19075fb88e23df9695df8bcf4bd31fffd14250d56d5b1",
-    "apps/web/vite.config.ts": "f942b4f514989bfac91f8ae0f3708c79b2fe77533d59b3f79a1f0d9f1f5f6816",
+    "apps/web/vite.config.ts": "eeace84c99c1c17454727ffa95d782d3e59f6e19e00f993efe9d55e0e79498c3",
     "scripts/jones/tsrs/typecheck.ts":
       "b9035485249e0e8c48a28554ea9f250de1efadf6e9b74a9c1e99a667d91bfd77",
     "scripts/jones/tsrs/local-mac-capacity.ts":

@@ -122,7 +122,7 @@ export const makeReviewProjection = (sql: SqlClient.SqlClient) => {
       WHERE ${ownerRequest}
       AND ((${view}='current' AND a.status='held' AND b.admission_id IS NULL)
       OR (${view}='blocked' AND a.status='held' AND b.admission_id IS NOT NULL)
-      OR (${view}='inflight' AND a.status IN ('passed','approved','dispatching'))
+      OR (${view}='inflight' AND a.status IN ('evaluating','passed','approved','dispatching'))
       OR (${view}='unresolved' AND ${unresolved})
       OR (${view}='done' AND ${done}))
       AND (${cursor?.id ?? null} IS NULL OR a.created_at < ${cursor?.createdAt ?? ""}
@@ -140,7 +140,7 @@ export const makeReviewProjection = (sql: SqlClient.SqlClient) => {
     }>`SELECT
       COALESCE(SUM(a.status='held' AND b.admission_id IS NULL),0) AS currentHeldAdmissions,
       COALESCE(SUM(a.status='held' AND b.admission_id IS NOT NULL),0) AS blockedHeldAdmissions,
-      COALESCE(SUM(a.status IN ('passed','approved','dispatching')),0) AS inFlightAdmissions,
+      COALESCE(SUM(a.status IN ('evaluating','passed','approved','dispatching')),0) AS inFlightAdmissions,
       COALESCE(SUM(a.status='dispatched' AND e.outcome='failure'),0) AS failedAdmissions,
       COALESCE(SUM(${unresolved}),0) AS unresolvedAdmissions,
       COALESCE(SUM(${done}),0) AS doneAdmissions

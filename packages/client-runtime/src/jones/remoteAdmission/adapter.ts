@@ -54,7 +54,7 @@ function reviewItem(item: Wire.RemoteAdmissionReviewItem): Item {
         : result.outcome
       : dispatch
         ? dispatchOutcome(dispatch)
-        : ["approved", "passed", "dispatching"].includes(item.record.status)
+        : ["evaluating", "approved", "passed", "dispatching"].includes(item.record.status)
           ? "awaiting"
           : null,
     availability: result?.stages.availability ?? "unknown",

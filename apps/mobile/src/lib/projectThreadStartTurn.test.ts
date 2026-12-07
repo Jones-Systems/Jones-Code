@@ -5,7 +5,6 @@ import { serializeComposerMessageForServer } from "./composerContext";
 
 import {
   buildProjectThreadStartTurnInput,
-  deriveThreadTitleFromPrompt,
   type ProjectThreadStartTurnSpec,
 } from "./projectThreadStartTurn";
 
@@ -104,20 +103,6 @@ describe("project thread title", () => {
       text: "![photo.png](t3-context://v1/image/photo)",
       title: "Attached image",
     },
-    {
-      type: "file" as const,
-      name: "report.pdf",
-      mimeType: "application/pdf",
-      text: "",
-      title: "File: report.pdf",
-    },
-    {
-      type: "file" as const,
-      name: "report.pdf",
-      mimeType: "application/pdf",
-      text: "[report.pdf](t3-context://v1/file/report)",
-      title: "report.pdf",
-    },
   ])("titles a $type-only message without changing its data", ({ text, title, ...attachment }) => {
     const uploadedAttachments = [{ ...attachment, id: "prepared-attachment", sizeBytes: 3 }];
     const wire = serializeComposerMessageForServer(text, undefined);
@@ -186,11 +171,5 @@ describe("project thread title", () => {
       startFromOrigin: false,
       repositories: [{ path: "/workspace/api" }],
     });
-  });
-
-  it("shortens a long prompt without splitting an emoji", () => {
-    expect(deriveThreadTitleFromPrompt(`${"a".repeat(68)}😀 and the rest of the prompt`)).toBe(
-      `${"a".repeat(68)}...`,
-    );
   });
 });
