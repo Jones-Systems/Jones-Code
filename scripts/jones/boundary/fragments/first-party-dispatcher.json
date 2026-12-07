@@ -1,10 +1,14 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "first-party-dispatcher",
-  "jonesOwnedPaths": ["apps/server/src/jones/dispatcher/"],
+  "jonesOwnedPaths": ["apps/server/src/jones/dispatcher/", "apps/web/src/jones/dispatcher/"],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/web/src/components/Sidebar.tsx",
+      "to": "apps/web/src/jones/dispatcher/DispatcherSidebarCard.tsx"
+    },
     {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/dispatcher/DispatcherSlotService.ts"

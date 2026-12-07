@@ -80,6 +80,7 @@ const dependencies = Layer.mergeAll(
     { instanceId, enabled: true, installed: true, models: [] } as unknown as ServerProvider,
   ]),
   runtime,
+  NodeServices.layer,
 );
 const layer = Dispatcher.layer.pipe(Layer.provideMerge(dependencies));
 
@@ -100,7 +101,7 @@ const seedProject = Effect.gen(function* () {
     payload: {
       projectId,
       title: "Dispatcher fixture",
-      workspaceRoot: "/fixture",
+      workspaceRoot: process.cwd(),
       defaultModelSelection: selection,
       scripts: [],
       createdAt: at,
@@ -211,7 +212,10 @@ it.effect("binds, observes live run and model changes, then rotates with a durab
         },
       ],
     });
-    assert.strictEqual((yield* Queue.take(updates)).status, "needs_reset");
+    assert.deepInclude(yield* Queue.take(updates), {
+      status: "needs_reset",
+      issueReason: "run_failed",
+    });
     const prior = yield* projections.getThread(threadId);
     const rotate = { expectedRevision: 1, clientRequestId: "replace-original" };
     const rotated = yield* dispatcher.rotate(rotate);
@@ -240,7 +244,10 @@ it.effect("binds, observes live run and model changes, then rotates with a durab
       threadId: replacement.id,
       commandId: CommandId.make("archive-replacement"),
     });
-    assert.strictEqual((yield* Queue.take(updates)).status, "needs_reset");
+    assert.deepInclude(yield* Queue.take(updates), {
+      status: "needs_reset",
+      issueReason: "thread_unavailable",
+    });
     assert.strictEqual(
       (yield* dispatcher
         .bind({ threadId: replacement.id, clientRequestId: "archived" })
@@ -279,4 +286,43 @@ it.effect("rolls back a racing thread birth when its slot revision is stale at c
       0,
     );
   }).pipe(Effect.provide(layer)),
+);
+
+it.effect(
+  "reports a missing checkout and rotates the same model into the available project root",
+  () =>
+    Effect.gen(function* () {
+      const dispatcher = yield* Dispatcher.DispatcherSlotService;
+      const orchestrator = yield* OrchestratorV2;
+      const projections = yield* ProjectionStoreV2;
+      yield* seedProject;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("missing-checkout-thread"),
+        threadId,
+        projectId,
+        title: "Original Dispatcher",
+        modelSelection: selection,
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd() + "/__missing_dispatcher_fixture_checkout__",
+        createdBy: "user",
+        creationSource: "server",
+      });
+      yield* dispatcher.bind({ threadId, clientRequestId: "bind-missing-checkout" });
+      assert.deepInclude(yield* dispatcher.get, {
+        status: "needs_reset",
+        issueReason: "checkout_unavailable",
+      });
+      const rotated = yield* dispatcher.rotate({
+        clientRequestId: "recover-missing-checkout",
+        expectedRevision: 1,
+      });
+      assert.strictEqual(rotated.previousThreadId, threadId);
+      const replacement = yield* projections.getThread(rotated.binding!.threadId);
+      assert.isNull(replacement.worktreePath);
+      assert.deepEqual(replacement.modelSelection, selection);
+      assert.strictEqual((yield* dispatcher.get).status, "ready");
+    }).pipe(Effect.provide(layer)),
 );

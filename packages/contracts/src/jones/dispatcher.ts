@@ -42,6 +42,9 @@ export const DispatcherSlotState = Schema.Struct({
   ),
   previousThreadId: Schema.NullOr(ThreadId),
   status: DispatcherStatus,
+  issueReason: Schema.optionalKey(
+    Schema.Literals(["thread_unavailable", "checkout_unavailable", "run_failed"]),
+  ),
   modelSummary: Schema.NullOr(DispatcherModelSummary),
 });
 export type DispatcherSlotState = typeof DispatcherSlotState.Type;

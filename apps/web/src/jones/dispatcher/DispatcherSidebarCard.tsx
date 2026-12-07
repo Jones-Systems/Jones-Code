@@ -1,0 +1,369 @@
+import {
+  DispatcherSlotError,
+  EnvironmentId,
+  type DispatcherRotateInput,
+  type DispatcherSlotState,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { T, useGT, useMessages } from "gt-react";
+import * as Schema from "effect/Schema";
+import { ArrowDownIcon, ArrowUpIcon, EllipsisIcon, RadioIcon, RotateCwIcon } from "lucide-react";
+import { useRef, useState } from "react";
+
+import { FastBolt } from "../../components/chat/EffortGlyph";
+import { Button } from "../../components/ui/button";
+import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../components/ui/popover";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { cn, randomUUID } from "../../lib/utils";
+import { useEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/environments";
+import { dispatcherPresentation, orderDispatcherHosts, selectDispatcherHost } from "./model";
+import { useDispatcherHosts, useRotateDispatcher } from "./useDispatcherHosts";
+
+const preferenceKey = "jones.dispatcher.failover-order";
+const preferenceSchema = Schema.Array(EnvironmentId);
+const emptyOrder: readonly EnvironmentId[] = [];
+const isSlotError = Schema.is(DispatcherSlotError);
+
+const tileColors = {
+  ready: "border-success/25 bg-success/10 text-success",
+  routing: "border-info/25 bg-info/10 text-info",
+  issue: "border-destructive/25 bg-destructive/10 text-destructive",
+  unavailable: "border-border bg-muted text-muted-foreground",
+};
+
+type Rotation = {
+  readonly environmentId: EnvironmentId;
+  readonly input: DispatcherRotateInput;
+  readonly hostLabel: string;
+};
+
+export function DispatcherSidebarCard({
+  activeThread,
+  onOpenThread,
+}: {
+  readonly activeThread: ScopedThreadRef | null;
+  readonly onOpenThread: (thread: ScopedThreadRef) => void | Promise<void>;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const hosts = useDispatcherHosts();
+  const primary = usePrimaryEnvironmentId();
+  const providers = useEnvironmentProviders();
+  const rotate = useRotateDispatcher();
+  const [preference, setPreference] = useLocalStorage(preferenceKey, emptyOrder, preferenceSchema);
+  const [inspection, setInspection] = useState<EnvironmentId | null>(null);
+  const [confirmation, setConfirmation] = useState<{
+    environmentId: EnvironmentId;
+    revision: number;
+  } | null>(null);
+  const [receipt, setReceipt] = useState<{
+    environmentId: EnvironmentId;
+    slot: DispatcherSlotState;
+  } | null>(null);
+  const [retry, setRetry] = useState<Rotation | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const running = useRef(false);
+
+  const ordered = orderDispatcherHosts(hosts, primary, preference);
+  const host = selectDispatcherHost(ordered, inspection);
+  const slot =
+    host &&
+    receipt?.environmentId === host.environmentId &&
+    receipt.slot.revision > host.slot.revision
+      ? receipt.slot
+      : host?.slot;
+  const presentation = dispatcherPresentation(slot);
+  const threadId = slot?.binding?.threadId;
+  const canOpen =
+    host &&
+    threadId &&
+    slot &&
+    slot.issueReason !== "thread_unavailable" &&
+    (slot.status !== "needs_reset" || slot.modelSummary !== null);
+  const selected =
+    host !== undefined &&
+    threadId !== undefined &&
+    activeThread?.environmentId === host.environmentId &&
+    activeThread.threadId === threadId;
+  const healthy = slot?.status === "ready" || slot?.status === "routing";
+  const canRotate = Boolean(host?.canRotate && !busy && !retry);
+  const confirming = Boolean(
+    healthy &&
+    host &&
+    slot &&
+    confirmation?.environmentId === host.environmentId &&
+    confirmation.revision === slot.revision &&
+    canRotate,
+  );
+
+  const summary = slot?.modelSummary;
+  const provider =
+    host && summary
+      ? providers
+          .get(host.environmentId)
+          ?.find((item) => item.instanceId === summary.providerInstanceId)
+      : undefined;
+  const model = provider?.models.find(
+    (item) => item.slug === summary?.model || item.aliases?.includes(summary?.model ?? ""),
+  );
+  const modelLabel =
+    summary &&
+    [model?.shortName ?? model?.name ?? summary.model, summary.effort].filter(Boolean).join(" ");
+  const ultra = summary?.serviceTier === "ultrafast";
+  const speed = ultra
+    ? gt`Ultrafast`
+    : summary?.serviceTier === "priority" || summary?.fastMode
+      ? gt`Fast`
+      : null;
+
+  async function attemptRotation(request: Rotation): Promise<ScopedThreadRef | undefined> {
+    function markUnconfirmed() {
+      setRetry(request);
+      setError(
+        gt`Rotation on ${{ host: request.hostLabel }} is unconfirmed. Retry the same request.`,
+      );
+    }
+    try {
+      const outcome = await rotate(request);
+      if (outcome.kind === "unavailable") {
+        setError(
+          gt`${{ host: request.hostLabel }} is unavailable or cannot change its Dispatcher.`,
+        );
+      } else if (outcome.result._tag === "Success" && outcome.result.value.binding) {
+        setRetry(null);
+        setReceipt({ environmentId: request.environmentId, slot: outcome.result.value });
+        return {
+          environmentId: request.environmentId,
+          threadId: outcome.result.value.binding.threadId,
+        };
+      } else {
+        const failure =
+          outcome.result._tag === "Success" ? undefined : squashAtomCommandFailure(outcome.result);
+        if (isSlotError(failure) && failure.code !== "storage_unavailable") {
+          setRetry(null);
+          setError(failure.message);
+        } else {
+          markUnconfirmed();
+        }
+      }
+    } catch {
+      markUnconfirmed();
+    }
+  }
+
+  async function submitRotation(request: Rotation) {
+    if (running.current) return;
+    running.current = true;
+    setBusy(true);
+    setError(null);
+    const opened = await attemptRotation(request).finally(() => {
+      running.current = false;
+      setBusy(false);
+    });
+    if (opened) await onOpenThread(opened);
+  }
+
+  function startRotation() {
+    if (!host || !slot || !canRotate) return;
+    setConfirmation(null);
+    void submitRotation({
+      environmentId: host.environmentId,
+      hostLabel: host.label,
+      input: { expectedRevision: slot.revision, clientRequestId: randomUUID() },
+    });
+  }
+
+  function moveHost(index: number, direction: -1 | 1) {
+    const ids = ordered.map((item) => item.environmentId);
+    const neighbor = index + direction;
+    [ids[neighbor], ids[index]] = [ids[index]!, ids[neighbor]!];
+    setPreference(ids);
+  }
+
+  return (
+    <div className="my-1 min-w-0" data-dispatcher-sidebar>
+      <div
+        className={cn(
+          "flex min-w-0 items-center gap-0.5 rounded-lg border border-border/75 bg-card px-1 shadow-xs transition-colors hover:border-border hover:bg-accent/35",
+          selected && "ring-1 ring-inset ring-primary/65",
+        )}
+      >
+        <button
+          type="button"
+          aria-current={selected ? "page" : undefined}
+          disabled={!canOpen && !(slot?.status === "unbound" && canRotate)}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
+          onClick={() => {
+            if (canOpen) void onOpenThread({ environmentId: host.environmentId, threadId });
+            else if (slot?.status === "unbound") startRotation();
+          }}
+        >
+          <span
+            data-dispatcher-beam={presentation.tone}
+            className={cn(
+              "grid size-8 shrink-0 place-items-center rounded-md border",
+              tileColors[presentation.tone],
+            )}
+          >
+            <RadioIcon
+              aria-hidden="true"
+              className={cn(
+                "size-4",
+                presentation.tone === "routing" && "motion-safe:animate-pulse",
+              )}
+            />
+          </span>
+          <span className="min-w-0">
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="text-xs font-semibold text-foreground">
+                <T>Dispatcher</T>
+              </span>
+              {presentation.label && (
+                <span
+                  className={cn(
+                    "truncate rounded-full px-1.5 py-0.5 text-3xs leading-none font-medium",
+                    presentation.tone === "routing" && "bg-info/10 text-info",
+                    presentation.tone === "issue" && "bg-destructive/10 text-destructive",
+                    presentation.tone === "unavailable" && "text-muted-foreground",
+                  )}
+                >
+                  {messages(presentation.label)}
+                </span>
+              )}
+            </span>
+            {host && (
+              <span className="flex min-w-0 items-center gap-1 text-2xs text-muted-foreground">
+                <span className="truncate">
+                  {host.label}
+                  {modelLabel ? ` · ${modelLabel}` : ""}
+                </span>
+                {speed && (
+                  <span
+                    role="img"
+                    aria-label={speed}
+                    className="inline-flex shrink-0 text-foreground [--chat-composer-glass-surface:var(--card)]"
+                  >
+                    <FastBolt ultra={ultra} />
+                  </span>
+                )}
+              </span>
+            )}
+          </span>
+        </button>
+        <Popover
+          open={confirming}
+          onOpenChange={(open) =>
+            setConfirmation(
+              open && healthy && canRotate && host && slot
+                ? { environmentId: host.environmentId, revision: slot.revision }
+                : null,
+            )
+          }
+        >
+          <PopoverTrigger
+            render={<Button variant="ghost-muted" size="icon-sm-pill" />}
+            aria-label={gt`Start new dispatcher thread`}
+            disabled={!canRotate}
+            onClick={healthy ? undefined : startRotation}
+          >
+            <RotateCwIcon />
+          </PopoverTrigger>
+          <PopoverPopup width="sm" align="end" padding="compact">
+            <PopoverTitle>
+              <T>Start a fresh Dispatcher thread?</T>
+            </PopoverTitle>
+            <p className="mt-2 text-xs text-muted-foreground">
+              <T>Previous history stays in your threads.</T>
+            </p>
+            <div className="mt-3 flex justify-end gap-2">
+              <Button variant="ghost" size="compact" onClick={() => setConfirmation(null)}>
+                <T>Cancel</T>
+              </Button>
+              <Button size="compact" onClick={startRotation}>
+                <T>Start new thread</T>
+              </Button>
+            </div>
+          </PopoverPopup>
+        </Popover>
+        <Popover>
+          <PopoverTrigger
+            render={<Button variant="ghost-muted" size="icon-xs" />}
+            aria-label={gt`Dispatcher hosts`}
+            disabled={ordered.length === 0}
+          >
+            <EllipsisIcon />
+          </PopoverTrigger>
+          <PopoverPopup width="sm" align="end" padding="compact">
+            <PopoverTitle>
+              <T>Dispatcher failover order</T>
+            </PopoverTitle>
+            <ul className="my-2 max-h-48 space-y-1 overflow-y-auto">
+              {ordered.map((item, index) => (
+                <li key={item.environmentId} className="flex min-w-0 items-center gap-0.5">
+                  <Button
+                    variant="ghost"
+                    size="compact"
+                    className="min-w-0 flex-1 justify-start"
+                    disabled={!item.available || !item.slot}
+                    aria-pressed={inspection === item.environmentId}
+                    onClick={() => setInspection(item.environmentId)}
+                  >
+                    <span className="truncate">{item.label}</span>
+                    {item.environmentId === host?.environmentId && (
+                      <span className="text-muted-foreground">
+                        <T>Active</T>
+                      </span>
+                    )}
+                  </Button>
+                  <Button
+                    variant="ghost-muted"
+                    size="icon-xs"
+                    disabled={index === 0}
+                    aria-label={gt`Move ${{ host: item.label }} up`}
+                    onClick={() => moveHost(index, -1)}
+                  >
+                    <ArrowUpIcon />
+                  </Button>
+                  <Button
+                    variant="ghost-muted"
+                    size="icon-xs"
+                    disabled={index === ordered.length - 1}
+                    aria-label={gt`Move ${{ host: item.label }} down`}
+                    onClick={() => moveHost(index, 1)}
+                  >
+                    <ArrowDownIcon />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            <Button
+              variant="outline"
+              size="compact"
+              aria-pressed={inspection === null}
+              onClick={() => setInspection(null)}
+            >
+              <T>Follow failover order</T>
+            </Button>
+          </PopoverPopup>
+        </Popover>
+      </div>
+      {error && (
+        <div className="mt-1 flex items-center gap-1 px-1 text-xs text-destructive">
+          <span role="status">{error}</span>
+          {retry && (
+            <Button
+              variant="outline"
+              size="compact"
+              disabled={busy}
+              onClick={() => void submitRotation(retry)}
+            >
+              <T>Retry</T>
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

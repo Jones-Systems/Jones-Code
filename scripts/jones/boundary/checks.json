@@ -5,6 +5,9 @@
       "id": "jones-first-party-dispatcher",
       "tests": [
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
+        "apps/web/src/jones/dispatcher/model.test.ts",
+        "apps/web/src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx",
+        "apps/web/src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
         "apps/server/src/peer/PeerForwarding.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
@@ -15,6 +18,7 @@
       ],
       "commands": [
         "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts apps/server/src/peer/PeerForwarding.test.ts apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts",
+        "cd apps/web && vp test run --maxWorkers=1 --no-file-parallelism src/jones/dispatcher/model.test.ts src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },

@@ -23608,5 +23608,22 @@
   "8a7fde7c3ead39fc": "Guía de revisión lista",
   "6d7f7e9d1c304fbf": "Falló la guía de revisión",
   "3c0251c48f1b09b1": "Abrir guía",
-  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión"
+  "f105ebba00bd4f07": "No se pudo iniciar una guía de revisión",
+  "d8fbbecdc199c047": ["Rotation on ", ["host"], " is unconfirmed. Retry the same request."],
+  "006faae898ea1347": [["host"], " is unavailable or cannot change its Dispatcher."],
+  "6dbad3e6c27263f6": "Start new dispatcher thread",
+  "3a1bc30e886538c8": "Dispatcher hosts",
+  "bac4c021a9db2950": ["Move ", ["host"], " up"],
+  "a7052c53a54a9ab1": ["Move ", ["host"], " down"],
+  "a5a869e0b334a88e": "Dispatcher",
+  "a5829d57461816f4": "Start a fresh Dispatcher thread?",
+  "5fbeddd210d99e83": "Previous history stays in your threads.",
+  "d7c1110a3bd5cbdf": "Start new thread",
+  "35f677bc09130fb6": "Dispatcher failover order",
+  "2543655df54b5176": "Active",
+  "512d9163db697102": "Follow failover order",
+  "0a98ade887833d81": "Routing…",
+  "579c8d6999ed3776": "Needs checkout",
+  "b743666ce6077caa": "Failure",
+  "16e7e4a96636ce70": "Needs reset"
 }

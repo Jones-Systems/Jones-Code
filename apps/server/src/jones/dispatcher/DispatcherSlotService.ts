@@ -10,6 +10,7 @@ import {
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
@@ -62,6 +63,7 @@ const eligible = <T extends { archivedAt: unknown; deletedAt: unknown }>(
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
+  const fileSystem = yield* FileSystem.FileSystem;
   const orchestrator = yield* OrchestratorV2;
   const projections = yield* ProjectionStoreV2;
   const projects = yield* ProjectStoreV2;
@@ -72,36 +74,87 @@ const make = Effect.gen(function* () {
   const bindings = yield* PubSub.sliding<void>(1);
   const withSql = Effect.provideService(SqlClient.SqlClient, sql);
 
+  const directoryAvailable = (path: string) =>
+    fileSystem
+      .stat(path)
+      .pipe(
+        Effect.match({ onFailure: () => false, onSuccess: (info) => info.type === "Directory" }),
+      );
+
   const describe = Effect.fn("DispatcherSlotService.describe")(function* (
     slot: Effect.Success<ReturnType<typeof readSlot>>,
   ): Effect.fn.Return<
-    DispatcherSlotState,
+    { state: DispatcherSlotState; worktreePath: string | null },
     Effect.Error<ReturnType<typeof projections.getThreadShell>>
   > {
-    if (!slot.binding) return { ...slot, status: "unbound", modelSummary: null };
+    if (!slot.binding)
+      return { state: { ...slot, status: "unbound", modelSummary: null }, worktreePath: null };
     const shell = yield* projections.getThreadShell(slot.binding.threadId);
     if (!eligible(shell) || DateTime.formatIso(shell.createdAt) !== slot.binding.threadCreatedAt)
-      return { ...slot, status: "needs_reset", modelSummary: null };
+      return {
+        state: {
+          ...slot,
+          status: "needs_reset",
+          issueReason: "thread_unavailable",
+          modelSummary: null,
+        },
+        worktreePath: null,
+      };
+    const request =
+      shell.pendingRuntimeRequest?.kind === "user_input"
+        ? yield* projections.getRuntimeRequest(shell.id, shell.pendingRuntimeRequest.id)
+        : undefined;
+    const checkoutRecovery =
+      request?.responseCapability.type === "message" && request.responseCapability.checkoutRecovery;
     const active = shell.activeRunId;
     const run = active === null ? null : yield* projections.getRun(shell.id, active);
+    const issueReason = checkoutRecovery
+      ? "checkout_unavailable"
+      : active === null && shell.status === "failed"
+        ? "run_failed"
+        : undefined;
     return {
-      ...slot,
-      // A moved thread keeps its identity. Resolve its project from the same live projection.
-      binding: { ...slot.binding, projectId: shell.projectId },
-      status: active !== null ? "routing" : shell.status === "failed" ? "needs_reset" : "ready",
-      modelSummary: dispatcherModelSummary(
-        run?.modelSelection ?? shell.modelSelection,
-        run?.providerThreadId != null && run.providerThreadId === shell.activeProviderThreadId
-          ? shell.runtimeIdentity
-          : undefined,
-      ),
+      worktreePath: shell.worktreePath,
+      state: {
+        ...slot,
+        // A moved thread keeps its identity. Resolve its project from the same live projection.
+        binding: { ...slot.binding, projectId: shell.projectId },
+        status: issueReason ? "needs_reset" : active !== null ? "routing" : "ready",
+        ...(issueReason ? { issueReason } : {}),
+        modelSummary: dispatcherModelSummary(
+          run?.modelSelection ?? shell.modelSelection,
+          run?.providerThreadId != null && run.providerThreadId === shell.activeProviderThreadId
+            ? shell.runtimeIdentity
+            : undefined,
+        ),
+      },
     };
   });
 
-  const get = readSlot().pipe(
-    Effect.flatMap(describe),
+  const get = Effect.gen(function* () {
+    const { state, worktreePath } = yield* describe(yield* readSlot());
+    if (!state.binding || state.issueReason === "thread_unavailable")
+      return { state, workspace: undefined };
+    const project = yield* projects.get(state.binding.projectId);
+    return {
+      state,
+      workspace: Option.isSome(project) ? (worktreePath ?? project.value.workspaceRoot) : null,
+    };
+  }).pipe(
     sql.withTransaction,
     readOnly,
+    // Check the filesystem after releasing the database snapshot.
+    Effect.flatMap(({ state, workspace }) =>
+      workspace === undefined
+        ? Effect.succeed(state)
+        : (workspace === null ? Effect.succeed(false) : directoryAvailable(workspace)).pipe(
+            Effect.map((available): DispatcherSlotState =>
+              available
+                ? state
+                : { ...state, status: "needs_reset", issueReason: "checkout_unavailable" },
+            ),
+          ),
+    ),
     withSql,
     Effect.mapError(storageError),
   );
@@ -122,7 +175,7 @@ const make = Effect.gen(function* () {
           const thread = yield* projections.findThread(input.threadId);
           if (!eligible(thread))
             return yield* new DispatcherSlotError({ code: "thread_ineligible" });
-          const next = yield* describe(
+          const { state: next } = yield* describe(
             nextSlot(
               slot,
               {
@@ -169,8 +222,13 @@ const make = Effect.gen(function* () {
       const { slot, backing } = snapshot;
 
       const preferredProjectId = input.projectId ?? backing?.projectId ?? slot.binding?.projectId;
-      const preferredProject =
+      const registeredProject =
         preferredProjectId === undefined ? Option.none() : yield* projects.get(preferredProjectId);
+      const preferredProject =
+        Option.isSome(registeredProject) &&
+        (yield* directoryAvailable(registeredProject.value.workspaceRoot))
+          ? registeredProject
+          : Option.none();
       if (input.projectId !== undefined && Option.isNone(preferredProject))
         return yield* new DispatcherSlotError({ code: "project_unavailable" });
       const projectId = Option.isSome(preferredProject)
@@ -257,6 +315,7 @@ const make = Effect.gen(function* () {
               (event.threadId === current.binding?.threadId &&
                 (event.type.startsWith("thread.") ||
                   event.type.startsWith("run.") ||
+                  event.type === "runtime-request.updated" ||
                   event.type === "provider-thread.updated")),
           ),
           Stream.map(() => undefined),
