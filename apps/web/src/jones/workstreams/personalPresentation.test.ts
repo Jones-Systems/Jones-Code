@@ -8,6 +8,7 @@ import { ThreadId } from "@t3tools/contracts";
 import { makeThreadFixture } from "../../test-fixtures";
 import {
   orderPersonalUnassignedThreads,
+  orderPersonalWorkstreamThreads,
   personalSidebarRoster,
   personalSidebarRosterTotals,
   personalSidebarSummaryThreads,
@@ -123,12 +124,12 @@ it("keeps all three assigned threads together even when pinned or on the working
     pinnedThreads: [pinned, loosePin],
     workingThreads: [working, looseWorking],
   });
-  expect(result.activeThreads).toEqual([active, pinned, loosePin, working]);
+  expect(result.activeThreads).toEqual([pinned, loosePin, active, working]);
   expect(result.pinnedThreads).toEqual([]);
   expect(result.workingThreads).toEqual([looseWorking]);
   const grouped = groupPersonalThreads(state, result.activeThreads);
   expect(grouped.ungrouped).toEqual([loosePin]);
-  expect(grouped.groups[0]?.threads).toEqual([active, pinned, working]);
+  expect(grouped.groups[0]?.threads).toEqual([pinned, active, working]);
   expect(pinned.pinnedAt).toBe(at);
   const settled = {
     ...active,
@@ -180,8 +181,9 @@ it.each([
     input: [arranged, pinAtBottom, legacyLeadingKey, pinAtTop, newThread],
     expected: [pinAtTop, pinAtBottom, newThread, legacyLeadingKey, arranged],
   },
-])("orders $label Unassigned threads", ({ input, expected }) => {
+])("orders $label Workstream threads", ({ input, expected }) => {
   const original = [...input];
+  expect(orderPersonalWorkstreamThreads(input)).toEqual(expected);
   expect(orderPersonalUnassignedThreads(input)).toEqual(expected);
   expect(input).toEqual(original);
 });

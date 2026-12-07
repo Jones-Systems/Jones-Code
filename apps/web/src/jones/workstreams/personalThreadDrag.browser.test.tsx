@@ -594,7 +594,14 @@ describe("personal thread pointer placement", () => {
         return;
       }
       const expected = pinned ? [hidden, first, moved, last] : [moved, ...stationary];
-      if (pinned) expect(trace).toEqual(["assign", "unpin", "unpinned", "reorder source=0zrknj"]);
+      if (pinned)
+        expect(trace).toEqual([
+          "assign",
+          "unpin",
+          "unpinned",
+          "reorder last=n",
+          "reorder source=h",
+        ]);
       for (const write of acknowledged) {
         expect(write.siblings, `after ${write.id}=${write.key}`).toEqual(
           stationary.map(({ id }) => id),
@@ -602,7 +609,11 @@ describe("personal thread pointer placement", () => {
       }
       expect(alphaOrder()).toEqual(expected.map(({ id }) => id));
       if (!pinned && !sameGroup)
-        expect(acknowledged.map(({ id, key }) => [id, key])).toEqual([[moved.id, "0n"]]);
+        expect(acknowledged.map(({ id, key }) => [id, key])).toEqual([
+          [last.id, "g"],
+          [first.id, "d"],
+          [moved.id, "c"],
+        ]);
       expect(
         [
           ...section(screen.container, "Drag Alpha").querySelectorAll<HTMLElement>(

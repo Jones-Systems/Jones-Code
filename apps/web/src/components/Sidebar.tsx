@@ -48,7 +48,7 @@ import { WorkstreamCreateForm } from "./workstreams/WorkstreamSidebarSection";
 import {
   dropPinnedThreadOnWorkstream,
   isWorkstreamDropLane,
-  reorderPersonalUnassignedPin,
+  reorderPersonalGroupPin,
 } from "../jones/workstreams/sidebarThreadDrop";
 import {
   useHiddenPersonalSidebarNeighbor,
@@ -1925,8 +1925,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     traversalRowKeys,
     () => [
       ...draftRowKeys,
-      ...workstreamActiveThreads.unassigned.map(threadShellKey),
-      ...workstreamGrouping.groups.flatMap((group) => group.threads.map(threadShellKey)),
+      ...workstreamActiveThreads.groups.flatMap((group) => group.threads.map(threadShellKey)),
       ...orderedShelfThreads.map(threadShellKey),
     ],
   );
@@ -2843,13 +2842,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const canReorderWorkstreamPin = (thread: EnvironmentThreadShell) =>
     draggableThreadKeys.has(threadShellKey(thread)) && canOperateThreads([thread]);
   const reorderWorkstreamPin = useStableCallback(
-    async (thread: EnvironmentThreadShell, neighbor: EnvironmentThreadShell, after: boolean) => {
+    async (
+      thread: EnvironmentThreadShell,
+      destinationId: string | null,
+      neighbor: EnvironmentThreadShell,
+      after: boolean,
+      assign?: (thread: EnvironmentThreadShell, id: string | null) => Promise<boolean>,
+    ) => {
       if (sidebarRowsAreHeld()) return false;
-      return reorderPersonalUnassignedPin({
-        thread,
+      const liveThread = readThreadShell(scopeThreadRef(thread.environmentId, thread.id));
+      if (!liveThread) return false;
+      return reorderPersonalGroupPin({
+        thread: liveThread,
+        destinationId,
         neighbor,
         after,
-        readPinnedUnassigned: () => {
+        assign,
+        readPinnedInGroup: () => {
           const now = new Date().toISOString();
           const { visibleState } = projectWorkstreamSnoozes(
             appAtomRegistry.get(workstreamController.controller.state),
@@ -2857,7 +2866,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           );
           return readWorkstreamOrderRoster().filter(
             (row) =>
-              row.pinnedAt != null && visiblePersonalWorkstreamId(visibleState, row) === null,
+              row.pinnedAt != null &&
+              visiblePersonalWorkstreamId(visibleState, row) === destinationId,
           );
         },
         canReorder: canReorderWorkstreamPin,
@@ -2865,6 +2875,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           (await reorderPinnedThread(scopeThreadRef(target.environmentId, target.id), orderKey))
             ._tag === "Success",
         onWaiting: showPersonalPositionWaiting,
+        onPositionFailure: showPersonalPositionUnconfirmed,
       });
     },
   );

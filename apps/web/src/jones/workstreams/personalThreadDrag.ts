@@ -34,7 +34,7 @@ export function resolvePersonalThreadDragSlot({
 }: {
   ghostTop: number;
   listContentTop: number;
-  rows: readonly { key: string; height: number; positionable: boolean }[];
+  rows: readonly { key: string; height: number; leadingSpace?: number; positionable: boolean }[];
   rowGap: number;
   sameGroup: boolean;
   sourceIndex: number;
@@ -44,6 +44,7 @@ export function resolvePersonalThreadDragSlot({
   let cursor = listContentTop;
   let slot = 0;
   for (const row of rows) {
+    cursor += row.leadingSpace ?? 0;
     if (ghostTop <= cursor + row.height / 2) break;
     slot += 1;
     cursor += row.height + rowGap;

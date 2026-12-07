@@ -15,12 +15,13 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { PersonalWorkstreamAssignment } from "@t3tools/contracts/jones/workstreamsPersonal";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { orderPersonalUnassignedThreads } from "./personalPresentation";
+import { orderPersonalActiveThreads } from "./personalPresentation";
 import {
   orderSafeWrites,
   placePersonalThread,
   type PersonalThreadPlacementInput,
 } from "./personalThreadPlacement";
+import { reorderPersonalGroupPin } from "./sidebarThreadDrop";
 
 const primaryEnvironment = EnvironmentId.make("placement-env");
 const at = "2026-11-16T12:00:00.000Z";
@@ -90,7 +91,7 @@ function fixture(
   let revokeAfterAssignment = false;
   let orderAttempts = 0;
   const row = (id: string) => rows.find((thread) => thread.id === id)!;
-  const activeRows = () => sortActiveThreadsByOrderKey(rows.filter((thread) => !thread.pinnedAt));
+  const activeRows = () => orderPersonalActiveThreads(rows.filter((thread) => !thread.pinnedAt));
   const canOperate = (threads: readonly EnvironmentThreadShell[]) =>
     orderWrites.length < revokeAfterWrites &&
     !(revokeAfterAssignment && assignmentWrites.length > 0) &&
@@ -382,29 +383,34 @@ describe("placePersonalThread", () => {
     expect(f.orderWrites.length).toBeGreaterThan(0);
   });
 
-  it("saves an active move within a workstream that also shows a pinned member", async () => {
-    const f = fixture(
-      ["first", "moved", "pinned"],
-      [
-        ["first", "a"],
-        ["moved", "a"],
-        ["pinned", "a"],
-      ],
-      "pinned",
-    );
-    const input = f.input("a", "first");
-    const members = [...input.activeThreads, f.row("pinned")];
-    expect(
-      await placePersonalThread({
-        ...input,
-        activeThreads: members,
-        reorderableKeys: new Set(members.map(shellKey)),
-      }),
-    ).toBe(true);
-    expect(f.groupOrder("a")).toEqual(["moved", "first"]);
-    expect(f.orderWrites.map(({ id }) => id)).toEqual(["moved"]);
-    expect(f.row("pinned").activeOrderKey).toBeNull();
-  });
+  it.each([null, "0n"])(
+    "saves a leading move past a pin's unused active key %s",
+    async (pinKey) => {
+      const f = fixture(
+        ["first", "moved", "pinned"],
+        [
+          ["first", "a"],
+          ["moved", "a"],
+          ["pinned", "a"],
+        ],
+        "pinned",
+      );
+      if (pinKey !== null) f.setOrderKey("pinned", pinKey);
+      const input = f.input("a", "first");
+      const members = [...input.activeThreads, f.row("pinned")];
+      expect(
+        await placePersonalThread({
+          ...input,
+          activeThreads: members,
+          reorderableKeys: new Set(members.map(shellKey)),
+        }),
+      ).toBe(true);
+      expect(f.groupOrder("a")).toEqual(["moved", "first"]);
+      expect(f.orderWrites.map(({ id }) => id)).toEqual(["first", "moved"]);
+      expect(f.orderWrites.every(({ orderKey }) => /^[a-z]+$/.test(orderKey))).toBe(true);
+      expect(f.row("pinned").activeOrderKey).toBe(pinKey);
+    },
+  );
 
   it.each([
     { after: false, expected: ["a1", "moved", "a2"] },
@@ -840,7 +846,7 @@ describe("placePersonalThread", () => {
     expect(f.positionRejections).toEqual([]);
   });
 
-  it("places above a read-only keyless row with one write", async () => {
+  it("rejects a leading move that would need to materialize a read-only keyless row", async () => {
     const f = fixture(
       ["a1", "frozen", "moved", "a2"],
       [
@@ -852,12 +858,12 @@ describe("placePersonalThread", () => {
     const input = f.input("a", "a1");
     const writable = new Set(input.reorderableKeys);
     writable.delete(shellKey(f.row("frozen")));
-    expect(await placePersonalThread({ ...input, reorderableKeys: writable })).toBe(true);
-    expect(f.groupOrder("a")).toEqual(["moved", "a1", "frozen", "a2"]);
-    expect(f.groupOrder(null)).toEqual([]);
-    expect(f.assignmentWrites).toEqual(["a"]);
-    expect(f.orderWrites).toEqual([{ id: "moved", orderKey: "0n" }]);
-    expect(f.positionRejections).toEqual([]);
+    expect(await placePersonalThread({ ...input, reorderableKeys: writable })).toBe(false);
+    expect(f.groupOrder("a")).toEqual(["a1", "frozen", "a2"]);
+    expect(f.groupOrder(null)).toEqual(["moved"]);
+    expect(f.assignmentWrites).toEqual([]);
+    expect(f.orderWrites).toEqual([]);
+    expect(f.positionRejections).toHaveLength(1);
   });
 
   describe("hidden siblings keyed by their sort key", () => {
@@ -877,32 +883,39 @@ describe("placePersonalThread", () => {
       };
     };
 
-    it("places beside a hidden read-only keyless sibling with one write", async () => {
+    it("places beside a hidden read-only arranged sibling with one write", async () => {
       const f = fixture(["h", "b", "c", "d"], lane(["h", "b", "c", "d"]), undefined, "h");
+      f.setOrderKey("c", "m");
+      f.setOrderKey("d", "t");
       expect(await placePersonalThread(hide(f.input("a", "b", true), "c", true))).toBe(true);
       expect(f.positionRejections).toEqual([]);
-      expect(f.orderWrites).toEqual([{ id: "h", orderKey: "0zrnuj" }]);
+      expect(f.orderWrites).toEqual([{ id: "h", orderKey: expect.stringMatching(/^[a-z]+$/) }]);
       expect(f.groupOrder("a")).toEqual(["b", "h", "c", "d"]);
-      expect(f.row("c").activeOrderKey).toBeNull();
+      expect(f.row("c").activeOrderKey).toBe("m");
     });
 
     it("keeps a hidden keyless sibling above a drop at the visible top", async () => {
       const f = fixture(["h", "b", "c"], lane(["h", "b", "c"]), undefined, "c");
       expect(await placePersonalThread(hide(f.input("a", "b"), "h", true))).toBe(true);
-      expect(f.orderWrites.map(({ id }) => id)).toEqual(["c"]);
+      expect(f.orderWrites.map(({ id }) => id)).toEqual(["b", "c"]);
+      expect(f.row("h").activeOrderKey).toBeNull();
       expect(f.groupOrder("a")).toEqual(["h", "c", "b"]);
     });
 
-    it("writes only the moved thread beside a status-hidden writable sibling", async () => {
+    it("materializes the affected keyless tail, including a status-hidden writable sibling", async () => {
       const f = fixture(["h", "b", "c", "d"], lane(["h", "b", "c", "d"]), undefined, "h");
       expect(await placePersonalThread(hide(f.input("a", "b", true), "c", false))).toBe(true);
-      expect(f.orderWrites.map(({ id }) => id)).toEqual(["h"]);
+      expect(f.orderWrites.map(({ id }) => id)).toEqual(["d", "c", "h"]);
+      expect(f.orderWrites.every(({ orderKey }) => /^[a-z]+$/.test(orderKey))).toBe(true);
+      expect(f.row("b").activeOrderKey).toBeNull();
       expect(f.groupOrder("a")).toEqual(["b", "h", "c", "d"]);
     });
 
     it("plans members by sort key whatever the caller's key map holds", async () => {
       const run = async (sidebarStyle: boolean) => {
         const f = fixture(["h", "b", "c", "d"], lane(["h", "b", "c", "d"]), undefined, "h");
+        f.setOrderKey("c", "m");
+        f.setOrderKey("d", "t");
         const input = hide(f.input("a", "b", true), "c", true);
         // Sidebar.tsx gives implied keys to visible active rows only and raw keys to the rest.
         const activeKeysById = sidebarStyle
@@ -1019,6 +1032,42 @@ describe("placePersonalThread", () => {
     expect(f.assignmentWrites).toEqual([]);
     expect(f.positionFailures[0]!.assignmentSaved).toBe(false);
   });
+});
+
+describe("reorderPersonalGroupPin", () => {
+  it.each(["rejected", "destination changed"] as const)(
+    "leaves the saved pin keys alone when a cross-group assignment is %s",
+    async (outcome) => {
+      const thread = { ...fixture(["moving"]).row("moving"), pinnedAt: at, pinOrderKey: "t" };
+      const neighbor = { ...thread, id: ThreadId.make("neighbor"), pinOrderKey: "m" };
+      let destination = [neighbor];
+      const assign = vi.fn(async () => {
+        if (outcome === "rejected") return false;
+        destination = [thread, { ...neighbor, pinOrderKey: "c" }];
+        return true;
+      });
+      const reorder = vi.fn(async () => true);
+      const onPositionFailure = vi.fn();
+      expect(
+        await reorderPersonalGroupPin({
+          thread,
+          destinationId: "b",
+          neighbor,
+          after: false,
+          assign,
+          readPinnedInGroup: () => destination,
+          canReorder: () => true,
+          reorder,
+          onWaiting: vi.fn(),
+          onPositionFailure,
+        }),
+      ).toBe(false);
+      expect(assign).toHaveBeenCalledExactlyOnceWith(thread, "b");
+      expect(reorder).not.toHaveBeenCalled();
+      if (outcome === "rejected") expect(onPositionFailure).not.toHaveBeenCalled();
+      else expect(onPositionFailure).toHaveBeenCalledExactlyOnceWith(true, expect.any(Error));
+    },
+  );
 });
 
 describe("placement replay across every lane and write order", () => {
@@ -1175,7 +1224,7 @@ describe("placement replay across every lane and write order", () => {
   });
 
   it("holds the replay invariant across seeded lanes with hidden, pinned and tied rows", async () => {
-    const pool = ["c", "m", "m", "m", "n", "t", null, null, "bZ"] as const;
+    const pool = ["c", "m", "m", "m", "n", "t", null, null, "bZ", "0n"] as const;
     const counts = { cases: 0, placed: 0, rejected: 0, multiWrite: 0, broken: 0 };
     for (let seed = 1; seed <= 500; seed += 1) {
       // mulberry32
@@ -1212,23 +1261,32 @@ describe("placement replay across every lane and write order", () => {
       let input = f.input(destinationId, neighborId, after);
       for (const id of snoozed) input = snooze(input, id);
 
-      // Include hidden rows and verify every saved lane in its own order.
+      // Include hidden rows and plain saved pin keys when checking restoration order.
+      const laneFor = (row: EnvironmentThreadShell) =>
+        input.state.assignmentsByThreadKey.get(personalThreadKey(row))?.workstreamId ?? null;
       const lanes = (): Map<string | null, string[]> =>
         new Map(
-          [...new Set(laneOf.values())].map((lane) => [
-            lane,
-            (lane === null ? orderPersonalUnassignedThreads : sortActiveThreadsByOrderKey)(
-              ids
-                .map(f.row)
-                .filter(
-                  (row) =>
-                    (input.state.assignmentsByThreadKey.get(personalThreadKey(row))?.workstreamId ??
-                      null) === lane,
-                ),
-            ).map(({ id }) => id),
-          ]),
+          [...new Set(laneOf.values())].map((lane) => {
+            const members = ids.map(f.row).filter((row) => laneFor(row) === lane);
+            const keyless = members.filter(
+              (row) => row.pinnedAt == null && row.activeOrderKey == null,
+            );
+            const arranged = members.filter(
+              (row) =>
+                row.activeOrderKey != null &&
+                (row.pinnedAt == null || !row.activeOrderKey.startsWith("0")),
+            );
+            return [
+              lane,
+              [
+                ...sortActiveThreadsByOrderKey(keyless),
+                ...sortActiveThreadsByOrderKey(arranged),
+              ].map(({ id }) => id),
+            ];
+          }),
         );
       const before = lanes();
+      const oldKeys = new Map(ids.map((id) => [id, f.row(id).activeOrderKey]));
       const steps: Array<Map<string | null, string[]>> = [];
       const placed = await placePersonalThread({
         ...input,
@@ -1258,7 +1316,13 @@ describe("placement replay across every lane and write order", () => {
             [...step].every(([lane, order]) => {
               const first = steps[0]!.get(lane)!;
               const final = settled.get(lane)!;
-              if (lane !== null)
+              const materialized = f.orderWrites.some(({ id }) => {
+                const previous = oldKeys.get(id);
+                return (
+                  laneFor(f.row(id)) === lane && (previous == null || previous.startsWith("0"))
+                );
+              });
+              if (!materialized)
                 return order.join() === first.join() || order.join() === final.join();
               const bounds = [first.indexOf(movedId), final.indexOf(movedId)];
               const index = order.indexOf(movedId);
