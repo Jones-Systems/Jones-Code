@@ -1,23 +1,25 @@
 import { EnvironmentId, type ScopedThreadRef } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import * as Schema from "effect/Schema";
+import { Link } from "@tanstack/react-router";
 import { ArrowDownIcon, ArrowUpIcon, EllipsisIcon, RadioIcon, RotateCwIcon } from "lucide-react";
 import { useState } from "react";
 
 import { FastBolt } from "../../components/chat/EffortGlyph";
 import { Button } from "../../components/ui/button";
 import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../../components/ui/popover";
-import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { cn } from "../../lib/utils";
 import { useEnvironmentProviders, usePrimaryEnvironmentId } from "../../state/environments";
-import { dispatcherPresentation, orderDispatcherHosts, selectDispatcherHost } from "./model";
+import {
+  dispatcherPresentation,
+  dispatcherReadinessLabel,
+  orderDispatcherHosts,
+  selectDispatcherHost,
+} from "./model";
 import { DispatcherNotificationCoordinator } from "./DispatcherNotificationCoordinator";
 import { useDispatcherHosts } from "./useDispatcherHosts";
 import { useDispatcherRotation } from "./useDispatcherRotation";
 
-const preferenceKey = "jones.dispatcher.failover-order";
-const preferenceSchema = Schema.Array(EnvironmentId);
-const emptyOrder: readonly EnvironmentId[] = [];
+import { useDispatcherFailoverOrder } from "./failoverOrderSync";
 
 const tileColors = {
   ready: "border-success/25 bg-success/10 text-success",
@@ -39,7 +41,7 @@ export function DispatcherSidebarCard({
   const primary = usePrimaryEnvironmentId();
   const providers = useEnvironmentProviders();
   const rotation = useDispatcherRotation(onOpenThread);
-  const [preference, setPreference] = useLocalStorage(preferenceKey, emptyOrder, preferenceSchema);
+  const { order: preference, setOrder: setPreference } = useDispatcherFailoverOrder(hosts);
   const [inspection, setInspection] = useState<EnvironmentId | null>(null);
   const [confirmation, setConfirmation] = useState<{
     environmentId: EnvironmentId;
@@ -245,19 +247,23 @@ export function DispatcherSidebarCard({
                     aria-pressed={inspection === item.environmentId}
                     onClick={() => setInspection(item.environmentId)}
                   >
-                    <span className="truncate">{item.label}</span>
-                    {item.environmentId !== host?.environmentId &&
-                      dispatcherPresentation(item.slot).label && (
-                        <span className="truncate text-muted-foreground">
-                          {messages(dispatcherPresentation(item.slot).label!)}
-                        </span>
-                      )}
+                    <span className="min-w-0 text-left">
+                      <span className="block truncate">{item.label}</span>
+                      <span className="block text-muted-foreground">
+                        {messages(dispatcherReadinessLabel(item))}
+                      </span>
+                    </span>
                     {item.environmentId === host?.environmentId && (
-                      <span className="text-muted-foreground">
+                      <span className="shrink-0 text-muted-foreground">
                         <T>Active</T>
                       </span>
                     )}
                   </Button>
+                  {item.readiness === "not_connected" && (
+                    <Link to="/settings/connections" className="shrink-0 text-xs underline">
+                      <T>Connect</T>
+                    </Link>
+                  )}
                   <Button
                     variant="ghost-muted"
                     size="icon-xs"

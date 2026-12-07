@@ -71,6 +71,12 @@ const QueuedThreadCreationSchema = Schema.Struct({
   startsFromRepositoryDefaults: Schema.optional(Schema.Boolean),
 });
 
+export const DispatcherRerouteOrigin = Schema.Struct({
+  environmentId: EnvironmentId,
+  threadId: ThreadId,
+  at: IsoDateTime,
+});
+
 export const QueuedThreadMessageSchema = Schema.Struct({
   schemaVersion: Schema.Literals([
     1,
@@ -86,6 +92,8 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   text: Schema.String,
   restoreToDraft: Schema.optional(Schema.Boolean),
   fromOrchestrator: Schema.optionalKey(Schema.Literal(true)),
+  dispatcherSlotRequest: Schema.optionalKey(Schema.Literal(true)),
+  reroutedFrom: Schema.optionalKey(DispatcherRerouteOrigin),
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
   modelSelection: Schema.optional(ModelSelection),
@@ -129,6 +137,8 @@ export interface QueuedThreadMessage {
   readonly text: string;
   readonly restoreToDraft?: boolean;
   readonly fromOrchestrator?: true;
+  readonly dispatcherSlotRequest?: true;
+  readonly reroutedFrom?: typeof DispatcherRerouteOrigin.Type;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly modelSelection?: ModelSelectionType;

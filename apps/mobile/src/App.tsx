@@ -1,6 +1,7 @@
 import { installPermissionUpdateNotice } from "./features/connection/permissionUpdateNotice";
 import { installComposerAttachmentUploads } from "./state/composer-attachment-uploads";
 import { installClarificationReplyDelivery } from "./jones/mobileOrchestrator/clarificationReplyDelivery";
+import { dispatcherOutboxFallbacksAtom } from "./jones/mobileOrchestrator/dispatcherOutboxFallbacks";
 import { installThreadOutboxDelivery } from "./state/threadOutboxDelivery";
 import * as Linking from "expo-linking";
 import * as SplashScreen from "expo-splash-screen";
@@ -223,7 +224,7 @@ const appServiceDisposers = [
   installAppearanceRuntime(),
   installSubscriptionUsageRefresh(),
   installPermissionUpdateNotice(),
-  installThreadOutboxDelivery(),
+  installThreadOutboxDelivery(dispatcherOutboxFallbacksAtom),
   installClarificationReplyDelivery(),
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),

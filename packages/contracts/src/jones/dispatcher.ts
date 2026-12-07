@@ -13,6 +13,8 @@ import { ProviderInstanceId } from "../providerInstance.ts";
 export const DISPATCHER_SLOT_VERSION = "jones.dispatcher-slot/v1";
 export const DISPATCHER_FAILOVER_SYNC_VERSION = "jones.dispatcher-failover-sync/v1";
 
+export const DispatcherDestinationUnreachable = Schema.Literal("destination_unreachable");
+
 export const DispatcherFailoverOrder = Schema.Struct({
   environmentIds: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(256))).check(
     Schema.isMaxLength(256),

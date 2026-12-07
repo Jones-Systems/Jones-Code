@@ -108,6 +108,7 @@ const Failure = Schema.Struct({
   code: OrchestratorMcpFailure.fields.code,
   message: Schema.String,
   remoteAdmission: OrchestratorMcpFailure.fields.remoteAdmission,
+  deliveryDisposition: OrchestratorMcpFailure.fields.deliveryDisposition,
 });
 const decodeJson = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
 const encodeSessionKey = Schema.encodeSync(
@@ -141,8 +142,11 @@ const OUTCOME_UNKNOWN =
 
 // Failures where the call never got a usable answer from the peer: offline, asleep, timed out.
 const transportFailures = new WeakSet<object>();
-const transportFailure = (message: string) => {
-  const failure = new OrchestratorMcpFailure({ code: "orchestration_error", message });
+const transportFailure = (
+  message: string,
+  details?: Pick<OrchestratorMcpFailure, "deliveryDisposition">,
+) => {
+  const failure = new OrchestratorMcpFailure({ code: "orchestration_error", message, ...details });
   transportFailures.add(failure);
   return failure;
 };
@@ -154,6 +158,7 @@ export const peerTransportFailures = {
   unreachable: (detail: string) =>
     transportFailure(
       `${detail} It may be offline or asleep, or its address may have changed, and the call did not run there. Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.`,
+      { deliveryDisposition: "destination_unreachable" },
     ),
   sessionNotStarted: () =>
     transportFailure(

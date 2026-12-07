@@ -115,9 +115,9 @@ const seedProject = Effect.gen(function* () {
   });
 });
 
-it.effect(
-  "replicates a failover order via RPC without allowing a stale or equal revision to win",
-  () =>
+it.effect.each([false, true])(
+  "converges the failover order via RPC when the winner arrives first: %s",
+  (winnerFirst) =>
     Effect.gen(function* () {
       const rpc = yield* dispatcherRpcHandlers;
       assert.isNull(yield* rpc["jones.dispatcher.getFailoverOrder"]());
@@ -126,18 +126,35 @@ it.effect(
         revision: 4,
         updatedAt: "2026-12-02T15:00:00.000Z",
       };
+      const earlier = {
+        ...newest,
+        environmentIds: ["zzzz"],
+        updatedAt: "2026-12-02T14:59:59.999Z",
+      };
+      const sameInstant = {
+        ...newest,
+        environmentIds: ["mini"],
+        updatedAt: "2026-12-02T16:00:00.000+01:00",
+      };
       yield* Effect.all(
         [
           rpc["jones.dispatcher.setFailoverOrder"]({ ...newest, revision: 2 }),
-          rpc["jones.dispatcher.setFailoverOrder"](newest),
+          rpc["jones.dispatcher.setFailoverOrder"](winnerFirst ? newest : earlier),
         ],
         { concurrency: "unbounded" },
       );
       assert.deepEqual(
+        yield* rpc["jones.dispatcher.setFailoverOrder"](sameInstant),
+        winnerFirst ? newest : sameInstant,
+      );
+      assert.deepEqual(
+        yield* rpc["jones.dispatcher.setFailoverOrder"](winnerFirst ? earlier : newest),
+        newest,
+      );
+      assert.deepEqual(
         yield* rpc["jones.dispatcher.setFailoverOrder"]({
-          environmentIds: ["laptop"],
-          revision: 4,
-          updatedAt: "2026-12-03T15:00:00.000Z",
+          ...newest,
+          updatedAt: sameInstant.updatedAt,
         }),
         newest,
       );

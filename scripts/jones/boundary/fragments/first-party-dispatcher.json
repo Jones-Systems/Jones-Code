@@ -4,11 +4,14 @@
   "jonesOwnedPaths": [
     "apps/server/src/jones/dispatcher/",
     "apps/web/src/jones/dispatcher/",
-    "packages/client-runtime/src/jones/dispatcher/"
+    "packages/client-runtime/src/jones/dispatcher/",
+    "packages/shared/src/dispatcherFailoverOrder.ts",
+    "packages/shared/src/dispatcherFailoverOrder.test.ts"
   ],
   "hookPaths": [
     "apps/web/src/components/chat/ChatBannerLane.tsx",
-    "apps/web/src/components/settings/NotificationSettings.tsx"
+    "apps/web/src/components/settings/NotificationSettings.tsx",
+    "packages/shared/src/toolOutput.ts"
   ],
   "tombstones": [],
   "allowedImports": [
@@ -87,6 +90,14 @@
     {
       "from": "packages/contracts/src/orchestratorMcp.ts",
       "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "packages/shared/src/dispatcherFailoverOrder.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "packages/shared/src/dispatcherFailoverOrder.ts"
     }
   ]
 }

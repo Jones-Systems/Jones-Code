@@ -1,3 +1,4 @@
+import type { DispatcherHostReadiness } from "@t3tools/shared/dispatcherFailoverOrder";
 import {
   EnvironmentId,
   ThreadId,
@@ -8,6 +9,7 @@ import {
 export interface DispatcherHost {
   readonly environmentId: EnvironmentId;
   readonly reachable: boolean;
+  readonly readiness?: DispatcherHostReadiness;
   /** Undefined until capability negotiation has completed on this connection. */
   readonly supported: boolean | undefined;
   readonly slot?: DispatcherSlotState | undefined;
