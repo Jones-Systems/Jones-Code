@@ -120,6 +120,10 @@
     {
       "from": "apps/mobile/src/persistence/mobile-preferences.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/clarificationReply.ts"
+    },
+    {
+      "from": "apps/mobile/src/state/threadOutboxDelivery.permissions.test.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.ts"
     }
   ]
 }

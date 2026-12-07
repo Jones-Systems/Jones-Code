@@ -107,7 +107,9 @@ export function DispatcherReceipt(props: {
     completed &&
     (outcomes.some(({ evidence }) => evidence?.kind === "routed") ||
       (recoveryRunId === receiptRunId && destinations.length > 0));
+  const blocked = outcomes.some(({ evidence }) => evidence?.kind === "destination_unreachable");
   const showUnconfirmed =
+    !blocked &&
     (failed || (completed && !sent)) &&
     !hasDirectAnswer(records ?? EMPTY_ANSWER_RECORDS, {
       environmentId,
@@ -237,7 +239,7 @@ export function DispatcherReceiptReader(props: {
             props.getReply() ??
             [
               gt`No finalized dispatcher reply is available for this request.`,
-              props.failure?.replace(/[\\\x60*_{}\[\]<>()#+\-.!|~]/g, "\\$&"),
+              props.failure?.replace(/[\\\x60*_{}[\]<>()#+\-.!|~]/g, "\\$&"),
               props.routingSummary,
             ]
               .filter(Boolean)
@@ -375,6 +377,8 @@ function routingEvidenceDetail(
   gt: ReturnType<typeof useGT>,
 ) {
   switch (kind) {
+    case "destination_unreachable":
+      return gt`Target host unreachable. Held before send.`;
     case "held":
       return gt`The receiving environment is holding this request for review.`;
     case "declined":

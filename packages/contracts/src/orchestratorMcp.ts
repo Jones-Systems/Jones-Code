@@ -1,5 +1,5 @@
 import { AccountRoutingEpoch, AccountRoutingProvenance } from "./jones/accountRouting.ts";
-import { DISPATCHER_SLOT_VERSION } from "./jones/dispatcher.ts";
+import { DISPATCHER_SLOT_VERSION, DispatcherDestinationUnreachable } from "./jones/dispatcher.ts";
 import { ForwardedThreadAttachments } from "./jones/threadAttachmentForwarding.ts";
 import {
   HostStartAdmissionSnapshot,
@@ -1393,6 +1393,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "target_required",
     ]),
     message: Schema.String,
+    deliveryDisposition: Schema.optionalKey(DispatcherDestinationUnreachable),
     dependency: Schema.optionalKey(ThreadResultDependencyBinding),
     delegationLookup: Schema.optionalKey(
       Schema.Struct({ ...OrchestratorMcpDelegateTaskLookupInput.fields, taskId: NodeId }),

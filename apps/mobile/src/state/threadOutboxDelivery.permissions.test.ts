@@ -11,13 +11,18 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  type DispatcherFailoverOrder,
+  type DispatcherSlotState,
 } from "@t3tools/contracts";
 import { attachmentUploadError } from "@t3tools/client-runtime/state/attachment-uploads";
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
 import { AsyncResult, type Atom } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { automaticLaunchNeedsReconciliation } from "../jones/threadConfiguration/outboxDelivery";
+import {
+  automaticLaunchNeedsReconciliation,
+  queuedThreadDeliveryStatus,
+} from "../jones/threadConfiguration/outboxDelivery";
 import {
   decodeQueuedThreadMessage,
   threadOutboxRetryDelayMs,
@@ -277,6 +282,11 @@ import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { cloudOutboxArchiveFencesAtom } from "./use-composer-drafts";
 import { workspaceConnections } from "./workspace";
 import { orchestratorRequest } from "../jones/mobileOrchestrator/draft";
+import {
+  dispatcherHostOrder,
+  resolveDispatcherHost,
+} from "../jones/mobileOrchestrator/dispatcherFailover";
+import { syncDispatcherFailoverOrder } from "@t3tools/shared/dispatcherFailoverOrder";
 
 const message = (overrides: Partial<QueuedThreadMessage> = {}): QueuedThreadMessage => ({
   environmentId: EnvironmentId.make("secondary"),
@@ -734,6 +744,109 @@ describe("queued task operation access", () => {
       expect(remaining()).toEqual([expect.objectContaining(queued)]);
     },
   );
+
+  it("dispatches exactly once to Mini while Laptop is offline and reconciles Mini's order", async () => {
+    const laptop = EnvironmentId.make("primary");
+    const mini = EnvironmentId.make("secondary");
+    const miniThread = ThreadId.make("thread");
+    const updatedAt = "2026-12-07T00:00:00Z";
+    const miniSlot: DispatcherSlotState = {
+      slot: "primary",
+      revision: 1,
+      status: "ready",
+      previousThreadId: null,
+      modelSummary: null,
+      binding: {
+        threadId: miniThread,
+        projectId: ProjectId.make("mini-project"),
+        updatedAt,
+        threadCreatedAt: updatedAt,
+      },
+    };
+    let cache: DispatcherFailoverOrder | null = {
+      environmentIds: [laptop, mini],
+      revision: 2,
+      updatedAt,
+    };
+    const miniOrder = { environmentIds: [mini, laptop], revision: 3, updatedAt };
+    const observation = Promise.withResolvers<DispatcherFailoverOrder>();
+    const readMini = vi.fn(() => observation.promise);
+    const sync = syncDispatcherFailoverOrder(
+      [{ read: readMini }],
+      async (merge) => (cache = merge(cache)),
+      new AbortController().signal,
+    );
+    setOperateGrant(mini, true);
+    const target = resolveDispatcherHost(
+      [
+        { environmentId: laptop, reachable: false, supported: true },
+        { environmentId: mini, reachable: true, supported: true, slot: miniSlot },
+      ],
+      dispatcherHostOrder(cache.environmentIds, undefined, [mini]),
+      undefined,
+    ).target;
+    expect(target).toEqual({ environmentId: mini, threadId: miniThread });
+    const request = message({
+      ...target!,
+      fromOrchestrator: true,
+      text: orchestratorRequest("Route this", "command"),
+    });
+    await state.manager.enqueue(request);
+    await runDrain();
+    expect(remaining()).toEqual([]);
+    expect(state.start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        environmentId: mini,
+        input: expect.objectContaining({
+          payload: expect.objectContaining({
+            threadId: miniThread,
+            messageId: request.messageId,
+            commandId: request.commandId,
+          }),
+        }),
+      }),
+    );
+    observation.resolve(miniOrder);
+    await sync;
+    expect(cache).toEqual(miniOrder);
+    expect(readMini).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the original Laptop command and message after sleep interrupts a send, even with Mini reachable", async () => {
+    const environments = workspaceConnections.environmentsAtom as unknown as Atom.Writable<
+      ReadonlyArray<{ environmentId: string; connectionState: string }>
+    >;
+    const laptop = EnvironmentId.make("secondary");
+    const mini = EnvironmentId.make("primary");
+    const connected = [
+      { environmentId: laptop, connectionState: "connected" },
+      { environmentId: mini, connectionState: "connected" },
+    ];
+    state.cleanups.push(() => appAtomRegistry.set(environments, connected.slice(0, 1)));
+    appAtomRegistry.set(environments, connected);
+    setOperateGrant(laptop, true);
+    const request = message({
+      fromOrchestrator: true,
+      text: orchestratorRequest("Route this", "command"),
+    });
+    await state.manager.enqueue(request);
+    state.start.mockImplementationOnce(async () => {
+      appAtomRegistry.set(environments, connected.slice(1));
+      return AsyncResult.failure(Cause.fail(new Error("Reply lost as Laptop went to sleep")));
+    });
+    await runDrain();
+    const pinned = savedMessage(request.messageId);
+    expect(queuedThreadDeliveryStatus(pinned)).toBe("unknown");
+    expect(pinned).toMatchObject({
+      environmentId: laptop,
+      commandId: request.commandId,
+      messageId: request.messageId,
+      issuance: { state: "issued", prepared: state.start.mock.calls[0]![0].input },
+    });
+    state.delivery!.drain();
+    expect(state.start).toHaveBeenCalledTimes(1);
+    expect(remaining()).toEqual([pinned]);
+  });
 
   it("drains cold-start dispatcher requests in saved order and replays the original issued payload after a lost acknowledgment", async () => {
     const environments = workspaceConnections.environmentsAtom as unknown as Atom.Writable<

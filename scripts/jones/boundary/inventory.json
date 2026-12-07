@@ -2370,6 +2370,7 @@
     "packages/shared/src/agentAwareness.ts": "accepted-shared",
     "packages/shared/src/dispatcherFailoverOrder.test.ts": "jones-owned",
     "packages/shared/src/dispatcherFailoverOrder.ts": "jones-owned",
+    "packages/shared/src/toolOutput.ts": "accepted-shared",
     "infra/relay/vite.config.ts": "hook",
     "infra/task-cache/src/runHook.test.ts": "jones-tests-in-upstream",
     "infra/task-cache/vendor/vite-plus-remote-cache-cloudflare/src/errors.ts": "accepted-shared",

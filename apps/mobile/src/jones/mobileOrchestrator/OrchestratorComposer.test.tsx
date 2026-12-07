@@ -23,6 +23,7 @@ import {
   ThreadId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { compactT3McpToolOutput } from "@t3tools/shared/toolOutput";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -89,6 +90,8 @@ const mocks = vi.hoisted(() => ({
   focus: vi.fn(),
   dispatch: vi.fn(),
   goBack: vi.fn(),
+  navigate: vi.fn(),
+  syncedOrder: undefined as readonly EnvironmentId[] | undefined,
   answerInput: vi.fn(),
   pendingInput: null as ScopedThreadRef | null,
   linkedReader: false,
@@ -284,7 +287,11 @@ vi.mock("@react-navigation/native", async () => {
   return {
     ...requireFromCore("@react-navigation/routers"),
     useIsFocused: () => useContext(screenState).screenFocused,
-    useNavigation: () => ({ dispatch: mocks.dispatch, goBack: mocks.goBack }),
+    useNavigation: () => ({
+      dispatch: mocks.dispatch,
+      goBack: mocks.goBack,
+      navigate: mocks.navigate,
+    }),
     useNavigationState: (select: (state: NavigationState) => unknown) => {
       const state = useContext(navigationState);
       return state ? select(state) : undefined;
@@ -713,9 +720,10 @@ vi.mock("./dispatcherSync", () => ({
         reachable: mocks.connected && mocks.canOperate,
         supported: mocks.dispatcherSlot !== undefined,
         slot: mocks.dispatcherSlot,
+        readiness: "ready",
       },
     ],
-    order: [target.environmentId],
+    order: mocks.syncedOrder ?? [target.environmentId],
   }),
 }));
 vi.mock("../../state/queries", () => ({ useTurnItemDetail: () => ({}) }));
@@ -781,6 +789,7 @@ beforeEach(() => {
   mocks.savedTarget = target;
   mocks.recoveries = [];
   mocks.dispatcherSlot = undefined;
+  mocks.syncedOrder = undefined;
   mocks.answers = [];
   mocks.outbox = {};
   mocks.origin = undefined;
@@ -2003,6 +2012,55 @@ describe("Dispatcher failure and selection", () => {
     const origin = mocks.origin!;
     return { origin, run: origin.runs[0] as OrchestrationV2Run };
   }
+
+  it("shows a synced Mini with no phone connection and opens scoped pairing", () => {
+    const mini = EnvironmentId.make("mini");
+    mocks.syncedOrder = [target.environmentId, mini];
+    using screen = mountScreen();
+    screen.click("Change dispatcher, currently Dispatcher");
+    act(() => button(screen.container, "Failover order")!.click());
+    expect(screen.container.textContent).toContain("Not connected on this device");
+    act(() => button(screen.container, "Connect mini")!.click());
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("ConnectionsNew", { routeFor: mini });
+  });
+
+  it("shows the fallback Dispatcher finished while its Laptop-only destination was held before send", () => {
+    const { origin, run } = currentReceiptRun();
+    const preflight = {
+      ...origin.turnItems![0]!,
+      toolName: "t3-code.t3_thread_read",
+      input: routedTarget,
+      output: compactT3McpToolOutput("t3_thread_read", {
+        isError: true,
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({
+              _tag: "OrchestratorMcpFailure",
+              code: "orchestration_error",
+              deliveryDisposition: "destination_unreachable",
+              message: "Laptop is unreachable",
+            }),
+          },
+        ],
+      }),
+    } as OrchestrationV2TurnItem;
+    mocks.origin = { ...origin, runs: [{ ...run, status: "completed" }], turnItems: [preflight] };
+    using screen = mountScreen();
+    expect(screen.container.textContent).toContain("Dispatcher finished");
+    expect(screen.container.textContent).toContain("Target host unreachable. Held before send.");
+    expect(screen.container.textContent).not.toContain("Destination unconfirmed");
+    expect(button(screen.container, "Open routed thread")).toBeUndefined();
+
+    // Without the transport disposition, a generic failed preflight proves no outage.
+    mocks.origin = {
+      ...mocks.origin,
+      turnItems: [{ ...preflight, output: { isError: true } } as OrchestrationV2TurnItem],
+    };
+    screen.render();
+    expect(screen.container.textContent).toContain("Destination unconfirmed");
+    expect(screen.container.textContent).not.toContain("Held before send");
+  });
 
   it("reads the dispatch reply after flushing the editor and restores the reader after a thread visit", async () => {
     const { origin, run } = currentReceiptRun();

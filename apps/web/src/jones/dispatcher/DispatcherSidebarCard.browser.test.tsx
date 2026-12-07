@@ -213,7 +213,7 @@ it("recovers a failure directly and replays the same request on the original hos
   await using screen = await render(card());
   await expect.element(screen.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
-  await userEvent.click(page.getByRole("button", { name: /MacBook Pro Failure/ }));
+  await userEvent.click(page.getByRole("button", { name: /MacBook Pro Needs reset/ }));
   await userEvent.click(screen.getByRole("button", { name: "Start new dispatcher thread" }));
   await expect.element(screen.getByText(/rotation.*unconfirmed/i)).toBeVisible();
   expect(rotate).toHaveBeenCalledTimes(1);
@@ -257,7 +257,7 @@ it("inspects another host and persists the edited automatic priority across remo
   {
     await using screen = await render(card());
     await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
-    await userEvent.click(page.getByRole("button", { name: "Mac mini (2)", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: /^Mac mini \(2\) Ready/ }));
     await expect.element(screen.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
     await userEvent.click(page.getByRole("button", { name: "Follow failover order" }));
     await expect.element(screen.getByText(/MacBook Pro · Sol/)).toBeVisible();
@@ -266,4 +266,29 @@ it("inspects another host and persists the edited automatic priority across remo
   }
   await using next = await render(card());
   await expect.element(next.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
+});
+
+it("migrates a legacy order, explains an unregistered host, and links to connection setup", async () => {
+  using _fixture = useFixture();
+  localStorage.setItem(key, JSON.stringify([laptop, mini]));
+  await using screen = await render(card());
+  await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
+  await expect.element(page.getByText("Not connected on this device")).toBeVisible();
+  await expect
+    .element(page.getByRole("link", { name: "Connect", exact: true }))
+    .toHaveAttribute("href", "/settings/connections");
+  await expect.element(page.getByText("Ready", { exact: true })).toBeVisible();
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+    environmentIds: [laptop, mini],
+    revision: 1,
+    updatedAt: "1970-01-01T00:00:00.000Z",
+  });
+  await userEvent.click(page.getByRole("button", { name: "Move mini up" }));
+  expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+    environmentIds: [mini, laptop],
+    revision: 2,
+  });
+  await expect
+    .element(screen.getByRole("button", { name: /Dispatcher MacBook Pro/ }))
+    .toBeEnabled();
 });

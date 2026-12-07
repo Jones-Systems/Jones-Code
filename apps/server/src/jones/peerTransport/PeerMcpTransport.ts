@@ -108,6 +108,7 @@ const Failure = Schema.Struct({
   code: OrchestratorMcpFailure.fields.code,
   message: Schema.String,
   remoteAdmission: OrchestratorMcpFailure.fields.remoteAdmission,
+  deliveryDisposition: OrchestratorMcpFailure.fields.deliveryDisposition,
 });
 const decodeJson = Schema.decodeSync(Schema.fromJsonString(Schema.Unknown));
 const encodeSessionKey = Schema.encodeSync(
@@ -144,9 +145,11 @@ const transportFailure = (message: string) =>
 /** Shared by live peer calls and the linked-environment eval fixtures. */
 export const peerTransportFailures = {
   unreachable: (detail: string) =>
-    transportFailure(
-      `${detail} It may be offline or asleep, or its address may have changed, and the call did not run there. Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.`,
-    ),
+    new OrchestratorMcpFailure({
+      code: "orchestration_error",
+      deliveryDisposition: "destination_unreachable",
+      message: `${detail} It may be offline or asleep, or its address may have changed, and the call did not run there. Retrying right away rarely helps: go on with other work and try again later, or tell the user it is unreachable.`,
+    }),
   sessionNotStarted: () =>
     transportFailure(
       `The linked environment answered a reachability check, then did not start a session. It may be waking up or restarting. ${NOTHING_SENT}`,

@@ -1,6 +1,10 @@
 import { dispatcherSlotFailure } from "@t3tools/client-runtime/jones/dispatcher";
 import { msg, type Msg } from "gt-react";
-import type { DispatcherSlotState, EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, type DispatcherSlotState } from "@t3tools/contracts";
+import {
+  dispatcherHostReadiness,
+  type DispatcherHostReadiness,
+} from "@t3tools/shared/dispatcherFailoverOrder";
 
 export interface DispatcherHost {
   readonly environmentId: EnvironmentId;
@@ -8,13 +12,15 @@ export interface DispatcherHost {
   readonly available: boolean;
   readonly canRotate: boolean;
   readonly pending?: boolean;
+  readonly syncGeneration?: number | undefined;
+  readonly readiness?: DispatcherHostReadiness;
   readonly slot?: DispatcherSlotState | undefined;
 }
 
 export function orderDispatcherHosts(
   hosts: readonly DispatcherHost[],
   primary: EnvironmentId | null,
-  preference: readonly EnvironmentId[],
+  preference: readonly string[],
 ): readonly DispatcherHost[] {
   const ids = [
     ...new Set([
@@ -24,7 +30,16 @@ export function orderDispatcherHosts(
     ]),
   ];
   const byId = new Map(hosts.map((host) => [host.environmentId, host]));
-  return ids.flatMap((id) => byId.get(id) ?? []);
+  return ids.map(
+    (id) =>
+      byId.get(EnvironmentId.make(id)) ?? {
+        environmentId: EnvironmentId.make(id),
+        label: id,
+        available: false,
+        canRotate: false,
+        readiness: "not_connected",
+      },
+  );
 }
 
 export function selectDispatcherHost(
@@ -43,6 +58,7 @@ export function selectDispatcherHost(
     ordered.find(
       (host): host is DispatcherHost & { readonly slot: DispatcherSlotState } =>
         usable(host) &&
+        host.canRotate &&
         !!host.slot.binding &&
         (host.slot.status === "ready" || host.slot.status === "routing"),
     ) ??
@@ -76,4 +92,32 @@ export function dispatcherPresentation(slot: DispatcherSlotState | undefined): {
     default:
       return { tone: "unavailable", label: msg`Unavailable` };
   }
+}
+
+const readinessText = {
+  ready: msg`Ready`,
+  routing: msg`Routing`,
+  not_connected: msg`Not connected on this device`,
+  disabled: msg`Disabled`,
+  offline: msg`Offline`,
+  missing_permissions: msg`Missing permissions`,
+  needs_setup: msg`Needs setup`,
+  needs_checkout: msg`Needs checkout`,
+  needs_reset: msg`Needs reset`,
+  loading: msg`Checking dispatcher`,
+  unsupported: msg`Dispatcher slots unavailable`,
+} satisfies Record<DispatcherHostReadiness, string | Msg>;
+
+export function dispatcherReadinessLabel(host: DispatcherHost): string | Msg {
+  return readinessText[
+    host.readiness ??
+      dispatcherHostReadiness({
+        isEnabled: true,
+        connected: host.available,
+        canRead: host.available,
+        canOperate: host.canRotate,
+        supported: undefined,
+        slot: host.slot,
+      })
+  ];
 }
