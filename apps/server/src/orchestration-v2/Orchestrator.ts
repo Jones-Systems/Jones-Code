@@ -12783,8 +12783,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             if (binding !== null && binding.state !== "attached") return yield* workspaceChanged();
           }
         } else if (
-          workspaceStrategy.type !== "existing_worktree" ||
-          workspaceStrategy.worktreePath !== accountWorkspace.worktreePath
+          (workspaceStrategy.type === "existing_worktree"
+            ? workspaceStrategy.worktreePath
+            : null) !== accountWorkspace.worktreePath
         )
           return yield* workspaceChanged();
       }

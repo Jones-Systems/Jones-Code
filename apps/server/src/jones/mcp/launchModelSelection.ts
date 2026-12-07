@@ -5,10 +5,11 @@ import {
   type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
+import type { RoutingLaunchSelection } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Project from "../../project/ProjectService.ts";
 import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
-import type { AutoLaunchWorkspace } from "../accountRouting/accountBinding.ts";
+import type { AccountBinding, AutoLaunchWorkspace } from "../accountRouting/accountBinding.ts";
 import { checkAutoAccountRuntimeCeiling, makeMcpAutoAccountSelector } from "./accountRouting.ts";
 import {
   agentModePickProblem,
@@ -99,7 +100,8 @@ export const validateLaunchModel = Effect.fn("mcp.validateLaunchModel")(function
 export const resolveAutoLaunchModel = Effect.fn("mcp.resolveAutoLaunchModel")(function* (input: {
   readonly caller: Caller;
   readonly projectId: ProjectId;
-  readonly modelSelection: ModelSelection;
+  readonly modelSelection: RoutingLaunchSelection;
+  readonly agentPinHint?: ModelSelection["instanceId"];
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly cwd: string;
@@ -110,6 +112,7 @@ export const resolveAutoLaunchModel = Effect.fn("mcp.resolveAutoLaunchModel")(fu
   const { modelSelection, provider, binding, workspace } = yield* router.select({
     projectId: input.projectId,
     modelSelection: input.modelSelection,
+    ...(input.agentPinHint === undefined ? {} : { agentPinHint: input.agentPinHint }),
     runtimeMode: input.runtimeMode,
     interactionMode: input.interactionMode,
     cwd: input.cwd,
@@ -129,5 +132,6 @@ export const resolveAutoLaunchModel = Effect.fn("mcp.resolveAutoLaunchModel")(fu
     supportedRuntimeModes: provider.supportedRuntimeModes,
   });
   const selection = yield* validateProviderSelection(input.caller, provider, modelSelection);
-  return { modelSelection: selection, binding, workspace };
+  const launchBinding: AccountBinding = binding;
+  return { modelSelection: selection, binding: launchBinding, workspace };
 });

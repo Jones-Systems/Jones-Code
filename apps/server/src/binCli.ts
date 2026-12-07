@@ -22,6 +22,7 @@ import { extendConnectionAttemptTimeout, keepOutboundFetchOnHttp1 } from "./outb
 import { sharedServerCommandFlags } from "./cli/config.ts";
 import { projectCommand } from "./cli/project.ts";
 import { feedbackCommand } from "./cli/feedback.ts";
+import { routingCommand } from "./jones/cli/accountRouting.ts";
 import { threadCommand } from "./cli/thread.ts";
 import { workflowCommand } from "./cli/workflow.ts";
 import { requestsCommand } from "./jones/remoteAdmissionIntegration/requestManagementCli.ts";
@@ -96,6 +97,7 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       browserCommand,
       projectCommand,
       threadCommand,
+      routingCommand,
       feedbackCommand,
       workflowCommand,
       requestsCommand,

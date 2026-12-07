@@ -437,12 +437,6 @@ const unsupportedKeyedRequests: ReadonlyArray<Schema.JsonObject> = [
     ...request,
     modelSelection,
     accountRouting: { mode: "auto" },
-    workspaceStrategy: { type: "worktree" },
-  },
-  {
-    ...request,
-    modelSelection,
-    accountRouting: { mode: "auto" },
     workspaceStrategy: { type: "auto" },
   },
   {

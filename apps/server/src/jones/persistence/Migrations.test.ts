@@ -520,6 +520,7 @@ it.effect(
           [185, "DispatcherSlots"],
           [186, "IngressProvenanceGuardHolds"],
           [187, "AccountRoutingPolicies"],
+          [188, "AccountRoutingProvenance"],
           [189, "UsageLimitRecovery"],
         ],
       );
@@ -790,6 +791,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [185, "DispatcherSlots"],
       [186, "IngressProvenanceGuardHolds"],
       [187, "AccountRoutingPolicies"],
+      [188, "AccountRoutingProvenance"],
       [189, "UsageLimitRecovery"],
     ]);
     const proofs = yield* sql<{

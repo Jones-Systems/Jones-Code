@@ -94,6 +94,13 @@ it("advertises target.options and modelSelection.options as an object map, not a
   });
   expect(delegate).not.toHaveProperty("anyOf");
 
+  const launch = advertisedOptions(ProjectToolkit.tools.t3_thread_launch, ["modelSelection"]);
+  expect(launch).toMatchObject({ type: "object", required: ["model"] });
+  expect(launch).not.toHaveProperty("anyOf");
+  for (const key of ["provider", "instanceId", "family", "driverKind", "options"]) {
+    expect(launch).toHaveProperty(["properties", key]);
+  }
+
   for (const tool of [
     ProjectToolkit.tools.t3_thread_launch,
     ThreadToolkit.tools.t3_thread_configure,

@@ -479,6 +479,7 @@ it.effect(
         [185, "DispatcherSlots"],
         [186, "IngressProvenanceGuardHolds"],
         [187, "AccountRoutingPolicies"],
+        [188, "AccountRoutingProvenance"],
         [189, "UsageLimitRecovery"],
       ]);
       assert.deepStrictEqual(

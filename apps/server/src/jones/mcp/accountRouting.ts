@@ -7,6 +7,12 @@ import {
   type RuntimeMode,
   type ServerProvider,
 } from "@t3tools/contracts";
+import type { RoutingLaunchSelection } from "@t3tools/contracts";
+import {
+  shouldRerouteAgentPin,
+  supportedAgentRoutingFamily,
+} from "../accountRouting/AccountRoutingControlService.ts";
+import { RoutingPolicyStore } from "../accountRouting/routingPolicyStore.ts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -28,8 +34,7 @@ export const DelegateTaskInput = Schema.Struct({
   ...OrchestratorMcpDelegateTaskInput.fields,
   accountRouting: Schema.optional(
     AccountRouting.annotate({
-      description:
-        "For a fresh local child, select an eligible account in the Codex or Claude family of target.providerInstanceId and target.model.",
+      description: "Route a fresh local child within the requested provider family.",
     }),
   ),
 });
@@ -40,6 +45,7 @@ export const CapabilitiesResult = Schema.Struct({
   features: Schema.Struct({
     ...OrchestratorMcpCapabilitiesResult.fields.features.fields,
     accountAutoRouting: Schema.optionalKey(Schema.Literal(true)),
+    accountRoutingFamilyLaunch: Schema.optionalKey(Schema.Literal(true)),
   }),
 });
 export type CapabilitiesResult = typeof CapabilitiesResult.Type;
@@ -80,6 +86,7 @@ export const makeMcpAutoAccountSelector = Effect.gen(function* () {
   const fileSystem = yield* Effect.serviceOption(FileSystem.FileSystem);
   const path = yield* Effect.serviceOption(Path.Path);
   const git = yield* Effect.serviceOption(GitVcsDriver.GitVcsDriver);
+  const policyStore = yield* Effect.serviceOption(RoutingPolicyStore);
   const settings = yield* ServerSettings.ServerSettingsService;
   const dependencies = Option.all({ instances, projects, managedFolders, fileSystem, path, git });
   const unavailable = () =>
@@ -103,6 +110,10 @@ export const makeMcpAutoAccountSelector = Effect.gen(function* () {
           return true;
         },
       }).pipe(
+        (effect) =>
+          Option.isSome(policyStore)
+            ? Effect.provideService(effect, RoutingPolicyStore, policyStore.value)
+            : effect,
         Effect.provideService(ProviderInstances.ProviderInstanceRegistry, services.instances),
         Effect.provideService(ProjectStore.ProjectStoreV2, services.projects),
         Effect.provideService(ManagedProjectFolders.ManagedProjectFolders, services.managedFolders),
@@ -118,3 +129,31 @@ export const makeMcpAutoAccountSelector = Effect.gen(function* () {
     }),
   };
 });
+
+export const launchRoutingIntent = Effect.fn("mcp.launchRoutingIntent")(function* (
+  selection: RoutingLaunchSelection | undefined,
+  explicitAuto: boolean,
+  agentPin: boolean,
+) {
+  if (selection === undefined) return undefined;
+  if ("family" in selection || explicitAuto) return { modelSelection: selection };
+  if (!agentPin) return undefined;
+  const registry = yield* Effect.serviceOption(ProviderInstances.ProviderInstanceRegistry);
+  if (Option.isNone(registry)) return undefined;
+  const instance = yield* registry.value.getInstance(selection.instanceId);
+  const reroute = yield* shouldRerouteAgentPin(instance?.driverKind).pipe(
+    Effect.mapError(
+      (error) =>
+        new OrchestratorMcpFailure({ code: "orchestration_error", message: error.message }),
+    ),
+  );
+  return reroute ? { modelSelection: selection, agentPinHint: selection.instanceId } : undefined;
+});
+
+export const concreteLaunchSelection = (selection: RoutingLaunchSelection | undefined) =>
+  selection !== undefined && "instanceId" in selection ? selection : undefined;
+
+export const familyOnlyDelegation = (target: DelegateTaskInput["target"]) =>
+  target?.providerInstanceId === undefined &&
+  target?.model !== undefined &&
+  supportedAgentRoutingFamily(target.driverKind);

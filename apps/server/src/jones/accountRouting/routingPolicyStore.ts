@@ -1,4 +1,6 @@
 import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Layer from "effect/Layer";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -16,6 +18,7 @@ import {
   evaluateRoutingPolicy,
   FamilyRoutingPolicy,
   PhaseLatchReason,
+  reroutesAgentPins,
   validateRoutingPolicy,
   type AccountRoutingRule,
   hasActiveBillingAttestation,
@@ -23,7 +26,7 @@ import {
   type RoutingCandidate,
 } from "./routingPolicy.ts";
 
-class RoutingPolicyRevisionConflict extends Schema.TaggedError<
+export class RoutingPolicyRevisionConflict extends Schema.TaggedError<
   RoutingPolicyRevisionConflict,
   { readonly brand: unique symbol }
 >()("RoutingPolicyRevisionConflict", {
@@ -31,7 +34,7 @@ class RoutingPolicyRevisionConflict extends Schema.TaggedError<
   actualRevision: Schema.Int,
 }) {}
 
-class InvalidRoutingPolicy extends Schema.TaggedError<
+export class InvalidRoutingPolicy extends Schema.TaggedError<
   InvalidRoutingPolicy,
   { readonly brand: unique symbol }
 >()("InvalidRoutingPolicy", { message: Schema.String }) {}
@@ -196,7 +199,7 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     return policy;
   }, sql.withTransaction);
 
-  const read = Effect.fn("RoutingPolicyStore.read")(function* (
+  const readCurrent = Effect.fn("RoutingPolicyStore.readCurrent")(function* (
     family: ProviderDriverKind,
     now: number,
   ) {
@@ -209,7 +212,24 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
         ? saved.policy
         : { ...saved.policy, epoch: saved.policy.epoch + 1 };
     if (policy !== saved.policy) yield* writePolicy(policy, activeRuleId);
-    return { policy, latches: yield* readLatches(family) };
+    return policy;
+  });
+
+  const readEpoch = Effect.fn("RoutingPolicyStore.readEpoch")(readCurrent, sql.withTransaction);
+
+  const read = Effect.fn("RoutingPolicyStore.read")(function* (
+    family: ProviderDriverKind,
+    now: number,
+  ) {
+    const policy = yield* readCurrent(family, now);
+    return policy === undefined ? undefined : { policy, latches: yield* readLatches(family) };
+  }, sql.withTransaction);
+
+  const peek = Effect.fn("RoutingPolicyStore.peek")(function* (family: ProviderDriverKind) {
+    if (!(yield* available)) return undefined;
+    const saved = yield* readPolicy(family);
+    if (!saved) return undefined;
+    return { policy: saved.policy, latches: yield* readLatches(family) };
   }, sql.withTransaction);
 
   const hasClaudeBillingAttestation = Effect.fn("RoutingPolicyStore.hasClaudeBillingAttestation")(
@@ -225,10 +245,16 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
     readonly traits?: FamilyRoutingTraits;
     readonly candidates: ReadonlyArray<RoutingCandidate>;
     readonly preferredInstanceId?: ProviderInstanceId;
+    readonly agentPinHint?: ProviderInstanceId;
   }) {
     if (!(yield* available)) return undefined;
     const saved = yield* readPolicy(input.family);
     if (!saved) return undefined;
+    const now = yield* Clock.currentTimeMillis;
+    if (input.agentPinHint !== undefined && !reroutesAgentPins(saved.policy, now))
+      return yield* new InvalidRoutingPolicy({
+        message: "The policy now honors the requested account. Retry the launch.",
+      });
     // Read and evaluate under the same transaction as the latch writes so concurrent
     // edits and admissions cannot commit results calculated for a different phase.
     const latches = yield* readLatches(input.family);
@@ -236,7 +262,7 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
       ...input,
       policy: saved.policy,
       latches,
-      now: yield* Clock.currentTimeMillis,
+      now,
     });
     for (const {
       ruleId,
@@ -258,11 +284,24 @@ export const makeRoutingPolicyStore = (sql: SqlClient.SqlClient, tables: JonesTa
       Number(evaluation.completedPhase);
     if (epoch !== saved.policy.epoch)
       yield* writePolicy({ ...saved.policy, epoch }, evaluation.ruleId);
-    return evaluation;
+    return { ...evaluation, policyRevision: saved.policy.revision, familyEpoch: epoch };
   }, sql.withTransaction);
 
-  return { read, save, rearm, evaluate, hasClaudeBillingAttestation };
+  return { read, readEpoch, peek, save, rearm, evaluate, hasClaudeBillingAttestation };
 };
+
+export class RoutingPolicyStore extends Context.Service<
+  RoutingPolicyStore,
+  ReturnType<typeof makeRoutingPolicyStore>
+>()("t3/jones/accountRouting/routingPolicyStore") {}
+
+export const layer = Layer.effect(
+  RoutingPolicyStore,
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
+  }),
+);
 
 export const availableRoutingPolicyStore = Effect.serviceOption(SqlClient.SqlClient).pipe(
   Effect.map(Option.map((sql) => makeRoutingPolicyStore(sql, makeJonesTablePresence(sql)))),

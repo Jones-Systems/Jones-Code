@@ -1,3 +1,4 @@
+import { RoutingLaunchSelection } from "@t3tools/contracts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as CommandReceipts from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../../../orchestration-v2/EventSink.ts";
@@ -11,7 +12,6 @@ import {
   OrchestratorMcpClientRequestId,
   NonNegativeInt,
   AccountRouting,
-  ModelSelection,
   TrimmedNonEmptyString,
   OrchestrationV2DelegatedFrom,
   OrchestrationV2WorkflowOrigin,
@@ -155,11 +155,10 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ),
     title: TrimmedNonEmptyString,
     generateTitle: Schema.optional(Schema.Boolean),
-    modelSelection: Schema.optional(ModelSelection),
+    modelSelection: Schema.optional(RoutingLaunchSelection),
     accountRouting: Schema.optional(
       AccountRouting.annotate({
-        description:
-          "For a fresh local launch, select an eligible account in the Codex or Claude family of the explicit modelSelection.",
+        description: "Route a fresh local launch within the requested Codex or Claude family.",
       }),
     ),
     runtimeMode: Schema.optional(RuntimeMode),

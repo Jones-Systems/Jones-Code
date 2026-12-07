@@ -13,6 +13,7 @@ import {
   RunId,
   MessageId,
   ProjectId,
+  ProviderDriverKind,
   ProviderInstanceId,
   OrchestratorMcpFailure,
   type ServerProvider,
@@ -131,11 +132,17 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
     let expectedCwd = physicalRoot;
     let beforeSelectionReturns: Effect.Effect<void> = Effect.void;
     const selected = { ...modelSelection, instanceId: winnerId };
+    const provenance = { policyRevision: 1, familyEpoch: 2, ruleId: "synthetic", phaseIndex: 1 };
     using select = vi.spyOn(Selector, "selectAutoAccount").mockImplementation((request) =>
       Effect.gen(function* () {
         assert.equal(request.projectId, projectId);
         assert.equal(request.cwd, expectedCwd);
-        assert.deepEqual(request.modelSelection, modelSelection);
+        assert.deepEqual(
+          request.modelSelection,
+          "family" in request.modelSelection
+            ? { family: "codex", model: modelSelection.model }
+            : modelSelection,
+        );
         const selection = { ...modelSelection, instanceId: currentWinner.instanceId };
         assert.isTrue(request.candidateAllowed?.(currentWinner, selection));
         const workspace = {
@@ -146,7 +153,11 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
         yield* beforeSelectionReturns;
         return {
           modelSelection: selection,
-          binding: { instanceId: selection.instanceId, digest: "synthetic" },
+          binding: {
+            instanceId: selection.instanceId,
+            digest: "synthetic",
+            provenance,
+          },
           workspace,
         };
       }),
@@ -285,21 +296,21 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
         })
         .pipe(Effect.flip);
       assert.equal(denied.code, "invalid_request");
-      const missingDirectory = yield* mcp
-        .delegateTask(scope, {
-          ...task,
-          workspaceStrategy: { type: "worktree", baseRef: "main" },
-        })
-        .pipe(Effect.flip);
-      assert.equal(missingDirectory.code, "invalid_request");
-      assert.lengthOf(select.mock.calls, 2);
+      const freshCheckout = yield* mcp.delegateTask(scope, {
+        task: "Choose a family account and prepare a new worktree",
+        clientRequestId: "family-auto-worktree",
+        target: { driverKind: ProviderDriverKind.make("codex"), model: modelSelection.model },
+        workspaceStrategy: { type: "worktree", baseRef: "main" },
+      });
+      assert.equal(freshCheckout.providerInstanceId, winnerId);
+      assert.lengthOf(select.mock.calls, 3);
       const child = yield* mcp.delegateTask(scope, task);
       assert.equal(child.providerInstanceId, winnerId);
       currentWinner = representative;
       const retried = yield* mcp.delegateTask(scope, task);
       assert.equal(retried.taskId, child.taskId);
       assert.equal(retried.providerInstanceId, winnerId);
-      assert.lengthOf(select.mock.calls, 3);
+      assert.lengthOf(select.mock.calls, 4);
 
       const firstCheckout = `${yield* fs.realPath(cwd)}/checkout-a`;
       const otherCheckout = `${yield* fs.realPath(cwd)}/checkout-b`;
@@ -378,10 +389,11 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
         assert.deepEqual(observed?.admission?.binding, {
           instanceId: winnerId,
           digest: "synthetic",
+          provenance,
         });
         yield* fs.remove(alias);
       }
-      assert.lengthOf(select.mock.calls, 5);
+      assert.lengthOf(select.mock.calls, 6);
 
       const reachedProbe = yield* Deferred.make<void>();
       const releaseProbe = yield* Deferred.make<void>();
@@ -443,7 +455,7 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
         assert.deepEqual(request.modelSelection, modelSelection);
         assert.equal(admission?.binding.instanceId, modelSelection.instanceId);
       }
-      assert.lengthOf(select.mock.calls, 7);
+      assert.lengthOf(select.mock.calls, 8);
 
       expectedCwd = physicalRoot;
       const reservedRequest = { ...auto, message: undefined, clientRequestId: "auto-claim-owner" };
@@ -598,7 +610,11 @@ it.effect("Auto launches and local delegation bind a concrete account before rep
           assert.equal(physicalRoot, firstCheckout);
           return {
             modelSelection: selection,
-            binding: { instanceId: selection.instanceId, digest: "synthetic" },
+            binding: {
+              instanceId: selection.instanceId,
+              digest: "synthetic",
+              provenance,
+            },
             workspace: { projectRoot: rootAlias, physicalRoot, worktreePath: null },
           };
         }),

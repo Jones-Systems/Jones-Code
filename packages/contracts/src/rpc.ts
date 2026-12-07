@@ -1,4 +1,13 @@
 import {
+  AccountRoutingControlError,
+  AccountRoutingPreview,
+  AccountRoutingPreviewInput,
+  AccountRoutingReadInput,
+  AccountRoutingRearmInput,
+  AccountRoutingStatus,
+  AccountRoutingUpdateInput,
+} from "./jones/accountRouting.ts";
+import {
   AttentionInboxListRpc,
   AttentionInboxSubscribeRpc,
   GuardHoldListRpc,
@@ -694,6 +703,10 @@ export const WS_METHODS = {
 
   serverProbe: "server.probe",
   serverGetConfig: "server.getConfig",
+  serverGetAccountRoutingPolicy: "server.getAccountRoutingPolicy",
+  serverUpdateAccountRoutingPolicy: "server.updateAccountRoutingPolicy",
+  serverPreviewAccountRouting: "server.previewAccountRouting",
+  serverRearmAccountRouting: "server.rearmAccountRouting",
   serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
   toolsList: "tools.list",
@@ -882,6 +895,30 @@ const WsServerProbeRpc = Rpc.make(WS_METHODS.serverProbe, {
     serverTime: Schema.optionalKey(IsoDateTime),
   }),
   error: EnvironmentAuthorizationError,
+});
+
+const WsServerGetAccountRoutingPolicyRpc = Rpc.make(WS_METHODS.serverGetAccountRoutingPolicy, {
+  payload: AccountRoutingReadInput,
+  success: AccountRoutingStatus,
+  error: AccountRoutingControlError,
+});
+const WsServerUpdateAccountRoutingPolicyRpc = Rpc.make(
+  WS_METHODS.serverUpdateAccountRoutingPolicy,
+  {
+    payload: AccountRoutingUpdateInput,
+    success: AccountRoutingStatus,
+    error: AccountRoutingControlError,
+  },
+);
+const WsServerPreviewAccountRoutingRpc = Rpc.make(WS_METHODS.serverPreviewAccountRouting, {
+  payload: AccountRoutingPreviewInput,
+  success: AccountRoutingPreview,
+  error: AccountRoutingControlError,
+});
+const WsServerRearmAccountRoutingRpc = Rpc.make(WS_METHODS.serverRearmAccountRouting, {
+  payload: AccountRoutingRearmInput,
+  success: AccountRoutingStatus,
+  error: AccountRoutingControlError,
 });
 
 const WsServerGetConfigRpc = Rpc.make(WS_METHODS.serverGetConfig, {
@@ -2835,6 +2872,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsGuestShareCreateRpc,
   WsServerProbeRpc,
   WsServerGetConfigRpc,
+  WsServerGetAccountRoutingPolicyRpc,
+  WsServerUpdateAccountRoutingPolicyRpc,
+  WsServerPreviewAccountRoutingRpc,
+  WsServerRearmAccountRoutingRpc,
   WsServerRefreshProvidersRpc,
   WsToolsListRpc,
   WsToolsAgentMcpServersRpc,

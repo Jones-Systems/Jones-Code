@@ -1280,6 +1280,7 @@
     "apps/server/src/mcp/ThreadMetadataMcpService.ts": "accepted-shared",
     "apps/server/src/mcp/WorktreeMcpService.test.ts": "jones-tests-in-upstream",
     "apps/server/src/mcp/WorktreeMcpService.ts": "accepted-shared",
+    "apps/server/src/mcp/advertisedJsonSchema.test.ts": "jones-tests-in-upstream",
     "apps/server/src/mcp/delegatedTaskModes.ts": "accepted-shared",
     "apps/server/src/mcp/linkOrigin.test.ts": "jones-tests-in-upstream",
     "apps/server/src/mcp/linkOrigin.ts": "accepted-shared",

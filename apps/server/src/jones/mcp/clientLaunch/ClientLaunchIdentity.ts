@@ -5,11 +5,11 @@ import {
   MessageId,
   ThreadId,
   type AccountRouting,
-  type ModelSelection,
   type ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
 } from "@t3tools/contracts";
+import type { RoutingLaunchSelection } from "@t3tools/contracts";
 import type {
   ThreadLaunchInitialMessage,
   ThreadLaunchWorkspaceStrategy,
@@ -20,7 +20,7 @@ export interface ClientLaunchRequest {
   readonly projectId?: ProjectId | undefined;
   readonly title: string;
   readonly generateTitle?: boolean | undefined;
-  readonly modelSelection?: ModelSelection | undefined;
+  readonly modelSelection?: RoutingLaunchSelection | undefined;
   readonly accountRouting?: AccountRouting | undefined;
   readonly runtimeMode?: RuntimeMode | undefined;
   readonly interactionMode?: ProviderInteractionMode | undefined;

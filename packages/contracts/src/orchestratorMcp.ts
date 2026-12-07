@@ -1,3 +1,4 @@
+import { AccountRoutingEpoch, AccountRoutingProvenance } from "./jones/accountRouting.ts";
 import { DISPATCHER_SLOT_VERSION } from "./jones/dispatcher.ts";
 import { ForwardedThreadAttachments } from "./jones/threadAttachmentForwarding.ts";
 import {
@@ -142,7 +143,8 @@ export const OrchestratorMcpTarget = Schema.Struct({
   ),
   driverKind: Schema.optional(
     ProviderDriverKind.annotate({
-      description: "Prefer `providerInstanceId`.",
+      description:
+        "Without an instance ID: Codex or Claude plus model uses local account routing. Linked tasks resolve the driver on the destination.",
     }),
   ),
   model: Schema.optional(TrimmedNonEmptyString),
@@ -279,6 +281,8 @@ export const OrchestratorMcpRemoteWaitReason = Schema.Union([
 export type OrchestratorMcpRemoteWaitReason = typeof OrchestratorMcpRemoteWaitReason.Type;
 
 export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
+  routingStale: Schema.optionalKey(Schema.Boolean),
+  accountRoutingProvenance: Schema.optionalKey(AccountRoutingProvenance),
   ...DelegatedTaskLivenessFields,
   nativeSession: Schema.optional(DelegatedTaskNativeSession),
   remoteObservation: Schema.optional(RemoteTaskObservation),
@@ -687,6 +691,8 @@ export const OrchestratorMcpThreadTimelineItem = Schema.Struct({
 export type OrchestratorMcpThreadTimelineItem = typeof OrchestratorMcpThreadTimelineItem.Type;
 
 export const OrchestratorMcpThreadReadResult = Schema.Struct({
+  routingStale: Schema.optionalKey(Schema.Boolean),
+  accountRoutingProvenance: Schema.optionalKey(AccountRoutingProvenance),
   remoteMessagePolicy: Schema.optional(LinkedMessagePolicy),
   remoteObservation: Schema.optional(RemoteTaskObservation),
   hostAdmission: Schema.optional(HostStartAdmissionStatus),
@@ -1023,6 +1029,7 @@ export type OrchestratorMcpEnvironmentLinksResult =
   typeof OrchestratorMcpEnvironmentLinksResult.Type;
 
 export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
+  accountRoutingEpochs: Schema.optionalKey(Schema.Array(AccountRoutingEpoch)),
   parentThreadId: Schema.NullOr(ThreadId),
   inheritedProviderInstanceId: Schema.NullOr(ProviderInstanceId),
   inheritedModel: Schema.NullOr(Schema.String),
