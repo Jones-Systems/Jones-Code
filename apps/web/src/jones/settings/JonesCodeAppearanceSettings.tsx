@@ -2,6 +2,7 @@ import {
   SettingsPageContainer,
   useSettingsSearchTarget,
 } from "../../components/settings/settingsLayout";
+import { FocusModeSettings } from "../focusMode/FocusModeSettings";
 import { ThreadBoardAppearanceSettings } from "../sidebarAppearance/ThreadBoardAppearanceSettings";
 import { ThreadTitleBrightnessSettings } from "../sidebarAppearance/ThreadTitleBrightnessSettings";
 import { WorkButtonSettings } from "../workMode/WorkButtonSettings";
@@ -23,6 +24,7 @@ export function JonesCodeAppearanceSettings() {
       <ThreadBoardAppearanceSettings />
       <SidebarThreadTitleAppearanceSettings />
       <WorkButtonSettings />
+      <FocusModeSettings />
     </SettingsPageContainer>
   );
 }

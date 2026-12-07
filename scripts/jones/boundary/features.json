@@ -17,6 +17,36 @@
       "scope": "Separates Claude identity, billing safety and allowance. The configured fleet launcher and its local receiver bind an owner-attested token identity to native account metadata. The policy store rechecks account-bound 30-day billing attestations before a Claude prompt. Native usage rejection temporarily blocks all aliases of the selected account. The Antigravity driver registers isolated signed-in OAuth profiles with unknown allowance and the ACP adapter rechecks the profile at startup. The shared registry and provider adapters expose the hooks into Jones-owned routing."
     },
     {
+      "id": "ingress-provenance-guard-holds",
+      "tests": [
+        "packages/contracts/src/jones/ingressProvenance.test.ts",
+        "packages/contracts/src/jones/destructiveGuardHold.test.ts",
+        "packages/contracts/src/jones/attentionInbox.test.ts",
+        "apps/server/src/jones/ingressProvenance/principal.test.ts",
+        "apps/server/src/jones/ingressProvenance/IngressProvenanceService.test.ts",
+        "apps/server/src/jones/ingressProvenance/mcp.test.ts",
+        "apps/server/src/jones/ingressProvenance/queueIngress.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/GuardHoldService.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/resolution.test.ts",
+        "apps/server/src/jones/destructiveGuardHold/tools.test.ts",
+        "apps/server/src/jones/attentionInbox/AttentionInboxService.test.ts",
+        "apps/server/src/jones/attentionInbox/ws.test.ts",
+        "apps/server/src/jones/persistence/Migrations.test.ts",
+        "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
+        "apps/server/src/jones/updates/migrationPlan.test.ts"
+      ]
+    },
+    {
+      "id": "focus-mode-shell",
+      "tests": [
+        "apps/web/src/jones/focusMode/resolveFocusLayout.test.ts",
+        "apps/web/src/jones/focusMode/focusModeSession.test.ts",
+        "apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
+        "apps/web/src/jones/focusMode/FocusShell.browser.test.tsx"
+      ],
+      "scope": "Focus Mode centers the workspace between black gutters, activated by macOS desktop fullscreen or a manual device-local toggle (settings, thread toolbar, command palette). Native window fullscreen that HTML element fullscreen causes is ignored. Pure geometry keeps the three tracks equal to the viewport, caps the sidebar inside the workspace without rewriting the saved windowed width, and falls back to the normal layout below 1200px. The inline right panel stays mounted in the thread view and is pinned to the right gutter's width while the workspace spans that track, so the chat column keeps its exact position; maximizing spans all three tracks. Preferences are browser-local with no contract or keybinding change."
+    },
+    {
       "id": "first-party-dispatcher",
       "tests": [
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
@@ -1048,6 +1078,10 @@
       "id": "work-queue-preview",
       "tests": ["apps/web/src/components/workQueue/WorkQueuePage.browser.test.tsx"],
       "scope": "Explicit sample preview components remain covered by WorkQueuePage.test.tsx. Ordinary Prompts navigation uses UnifiedQueuePage with genuine voice review and read-only durable queue metadata; integration coverage belongs to work-queue-metadata."
+    },
+    {
+      "id": "ci-flake-census",
+      "tests": ["scripts/jones/ci/flake-census.node-test.mjs"]
     },
     {
       "id": "boundary-inventory",

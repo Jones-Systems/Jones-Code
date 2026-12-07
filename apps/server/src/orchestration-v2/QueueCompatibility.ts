@@ -38,6 +38,11 @@ import * as Launch from "./ThreadLaunchService.ts";
 import * as Intake from "./ThreadMessageIntake.ts";
 import * as Claims from "./AttachmentClaims.ts";
 import * as AutoRoute from "../jones/workstreams/autoRoute/WorkstreamAutoRoute.ts";
+import * as IngressProvenance from "../jones/ingressProvenance/IngressProvenanceService.ts";
+import {
+  type IngressSessionIdentity,
+  classifyIngressSession,
+} from "../jones/ingressProvenance/principal.ts";
 
 export class QueueCompatibilityError extends Schema.TaggedError<QueueCompatibilityError>()(
   "QueueCompatibilityError",
@@ -57,6 +62,8 @@ export class QueueCompatibility extends Context.Service<
     readonly dispatch: (
       payload: unknown,
       transport?: "http" | "legacy_websocket",
+      /** Jones: the authenticated session, which caps the provenance a sender may claim. */
+      origin?: { readonly session: IngressSessionIdentity },
     ) => Effect.Effect<{ sequence: number }, QueueCompatibilityError>;
   }
 >()("t3/orchestration-v2/QueueCompatibility") {}
@@ -76,13 +83,18 @@ const make = Effect.gen(function* () {
   const outbox = yield* EffectOutbox.EffectOutboxV2;
   // Jones: optional, so harnesses without the auto-router dispatch exactly as before.
   const autoRoute = yield* Effect.serviceOption(AutoRoute.WorkstreamAutoRoute);
+  const ingress = yield* Effect.serviceOption(IngressProvenance.IngressProvenanceService);
   const context = yield* Effect.context<
     | Effect.Services<ReturnType<typeof Intake.dispatchCommand>>
     | FileSystem.FileSystem
     | Path.Path
     | Config.ServerConfig
   >();
-  const dispatch = (payload: unknown, transport: "http" | "legacy_websocket" = "http") => {
+  const dispatch = (
+    payload: unknown,
+    transport: "http" | "legacy_websocket" = "http",
+    origin?: { readonly session: IngressSessionIdentity },
+  ) => {
     const dispatchEffect = Effect.fn("QueueCompatibility.dispatch")(
       function* () {
         const invalid = (
@@ -147,6 +159,19 @@ const make = Effect.gen(function* () {
             .pipe(Effect.mapError((cause) => invalid(cause, "orchestration_dispatch_failed")));
           return { sequence: result.sequence };
         }
+        // Jones: recorded before the command runs, so the run it starts can always be traced back.
+        if (Option.isSome(ingress))
+          yield* ingress.value
+            .recordQueueIngress({
+              commandId: input.commandId,
+              messageId: input.message.messageId,
+              threadId: input.threadId,
+              claimed: input.ingressProvenance,
+              principal: classifyIngressSession(
+                origin?.session ?? { subject: "", method: "", scopes: [] },
+              ),
+            })
+            .pipe(Effect.mapError((cause) => invalid(cause, "orchestration_dispatch_failed")));
         const uploadedPaths: string[] = [];
         const attachments = yield* Effect.gen(function* () {
           const config = yield* Config.ServerConfig;

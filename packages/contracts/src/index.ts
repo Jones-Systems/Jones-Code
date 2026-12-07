@@ -151,3 +151,7 @@ export * from "./jones/storageCleanupReport.ts";
 export * from "./jones/accountRouting.ts";
 export * from "./jones/superwhisper.ts";
 export * from "./jones/dispatcher.ts";
+export * from "./jones/ingressProvenance.ts";
+export * from "./jones/destructiveGuardHold.ts";
+export * from "./jones/attentionInbox.ts";
+export * from "./jones/attentionInboxRpc.ts";

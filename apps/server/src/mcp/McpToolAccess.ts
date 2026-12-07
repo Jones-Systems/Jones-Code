@@ -1,6 +1,7 @@
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as PersonalForward from "../jones/mcp/workstreams/personalForward.ts";
 import * as RemoteAdmissionMcp from "../jones/remoteAdmissionIntegration/mcp.ts";
+import * as IngressProvenanceMcp from "../jones/ingressProvenance/mcp.ts";
 import {
   type EnvironmentId,
   type OrchestrationV2LinkOrigin,
@@ -620,6 +621,12 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       tool,
       handlers[name] as (params: object) => Effect.Effect<unknown, OrchestratorMcpFailure>,
     );
+    // Jones: a tainted run's lineage follows what it starts, and voice-raised answers are refused.
+    if (IngressProvenanceMcp.wrapsTool(tool))
+      handlers[name] = yield* IngressProvenanceMcp.wrap(
+        tool,
+        handlers[name] as (params: object) => Effect.Effect<unknown, OrchestratorMcpFailure>,
+      );
     const remote = remoteCheckOf(declaration);
     if (
       remote === undefined &&
