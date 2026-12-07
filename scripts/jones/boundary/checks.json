@@ -2,6 +2,20 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "remove-thread-jump-shortcuts",
+      "tests": [
+        "apps/web/src/jones/navigation/threadJumpPolicy.test.ts",
+        "apps/web/src/jones/navigation/threadJumpPolicy.browser.test.tsx",
+        "apps/mobile/src/jones/navigation/threadJumpPolicy.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/navigation/threadJumpPolicy.test.ts apps/mobile/src/jones/navigation/threadJumpPolicy.test.ts",
+        "vp run --filter @t3tools/web test src/jones/navigation/threadJumpPolicy.browser.test.tsx src/components/Sidebar.browser.test.tsx src/components/Sidebar.shortcuts.browser.test.tsx src/jones/workstreams/personalSidebarOrder.browser.test.tsx",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "account-routing-claude-antigravity",
       "tests": [
         "apps/server/src/jones/accountRouting/claudeEvidence.test.ts",
@@ -54,6 +68,24 @@
       "commands": [
         "vp test run apps/web/src/jones/focusMode/resolveFocusLayout.test.ts apps/web/src/jones/focusMode/focusModeSession.test.ts apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
         "vp run --filter @t3tools/web test src/jones/focusMode/FocusShell.browser.test.tsx src/components/AppSidebarLayout.browser.test.tsx src/components/ui/sidebar.browser.test.tsx src/components/RightPanelTabs.browser.test.tsx",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-popout-threads",
+      "tests": [
+        "apps/web/src/jones/popoutThreads/popoutSlots.test.ts",
+        "apps/web/src/jones/popoutThreads/popoutThreadMenu.test.ts",
+        "apps/web/src/jones/popoutThreads/windowedDockLayout.test.ts",
+        "apps/web/src/jones/popoutThreads/threadPaneDrop.test.ts",
+        "apps/web/src/jones/popoutThreads/popoutSlotStore.browser.test.ts",
+        "apps/web/src/jones/popoutThreads/PopoutThreads.browser.test.tsx",
+        "apps/web/src/jones/popoutThreads/threadPaneDrop.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/popoutThreads/popoutSlots.test.ts apps/web/src/jones/popoutThreads/popoutThreadMenu.test.ts apps/web/src/jones/popoutThreads/windowedDockLayout.test.ts apps/web/src/jones/popoutThreads/threadPaneDrop.test.ts",
+        "vp run --filter @t3tools/web test src/jones/popoutThreads/popoutSlotStore.browser.test.ts src/jones/popoutThreads/PopoutThreads.browser.test.tsx src/jones/popoutThreads/threadPaneDrop.browser.test.tsx src/jones/focusMode/FocusShell.browser.test.tsx src/components/chat/threadContextDrag.browser.test.tsx src/components/chat/useChatShortcuts.browser.test.tsx src/components/AppSidebarLayout.browser.test.tsx src/components/ChatView.browser.test.tsx src/jones/workstreams/personalNative.browser.test.tsx src/jones/threadTitleDrag/threadTitleDrag.browser.test.tsx",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
@@ -858,6 +890,14 @@
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict",
         "node --test --test-concurrency=1 scripts/jones/ci/browser-gates.node-test.mjs"
+      ]
+    },
+    {
+      "id": "jones-html-preview-navigation",
+      "tests": ["apps/server/src/htmlRender/HtmlRender.test.ts"],
+      "commands": [
+        "node scripts/jones/ci/browser-gates.mjs",
+        "node scripts/jones/check-boundary.ts --strict"
       ]
     },
     {
@@ -7116,6 +7156,43 @@
       "commands": [
         "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/mcp/admissionReplay.integration.test.ts apps/server/src/jones/mcp/LinkedAttachmentSend.test.ts packages/contracts/src/jones/threadAttachmentForwarding.test.ts apps/server/src/peer/PeerForwarding.test.ts apps/server/src/assets/AttachmentUpload.test.ts apps/server/src/orchestration-v2/AttachmentClaims.test.ts apps/server/src/provider/AgentContextBudget.test.ts",
         "vp run --filter t3 --filter @t3tools/contracts --concurrency-limit 1 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-attention-notifications",
+      "tests": [
+        "packages/client-runtime/src/jones/attentionNotifications/answerDraftStore.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/attentionFocusScope.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/attentionInbox.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/destructiveBatch.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/dismissedNotificationsStore.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/guardHold.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/guardHoldOverlay.test.ts",
+        "packages/client-runtime/src/jones/attentionNotifications/notificationKeys.test.ts",
+        "apps/web/src/jones/attentionNotifications/answerDraftBridge.test.ts",
+        "apps/web/src/jones/attentionNotifications/attentionStack.test.ts",
+        "apps/web/src/jones/attentionNotifications/attentionTombstones.test.ts",
+        "apps/web/src/jones/attentionNotifications/contextMessage.test.ts",
+        "apps/web/src/jones/attentionNotifications/AttentionContextDrawer.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/AttentionNotificationDock.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/DestructiveGuardHoldCard.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/guardHoldActions.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/InlinePendingUserInputPanel.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/PendingInputPanelOptions.browser.test.tsx",
+        "apps/web/src/jones/attentionNotifications/ThreadNotificationCoordinator.requestKeys.browser.test.ts",
+        "apps/desktop/src/jones/attentionPanel/manager.test.ts",
+        "apps/desktop/src/jones/attentionPanel/policy.test.ts"
+      ],
+      "commands": [
+        "vp test run packages/client-runtime/src/jones/attentionNotifications/*.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/desktop/src/jones/attentionPanel/*.test.ts --maxWorkers=1 --no-file-parallelism",
+        "cd apps/web && vp test run --project unit src/jones/attentionNotifications/answerDraftBridge.test.ts src/jones/attentionNotifications/attentionStack.test.ts src/jones/attentionNotifications/attentionTombstones.test.ts src/jones/attentionNotifications/contextMessage.test.ts --maxWorkers=1 --no-file-parallelism",
+        "cd apps/web && vp test run --project browser src/jones/attentionNotifications/AttentionContextDrawer.browser.test.tsx src/jones/attentionNotifications/AttentionNotificationDock.browser.test.tsx src/jones/attentionNotifications/DestructiveGuardHoldCard.browser.test.tsx src/jones/attentionNotifications/guardHoldActions.browser.test.tsx src/jones/attentionNotifications/InlinePendingUserInputPanel.browser.test.tsx src/jones/attentionNotifications/PendingInputPanelOptions.browser.test.tsx src/jones/attentionNotifications/ThreadNotificationCoordinator.requestKeys.browser.test.ts --maxWorkers=1 --no-file-parallelism",
+        "cd apps/web && vp test run --project unit src/reactCompilerCoverage.test.ts -t \"compiles apps/web/src/(jones/attentionNotifications/|components/chat/ComposerPendingUserInputPanel|components/ThreadNotificationCoordinator|routes/__root)\" --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/client-runtime typecheck",
+        "vp run --filter @t3tools/desktop typecheck",
+        "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },

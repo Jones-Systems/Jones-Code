@@ -1,6 +1,10 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts";
 
+import {
+  EMPTY_HARDWARE_KEYBOARD_COMMANDS,
+  MOBILE_THREAD_JUMP_ENABLED,
+} from "../../jones/navigation/threadJumpPolicy";
 import type { PendingNewTask } from "../../state/pending-new-tasks-model";
 import type { ThreadListV2ListItem } from "../threads/threadListV2";
 import {
@@ -38,5 +42,8 @@ export function useThreadJumpShortcuts(
     if (target?.type === "v2-pending") onSelectPendingTask(target.pendingTask);
     return true;
   };
-  useHardwareKeyboardCommand(THREAD_JUMP_KEYBINDING_COMMANDS, jumpToThread);
+  useHardwareKeyboardCommand(
+    MOBILE_THREAD_JUMP_ENABLED ? THREAD_JUMP_KEYBINDING_COMMANDS : EMPTY_HARDWARE_KEYBOARD_COMMANDS,
+    jumpToThread,
+  );
 }

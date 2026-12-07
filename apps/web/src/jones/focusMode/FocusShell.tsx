@@ -10,6 +10,7 @@ import { isElectron } from "../../env";
 import { useClientSettings } from "../../hooks/useSettings";
 import { getLocalStorageItem } from "../../hooks/useLocalStorage";
 import { cn } from "../../lib/utils";
+import { PopoutGutterSlot } from "../popoutThreads/PopoutGutterSlot";
 import { FocusModeLayoutContext, type FocusModeLayoutContextValue } from "./FocusModeLayoutContext";
 import { useFocusModePreferences } from "./focusModePreferences";
 import { resolveFocusModeWanted, useFocusModeSessionStore } from "./focusModeSession";
@@ -38,25 +39,15 @@ function readSavedSidebarWidth(): number {
 
 export interface FocusShellProps {
   readonly children: ReactNode;
-  /** Rendered in the left gutter while Focus Mode is active. Reserved for popped-out threads. */
-  readonly leftGutterContent?: ReactNode;
-  /**
-   * Rendered in the right gutter while Focus Mode is active and the right panel does not occupy
-   * it. Reserved for popped-out threads.
-   */
-  readonly rightGutterContent?: ReactNode;
 }
 
 /**
- * Wraps the app shell. Inactive it is `display: contents` over the same element tree, so toggling
- * never remounts the app. Active it is a three-track grid with no `transform`, `filter` or
- * `contain`, which would capture fixed descendants. The right panel spans into the gutter's track.
+ * Wraps the app shell. Inactive it is `display: contents`, so toggling never remounts the app.
+ * Active it is a three-track grid with no `transform`, `filter` or `contain`, which would capture
+ * fixed descendants. The right panel spans into the gutter's track; a gutter it covers holds
+ * nothing, so a pop-out there is unmounted. The gutters otherwise hold the pop-out threads.
  */
-export function FocusShell({
-  children,
-  leftGutterContent = null,
-  rightGutterContent = null,
-}: FocusShellProps) {
+export function FocusShell({ children }: FocusShellProps) {
   useFullscreenFocusState();
   const preferences = useFocusModePreferences();
   const windowFullscreen = useFocusModeSessionStore((state) => state.windowFullscreen);
@@ -124,7 +115,7 @@ export function FocusShell({
       >
         {active ? (
           <FocusGutter side="left" hidden={maximized} column="1 / 2">
-            {leftGutterContent}
+            <PopoutGutterSlot slot="left" />
           </FocusGutter>
         ) : null}
         <div
@@ -137,7 +128,7 @@ export function FocusShell({
         </div>
         {active ? (
           <FocusGutter side="right" hidden={occupied || maximized} column="3 / 4">
-            {rightGutterContent}
+            <PopoutGutterSlot slot="right" />
           </FocusGutter>
         ) : null}
       </div>
@@ -145,6 +136,10 @@ export function FocusShell({
   );
 }
 
+/**
+ * A hidden gutter renders none of its children. Hiding them with CSS would leave a pop-out's chat
+ * mounted, still listening for window focus to mark its thread read while nobody can see it.
+ */
 function FocusGutter({
   side,
   hidden,
@@ -166,7 +161,7 @@ function FocusGutter({
     >
       {/* The gutters stay interactive for their content; only this top strip drags the window. */}
       {isElectron ? <div aria-hidden className="drag-region h-3 w-full shrink-0" /> : null}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{hidden ? null : children}</div>
     </div>
   );
 }

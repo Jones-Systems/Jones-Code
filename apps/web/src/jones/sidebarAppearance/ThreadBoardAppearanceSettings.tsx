@@ -322,6 +322,7 @@ function ThreadBoardPreview({
     (filter === null ||
       filter === "all" ||
       filter === status ||
+      (filter === "pinned" && status === "done") ||
       (filter.startsWith("hide-") && filter !== `hide-${status}`));
   const sidebarScope = sidebarAppearanceScope(sidebar);
   const boardScope = threadBoardAppearanceScope(board);

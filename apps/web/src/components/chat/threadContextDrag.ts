@@ -65,6 +65,13 @@ export function useThreadContextDragGhost(): ThreadContextDragGhost | null {
 
 let overTarget: HTMLElement | null = null;
 
+/** Set on the document element for as long as a thread is being dragged, so styles can react to it. */
+const DRAG_ACTIVE_ATTRIBUTE = "data-thread-context-drag";
+
+function markDragActive(active: boolean) {
+  document.documentElement.toggleAttribute(DRAG_ACTIVE_ATTRIBUTE, active);
+}
+
 function findDropTarget(point: { x: number; y: number }): HTMLElement | null {
   return (
     document
@@ -77,6 +84,8 @@ export function moveThreadContextDrag(
   point: { x: number; y: number },
   label: Omit<ThreadContextDragGhost, "x" | "y">,
 ) {
+  // Before the hit test, so styles that react to a drag in flight already apply to it.
+  markDragActive(true);
   const target = findDropTarget(point);
   if (target !== overTarget) {
     overTarget?.removeAttribute(DROP_OVER_ATTRIBUTE);
@@ -87,6 +96,7 @@ export function moveThreadContextDrag(
 }
 
 export function endThreadContextDrag() {
+  markDragActive(false);
   overTarget?.removeAttribute(DROP_OVER_ATTRIBUTE);
   overTarget = null;
   setGhost(null);

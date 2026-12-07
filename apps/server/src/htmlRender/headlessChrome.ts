@@ -53,6 +53,27 @@ const PAGE_URL = `${PAGE_ORIGIN}/page.html`;
 const PAGE_NAME = "page.html";
 const MEASURE_CONCURRENCY = 3;
 
+interface CaptureProgress {
+  lastCompleted: string;
+  pending: string;
+}
+
+const capturePhase =
+  (progress: CaptureProgress | undefined, phase: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    progress === undefined
+      ? effect
+      : Effect.suspend(() => {
+          progress.pending = phase;
+          return effect.pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                progress.lastCompleted = phase;
+              }),
+            ),
+          );
+        });
+
 const textEncoder = new TextEncoder();
 
 // Pages reach 25 MiB; use Node's encoder.
@@ -94,6 +115,9 @@ const decodeRequestPaused = Schema.decodeUnknownOption(
     frameId: Schema.optional(Schema.String),
     resourceType: Schema.optional(Schema.String),
   }),
+);
+const decodeFrameNavigated = Schema.decodeUnknownOption(
+  Schema.Struct({ frame: Schema.Struct({ id: Schema.String, url: Schema.String }) }),
 );
 const decodeLogEntryAdded = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -153,6 +177,17 @@ const consoleMessageFromEvent = (method: string, params: unknown): ConsoleMessag
   return undefined;
 };
 
+// Chrome can omit CDP load notifications when a replacement navigation is canceled.
+const WAIT_FOR_DOCUMENT_EXPRESSION = `new Promise((resolve) => {
+  const onReady = () => {
+    if (document.readyState !== "complete") return;
+    document.removeEventListener("readystatechange", onReady);
+    resolve(true);
+  };
+  document.addEventListener("readystatechange", onReady);
+  onReady();
+})`;
+
 // Wait for fonts and two paint frames to capture late layout.
 const SETTLE_EXPRESSION =
   "document.fonts.ready.then(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))))";
@@ -162,6 +197,7 @@ const MEASURE_EXPRESSION =
 
 const Ignored = Schema.Unknown;
 const Navigation = Schema.Struct({ errorText: Schema.optional(Schema.String) });
+const DocumentReady = Schema.Struct({ result: Schema.Struct({ value: Schema.Literal(true) }) });
 const Measured = Schema.Struct({ result: Schema.Struct({ value: Schema.Finite }) });
 
 // Effect's spawner names the signal that ended a child only in its error message.
@@ -170,22 +206,26 @@ const EXIT_SIGNAL = /signal: '(SIG[A-Z0-9]+)'/;
 interface PageEvents {
   readonly mainFrameId: string;
   body: Uint8Array | undefined;
-  loaded: Deferred.Deferred<void, BrowserFailure> | undefined;
+  committed: Deferred.Deferred<void, BrowserFailure> | undefined;
   readonly consoleMessages: Array<ConsoleMessage>;
   omittedConsoleMessages: number;
 }
 
 // CDP pipe uses fd 3 in, fd 4 out and NUL-delimited JSON.
-const launchBrowser = Effect.fnUntraced(function* (input: {
-  readonly executable: string;
-  readonly noSandbox: boolean;
-  readonly profileDirectory: string;
-}) {
+const launchBrowser = Effect.fnUntraced(function* (
+  input: {
+    readonly executable: string;
+    readonly noSandbox: boolean;
+    readonly profileDirectory: string;
+  },
+  progress?: CaptureProgress,
+) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const proxy = yield* publicProxy.pipe(
     Effect.mapError(
       (cause) => new HtmlRenderBrowserError({ reason: "the preview proxy could not start", cause }),
     ),
+    capturePhase(progress, "preview proxy startup"),
   );
   const outgoing = yield* Queue.unbounded<Uint8Array>();
   const child = yield* spawner
@@ -234,6 +274,7 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
           new HtmlRenderBrowserError({ reason: "the browser could not be started", cause }),
         ),
       ),
+      capturePhase(progress, "Chrome startup"),
     );
 
   let stderrTail = "";
@@ -294,8 +335,16 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     const sessionId = message?.sessionId;
     const page = sessionId === undefined ? undefined : pages.get(sessionId);
     if (sessionId === undefined || !page || !message?.method) return yield* Effect.void;
-    if (message.method === "Page.loadEventFired") {
-      return yield* page.loaded ? Deferred.succeed(page.loaded, undefined) : Effect.void;
+    if (message.method === "Page.frameNavigated") {
+      const frame = Option.getOrUndefined(decodeFrameNavigated(message.params))?.frame;
+      if (
+        page.committed &&
+        frame?.id === page.mainFrameId &&
+        frame.url.split("#", 1)[0] === PAGE_URL
+      ) {
+        yield* Deferred.succeed(page.committed, undefined);
+      }
+      return;
     }
     if (message.method === "Fetch.requestPaused") {
       const paused = Option.getOrUndefined(decodeRequestPaused(message.params));
@@ -305,18 +354,21 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       if (url === PAGE_URL && body !== undefined) {
         return yield* fulfillPage(sessionId, paused.requestId, body);
       }
-      // Subframes may show other sites covered by Local Network Access; the main frame stays on T3's page.
-      const otherSiteFrame =
-        paused.resourceType === "Document" &&
-        paused.frameId !== page.mainFrameId &&
-        !url.startsWith(`${PAGE_ORIGIN}/`);
-      return yield* otherSiteFrame
-        ? post("Fetch.continueRequest", { requestId: paused.requestId }, sessionId)
-        : post(
-            "Fetch.failRequest",
-            { requestId: paused.requestId, errorReason: "AccessDenied" },
-            sessionId,
-          );
+      // Subframes may show other sites covered by Local Network Access and the proxy.
+      const isDocument = paused.resourceType === "Document";
+      const isMainFrame = paused.frameId === page.mainFrameId;
+      if (isDocument && !isMainFrame && !url.startsWith(`${PAGE_ORIGIN}/`)) {
+        return yield* post("Fetch.continueRequest", { requestId: paused.requestId }, sessionId);
+      }
+      // Cancel main-frame navigations before Chrome can replace the preview with an error page.
+      return yield* post(
+        "Fetch.failRequest",
+        {
+          requestId: paused.requestId,
+          errorReason: isDocument && isMainFrame ? "Aborted" : "AccessDenied",
+        },
+        sessionId,
+      );
     }
     const consoleMessage = consoleMessageFromEvent(message.method, message.params);
     if (!consoleMessage) return yield* Effect.void;
@@ -355,7 +407,7 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     yield* Effect.forEach(waiters, ({ reply }) => Deferred.fail(reply, error), { discard: true });
     yield* Effect.forEach(
       pages.values(),
-      (page) => (page.loaded ? Deferred.fail(page.loaded, error) : Effect.void),
+      (page) => (page.committed ? Deferred.fail(page.committed, error) : Effect.void),
       { discard: true },
     );
   });
@@ -398,14 +450,15 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     params: Record<string, unknown>,
     result: Schema.Decoder<A>,
     sessionId?: string,
+    phase = method,
   ) {
     if (disconnected) return yield* disconnected;
     const id = ++nextId;
     const reply = yield* Deferred.make<unknown, BrowserFailure>();
     pending.set(id, { method, reply });
     const message = encodeCdpCommand({ id, method, params, ...(sessionId ? { sessionId } : {}) });
-    yield* Queue.offer(outgoing, new TextEncoder().encode(`${message}\0`));
-    return yield* Deferred.await(reply).pipe(
+    return yield* Queue.offer(outgoing, new TextEncoder().encode(`${message}\0`)).pipe(
+      Effect.andThen(Deferred.await(reply)),
       Effect.flatMap(Schema.decodeUnknownEffect(result)),
       Effect.mapError((error) =>
         error._tag === "HtmlRenderBrowserError"
@@ -415,6 +468,7 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
               cause: error,
             }),
       ),
+      capturePhase(progress, phase),
     );
   });
 
@@ -440,7 +494,7 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       // A page target's id is its main frame's id.
       mainFrameId: targetId,
       body: undefined,
-      loaded: undefined,
+      committed: undefined,
       consoleMessages: [],
       omittedConsoleMessages: 0,
     };
@@ -485,9 +539,9 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
     );
 
     const load = Effect.fnUntraced(function* (body: Uint8Array, urlFragment: string) {
-      const loaded = yield* Deferred.make<void, BrowserFailure>();
+      const committed = yield* Deferred.make<void, BrowserFailure>();
       events.body = body;
-      events.loaded = loaded;
+      events.committed = committed;
       const navigation = yield* send(
         "Page.navigate",
         { url: `${PAGE_URL}${urlFragment}` },
@@ -497,18 +551,40 @@ const launchBrowser = Effect.fnUntraced(function* (input: {
       if (navigation.errorText) {
         return yield* new HtmlRenderBrowserError({ reason: "the page could not be opened" });
       }
-      yield* Deferred.await(loaded);
+      yield* Deferred.await(committed).pipe(
+        capturePhase(progress, "Page.frameNavigated (preview document)"),
+      );
+      const { executionContextId } = yield* send(
+        "Page.createIsolatedWorld",
+        { frameId: events.mainFrameId, worldName: "t3-preview-readiness" },
+        Schema.Struct({ executionContextId: Schema.Number }),
+        sessionId,
+      );
+      yield* send(
+        "Runtime.evaluate",
+        {
+          expression: WAIT_FOR_DOCUMENT_EXPRESSION,
+          contextId: executionContextId,
+          awaitPromise: true,
+          returnByValue: true,
+        },
+        DocumentReady,
+        sessionId,
+        "Runtime.evaluate (wait for document readiness)",
+      );
       yield* send(
         "Runtime.evaluate",
         { expression: SETTLE_EXPRESSION, awaitPromise: true },
         Ignored,
         sessionId,
+        "Runtime.evaluate (wait for fonts and two animation frames)",
       );
       const measured = yield* send(
         "Runtime.evaluate",
         { expression: MEASURE_EXPRESSION, returnByValue: true },
         Measured,
         sessionId,
+        "Runtime.evaluate (measure page height)",
       );
       return Math.max(0, Math.ceil(measured.result.value));
     });
@@ -578,34 +654,44 @@ export const captureHtmlScreenshot = Effect.fn("headlessChrome.captureHtmlScreen
     readonly urlFragment: string;
     readonly appearance: ThemeAppearance;
   }) {
-    const path = yield* Path.Path;
-    const directory = yield* scratchDirectory;
-    const browser = yield* launchBrowser({
-      executable: input.executable,
-      noSandbox: input.noSandbox,
-      profileDirectory: path.join(directory, "profile"),
-    });
-    const page = yield* browser.openPage(input.width, input.appearance);
-    const contentHeight = yield* page.load(pageBody(input.html), input.urlFragment);
-    const capturedHeight = Math.max(1, Math.min(contentHeight, MAX_CAPTURE_HEIGHT));
-    const png = yield* page.screenshot(capturedHeight);
-    return {
-      png,
-      contentHeight,
-      capturedHeight,
-      consoleMessages: [...page.consoleMessages(), ...browser.fakeIpNote()],
-    };
+    const progress: CaptureProgress = { lastCompleted: "none", pending: "capture preparation" };
+    return yield* Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const directory = yield* scratchDirectory.pipe(
+        capturePhase(progress, "profile directory creation"),
+      );
+      const browser = yield* launchBrowser(
+        {
+          executable: input.executable,
+          noSandbox: input.noSandbox,
+          profileDirectory: path.join(directory, "profile"),
+        },
+        progress,
+      );
+      const page = yield* browser.openPage(input.width, input.appearance);
+      const contentHeight = yield* page.load(pageBody(input.html), input.urlFragment);
+      const capturedHeight = Math.max(1, Math.min(contentHeight, MAX_CAPTURE_HEIGHT));
+      const png = yield* page.screenshot(capturedHeight);
+      progress.pending = "capture cleanup";
+      return {
+        png,
+        contentHeight,
+        capturedHeight,
+        consoleMessages: [...page.consoleMessages(), ...browser.fakeIpNote()],
+      };
+    }).pipe(
+      Effect.scoped,
+      Effect.timeoutOrElse({
+        duration: CAPTURE_TIMEOUT,
+        orElse: () =>
+          Effect.fail(
+            new HtmlRenderBrowserError({
+              reason: `capture timed out after ${CAPTURE_TIMEOUT} during ${progress.pending}. Last completed phase was ${progress.lastCompleted}`,
+            }),
+          ),
+      }),
+    );
   },
-  Effect.scoped,
-  Effect.timeoutOrElse({
-    duration: CAPTURE_TIMEOUT,
-    orElse: () =>
-      Effect.fail(
-        new HtmlRenderBrowserError({
-          reason: `the page did not finish loading within ${CAPTURE_TIMEOUT}`,
-        }),
-      ),
-  }),
 );
 
 /** Fresh load per width, since pages may lay out only at load. */

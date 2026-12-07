@@ -52,6 +52,8 @@ import { m } from "../i18n/messages.ts";
 import * as DesktopRendererHistory from "../telemetry/DesktopRendererHistory.ts";
 import { makeQuitShortcutHandler } from "./QuitHold.ts";
 import { copyContextMenuImage } from "./ContextMenuImage.ts";
+import { attachAttentionPanel } from "../jones/attentionPanel/attach.ts";
+import type { AttentionPanelManager } from "../jones/attentionPanel/manager.ts";
 import { attachThreadMonitor, type ThreadMonitorHost } from "../jones/threadMonitor/host.ts";
 import type { DatabaseMigrationProgress } from "@t3tools/contracts";
 import { installMainWindowRemoteRequestHeaderPolicy } from "./RemoteRequestHeaders.ts";
@@ -430,10 +432,13 @@ export const make = Effect.gen(function* () {
   );
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
   const threadMonitors = new Set<ThreadMonitorHost>();
+  const attentionPanels = new Set<AttentionPanelManager>();
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       for (const monitor of threadMonitors) monitor.dispose();
       threadMonitors.clear();
+      for (const panel of attentionPanels) panel.dispose();
+      attentionPanels.clear();
     }),
   );
 
@@ -553,6 +558,23 @@ export const make = Effect.gen(function* () {
       }),
     );
     threadMonitors.add(threadMonitor);
+    attentionPanels.add(
+      attachAttentionPanel({
+        main: window,
+        applicationUrl,
+        preloadPath: environment.preloadPath,
+        platform: environment.platform,
+        backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
+        iconPath: "icon" in iconOption ? iconOption.icon : undefined,
+        openExternal: (url) => {
+          void runPromise(electronShell.openExternal(url));
+        },
+        isWebUrl: (url) => Option.isSome(ElectronShell.parseWebExternalUrl(url)),
+        revealMain: () => {
+          void runPromise(revealMain(window));
+        },
+      }),
+    );
 
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {

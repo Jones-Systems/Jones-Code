@@ -33,15 +33,18 @@
   color: color-mix(in oklab, currentColor 88%, transparent);
 }
 
-[data-jones-sidebar-appearance][data-jones-pill-bg="15"] [data-personal-status-pill] {
+[data-jones-sidebar-appearance][data-jones-pill-bg="15"]
+  [data-personal-status-pill][data-personal-status-surface="group"] {
   --jones-pill-bg: 15%;
 }
 
-[data-jones-sidebar-appearance][data-jones-pill-bg="4"] [data-personal-status-pill] {
+[data-jones-sidebar-appearance][data-jones-pill-bg="4"]
+  [data-personal-status-pill][data-personal-status-surface="group"] {
   --jones-pill-bg: 4%;
 }
 
-[data-jones-sidebar-appearance][data-jones-pill-bg="0"] [data-personal-status-pill] {
+[data-jones-sidebar-appearance][data-jones-pill-bg="0"]
+  [data-personal-status-pill][data-personal-status-surface="group"] {
   --jones-pill-bg: 0%;
 }
 

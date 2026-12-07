@@ -352,10 +352,10 @@ describe("Workstreams bulk controls", () => {
     await using screen = await render(<Sidebar setup={setup} rows={filteredRows} />);
     const alpha = sectionFor(screen.container, alphaId)!;
     const beta = sectionFor(screen.container, betaId)!;
-    expect(pill(alpha).textContent).toBe("2·1·2");
-    expect(pill(beta).textContent).toBe("1·0·2");
+    expect(pill(alpha).textContent).toBe("212");
+    expect(pill(beta).textContent).toBe("102");
     // Unassigned holds 2 working, 1 input and 1 done; none of it is in the total.
-    expect(pill(header(screen.container)).textContent).toBe("3·1·4");
+    expect(pill(header(screen.container)).textContent).toBe("314");
     expect(rowsIn(alpha)).not.toContain("alpha-done-1");
     expect(counter(header(screen.container), "Working").getAttribute("aria-label")).toContain(
       "Working: 3, using global status filter",
@@ -368,12 +368,13 @@ describe("Workstreams bulk controls", () => {
       .toHaveTextContent("Show 1 more");
   });
 
-  it("uses the same pill as a group header", async () => {
+  it("uses the same dot-and-number pill geometry as a group header with a header pill surface", async () => {
     using setup = fixture();
     await using screen = await render(<Sidebar setup={setup} />);
     const shared = pill(header(screen.container));
     const group = pill(sectionFor(screen.container, alphaId)!);
-    expect(shared.className).toBe(group.className);
+    expect(shared.getAttribute("data-personal-status-surface")).toBe("header");
+    expect(group.getAttribute("data-personal-status-surface")).toBe("group");
     expect(shared.hasAttribute("data-workstream-header-control")).toBe(true);
     expect(shared.getAttribute("draggable")).toBe("false");
     for (const name of ["Working", "Needs input", "Done"]) {
@@ -387,16 +388,17 @@ describe("Workstreams bulk controls", () => {
     const sharedStyle = getComputedStyle(shared);
     const groupStyle = getComputedStyle(group);
     expect(shared.getBoundingClientRect().height).toBe(24);
-    for (const property of ["backgroundColor", "borderRadius", "fontSize", "gap"] as const) {
+    for (const property of ["borderRadius", "fontSize", "gap"] as const) {
       expect(sharedStyle[property]).toBe(groupStyle[property]);
     }
     expect(sharedStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
   });
 
-  it("applies one status to every named group with the group pill's click and double-click semantics", async () => {
+  it("applies one status to every named group with click, double-click hide-working and triple-click pinned semantics", async () => {
     using setup = fixture();
     await using screen = await render(<Sidebar setup={setup} />);
     const shared = counter(header(screen.container), "Working");
+    const sharedDone = counter(header(screen.container), "Done");
     const alpha = counter(sectionFor(screen.container, alphaId)!, "Working");
     const beta = counter(sectionFor(screen.container, betaId)!, "Working");
     const unassignedHasPill = sectionFor(screen.container, null)!.querySelector(
@@ -414,23 +416,34 @@ describe("Workstreams bulk controls", () => {
     expect(shared.getAttribute("aria-pressed")).toBe("false");
     expect(alpha.getAttribute("aria-label")).toContain("using global status filter");
     expect(readSharedPersonalStatusChoice()).toEqual({ filter: null, rev: 2 });
-    // Two clicks within 250 ms exclude the status; a third inside the window keeps the exclusion.
-    await clickAt(shared, 2000);
-    await clickAt(shared, 2200);
+    // Two rapid clicks on any segment (even Done) hide working threads; a third filters pinned only.
+    await clickAt(sharedDone, 2000);
+    await clickAt(sharedDone, 2200);
     expect(shared.getAttribute("aria-label")).toContain("excluded");
-    expect(getComputedStyle(shared).textDecorationLine).toContain("line-through");
+    const struck = [...shared.querySelectorAll("span")].find((node) =>
+      node.classList.contains("line-through"),
+    )!;
+    expect(getComputedStyle(struck).textDecorationLine).toContain("line-through");
     expect(alpha.getAttribute("aria-label")).toContain("excluded");
     expect(beta.getAttribute("aria-label")).toContain("excluded");
     expect(readSharedPersonalStatusChoice()).toEqual({ filter: "hide-working", rev: 4 });
-    await clickAt(shared, 2300);
-    expect(shared.getAttribute("aria-label")).toContain("excluded");
+    await clickAt(sharedDone, 2350);
+    expect(readSharedPersonalStatusChoice()).toEqual({ filter: "pinned", rev: 5 });
+    const pinnedButton = header(screen.container).querySelector<HTMLButtonElement>(
+      'button[aria-label^="Pinned threads only"]',
+    )!;
+    expect(pinnedButton.textContent).toBe("Pinned");
+    // Clicking again after the rapid window resets back to normal.
+    await clickAt(pinnedButton, 2700);
+    expect(readSharedPersonalStatusChoice()).toEqual({ filter: null, rev: 6 });
+    const restoredShared = counter(header(screen.container), "Working");
     // Dragging from the pill must not start a Workstream drag.
     const dragStart = new DragEvent("dragstart", {
       bubbles: true,
       cancelable: true,
       dataTransfer: new DataTransfer(),
     });
-    await act(() => void shared.dispatchEvent(dragStart));
+    await act(() => void restoredShared.dispatchEvent(dragStart));
     expect(dragStart.defaultPrevented).toBe(true);
     expect(setup.unexpectedMutation).not.toHaveBeenCalled();
   });
@@ -465,8 +478,8 @@ describe("Workstreams bulk controls", () => {
     await expect.element(page.getByText("6 threads", { exact: true })).toBeVisible();
     await expect.element(page.getByText("3 threads", { exact: true })).toBeVisible();
     await expect.element(page.getByText("1 failed", { exact: true })).toBeVisible();
-    expect(pill(sectionFor(screen.container, alphaId)!).textContent).toBe("2·1·2");
-    expect(pill(sectionFor(screen.container, betaId)!).textContent).toBe("1·0·2");
+    expect(pill(sectionFor(screen.container, alphaId)!).textContent).toBe("212");
+    expect(pill(sectionFor(screen.container, betaId)!).textContent).toBe("102");
     // Collapsing returns each group's thread window to its default, as collapsing one group does.
     expect(localStorage.getItem(personalThreadExpandedKey(alphaId))).toBe("false");
     // Unassigned is not a named group and keeps its list.
@@ -541,7 +554,7 @@ describe("Workstreams bulk controls", () => {
     // The header stays, with no eye icon, count or notice; Unassigned stays visible.
     expect(header(screen.container)).toBe(row);
     expect(row.textContent).toBe(`Workstreams${pill(row).textContent}`);
-    expect(pill(row).textContent).toBe("3·1·4");
+    expect(pill(row).textContent).toBe("314");
     expect(row.querySelectorAll("svg")).toHaveLength(3);
     expect(chevron.getAttribute("aria-label")).toBe("Show all Workstreams");
     expect(chevron.getAttribute("aria-expanded")).toBe("false");

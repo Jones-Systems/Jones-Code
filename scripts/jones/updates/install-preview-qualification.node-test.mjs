@@ -63,21 +63,16 @@ function startupChildFixture() {
 }
 
 NodeTest.test(
-  "fixture readiness uses the nonsecret issuance marker, never a printed token",
+  "fixture readiness recognizes a headless stdout banner split across chunks",
   async () => {
     const child = startupChildFixture();
-    let ready = false;
-    const startup = waitForFixtureStartup(child, "synthetic", undefined, 5_000).then((output) => {
-      ready = true;
-      return output;
-    });
-    child.stdout.write("Pairing URL: http://127.0.0.1:1234/pair#token=SYNTHETIC_OLD_TOKEN\n");
-    await Promise.resolve();
-    NodeAssert.equal(ready, false);
-    child.stdout.write("Startup pairing credential issued; credential ");
-    child.stdout.write("output withheld.\n");
+    const startup = waitForFixtureStartup(child, "synthetic", undefined, 5_000);
+    child.stdout.write("T3 Code server ");
+    child.stderr.write("Interleaved server diagnostic\n");
+    child.stdout.write("is ready.\r\n");
     const output = await startup;
-    NodeAssert.match(output(), /credential output withheld/);
+    child.stdout.write("Post-startup diagnostic\n");
+    NodeAssert.match(output(), /Post-startup diagnostic/);
     child.emit("exit", 0);
     NodeAssert.equal(child.stdout.listenerCount("data"), 0);
     NodeAssert.equal(child.stderr.listenerCount("data"), 0);
@@ -92,11 +87,29 @@ for (const outcome of ["exit", "error", "abort", "timeout"]) {
       const child = startupChildFixture();
       const controller = new AbortController();
       const startup = waitForFixtureStartup(child, "synthetic", controller.signal, 20);
-      child.stderr.write("SYNTHETIC_PRIVATE_DIAGNOSTIC\n");
+      const stderr = "T3 Code server is ready.\nSYNTHETIC_PRIVATE_DIAGNOSTIC\n";
+      child.stderr.write(stderr);
+      const stdout = [
+        "Startup pairing credential issued; credential output withheld.",
+        "Pairing URL: http://127.0.0.1:1234/pair#token=SYNTHETIC_PRIVATE_TOKEN",
+        "Quoting T3 Code server is ready.",
+        "T3 Code server is ready.",
+      ].join("\n");
+      if (outcome === "timeout") child.stdout.write(stdout);
       const rejected = NodeAssert.rejects(startup, (error) => {
         NodeAssert.match(error.message, /^Owned synthetic server /);
         NodeAssert.equal(JSON.stringify(error).includes("SYNTHETIC_PRIVATE"), false);
         NodeAssert.equal(error.message.includes("SYNTHETIC_PRIVATE"), false);
+        if (outcome === "timeout") {
+          NodeAssert.ok(
+            error.message.includes("waiting for the headless readiness banner on stdout"),
+          );
+          NodeAssert.ok(
+            error.message.includes(
+              `received ${Buffer.byteLength(stdout)} stdout bytes and ${Buffer.byteLength(stderr)} stderr bytes`,
+            ),
+          );
+        }
         return true;
       });
       if (outcome === "exit") child.emit("exit", 1);

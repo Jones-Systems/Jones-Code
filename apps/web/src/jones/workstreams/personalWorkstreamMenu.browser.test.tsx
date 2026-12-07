@@ -609,7 +609,102 @@ describe("Workstream options and header ordering", () => {
     await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
   });
 
-  it("shows the inherited filter and clears or toggles a local choice back to all", async () => {
+  it("reveals New thread to the right of Snooze without moving the title or toggling the group", async () => {
+    const startThread = vi.fn();
+    using setup = fixture(undefined, 12, ({ id }) => ({
+      run: () => startThread(id),
+      targetLabel: "Recent Project",
+    }));
+    await using screen = await render(setup.ui);
+    const alpha = section(screen.container, "Alpha");
+    const title = alpha.querySelector("[data-personal-group-title]")!;
+    const initialTitle = title.getBoundingClientRect().toJSON();
+    const toggle = page.getByRole("button", { name: "Collapse Alpha", exact: true });
+    const snooze = page.getByRole("button", { name: "Snooze Alpha", exact: true });
+    const newThread = page.getByRole("button", { name: "New thread in Alpha", exact: true });
+
+    await expect.element(newThread).toHaveStyle({ opacity: "0", pointerEvents: "none" });
+    await userEvent.hover(toggle);
+    await expect.element(snooze).toHaveStyle({ opacity: "1", pointerEvents: "auto" });
+    await expect.element(newThread).toHaveStyle({ opacity: "1", pointerEvents: "auto" });
+    expect(snooze.element().getBoundingClientRect().right).toBeLessThanOrEqual(
+      newThread.element().getBoundingClientRect().left,
+    );
+    expect(title.getBoundingClientRect().toJSON()).toEqual(initialTitle);
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+
+    await userEvent.unhover(toggle);
+    await act(() => header(screen.container, "Alpha").focus());
+    await expect.element(newThread).toHaveStyle({ opacity: "1", pointerEvents: "auto" });
+    await userEvent.hover(newThread);
+    await expect.element(page.getByText("New thread in Alpha", { exact: true })).toBeVisible();
+    await expect.element(page.getByText("Recent Project", { exact: true })).toBeVisible();
+
+    const transfer = new DataTransfer();
+    await act(() => {
+      expect(drag(newThread.element(), "dragstart", transfer).defaultPrevented).toBe(true);
+    });
+    expect(transfer.getData(dragType)).toBe("");
+    await userEvent.click(newThread);
+    expect(startThread).toHaveBeenCalledExactlyOnceWith("menu-Alpha");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("shows why New thread is disabled and leaves the group expanded on activation", async () => {
+    const startThread = vi.fn();
+    const reason = "Open a project on a writable environment.";
+    using setup = fixture(undefined, 12, ({ id }) =>
+      id === "menu-Alpha" ? { disabledReason: reason } : { run: startThread },
+    );
+    setup.registry.set(setup.state, { ...setup.initial, canSnooze: false });
+    await using screen = await render(setup.ui);
+    const count = section(screen.container, "Alpha").querySelector(
+      '[data-personal-group-count="inline"]',
+    )!;
+    const toggle = page.getByRole("button", { name: "Collapse Alpha", exact: true });
+    const newThread = page.getByRole("button", { name: "New thread in Alpha", exact: true });
+
+    await expect.element(newThread).toHaveStyle({ opacity: "0", pointerEvents: "none" });
+    expect(getComputedStyle(count).opacity).toBe("1");
+    await userEvent.hover(toggle);
+    await expect.element(newThread).toHaveStyle({ opacity: "0.4", pointerEvents: "auto" });
+    expect(getComputedStyle(count).opacity).toBe("0");
+    await expect.element(newThread).toHaveAttribute("aria-disabled", "true");
+    await expect.element(newThread).toHaveAttribute("aria-description", reason);
+    await userEvent.hover(newThread);
+    await expect.element(page.getByText(reason, { exact: true })).toBeVisible();
+
+    await act(() => (newThread.element() as HTMLButtonElement).click());
+    expect(startThread).not.toHaveBeenCalled();
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("places Snooze before New thread in row two of the filter-buttons layout", async () => {
+    using setup = fixture(undefined, 12, () => ({ run: vi.fn() }));
+    await using _screen = await render(
+      <SidebarAppearanceOverride
+        value={{ ...DEFAULT_SIDEBAR_APPEARANCE, workstreamFilterButtons: "visible" }}
+      >
+        {setup.ui}
+      </SidebarAppearanceOverride>,
+    );
+    const toggle = page.getByRole("button", { name: "Collapse Alpha", exact: true });
+    const snooze = page.getByRole("button", { name: "Snooze Alpha", exact: true });
+    const newThread = page.getByRole("button", { name: "New thread in Alpha", exact: true });
+
+    await userEvent.hover(toggle);
+    await expect.element(snooze).toHaveStyle({ opacity: "1" });
+    await expect.element(newThread).toHaveStyle({ opacity: "1" });
+    const snoozeRect = snooze.element().getBoundingClientRect();
+    const newThreadRect = newThread.element().getBoundingClientRect();
+    expect(snoozeRect.right).toBeLessThanOrEqual(newThreadRect.left);
+    expect(snoozeRect.top).toBe(newThreadRect.top);
+    const row = snooze.element().parentElement?.parentElement;
+    expect(row).toBe(newThread.element().parentElement?.parentElement);
+    expect(getComputedStyle(row!).gridRowStart).toBe("2");
+  });
+
+  it("manages per-workstream filter choices in the menu without rendering row indicator dots", async () => {
     using setup = fixture();
     setSharedPersonalStatusFilter(
       groups.map(({ id }) => id),
@@ -618,10 +713,7 @@ describe("Workstream options and header ordering", () => {
     await using screen = await render(setup.ui);
     const indicator = () =>
       section(screen.container, "Alpha").querySelector("[data-personal-group-filter-indicator]");
-    expect(indicator()?.getAttribute("data-personal-group-filter-indicator")).toBe("working");
-    expect(indicator()?.getAttribute("aria-label")).toBe(
-      "Filtered: Working, right-click to change",
-    );
+    expect(indicator()).toBeNull();
     const filter = async (label: string, choice: string) => {
       await options();
       await userEvent.click(page.getByRole("menuitem", { name: label, exact: true }));
@@ -631,9 +723,12 @@ describe("Workstream options and header ordering", () => {
         .not.toBeInTheDocument();
     };
     await filter("Filter Working", "Not working");
-    expect(indicator()?.getAttribute("data-personal-group-filter-indicator")).toBe("hide-working");
-    expect(indicator()?.querySelector("svg")).not.toBeNull();
-    await filter("Filter Not working", "Not working");
+    expect(indicator()).toBeNull();
+    expect(readPersonalStatusFilter("menu-Alpha")).toBe("hide-working");
+    await filter("Filter Not working", "Pinned");
+    expect(indicator()).toBeNull();
+    expect(readPersonalStatusFilter("menu-Alpha")).toBe("pinned");
+    await filter("Filter Pinned", "Pinned");
     expect(indicator()).toBeNull();
     expect(readPersonalStatusFilter("menu-Alpha")).toBe("all");
     await act(() =>
@@ -643,7 +738,8 @@ describe("Workstream options and header ordering", () => {
       ),
     );
     await filter("Filter", "Needs input");
-    expect(indicator()?.getAttribute("data-personal-group-filter-indicator")).toBe("input");
+    expect(indicator()).toBeNull();
+    expect(readPersonalStatusFilter("menu-Alpha")).toBe("input");
     await filter("Filter Needs input", "All");
     expect(indicator()).toBeNull();
     expect(readPersonalStatusFilter("menu-Alpha")).toBeNull();

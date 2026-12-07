@@ -23,6 +23,7 @@ export function useThreadStatusFilter(
   const [statusFilter, setStatusFilter] = useState<ThreadStatusFilter>("all");
   const cycleStatusFilter = () => setStatusFilter(nextThreadStatusFilter);
   const hideWorkingThreads = () => setStatusFilter("hide-working");
+  const filterPinnedThreads = () => setStatusFilter("pinned");
   const selection = useThreadStatusSelection(
     scopedThreads,
     statusFilter,
@@ -30,7 +31,13 @@ export function useThreadStatusFilter(
     now,
     activeThreadKey,
   );
-  return { statusFilter, cycleStatusFilter, hideWorkingThreads, ...selection };
+  return {
+    statusFilter,
+    cycleStatusFilter,
+    hideWorkingThreads,
+    filterPinnedThreads,
+    ...selection,
+  };
 }
 
 export function useThreadStatusSelection(
@@ -89,7 +96,11 @@ export function useThreadStatusSelection(
         observedNowMs,
       );
     };
-    const result = selectThreadStatus(topLevelThreads, statusFilter, classify);
+    const isPinned = (thread: SidebarThreadSummary) =>
+      thread.pinnedAt != null &&
+      thread.settledOverride !== "settled" &&
+      !effectiveSnoozed(thread, { now: observedNow });
+    const result = selectThreadStatus(topLevelThreads, statusFilter, classify, isPinned);
     if (statusFilter === "all") return { ...result, threads: scopedThreads };
     return statusFilter === "hide-working"
       ? {

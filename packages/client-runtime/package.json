@@ -859,6 +859,10 @@
       "types": "./src/jones/workQueueMetadata.ts",
       "default": "./src/jones/workQueueMetadata.ts"
     },
+    "./jones/attention-notifications": {
+      "types": "./src/jones/attentionNotifications/index.ts",
+      "default": "./src/jones/attentionNotifications/index.ts"
+    },
     "./jones/settlement-notifications": {
       "types": "./src/jones/settlementNotifications/index.ts",
       "default": "./src/jones/settlementNotifications/index.ts"
