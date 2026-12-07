@@ -23,6 +23,10 @@
       "types": "./src/jones/workspaceInspection.ts",
       "import": "./src/jones/workspaceInspection.ts"
     },
+    "./jones/historyMirror": {
+      "types": "./src/jones/historyMirror.ts",
+      "import": "./src/jones/historyMirror.ts"
+    },
     "./jones/worktreePublish": {
       "types": "./src/jones/worktreePublish.ts",
       "import": "./src/jones/worktreePublish.ts"

@@ -482,6 +482,7 @@ it.effect(
         [188, "AccountRoutingProvenance"],
         [189, "DispatcherFailover"],
         [190, "UsageLimitRecovery"],
+        [191, "HistoryMirrorControlPlane"],
       ]);
       assert.deepStrictEqual(
         yield* sql`SELECT * FROM jones_sql_migrations WHERE migration_id <= 107 ORDER BY migration_id`,

@@ -1,4 +1,6 @@
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
+import * as HistoryMirror from "../jones/historyMirror/HistoryMirror.ts";
+import * as HistoryMirrorMcp from "../jones/historyMirror/mcp.ts";
 import * as PersonalForward from "../jones/mcp/workstreams/personalForward.ts";
 import * as RemoteAdmissionMcp from "../jones/remoteAdmissionIntegration/mcp.ts";
 import * as IngressProvenanceMcp from "../jones/ingressProvenance/mcp.ts";
@@ -613,6 +615,8 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
 ) {
   // Optional so toolkits that never leave this environment build without it.
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+  // Jones: linked thread reads may fall back to a read-only history mirror when the peer is offline.
+  const historyMirror = yield* Effect.serviceOption(HistoryMirror.HistoryMirror);
   const handlers: Record<string, unknown> = { ...checked };
   for (const [name, declaration] of Object.entries<Declaration<unknown>>(declarations)) {
     const tool = toolkit.tools[name];
@@ -650,7 +654,10 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const target = PeerForwarding.remoteTarget(scope, environmentId);
-        if (target === undefined) return yield* here(params);
+        if (target === undefined) {
+          yield* HistoryMirrorMcp.checkLocalHistorySource(name, params);
+          return yield* here(params);
+        }
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
@@ -666,10 +673,23 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
                 ),
               )
             : params;
-        const result = yield* forwarding.value.call(scope, tool, target, {
-          ...enriched,
-          environmentId,
-        });
+        const forwardingService = forwarding.value;
+        const result = HistoryMirrorMcp.isMirrorReadTool(name)
+          ? yield* HistoryMirrorMcp.routeRead({
+              name,
+              target,
+              params: enriched as Record<string, unknown>,
+              mirror: historyMirror,
+              live: (live) =>
+                forwardingService.call(scope, tool, target, {
+                  ...(live as typeof enriched),
+                  environmentId,
+                }),
+            })
+          : yield* forwardingService.call(scope, tool, target, {
+              ...HistoryMirrorMcp.withoutHistorySource(enriched).params,
+              environmentId,
+            } as typeof enriched & { readonly environmentId?: EnvironmentId });
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
   }

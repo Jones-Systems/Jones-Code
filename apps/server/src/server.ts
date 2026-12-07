@@ -147,6 +147,7 @@ import * as PeerClientPairing from "./peer/PeerClientPairing.ts";
 import * as PeerClientPairingHttp from "./peer/http.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
+import * as HistoryMirrorRegistration from "./jones/historyMirror/registration.ts";
 import * as PeerMcpClient from "./peer/PeerMcpClient.ts";
 import * as PeerThreadRelay from "./peer/PeerThreadRelay.ts";
 import * as McpSessionRegistry from "./mcp/McpSessionRegistry.ts";
@@ -1166,6 +1167,8 @@ const layerMakeRoutes = Layer.mergeAll(
         PeerThreadRelay.layer,
         PeerClientPairing.layer,
         OriginRegistration.workerLayer,
+        // Jones: read-only thread-history mirrors of linked environments.
+        HistoryMirrorRegistration.layer,
       ).pipe(
         Layer.provideMerge(OriginRegistration.servicesLayer),
         // Forwarded follow-ups reserve in the orchestrator's own command transaction; the same
@@ -1173,6 +1176,7 @@ const layerMakeRoutes = Layer.mergeAll(
         Layer.provide(CoreFollowUpOwner.layer),
         Layer.provideMerge(PeerMcpClient.layer),
         Layer.provideMerge(PeerLinks.layer),
+        Layer.provideMerge(HistoryMirrorRegistration.signalsLayer),
       ),
     ),
     Layer.provide(LinkedThreads.layer),

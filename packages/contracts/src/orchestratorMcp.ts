@@ -1,5 +1,6 @@
 import { AccountRoutingEpoch, AccountRoutingProvenance } from "./jones/accountRouting.ts";
 import { DISPATCHER_SLOT_VERSION, DispatcherDestinationUnreachable } from "./jones/dispatcher.ts";
+import { HistoryProvenance, HistorySource } from "./jones/historyMirror.ts";
 import { ForwardedThreadAttachments } from "./jones/threadAttachmentForwarding.ts";
 import {
   HostStartAdmissionSnapshot,
@@ -452,6 +453,13 @@ export const clampedPositiveInt = (maximum: number) =>
     ),
   );
 
+/** Linked reads only: live first, falling back to a read-only mirror when the peer is offline. */
+export const OrchestratorMcpHistorySource = Schema.optional(
+  HistorySource.annotate({
+    description: "Linked reads: auto (default) falls back to a read-only mirror when offline.",
+  }),
+);
+
 export const OrchestratorMcpThreadListInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
   projectId: OrchestratorMcpProjectTarget,
@@ -465,6 +473,7 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
   includeSubagents: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
+  historySource: OrchestratorMcpHistorySource,
 });
 export type OrchestratorMcpThreadListInput = typeof OrchestratorMcpThreadListInput.Type;
 
@@ -563,6 +572,7 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
   threads: Schema.Array(OrchestratorMcpThreadListItem),
   nextCursor: Schema.NullOr(NonNegativeInt),
   total: NonNegativeInt,
+  historyProvenance: Schema.optional(HistoryProvenance),
 });
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;
 
@@ -581,6 +591,7 @@ const OrchestratorMcpThreadReadFields = Schema.Struct({
   maxCharsPerItem: Schema.optional(clampedPositiveInt(50_000)).annotate({
     description: "Max 20000 ordinarily; 50000 with negotiated Jones content evidence.",
   }),
+  historySource: OrchestratorMcpHistorySource,
 }).check(Schema.makeFilter(isThreadContentEvidenceSelection));
 // The ordinary 20000 cap applies after wire decoding; the decoded side keeps branded ids.
 export const OrchestratorMcpThreadReadInput = OrchestratorMcpThreadReadFields.pipe(
@@ -705,6 +716,7 @@ export const OrchestratorMcpThreadReadResult = Schema.Struct({
   earlierPosition: Schema.optional(Schema.NullOr(NonNegativeInt)),
   /** How to read the rest of cut-off items; present only when an item has `textTruncated`. */
   note: Schema.optional(Schema.String),
+  historyProvenance: Schema.optional(HistoryProvenance),
 });
 export type OrchestratorMcpThreadReadResult = typeof OrchestratorMcpThreadReadResult.Type;
 
@@ -1048,6 +1060,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
     workspaceInspectionVersion: Schema.optionalKey(Schema.String),
     workspaceFetchVersion: Schema.optionalKey(Schema.String),
     worktreePublishVersion: Schema.optionalKey(Schema.String),
+    threadHistoryMirrorVersion: Schema.optionalKey(Schema.String),
     remoteTaskObservationVersion: Schema.optional(Schema.String),
     remoteTaskNamedSettlementVersion: Schema.optional(Schema.String),
     remoteTaskSendSettlementVersion: Schema.optional(Schema.String),

@@ -1,0 +1,53 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "history-mirror",
+  "jonesOwnedPaths": ["apps/server/src/jones/historyMirror/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/environment/ServerEnvironment.ts",
+      "to": "packages/contracts/src/jones/historyMirror.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpToolAccess.ts",
+      "to": "apps/server/src/jones/historyMirror/HistoryMirror.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpToolAccess.ts",
+      "to": "apps/server/src/jones/historyMirror/mcp.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
+      "to": "packages/contracts/src/jones/historyMirror.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/tools.ts",
+      "to": "packages/contracts/src/jones/historyMirror.ts"
+    },
+    {
+      "from": "apps/server/src/peer/PeerLinks.ts",
+      "to": "apps/server/src/jones/historyMirror/signals.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/historyMirror/registration.ts"
+    },
+    {
+      "from": "apps/server/src/ws.ts",
+      "to": "apps/server/src/jones/historyMirror/rpcHandlers.ts"
+    },
+    {
+      "from": "packages/contracts/src/environment.ts",
+      "to": "packages/contracts/src/jones/historyMirror.ts"
+    },
+    {
+      "from": "packages/contracts/src/orchestratorMcp.ts",
+      "to": "packages/contracts/src/jones/historyMirror.ts"
+    },
+    {
+      "from": "packages/contracts/src/rpc.ts",
+      "to": "packages/contracts/src/jones/historyMirrorRpc.ts"
+    }
+  ]
+}

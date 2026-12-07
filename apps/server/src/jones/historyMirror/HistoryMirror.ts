@@ -1,0 +1,1015 @@
+import { type EnvironmentId, OrchestratorMcpFailure } from "@t3tools/contracts";
+import {
+  HISTORY_MIRROR_INVENTORY_ROUTE,
+  HISTORY_MIRROR_LIMITS,
+  HISTORY_MIRROR_QUERY_ROUTE,
+  HISTORY_MIRROR_READER_TICKET_ROUTE,
+  HISTORY_MIRROR_SYNC_ROUTE,
+  HistoryMirrorCursor,
+  HistoryMirrorError,
+  HistoryMirrorInventoryResponse,
+  type HistoryMirrorListQuery,
+  type HistoryMirrorReadQuery,
+  HistoryMirrorReaderTicketResponse,
+  type HistoryMirrorRoute,
+  type HistoryMirrorSearchQuery,
+  type HistoryMirrorSubscription,
+  type HistoryMirrorSubscriptionState,
+  HistoryMirrorSyncResponse,
+  type HistoryMirrorTicketClaims,
+  type SetHistoryMirrorSubscriptionInput,
+  THREAD_HISTORY_MIRROR_VERSION,
+} from "@t3tools/contracts/jones/historyMirror";
+import {
+  OrchestratorMcpThreadListResult,
+  OrchestratorMcpThreadReadResult,
+} from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Data from "effect/Data";
+import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
+import * as Random from "effect/Random";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
+import { HttpClient } from "effect/http";
+
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import * as Config from "../../config.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as PeerLinks from "../../peer/PeerLinks.ts";
+import { makeHistoryMirrorControl, type SubscriptionRow } from "./controlStore.ts";
+import { postPeer, type PeerPostOutcome } from "./peerHttp.ts";
+import {
+  failure,
+  listFromReplica,
+  type MirrorContext,
+  readFromReplica,
+  searchFromReplica,
+} from "./reads.ts";
+import { inventoryDigest } from "./sourceExport.ts";
+import { Replica, ReplicaCorruptError, replicaPath } from "./replica.ts";
+import * as Signals from "./signals.ts";
+import { decodeKey, mirrorKeyName, readerTicketName, verifyTicket } from "./tickets.ts";
+
+export type MirrorOperation =
+  | { readonly type: "list"; readonly input: HistoryMirrorListQuery }
+  | { readonly type: "search"; readonly input: HistoryMirrorSearchQuery }
+  | { readonly type: "read"; readonly input: HistoryMirrorReadQuery };
+
+/** Offline backoff between attempts, in seconds. */
+const OFFLINE_BACKOFF_SECONDS = [15, 30, 60, 120, 240, 300] as const;
+const MAX_PAGES_PER_BURST = 20;
+const INVENTORY_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const WAKE_DEBOUNCE = Duration.seconds(2);
+const MAX_IDLE = Duration.seconds(60);
+const TICKET_REFRESH_MS = 12 * 60 * 60 * 1000;
+const TICKET_MIN_REMAINING_MS = 24 * 60 * 60 * 1000;
+const TICKET_RETRY_MS = 30 * 60 * 1000;
+const PEER_TIMEOUT = Duration.seconds(60);
+
+const isMcpFailure = Schema.is(OrchestratorMcpFailure);
+
+const CursorState = Schema.Struct({
+  mode: Schema.Literals(["snapshot", "delta"]),
+  cursor: Schema.NullOr(HistoryMirrorCursor),
+  since: Schema.NullOr(Schema.String),
+  roundStartedAt: Schema.NullOr(Schema.String),
+  lastInventoryAt: Schema.NullOr(Schema.String),
+});
+type CursorState = typeof CursorState.Type;
+const CursorJson = Schema.fromJsonString(CursorState);
+const decodeCursor = Schema.decodeUnknownOption(CursorJson);
+const encodeCursor = Schema.encodeSync(CursorJson);
+const INITIAL_CURSOR: CursorState = {
+  mode: "snapshot",
+  cursor: null,
+  since: null,
+  roundStartedAt: null,
+  lastInventoryAt: null,
+};
+
+const CachedTicket = Schema.Struct({
+  ticket: Schema.String,
+  mirrorEnvironmentId: Schema.String,
+  expiresAt: Schema.String,
+  fetchedAt: Schema.String,
+});
+const CachedTicketJson = Schema.fromJsonString(CachedTicket);
+const decodeCachedTicket = Schema.decodeUnknownOption(CachedTicketJson);
+const encodeCachedTicket = Schema.encodeSync(CachedTicketJson);
+
+/** A replica operation failed; `corrupt` means the file was replaced and its cursor reset. */
+export class ReplicaFailure extends Data.TaggedError("HistoryMirrorReplicaFailure")<{
+  readonly corrupt: boolean;
+  readonly cause: unknown;
+}> {}
+
+export type SyncOutcome =
+  | "fresh"
+  | "disabled"
+  | "offline_source"
+  | "revoked"
+  | "unsupported"
+  | "error"
+  | "purged";
+
+export type QueryRefusal = {
+  readonly status: number;
+  readonly code:
+    | "ticket_invalid"
+    | "lease_expired"
+    | "mirror_unavailable"
+    | "thread_not_found"
+    | "activity_unavailable"
+    | "invalid_request";
+  readonly message: string;
+};
+
+export class HistoryMirror extends Context.Service<
+  HistoryMirror,
+  {
+    readonly listSubscriptions: Effect.Effect<
+      ReadonlyArray<HistoryMirrorSubscription>,
+      HistoryMirrorError
+    >;
+    readonly setSubscription: (
+      input: SetHistoryMirrorSubscriptionInput,
+    ) => Effect.Effect<HistoryMirrorSubscription, HistoryMirrorError>;
+    /** One sync burst now; returns the subscription after it. */
+    readonly syncNow: (
+      source: EnvironmentId,
+    ) => Effect.Effect<HistoryMirrorSubscription, HistoryMirrorError>;
+    readonly syncOnce: (source: EnvironmentId) => Effect.Effect<SyncOutcome>;
+    /** Deletes the replica file and the source's ticket key here. */
+    readonly purge: (source: EnvironmentId, reason: string) => Effect.Effect<boolean>;
+    readonly listRoutes: Effect.Effect<ReadonlyArray<HistoryMirrorRoute>, HistoryMirrorError>;
+    readonly setRoute: (
+      source: EnvironmentId,
+      mirror: EnvironmentId | null,
+      enabled: boolean,
+    ) => Effect.Effect<HistoryMirrorRoute | null, HistoryMirrorError>;
+    /** Reader side: fetches a fresh ticket from the source while it is reachable. */
+    readonly refreshTicket: (source: EnvironmentId) => Effect.Effect<boolean>;
+    /** Whether this environment can answer for `source` offline, locally or through a route. */
+    readonly mirrorRead: (
+      source: EnvironmentId,
+      operation: MirrorOperation,
+    ) => Effect.Effect<unknown, OrchestratorMcpFailure>;
+    /** Mirror side: a third peer's read, after its ticket and the source's reader policy check. */
+    readonly serveQuery: (
+      source: EnvironmentId,
+      ticket: string,
+      operation: MirrorOperation,
+    ) => Effect.Effect<unknown, QueryRefusal>;
+    readonly wake: (source: EnvironmentId) => Effect.Effect<void>;
+    /** The sync and reader-ticket workers; run scoped for the server's lifetime. */
+    readonly run: Effect.Effect<never>;
+  }
+>()("t3/jones/historyMirror/HistoryMirror") {}
+
+const unavailable = (cause?: unknown) =>
+  new HistoryMirrorError({
+    reason: "unavailable",
+    ...(cause instanceof Error ? { detail: cause.message.slice(0, 300) } : {}),
+  });
+
+const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
+const addMillis = (iso: string, milliseconds: number) =>
+  DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(iso), { milliseconds }));
+const isoAt = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
+
+export const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const config = yield* Config.ServerConfig;
+  const secrets = yield* ServerSecretStore.ServerSecretStore;
+  const environment = yield* ServerEnvironment.ServerEnvironment;
+  const links = Option.getOrUndefined(yield* Effect.serviceOption(PeerLinks.PeerLinks));
+  const http = Option.getOrUndefined(yield* Effect.serviceOption(HttpClient.HttpClient));
+  const signals = Option.getOrUndefined(yield* Effect.serviceOption(Signals.HistoryMirrorSignals));
+  const control = makeHistoryMirrorControl(sql);
+  const self = yield* environment.getEnvironmentId;
+  const lock = yield* Semaphore.make(1);
+  const replicas = new Map<string, Replica>();
+  const wakeQueue = yield* Queue.sliding<EnvironmentId>(64);
+
+  const resetCursor = (source: EnvironmentId) =>
+    control
+      .patchSubscription(source, { cursorJson: null, sourceEpoch: null, syncState: "idle" })
+      .pipe(Effect.ignore);
+
+  /** Runs `use` against the source's replica; a corrupt file is replaced and its cursor reset. */
+  const withReplica = <A>(
+    source: EnvironmentId,
+    use: (replica: Replica) => A,
+    options?: { readonly create?: boolean },
+  ): Effect.Effect<A | undefined, ReplicaFailure> =>
+    lock.withPermits(1)(
+      Effect.gen(function* () {
+        let replica = replicas.get(source);
+        if (replica === undefined) {
+          if (options?.create !== true && !Replica.exists(config.stateDir, source))
+            return undefined;
+          const opened = Replica.open(config.stateDir, source);
+          replica = opened.replica;
+          replicas.set(source, replica);
+          if (opened.rebuilt) yield* resetCursor(source);
+        }
+        const current = replica;
+        return yield* Effect.try({
+          try: () => use(current),
+          catch: (error) =>
+            new ReplicaFailure({ corrupt: error instanceof ReplicaCorruptError, cause: error }),
+        }).pipe(
+          Effect.catchIf(
+            (error) => error.corrupt,
+            (error) =>
+              Effect.gen(function* () {
+                yield* Effect.logWarning("History mirror replica was corrupt; rebuilding it.");
+                current.destroy();
+                replicas.delete(source);
+                const opened = Replica.open(config.stateDir, source);
+                replicas.set(source, opened.replica);
+                yield* resetCursor(source);
+                return yield* error;
+              }),
+          ),
+        );
+      }),
+    );
+
+  const purge: HistoryMirror["Service"]["purge"] = Effect.fn("HistoryMirror.purge")(
+    function* (source, reason) {
+      const existed = yield* lock
+        .withPermits(1)(
+          Effect.sync(() => {
+            const open = replicas.get(source);
+            replicas.delete(source);
+            const present = open !== undefined || Replica.exists(config.stateDir, source);
+            if (open !== undefined) open.destroy();
+            else Replica.removeFiles(replicaPath(config.stateDir, source));
+            return present;
+          }),
+        )
+        .pipe(Effect.orElseSucceed(() => false));
+      yield* secrets.remove(mirrorKeyName(source)).pipe(Effect.ignore);
+      yield* control
+        .patchSubscription(source, {
+          cursorJson: null,
+          sourceEpoch: null,
+          leaseExpiresAt: null,
+          lastSyncedAt: null,
+          lastError: reason,
+          syncState:
+            reason === "grant_disabled" || reason === "session_revoked" ? "revoked" : "idle",
+        })
+        .pipe(Effect.ignore);
+      yield* Effect.logInfo("History mirror purged").pipe(Effect.annotateLogs({ source, reason }));
+      return existed;
+    },
+  );
+
+  const view = Effect.fn("HistoryMirror.view")(function* (row: SubscriptionRow) {
+    const stats = yield* withReplica(row.source_environment_id as EnvironmentId, (replica) => ({
+      bytes: replica.fileBytes(),
+      threads: replica.countThreads(),
+    })).pipe(Effect.orElseSucceed(() => undefined));
+    return {
+      sourceEnvironmentId: row.source_environment_id as EnvironmentId,
+      enabled: row.enabled === 1,
+      maxBytes: row.max_bytes,
+      pollIntervalSeconds: row.poll_interval_seconds,
+      lastSyncedAt: row.last_synced_at,
+      lastAttemptAt: row.last_attempt_at,
+      lastError: row.last_error,
+      syncState: row.sync_state as HistoryMirrorSubscriptionState,
+      grantRevision: row.grant_revision,
+      leaseExpiresAt: row.lease_expires_at,
+      evictedThreadCount: row.evicted_thread_count,
+      storedBytes: stats?.bytes ?? 0,
+      threadCount: stats?.threads ?? 0,
+    } satisfies HistoryMirrorSubscription;
+  });
+
+  const listSubscriptions = control.listSubscriptions().pipe(
+    Effect.flatMap((rows) => Effect.forEach(rows, view)),
+    Effect.mapError(unavailable),
+  );
+
+  const setSubscription: HistoryMirror["Service"]["setSubscription"] = (input) =>
+    control.setSubscription(input).pipe(
+      Effect.tap((row) =>
+        row.enabled === 1
+          ? wake(input.sourceEnvironmentId)
+          : purge(input.sourceEnvironmentId, "disabled"),
+      ),
+      Effect.flatMap(() => control.getSubscription(input.sourceEnvironmentId)),
+      Effect.flatMap((row) => view(row!)),
+      Effect.mapError(unavailable),
+    );
+
+  const storeKey = Effect.fn("HistoryMirror.storeKey")(function* (
+    source: EnvironmentId,
+    key: string,
+  ) {
+    const bytes = decodeKey(key);
+    if (bytes === null) return;
+    const current = yield* secrets
+      .get(mirrorKeyName(source))
+      .pipe(Effect.orElseSucceed(Option.none));
+    if (current._tag === "Some" && Buffer.from(current.value).equals(Buffer.from(bytes))) return;
+    yield* secrets.set(mirrorKeyName(source), bytes).pipe(Effect.ignore);
+  });
+
+  const offline = Effect.fn("HistoryMirror.offline")(function* (
+    source: EnvironmentId,
+    row: SubscriptionRow,
+    message: string,
+  ) {
+    const now = yield* nowIso;
+    if (row.lease_expires_at !== null && row.lease_expires_at <= now) {
+      yield* purge(source, "lease_expired");
+      return "purged" as const;
+    }
+    yield* control
+      .patchSubscription(source, { lastError: message, syncState: "offline_source" })
+      .pipe(Effect.ignore);
+    return "offline_source" as const;
+  });
+
+  const refused = Effect.fn("HistoryMirror.refused")(function* (
+    source: EnvironmentId,
+    outcome: Extract<PeerPostOutcome<unknown>, { _tag: "refused" }>,
+  ) {
+    if (outcome.status === 401 || outcome.status === 403) {
+      yield* purge(
+        source,
+        outcome.code === "grant_disabled" ? "grant_disabled" : "session_revoked",
+      );
+      return "revoked" as const;
+    }
+    yield* control
+      .patchSubscription(source, { lastError: outcome.message, syncState: "error" })
+      .pipe(Effect.ignore);
+    return "error" as const;
+  });
+
+  const syncOnce: HistoryMirror["Service"]["syncOnce"] = Effect.fn("HistoryMirror.syncOnce")(
+    function* (source) {
+      const initial = yield* control.getSubscription(source);
+      if (initial === null || initial.enabled !== 1) return "disabled" as const;
+      // Opening first: a corrupt replica is rebuilt here and its cursor reset before it is read.
+      yield* withReplica(source, () => undefined, { create: true }).pipe(Effect.ignore);
+      const row = (yield* control.getSubscription(source)) ?? initial;
+      const startedAt = yield* nowIso;
+      yield* control.patchSubscription(source, { lastAttemptAt: startedAt });
+      if (links === undefined || http === undefined)
+        return yield* offline(source, row, "This environment cannot reach linked environments.");
+      const stored = yield* links.get(source).pipe(Effect.orElseSucceed(Option.none));
+      if (stored._tag === "None") {
+        yield* purge(source, "unlinked");
+        return "purged" as const;
+      }
+      const resolved = yield* Effect.result(links.resolve(source, { recordLinkMetadata: false }));
+      if (resolved._tag === "Failure") {
+        if (resolved.failure.reason === "unknown_link") {
+          yield* purge(source, "unlinked");
+          return "purged" as const;
+        }
+        if (resolved.failure.reason === "expired") {
+          yield* purge(source, "session_revoked");
+          return "revoked" as const;
+        }
+        return yield* offline(source, row, resolved.failure.message);
+      }
+      const link = resolved.success;
+      if (link.capabilities.threadHistoryMirrorVersion !== THREAD_HISTORY_MIRROR_VERSION) {
+        yield* control.patchSubscription(source, {
+          syncState: "unsupported",
+          lastError: "The source does not support thread-history mirroring.",
+        });
+        return "unsupported" as const;
+      }
+      const post = <A>(route: string, body: unknown, schema: Schema.Decoder<A>) =>
+        postPeer(http, link, route, body, schema, {
+          maxBytes: HISTORY_MIRROR_LIMITS.syncResponseBytes,
+          timeout: Duration.toMillis(PEER_TIMEOUT),
+        });
+
+      let state: CursorState =
+        row.cursor_json === null
+          ? INITIAL_CURSOR
+          : Option.getOrElse(decodeCursor(row.cursor_json), () => INITIAL_CURSOR);
+      let epoch = row.source_epoch;
+      let grantRevision = row.grant_revision;
+      let retentionDays: number = HISTORY_MIRROR_LIMITS.defaultRetentionDays;
+      let needInventory = false;
+
+      const applySync = (page: HistoryMirrorSyncResponse) =>
+        withReplica(source, (replica) => replica.applyPage(page, startedAt), { create: true });
+
+      for (let pages = 0; pages < MAX_PAGES_PER_BURST; pages++) {
+        const outcome = yield* post(
+          HISTORY_MIRROR_SYNC_ROUTE,
+          {
+            mirrorEnvironmentId: self,
+            mode: state.mode,
+            cursor: state.cursor,
+            since: state.mode === "delta" ? state.since : null,
+            limit: HISTORY_MIRROR_LIMITS.threadsPerPage,
+          },
+          HistoryMirrorSyncResponse,
+        );
+        if (outcome._tag === "unreachable") return yield* offline(source, row, outcome.message);
+        if (outcome._tag === "refused") return yield* refused(source, outcome);
+        const page = outcome.value;
+        if (page.sourceEnvironmentId !== source) {
+          yield* control.patchSubscription(source, {
+            syncState: "error",
+            lastError: "The linked peer answered as a different environment.",
+          });
+          return "error" as const;
+        }
+        if (
+          (epoch !== null && page.sourceEpoch !== epoch) ||
+          (row.cursor_json !== null && page.grantRevision !== grantRevision)
+        ) {
+          // A restored source or a changed grant: rescan everything, then reconcile deletions.
+          needInventory = true;
+          epoch = page.sourceEpoch;
+          grantRevision = page.grantRevision;
+          if (state.mode !== "snapshot" || state.cursor !== null) {
+            state = { ...INITIAL_CURSOR, lastInventoryAt: state.lastInventoryAt };
+            // Apply the exclusion and policy change from this page, then restart.
+            yield* applySync({ ...page, threads: [], deletedThreadIds: [] });
+            pages--;
+            continue;
+          }
+        }
+        epoch = page.sourceEpoch;
+        grantRevision = page.grantRevision;
+        retentionDays = page.offlineRetentionDays;
+        yield* applySync(page);
+        yield* storeKey(source, page.mirrorKey);
+        const roundStartedAt = state.roundStartedAt ?? page.generatedAt;
+        if (page.hasMore) {
+          state = { ...state, cursor: page.nextCursor, roundStartedAt };
+        } else {
+          state = {
+            mode: "delta",
+            cursor: null,
+            since: roundStartedAt,
+            roundStartedAt: null,
+            lastInventoryAt: state.lastInventoryAt,
+          };
+        }
+        yield* control.patchSubscription(source, {
+          cursorJson: encodeCursor(state),
+          sourceEpoch: epoch,
+          grantRevision,
+        });
+        if (!page.hasMore) break;
+        yield* Effect.yieldNow;
+      }
+
+      const nowMs = yield* Clock.currentTimeMillis;
+      if (
+        needInventory ||
+        state.lastInventoryAt === null ||
+        nowMs - Date.parse(state.lastInventoryAt) >= INVENTORY_INTERVAL_MS
+      ) {
+        const reconciled = yield* reconcile(source, post);
+        if (reconciled !== "ok") return reconciled;
+        state = { ...state, lastInventoryAt: yield* nowIso };
+      }
+
+      const subscription = (yield* control.getSubscription(source)) ?? row;
+      const eviction = yield* withReplica(source, (replica) =>
+        replica.evict(subscription.max_bytes),
+      );
+      const finishedAt = yield* nowIso;
+      yield* control.patchSubscription(source, {
+        cursorJson: encodeCursor(state),
+        lastSyncedAt: finishedAt,
+        lastError: null,
+        syncState: eviction === undefined || eviction.withinBudget ? "fresh" : "error",
+        leaseExpiresAt: addMillis(finishedAt, retentionDays * 24 * 60 * 60 * 1000),
+        ...(eviction === undefined
+          ? {}
+          : { evictedThreadCount: subscription.evicted_thread_count + eviction.threadsEvicted }),
+      });
+      return "fresh" as const;
+    },
+    (effect, source) =>
+      effect.pipe(
+        Effect.catch((error) =>
+          control
+            .patchSubscription(source, {
+              syncState: "error",
+              lastError:
+                error instanceof ReplicaFailure && error.corrupt
+                  ? "The replica was corrupt and was rebuilt; the next sync starts over."
+                  : "The history mirror sync failed.",
+            })
+            .pipe(
+              Effect.ignore,
+              Effect.andThen(
+                Effect.logWarning("History mirror sync failed", { error: String(error) }),
+              ),
+              Effect.as("error" as const),
+            ),
+        ),
+      ),
+  );
+
+  /** Purges what the source no longer lists and refetches what differs, even if older. */
+  const reconcile = Effect.fn("HistoryMirror.reconcile")(function* (
+    source: EnvironmentId,
+    post: <A>(
+      route: string,
+      body: unknown,
+      schema: Schema.Decoder<A>,
+    ) => Effect.Effect<PeerPostOutcome<A>>,
+  ) {
+    const remote = new Map<string, string>();
+    let after: string | null = null;
+    const row = (yield* control.getSubscription(source))!;
+    while (true) {
+      const outcome: PeerPostOutcome<HistoryMirrorInventoryResponse> = yield* post(
+        HISTORY_MIRROR_INVENTORY_ROUTE,
+        { mirrorEnvironmentId: self, after, limit: HISTORY_MIRROR_LIMITS.inventoryPerPage },
+        HistoryMirrorInventoryResponse,
+      );
+      if (outcome._tag === "unreachable") return yield* offline(source, row, outcome.message);
+      if (outcome._tag === "refused") return yield* refused(source, outcome);
+      if (inventoryDigest(outcome.value.entries) !== outcome.value.digest) {
+        yield* control.patchSubscription(source, {
+          syncState: "error",
+          lastError: "The source's inventory digest did not match.",
+        });
+        return "error" as const;
+      }
+      for (const entry of outcome.value.entries) remote.set(entry.threadId, entry.updatedAt);
+      if (!outcome.value.hasMore) break;
+      after = outcome.value.nextAfter;
+      yield* Effect.yieldNow;
+    }
+    const local = (yield* withReplica(source, (replica) => replica.inventory())) ?? new Map();
+    const gone = [...local.keys()].filter((threadId) => !remote.has(threadId));
+    const differ = [...remote].flatMap(([threadId, updatedAt]) =>
+      local.get(threadId) === updatedAt ? [] : [threadId],
+    );
+    yield* withReplica(source, (replica) => replica.deleteThreads(gone));
+    for (let index = 0; index < differ.length; index += 50) {
+      const outcome = yield* post(
+        HISTORY_MIRROR_SYNC_ROUTE,
+        {
+          mirrorEnvironmentId: self,
+          mode: "delta",
+          cursor: null,
+          since: null,
+          threadIds: differ.slice(index, index + 50),
+        },
+        HistoryMirrorSyncResponse,
+      );
+      if (outcome._tag === "unreachable") return yield* offline(source, row, outcome.message);
+      if (outcome._tag === "refused") return yield* refused(source, outcome);
+      const startedAt = yield* nowIso;
+      yield* withReplica(source, (replica) => replica.applyPage(outcome.value, startedAt));
+    }
+    return "ok" as const;
+  });
+
+  const syncNow: HistoryMirror["Service"]["syncNow"] = (source) =>
+    syncOnce(source).pipe(
+      Effect.andThen(control.getSubscription(source)),
+      Effect.mapError(unavailable),
+      Effect.flatMap((row) =>
+        row === null
+          ? Effect.fail(
+              new HistoryMirrorError({
+                reason: "invalid_request",
+                detail: "No such subscription.",
+              }),
+            )
+          : view(row).pipe(Effect.mapError(unavailable)),
+      ),
+    );
+
+  const readTicket = (source: EnvironmentId) =>
+    secrets.get(readerTicketName(source)).pipe(
+      Effect.map((value) =>
+        value._tag === "None"
+          ? undefined
+          : Option.getOrUndefined(decodeCachedTicket(Buffer.from(value.value).toString("utf8"))),
+      ),
+      Effect.orElseSucceed(() => undefined),
+    );
+
+  const routeView = Effect.fn("HistoryMirror.routeView")(function* (row: {
+    readonly source_environment_id: string;
+    readonly mirror_environment_id: string;
+    readonly enabled: number;
+    readonly updated_at: string;
+  }) {
+    const ticket = yield* readTicket(row.source_environment_id as EnvironmentId);
+    return {
+      sourceEnvironmentId: row.source_environment_id as EnvironmentId,
+      mirrorEnvironmentId: row.mirror_environment_id as EnvironmentId,
+      enabled: row.enabled === 1,
+      ticketExpiresAt:
+        ticket !== undefined && ticket.mirrorEnvironmentId === row.mirror_environment_id
+          ? ticket.expiresAt
+          : null,
+      updatedAt: row.updated_at,
+    } satisfies HistoryMirrorRoute;
+  });
+
+  const listRoutes = control.listRoutes().pipe(
+    Effect.flatMap((rows) => Effect.forEach(rows, routeView)),
+    Effect.mapError(unavailable),
+  );
+
+  const clearTicket = (source: EnvironmentId) =>
+    secrets.remove(readerTicketName(source)).pipe(Effect.ignore);
+
+  const setRoute: HistoryMirror["Service"]["setRoute"] = Effect.fn("HistoryMirror.setRoute")(
+    function* (source, mirror, enabled) {
+      if (mirror !== null && (mirror === source || mirror === self))
+        return yield* new HistoryMirrorError({
+          reason: "invalid_request",
+          detail: "Route a source to a different linked mirror.",
+        });
+      yield* clearTicket(source);
+      const row = yield* control
+        .setRoute(source, mirror, enabled)
+        .pipe(Effect.mapError(unavailable));
+      if (row === null) return null;
+      if (enabled) yield* wake(source);
+      return yield* routeView(row);
+    },
+  );
+
+  const refreshTicket: HistoryMirror["Service"]["refreshTicket"] = Effect.fn(
+    "HistoryMirror.refreshTicket",
+  )(
+    function* (source) {
+      const route = yield* control.getRoute(source);
+      if (route === null || route.enabled !== 1 || links === undefined || http === undefined)
+        return false;
+      const stored = yield* links.get(source).pipe(Effect.orElseSucceed(Option.none));
+      if (stored._tag === "None") {
+        yield* clearTicket(source);
+        return false;
+      }
+      const resolved = yield* Effect.result(links.resolve(source, { recordLinkMetadata: false }));
+      if (resolved._tag === "Failure") return false;
+      const outcome = yield* postPeer(
+        http,
+        resolved.success,
+        HISTORY_MIRROR_READER_TICKET_ROUTE,
+        { mirrorEnvironmentId: route.mirror_environment_id },
+        HistoryMirrorReaderTicketResponse,
+        { maxBytes: 64 * 1024, timeout: Duration.toMillis(PEER_TIMEOUT) },
+      );
+      if (outcome._tag === "refused") {
+        // The source said no while online: an old ticket must not outlive that answer.
+        if (outcome.status === 401 || outcome.status === 403) yield* clearTicket(source);
+        return false;
+      }
+      if (outcome._tag === "unreachable") return false;
+      const fetchedAt = yield* nowIso;
+      yield* secrets.set(
+        readerTicketName(source),
+        Buffer.from(
+          encodeCachedTicket({
+            ticket: outcome.value.ticket,
+            mirrorEnvironmentId: outcome.value.mirrorEnvironmentId,
+            expiresAt: outcome.value.expiresAt,
+            fetchedAt,
+          }),
+          "utf8",
+        ),
+      );
+      return true;
+    },
+    Effect.orElseSucceed(() => false),
+  );
+
+  const mirrorContext = Effect.fn("HistoryMirror.mirrorContext")(function* (
+    source: EnvironmentId,
+    row: SubscriptionRow,
+    extra: ReadonlyArray<string>,
+  ) {
+    const meta = yield* withReplica(source, (replica) => replica.meta());
+    const excluded = [...new Set([...(meta?.excludedProjectIds ?? []), ...extra])];
+    return {
+      sourceEnvironmentId: source,
+      mirrorEnvironmentId: self,
+      syncedAt: row.last_synced_at ?? meta?.syncedAt ?? null,
+      leaseExpiresAt: row.lease_expires_at,
+      pollIntervalSeconds: row.poll_interval_seconds,
+      subscriptionState: row.sync_state,
+      partial: row.sync_state === "error" && row.last_synced_at !== null,
+      excluded,
+      extraExclusions: extra.length > 0,
+      nowMs: yield* Clock.currentTimeMillis,
+    } satisfies MirrorContext;
+  });
+
+  /** The local replica's answer, or undefined when there is no usable replica for `source`. */
+  const readLocal = Effect.fn("HistoryMirror.readLocal")(function* (
+    source: EnvironmentId,
+    operation: MirrorOperation,
+    extraExclusions: ReadonlyArray<string>,
+  ) {
+    const row = yield* control.getSubscription(source).pipe(Effect.orElseSucceed(() => null));
+    if (row === null || row.enabled !== 1 || row.last_synced_at === null) return undefined;
+    const now = yield* nowIso;
+    if (row.lease_expires_at === null || row.lease_expires_at <= now) {
+      yield* purge(source, "lease_expired");
+      return undefined;
+    }
+    const context = yield* mirrorContext(source, row, extraExclusions).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
+    if (context === undefined) return undefined;
+    const answer = yield* withReplica(source, (replica) => {
+      switch (operation.type) {
+        case "list":
+          return listFromReplica(replica, context, operation.input);
+        case "search":
+          return searchFromReplica(replica, context, operation.input);
+        case "read":
+          return readFromReplica(replica, context, operation.input);
+      }
+    }).pipe(Effect.orElseSucceed(() => undefined));
+    return answer;
+  });
+
+  const queryRoute = Effect.fn("HistoryMirror.queryRoute")(function* (
+    source: EnvironmentId,
+    operation: MirrorOperation,
+  ) {
+    const route = yield* control.getRoute(source).pipe(Effect.orElseSucceed(() => null));
+    if (route === null || route.enabled !== 1 || links === undefined || http === undefined)
+      return undefined;
+    const ticket = yield* readTicket(source);
+    if (ticket === undefined || ticket.mirrorEnvironmentId !== route.mirror_environment_id)
+      return failure(
+        "capability_denied",
+        "No reader ticket for the mirror yet; it is fetched while the source is reachable.",
+      );
+    const mirror = route.mirror_environment_id as EnvironmentId;
+    const resolved = yield* Effect.result(links.resolve(mirror, { recordLinkMetadata: false }));
+    if (resolved._tag === "Failure")
+      return failure(
+        "orchestration_error",
+        "Neither the source nor its mirror is reachable. The call did not run.",
+      );
+    if (resolved.success.capabilities.threadHistoryMirrorVersion !== THREAD_HISTORY_MIRROR_VERSION)
+      return failure("capability_denied", "The configured mirror does not serve thread history.");
+    const schema =
+      operation.type === "list"
+        ? OrchestratorMcpThreadListResult
+        : operation.type === "read"
+          ? OrchestratorMcpThreadReadResult
+          : Schema.Unknown;
+    const outcome = yield* postPeer(
+      http,
+      resolved.success,
+      HISTORY_MIRROR_QUERY_ROUTE,
+      { sourceEnvironmentId: source, ticket: ticket.ticket, operation },
+      schema as Schema.Decoder<unknown>,
+      { maxBytes: 4 * 1024 * 1024, timeout: Duration.toMillis(PEER_TIMEOUT) },
+    );
+    if (outcome._tag === "ok") return outcome.value;
+    if (outcome._tag === "unreachable")
+      return failure(
+        "orchestration_error",
+        "Neither the source nor its mirror is reachable. The call did not run.",
+      );
+    return failure(
+      outcome.status === 404
+        ? "thread_not_found"
+        : outcome.status === 400 || outcome.status === 422
+          ? "invalid_request"
+          : "capability_denied",
+      outcome.message,
+    );
+  });
+
+  const mirrorRead: HistoryMirror["Service"]["mirrorRead"] = Effect.fn("HistoryMirror.mirrorRead")(
+    function* (source, operation) {
+      const local = yield* readLocal(source, operation, []);
+      const answer = local ?? (yield* queryRoute(source, operation));
+      if (answer === undefined)
+        return yield* failure(
+          "orchestration_error",
+          "The linked environment is unreachable and no read-only mirror of its history is available here.",
+        );
+      if (isMcpFailure(answer)) return yield* answer;
+      return answer;
+    },
+  );
+
+  const serveQuery: HistoryMirror["Service"]["serveQuery"] = Effect.fn("HistoryMirror.serveQuery")(
+    function* (source, ticket, operation) {
+      const deny = (code: QueryRefusal["code"], message: string, status = 403) =>
+        Effect.fail({ status, code, message } satisfies QueryRefusal);
+      const key = yield* secrets.get(mirrorKeyName(source)).pipe(Effect.orElseSucceed(Option.none));
+      if (key._tag === "None")
+        return yield* deny("mirror_unavailable", "No mirror of that source.", 404);
+      const claims: HistoryMirrorTicketClaims | null = verifyTicket(key.value, ticket);
+      const now = yield* nowIso;
+      if (
+        claims === null ||
+        claims.sourceEnvironmentId !== source ||
+        claims.mirrorEnvironmentId !== self ||
+        claims.expiresAt <= now
+      )
+        return yield* deny("ticket_invalid", "The reader ticket is not valid for this mirror.");
+      const policy = yield* withReplica(source, (replica) =>
+        replica.readerPolicy(claims.readerSessionId),
+      ).pipe(Effect.orElseSucceed(() => undefined));
+      if (
+        policy === undefined ||
+        policy === null ||
+        policy.expiresAt <= now ||
+        claims.grantRevision < policy.grantRevision
+      )
+        return yield* deny("ticket_invalid", "The source no longer allows this reader.");
+      const row = yield* control.getSubscription(source).pipe(Effect.orElseSucceed(() => null));
+      if (row === null || row.lease_expires_at === null || row.lease_expires_at <= now)
+        return yield* deny("lease_expired", "The mirror's lease for that source has expired.");
+      const answer = yield* readLocal(source, operation, [
+        ...claims.excludedProjectIds,
+        ...policy.excludedProjectIds,
+      ]);
+      if (answer === undefined)
+        return yield* deny("mirror_unavailable", "No mirror of that source.", 404);
+      if (isMcpFailure(answer))
+        return yield* deny(
+          answer.code === "thread_not_found" ? "thread_not_found" : "invalid_request",
+          answer.message,
+          answer.code === "thread_not_found" ? 404 : 422,
+        );
+      return answer;
+    },
+  );
+
+  const wake: HistoryMirror["Service"]["wake"] = (source) =>
+    Queue.offer(wakeQueue, source).pipe(Effect.asVoid);
+
+  const jittered = (seconds: number) =>
+    Random.nextBetween(0.85, 1.15).pipe(
+      Effect.map((factor) => Math.round(seconds * factor * 1000)),
+    );
+
+  const syncWorker = Effect.gen(function* () {
+    const due = new Map<string, number>();
+    const failures = new Map<string, number>();
+    while (true) {
+      const nowMs = yield* Clock.currentTimeMillis;
+      const rows = yield* control.listSubscriptions().pipe(Effect.orElseSucceed(() => []));
+      for (const row of rows) {
+        const source = row.source_environment_id as EnvironmentId;
+        if (row.enabled !== 1) continue;
+        // Lease expiry purges even while no attempt runs.
+        if (row.lease_expires_at !== null && row.lease_expires_at <= isoAt(nowMs)) {
+          yield* purge(source, "lease_expired");
+        }
+        if ((due.get(source) ?? 0) > nowMs) continue;
+        const outcome = yield* syncOnce(source);
+        const after = yield* Clock.currentTimeMillis;
+        if (outcome === "offline_source" || outcome === "error") {
+          const count = (failures.get(source) ?? 0) + 1;
+          failures.set(source, count);
+          const backoff =
+            OFFLINE_BACKOFF_SECONDS[Math.min(count - 1, OFFLINE_BACKOFF_SECONDS.length - 1)]!;
+          due.set(source, after + backoff * 1000);
+        } else {
+          failures.delete(source);
+          due.set(source, after + (yield* jittered(row.poll_interval_seconds)));
+        }
+      }
+      // Forget sources that were disabled or removed, so they never hold the loop awake.
+      const enabled = new Set<string>(
+        rows.filter((row) => row.enabled === 1).map((row) => row.source_environment_id),
+      );
+      for (const source of due.keys()) if (!enabled.has(source)) due.delete(source);
+      const idleFrom = yield* Clock.currentTimeMillis;
+      const next = Math.min(
+        ...[...due.values()].map((at) => Math.max(0, at - idleFrom)),
+        Duration.toMillis(MAX_IDLE),
+      );
+      if (next <= 0) {
+        yield* Effect.yieldNow;
+        continue;
+      }
+      const woke = yield* Effect.raceFirst(
+        Queue.take(wakeQueue).pipe(Effect.asSome),
+        Effect.sleep(Duration.millis(next)).pipe(Effect.as(Option.none<EnvironmentId>())),
+      );
+      if (woke._tag === "Some") {
+        // Debounce: a reconnect often reports several outcomes at once.
+        yield* Effect.sleep(WAKE_DEBOUNCE);
+        const batch = [woke.value, ...(yield* Queue.clear(wakeQueue))];
+        for (const source of batch) {
+          due.set(source, 0);
+          failures.delete(source);
+        }
+      }
+    }
+  });
+
+  const signalWorker =
+    signals === undefined
+      ? Effect.never
+      : Effect.forever(
+          Queue.take(signals.queue).pipe(
+            Effect.flatMap((signal) =>
+              signal._tag === "reachable"
+                ? Effect.gen(function* () {
+                    const row = yield* control
+                      .getSubscription(signal.environmentId)
+                      .pipe(Effect.orElseSucceed(() => null));
+                    // A reconnect: only a source the worker is backing off from needs waking.
+                    if (
+                      row?.enabled === 1 &&
+                      (row.sync_state === "offline_source" || row.sync_state === "error")
+                    )
+                      yield* wake(signal.environmentId);
+                    yield* refreshTicketIfStale(signal.environmentId);
+                  })
+                : Effect.gen(function* () {
+                    yield* purge(signal.environmentId, "unlinked");
+                    yield* clearTicket(signal.environmentId);
+                  }),
+            ),
+          ),
+        );
+
+  const refreshTicketIfStale = Effect.fn("HistoryMirror.refreshTicketIfStale")(function* (
+    source: EnvironmentId,
+  ) {
+    const ticket = yield* readTicket(source);
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (
+      ticket !== undefined &&
+      nowMs - Date.parse(ticket.fetchedAt) < TICKET_REFRESH_MS &&
+      Date.parse(ticket.expiresAt) - nowMs > TICKET_MIN_REMAINING_MS
+    )
+      return;
+    yield* refreshTicket(source);
+  });
+
+  const ticketWorker = Effect.forever(
+    Effect.gen(function* () {
+      const routes = yield* control.listRoutes().pipe(Effect.orElseSucceed(() => []));
+      for (const route of routes)
+        if (route.enabled === 1)
+          yield* refreshTicketIfStale(route.source_environment_id as EnvironmentId);
+      yield* Effect.sleep(Duration.millis(TICKET_RETRY_MS));
+    }),
+  );
+
+  const run = Effect.all([syncWorker, signalWorker, ticketWorker], {
+    concurrency: "unbounded",
+    discard: true,
+  }).pipe(Effect.andThen(Effect.never)) as Effect.Effect<never>;
+
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      for (const replica of replicas.values()) replica.close();
+      replicas.clear();
+    }),
+  );
+
+  return HistoryMirror.of({
+    listSubscriptions,
+    setSubscription,
+    syncNow,
+    syncOnce,
+    purge,
+    listRoutes,
+    setRoute,
+    refreshTicket,
+    mirrorRead,
+    serveQuery,
+    wake,
+    run,
+  });
+});
+
+export const layer = Layer.effect(HistoryMirror, make);
+
+/** Runs the workers for the server's lifetime. */
+export const workerLayer = Layer.effectDiscard(
+  HistoryMirror.pipe(Effect.flatMap((mirror) => Effect.forkScoped(mirror.run))),
+);
