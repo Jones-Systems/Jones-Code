@@ -1,10 +1,11 @@
 import { readT3ToolCall } from "@t3tools/client-runtime/t3ToolSummary";
 import {
-  type EnvironmentId,
+  DispatcherDestinationUnreachable,
+  EnvironmentId,
   type MessageId,
   type OrchestrationV2Run,
   type RunId,
-  type ThreadId,
+  ThreadId,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   type ScopedThreadRef,
@@ -24,12 +25,26 @@ import { ORCHESTRATOR_ANSWER_HEADER, readOrchestratorRequest } from "./draft";
 
 export type RoutingEvidence =
   | { readonly kind: "routed"; readonly target: ScopedThreadRef }
+  | {
+      readonly kind: typeof DispatcherDestinationUnreachable.Type;
+      readonly target: ScopedThreadRef;
+    }
   | { readonly kind: "held" | "declined" | "unknown" | "attach-required" };
 type ObservedRoutingEvidence = RoutingEvidence & { readonly operationId: string };
 
 type DynamicToolItem = Extract<OrchestrationV2TurnItem, { type: "dynamic_tool" }>;
 type RoutingToolItem = Pick<DynamicToolItem, "input" | "output" | "status" | "toolName">;
 type SharedSend = { readonly itemId: DynamicToolItem["id"]; readonly requestId: string };
+
+interface RoutingReceiptEntry {
+  readonly key: DynamicToolItem["id"];
+  readonly item: DynamicToolItem;
+  readonly evidence: RoutingEvidence | null;
+  readonly sharedRequestId: string | undefined;
+  readonly preflight: boolean;
+  readonly allowBlockedSend: boolean;
+  readonly fetch: boolean;
+}
 
 function routingTool(toolName: string | null) {
   const tool = resolveT3McpToolId(toolName);
@@ -54,6 +69,8 @@ export function observedRoutingEvidence(
   const operationId = args?.clientRequestId;
   if (!args || !matchesRequest(operationId, requestId)) return null;
   const output = result.data;
+  const blocked = tool === "t3_thread_send" ? blockedDestination(environmentId, item) : null;
+  if (blocked) return { operationId, ...blocked };
   if (output?.code === "remote_admission_pending") return { operationId, kind: "held" };
   if (output?.code === "remote_admission_denied") return { operationId, kind: "declined" };
   if (output?.code === "attach_required") return { operationId, kind: "attach-required" };
@@ -85,6 +102,34 @@ export function observedRoutingEvidence(
   return { operationId, kind: "routed", target };
 }
 
+function remoteTarget(
+  environmentId: EnvironmentId,
+  args: ReturnType<typeof readT3ToolCall>["args"],
+) {
+  if (
+    typeof args?.environmentId !== "string" ||
+    !args.environmentId ||
+    args.environmentId === environmentId ||
+    typeof args.threadId !== "string" ||
+    !args.threadId
+  )
+    return null;
+  return {
+    environmentId: EnvironmentId.make(args.environmentId),
+    threadId: ThreadId.make(args.threadId),
+  };
+}
+
+function blockedDestination(environmentId: EnvironmentId, item: RoutingToolItem) {
+  const { args, result } = readT3ToolCall(item.input, item.output);
+  const target = remoteTarget(environmentId, args);
+  return target &&
+    result.failed &&
+    result.data?.deliveryDisposition === DispatcherDestinationUnreachable.literal
+    ? { kind: DispatcherDestinationUnreachable.literal, target }
+    : null;
+}
+
 function receiptEvidence(
   environmentId: EnvironmentId,
   requestId: string,
@@ -104,7 +149,7 @@ export function routingReceiptEntries(
   items: ReadonlyArray<DynamicToolItem>,
   sharedSend?: SharedSend,
 ) {
-  const entries = [];
+  const entries: RoutingReceiptEntry[] = [];
   for (const item of items) {
     if (!routingTool(item.toolName)) continue;
     const { args } = readT3ToolCall(item.input, undefined);
@@ -123,16 +168,26 @@ export function routingReceiptEntries(
       item,
       evidence,
       sharedRequestId,
+      preflight: false,
+      allowBlockedSend: true,
       fetch: !evidence && (item.outputOmitted === true || truncated),
     });
   }
-  return entries.sort((a, b) => b.item.ordinal - a.item.ordinal);
+  entries.sort((a, b) => b.item.ordinal - a.item.ordinal);
+  // A refused retry cannot establish that another attempt never reached its destination.
+  return entries.length > 1
+    ? entries.map((entry) => ({
+        ...entry,
+        allowBlockedSend: false,
+        evidence: entry.evidence?.kind === "destination_unreachable" ? null : entry.evidence,
+      }))
+    : entries;
 }
 
 export function resolveRoutingReceiptEntry(
   environmentId: EnvironmentId,
   requestId: string,
-  entry: ReturnType<typeof routingReceiptEntries>[number],
+  entry: RoutingReceiptEntry,
   fetched: OrchestrationV2TurnItem | null | undefined,
 ) {
   const { item } = entry;
@@ -142,10 +197,70 @@ export function resolveRoutingReceiptEntry(
     fetched.id !== item.id ||
     fetched.threadId !== item.threadId ||
     fetched.runId !== item.runId ||
-    routingTool(fetched.toolName) !== routingTool(item.toolName)
+    resolveT3McpToolId(fetched.toolName) !== resolveT3McpToolId(item.toolName)
   )
     return entry.evidence;
-  return receiptEvidence(environmentId, requestId, fetched, entry.sharedRequestId);
+  if (entry.preflight) return blockedDestination(environmentId, fetched);
+  const evidence = receiptEvidence(environmentId, requestId, fetched, entry.sharedRequestId);
+  return !entry.allowBlockedSend && evidence?.kind === "destination_unreachable" ? null : evidence;
+}
+
+function blockedPreflight(
+  environmentId: EnvironmentId,
+  projection: OrchestrationV2ThreadProjection,
+  message: OrchestrationV2ThreadProjection["messages"][number],
+  run: OrchestrationV2Run | undefined,
+): RoutingReceiptEntry | null {
+  // A read has no routing request ID. Attribute it only in a completed, unshared
+  // request run that never attempted to route and checked a single remote destination.
+  if (
+    run?.status !== "completed" ||
+    run.userMessageId !== message.id ||
+    projection.messages.some(
+      (other) => other.runId === run.id && other.role === "user" && other.id !== message.id,
+    )
+  )
+    return null;
+  const reads = [];
+  for (const item of projection.turnItems) {
+    if (item.runId !== run.id || item.threadId !== message.threadId || item.type !== "dynamic_tool")
+      continue;
+    const tool = resolveT3McpToolId(item.toolName);
+    if (
+      routingTool(item.toolName) ||
+      tool === "t3_thread_handoff" ||
+      tool === "delegate_task" ||
+      tool === "create_threads"
+    ) {
+      return null;
+    }
+    if (tool !== "t3_thread_read") continue;
+    const target = remoteTarget(environmentId, readT3ToolCall(item.input, undefined).args);
+    if (target) reads.push({ item, target });
+  }
+  reads.sort((left, right) => right.item.ordinal - left.item.ordinal);
+  const latest = reads[0];
+  if (
+    !latest ||
+    reads.some(
+      ({ target }) =>
+        target.environmentId !== latest.target.environmentId ||
+        target.threadId !== latest.target.threadId,
+    )
+  )
+    return null;
+  const { item } = latest;
+  const evidence = blockedDestination(environmentId, item);
+  if (!evidence && item.outputOmitted !== true) return null;
+  return {
+    key: item.id,
+    item,
+    evidence,
+    sharedRequestId: undefined,
+    preflight: true,
+    allowBlockedSend: false,
+    fetch: !evidence,
+  };
 }
 
 export function dispatcherRunBinding(
@@ -393,6 +508,9 @@ export function recentOrchestratorReceipt(
       calls,
       hasExactCall ? undefined : sharedSteeredSend(projection, message, request.id, binding, calls),
     );
+    const preflight =
+      calls.length === 0 ? blockedPreflight(environmentId, projection, message, run) : null;
+    if (preflight) entries.push(preflight);
     return {
       messageId: message.id,
       text: request.text,

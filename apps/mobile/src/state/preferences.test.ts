@@ -115,7 +115,10 @@ describe("mobile preferences state", () => {
     "reloads dispatcher failure records after concurrent serialized preference updates",
     () =>
       Effect.gen(function* () {
-        let stored: StoredPreferencesJson | undefined;
+        let stored: StoredPreferencesJson | undefined = {
+          payload: JSON.stringify({ failoverEnvironmentIds: ["laptop", "mini", "mini", " "] }),
+          updatedAt: 1,
+        };
         const unexpected = () => Effect.die("Unexpected cache operation");
         const database = MobileDatabase.of({
           loadCache: unexpected,
@@ -145,6 +148,15 @@ describe("mobile preferences state", () => {
             Effect.provideService(MobileDatabase, database),
             Effect.provideService(MobileSecureStorage, secureStorage),
           );
+        const order = {
+          environmentIds: ["laptop", "mini"],
+          revision: 1,
+          updatedAt: "1970-01-01T00:00:00.000Z",
+        };
+        expect(
+          yield* provideStore(MobilePreferences.MobilePreferencesStore.use((store) => store.load)),
+        ).toEqual({ dispatcherFailoverOrder: order });
+        expect(JSON.parse(stored!.payload)).toEqual({ dispatcherFailoverOrder: order });
         const environmentId = EnvironmentId.make("vps");
         const original = {
           environmentId,
@@ -179,6 +191,7 @@ describe("mobile preferences state", () => {
           Effect.flatMap(MobilePreferences.MobilePreferencesStore, (store) => store.load),
         );
         expect(yield* read).toEqual({
+          dispatcherFailoverOrder: order,
           mobileOrchestratorTarget: replacement,
           mobileDispatcherRecoveries: [original],
         });
@@ -188,6 +201,7 @@ describe("mobile preferences state", () => {
           ),
         );
         expect(yield* read).toEqual({
+          dispatcherFailoverOrder: order,
           mobileOrchestratorTarget: replacement,
           mobileDispatcherRecoveries: [],
         });

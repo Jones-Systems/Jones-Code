@@ -5,8 +5,10 @@ import {
   ProviderInstanceId,
   ThreadId,
   type DispatcherSlotState,
+  type DispatcherFailoverOrder,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import { mergeDispatcherFailoverOrder } from "@t3tools/shared/dispatcherFailoverOrder";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -16,6 +18,33 @@ import { FastBolt } from "../../components/chat/EffortGlyph";
 import { DispatcherSidebarCard } from "./DispatcherSidebarCard";
 import type { DispatcherHost } from "./model";
 import { useDispatcherHosts, useRotateDispatcher } from "./useDispatcherHosts";
+
+const failoverRpc = vi.hoisted(() => ({
+  read: vi.fn<(call: { environmentId: EnvironmentId }) => Promise<unknown>>(),
+  write:
+    vi.fn<
+      (call: { environmentId: EnvironmentId; input: DispatcherFailoverOrder }) => Promise<unknown>
+    >(),
+}));
+vi.mock("../../state/use-atom-command", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../state/use-atom-command")>();
+  return {
+    ...original,
+    useAtomCommand: <W, A, E>(
+      command: Parameters<typeof original.useAtomCommand<A, E, W>>[0],
+      options?: Parameters<typeof original.useAtomCommand<A, E, W>>[1],
+    ) => {
+      const execute = original.useAtomCommand(command, options);
+      const mock =
+        command.label === "web:get-dispatcher-failover-order"
+          ? failoverRpc.read
+          : command.label === "web:set-dispatcher-failover-order"
+            ? failoverRpc.write
+            : undefined;
+      return (mock ?? execute) as typeof execute;
+    },
+  };
+});
 
 vi.mock("./useDispatcherHosts", () => ({
   useDispatcherHosts: vi.fn(),
@@ -213,7 +242,7 @@ it("recovers a failure directly and replays the same request on the original hos
   await using screen = await render(card());
   await expect.element(screen.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
-  await userEvent.click(page.getByRole("button", { name: /MacBook Pro Failure/ }));
+  await userEvent.click(page.getByRole("button", { name: /MacBook Pro Needs reset/ }));
   await userEvent.click(screen.getByRole("button", { name: "Start new dispatcher thread" }));
   await expect.element(screen.getByText(/rotation.*unconfirmed/i)).toBeVisible();
   expect(rotate).toHaveBeenCalledTimes(1);
@@ -257,7 +286,7 @@ it("inspects another host and persists the edited automatic priority across remo
   {
     await using screen = await render(card());
     await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
-    await userEvent.click(page.getByRole("button", { name: "Mac mini (2)", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: /^Mac mini \(2\) Ready/ }));
     await expect.element(screen.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
     await userEvent.click(page.getByRole("button", { name: "Follow failover order" }));
     await expect.element(screen.getByText(/MacBook Pro · Sol/)).toBeVisible();
@@ -266,4 +295,66 @@ it("inspects another host and persists the edited automatic priority across remo
   }
   await using next = await render(card());
   await expect.element(next.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
+});
+
+it("catches up a partitioned host at the same revision and increments only on a priority edit", async () => {
+  using _fixture = useFixture();
+  const losing = { environmentIds: [laptop, mini], revision: 7, updatedAt: time };
+  const winning = { ...losing, environmentIds: [mini, laptop] };
+  localStorage.setItem(key, JSON.stringify(losing));
+  const peers = new Map<EnvironmentId, DispatcherFailoverOrder>([
+    [laptop, losing],
+    [mini, winning],
+  ]);
+  failoverRpc.read.mockImplementation(async ({ environmentId }) =>
+    AsyncResult.success(peers.get(environmentId) ?? null),
+  );
+  failoverRpc.write.mockReset().mockImplementation(async ({ environmentId, input }) => {
+    const result = mergeDispatcherFailoverOrder(peers.get(environmentId), [input])!;
+    peers.set(environmentId, result);
+    return AsyncResult.success(result);
+  });
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [host(bound, laptop, { syncGeneration: 1 }), host(bound, mini, { syncGeneration: 1 })],
+    isReady: true,
+  });
+  await using screen = await render(card());
+  await expect.poll(() => peers.get(laptop)).toEqual(winning);
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual(winning);
+  expect(failoverRpc.write).toHaveBeenCalledExactlyOnceWith(
+    { environmentId: laptop, input: winning },
+    expect.anything(),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
+  await userEvent.click(page.getByRole("button", { name: "Move MacBook Pro up" }));
+  await expect.poll(() => [...peers.values()].map(({ revision }) => revision)).toEqual([8, 8]);
+  expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+    environmentIds: [laptop, mini],
+    revision: 8,
+  });
+});
+
+it("migrates a legacy order, explains an unregistered host, and links to connection setup", async () => {
+  using _fixture = useFixture();
+  localStorage.setItem(key, JSON.stringify([laptop, mini]));
+  await using screen = await render(card());
+  await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
+  await expect.element(page.getByText("Not connected on this device")).toBeVisible();
+  await expect
+    .element(page.getByRole("link", { name: "Connect", exact: true }))
+    .toHaveAttribute("href", "/settings/connections");
+  await expect.element(page.getByText("Ready", { exact: true })).toBeVisible();
+  expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+    environmentIds: [laptop, mini],
+    revision: 1,
+    updatedAt: "1970-01-01T00:00:00.000Z",
+  });
+  await userEvent.click(page.getByRole("button", { name: "Move mini up" }));
+  expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+    environmentIds: [mini, laptop],
+    revision: 2,
+  });
+  await expect
+    .element(screen.getByRole("button", { name: /Dispatcher MacBook Pro/ }))
+    .toBeEnabled();
 });

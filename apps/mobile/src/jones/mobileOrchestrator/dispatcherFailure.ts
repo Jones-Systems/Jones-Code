@@ -17,7 +17,7 @@ import {
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import * as Schema from "effect/Schema";
 
-import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
+import { DispatcherRerouteOrigin, type QueuedThreadMessage } from "../../state/thread-outbox-model";
 import {
   AnswerReplySchema,
   classifyOrchestratorPreamble,
@@ -44,6 +44,7 @@ const recovery = Schema.Struct({
   ...identity,
   ...envelopeMetadata,
   text: Schema.String,
+  reroutedFrom: Schema.optionalKey(DispatcherRerouteOrigin),
   attachmentIds: Schema.optional(Schema.Array(Schema.String)),
   attachmentNames: Schema.Array(Schema.String),
   // Stored message references are reusable on their owning environment.
@@ -108,6 +109,7 @@ export function acceptedDispatcherRequest(message: QueuedThreadMessage): Dispatc
         messageId: message.messageId,
         routingRequestId: request.id,
         text: request.text,
+        ...(message.reroutedFrom ? { reroutedFrom: message.reroutedFrom } : {}),
         ...dispatcherEnvelopeMetadata(message.text),
         attachmentIds: message.attachments.map(
           (attachment) => attachment.uploadedAttachmentId ?? attachment.id,

@@ -61,6 +61,28 @@ const clientLayer = (http: HttpClient.HttpClient, linkLayer = links) =>
     Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
   );
 
+it.effect("reports an unreachable peer before opening a session", () =>
+  Effect.gen(function* () {
+    const client = yield* PeerMcpClient.PeerMcpClient;
+    const failure = yield* client.call({ ...input, tool: "t3_thread_read" }).pipe(Effect.flip);
+    expect(failure).toMatchObject({
+      code: "orchestration_error",
+      deliveryDisposition: "destination_unreachable",
+    });
+  }).pipe(
+    Effect.provide(
+      clientLayer(
+        HttpClient.make(() => Effect.die("Unexpected request")),
+        Layer.mock(PeerLinks.PeerLinks)({
+          currentGeneration: () => Effect.succeedNone,
+          resolve: () =>
+            Effect.fail(new PeerLinkError({ reason: "unreachable", message: "Laptop is asleep" })),
+        }),
+      ),
+    ),
+  ),
+);
+
 it.effect("cold callers share one initialization while every call resolves its peer afresh", () =>
   Effect.gen(function* () {
     const allResolved = yield* Deferred.make<void>();
@@ -662,6 +684,7 @@ it.effect.each(["execute", "body"] as const)(
           expect(result.failure.code).toBe("orchestration_error");
           expect(result.failure.message).toContain("not replayed");
           expect(result.failure.message).toContain("Reconcile");
+          expect(result.failure.deliveryDisposition).toBeUndefined();
         }
         expect(cancelled).toBe(1);
         expect(calls).toBe(1);
