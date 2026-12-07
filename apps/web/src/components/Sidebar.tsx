@@ -173,6 +173,7 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { isElectron } from "../env";
+import { tryHandleFocusedQuestionTraversal } from "../jones/questionAnswer/questionNavigation";
 import {
   resolveShortcutCommand,
   shortcutLabelForCommand,
@@ -4005,6 +4006,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (traversalDirection === null && jumpIndex === null) return;
       if (blockConfirmationShortcut(event)) return;
       if (traversalDirection !== null) {
+        if (tryHandleFocusedQuestionTraversal(event, traversalDirection)) return;
         navigateToRowKey(
           resolveAdjacentThreadId({
             threadIds: traversalRowKeys,
