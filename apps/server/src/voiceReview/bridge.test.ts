@@ -870,6 +870,67 @@ describe("voice command queue receipt enrichment", () => {
     return { ...entry, draft: { ...entry.draft, id }, queue_delivery_links: inlineLinks };
   };
 
+  it("projects direct acceptance and failures alongside t3q metadata from the same command", async () =>
+    withFixture(async (tokenFile) => {
+      const receipt = {
+        environmentId: "vps",
+        threadId: "dispatcher:fixture",
+        commandId: "native-command",
+        messageId: "native-message",
+        acceptedSequence: 42,
+      };
+      const failure = { failureCategory: "no_dispatcher_reachable" };
+      const entry = recentEntry("command");
+      const fetcher = vi.fn<typeof fetch>(async (url) =>
+        Response.json(
+          String(url).includes("/recent?")
+            ? recent([{ ...entry, draft: { ...entry.draft, id: "command" } }])
+            : {
+                ...command(),
+                deliveries: [
+                  delivery,
+                  {
+                    id: "direct",
+                    direct_delivery_receipt: { ...receipt, diagnostic: "discarded" },
+                  },
+                  { id: "failed", direct_delivery_receipt: failure },
+                  { id: "invalid", direct_delivery_receipt: { environmentId: "unproved" } },
+                ],
+              },
+        ),
+      );
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal);
+      expect(result.entries[0]?.direct_delivery_receipts).toEqual([receipt, failure]);
+      expect(result.entries[0]?.queue_delivery_links).toEqual({
+        ...inlineLinks,
+        unlinked_delivery_count: 1,
+      });
+    }));
+
+  it("withholds inline direct receipts when draft identity or text retention is lost", async () =>
+    withFixture(async (tokenFile) => {
+      const entry = {
+        ...inlineEntry(),
+        direct_delivery_receipts: [{ failureCategory: "dispatch_outcome_unknown" }],
+      } satisfies VoiceReviewRecentEntry;
+      const fetcher = vi.fn<typeof fetch>(async () =>
+        Response.json(
+          recent([
+            entry,
+            { ...entry, draft: { ...entry.draft, id: "foreign" } },
+            { ...entry, text_state: "expired" },
+          ]),
+        ),
+      );
+      const result = await makeVoiceReviewBridge(config(tokenFile), fetcher).recent(principal);
+      expect(result.entries.map((item) => item.direct_delivery_receipts)).toEqual([
+        entry.direct_delivery_receipts,
+        undefined,
+        undefined,
+      ]);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+    }));
+
   it("retains reviewer-scoped inline queue links and text with only the recent request", async () =>
     withFixture(async (tokenFile) => {
       const entry = inlineEntry();

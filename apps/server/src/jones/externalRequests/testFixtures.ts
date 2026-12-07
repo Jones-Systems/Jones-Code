@@ -20,7 +20,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import { DispatcherSlotService } from "../dispatcher/DispatcherSlotService.ts";
 import { classifyIngressSession } from "../ingressProvenance/principal.ts";
-import migration from "../persistence/Migrations/189_JonesExternalRequests.ts";
+import migration from "../persistence/Migrations/190_JonesExternalRequests.ts";
 import { ExternalRequestDelivery } from "./ExternalRequestDelivery.ts";
 import { make, type ExternalRequestService } from "./ExternalRequestService.ts";
 

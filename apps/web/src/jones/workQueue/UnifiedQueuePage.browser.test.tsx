@@ -1312,6 +1312,33 @@ describe("Prompts environment composition", () => {
     ]);
   });
 
+  it("shows a direct Dispatcher acceptance in Sent without a queue sample", async () => {
+    await using _fixture = await setupFixture1();
+    alphaOnly();
+    fixture.recent = recentList([
+      releasedEntry({
+        queue_delivery_links: null,
+        direct_delivery_receipts: [
+          {
+            environmentId: "beta",
+            threadId: "dispatcher:beta",
+            commandId: "native-send",
+            messageId: "native-message",
+            acceptedSequence: 9,
+          },
+        ],
+      }),
+    ]);
+    await render();
+    await click("Sent");
+    const [row] = rowsIn("Sent prompts list");
+    expect(row?.textContent).toContain("Dispatcher accepted");
+    await act(() => row!.querySelector("button")!.click());
+    await expect
+      .element(page.getByRole("link", { name: "Open Dispatcher thread" }))
+      .toHaveAttribute("href", "/beta/dispatcher%3Abeta");
+  });
+
   it("keeps a handed-off prompt under Sent when the queue sample drops its request", async () => {
     await using _fixture = await setupFixture1();
     alphaOnly();

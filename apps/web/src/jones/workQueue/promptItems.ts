@@ -519,6 +519,32 @@ export function buildPromptItems(input: PromptItemsInput): PromptItemsResult {
       continue;
     if (heldInSent.has(entry.draft.id) || rememberedSent.has(entry.draft.id)) continue;
     const links = entry.queue_delivery_links;
+    const direct = entry.direct_delivery_receipts ?? [];
+    if (
+      direct.length > 0 &&
+      direct.every((receipt) => receipt.failureCategory == null) &&
+      (links === null ||
+        (links?.status === "ready" &&
+          links.deliveries.length === 0 &&
+          links.unlinked_delivery_count === 0))
+    ) {
+      if (!sentByVoice.has(entry.draft.id)) {
+        sent.push({
+          key: voiceItemKey(entry.draft.id),
+          stage: "sent",
+          origin: "voice",
+          draft: entry.draft,
+          entry,
+          text: entryText(entry),
+          destinations: [],
+          unlinkedDeliveries: 0,
+          time: parseTime(entry.draft.created_at),
+          timeKind: "captured",
+          confirmation: "current",
+        });
+      }
+      continue;
+    }
     // An older voice source omits the unlinked count. When every delivery it listed was
     // proved Sent, nothing is left to wait in Queued.
     if (

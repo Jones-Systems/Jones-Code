@@ -90,8 +90,19 @@
     {
       "id": "first-party-dispatcher",
       "tests": [
+        "packages/contracts/src/jones/dispatcher.test.ts",
+        "packages/shared/src/agentAwareness.test.ts",
+        "packages/shared/src/dispatcherFailoverOrder.test.ts",
+        "infra/relay/src/agentActivity/AgentActivityPublisher.test.ts",
+        "infra/relay/src/agentActivity/ApnsDeliveries.test.ts",
+        "infra/relay/src/agentActivity/FcmDeliveries.test.ts",
+        "infra/relay/src/environments/EnvironmentPublishSignatures.test.ts",
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
+        "apps/web/src/jones/dispatcher/dispatcherAlertTransitions.test.ts",
+        "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
+        "packages/contracts/src/settings.test.ts",
+        "apps/desktop/src/ipc/methods/notificationBadge.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx",
         "apps/web/src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
         "apps/server/src/peer/PeerForwarding.test.ts",
@@ -234,6 +245,7 @@
         "apps/web/src/jones/pendingSends/send.test.ts",
         "apps/web/src/composerDraftStore.test.ts",
         "apps/web/src/jones/accountRouting/composerAccountRouting.browser.test.tsx",
+        "apps/web/src/jones/accountRouting/AccountRoutingSettings.browser.test.tsx",
         "packages/client-runtime/src/operations/commands.test.ts",
         "packages/contracts/src/jones/accountRouting.test.ts"
       ],

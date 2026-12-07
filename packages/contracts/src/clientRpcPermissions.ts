@@ -24,6 +24,8 @@ import { WS_METHODS } from "./rpc.ts";
 export const CLIENT_GUARDED_RPC_SCOPES = {
   ...EXTERNAL_REQUEST_RPC_SCOPES,
   "jones.dispatcher.get": AuthOrchestrationReadScope,
+  "jones.dispatcher.getFailoverOrder": AuthOrchestrationReadScope,
+  "jones.dispatcher.setFailoverOrder": AuthOrchestrationOperateScope,
   "jones.dispatcher.subscribe": AuthOrchestrationReadScope,
   "jones.dispatcher.bind": AuthOrchestrationOperateScope,
   "jones.dispatcher.rotate": AuthOrchestrationOperateScope,

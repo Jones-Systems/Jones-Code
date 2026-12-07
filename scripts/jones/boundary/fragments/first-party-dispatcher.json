@@ -1,16 +1,43 @@
 {
   "schema": "jones.boundary-fragment/v1",
   "feature": "first-party-dispatcher",
-  "jonesOwnedPaths": ["apps/server/src/jones/dispatcher/", "apps/web/src/jones/dispatcher/"],
-  "hookPaths": [],
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/dispatcher/",
+    "apps/web/src/jones/dispatcher/",
+    "packages/client-runtime/src/jones/dispatcher/"
+  ],
+  "hookPaths": [
+    "apps/web/src/components/chat/ChatBannerLane.tsx",
+    "apps/web/src/components/settings/NotificationSettings.tsx"
+  ],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/web/src/components/chat/ChatBannerLane.tsx",
+      "to": "apps/web/src/jones/dispatcher/DispatcherFailureRecoveryBanner.tsx"
+    },
+    {
+      "from": "apps/web/src/components/ThreadRouteView.tsx",
+      "to": "apps/web/src/jones/dispatcher/DispatcherFailureRecoveryBanner.tsx"
+    },
+    {
+      "from": "apps/web/src/components/ThreadRouteView.tsx",
+      "to": "apps/web/src/jones/dispatcher/useDispatcherHosts.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/NotificationSettings.tsx",
+      "to": "apps/web/src/jones/dispatcher/DispatcherNotificationSettings.tsx"
+    },
     {
       "from": "apps/web/src/components/Sidebar.tsx",
       "to": "apps/web/src/jones/dispatcher/DispatcherSidebarCard.tsx"
     },
     {
       "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/dispatcher/DispatcherSlotService.ts"
+    },
+    {
+      "from": "apps/server/src/serverRuntimeStartup.ts",
       "to": "apps/server/src/jones/dispatcher/DispatcherSlotService.ts"
     },
     {
@@ -51,6 +78,10 @@
     },
     {
       "from": "packages/contracts/src/environment.ts",
+      "to": "packages/contracts/src/jones/dispatcher.ts"
+    },
+    {
+      "from": "packages/contracts/src/relay.ts",
       "to": "packages/contracts/src/jones/dispatcher.ts"
     },
     {

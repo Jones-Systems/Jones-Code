@@ -1,3 +1,4 @@
+import { dispatcherRetryInput } from "@t3tools/client-runtime/jones/dispatcher";
 import {
   CommandId,
   EnvironmentId,
@@ -17,6 +18,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { orchestratorRequest } from "./draft";
 import {
   acceptedDispatcherRequest,
+  deriveMobileDispatcherFailure,
   dismissDispatcherRecovery,
   dispatcherRecoveryKey,
   dispatcherRoutingCalls,
@@ -324,5 +326,127 @@ describe("accepted dispatcher request recovery", () => {
       input: { ...correct.input, clientRequestId: `${routingRequestId}2:action` },
     };
     expect(dispatcherRoutingCalls(record, projection([unrelated, correct]))).toEqual([correct]);
+  });
+});
+
+describe("thread-derived recovery without a device record", () => {
+  const target = { threadId, environmentId, slot: undefined, canOperate: true };
+
+  it.each([
+    ["mcp", "voice"],
+    ["web", "desktop"],
+    ["mobile", "mobile"],
+  ] as const)("shows the latest %s prompt and preserves safe retry", (creationSource, source) => {
+    const detail = projection([failure("queued_start_failed")]);
+    const text =
+      creationSource === "mobile"
+        ? original.text
+        : creationSource === "mcp"
+          ? "**T3M** · From [Jarvis](t3-thread://v1/voice) · Sent: 12/07 00:27:00\n\nRoute this request"
+          : "Route this request";
+    expect(
+      deriveMobileDispatcherFailure(
+        target,
+        {
+          ...detail,
+          messages: [
+            {
+              ...original,
+              creationSource,
+              text,
+              ...(creationSource === "mcp"
+                ? { senderThreadId: ThreadId.make("voice"), createdBy: "agent" as const }
+                : {}),
+            },
+          ],
+          visibleTurnItems: [],
+        },
+        true,
+      ),
+    ).toMatchObject({
+      kind: "run_failed",
+      source,
+      preview: creationSource === "mobile" ? record.text : "Route this request",
+      reason: "The provider stopped",
+      retryId: "dispatcher-retry:original-run",
+    });
+  });
+
+  it("replays the exact persisted prompt and attachment references with a stable retry identity", () => {
+    const attachment = {
+      type: "image",
+      id: "saved-image",
+      name: "image.png",
+      mimeType: "image/png",
+      sizeBytes: 32,
+    } as const;
+    const detail = projection([failure("queued_start_failed")]);
+    const recovered = deriveMobileDispatcherFailure(
+      target,
+      {
+        ...detail,
+        messages: [{ ...original, attachments: [attachment] }],
+        visibleTurnItems: [],
+      },
+      true,
+    );
+    expect(recovered).not.toBeNull();
+    const input = dispatcherRetryInput(target, recovered!, {
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    });
+    expect(input).toMatchObject({
+      threadId,
+      message: {
+        messageId: "dispatcher-retry:original-run",
+        text: original.text,
+        attachments: [attachment],
+      },
+      commandId: "dispatcher-retry:original-run",
+      dispatchMode: "queue",
+      allowQueuedToolBoundaryDelivery: false,
+    });
+  });
+
+  it("uses observed destination receipts and fences retry even for a compacted tool result", () => {
+    const call = routingTool(4, { ...routed, delivery: "started" });
+    const detail = projection([failure("queued_start_failed"), call]);
+    const snapshot = {
+      ...detail,
+      messages: [{ ...original, text: "Route it", creationSource: "mcp" as const }],
+      visibleTurnItems: [],
+    };
+    expect(deriveMobileDispatcherFailure(target, snapshot, true)).toMatchObject({
+      destinations: [destination],
+      retryId: null,
+    });
+    expect(
+      deriveMobileDispatcherFailure(
+        target,
+        {
+          ...snapshot,
+          turnItems: [
+            failure("queued_start_failed"),
+            { ...call, output: undefined, outputOmitted: true },
+          ],
+        },
+        true,
+      ),
+    ).toMatchObject({ destinations: [], retryId: null });
+  });
+
+  it("suppresses stale failures after a newer turn and refuses retry from cached state", () => {
+    const detail = { ...projection([failure("queued_start_failed")]), visibleTurnItems: [] };
+    expect(deriveMobileDispatcherFailure(target, detail, false)?.retryId).toBeNull();
+    expect(
+      deriveMobileDispatcherFailure(
+        target,
+        {
+          ...detail,
+          runs: [run, { ...run, ordinal: 2, id: RunId.make("new-run"), status: "completed" }],
+        },
+        true,
+      ),
+    ).toBeNull();
   });
 });

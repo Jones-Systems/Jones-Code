@@ -1,3 +1,7 @@
+import {
+  deriveDispatcherFailureRecovery,
+  dispatcherSlotFailure,
+} from "@t3tools/client-runtime/jones/dispatcher";
 import { readT3ToolCall } from "@t3tools/client-runtime/t3ToolSummary";
 import {
   ChatAttachment,
@@ -5,6 +9,7 @@ import {
   MessageId,
   RunId,
   ThreadId,
+  type DispatcherSlotState,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   type ScopedThreadRef,
@@ -236,4 +241,25 @@ export function dispatcherRoutingOutcome(
     canRetry:
       failedBeforeStart && !record.routingObserved && destinations.size === 0 && calls.length === 0,
   };
+}
+
+export interface DispatcherRecoveryTarget extends ScopedThreadRef {
+  readonly slot: DispatcherSlotState | undefined;
+  readonly canOperate: boolean;
+  readonly label?: string | undefined;
+}
+
+export function deriveMobileDispatcherFailure(
+  target: DispatcherRecoveryTarget,
+  projection: Parameters<typeof deriveDispatcherFailureRecovery>[0]["projection"],
+  live: boolean,
+  threadError?: ThreadError | null,
+) {
+  return deriveDispatcherFailureRecovery({
+    ref: target,
+    projection,
+    live,
+    slotFailure: dispatcherSlotFailure(target.slot),
+    threadError,
+  });
 }

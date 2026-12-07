@@ -1,6 +1,7 @@
 import {
   DispatcherSlotError,
   type DispatcherBindInput,
+  type DispatcherFailoverOrder,
   type DispatcherRotateInput,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -15,6 +16,9 @@ export const dispatcherRpcHandlers = Effect.gen(function* () {
   const unavailable = Effect.fail(new DispatcherSlotError({ code: "storage_unavailable" }));
   return {
     "jones.dispatcher.get": () => service?.get ?? unavailable,
+    "jones.dispatcher.getFailoverOrder": () => service?.getFailoverOrder ?? unavailable,
+    "jones.dispatcher.setFailoverOrder": (input: DispatcherFailoverOrder) =>
+      service?.setFailoverOrder(input) ?? unavailable,
     "jones.dispatcher.bind": (input: DispatcherBindInput) => service?.bind(input) ?? unavailable,
     "jones.dispatcher.rotate": (input: DispatcherRotateInput) =>
       service?.rotate(input) ?? unavailable,

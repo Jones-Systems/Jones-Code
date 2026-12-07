@@ -300,6 +300,30 @@ const decodeSendOptions = Schema.decodeUnknownSync(VoiceReviewSendOptions);
 const decodeSendReviewed = Schema.decodeSync(VoiceReviewSendReviewedResult);
 
 describe("voice review responses from a newer broker reach released clients", () => {
+  it("keeps direct receipts additive beside the released queue link wire", () => {
+    const receipt = {
+      environmentId: "mini",
+      threadId: "dispatcher:one",
+      commandId: "native-command",
+      messageId: "native-message",
+      acceptedSequence: 12,
+    };
+    const invalid = { ...receipt, failureCategory: "future_category" };
+    const encoded = recentThroughNew(
+      recentList([
+        {
+          ...entry,
+          queue_delivery_links: { status: "ready", reason: null, deliveries: [delivery] },
+          direct_delivery_receipts: [receipt, invalid, { ...receipt, environmentId: " .. " }],
+        },
+      ]),
+    );
+    expect(decodeRecent(encoded).entries[0]?.direct_delivery_receipts).toEqual([receipt]);
+    expect(decodeBaselineRecent(encoded).entries[0]?.queue_delivery_links?.deliveries).toEqual([
+      delivery,
+    ]);
+  });
+
   it("degrades a future recent list so the baseline decoder accepts the re-encoded wire", () => {
     const encoded = recentThroughNew(recentList([futureEntry]));
     const baseline = decodeBaselineRecent(encoded);

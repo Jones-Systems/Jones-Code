@@ -1,3 +1,4 @@
+import type { DispatcherRecoveryTarget } from "./dispatcherFailure";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { LegendList } from "@legendapp/list/react-native";
 import {
@@ -143,6 +144,30 @@ export function MobileOrchestratorScreen() {
         threadId: ThreadId.make(target.threadId),
       }
     : null;
+  const recoveryTargets: DispatcherRecoveryTarget[] = dispatcher.hosts.flatMap((host) => {
+    if (!host.slot?.binding) return [];
+    return [
+      {
+        environmentId: host.environmentId,
+        threadId: host.slot.binding.threadId,
+        slot: host.slot,
+        canOperate: host.reachable,
+        label: dispatcherHostLabel(host.environmentId),
+      },
+    ];
+  });
+  if (
+    targetRef &&
+    !recoveryTargets.some(
+      (ref) => ref.environmentId === targetRef.environmentId && ref.threadId === targetRef.threadId,
+    )
+  ) {
+    recoveryTargets.push({
+      ...targetRef,
+      slot: undefined,
+      canOperate: permitted.has(targetRef.environmentId),
+    });
+  }
   const draftKey = targetRef ? orchestratorDraftKey(targetRef) : UNASSIGNED_ORCHESTRATOR_DRAFT;
   const answers = useOrchestratorAnswers(targetRef);
   const selection = useDispatcherSelection(draftKey, dispatcher.hosts, dispatcher.order, () => {
@@ -310,6 +335,13 @@ export function MobileOrchestratorScreen() {
           hidden={!composerVisible}
           keepStatusMounted={composerActive && directThreadOpen}
           answerReplyDraftKey={replyDraftKey}
+          recoveryTargets={recoveryTargets}
+          rotationPending={selection.pendingStage !== null}
+          rotationBusy={selection.saving}
+          onRetryRotation={() => void selection.retrySelection()}
+          onRotateDispatcher={(target) =>
+            void selection.rotateOnHost(target.environmentId, target.slot?.revision)
+          }
           focusRequest={focusRequest}
           onOpenReply={openReply}
           onRemoveReply={() => openOrdinaryDraft(draftKey, false, true)}
@@ -349,7 +381,10 @@ export function MobileOrchestratorScreen() {
               onDismiss={() => answers.dismiss(answer)}
             />
           ))}
-          {!targetRef && setupHost && !selection.pendingStage ? (
+          {!targetRef &&
+          setupHost &&
+          !selection.pendingStage &&
+          !recoveryTargets.some((ref) => ref.environmentId === setupHost.environmentId) ? (
             <Button
               label={gt`Start new dispatcher thread`}
               size="compact"

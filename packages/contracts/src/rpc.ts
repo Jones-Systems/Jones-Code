@@ -16,6 +16,8 @@ import {
 } from "./jones/attentionInboxRpc.ts";
 import {
   DispatcherGetRpc,
+  DispatcherGetFailoverOrderRpc,
+  DispatcherSetFailoverOrderRpc,
   DispatcherBindRpc,
   DispatcherRotateRpc,
   DispatcherSubscribeRpc,
@@ -3130,6 +3132,8 @@ export const WsRpcGroup = RpcGroup.make(
   UnlinkThreadsRpc,
   AcceptThreadHandoffRpc,
   DispatcherGetRpc,
+  DispatcherGetFailoverOrderRpc,
+  DispatcherSetFailoverOrderRpc,
   DispatcherBindRpc,
   DispatcherRotateRpc,
   DispatcherSubscribeRpc,

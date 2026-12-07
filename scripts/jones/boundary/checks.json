@@ -118,8 +118,19 @@
     {
       "id": "jones-first-party-dispatcher",
       "tests": [
+        "packages/contracts/src/jones/dispatcher.test.ts",
+        "packages/shared/src/agentAwareness.test.ts",
+        "packages/shared/src/dispatcherFailoverOrder.test.ts",
+        "infra/relay/src/agentActivity/AgentActivityPublisher.test.ts",
+        "infra/relay/src/agentActivity/ApnsDeliveries.test.ts",
+        "infra/relay/src/agentActivity/FcmDeliveries.test.ts",
+        "infra/relay/src/environments/EnvironmentPublishSignatures.test.ts",
         "apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts",
         "apps/web/src/jones/dispatcher/model.test.ts",
+        "apps/web/src/jones/dispatcher/dispatcherAlertTransitions.test.ts",
+        "apps/web/src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx",
+        "packages/contracts/src/settings.test.ts",
+        "apps/desktop/src/ipc/methods/notificationBadge.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx",
         "apps/web/src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
         "apps/server/src/peer/PeerForwarding.test.ts",
@@ -131,8 +142,10 @@
         "apps/server/src/jones/updates/migrationPlan.test.ts"
       ],
       "commands": [
+        "vp test run --maxWorkers=1 --no-file-parallelism packages/contracts/src/jones/dispatcher.test.ts packages/shared/src/agentAwareness.test.ts packages/shared/src/dispatcherFailoverOrder.test.ts infra/relay/src/agentActivity/AgentActivityPublisher.test.ts infra/relay/src/agentActivity/ApnsDeliveries.test.ts infra/relay/src/agentActivity/FcmDeliveries.test.ts infra/relay/src/environments/EnvironmentPublishSignatures.test.ts",
         "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts apps/server/src/peer/PeerForwarding.test.ts apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts",
-        "cd apps/web && vp test run --maxWorkers=1 --no-file-parallelism src/jones/dispatcher/model.test.ts src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
+        "cd apps/web && vp test run --maxWorkers=1 --no-file-parallelism src/jones/dispatcher/model.test.ts src/jones/dispatcher/dispatcherAlertTransitions.test.ts src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
+        "vp test run --maxWorkers=1 --no-file-parallelism packages/contracts/src/settings.test.ts apps/desktop/src/ipc/methods/notificationBadge.test.ts",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },
@@ -299,6 +312,7 @@
         "apps/web/src/jones/pendingSends/send.test.ts",
         "apps/web/src/composerDraftStore.test.ts",
         "apps/web/src/jones/accountRouting/composerAccountRouting.browser.test.tsx",
+        "apps/web/src/jones/accountRouting/AccountRoutingSettings.browser.test.tsx",
         "packages/client-runtime/src/operations/commands.test.ts",
         "packages/contracts/src/jones/accountRouting.test.ts"
       ],
@@ -312,7 +326,7 @@
         "vp test run --maxWorkers=1 --no-file-parallelism packages/provider-core/src/server/failure.test.ts",
         "cd apps/mobile && vp test run --project unit --project react --maxWorkers=1 --no-file-parallelism src/dependency-graph.test.ts src/jones/accountRouting/outbox.test.ts src/features/threads/new-task-flow-provider.test.tsx src/state/thread-outbox.test.ts src/state/thread-outbox-removal.test.ts src/state/threadOutboxDelivery.permissions.test.ts src/state/use-composer-drafts.test.ts src/features/cloud/CloudAuthProvider.test.ts src/state/threadOutboxDelivery.test.ts src/state/pending-new-tasks-model.test.ts src/jones/threadConfiguration/outboxRecovery.test.ts src/jones/threadConfiguration/outboxDrainReplay.test.ts",
         "cd apps/web && vp test run --project unit --maxWorkers=1 --no-file-parallelism src/composerDraftStore.test.ts src/jones/pendingSends/send.test.ts",
-        "cd apps/web && vp test run --project browser --maxWorkers=1 --no-file-parallelism src/jones/accountRouting/composerAccountRouting.browser.test.tsx",
+        "cd apps/web && vp test run --project browser --maxWorkers=1 --no-file-parallelism src/jones/accountRouting/composerAccountRouting.browser.test.tsx src/jones/accountRouting/AccountRoutingSettings.browser.test.tsx",
         "vp run --filter t3 --filter @t3tools/web --filter @t3tools/mobile --filter @t3tools/client-runtime --filter @t3tools/contracts --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]

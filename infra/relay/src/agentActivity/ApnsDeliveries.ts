@@ -20,6 +20,8 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { hashTelemetryId } from "@t3tools/shared/telemetryId";
+import { stableStringify } from "@t3tools/shared/relaySigning";
 
 import {
   isExpiredAgentActivityState,
@@ -45,6 +47,12 @@ import * as LiveActivities from "./LiveActivities.ts";
 import * as RelayConfiguration from "../Config.ts";
 import * as ApnsDeliveryQueue from "./ApnsDeliveryQueue.ts";
 import { withSpanAttributes } from "../observability.ts";
+import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
+import {
+  dispatcherPush,
+  dispatcherPushAllowed,
+  type DispatcherAlert,
+} from "./dispatcherDegradation.ts";
 
 import {
   alertForAttentionTransition,
@@ -486,6 +494,7 @@ export class ApnsDeliveries extends Context.Service<
       readonly state?: RelayAgentActivityState | null;
       readonly nowMs: number;
       readonly replay?: boolean;
+      readonly dispatcherAlert?: DispatcherAlert;
     }) => Effect.Effect<RelayDeliveryResult | null, ApnsDeliveryError>;
     readonly sendLiveActivity: (
       input: SendLiveActivityDeliveryInput,
@@ -513,6 +522,7 @@ const make = Effect.gen(function* () {
   const mac = yield* Mac.Mac;
   const apns = yield* Apns.ApnsClient;
   const activityRows = yield* AgentActivityRows.AgentActivityRows;
+  const environmentLinks = yield* Effect.serviceOption(EnvironmentLinks.EnvironmentLinks);
 
   const userHasContentToShow = Effect.fnUntraced(function* (userId: string) {
     const now = yield* DateTime.now;
@@ -600,6 +610,21 @@ const make = Effect.gen(function* () {
     readonly userId: string;
     readonly notification: ApnsNotificationPayload;
   }) {
+    const dispatcherAlert = input.notification.dispatcherAlert;
+    if (dispatcherAlert) {
+      if (Option.isNone(environmentLinks)) return false;
+      return yield* environmentLinks.value
+        .listDeliveryUsersForEnvironment({
+          environmentId: input.notification.environmentId,
+          environmentPublicKey: dispatcherAlert.environmentPublicKey,
+        })
+        .pipe(
+          Effect.map((users) =>
+            users.some((user) => user.userId === input.userId && user.notificationsEnabled),
+          ),
+          Effect.orElseSucceed(() => false),
+        );
+    }
     if (input.notification.phase === undefined || input.notification.updatedAt === undefined) {
       return true;
     }
@@ -871,8 +896,13 @@ const make = Effect.gen(function* () {
     }
     deliveryTarget = currentTarget;
     const preferences = parsePreferences(currentTarget.preferences_json);
-    const alertAllowed =
-      notification.phase !== undefined && notification.updatedAt !== undefined
+    const alertAllowed = notification.dispatcherAlert
+      ? dispatcherPushAllowed(
+          preferences,
+          notification.dispatcherAlert.observedAt,
+          now.epochMilliseconds,
+        )
+      : notification.phase !== undefined && notification.updatedAt !== undefined
         ? shouldAlertForActivity({
             ...notification,
             phase: notification.phase,
@@ -1044,6 +1074,34 @@ const make = Effect.gen(function* () {
     processBatch,
     sendForTarget: Effect.fnUntraced(function* (input) {
       if (!config.apns) return null;
+      if (input.dispatcherAlert) {
+        const {
+          target,
+          dispatcherAlert: { environmentId, environmentPublicKey, degradation },
+        } = input;
+        if (
+          !target.push_token ||
+          !dispatcherPushAllowed(
+            parsePreferences(target.preferences_json),
+            degradation.observedAt,
+            input.nowMs,
+          )
+        )
+          return null;
+        const { id, ...notification } = dispatcherPush(environmentId, degradation);
+        return yield* deliveryQueue.enqueuePushNotification({
+          jobId: hashTelemetryId(stableStringify([id, target.user_id, target.device_id])),
+          userId: target.user_id,
+          deviceId: target.device_id,
+          token: target.push_token,
+          bundleId: target.bundle_id,
+          apsEnvironment: target.aps_environment,
+          notification: {
+            ...notification,
+            dispatcherAlert: { environmentPublicKey, observedAt: degradation.observedAt },
+          },
+        });
+      }
       const delivery = chooseDelivery(input);
       if (!delivery) {
         return null;

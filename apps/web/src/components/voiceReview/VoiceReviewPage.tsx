@@ -1,5 +1,5 @@
+import { EnvironmentId, type VoiceReviewDirectDeliveryReceipt } from "@t3tools/contracts";
 import type {
-  EnvironmentId,
   ThreadRegistryComposedSnapshot,
   ThreadRegistryWorkstreams,
   VoiceReviewDraft,
@@ -7,7 +7,7 @@ import type {
   VoiceReviewRecentList,
 } from "@t3tools/contracts";
 import { personalWorkstreamClosedLifecycle } from "@t3tools/client-runtime/jones/workstreams/personal";
-import { part, plural, T, useGT } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import {
   useEffect,
   useEffectEvent,
@@ -53,7 +53,12 @@ import {
 import { promptLink } from "../../jones/workQueue/promptSearch";
 import { PromptMasterDetail } from "../../jones/workQueue/PromptList";
 import { PromptProgress } from "../../jones/workQueue/PromptProgress";
-import { displayText, usePromptTime, type PromptRowView } from "../../jones/workQueue/PromptRow";
+import {
+  displayText,
+  threadHref,
+  usePromptTime,
+  type PromptRowView,
+} from "../../jones/workQueue/PromptRow";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import { useVoiceReview } from "./useVoiceReview";
 import { RoutingDiagnostics } from "./RoutingDiagnostics";
@@ -1203,9 +1208,11 @@ function expireRecent(observation: RecentObservation, now: number): RecentObserv
               ? "expired"
               : "available";
     if (state === "available") return entry;
+    const { direct_delivery_receipts: direct, ...retained } = entry;
     const readyLinks = entry.queue_delivery_links?.status === "ready";
     if (
       !readyLinks &&
+      direct === undefined &&
       state === entry.text_state &&
       entry.text === null &&
       entry.original_source_text === null &&
@@ -1215,7 +1222,7 @@ function expireRecent(observation: RecentObservation, now: number): RecentObserv
       return entry;
     changed = true;
     return {
-      ...entry,
+      ...retained,
       draft: { ...draft, text: null },
       text: null,
       original_source_text: null,
@@ -1227,6 +1234,107 @@ function expireRecent(observation: RecentObservation, now: number): RecentObserv
     };
   });
   return changed ? { ...observation, value: { ...observation.value, entries } } : observation;
+}
+
+const dispatcherDeliveryFailure = {
+  no_dispatcher_reachable: msg("Connect to a Dispatcher host before sending again."),
+  dispatcher_needs_reset: msg("Reset the Dispatcher slot before sending again."),
+  dispatcher_needs_checkout: msg("Restore the Dispatcher checkout before sending again."),
+  dispatch_outcome_unknown: msg(
+    "Check the Dispatcher thread for your message before sending again.",
+  ),
+} satisfies Record<NonNullable<VoiceReviewDirectDeliveryReceipt["failureCategory"]>, string>;
+
+export function VoiceDispatcherDeliveries({
+  receipts,
+}: {
+  readonly receipts: readonly VoiceReviewDirectDeliveryReceipt[];
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  if (receipts.length === 0) return null;
+  const distinct = new Map(receipts.map((receipt) => [JSON.stringify(receipt), receipt]));
+  return (
+    <section aria-label={gt`Dispatcher delivery`} className="space-y-2 text-sm">
+      {[...distinct].map(([key, receipt]) => {
+        const { environmentId, threadId, commandId, messageId, failureCategory } = receipt;
+        return (
+          <div key={key} className="space-y-1 rounded-md border p-3">
+            <p className="font-medium">
+              {failureCategory == null
+                ? gt`Dispatcher accepted the message`
+                : failureCategory === "dispatch_outcome_unknown"
+                  ? gt`Dispatcher delivery outcome unknown`
+                  : gt`Dispatcher delivery blocked`}
+            </p>
+            {failureCategory != null ? (
+              <p>{messages(dispatcherDeliveryFailure[failureCategory])}</p>
+            ) : null}
+            {environmentId && threadId ? (
+              <Button
+                size="xs"
+                variant="outline"
+                render={<a href={threadHref(EnvironmentId.make(environmentId), threadId)} />}
+              >
+                <T>Open Dispatcher thread</T>
+              </Button>
+            ) : null}
+            <PromptDisclosure summary={gt`Delivery receipt`}>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-2 wrap-anywhere">
+                {environmentId ? (
+                  <>
+                    <dt>
+                      <T>Environment</T>
+                    </dt>
+                    <dd>{environmentId}</dd>
+                  </>
+                ) : null}
+                {threadId ? (
+                  <>
+                    <dt>
+                      <T>Thread</T>
+                    </dt>
+                    <dd>{threadId}</dd>
+                  </>
+                ) : null}
+                {commandId ? (
+                  <>
+                    <dt>
+                      <T>Command</T>
+                    </dt>
+                    <dd>{commandId}</dd>
+                  </>
+                ) : null}
+                {messageId ? (
+                  <>
+                    <dt>
+                      <T>Message</T>
+                    </dt>
+                    <dd>{messageId}</dd>
+                  </>
+                ) : null}
+                {failureCategory == null ? (
+                  <>
+                    <dt>
+                      <T>Accepted sequence</T>
+                    </dt>
+                    <dd>{receipt.acceptedSequence}</dd>
+                  </>
+                ) : (
+                  <>
+                    <dt>
+                      <T>Failure category</T>
+                    </dt>
+                    <dd>{failureCategory}</dd>
+                  </>
+                )}
+              </dl>
+            </PromptDisclosure>
+          </div>
+        );
+      })}
+    </section>
+  );
 }
 
 const RECENT_POLL_MS = 10_000;

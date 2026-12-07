@@ -313,6 +313,8 @@ const RPC_AGGREGATES = {
   [WS_METHODS.subscribeServerLifecycle]: "server",
   [WS_METHODS.subscribeAuthAccess]: "auth",
   "jones.dispatcher.get": "dispatcher",
+  "jones.dispatcher.getFailoverOrder": "dispatcher",
+  "jones.dispatcher.setFailoverOrder": "dispatcher",
   "jones.dispatcher.bind": "dispatcher",
   "jones.dispatcher.rotate": "dispatcher",
   "jones.dispatcher.subscribe": "dispatcher",
