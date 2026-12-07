@@ -1,4 +1,5 @@
 import { makeAggregateState } from "./agentActivityAggregate.ts";
+import { DISPATCHER_AWARENESS_THREAD_KEY } from "@t3tools/contracts";
 import type { RelayAgentActivityState, RelayDeliveryResult } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -151,6 +152,63 @@ function makeApnsDeliveries(
 }
 
 describe("AgentActivityPublisher", () => {
+  it.effect(
+    "routes a Dispatcher degradation to opted-in iOS and Android without touching activity rows",
+    () => {
+      const routes: string[] = [];
+      const layer = AgentActivityPublisher.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.mock(AgentActivityRows.AgentActivityRows)({}),
+            Layer.succeed(EnvironmentLinks.EnvironmentLinks, makeEnvironmentLinks()),
+            Layer.succeed(
+              LiveActivities.LiveActivities,
+              makeLiveActivities({
+                listTargets: () =>
+                  Effect.succeed([target("ios"), { ...target("android"), platform: "android" }]),
+              }),
+            ),
+            Layer.succeed(
+              ApnsDeliveries.ApnsDeliveries,
+              makeApnsDeliveries({
+                sendForTarget: ({ dispatcherAlert }) =>
+                  Effect.sync(() => {
+                    if (dispatcherAlert) routes.push("ios");
+                    return null;
+                  }),
+              }),
+            ),
+            Layer.succeed(FcmDeliveries.FcmDeliveries, {
+              enqueue: ({ dispatcherAlert }) =>
+                Effect.sync(() => {
+                  if (dispatcherAlert) routes.push("android");
+                  return null;
+                }),
+              process: () => Effect.void,
+            }),
+          ),
+        ),
+      );
+      return Effect.gen(function* () {
+        const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
+        const response = yield* publisher.publish({
+          environmentId: state.environmentId,
+          environmentPublicKey: "environment-key",
+          threadId: DISPATCHER_AWARENESS_THREAD_KEY,
+          state: null,
+          dispatcherDegradation: {
+            slot: "primary",
+            slotRevision: 1,
+            threadId: state.threadId,
+            observedAt: state.updatedAt,
+            issue: { status: "needs_reset", reason: "thread_unavailable" },
+          },
+        });
+        expect(response.dispatcherDegradationAccepted).toBe(true);
+        expect(routes.sort()).toEqual(["android", "ios"]);
+      }).pipe(Effect.provide(layer));
+    },
+  );
   it.effect("routes Android publication and registration replay to FCM alongside iOS", () => {
     const android = { ...target("android"), platform: "android" as const, ios_major_version: null };
     const ios = target("ios");

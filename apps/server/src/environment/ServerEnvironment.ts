@@ -1,4 +1,4 @@
-import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
+import { DISPATCHER_FAILOVER_SYNC_VERSION, DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
 import {
   WORKSPACE_FETCH_VERSION,
   WORKSPACE_INSPECTION_VERSION,
@@ -254,6 +254,7 @@ export const make = Effect.gen(function* () {
       repoFreshnessHealth: true,
       workQueueMetadata: true,
       dispatcherSlotVersion: DISPATCHER_SLOT_VERSION,
+      dispatcherFailoverSyncVersion: DISPATCHER_FAILOVER_SYNC_VERSION,
       supportsDestructiveGuardHolds: true,
       supportsAttentionInbox: true,
       supportsIngressProvenance: true,

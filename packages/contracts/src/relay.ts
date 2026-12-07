@@ -7,6 +7,7 @@ import * as HttpApiMiddleware from "effect/http-api/HttpApiMiddleware";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import * as HttpApiSecurity from "effect/http-api/HttpApiSecurity";
 import * as OpenApi from "effect/http-api/OpenApi";
+import { DispatcherDegradation } from "./jones/dispatcher.ts";
 
 import {
   DpopFailureReason,
@@ -263,6 +264,7 @@ export const RelayAgentActivityPublishProofPayload = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
   state: Schema.NullOr(RelayAgentActivityState),
+  dispatcherDegradation: Schema.optionalKey(DispatcherDegradation),
 });
 export type RelayAgentActivityPublishProofPayload =
   typeof RelayAgentActivityPublishProofPayload.Type;
@@ -274,6 +276,7 @@ export const RelayAgentActivityPublishRequest = Schema.Struct({
   proof: TrimmedNonEmptyString.annotate({
     description: "Environment-signed JWT covering this published activity state.",
   }),
+  dispatcherDegradation: Schema.optionalKey(DispatcherDegradation),
 }).annotate({ description: "Publishes a signed agent-awareness update from an environment." });
 export type RelayAgentActivityPublishRequest = typeof RelayAgentActivityPublishRequest.Type;
 
@@ -995,6 +998,7 @@ export type RelayT3ChatLinkRequestResponse = typeof RelayT3ChatLinkRequestRespon
 export const RelayPublishResponse = Schema.Struct({
   ok: Schema.Boolean,
   deliveries: Schema.Array(RelayDeliveryResult),
+  dispatcherDegradationAccepted: Schema.optionalKey(Schema.Literal(true)),
 });
 export type RelayPublishResponse = typeof RelayPublishResponse.Type;
 

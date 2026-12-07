@@ -2,6 +2,9 @@ import {
   CommandId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   DispatcherSlotError,
+  type DispatcherDegradation,
+  type EnvironmentId,
+  type DispatcherFailoverOrder,
   ThreadId,
   type DispatcherBindInput,
   type DispatcherRotateInput,
@@ -15,10 +18,12 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { readOnly } from "@t3tools/shared/nodeSqliteClient";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { dispatcherDegradationFromSlot } from "@t3tools/shared/agentAwareness";
 
 import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
@@ -28,6 +33,8 @@ import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { dispatcherModelSummary } from "./modelSummary.ts";
+import { readFailoverOrder, writeFailoverOrder } from "./failoverOrderStore.ts";
+import { isDegradationPending, markDegradationPublished } from "./degradationAlerts.ts";
 import {
   dispatcherDigest,
   nextSlot,
@@ -43,6 +50,14 @@ export class DispatcherSlotService extends Context.Service<
   {
     readonly get: Effect.Effect<DispatcherSlotState, DispatcherSlotError>;
     readonly subscribe: Stream.Stream<DispatcherSlotState, DispatcherSlotError>;
+    readonly observeDegradation: (
+      environmentId: EnvironmentId,
+      publish: (event: DispatcherDegradation) => Effect.Effect<boolean>,
+    ) => Effect.Effect<void>;
+    readonly getFailoverOrder: Effect.Effect<DispatcherFailoverOrder | null, DispatcherSlotError>;
+    readonly setFailoverOrder: (
+      input: DispatcherFailoverOrder,
+    ) => Effect.Effect<DispatcherFailoverOrder, DispatcherSlotError>;
     readonly bind: (
       input: DispatcherBindInput,
     ) => Effect.Effect<DispatcherSlotState, DispatcherSlotError>;
@@ -335,7 +350,44 @@ const make = Effect.gen(function* () {
     }),
   ).pipe(Stream.mapError(storageError));
 
-  return DispatcherSlotService.of({ get, bind, rotate, subscribe });
+  const observeDegradation = Effect.fn("DispatcherSlotService.observeDegradation")(function (
+    environmentId: EnvironmentId,
+    publish: (event: DispatcherDegradation) => Effect.Effect<boolean>,
+  ) {
+    // Thread events wake this worker immediately. The timer detects filesystem-only
+    // breakage and retries publication while a degradation is still current.
+    return Stream.merge(
+      subscribe,
+      Stream.tick("30 seconds").pipe(Stream.mapEffect(() => get)),
+    ).pipe(
+      Stream.runForEach((state) =>
+        Effect.gen(function* () {
+          const event = dispatcherDegradationFromSlot(state);
+          if (!event || !(yield* isDegradationPending(environmentId, event).pipe(readOnly))) return;
+          const observed = { ...event, observedAt: DateTime.formatIso(yield* DateTime.now) };
+          if (yield* publish(observed)) {
+            yield* markDegradationPublished(environmentId, observed);
+          }
+        }).pipe(withSql),
+      ),
+      Effect.catch(() => Effect.logWarning("Could not observe Dispatcher slot degradation")),
+      Effect.repeat(Schedule.spaced("30 seconds")),
+      Effect.asVoid,
+    );
+  });
+
+  return DispatcherSlotService.of({
+    get,
+    bind,
+    rotate,
+    subscribe,
+    observeDegradation,
+    getFailoverOrder: readFailoverOrder().pipe(readOnly, withSql, Effect.mapError(storageError)),
+    setFailoverOrder: Effect.fn("DispatcherSlotService.setFailoverOrder")(
+      (input: DispatcherFailoverOrder) =>
+        writeFailoverOrder(input).pipe(withSql, Effect.mapError(storageError)),
+    ),
+  });
 });
 
 export const layer = Layer.effect(DispatcherSlotService, make);

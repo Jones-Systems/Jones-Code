@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { DISPATCHER_AWARENESS_THREAD_KEY } from "@t3tools/contracts";
 import type {
   RelayAgentActivityPublishProofPayload,
   RelayAgentActivityPublishRequest,
@@ -104,6 +105,49 @@ function layer(replay?: Partial<DpopProofs.DpopProofReplay["Service"]>) {
 }
 
 describe("EnvironmentPublishSignatures", () => {
+  it.effect("requires the signed Dispatcher degradation to match the reserved slot event", () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const event = {
+        slot: "primary",
+        slotRevision: 2,
+        threadId: state.threadId,
+        observedAt: DateTime.formatIso(now),
+        issue: { status: "needs_reset", reason: "thread_unavailable" },
+      } as const;
+      const payload = {
+        iss: "t3-env:env",
+        aud: "https://relay.example.test",
+        sub: "env",
+        jti: "slot-event",
+        iat: Math.floor(now.epochMilliseconds / 1_000),
+        exp: Math.floor(DateTime.add(now, { minutes: 5 }).epochMilliseconds / 1_000),
+        environmentId: state.environmentId,
+        threadId: DISPATCHER_AWARENESS_THREAD_KEY,
+        state: null,
+        dispatcherDegradation: event,
+      } satisfies RelayAgentActivityPublishProofPayload;
+      const input = {
+        environmentId: state.environmentId,
+        environmentPublicKey: keyPair.publicKey,
+        threadId: DISPATCHER_AWARENESS_THREAD_KEY,
+        request: {
+          state: null,
+          proof: signTestJwt(payload, keyPair.privateKey),
+          dispatcherDegradation: event,
+        },
+      };
+      const signatures = yield* EnvironmentPublishSignatures.EnvironmentPublishSignatures;
+      yield* signatures.verify(input);
+      const tampered = yield* Effect.result(
+        signatures.verify({
+          ...input,
+          request: { ...input.request, dispatcherDegradation: { ...event, slotRevision: 3 } },
+        }),
+      );
+      expect(Result.isFailure(tampered)).toBe(true);
+    }).pipe(Effect.provide(layer())),
+  );
   it.effect("verifies activity JWTs and scopes replay storage to the environment key", () => {
     let replayThumbprint: string | null = null;
     return Effect.gen(function* () {
