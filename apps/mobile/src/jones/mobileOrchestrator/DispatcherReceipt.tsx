@@ -121,6 +121,7 @@ export function dispatcherFallbackAction(
 export function DispatcherReceipt(
   props: DispatcherReceiptProps & {
     readonly receipt: Receipt;
+    readonly answered?: boolean;
     readonly projection: OrchestrationV2ThreadProjection | undefined;
   },
 ) {
@@ -132,6 +133,7 @@ export function DispatcherReceipt(
   const routing = useRoutingOutcomes(environmentId, receipt.requestId, receipt.entries);
   const destinations = confirmedDestinations(routing);
   const presentation = dispatcherNoticePresentation({
+    answered: props.answered === true,
     status: receipt.status,
     failed: receipt.status === "failed",
     needsInput: receipt.waitingForInput,

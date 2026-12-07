@@ -162,8 +162,18 @@ export function DispatcherFailureRecovery(
     scopes.set(key, scope);
     return scope;
   };
+  const answered = new Set<string>();
   if (AsyncResult.isSuccess(preferences)) {
+    for (const record of preferences.value.mobileOrchestratorAnswers ?? []) {
+      // A dismissed answer still owns its receipt on refresh or replay.
+      if (record.kind !== "request") answered.add(answerNoticeKey(record));
+    }
+    const visibleAnswers = new Set<string>();
     for (const answer of props.answers ?? []) {
+      const key = answerNoticeKey(answer);
+      if (visibleAnswers.has(key)) continue;
+      visibleAnswers.add(key);
+      answered.add(key);
       scopeFor(
         EnvironmentId.make(answer.environmentId),
         ThreadId.make(answer.threadId),
@@ -259,6 +269,7 @@ export function DispatcherFailureRecovery(
           record={record}
           receipt={receipt}
           observedReceipt={exactReceipt}
+          answered={answered.has(key)}
           state={state}
           shell={shell}
           suppressPresentation={outboxIds.has(record.messageId) || projected?.requestKey === key}
@@ -283,6 +294,7 @@ export function DispatcherFailureRecovery(
             key="receipt"
             {...receipt}
             receipt={candidate}
+            answered={answered.has(key)}
             projection={projection}
           />,
         );
@@ -315,6 +327,7 @@ function DispatcherFailureCard({
   record,
   receipt: fallback,
   observedReceipt: receipt,
+  answered,
   state,
   shell: thread,
   suppressPresentation,
@@ -323,6 +336,7 @@ function DispatcherFailureCard({
   readonly record: DispatcherRecovery;
   readonly receipt: DispatcherReceiptProps | undefined;
   readonly observedReceipt: ReturnType<typeof recentOrchestratorReceipt>;
+  readonly answered: boolean;
   readonly state: EnvironmentThreadState;
   readonly shell: ReturnType<typeof useThreadShell>;
   readonly suppressPresentation: boolean;
@@ -369,6 +383,7 @@ function DispatcherFailureCard({
     runId === undefined || runId === record.runId ? record.terminalStatus : undefined;
   const status = runStatus ?? persistedStatus ?? null;
   const observedPresentation = dispatcherNoticePresentation({
+    answered,
     status,
     failed: displayedFailure !== undefined,
     needsInput: receipt?.waitingForInput === true,

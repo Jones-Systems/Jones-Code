@@ -25,6 +25,7 @@ import { useSheetScrollReturn } from "./useSheetScrollReturn";
 
 export function OrchestratorMessageSheet(props: {
   readonly markdown: string;
+  readonly routingDetails?: string | undefined;
   readonly environmentId: EnvironmentId;
   readonly title: string;
   readonly visible: boolean;
@@ -125,6 +126,13 @@ export function OrchestratorMessageSheet(props: {
               textStyle={styles.nativeTextStyle}
               onLinkPress={openLink}
             />
+            {props.routingDetails ? (
+              <SelectableMarkdownText
+                markdown={props.routingDetails}
+                textStyle={styles.nativeTextStyle}
+                onLinkPress={openLink}
+              />
+            ) : null}
             {original ? (
               <View className="gap-2">
                 <View className="h-px bg-foreground-muted" />

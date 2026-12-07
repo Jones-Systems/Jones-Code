@@ -77,6 +77,21 @@ export function dispatcherIssueDetail(
 const escapeMarkdown = (text: string) =>
   text.replace(/[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/g, "\\$&");
 
+export function verifiedRoutingMarkdown(
+  destinations: readonly ScopedThreadRef[],
+  gt: ReturnType<typeof useGT>,
+) {
+  return destinations.length === 0
+    ? undefined
+    : [
+        gt`Verified routing`,
+        ...destinations.map(
+          (target) =>
+            `- ${formatThreadLink(target, gt`Open routed thread ${{ thread: target.threadId }}`)}`,
+        ),
+      ].join("\n\n");
+}
+
 export function DispatcherRequestNotice(props: {
   readonly request?: DispatcherNoticeRequest | undefined;
   readonly identity?: RequestIdentity | undefined;
@@ -126,15 +141,7 @@ export function DispatcherRequestNotice(props: {
           : undefined,
         props.provenance && escapeMarkdown(props.provenance),
         props.detail && escapeMarkdown(props.detail),
-        destinations.length > 0
-          ? [
-              gt`Verified routing`,
-              ...destinations.map(
-                (target) =>
-                  `- ${formatThreadLink(target, gt`Open routed thread ${{ thread: target.threadId }}`)}`,
-              ),
-            ].join("\n\n")
-          : undefined,
+        verifiedRoutingMarkdown(destinations, gt),
         props.getReply?.() ?? gt`No finalized dispatcher reply is available for this request.`,
       ]
         .filter(Boolean)

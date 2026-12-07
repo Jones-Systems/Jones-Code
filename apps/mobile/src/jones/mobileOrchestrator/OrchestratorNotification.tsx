@@ -23,7 +23,7 @@ export function OrchestratorNotification({
   onOpen,
   identity,
 }: {
-  readonly notice: DispatcherNoticeDismissal;
+  readonly notice: DispatcherNoticeDismissal & { readonly kind: "sent" | "failure" };
   readonly onOpen: () => void;
   readonly identity?: RequestIdentity | undefined;
 }) {
@@ -40,17 +40,8 @@ export function OrchestratorNotification({
 
   const surface = colors["--color-screen"];
   const sent = notice.kind === "sent";
-  const failed = notice.kind === "failure";
-  const label = sent
-    ? gt`Dispatcher sent`
-    : failed
-      ? gt`Dispatcher failure`
-      : gt`Dispatcher answer`;
-  const dismissLabel = sent
-    ? gt`Dismiss sent notification`
-    : failed
-      ? gt`Dismiss failure notification`
-      : gt`Dismiss answer notification`;
+  const label = sent ? gt`Dispatcher sent` : gt`Dispatcher failure`;
+  const dismissLabel = sent ? gt`Dismiss sent notification` : gt`Dismiss failure notification`;
   return (
     <DismissibleOrchestratorNotice
       noticeKey={`${notice.kind}:${dispatcherNoticeKey(notice)}`}
@@ -82,7 +73,7 @@ export function OrchestratorNotification({
           <Text
             accessibilityLiveRegion="polite"
             className={
-              failed ? "font-t3-medium text-danger-foreground" : "font-t3-medium text-foreground"
+              sent ? "font-t3-medium text-foreground" : "font-t3-medium text-danger-foreground"
             }
             style={sent ? { color: themeAccentWithContrast("#168545", [surface]) } : undefined}
           >

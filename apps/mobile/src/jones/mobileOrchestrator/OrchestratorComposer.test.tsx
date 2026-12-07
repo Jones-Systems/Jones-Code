@@ -70,7 +70,7 @@ import {
 import { revalidateDispatcherPreamble } from "./dispatcherPreamble";
 import type { ComposerDraft } from "../../state/use-composer-drafts";
 import type { QueuedThreadMessage } from "../../state/thread-outbox-model";
-import type { AnswerNotice } from "./answerNotices";
+import { dismissAnswerNotice, type AnswerNotice, type AnswerRecord } from "./answerNotices";
 import type { DispatcherRecovery } from "./dispatcherFailure";
 import type { DispatcherNoticeDismissal } from "./dispatcherNoticePresentation";
 import type { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
@@ -141,6 +141,7 @@ const mocks = vi.hoisted(() => ({
   dismissAnswer: vi.fn(),
   dispatcherSlot: undefined as DispatcherSlotState | undefined,
   answers: [] as readonly AnswerNotice[],
+  answerRecords: [] as readonly AnswerRecord[],
   outbox: {} as Record<string, readonly QueuedThreadMessage[]>,
 
   keyboardShowing: false,
@@ -672,6 +673,7 @@ function readPreferences(): Preferences {
   return {
     ...(mocks.savedTarget ? { mobileOrchestratorTarget: mocks.savedTarget } : {}),
     mobileDispatcherRecoveries: mocks.recoveries,
+    mobileOrchestratorAnswers: mocks.answerRecords,
     mobileOrchestratorNoticeDismissals: mocks.noticeDismissals,
     mobileOrchestratorReplies: mocks.replies,
   };
@@ -966,6 +968,7 @@ beforeEach(() => {
   mocks.savedTarget = target;
   mocks.recoveries = [];
   mocks.noticeDismissals = [];
+  mocks.answerRecords = [];
   mocks.statusSwipeEnabled = true;
   mocks.dispatcherSlot = undefined;
   mocks.syncedOrder = undefined;
@@ -1447,16 +1450,6 @@ describe("Orchestrator tab swipes", () => {
       }),
     );
     using screen = mountScreen();
-
-    const notification = button(
-      screen.container,
-      "Simulate full left swipe: Dismiss answer notification",
-    )!;
-    swipeOrchestrator(notification, -100, 0, false, () => notification.click());
-    expect(mocks.noticeDismissals).toMatchObject([
-      { kind: "answer", requestId: "answered-request" },
-    ]);
-    expectSelectedTab(screen.container, "Composer");
 
     const dismiss = button(screen.container, "Simulate full left swipe: Dismiss answer")!;
     swipeOrchestrator(dismiss, -100, 0, false, () => dismiss.click());
@@ -2480,7 +2473,7 @@ describe("Dispatcher failure and selection", () => {
     expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith("ConnectionsNew", { routeFor: mini });
   });
 
-  it("keeps out-of-order answers directly above their own scoped Dispatcher notifications", async () => {
+  it("folds only matching scoped dispatcher receipts into each answer card", async () => {
     const { origin, run } = currentReceiptRun();
     const requestId = "same-id";
     const secondId = "sent-second";
@@ -2551,38 +2544,54 @@ describe("Dispatcher failure and selection", () => {
         '[aria-label="Open the full answer"], [aria-label="Dispatcher sent"], [aria-label="Dispatcher is working"]',
       ),
     ];
-    const expectPaired = async (answer: AnswerNotice, detail: string) => {
-      const visible = rows();
-      const index = visible.findIndex((row) => row.textContent?.includes(answer.title));
-      expect(index).toBeGreaterThanOrEqual(0);
-      const dispatcher = visible[index + 1]!;
-      expect(dispatcher.getAttribute("aria-label")).toBe("Dispatcher sent");
-      expect(dispatcher.firstElementChild?.textContent).toBe(
-        visible[index]?.firstElementChild?.textContent,
+    const sentCount = () =>
+      rows().filter((row) => row.getAttribute("aria-label") === "Dispatcher sent").length;
+    const expectAnswer = async (answer: AnswerNotice, detail: string) => {
+      const cards = rows().filter(
+        (row) =>
+          row.getAttribute("aria-label") === "Open the full answer" &&
+          row.textContent?.includes(answer.title),
       );
-      await act(async () => dispatcher.click());
+      expect(cards).toHaveLength(1);
+      await act(async () => cards[0]!.click());
+      screen.click("Original request");
       expect(screen.container.querySelector('[role="dialog"]')?.textContent).toContain(
         original(detail),
+      );
+      expect(screen.container.querySelector('[role="dialog"]')?.textContent).toContain(
+        "Verified routing",
       );
       screen.click("Close");
     };
 
-    expect(
-      rows().filter((row) => row.getAttribute("aria-label") === "Dispatcher sent"),
-    ).toHaveLength(4);
+    expect(sentCount()).toBe(4);
     expect(button(screen.container, "Dispatcher is working")).toBeDefined();
     mocks.answers = [laterRequestAnswer];
     screen.render();
-    await expectPaired(laterRequestAnswer, "Second request on VPS");
+    expect(sentCount()).toBe(3);
+    await expectAnswer(laterRequestAnswer, "Second request on VPS");
 
-    mocks.answers = [earlierRequestAnswer, laterRequestAnswer];
+    mocks.answers = [earlierRequestAnswer, laterRequestAnswer, earlierRequestAnswer];
     screen.render();
-    await expectPaired(earlierRequestAnswer, "First request on VPS");
-    await expectPaired(laterRequestAnswer, "Second request on VPS");
+    await expectAnswer(earlierRequestAnswer, "First request on VPS");
+    await expectAnswer(laterRequestAnswer, "Second request on VPS");
+    expect(sentCount()).toBe(2);
     expect(
-      rows().filter((row) => row.getAttribute("aria-label") === "Dispatcher sent"),
-    ).toHaveLength(4);
+      rows()
+        .filter((row) => row.getAttribute("aria-label") === "Dispatcher sent")
+        .map((row) => row.textContent?.includes(sameTitle)),
+    ).toEqual([true, true]);
     expect(button(screen.container, "Dispatcher is working")).toBeDefined();
+
+    mocks.answers = [laterRequestAnswer];
+    mocks.answerRecords = dismissAnswerNotice([earlierRequestAnswer], earlierRequestAnswer, 3);
+    screen.render();
+    expect(sentCount()).toBe(2);
+    using refreshed = mountScreen();
+    expect(refreshed.container.querySelectorAll('[aria-label="Dispatcher sent"]')).toHaveLength(2);
+    expect(
+      refreshed.container.querySelectorAll('[aria-label="Open the full answer"]'),
+    ).toHaveLength(1);
   });
 
   it("orders results across dispatchers by their latest activity and puts drafts after every result", () => {
@@ -2668,20 +2677,17 @@ describe("Dispatcher failure and selection", () => {
     expectOrder([
       result("Newest delivery"),
       visible("Earlier answer"),
-      result("Earlier delivery"),
       independentResult,
       ...otherRows(),
     ]);
 
     mocks.answers = [makeAnswer(awaitingAnswer, "Just arrived", 12), earlierAnswer];
     screen.render();
-    expect(result("Independent delivery")).toBe(independentResult);
+    expect(result("Independent delivery")).toBeUndefined();
     expectOrder([
       visible("Just arrived"),
-      result("Independent delivery"),
       result("Newest delivery"),
       visible("Earlier answer"),
-      result("Earlier delivery"),
       ...otherRows(),
     ]);
   });
@@ -3318,13 +3324,13 @@ describe("Dispatcher failure and selection", () => {
     );
   });
 
-  it("renders answers, failed execution, rejected sends and unknown delivery as separate notices", () => {
+  it("keeps failures actionable alongside the matching answer, rejected sends and unknown delivery", () => {
     mocks.answers = [
       {
         ...target,
         kind: "answer",
         direct: true,
-        requestId: "answered-request",
+        requestId: originalFailure.routingRequestId,
         title: "A completed answer",
         preview: "A completed answer",
         markdown: "A completed answer",
