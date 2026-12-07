@@ -849,6 +849,14 @@
       ]
     },
     {
+      "id": "jones-html-preview-navigation",
+      "tests": ["apps/server/src/htmlRender/HtmlRender.test.ts"],
+      "commands": [
+        "node scripts/jones/ci/browser-gates.mjs",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-word-ci-trace",
       "tests": [
         "apps/web/src/jones/wordCiTrace.test.ts",
