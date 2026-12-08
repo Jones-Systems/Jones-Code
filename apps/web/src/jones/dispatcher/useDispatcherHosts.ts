@@ -11,8 +11,10 @@ import {
   type EnvironmentId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { dispatcherHostReadiness } from "@t3tools/shared/dispatcherFailoverOrder";
-import { AsyncResult } from "effect/reactivity";
+import {
+  dispatcherHostReadiness,
+  observeDispatcherSlot,
+} from "@t3tools/shared/dispatcherFailoverOrder";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentCatalog } from "../../connection/catalog";
@@ -72,9 +74,8 @@ export function useDispatcherHosts(onlyEnvironment?: EnvironmentId | null) {
   const byId = new Map(subscribed.map((id, index) => [id, slots[index]]));
   const hosts: readonly DispatcherHost[] = environments.map(
     ({ environmentId, displayLabel, connection, serverConfig, entry }) => {
-      const state = byId.get(environmentId);
-      const slot =
-        state && AsyncResult.isSuccess(state) && !state.waiting ? state.value : undefined;
+      const observation = observeDispatcherSlot(byId.get(environmentId));
+      const { slot } = observation;
       const canRotate = operable.has(environmentId);
       return {
         environmentId,
@@ -92,11 +93,9 @@ export function useDispatcherHosts(onlyEnvironment?: EnvironmentId | null) {
               DISPATCHER_SLOT_VERSION
             : undefined,
           slot,
+          subscriptionFailed: observation.failed,
         }),
-        pending:
-          connection.phase === "connected" &&
-          (!serverConfig ||
-            (state !== undefined && (AsyncResult.isInitial(state) || state.waiting))),
+        pending: connection.phase === "connected" && (!serverConfig || observation.pending),
         slot,
       };
     },
@@ -114,8 +113,13 @@ export function useDispatcherHostForThread(ref: ScopedThreadRef | null) {
 }
 
 export function readObservedDispatcherSlot(environmentId: EnvironmentId) {
-  const state = appAtomRegistry.get(subscribe({ environmentId, input: {} }));
-  return AsyncResult.isSuccess(state) && !state.waiting ? state.value : undefined;
+  return observeDispatcherSlot(appAtomRegistry.get(subscribe({ environmentId, input: {} }))).slot;
+}
+
+/** Restarts a failed slot subscription; a live subscription is left alone. */
+export function retryDispatcherSlot(environmentId: EnvironmentId) {
+  const atom = subscribe({ environmentId, input: {} });
+  if (observeDispatcherSlot(appAtomRegistry.get(atom)).failed) appAtomRegistry.refresh(atom);
 }
 
 export function useRotateDispatcher() {
