@@ -11,6 +11,7 @@ import * as DesktopIpc from "./DesktopIpc.ts";
 import * as CompanionIpc from "../jones/previewCompanion/ipcMethods.ts";
 import { openDeviceMediaTunnel, closeDeviceMediaTunnel } from "../jones/deviceMedia/ipcMethods.ts";
 import { installSuperwhisperIpcHandlers } from "../jones/superwhisper/index.ts";
+import { installJarvisStatusIpcHandlers } from "../jones/jarvis/index.ts";
 import { installNotificationBadge } from "./methods/notificationBadge.ts";
 import { getClientSettings, setClientSettings } from "./methods/clientSettings.ts";
 import {
@@ -155,6 +156,7 @@ export const installDesktopIpcHandlers = Effect.fn("desktop.ipc.installHandlers"
   yield* ipc.handle(openDeviceMediaTunnel);
   yield* ipc.handle(closeDeviceMediaTunnel);
   yield* installSuperwhisperIpcHandlers();
+  yield* installJarvisStatusIpcHandlers();
   yield* ipc.handle(fetchSshEnvironmentDescriptor);
   yield* ipc.handle(bootstrapSshBearerSession);
   yield* ipc.handle(fetchSshSessionState);

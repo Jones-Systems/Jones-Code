@@ -1035,10 +1035,11 @@
     {
       "id": "running-agents",
       "tests": [
+        "apps/desktop/src/jones/jarvis/DesktopJarvisStatusService.test.ts",
         "apps/web/src/jones/runningAgents/model.test.ts",
         "apps/web/src/jones/runningAgents/RunningAgentsPill.browser.test.tsx"
       ],
-      "scope": "The sidebar header counts agents running across every saved machine from each machine's live thread shells: top-level conversations as agents; provider-native subagents, delegate_task children, tasks delegated from another machine and workflow steps as subagents. Each agent is one thread on the machine running it, so cross-machine delegation is counted once. Queued runs and agents stopped on an owner approval or question are listed separately and excluded from the total. Machines whose thread list is not live are reported as not connected (or connection disabled) instead of zero, and an enabled unknown machine marks the total with a question mark. Hover and keyboard focus show a per-machine breakdown. Per-machine counts are separate atoms that keep identity until a count changes, so streaming runs do not re-render the pill. The only shared edit is one pill render and import in SidebarChrome."
+      "scope": "The sidebar header counts agents running across every saved machine from each machine's live thread shells: top-level conversations as agents; provider-native subagents, delegate_task children, tasks delegated from another machine and workflow steps as subagents. Each agent is one thread on the machine running it, so cross-machine delegation is counted once. Queued runs and agents stopped on an owner approval or question are listed separately and excluded from the total. Machines whose thread list is not live are reported as not connected (or connection disabled) instead of zero, and an enabled unknown machine prefixes the total with a leading tilde (~). On desktop, a local read-only Jarvis control-socket monitor streams live ready/recording status onto the pill (vivid green ready pill, configurable solid-red or mic-morph recording style, and configurable default contrast/backing in Appearance) so Focus Mode keeps Jarvis capture state visible when the OS menu bar is hidden. Hover and keyboard focus show a per-machine breakdown and Jarvis status. Per-machine counts are separate atoms that keep identity until a count changes, so streaming runs do not re-render the pill."
     },
     {
       "id": "thread-status-filter",
