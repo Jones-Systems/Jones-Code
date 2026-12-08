@@ -76,6 +76,12 @@ function hasCurrentReset(window: AllowanceWindow, now: number): boolean {
   return window.resetsAt !== null && window.resetsAt > now;
 }
 
+export function isExpiringWeeklyReset(resetsAt: number | null, now: number): resetsAt is number {
+  return (
+    resetsAt !== null && Number.isFinite(resetsAt) && resetsAt > now && resetsAt - now <= DAY_MS
+  );
+}
+
 export function isReportedUsagePercent(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
@@ -135,6 +141,7 @@ export function chooseAccount(
     readonly allowance: AccountAllowance;
   }>,
   now: number,
+  { prioritizeExpiringWeekly = true } = {},
 ): { readonly instanceId: ProviderInstanceId } | { readonly nextReset: number | null } {
   const ordered = members.toSorted((a, b) =>
     a.instanceId < b.instanceId ? -1 : a.instanceId > b.instanceId ? 1 : 0,
@@ -150,10 +157,25 @@ export function chooseAccount(
           weeklyPace,
           score:
             weeklyPace.length > 0 ? Math.min(...weeklyPace.map((entry) => entry.surplusPerDay)) : 0,
+          earliestExpiringResetAt: Math.min(
+            ...allowance.weekly.flatMap(({ resetsAt }) =>
+              isExpiringWeeklyReset(resetsAt, now) ? [resetsAt] : [],
+            ),
+          ),
         },
       ];
     })
     .sort((a, b) => b.score - a.score);
+  if (prioritizeExpiringWeekly) {
+    // Iteration order already breaks ties by descending score, then ascending instance ID.
+    let winner: (typeof eligible)[number] | undefined;
+    for (const candidate of eligible) {
+      if (candidate.earliestExpiringResetAt < (winner?.earliestExpiringResetAt ?? Infinity)) {
+        winner = candidate;
+      }
+    }
+    if (winner) return { instanceId: winner.instanceId };
+  }
   const normal = eligible[0];
   if (normal) {
     if (!traits.shortResetSessionDetour || !normal.session)
