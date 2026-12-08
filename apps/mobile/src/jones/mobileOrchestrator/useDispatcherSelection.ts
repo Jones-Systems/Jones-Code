@@ -25,7 +25,8 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { assignOrchestratorDraft, flushComposerDrafts } from "../../state/use-composer-drafts";
 import { orchestratorDraftKey, UNASSIGNED_ORCHESTRATOR_DRAFT } from "./draft";
 import { dispatcherSelectionBlocker, type DispatcherHost } from "./dispatcherFailover";
-import { bindDispatcher, rotateDispatcher } from "./dispatcherSync";
+import { bindDispatcher, dispatcherSlotsEnabled, rotateDispatcher } from "./dispatcherSync";
+import { useManualThreadOverride } from "./useManualThreadOverride";
 import type { NewDispatcherSettings } from "./NewDispatcherProjectPicker";
 
 type Selection =
@@ -41,8 +42,10 @@ export function useDispatcherSelection(
   hosts: readonly DispatcherHost[],
   order: readonly EnvironmentId[],
   onSelected: () => void,
+  onManualSelected: () => void,
 ) {
   const gt = useGT();
+  const manual = useManualThreadOverride(onManualSelected);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const createThread = useAtomCommand(threadEnvironment.create);
   const bindSlot = useAtomCommand(bindDispatcher);
@@ -56,20 +59,27 @@ export function useDispatcherSelection(
   async function saveDispatcher(ref: ScopedThreadRef, legacy: boolean) {
     const result = await savePreferences({
       optimistic: false,
-      transform: (current) => ({
-        ...(legacy ? { mobileOrchestratorTarget: ref } : {}),
-        dispatcherFailoverOrder: editDispatcherFailoverOrder(current.dispatcherFailoverOrder, [
-          ref.environmentId,
-          ...(current.dispatcherFailoverOrder?.environmentIds ?? order).filter(
-            (id) => id !== ref.environmentId,
-          ),
-        ]),
-      }),
+      transform: (current) =>
+        current.manualThreadOverride
+          ? {}
+          : {
+              ...(legacy ? { mobileOrchestratorTarget: ref } : {}),
+              dispatcherFailoverOrder: editDispatcherFailoverOrder(
+                current.dispatcherFailoverOrder,
+                [
+                  ref.environmentId,
+                  ...(current.dispatcherFailoverOrder?.environmentIds ?? order).filter(
+                    (id) => id !== ref.environmentId,
+                  ),
+                ],
+              ),
+            },
     });
     if (result._tag !== "Success") {
       setError(gt`Could not save the dispatcher preference.`);
       return;
     }
+    if (result.value.manualThreadOverride || !dispatcherSlotsEnabled()) return;
     if (draftKey === UNASSIGNED_ORCHESTRATOR_DRAFT) {
       assignOrchestratorDraft(draftKey, orchestratorDraftKey(ref));
       try {
@@ -85,7 +95,7 @@ export function useDispatcherSelection(
   }
 
   async function run(action: () => Promise<void>) {
-    if (inFlight.current) return;
+    if (inFlight.current || !dispatcherSlotsEnabled()) return;
     inFlight.current = true;
     setSaving(true);
     setError(null);
@@ -173,6 +183,7 @@ export function useDispatcherSelection(
     });
 
   return {
+    ...manual,
     saving,
     error,
     pendingStage,

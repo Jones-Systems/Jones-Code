@@ -22,6 +22,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/mobile/src/persistence/mobile-preferences.ts",
+      "to": "apps/mobile/src/jones/mobileOrchestrator/manualThreadOverride.ts"
+    },
+    {
       "from": "apps/mobile/src/state/threadOutboxDelivery.test.ts",
       "to": "apps/mobile/src/jones/mobileOrchestrator/dispatcherRecoveryStore.ts"
     },

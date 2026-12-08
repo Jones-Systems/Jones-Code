@@ -10,6 +10,10 @@ import {
   startDispatcherFailoverReconciliation,
   syncDispatcherFailoverOrder,
 } from "@t3tools/shared/dispatcherFailoverOrder";
+import { AsyncResult } from "effect/reactivity";
+import type { Preferences } from "../../persistence/mobile-preferences";
+import { mobilePreferencesAtom } from "../../state/preferences";
+import type { Atom } from "effect/reactivity";
 import type { AppStateStatus } from "react-native";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -67,10 +71,13 @@ vi.mock("react-native", () => ({
 }));
 vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
 vi.mock("../../connection/catalog", () => ({ environmentCatalog: {} }));
-vi.mock("../../state/preferences", () => ({
-  mobilePreferencesAtom: {},
-  saveMobilePreferences: {},
-}));
+vi.mock("../../state/preferences", async () => {
+  const { AsyncResult, Atom } = await import("effect/reactivity");
+  return {
+    mobilePreferencesAtom: Atom.make(AsyncResult.success({})),
+    saveMobilePreferences: {},
+  };
+});
 vi.mock("../../state/server", () => ({ environmentServerConfigsAtom: {} }));
 vi.mock("../../state/session", () => ({ useEnvironmentsWithScope: () => new Set() }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => vi.fn() }));
@@ -85,6 +92,35 @@ const slot = {
 } satisfies DispatcherSlotState;
 
 describe("observedDispatcherSlotAtom", () => {
+  it("does not subscribe or retry during hydration or a manual override, then resumes on clear", async () => {
+    const preferences = mobilePreferencesAtom as Atom.Writable<
+      AsyncResult.AsyncResult<Preferences>
+    >;
+    const environmentId = EnvironmentId.make("manual-gate");
+    appAtomRegistry.set(preferences, AsyncResult.initial());
+    const unmount = appAtomRegistry.mount(observedDispatcherSlotAtom(environmentId));
+    expect(readObservedDispatcherSlot(environmentId)).toBeUndefined();
+    retryDispatcherSlot(environmentId);
+    appAtomRegistry.set(
+      preferences,
+      AsyncResult.success({
+        manualThreadOverride: {
+          environmentId,
+          threadId: "pinned",
+          enabledAt: "2026-12-08T00:00:00Z",
+        },
+      }),
+    );
+    expect(readObservedDispatcherSlot(environmentId)).toBeUndefined();
+    retryDispatcherSlot(environmentId);
+    expect(streams.attempts.has(environmentId)).toBe(false);
+
+    appAtomRegistry.set(preferences, AsyncResult.success({}));
+    await expect.poll(() => readObservedDispatcherSlot(environmentId)).toEqual(slot);
+    expect(streams.attempts.get(environmentId)).toBe(1);
+    unmount();
+  });
+
   it("returns the live slot while the subscription stream remains open", async () => {
     const environmentId = EnvironmentId.make("live");
     const unmount = appAtomRegistry.mount(observedDispatcherSlotAtom(environmentId));

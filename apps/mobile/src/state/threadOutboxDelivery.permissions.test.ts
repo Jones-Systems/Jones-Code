@@ -32,6 +32,8 @@ import {
   threadOutboxRetryDelayMs,
   type QueuedThreadMessage,
 } from "./thread-outbox-model";
+import type { Preferences } from "../persistence/mobile-preferences";
+import { mobilePreferencesAtom } from "./preferences";
 import type {
   ComposerDraft,
   ComposerDraftContent,
@@ -1000,6 +1002,43 @@ describe("queued task operation access", () => {
         ([row]) => row.reroutedFrom && row.issuance?.state === "unissued",
       ),
     ).toHaveLength(1);
+  });
+
+  it("keeps older slot requests pinned during an override and resumes fallback after clearing it", async () => {
+    const { request, mini } = dispatcherOutage();
+    const preferences = mobilePreferencesAtom as Atom.Writable<
+      AsyncResult.AsyncResult<Preferences>
+    >;
+    const previous = appAtomRegistry.get(preferences);
+    state.cleanups.push(() => appAtomRegistry.set(preferences, previous));
+    appAtomRegistry.set(
+      preferences,
+      AsyncResult.success({
+        manualThreadOverride: {
+          environmentId: mini,
+          threadId: state.thread.id,
+          enabledAt: request.createdAt,
+        },
+      }),
+    );
+    expect(appAtomRegistry.get(dispatcherOutboxFallbacksAtom)).toBeNull();
+    await state.manager.enqueue(request);
+    startDelivery();
+    expect(savedMessage(request.messageId)).toMatchObject({ environmentId: request.environmentId });
+    expect(state.start).not.toHaveBeenCalled();
+
+    const removed = Promise.withResolvers<void>();
+    const unsubscribe = appAtomRegistry.subscribe(
+      state.manager.queuedMessagesByThreadKeyAtom,
+      () => {
+        if (remaining().length === 0) removed.resolve();
+      },
+    );
+    appAtomRegistry.set(preferences, AsyncResult.success({}));
+    await removed.promise.finally(unsubscribe);
+    expect(state.start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ environmentId: mini }),
+    );
   });
 
   it("skips a read-only fallback and reroutes to the next host that can send", async () => {

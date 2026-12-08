@@ -1,6 +1,5 @@
 import type { DispatcherRecoveryTarget } from "./dispatcherFailure";
 import { useAtom, useAtomValue } from "@effect/atom-react";
-import { LegendList } from "@legendapp/list/react-native";
 import {
   StackActions,
   useIsFocused,
@@ -27,9 +26,8 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { useGT, useLocale } from "gt-react-native";
 import { use, useState } from "react";
-import { Keyboard, Modal, Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
+import { Keyboard, Platform, Pressable, StyleSheet, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
@@ -41,7 +39,6 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { Notice } from "../../components/ui/Notice";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
-import { useControlTheme } from "../../components/ui/useControlTheme";
 import { useRetryEnvironment } from "../../features/connection/useRetryEnvironment";
 import {
   SwipeableScrollGateProvider,
@@ -67,15 +64,10 @@ import {
 import { OrchestratorDraftSwitchContext } from "./draftSwitchContext";
 import { restingFooterClearance } from "./composeLayout";
 import { ORCHESTRATOR_DIRECT_THREAD_ROUTE } from "./directThreadNavigation";
-import {
-  NewDispatcherProjectPicker,
-  type NewDispatcherSettings,
-} from "./NewDispatcherProjectPicker";
 import { useThreadOutboxMessages } from "../../state/use-thread-outbox";
-import { DispatcherFailoverHosts, type FailoverHostRow } from "./DispatcherFailoverHosts";
 import { useDispatcherSlots } from "./dispatcherSync";
 import { useDispatcherSelection } from "./useDispatcherSelection";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import { isManualPicker, RoutingThreadPicker, type RoutingPickerPage } from "./RoutingThreadPicker";
 import { OrchestratorAnswerNotice } from "./OrchestratorAnswerNotice";
 import { OrchestratorComposer } from "./OrchestratorComposer";
 import { OrchestratorHiddenShelf } from "./OrchestratorHiddenShelf";
@@ -115,7 +107,7 @@ export function MobileOrchestratorScreen() {
   const { threads, queues, hideThread, restoreThread } = useOrchestratorQueues();
   const { savedConnectionsById } = useSavedRemoteConnections();
   const preferences = useAtomValue(mobilePreferencesAtom);
-  const [picker, setPicker] = useState<"threads" | "new" | null>(null);
+  const [picker, setPicker] = useState<RoutingPickerPage | null>(null);
   const [openedDraftKey, setOpenedDraftKey] = useState<string | null>(null);
   const [focusRequest, setFocusRequest] = useState<{ readonly draftKey: string } | null>(null);
   const drafts = useAtomValue(composerDraftsAtom);
@@ -138,7 +130,15 @@ export function MobileOrchestratorScreen() {
   const retryEnvironment = useRetryEnvironment();
   const savedPreferences = AsyncResult.isSuccess(preferences) ? preferences.value : undefined;
   const dispatcher = useDispatcherSlots(environments, permitted, savedPreferences);
-  const savedTarget = dispatcher.target;
+  const override = savedPreferences?.manualThreadOverride;
+  const manualTarget = override
+    ? {
+        environmentId: EnvironmentId.make(override.environmentId),
+        threadId: ThreadId.make(override.threadId),
+      }
+    : null;
+  const savedTarget = manualTarget ?? dispatcher.target;
+  const manualPicker = isManualPicker(picker);
   const setupHost = environments.find(
     (item) => item.environmentId === dispatcher.setupEnvironmentId,
   );
@@ -181,12 +181,28 @@ export function MobileOrchestratorScreen() {
   }
   const draftKey = targetRef ? orchestratorDraftKey(targetRef) : UNASSIGNED_ORCHESTRATOR_DRAFT;
   const answers = useOrchestratorAnswers(targetRef);
-  const selection = useDispatcherSelection(draftKey, dispatcher.hosts, dispatcher.order, () => {
+  const resetDraftSelection = () => {
     selectAnswerReplyDraft(null);
     setOpenedDraftKey(null);
     setFocusRequest(null);
-    setPicker(null);
-  });
+  };
+  const selection = useDispatcherSelection(
+    draftKey,
+    dispatcher.hosts,
+    dispatcher.order,
+    () => {
+      resetDraftSelection();
+      setPicker((page) => (isManualPicker(page) ? page : null));
+    },
+    () => {
+      resetDraftSelection();
+      setPicker(null);
+    },
+  );
+  const openManualPicker = () => {
+    selection.clearManualError();
+    setPicker("manual");
+  };
   function openReply(answer: AnswerReply) {
     const reply = existingAnswerReplyDraftBinding(drafts, answer);
     selectAnswerReplyDraft(reply);
@@ -235,6 +251,30 @@ export function MobileOrchestratorScreen() {
     return [{ key, thread, owner, reply: drafts[key]?.orchestratorAnswerReply?.binding }];
   });
   const targetShell = useThreadShell(targetRef);
+  const savedDraftKey = savedTarget
+    ? orchestratorDraftKey(savedTarget)
+    : UNASSIGNED_ORCHESTRATOR_DRAFT;
+  const browsingDraft = draftKey !== savedDraftKey;
+  const savedTargetShell = useThreadShell(browsingDraft ? savedTarget : null);
+  const savedTargetTitle =
+    (browsingDraft ? savedTargetShell : targetShell)?.title ?? savedTarget?.threadId;
+  const savedTargetLabel = savedTarget ? dispatcherHostLabel(savedTarget.environmentId) : undefined;
+  const manualIdentity = manualTarget
+    ? {
+        threadTitle: savedTargetTitle ?? manualTarget.threadId,
+        hostLabel: dispatcherHostLabel(manualTarget.environmentId),
+      }
+    : undefined;
+  const fallbackIds = dispatcher.order.slice(
+    dispatcher.target ? dispatcher.order.indexOf(dispatcher.target.environmentId) + 1 : 0,
+  );
+  const fallbacks = {
+    total: fallbackIds.length,
+    ready: dispatcher.hosts.filter(
+      ({ environmentId, readiness }) =>
+        fallbackIds.includes(environmentId) && (readiness === "ready" || readiness === "routing"),
+    ).length,
+  };
   const targetConnection = environments.find(
     (item) =>
       item.environmentId ===
@@ -252,8 +292,10 @@ export function MobileOrchestratorScreen() {
     AsyncResult.isInitial(preferences) ||
     workspace.isLoadingConnections ||
     // A preferred host is still answering; failover waits rather than flip twice.
-    dispatcher.awaitingEnvironmentId !== null;
+    (!override && dispatcher.awaitingEnvironmentId !== null);
   const canAddEnvironment = !loading && !workspace.hasConnections;
+  const canUseManualThread = savedPreferences !== undefined && !override && !canAddEnvironment;
+  const failedSlotHost = dispatcher.hosts.find((host) => host.readiness === "failed");
   const setupMessage = targetRef
     ? null
     : loading
@@ -262,7 +304,9 @@ export function MobileOrchestratorScreen() {
         ? gt`Pair with the Jones Code environment that will route your requests.`
         : setupHost
           ? gt`Set up a dispatcher on ${{ environment: setupHost.environmentLabel }}.`
-          : gt`Choose your Jarvis chat or create a dedicated chat to dispatch requests.`;
+          : failedSlotHost
+            ? gt`First-Party Dispatcher is unavailable on ${{ host: dispatcherHostLabel(failedSlotHost.environmentId) }}.`
+            : gt`Choose your Jarvis chat or create a dedicated chat to dispatch requests.`;
   const incompleteQueues =
     workspace.hasPendingShellSnapshot ||
     environments.some((item) => item.isEnabled && item.connectionState !== "connected");
@@ -270,7 +314,7 @@ export function MobileOrchestratorScreen() {
   const [queueWidth, setQueueWidth] = useState(0);
   const format = new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" });
   const environmentLabel = (thread: EnvironmentThreadShell) =>
-    savedConnectionsById[thread.environmentId]?.environmentLabel;
+    dispatcherHostLabel(thread.environmentId);
   const completionLabel = (thread: EnvironmentThreadShell) => {
     switch (thread.latestRun?.status) {
       case "failed":
@@ -358,7 +402,18 @@ export function MobileOrchestratorScreen() {
           key={draftKey}
           thread={routingThread}
           savedTarget={targetRef}
+          manualIdentity={manualIdentity}
+          manualSaving={selection.manualSaving}
+          onReturnToDispatcher={selection.clearManualThreadOverride}
+          onUseManualThread={canUseManualThread ? openManualPicker : undefined}
+          showManualEscape={
+            canUseManualThread &&
+            (!routingThread || !!selection.error || selection.pendingStage !== null)
+          }
+          firstPartyIdentity={{ title: savedTargetTitle, hostLabel: savedTargetLabel, fallbacks }}
+          browsingDraft={browsingDraft}
           dispatcherSlotRequest={
+            !override &&
             openedKey === null &&
             targetRef !== null &&
             dispatcher.hosts.some(
@@ -400,16 +455,23 @@ export function MobileOrchestratorScreen() {
             canAddEnvironment ? () => navigation.navigate("ConnectionsNew") : undefined
           }
           onCreateChat={
-            !routingThread && workspace.hasReadyEnvironment ? () => setPicker("new") : undefined
+            !override && !routingThread && workspace.hasReadyEnvironment
+              ? () => setPicker("dispatcher-project")
+              : undefined
           }
-          onChooseThread={() => {
-            selection.clearError();
-            setPicker("threads");
-          }}
+          onChooseThread={
+            override
+              ? openManualPicker
+              : () => {
+                  selection.clearError();
+                  setPicker("dispatcher");
+                }
+          }
           leading={
             openedKey !== null &&
             (!savedTarget || orchestratorDraftKey(savedTarget) !== draftKey) ? (
               <BackToSavedDispatcher
+                manual={override !== undefined}
                 onPress={() => {
                   selectAnswerReplyDraft(null);
                   setOpenedDraftKey(null);
@@ -419,7 +481,8 @@ export function MobileOrchestratorScreen() {
             ) : undefined
           }
         >
-          {!targetRef &&
+          {!override &&
+          !targetRef &&
           setupHost &&
           !selection.pendingStage &&
           !recoveryTargets.some((ref) => ref.environmentId === setupHost.environmentId) ? (
@@ -429,7 +492,7 @@ export function MobileOrchestratorScreen() {
               disabled={selection.saving}
               onPress={() => void selection.rotateOnHost(setupHost.environmentId)}
             />
-          ) : !targetRef && selection.pendingStage ? (
+          ) : !override && !targetRef && selection.pendingStage ? (
             <Button
               label={gt`Retry dispatcher selection`}
               size="compact"
@@ -437,7 +500,12 @@ export function MobileOrchestratorScreen() {
               onPress={() => void selection.retrySelection()}
             />
           ) : null}
-          {!picker && selection.error ? <Notice message={selection.error} tone="danger" /> : null}
+          {!picker && (override ? selection.manualError : selection.error) ? (
+            <Notice
+              message={(override ? selection.manualError : selection.error) ?? ""}
+              tone="danger"
+            />
+          ) : null}
           {!routingThread &&
           targetConnection &&
           targetConnection.connectionState !== "connected" ? (
@@ -574,13 +642,19 @@ export function MobileOrchestratorScreen() {
         <RoutingThreadPicker
           threads={threads.filter((thread) => permitted.has(thread.environmentId))}
           environmentLabel={environmentLabel}
-          saving={selection.saving}
-          error={selection.error}
+          page={picker}
+          saving={manualPicker ? selection.manualSaving : selection.saving}
+          error={manualPicker ? selection.manualError : selection.error}
           onClose={() => {
-            if (selection.canClose()) setPicker(null);
+            if (manualPicker ? !selection.manualSaving : selection.canClose()) setPicker(null);
           }}
-          creating={picker === "new"}
-          pendingStage={selection.pendingStage}
+          pendingStage={
+            manualPicker
+              ? picker === "manual-project" && selection.manualCreationPending
+                ? "create"
+                : null
+              : selection.pendingStage
+          }
           createEnvironments={connectedForCreation}
           preferredEnvironment={targetRef?.environmentId ?? dispatcher.setupEnvironmentId}
           failoverHosts={dispatcher.order.map((id) => {
@@ -596,16 +670,31 @@ export function MobileOrchestratorScreen() {
             navigation.navigate("ConnectionsNew", { routeFor: id });
           }}
           onOrderChange={(ids) => void selection.setHostOrder(ids)}
-          onNew={() => {
-            selection.clearError();
-            setPicker("new");
-          }}
-          onBack={() => setPicker("threads")}
-          onCreate={(project, settings) => void selection.create(project, settings)}
-          onRetrySelection={() => void selection.retrySelection()}
-          onSelect={(thread) =>
-            void selection.select({ environmentId: thread.environmentId, threadId: thread.id })
+          onNew={() => setPicker(manualPicker ? "manual-project" : "dispatcher-project")}
+          onManual={openManualPicker}
+          onBack={() => setPicker(manualPicker ? "manual" : "dispatcher")}
+          onCreate={(project, settings) =>
+            void (manualPicker
+              ? selection.createManualThread(project, settings)
+              : selection.create(project, settings))
           }
+          onRetrySelection={
+            manualPicker ? selection.retryManualThreadCreation : selection.retrySelection
+          }
+          renderThread={(thread, index) => (
+            <OrchestratorThreadRow
+              thread={thread}
+              title={thread.title}
+              environmentLabel={environmentLabel(thread)}
+              separated={index > 0}
+              disabled={manualPicker ? selection.manualSaving : selection.saving}
+              onPress={() => {
+                const ref = { environmentId: thread.environmentId, threadId: thread.id };
+                if (manualPicker) void selection.setManualThreadOverride(ref);
+                else void selection.select(ref);
+              }}
+            />
+          )}
         />
       ) : null}
     </OrchestratorTabSwipeSurface>
@@ -618,12 +707,12 @@ const STATUS_TEXT = {
   issue: "text-warning-foreground",
 } as const;
 
-function BackToSavedDispatcher(props: { readonly onPress: () => void }) {
+function BackToSavedDispatcher(props: { readonly manual: boolean; readonly onPress: () => void }) {
   const gt = useGT();
   const afterEditorFlush = use(OrchestratorDraftSwitchContext);
   return (
     <Button
-      label={gt`Back to saved dispatcher`}
+      label={props.manual ? gt`Back to manual thread` : gt`Back to saved dispatcher`}
       tone="text"
       size="compact"
       onPress={() => {
@@ -718,161 +807,5 @@ function OrchestratorThreadRow(props: {
       </View>
       <SymbolView name="chevron.right" size={12} tintColorClassName="accent-icon-muted" />
     </Pressable>
-  );
-}
-
-function RoutingThreadPicker(props: {
-  readonly threads: readonly EnvironmentThreadShell[];
-  readonly environmentLabel: (thread: EnvironmentThreadShell) => string | undefined;
-  readonly onClose: () => void;
-  readonly creating: boolean;
-  readonly pendingStage: "create" | "save" | null;
-  readonly createEnvironments: ReadonlySet<EnvironmentIdType>;
-  readonly preferredEnvironment: EnvironmentIdType | null;
-  readonly onNew: () => void;
-  readonly onBack: () => void;
-  readonly onCreate: (project: EnvironmentProject, settings: NewDispatcherSettings) => void;
-  readonly onRetrySelection: () => void;
-  readonly failoverHosts: readonly FailoverHostRow[];
-  readonly onConnectHost: (id: EnvironmentIdType) => void;
-  readonly onOrderChange: (ids: readonly EnvironmentIdType[]) => void;
-  readonly saving: boolean;
-  readonly error: string | null;
-  readonly onSelect: (thread: EnvironmentThreadShell) => void;
-}) {
-  const gt = useGT();
-  const colors = useControlTheme().colors;
-  const [query, setQuery] = useState("");
-  const [showOrder, setShowOrder] = useState(false);
-  const search = query.trim().toLocaleLowerCase();
-  const candidates = props.threads
-    .filter(
-      (thread) =>
-        isOrchestratorConversation(thread) &&
-        thread.source.threadMessagesBlocked !== true &&
-        (search === "" ||
-          [thread.title, props.environmentLabel(thread)].some((value) =>
-            value?.toLocaleLowerCase().includes(search),
-          )),
-    )
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.title.localeCompare(b.title));
-  return (
-    <Modal
-      visible
-      animationType="slide"
-      presentationStyle="pageSheet"
-      backdropColor={colors["--color-screen"]}
-      onRequestClose={props.onClose}
-    >
-      <SafeAreaProvider style={{ flex: 1 }}>
-        <View className="flex-1 bg-screen">
-          <SafeAreaView style={{ flex: 1 }}>
-            <View className="gap-3 px-4 py-3">
-              <View className="flex-row flex-wrap items-center justify-between gap-2">
-                <Text
-                  accessibilityRole="header"
-                  className="text-xl font-t3-semibold text-foreground"
-                >
-                  {props.creating ? gt`Choose project` : gt`Choose dispatcher`}
-                </Text>
-                <View className="flex-row items-center gap-1">
-                  <Button
-                    label={props.creating ? gt`Back` : gt`New Dispatcher`}
-                    size="compact"
-                    onPress={props.creating ? props.onBack : props.onNew}
-                    disabled={props.saving}
-                  />
-                  <Button
-                    label={gt`Close`}
-                    size="compact"
-                    onPress={props.onClose}
-                    disabled={props.saving}
-                  />
-                </View>
-              </View>
-              {!props.creating &&
-              (props.failoverHosts.length > 1 ||
-                props.failoverHosts.some(
-                  ({ readiness }) => readiness !== "ready" && readiness !== "routing",
-                )) ? (
-                <Button
-                  label={showOrder ? gt`Choose dispatcher` : gt`Failover order`}
-                  size="compact"
-                  onPress={() => setShowOrder(!showOrder)}
-                  disabled={props.saving || props.pendingStage !== null}
-                />
-              ) : null}
-              {!props.creating && !showOrder && !props.pendingStage ? (
-                <TextInput
-                  accessibilityLabel={gt`Search threads`}
-                  placeholder={gt`Search threads`}
-                  placeholderTextColor={colors["--color-foreground-muted"]}
-                  value={query}
-                  onChangeText={setQuery}
-                  className="min-h-[44px] rounded-xl bg-grouped-card px-3 text-foreground"
-                />
-              ) : null}
-              {props.error ? <Notice message={props.error} tone="danger" /> : null}
-            </View>
-            {props.pendingStage ? (
-              <View className="px-4">
-                <Button
-                  label={
-                    props.pendingStage === "save"
-                      ? gt`Retry dispatcher selection`
-                      : gt`Retry dispatcher creation`
-                  }
-                  size="compact"
-                  onPress={props.onRetrySelection}
-                  disabled={props.saving}
-                />
-              </View>
-            ) : props.creating ? (
-              <NewDispatcherProjectPicker
-                permitted={props.createEnvironments}
-                preferredEnvironment={props.preferredEnvironment}
-                saving={props.saving}
-                onCreate={props.onCreate}
-              />
-            ) : showOrder ? (
-              <DispatcherFailoverHosts
-                hosts={props.failoverHosts}
-                saving={props.saving}
-                onConnect={props.onConnectHost}
-                onOrderChange={props.onOrderChange}
-              />
-            ) : (
-              // oxlint-disable-next-line t3code/require-registered-list-scroll -- The picker is a standalone page sheet.
-              <LegendList
-                style={{ flex: 1 }}
-                contentContainerStyle={{ paddingHorizontal: 16 }}
-                data={candidates}
-                estimatedItemSize={60}
-                extraData={props.saving}
-                keyExtractor={threadKey}
-                keyboardShouldPersistTaps="handled"
-                renderItem={({ item, index }) => (
-                  <OrchestratorThreadRow
-                    thread={item}
-                    title={item.title}
-                    environmentLabel={props.environmentLabel(item)}
-                    separated={index > 0}
-                    disabled={props.saving}
-                    onPress={() => props.onSelect(item)}
-                  />
-                )}
-                ListEmptyComponent={
-                  <Text className="px-6 py-4 text-foreground-muted">
-                    {search
-                      ? gt`No matching threads.`
-                      : gt`Choose an environment with send access and create a chat.`}
-                  </Text>
-                }
-              />
-            )}
-          </SafeAreaView>
-        </View>
-      </SafeAreaProvider>
-    </Modal>
   );
 }

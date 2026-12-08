@@ -101,6 +101,7 @@ interface RecoveryActions {
   readonly rotationPending?: boolean | undefined;
   readonly rotationBusy?: boolean | undefined;
   readonly onRetryRotation?: (() => void) | undefined;
+  readonly onUseManualThread?: (() => void) | undefined;
   readonly onRotateDispatcher?: ((target: DispatcherRecoveryTarget) => void) | undefined;
   readonly retryDispatcher: () => RetryDispatcher | null;
   readonly onChangeModel: (ref: ScopedThreadRef) => void;
@@ -180,6 +181,7 @@ export function DispatcherFailureRecovery(
         onChangeModel={props.onChangeModel}
         onOpenDispatcher={props.onOpenDispatcher}
         onRotateDispatcher={props.onRotateDispatcher}
+        onUseManualThread={props.onUseManualThread}
         rotationBusy={props.rotationBusy}
         rotationPending={props.rotationPending}
         onRetryRotation={props.onRetryRotation}

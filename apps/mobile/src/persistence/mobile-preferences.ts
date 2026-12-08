@@ -50,6 +50,10 @@ import {
   type DispatcherRecovery,
 } from "../jones/mobileOrchestrator/dispatcherFailure";
 import { readAnswerRecords, type AnswerRecord } from "../jones/mobileOrchestrator/answerNotices";
+import {
+  readManualThreadOverride,
+  type ManualThreadOverride,
+} from "../jones/mobileOrchestrator/manualThreadOverride";
 import * as MobileDatabase from "./mobile-database";
 import * as MobileSecureStorage from "./mobile-secure-storage";
 import { MobileStorageDecodeError, MobileStorageEncodeError } from "./mobile-storage";
@@ -200,6 +204,7 @@ export interface Preferences {
   }>;
   readonly modelPickerFavoritesOnly?: boolean;
   readonly dispatcherFailoverOrder?: DispatcherFailoverOrder;
+  readonly manualThreadOverride?: ManualThreadOverride | undefined;
   readonly mobileOrchestratorTarget?: { readonly environmentId: string; readonly threadId: string };
   readonly mobileOrchestratorReplies?: readonly ClarificationReply[];
   readonly mobileDispatcherRecoveries?: readonly DispatcherRecovery[];
@@ -307,6 +312,7 @@ function sanitizePreferences(parsed: StoredPreferences): Preferences {
     modelFavorites?: Preferences["modelFavorites"];
     modelPickerFavoritesOnly?: boolean;
     dispatcherFailoverOrder?: DispatcherFailoverOrder;
+    manualThreadOverride?: ManualThreadOverride;
     mobileOrchestratorTarget?: Preferences["mobileOrchestratorTarget"];
     mobileOrchestratorReplies?: Preferences["mobileOrchestratorReplies"];
     mobileDispatcherRecoveries?: Preferences["mobileDispatcherRecoveries"];
@@ -508,6 +514,8 @@ function sanitizePreferences(parsed: StoredPreferences): Preferences {
       parsed.failoverEnvironmentIds,
     );
   }
+  const manualThreadOverride = readManualThreadOverride(parsed.manualThreadOverride);
+  if (manualThreadOverride) preferences.manualThreadOverride = manualThreadOverride;
   const orchestratorTarget = parsed.mobileOrchestratorTarget;
   if (
     typeof orchestratorTarget?.environmentId === "string" &&

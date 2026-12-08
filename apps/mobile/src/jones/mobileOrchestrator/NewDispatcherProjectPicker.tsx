@@ -35,6 +35,7 @@ export function NewDispatcherProjectPicker(props: {
   readonly permitted: ReadonlySet<EnvironmentId>;
   readonly preferredEnvironment: EnvironmentId | null;
   readonly saving: boolean;
+  readonly manual?: boolean;
   readonly onCreate: (project: EnvironmentProject, settings: NewDispatcherSettings) => void;
 }) {
   const gt = useGT();
@@ -132,11 +133,13 @@ export function NewDispatcherProjectPicker(props: {
       </ScreenScrollView>
       {project && (!config || !selection) ? (
         <Text className="text-sm text-foreground-muted">
-          {gt`A model must be available before creating a dispatcher.`}
+          {props.manual
+            ? gt`A model must be available before creating a thread.`
+            : gt`A model must be available before creating a dispatcher.`}
         </Text>
       ) : null}
       <Button
-        label={gt`Create dispatcher`}
+        label={props.manual ? gt`Create thread` : gt`Create dispatcher`}
         disabled={props.saving || !project || !config || !selection}
         onPress={() => {
           if (project && config && selection)
