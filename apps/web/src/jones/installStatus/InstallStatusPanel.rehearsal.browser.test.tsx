@@ -259,7 +259,7 @@ async function rehearse(labels: ReadonlyArray<RehearsalLabel>, history?: "vps-di
             if (!condition()) controller.wake();
             return condition();
           },
-          { timeout, interval: 200, message: what },
+          { timeout, interval: 25, message: what },
         )
         .toBe(true);
     },

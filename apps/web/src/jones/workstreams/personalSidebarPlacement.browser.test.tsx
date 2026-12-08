@@ -728,7 +728,7 @@ it("places after A1 without reversing the source row of a continuation in an exc
 });
 
 it("shows a second placement waiting notice after the first expires", async () => {
-  await using _screen = await render(<ToastProvider timeout={1_000} />);
+  await using _screen = await render(<ToastProvider timeout={400} />);
   const notice = page.getByText("Still waiting to confirm the thread position", { exact: true });
   try {
     await act(showPersonalPositionWaiting);
