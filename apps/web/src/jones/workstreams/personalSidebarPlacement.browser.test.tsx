@@ -1375,12 +1375,12 @@ it("still places a pinned thread on a Workstream from its chat title", async () 
   );
 });
 
-it("pins at the top of Unassigned using keys from every Workstream", async () => {
+it("pins at the bottom of Unassigned using keys from every Workstream", async () => {
   await withSidebar(
     {
       threads: [
         makeThread("loose-pin", { pinnedAt: DateTime.makeUnsafe(at), pinOrderKey: "m" }),
-        makeThread("assigned-pin", { pinnedAt: DateTime.makeUnsafe(at), pinOrderKey: "c" }),
+        makeThread("assigned-pin", { pinnedAt: DateTime.makeUnsafe(at), pinOrderKey: "t" }),
         makeThread("to-pin"),
       ],
       assignments: { "assigned-pin": "alpha" },
@@ -1394,18 +1394,18 @@ it("pins at the top of Unassigned using keys from every Workstream", async () =>
       await page.getByRole("menuitem", { name: "Pin thread", exact: true }).click();
       await vi.waitFor(() =>
         expect(pins().map(({ threadId, orderKey }) => [threadId, orderKey])).toEqual([
-          ["to-pin", pinOrderKeyBetween(null, "c")],
+          ["to-pin", pinOrderKeyBetween("t", null)],
         ]),
       );
       await replaySavedOrder();
       await remount();
-      await vi.waitFor(() => expect(rows(null)).toEqual(["to-pin", "loose-pin"]));
+      await vi.waitFor(() => expect(rows(null)).toEqual(["loose-pin", "to-pin"]));
       expect(rows("alpha")).toEqual(["assigned-pin"]);
     },
   );
 });
 
-it("pins above the existing named pins and restores the saved active position on unpin", async () => {
+it("pins below the existing named pins and restores the saved active position on unpin", async () => {
   await withSidebar(
     {
       threads: [
@@ -1427,14 +1427,14 @@ it("pins above the existing named pins and restores the saved active position on
       await page.getByRole("menuitem", { name: "Pin thread", exact: true }).click();
       await vi.waitFor(() =>
         expect(pins().map(({ threadId, orderKey }) => [threadId, orderKey])).toEqual([
-          ["to-pin", pinOrderKeyBetween(null, "m")],
+          ["to-pin", pinOrderKeyBetween("m", null)],
         ]),
       );
       expect(activeWrites()).toEqual([]);
       await replaySavedOrder();
       await remount();
       await vi.waitFor(() =>
-        expect(rows("alpha")).toEqual(["to-pin", "existing-pin", "first", "last"]),
+        expect(rows("alpha")).toEqual(["existing-pin", "to-pin", "first", "last"]),
       );
       await unpinSavedThread("to-pin");
       await remount();

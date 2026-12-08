@@ -10,7 +10,7 @@ import {
   type ThreadMoveDestination,
 } from "@t3tools/client-runtime/state/thread-order";
 import { canSnooze, resolveCustomSnooze } from "@t3tools/client-runtime/state/thread-settled";
-import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
+import { bottomOfPinnedRunOrderKey } from "@t3tools/client-runtime/state/thread-sort";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -455,14 +455,13 @@ export async function pinThread(input: Thread, restoreOrderKey?: string | null) 
     return false;
   }
   impactHaptic();
-  let firstKey: string | null = null;
+  const pinnedKeys: Array<string | null | undefined> = [];
   for (const shell of appAtomRegistry.get(environmentThreadShells.threadShellsAtom)) {
-    if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
-    if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
+    if (shell.pinnedAt != null) pinnedKeys.push(shell.pinOrderKey);
   }
   const orderKey =
     restoreOrderKey === undefined
-      ? (pinOrderKeyBetween(null, firstKey) ?? undefined)
+      ? (bottomOfPinnedRunOrderKey(pinnedKeys) ?? undefined)
       : (restoreOrderKey ?? undefined);
   const key = threadKey(thread);
   // Pinning clears snooze, so older Settled or Snoozed undos would fight this pin.

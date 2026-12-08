@@ -38,7 +38,7 @@ export function invalidate(kind: string, threadKey: string) {
 export type ThreadUndoStep =
   | { readonly action: "unsettle"; readonly restoreUnsettledAt?: string | null }
   | { readonly action: "unsnooze" }
-  /** `orderKey: null` restores a pin saved without a manual order; omitted pins at the top. */
+  /** `orderKey: null` restores a pin saved without a manual order; omitted pins at the bottom. */
   | { readonly action: "pin"; readonly orderKey?: string | null }
   | { readonly action: "reorderActive"; readonly orderKey: string }
   | { readonly action: "snooze"; readonly snoozedUntil: string };
