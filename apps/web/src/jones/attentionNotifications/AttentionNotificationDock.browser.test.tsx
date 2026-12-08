@@ -96,7 +96,7 @@ function holdEntry(): AttentionEntry {
 /** Each test builds its dock first, which also starts it from clean spies. */
 function dock(overrides: Partial<Parameters<typeof AttentionNotificationDock>[0]> = {}) {
   focusWorkstream.mockClear();
-  openPullRequest.mockClear();
+  openPullRequest.mockReset();
   return (
     <AttentionNotificationDock
       entries={[inputEntry("a"), inputEntry("b")]}
@@ -148,6 +148,24 @@ it("shows the linked pull request apart from the title and opens it", async () =
   await badge.click();
   expect(openPullRequest).toHaveBeenCalledOnce();
   expect(openPullRequest.mock.calls[0]![1]).toBe(pullRequest.url);
+});
+
+it("opens the thread after opening its pull request in the right panel, and not otherwise", async () => {
+  const onOpenThread = vi.fn();
+  await using screen = await render(dock({ onOpenThread }));
+  const badge = screen.getByRole("button", { name: "Open pull request #42" });
+
+  openPullRequest.mockReturnValue(true);
+  await badge.click();
+  expect(onOpenThread).toHaveBeenCalledOnce();
+  expect(onOpenThread).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-a" }));
+
+  // An external, modified or middle click, or in-app opening turned off: the thread stays put.
+  onOpenThread.mockClear();
+  openPullRequest.mockReturnValue(false);
+  await badge.click();
+  expect(openPullRequest).toHaveBeenCalledTimes(2);
+  expect(onOpenThread).not.toHaveBeenCalled();
 });
 
 it("omits the pull request badge when the thread has none", async () => {
@@ -205,13 +223,62 @@ it("minimizes to one row with the waiting count and expands again", async () => 
   expect(bar.textContent).toContain("Dispatcher");
   expect(bar.textContent).toContain("#42");
   expect(screen.container.querySelector('[data-slot="attention-waiting-count"]')?.textContent).toBe(
-    "2 waiting",
+    "1 waiting",
   );
   expect(screen.container.querySelector('[data-testid="input-body"]')).toBeNull();
 
   await screen.getByRole("button", { name: "Expand" }).click();
   await expect.element(screen.getByTestId("input-body")).toBeVisible();
   expect(screen.container.querySelector('[data-slot="attention-minimized"]')).toBeNull();
+});
+
+it("counts only the other waiting requests in the minimized bar, and omits the count when none wait", async () => {
+  const count = (screen: Screen) =>
+    screen.container.querySelector('[data-slot="attention-waiting-count"]');
+  await using screen = await render(dock({ entries: [inputEntry("a")] }));
+  await screen.getByRole("button", { name: "Minimize" }).click();
+  expect(screen.container.querySelector('[data-slot="attention-minimized"]')).not.toBeNull();
+  expect(count(screen)).toBeNull();
+
+  await screen.rerender(dock({ entries: [inputEntry("a"), inputEntry("b")] }));
+  expect(count(screen)?.textContent).toBe("1 waiting");
+
+  await screen.rerender(dock({ entries: [inputEntry("a"), inputEntry("b"), inputEntry("c")] }));
+  expect(count(screen)?.textContent).toBe("2 waiting");
+
+  await screen.rerender(dock({ entries: [inputEntry("a")] }));
+  expect(count(screen)).toBeNull();
+});
+
+it("keeps the thread title, workstream and pull request clickable while minimized", async () => {
+  const onOpenThread = vi.fn();
+  await using screen = await render(dock({ onOpenThread }));
+  await screen.getByRole("button", { name: "Minimize" }).click();
+  const bar = screen.container.querySelector('[data-slot="attention-minimized"]')!;
+  expect(bar).not.toBeNull();
+
+  await titleButton(screen).click();
+  expect(onOpenThread).toHaveBeenCalledOnce();
+  expect(onOpenThread).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-a" }));
+
+  await screen.getByRole("button", { name: "Focus workstream Dispatcher in sidebar" }).click();
+  expect(focusWorkstream).toHaveBeenCalledWith("ws-1");
+  expect(onOpenThread).toHaveBeenCalledOnce();
+
+  // The pull request opens in the thread's right panel, so the thread opens with it.
+  onOpenThread.mockClear();
+  openPullRequest.mockReturnValue(true);
+  await screen.getByRole("button", { name: "Open pull request #42" }).click();
+  expect(openPullRequest).toHaveBeenCalledOnce();
+  expect(openPullRequest.mock.calls[0]![1]).toBe(pullRequest.url);
+  expect(onOpenThread).toHaveBeenCalledOnce();
+  expect(onOpenThread).toHaveBeenCalledWith(expect.objectContaining({ requestId: "request-a" }));
+
+  onOpenThread.mockClear();
+  openPullRequest.mockReturnValue(false);
+  await screen.getByRole("button", { name: "Open pull request #42" }).click();
+  expect(openPullRequest).toHaveBeenCalledTimes(2);
+  expect(onOpenThread).not.toHaveBeenCalled();
 });
 
 it("lists every waiting request in the queue bar with a counter, and switches on click", async () => {
@@ -301,8 +368,9 @@ it("keeps a minimized stack minimized when another request arrives", async () =>
   await using screen = await render(dock({ entries: [inputEntry("a")] }));
   await screen.getByRole("button", { name: "Minimize" }).click();
   await screen.rerender(dock({ entries: [inputEntry("a"), inputEntry("b")] }));
+  expect(screen.container.querySelector('[data-slot="attention-minimized"]')).not.toBeNull();
   expect(screen.container.querySelector('[data-slot="attention-waiting-count"]')?.textContent).toBe(
-    "2 waiting",
+    "1 waiting",
   );
 });
 

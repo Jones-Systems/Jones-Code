@@ -103,12 +103,56 @@ function WorkstreamButton({
   );
 }
 
+/**
+ * The thread's title: a button that opens the thread when the request belongs to one, plain text
+ * when it does not. Shared by the expanded header and the minimized bar.
+ */
+function ThreadTitle({
+  entry,
+  title,
+  onOpenThread,
+}: {
+  entry: AttentionEntry;
+  title: string;
+  onOpenThread: () => void;
+}) {
+  const gt = useGT();
+  if (entry.threadId === null) {
+    return <span className="min-w-0 truncate text-sm font-medium">{title}</span>;
+  }
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            data-slot="attention-thread-title"
+            className="min-w-0 truncate text-start text-sm font-medium outline-none hover:underline focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            onClick={onOpenThread}
+          />
+        }
+      >
+        {title}
+      </TooltipTrigger>
+      <TooltipPopup>{gt`Open ${{ title }}`}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+/**
+ * The linked pull request. Attention cards often belong to a background thread, and the pull
+ * request opens in that thread's right panel, so a click that opens it there also opens the thread;
+ * otherwise the panel would change out of sight. An external, modified or middle click leaves the
+ * current thread alone.
+ */
 function PullRequestBadge({
   pullRequest,
   threadRef,
+  onOpenThread,
 }: {
   pullRequest: NonNullable<ReturnType<typeof useAttentionIdentity>["pullRequest"]>;
   threadRef: ReturnType<typeof useAttentionIdentity>["threadRef"];
+  onOpenThread: () => void;
 }) {
   const gt = useGT();
   const openPullRequest = useOpenPrLink(threadRef ?? undefined);
@@ -123,7 +167,12 @@ function PullRequestBadge({
             aria-label={label}
             className="flex shrink-0 items-center gap-1 rounded-full border border-border/70 px-1.5 py-0.5 text-2xs font-medium text-muted-foreground tabular-nums outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
             onClick={(event: MouseEvent<HTMLButtonElement>) => {
-              openPullRequest(event, pullRequest.url, threadRef ?? undefined);
+              const openedInRightPanel = openPullRequest(
+                event,
+                pullRequest.url,
+                threadRef ?? undefined,
+              );
+              if (openedInRightPanel && threadRef !== null) onOpenThread();
             }}
           />
         }
@@ -207,29 +256,17 @@ export function AttentionRequestHeader({
     >
       <ProjectIcon project={project} className="mt-0.5" />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        {entry.threadId === null ? (
-          <span className="truncate text-sm font-medium">{title}</span>
-        ) : (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  data-slot="attention-thread-title"
-                  className="min-w-0 truncate text-start text-sm font-medium outline-none hover:underline focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                  onClick={onOpenThread}
-                />
-              }
-            >
-              {title}
-            </TooltipTrigger>
-            <TooltipPopup>{gt`Open ${{ title }}`}</TooltipPopup>
-          </Tooltip>
-        )}
+        <ThreadTitle entry={entry} title={title} onOpenThread={onOpenThread} />
         {workstream ? <WorkstreamButton workstream={workstream} /> : null}
       </div>
       {extra}
-      {pullRequest ? <PullRequestBadge pullRequest={pullRequest} threadRef={threadRef} /> : null}
+      {pullRequest ? (
+        <PullRequestBadge
+          pullRequest={pullRequest}
+          threadRef={threadRef}
+          onOpenThread={onOpenThread}
+        />
+      ) : null}
       <span aria-hidden className="mt-1 h-4 w-px shrink-0 bg-border/70" />
       <div className="flex shrink-0 items-center gap-0.5">
         {onTogglePopout ? (
@@ -257,15 +294,21 @@ export function AttentionRequestHeader({
   );
 }
 
-/** The collapsed card: one row with the active request's identity, how many wait, and expand on the right. */
+/**
+ * The collapsed card: one row with the active request's identity (thread title, Workstream and
+ * pull request, all clickable), how many more wait, and expand on the right. The count leaves out
+ * the request shown here and is absent when nothing else waits.
+ */
 export function AttentionMinimizedBar({
   entry,
-  waitingCount,
+  additionalWaitingCount,
   onExpand,
+  onOpenThread,
 }: {
   entry: AttentionEntry;
-  waitingCount: number;
+  additionalWaitingCount: number;
   onExpand: () => void;
+  onOpenThread: () => void;
 }) {
   const gt = useGT();
   const { threadRef, project, workstream, pullRequest, title } = useAttentionIdentity(entry);
@@ -275,18 +318,26 @@ export function AttentionMinimizedBar({
       className="flex min-w-0 items-center gap-2 rounded-2xl border border-border/70 bg-card px-3 py-1.5 shadow-lg/10"
     >
       <ProjectIcon project={project} />
-      <span className="min-w-0 truncate text-sm font-medium">{title}</span>
+      <ThreadTitle entry={entry} title={title} onOpenThread={onOpenThread} />
       {workstream ? <WorkstreamButton workstream={workstream} className="shrink" /> : null}
       <span className="ms-auto flex shrink-0 items-center gap-2">
-        {pullRequest ? <PullRequestBadge pullRequest={pullRequest} threadRef={threadRef} /> : null}
-        <span
-          data-slot="attention-waiting-count"
-          className="rounded-full bg-secondary px-2 py-0.5 text-2xs font-medium text-secondary-foreground tabular-nums"
-        >
-          <T>
-            <Var>{waitingCount}</Var> waiting
-          </T>
-        </span>
+        {pullRequest ? (
+          <PullRequestBadge
+            pullRequest={pullRequest}
+            threadRef={threadRef}
+            onOpenThread={onOpenThread}
+          />
+        ) : null}
+        {additionalWaitingCount > 0 ? (
+          <span
+            data-slot="attention-waiting-count"
+            className="rounded-full bg-secondary px-2 py-0.5 text-2xs font-medium text-secondary-foreground tabular-nums"
+          >
+            <T>
+              <Var>{additionalWaitingCount}</Var> waiting
+            </T>
+          </span>
+        ) : null}
         <HeaderIconButton slot="attention-expand" label={gt`Expand`} onClick={onExpand}>
           <ChevronUpIcon />
         </HeaderIconButton>
