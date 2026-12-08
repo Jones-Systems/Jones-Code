@@ -289,6 +289,10 @@ function button(label: string) {
   return result;
 }
 const notices = () => document.querySelectorAll('[data-slot="toast-close"]');
+const toastTitles = (text: string) =>
+  [...document.querySelectorAll<HTMLElement>('[data-slot="toast-title"]')].filter(
+    (node) => node.textContent === text,
+  );
 
 async function setupTest(): Promise<AsyncDisposable> {
   let initialized = false;
@@ -956,6 +960,59 @@ describe("persistent settlement notification", () => {
     await expect.poll(() => add.mock.calls.length).toBe(2);
     expect(state.controller!.getSnapshot().visible).toHaveLength(1);
     expect(button("Thread a")).toBeTruthy();
+  });
+
+  it("keeps the notice visible while toasts for threads not on screen fill the stack", async () => {
+    await using _fixture = await setupTest();
+    await render();
+    try {
+      await act(async () => {
+        for (const id of ["x", "y", "z"]) {
+          toastManager.add({
+            type: "error",
+            title: `Push failed in ${id}`,
+            timeout: 0,
+            data: { threadRef: { environmentId: env, threadId: ThreadId.make(id) } },
+          });
+        }
+      });
+      expect(document.body.textContent).not.toContain("Push failed");
+      const [title] = toastTitles("Thread settled");
+      expect(title).toBeTruthy();
+      expect(title!.closest("[data-limited]")).toBeNull();
+    } finally {
+      await act(async () => toastManager.close());
+    }
+  });
+
+  it("raises a notice hidden behind newer toasts when another thread settles", async () => {
+    await using _fixture = await setupTest();
+    await render();
+    try {
+      await act(async () => {
+        for (const id of ["x", "y", "z"]) {
+          toastManager.add({ type: "info", title: `Notice ${id}`, timeout: 0 });
+        }
+      });
+      expect(toastTitles("Thread settled")[0]!.closest("[data-limited]")).not.toBeNull();
+      await publish([entry("b")]);
+      await expect
+        .poll(() => toastTitles("2 threads settled").map((node) => node.closest("[data-limited]")))
+        .toEqual([null]);
+      await expect.poll(() => toastTitles("Thread settled")).toHaveLength(0);
+      expect(state.controller!.getSnapshot().visible.map((value) => value.threadId)).toEqual([
+        "b",
+        "a",
+      ]);
+      // Raising the notice is not a dismissal, so nothing is acknowledged.
+      await act(async () => {
+        await state.controller!.flush();
+      });
+      const other = createLocalStorageSettlementStore(() => storage, events as unknown as Window);
+      expect(JSON.parse((await other.loadInbox())!).acknowledged).toEqual([]);
+    } finally {
+      await act(async () => toastManager.close());
+    }
   });
 
   it("mirrors another tab's acknowledgement and restores undismissed entries after remount", async () => {

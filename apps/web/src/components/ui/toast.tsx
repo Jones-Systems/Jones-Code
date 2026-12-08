@@ -35,6 +35,10 @@ import {
 } from "./toast.logic";
 import { useThreadRouteTarget } from "~/hooks/useThreadRouteTarget";
 import { SharedTooltipTrigger } from "./shared-tooltip";
+import {
+  RENDERED_TOAST_LIMIT,
+  useRenderedToastLimit,
+} from "~/jones/settlementNotifications/renderedToastLimit";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "./tooltip";
 
 export type ThreadToastData = {
@@ -605,22 +609,29 @@ const consumeToastEscape: NonNullable<Toast.Root.Props["onKeyDown"]> = (event) =
   event.nativeEvent.stopPropagation();
 };
 
-function ToastProvider({ children, position = "top-right", ...props }: ToastProviderProps) {
+function ToastProvider({
+  children,
+  position = "top-right",
+  limit = RENDERED_TOAST_LIMIT,
+  ...props
+}: ToastProviderProps) {
   return (
-    <Toast.Provider toastManager={toastManager} {...props}>
+    <Toast.Provider toastManager={toastManager} limit={limit} {...props}>
       {children}
-      <Toasts position={position} />
+      <Toasts position={position} limit={limit} />
     </Toast.Provider>
   );
 }
 
-function Toasts({ position }: { position: ToastPosition }) {
+function Toasts({ position, limit }: { position: ToastPosition; limit: number }) {
   const { toasts } = Toast.useToastManager<ThreadToastData>();
   const activeThreadRef = useActiveThreadRefFromRoute();
   const gt = useGT();
   const isTop = position.startsWith("top");
-  const visibleToasts = toasts.filter((toast) =>
-    shouldRenderThreadScopedToast(toast.data, activeThreadRef),
+  // Jones: apply the stack limit to rendered toasts, not ones scoped to other threads.
+  const visibleToasts = useRenderedToastLimit(
+    toasts.filter((toast) => shouldRenderThreadScopedToast(toast.data, activeThreadRef)),
+    limit,
   );
   const visibleToastLayout = buildVisibleToastLayout(visibleToasts);
 

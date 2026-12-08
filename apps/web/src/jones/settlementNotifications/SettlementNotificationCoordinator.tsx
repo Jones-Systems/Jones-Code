@@ -10,6 +10,7 @@ import { environmentShell } from "../../state/shell";
 import { threadFamilies } from "../../state/threads";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { getSettlementNotificationController } from "./controller";
+import { isRenderedToastLimited } from "./renderedToastLimit";
 import { SettlementNotificationToastContent } from "./SettlementNotificationToastContent";
 
 type Controller = ReturnType<typeof getSettlementNotificationController>;
@@ -26,6 +27,8 @@ export function SettlementNotificationCoordinator() {
   const toastId = useRef<string | null>(null);
   const generation = useRef(0);
   const collapsedIds = useRef(new Set<string>());
+  // Entries the current toast already lists; a new one is an arrival the user has not been shown.
+  const listedIds = useRef<ReadonlySet<string>>(new Set());
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the settlement controller subscription and close its toast when the mounted coordinator retires.
   useEffect(() => {
@@ -41,10 +44,21 @@ export function SettlementNotificationCoordinator() {
       if (visible.length === 0) {
         const id = toastId.current;
         toastId.current = null;
+        listedIds.current = new Set();
         if (id !== null) toastManager.close(id);
         return;
       }
       const shownIds = visible.map((entry) => entry.id);
+      const arrived = shownIds.some((id) => !listedIds.current.has(id));
+      listedIds.current = new Set(shownIds);
+      const buried = toastId.current;
+      if (buried !== null && arrived && isRenderedToastLimited(buried)) {
+        // An update keeps the toast behind the newer ones hiding it, so a new settlement would
+        // wait there until they close. Raise it as a new toast; a programmatic close is not a
+        // dismissal and acknowledges nothing.
+        toastId.current = null;
+        toastManager.close(buried);
+      }
       const content = (
         <SettlementNotificationToastContent
           entries={visible}
