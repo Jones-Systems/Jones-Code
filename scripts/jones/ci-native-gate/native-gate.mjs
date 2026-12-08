@@ -312,7 +312,6 @@ export function decide({ profile: name, workflowText, paths, read }) {
   return { macos: false, reasons: ignored.length ? ignored : ["no macOS input changed"] };
 }
 
-
 function run(command, args, options = {}) {
   return NodeChildProcess.execFileSync(command, args, {
     encoding: "utf8",
