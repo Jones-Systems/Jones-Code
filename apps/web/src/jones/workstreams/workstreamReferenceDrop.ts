@@ -8,10 +8,12 @@ export const workstreamDragType = "application/x-jones-workstream";
 const overAttribute = "data-workstream-reference-over";
 const assignTargetAttribute = "data-workstream-assign-drop-target";
 const assignOverAttribute = "data-workstream-assign-over";
-const ASSIGN_HORIZONTAL_EXPAND_RATIO = 0.5;
-const ASSIGN_HORIZONTAL_MIN_EXPAND_PX = 48;
-const ASSIGN_BOTTOM_EXPAND_RATIO = 1.5;
-const ASSIGN_BOTTOM_MIN_EXPAND_PX = 48;
+const assignTargetSelector = `[${assignTargetAttribute}]`;
+const chatColumnSelector = "[data-chat-column]";
+const rightActionSelector =
+  '[data-chat-composer-actions="right"] :is(button, a[href], input, select, textarea, [role="button"], [role="combobox"], [tabindex])';
+
+type AssignDropMode = "footer" | "inline";
 
 export interface WorkstreamReference {
   readonly id: string;
@@ -30,27 +32,42 @@ let over: HTMLElement | null = null;
 let assignOver: HTMLElement | null = null;
 
 /**
- * Forgiving drop zone around the new-thread Workstream picker.
- * Expands left, right, and downward so drops near the picker still assign the thread's
- * workstream, while keeping the top edge flush so drops in the composer above continue
- * inserting a workstream reference into the draft.
+ * Keep the top edge flush so Workstream drops in the composer text still insert references.
  */
 function isPointInWorkstreamAssignZone(
-  rect: Pick<DOMRectReadOnly, "left" | "right" | "top" | "bottom" | "width" | "height">,
+  target: HTMLElement,
   point: { readonly x: number; readonly y: number },
 ): boolean {
+  const rect = target.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return false;
-  const horizontalPad = Math.max(
-    rect.width * ASSIGN_HORIZONTAL_EXPAND_RATIO,
-    ASSIGN_HORIZONTAL_MIN_EXPAND_PX,
-  );
-  const bottomPad = Math.max(rect.height * ASSIGN_BOTTOM_EXPAND_RATIO, ASSIGN_BOTTOM_MIN_EXPAND_PX);
-  return (
-    point.x >= rect.left - horizontalPad &&
-    point.x <= rect.right + horizontalPad &&
-    point.y >= rect.top &&
-    point.y <= rect.bottom + bottomPad
-  );
+  const bottomPad = Math.max(rect.height * 1.5, 48);
+  if (point.y < rect.top || point.y > rect.bottom + bottomPad) return false;
+
+  const inline = target.getAttribute(assignTargetAttribute) === "inline";
+  const horizontalPad = Math.max(rect.width * 0.5, 48);
+  const card = inline ? target.closest('[data-slot="composer-host"], form') : null;
+  const leftBound = card
+    ? Math.min(rect.left, card.getBoundingClientRect().left)
+    : rect.left - horizontalPad;
+  const rightPad = inline ? Math.max(rect.width * 0.25, 24) : horizontalPad;
+  if (point.x < leftBound || point.x > rect.right + rightPad) return false;
+
+  if (inline && point.x >= rect.right) {
+    const footer = target.closest("[data-chat-composer-footer]");
+    for (const control of footer?.querySelectorAll(rightActionSelector) ?? []) {
+      const { left, width, height } = control.getBoundingClientRect();
+      if (
+        left >= rect.right &&
+        left <= point.x &&
+        width > 0 &&
+        height > 0 &&
+        getComputedStyle(control).visibility === "visible"
+      ) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function hasPointerCoordinates(event: DragEvent<HTMLElement>): boolean {
@@ -62,14 +79,17 @@ function resolveForgivingAssignTarget(
   event: DragEvent<HTMLElement>,
 ): HTMLElement | null {
   if (!hasPointerCoordinates(event)) return null;
-  const target = column.querySelector<HTMLElement>(`[${assignTargetAttribute}]`);
-  if (!target) return null;
-  return isPointInWorkstreamAssignZone(target.getBoundingClientRect(), {
-    x: event.clientX,
-    y: event.clientY,
-  })
-    ? target
-    : null;
+  const point = { x: event.clientX, y: event.clientY };
+  for (const target of column.querySelectorAll<HTMLElement>(assignTargetSelector)) {
+    if (
+      target.closest(chatColumnSelector) === column &&
+      assignCallbacksByElement.has(target) &&
+      isPointInWorkstreamAssignZone(target, point)
+    ) {
+      return target;
+    }
+  }
+  return null;
 }
 
 function handleAssignDragOver(
@@ -140,8 +160,14 @@ export function startWorkstreamReferenceDrag(
   activeDrag = { source: event.currentTarget, id, reference };
 }
 
-function isInsideAssignTarget(target: EventTarget | null) {
-  return target instanceof Element && target.closest(`[${assignTargetAttribute}]`) !== null;
+function resolveAssignTarget(event: DragEvent<HTMLDivElement>): HTMLElement | null {
+  const target =
+    event.target instanceof Element
+      ? event.target.closest<HTMLElement>(assignTargetSelector)
+      : null;
+  return target && target.closest(chatColumnSelector) === event.currentTarget
+    ? target
+    : resolveForgivingAssignTarget(event.currentTarget, event);
 }
 
 export function workstreamReferenceDropHandlers(insert: (reference: WorkstreamReference) => void) {
@@ -149,18 +175,14 @@ export function workstreamReferenceDropHandlers(insert: (reference: WorkstreamRe
     activeDrag?.source.isConnected &&
     event.dataTransfer.types.includes(workstreamDragType) &&
     event.target instanceof Element &&
-    event.target.closest("[data-chat-column]") === event.currentTarget;
+    event.target.closest(chatColumnSelector) === event.currentTarget;
 
   return {
     onDragOverCapture(event: DragEvent<HTMLDivElement>) {
       if (!accepts(event)) return;
-      if (isInsideAssignTarget(event.target)) {
-        setOver(null);
-        return;
-      }
-      const forgivingTarget = resolveForgivingAssignTarget(event.currentTarget, event);
-      if (forgivingTarget !== null) {
-        handleAssignDragOver(forgivingTarget, assignCallbacksByElement.get(forgivingTarget), event);
+      const assignTarget = resolveAssignTarget(event);
+      if (assignTarget !== null) {
+        handleAssignDragOver(assignTarget, assignCallbacksByElement.get(assignTarget), event);
         return;
       }
       setAssignOver(null);
@@ -185,13 +207,9 @@ export function workstreamReferenceDropHandlers(insert: (reference: WorkstreamRe
     },
     onDropCapture(event: DragEvent<HTMLDivElement>) {
       if (!accepts(event) || !activeDrag) return;
-      if (isInsideAssignTarget(event.target)) {
-        setOver(null);
-        return;
-      }
-      const forgivingTarget = resolveForgivingAssignTarget(event.currentTarget, event);
-      if (forgivingTarget !== null) {
-        handleAssignDrop(assignCallbacksByElement.get(forgivingTarget), event);
+      const assignTarget = resolveAssignTarget(event);
+      if (assignTarget !== null) {
+        handleAssignDrop(assignCallbacksByElement.get(assignTarget), event);
         return;
       }
       if (event.dataTransfer.getData(workstreamDragType) !== activeDrag.id) return;
@@ -205,15 +223,13 @@ export function workstreamReferenceDropHandlers(insert: (reference: WorkstreamRe
 }
 
 export function workstreamAssignDropHandlers({
+  mode = "footer",
   canDrop,
   assign,
-}: {
-  canDrop: (reference: WorkstreamReference) => boolean;
-  assign: (reference: WorkstreamReference) => void;
-}) {
+}: WorkstreamAssignDropCallbacks & { mode?: AssignDropMode }) {
   const callbacks: WorkstreamAssignDropCallbacks = { canDrop, assign };
   return {
-    [assignTargetAttribute]: "",
+    [assignTargetAttribute]: mode,
     ref(element: HTMLElement | null) {
       if (element === null) return;
       assignCallbacksByElement.set(element, callbacks);
@@ -231,7 +247,7 @@ export function workstreamAssignDropHandlers({
       if (event.relatedTarget instanceof Node && assignOver.contains(event.relatedTarget)) return;
       if (
         hasPointerCoordinates(event) &&
-        isPointInWorkstreamAssignZone(event.currentTarget.getBoundingClientRect(), {
+        isPointInWorkstreamAssignZone(event.currentTarget, {
           x: event.clientX,
           y: event.clientY,
         })

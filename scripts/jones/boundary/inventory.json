@@ -1772,6 +1772,7 @@
     "apps/web/src/components/WorkspacePageHeader.tsx": "hook",
     "apps/web/src/components/auth/ConnectAgentSurface.tsx": "accepted-shared",
     "apps/web/src/components/chat/ChatComposer.tsx": "accepted-shared",
+    "apps/web/src/components/chat/ComposerAttachmentStrip.tsx": "accepted-shared",
     "apps/web/src/components/chat/ChatHeader.tsx": "accepted-shared",
     "apps/web/src/components/chat/ThreadContextDragGhost.tsx": "accepted-shared",
     "apps/web/src/components/chat/threadContextDrag.ts": "accepted-shared",

@@ -23918,5 +23918,16 @@
   "271bde6b40ee0633": [["stage"], " stage"],
   "3a4ce6b6f18250b7": ["Technical details for ", ["device"], " ", ["stage"], " stage"],
   "667be825b872299d": "Stage",
-  "bce990591545dddc": "Not started"
+  "bce990591545dddc": "Not started",
+  "88c08d175e06ebbf": "Estilo do Workstream no editor",
+  "0b198e497300b26c": "Pílula (padrão)",
+  "3a7a75d316c6e712": "Simples",
+  "c7421435e7d4c6cd": "Mostre o controle de Workstream das conversas principais ao lado de Anexar como uma pílula ou um botão simples.",
+  "c688ddf9d536548e": "Restaurar o estilo padrão do Workstream no editor",
+  "2ef4bef9d8343ba7": "Workstream para a nova conversa",
+  "436778ceb3da5e3d": "Workstream para a conversa",
+  "cc186907ca69ee1c": "Workstream",
+  "29f0307625286219": "Workstream indisponível",
+  "254be81ff6dd7759": ["Workstream: ", ["label"]],
+  "db4ef36b4d1a24fd": "Sem Workstream"
 }

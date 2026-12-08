@@ -22914,5 +22914,16 @@
   "271bde6b40ee0633": [["stage"], " stage"],
   "3a4ce6b6f18250b7": ["Technical details for ", ["device"], " ", ["stage"], " stage"],
   "667be825b872299d": "Stage",
-  "bce990591545dddc": "Not started"
+  "bce990591545dddc": "Not started",
+  "88c08d175e06ebbf": "入力欄の Workstream スタイル",
+  "0b198e497300b26c": "ピル（既定）",
+  "3a7a75d316c6e712": "シンプル",
+  "c7421435e7d4c6cd": "メインスレッドの Workstream コントロールを、添付ボタンの隣にピルまたはシンプルなボタンとして表示します。",
+  "c688ddf9d536548e": "入力欄の Workstream スタイルを既定に戻す",
+  "2ef4bef9d8343ba7": "新規スレッドの Workstream",
+  "436778ceb3da5e3d": "スレッドの Workstream",
+  "cc186907ca69ee1c": "Workstream",
+  "29f0307625286219": "利用できない Workstream",
+  "254be81ff6dd7759": ["Workstream: ", ["label"]],
+  "db4ef36b4d1a24fd": "Workstream なし"
 }

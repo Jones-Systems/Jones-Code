@@ -22766,5 +22766,16 @@
   "271bde6b40ee0633": [["stage"], " stage"],
   "3a4ce6b6f18250b7": ["Technical details for ", ["device"], " ", ["stage"], " stage"],
   "667be825b872299d": "Stage",
-  "bce990591545dddc": "Not started"
+  "bce990591545dddc": "Not started",
+  "88c08d175e06ebbf": "작성창 Workstream 스타일",
+  "0b198e497300b26c": "알약형(기본값)",
+  "3a7a75d316c6e712": "기본 버튼",
+  "c7421435e7d4c6cd": "메인 스레드의 Workstream 컨트롤을 첨부 버튼 옆에 알약형 또는 기본 버튼으로 표시합니다.",
+  "c688ddf9d536548e": "작성창 Workstream 스타일을 기본값으로 재설정",
+  "2ef4bef9d8343ba7": "새 스레드의 Workstream",
+  "436778ceb3da5e3d": "스레드의 Workstream",
+  "cc186907ca69ee1c": "Workstream",
+  "29f0307625286219": "사용할 수 없는 Workstream",
+  "254be81ff6dd7759": ["Workstream: ", ["label"]],
+  "db4ef36b4d1a24fd": "Workstream 없음"
 }

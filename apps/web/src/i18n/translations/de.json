@@ -23958,5 +23958,16 @@
   "271bde6b40ee0633": [["stage"], " stage"],
   "3a4ce6b6f18250b7": ["Technical details for ", ["device"], " ", ["stage"], " stage"],
   "667be825b872299d": "Stage",
-  "bce990591545dddc": "Not started"
+  "bce990591545dddc": "Not started",
+  "88c08d175e06ebbf": "Workstream-Stil im Editor",
+  "0b198e497300b26c": "Pill (Standard)",
+  "3a7a75d316c6e712": "Schlicht",
+  "c7421435e7d4c6cd": "Zeige das Workstream-Steuerelement für Hauptthreads neben „Anhängen“ als Pill oder schlichte Schaltfläche an.",
+  "c688ddf9d536548e": "Workstream-Stil im Editor zurücksetzen",
+  "2ef4bef9d8343ba7": "Workstream für neuen Thread",
+  "436778ceb3da5e3d": "Workstream für Thread",
+  "cc186907ca69ee1c": "Workstream",
+  "29f0307625286219": "Nicht verfügbarer Workstream",
+  "254be81ff6dd7759": ["Workstream: ", ["label"]],
+  "db4ef36b4d1a24fd": "Kein Workstream"
 }
