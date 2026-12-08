@@ -5,7 +5,6 @@ const LINUX_GATES = {
   test_desktop: "test_desktop",
   test_mobile: "test_mobile",
   test_client_runtime: "test_client_runtime",
-  server_weights: "test_server",
   test_server: "test_server",
   "transfer-report": "test_server",
   server_timings: "test_server",

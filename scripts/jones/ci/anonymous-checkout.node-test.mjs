@@ -36,9 +36,9 @@ for (const workflow of workflowNames) {
   }
 }
 
-NodeTest.test("all 23 bootstraps preserve merge/head, depth, history and sparse selection", () => {
-  NodeAssert.equal(steps.length, 23);
-  const expectedDepths = [2, 0, ...Array(15).fill(1), 0, 0, 0, 0, 1, 1];
+NodeTest.test("all 22 bootstraps preserve merge/head, depth, history and sparse selection", () => {
+  NodeAssert.equal(steps.length, 22);
+  const expectedDepths = [2, 0, ...Array(14).fill(1), 0, 0, 0, 0, 1, 1];
   for (const [index, item] of steps.entries()) {
     NodeAssert.equal(item.run, script);
     NodeAssert.match(item.step, /shell: bash/);
@@ -46,15 +46,15 @@ NodeTest.test("all 23 bootstraps preserve merge/head, depth, history and sparse 
     NodeAssert.match(item.step, new RegExp(`JONES_CHECKOUT_DEPTH: "${expectedDepths[index]}"`));
     NodeAssert.ok(
       item.step.includes(
-        `JONES_CHECKOUT_SHA: ${index === 20 || index === 22 ? "${{ github.event.pull_request.head.sha || github.sha }}" : "${{ github.sha }}"}`,
+        `JONES_CHECKOUT_SHA: ${index === 19 || index === 21 ? "${{ github.event.pull_request.head.sha || github.sha }}" : "${{ github.sha }}"}`,
       ),
     );
-    if (index === 9 || index === 11) {
+    if (index === 10) {
       NodeAssert.match(
         item.step,
         /JONES_CHECKOUT_SPARSE: \|\n            \/package.json\n            \/scripts\/jones\/server-shard-weights\//,
       );
-    } else if (index === 16) {
+    } else if (index === 15) {
       NodeAssert.match(item.step, /JONES_CHECKOUT_CONE: "true"/);
       NodeAssert.match(item.step, /JONES_CHECKOUT_SPARSE: \|\n            scripts\/jones\/ci/);
     } else {
@@ -66,7 +66,7 @@ NodeTest.test("all 23 bootstraps preserve merge/head, depth, history and sparse 
     }
   }
   for (const [workflow, count] of [
-    ["ci", 17],
+    ["ci", 16],
     ["jones-update-qualification", 4],
     ["native-enrollment-candidate", 1],
     ["jones-thread-monitor-native", 1],
