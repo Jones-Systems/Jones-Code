@@ -11,11 +11,11 @@ import type {
 import type { ComponentProps, ReactElement, ReactNode } from "react";
 
 import { EnvironmentMachineIcon } from "../../components/EnvironmentMachineIcon";
-import { ThreadHoverCard, ThreadHoverCardPopup } from "../../components/ThreadHoverCard";
-import { Tooltip, TooltipTrigger } from "../../components/ui/tooltip";
+import { ThreadHoverCard, type ThreadHoverCardPopup } from "../../components/ThreadHoverCard";
 import { useThreadShells } from "../../state/entities";
 import { useEnvironmentProviders, useEnvironments } from "../../state/environments";
 import { resolveMachineIdentity } from "./model";
+import { SubagentHoverTooltip } from "./SubagentHoverTooltip";
 import {
   buildSubagentGroupBreakdown,
   computeDescendantTreeStats,
@@ -44,23 +44,21 @@ export function SubagentGroupHoverTooltip(props: {
   readonly trigger: ReactElement;
 }) {
   return (
-    <Tooltip>
-      <TooltipTrigger delay={200} render={props.trigger} />
-      <ThreadHoverCardPopup
-        anchor={props.anchor}
-        side={props.side ?? "right"}
-        align={props.align ?? "start"}
-        sideOffset={props.sideOffset ?? 4}
-      >
-        <SubagentGroupHoverCardBody
-          parentEnvironmentId={props.parentEnvironmentId}
-          agents={props.agents}
-          label={props.label}
-          statusSummary={props.statusSummary}
-          elapsed={props.elapsed}
-        />
-      </ThreadHoverCardPopup>
-    </Tooltip>
+    <SubagentHoverTooltip
+      trigger={props.trigger}
+      anchor={props.anchor}
+      side={props.side}
+      align={props.align}
+      sideOffset={props.sideOffset}
+    >
+      <SubagentGroupHoverCardBody
+        parentEnvironmentId={props.parentEnvironmentId}
+        agents={props.agents}
+        label={props.label}
+        statusSummary={props.statusSummary}
+        elapsed={props.elapsed}
+      />
+    </SubagentHoverTooltip>
   );
 }
 

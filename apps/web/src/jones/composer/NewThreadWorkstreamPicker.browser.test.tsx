@@ -212,16 +212,23 @@ function dragTargets(container: HTMLElement) {
   const transfer = new DataTransfer();
   // Chromium ignores dropEffect writes on a DataTransfer created outside a native drag.
   Object.defineProperty(transfer, "dropEffect", { value: "none", writable: true });
-  const drag = (target: Element, type: string, relatedTarget?: Element) =>
+  const drag = (
+    target: Element,
+    type: string,
+    relatedTarget?: Element,
+    coords?: { readonly clientX: number; readonly clientY: number },
+  ) =>
     target.dispatchEvent(
       new DragEvent(type, {
         bubbles: true,
         cancelable: true,
         dataTransfer: transfer,
         relatedTarget: relatedTarget ?? null,
+        ...coords,
       }),
     );
   return {
+    column,
     timeline,
     picker,
     transfer,
@@ -358,3 +365,115 @@ it.each(["Files", "text/plain", workstreamDragType])(
     expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  {
+    side: "left",
+    point: (r: DOMRect) => ({ clientX: r.left - 36, clientY: r.top + r.height / 2 }),
+  },
+  {
+    side: "right",
+    point: (r: DOMRect) => ({ clientX: r.right + 36, clientY: r.top + r.height / 2 }),
+  },
+  {
+    side: "below",
+    point: (r: DOMRect) => ({ clientX: r.left + r.width / 2, clientY: r.bottom + 36 }),
+  },
+])(
+  "assigns the Workstream when dropped in the forgiving zone $side of the picker",
+  async ({ point }) => {
+    using fixture = dragFixture({ selected: null });
+    await using screen = await render(
+      <div style={{ padding: "80px 120px 120px" }}>{fixture.ui}</div>,
+      { router: false },
+    );
+    const target = dragTargets(screen.container);
+    const rect = target.picker.getBoundingClientRect();
+    const coords = point(rect);
+
+    await act(() => {
+      target.start();
+      expect(target.drag(target.column, "dragover", undefined, coords)).toBe(false);
+      expect(target.assignOver()).toBe(true);
+      expect(target.referenceOver()).toBe(false);
+      expect(target.transfer.dropEffect).toBe("move");
+      expect(target.drag(target.column, "drop", undefined, coords)).toBe(false);
+    });
+
+    await expect.element(page.getByRole("button", { name: "Workstream: Alpha" })).toBeVisible();
+    expect(fixture.assignment()).toBe("alpha");
+    expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+    expect(target.assignOver()).toBe(false);
+  },
+);
+
+it("does not expand the assignment zone upward into the composer above the picker", async () => {
+  using fixture = dragFixture({ selected: "paused" });
+  await using screen = await render(
+    <div style={{ padding: "80px 120px 120px" }}>{fixture.ui}</div>,
+    { router: false },
+  );
+  const target = dragTargets(screen.container);
+  const rect = target.picker.getBoundingClientRect();
+  const above = { clientX: rect.left + rect.width / 2, clientY: rect.top - 4 };
+
+  await act(() => {
+    target.start();
+    expect(target.drag(target.column, "dragover", undefined, above)).toBe(false);
+    expect(target.assignOver()).toBe(false);
+    expect(target.referenceOver()).toBe(true);
+    expect(target.transfer.dropEffect).toBe("copy");
+    expect(target.drag(target.column, "drop", undefined, above)).toBe(false);
+  });
+
+  expect(fixture.assignment()).toBe("paused");
+  expect(fixture.onDropWorkstream).toHaveBeenCalledExactlyOnceWith({ id: "alpha", name: "Alpha" });
+});
+
+it("blocks ineligible drops inside the forgiving zone and clears highlight on column leave", async () => {
+  using fixture = dragFixture({ sourceId: "closed", selected: "paused" });
+  await using screen = await render(
+    <div style={{ padding: "80px 120px 120px" }}>{fixture.ui}</div>,
+    { router: false },
+  );
+  const target = dragTargets(screen.container);
+  const rect = target.picker.getBoundingClientRect();
+  const below = { clientX: rect.left + rect.width / 2, clientY: rect.bottom + 24 };
+
+  await act(() => {
+    target.start();
+    expect(target.drag(target.column, "dragover", undefined, below)).toBe(true);
+    expect(target.assignOver()).toBe(false);
+    expect(target.referenceOver()).toBe(false);
+    expect(target.drag(target.column, "drop", undefined, below)).toBe(false);
+  });
+
+  expect(fixture.assignment()).toBe("paused");
+  expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+});
+
+it("keeps assign highlight steady when moving from picker into the forgiving zone and clears on column leave", async () => {
+  using fixture = dragFixture({ selected: null });
+  await using screen = await render(
+    <div style={{ padding: "80px 120px 120px" }}>{fixture.ui}</div>,
+    { router: false },
+  );
+  const target = dragTargets(screen.container);
+  const rect = target.picker.getBoundingClientRect();
+  const below = { clientX: rect.left + rect.width / 2, clientY: rect.bottom + 24 };
+
+  await act(() => {
+    target.start();
+    target.drag(target.picker, "dragover", undefined, {
+      clientX: rect.left + 10,
+      clientY: rect.top + 10,
+    });
+    expect(target.assignOver()).toBe(true);
+    // Moving from picker into the forgiving zone below should keep the highlight active.
+    target.drag(target.picker, "dragleave", target.column, below);
+    expect(target.assignOver()).toBe(true);
+    // Leaving the chat column entirely clears the highlight.
+    target.drag(target.column, "dragleave", document.body);
+    expect(target.assignOver()).toBe(false);
+  });
+});
