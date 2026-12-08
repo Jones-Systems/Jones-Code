@@ -4,6 +4,7 @@ import {
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
 import {
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   DISPATCHER_SLOT_VERSION,
   type EnvironmentId,
@@ -37,11 +38,14 @@ export const dispatcherOutboxFallbacksAtom = Atom.make((get): DispatcherOutboxFa
       !isEnabled ||
       connectionState !== "connected" ||
       config?.environment.capabilities.dispatcherSlotVersion !== DISPATCHER_SLOT_VERSION ||
-      shellStatuses.get(environmentId) !== "live" ||
-      !sessionHasScope(
-        get(environmentSession.sessionStateAtom(environmentId)),
-        AuthOrchestrationReadScope,
-      )
+      shellStatuses.get(environmentId) !== "live"
+    )
+      continue;
+    // A fallback must accept the rerouted send, so reading the slot is not enough.
+    const session = get(environmentSession.sessionStateAtom(environmentId));
+    if (
+      !sessionHasScope(session, AuthOrchestrationReadScope) ||
+      !sessionHasScope(session, AuthOrchestrationOperateScope)
     )
       continue;
     const slot = get(observedDispatcherSlotAtom(environmentId));

@@ -121,10 +121,15 @@ vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 vi.mock("./session", async () => {
   const { Atom } = await import("effect/reactivity");
   const { appAtomRegistry } = await import("./atom-registry");
-  // A session's state is reduced to whether it grants the operate scope.
-  const sessionStateAtom = Atom.family((_id: string) => Atom.make(false).pipe(Atom.keepAlive));
-  const sessionHasScope = (granted: boolean, scope: string) =>
-    granted && (scope === AuthOrchestrationOperateScope || scope === AuthOrchestrationReadScope);
+  // A session's state is reduced to its grant: read and operate, read only, or neither.
+  const sessionStateAtom = Atom.family((_id: string) =>
+    Atom.make<boolean | "read">(false).pipe(Atom.keepAlive),
+  );
+  const sessionHasScope = (granted: boolean | "read", scope: string) =>
+    granted === "read"
+      ? scope === AuthOrchestrationReadScope
+      : granted &&
+        (scope === AuthOrchestrationOperateScope || scope === AuthOrchestrationReadScope);
   return {
     environmentSession: { sessionStateAtom },
     sessionHasScope,
@@ -331,10 +336,10 @@ function savedMessage(messageId: MessageId): QueuedThreadMessage {
   return decodeQueuedThreadMessage(JSON.parse(record));
 }
 
-function setOperateGrant(environmentId: string, granted: boolean): void {
+function setOperateGrant(environmentId: string, granted: boolean | "read"): void {
   // The mocked session atom holds the grant itself (see the ./session mock).
   const sessionAtom = environmentSession.sessionStateAtom(EnvironmentId.make(environmentId));
-  appAtomRegistry.set(sessionAtom as unknown as Atom.Writable<boolean>, granted);
+  appAtomRegistry.set(sessionAtom as unknown as Atom.Writable<boolean | "read">, granted);
 }
 
 function runDrain() {
@@ -995,6 +1000,35 @@ describe("queued task operation access", () => {
         ([row]) => row.reroutedFrom && row.issuance?.state === "unissued",
       ),
     ).toHaveLength(1);
+  });
+
+  it("skips a read-only fallback and reroutes to the next host that can send", async () => {
+    const { request, laptop } = dispatcherOutage();
+    const vps = EnvironmentId.make("tertiary");
+    setOperateGrant("secondary", "read");
+    // The fallback list itself offers only hosts that can accept the send.
+    expect([...appAtomRegistry.get(dispatcherOutboxFallbacksAtom)!.readyHosts.keys()]).toEqual([
+      vps,
+    ]);
+    await state.manager.enqueue(request);
+    const removed = Promise.withResolvers<void>();
+    const unsubscribe = appAtomRegistry.subscribe(
+      state.manager.queuedMessagesByThreadKeyAtom,
+      () => {
+        if (remaining().length === 0) removed.resolve();
+      },
+    );
+    state.start.mockImplementationOnce(async () => AsyncResult.success({}));
+    startDelivery();
+    await removed.promise.finally(unsubscribe);
+    expect(state.start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ environmentId: vps }),
+    );
+    expect(
+      state.beforeWrite.mock.calls.some(
+        ([row]) => row.reroutedFrom?.environmentId === laptop && row.environmentId !== vps,
+      ),
+    ).toBe(false);
   });
 
   it("keeps the moved row on Mini after a second outage and a cold start", async () => {
