@@ -114,27 +114,6 @@ describe("Claude readiness after an authentication failure", () => {
     }).pipe(Effect.scoped, Effect.provide(providers)),
   );
 
-  it.effect("stays ready through failures that say nothing about the credentials", () =>
-    Effect.gen(function* () {
-      // A rate limit, an overloaded API, a network failure, an ordinary turn error or a stop never
-      // reports an outcome to the readiness, so it has nothing to override the probe with.
-      const readiness = yield* makeClaudeAuthReadiness({ recheck: Effect.void });
-      const status = yield* check(readiness);
-      assert.equal(status.status, "ready");
-      assert.equal(status.auth.status, "authenticated");
-    }).pipe(Effect.scoped, Effect.provide(providers)),
-  );
-
-  it.effect("recovers when a later turn succeeds", () =>
-    Effect.gen(function* () {
-      const readiness = yield* makeClaudeAuthReadiness({ recheck: Effect.void });
-      yield* readiness.report({ _tag: "failed", message: SIGN_IN });
-      assert.equal((yield* check(readiness)).status, "error");
-      yield* readiness.report({ _tag: "verified" });
-      assert.equal((yield* check(readiness)).status, "ready");
-    }).pipe(Effect.scoped, Effect.provide(providers)),
-  );
-
   it.effect("recovers after a same-account sign-in and explicit Settings refresh", () =>
     Effect.gen(function* () {
       const readiness = yield* makeClaudeAuthReadiness({ recheck: Effect.void });

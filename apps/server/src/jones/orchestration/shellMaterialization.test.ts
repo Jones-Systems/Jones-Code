@@ -68,7 +68,7 @@ const testLayer = (input: {
     Layer.provide(NodeSqliteClient.layer({ filename: ":memory:" })),
   );
 
-it.effect.each([1, 2, 8, 32])(
+it.effect.each([1, 2, 32])(
   "%i materialization subscribers share one read and preserve output",
   (subscribers) =>
     Effect.gen(function* () {

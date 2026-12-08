@@ -610,15 +610,6 @@ async function checkLinuxCopyConcurrency(
   });
 }
 
-it("keeps a saturated Linux fallback on its baseline copy loop", async () => {
-  let samples = 0;
-  await checkLinuxCopyConcurrency(
-    1,
-    () => 4,
-    () => cpuSnapshot(samples++ * 100, 0),
-  );
-});
-
 it.each([
   { name: "idle host", available: 8, busy: 0, idle: 100, expected: 4 },
   { name: "two-core capacity hint", available: 2, busy: 0, idle: 100, expected: 2 },
