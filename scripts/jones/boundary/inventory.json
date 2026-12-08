@@ -704,6 +704,7 @@
     "apps/server/src/hostStatus/http.ts": "jones-owned",
     "apps/server/src/http.test.ts": "jones-tests-in-upstream",
     "apps/server/src/http.ts": "hook",
+    "scripts/jones/boundary/fragments/browser-api-cors-write-methods.json": "jones-owned",
     "apps/server/src/jones/auth/SessionPresentation.test.ts": "jones-owned",
     "apps/server/src/jones/auth/SessionPresentation.ts": "jones-owned",
     "apps/server/src/jones/cleanup/CheckedRuntimeOwner.test.ts": "jones-owned",
