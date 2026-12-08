@@ -41,6 +41,8 @@
         // Companion declarations for the shared native/source scenario's .mjs modules.
         "jones/updates/packaged-picker-memory-ipc.d.mts",
         "jones/updates/packaged-picker-scenario.d.mts",
+        // Companion declarations for the native macOS runner gate's .mjs module.
+        "jones/ci-native-gate/native-gate.d.mts",
         // Retained release CLI; publication workflows stay disabled for this sync.
         "resolve-nightly-release.ts",
         // Retained release CLI; the release workflow that runs it stays disabled for this sync.

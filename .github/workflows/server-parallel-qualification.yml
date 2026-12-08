@@ -34,31 +34,13 @@ on:
         description: Inspected observer-full.json SHA256; control only
         type: string
         default: ""
-  pull_request:
-    paths:
-      - .github/workflows/server-parallel-qualification.yml
-      - apps/server/src/jones/serverParallelism/**
-      - apps/server/src/jones/serverCompute/**
-      - apps/server/src/jones/workspace/**
-      - apps/server/src/workspace/WorkspaceSearchIndex.ts
-      - apps/server/src/workspace/WorkspaceEntries.ts
-      - apps/server/src/persistence/Sqlite.ts
-      - apps/server/src/orchestration-v2/EffectWorker.ts
-      - apps/server/src/orchestration-v2/ProjectionStore.ts
-      - apps/server/src/bin.ts
-      - apps/server/src/server.ts
-      - apps/server/vite.config.ts
-      - apps/server/scripts/cli.ts
-      - packages/shared/src/jones/sqliteReaders/**
-      - packages/shared/src/jones/sqliteReaderContracts.ts
-      - packages/shared/src/nodeSqliteClient.ts
-      - scripts/jones/serverParallelism/**
-      - scripts/build-cli-archive.ts
-      - scripts/lib/cli-external-packages.ts
-      - patches/@ff-labs__fff-node@0.11.0.patch
-      - package.json
-      - pnpm-lock.yaml
-      - pnpm-workspace.yaml
+  # Manual only. The pull_request trigger was removed on 2026-12-08: from
+  # 2026-10-28 to 2026-12-08 it produced 0 passing runs out of 427 PR runs
+  # (267 failed, 160 cancelled). Between 2026-12-01 and 2026-12-08 its 92 PR runs
+  # (66 failed, 26 cancelled) spent about 1,280 shared macOS runner minutes and
+  # 880 Linux minutes. In each sampled failure the serial measurement step exits 1
+  # on the shared hosted runners for both operating systems, so a PR run gives no
+  # qualification signal. Dispatch it with a chosen scope when that evidence is needed.
 
 permissions:
   contents: read

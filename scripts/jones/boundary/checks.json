@@ -7376,6 +7376,15 @@
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-native-macos-runner-gate",
+      "tests": ["scripts/jones/ci-native-gate/native-gate.test.ts"],
+      "commands": [
+        "vp test run scripts/jones/ci-native-gate/native-gate.test.ts",
+        "vp run --filter @t3tools/scripts typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }
