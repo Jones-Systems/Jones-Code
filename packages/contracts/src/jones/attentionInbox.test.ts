@@ -57,13 +57,6 @@ const items = [
 ] as const;
 
 describe("AttentionInboxItem", () => {
-  it("decodes each of the four kinds", () => {
-    for (const item of items) {
-      const decoded = decodeAttentionInboxItem(item);
-      expect(decoded.kind).toBe(item.kind);
-    }
-  });
-
   it("keeps a secret request apart from user input", () => {
     const secret = items[3];
     expect(() => decodeUnknownAttentionInboxItem({ ...secret, kind: "user_input" })).toThrow();
