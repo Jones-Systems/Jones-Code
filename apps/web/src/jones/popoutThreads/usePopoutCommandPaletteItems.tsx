@@ -12,14 +12,14 @@ import {
   type CommandPaletteActionItem,
 } from "../../components/CommandPalette.logic";
 import { usePopoutSlotStore } from "./popoutSlotStore";
-import { isSameThread, type PopoutSlotName } from "./popoutSlots";
+import { isSameThread, popoutSlotThreadRef, type PopoutSlotName } from "./popoutSlots";
 
 const SEARCH_TERMS = ["pop out", "popout", "gutter", "side", "pin", "focus", "thread"];
 
 /**
  * The palette's gutter actions: pop the open thread out to a gutter, and close an occupied
  * gutter. An open row needs a thread open and is left out for the gutter that already holds it;
- * a close row appears only while its gutter holds a thread.
+ * a close row appears only while its gutter holds a thread or a Workstream.
  */
 export function usePopoutCommandPaletteItems(
   activeThreadRef: ScopedThreadRef | null,
@@ -32,7 +32,10 @@ export function usePopoutCommandPaletteItems(
   const slots = { left, right };
 
   const openItem = (slot: PopoutSlotName): CommandPaletteActionItem | null => {
-    if (activeThreadRef === null || isSameThread(slots[slot]?.ref ?? null, activeThreadRef)) {
+    if (
+      activeThreadRef === null ||
+      isSameThread(popoutSlotThreadRef(slots[slot]), activeThreadRef)
+    ) {
       return null;
     }
     return {

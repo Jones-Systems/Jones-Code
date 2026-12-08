@@ -30,8 +30,8 @@ function readViewportWidth(): number {
 
 /**
  * Pop-outs outside Focus Mode: one column beside the chat, opened only when the window fits it
- * beside the sidebar and a usable chat column (otherwise the slots wait in storage). With both
- * slots live, a switcher at the start of the pane's top bar picks the one shown.
+ * beside the sidebar and a usable chat column. A switcher in the top bar picks between two live
+ * slots. Only threads dock; a Workstream slot waits in storage until Focus Mode shows it.
  */
 export function WindowedPopoutDock({ sidebarWidth }: { readonly sidebarWidth: number }) {
   const gt = useGT();
@@ -46,7 +46,9 @@ export function WindowedPopoutDock({ sidebarWidth }: { readonly sidebarWidth: nu
 
   const slots: Record<PopoutSlotName, PopoutSlot | null> = { left, right };
   const liveSlots = POPOUT_SLOT_NAMES.filter(
-    (name) => resolvePopoutSlotPresence(slots[name], mainThreadRef) === "live",
+    (name) =>
+      slots[name]?.kind === "thread" &&
+      resolvePopoutSlotPresence(slots[name], mainThreadRef) === "live",
   );
   const sidebarSpace = isMobile || !open ? 0 : sidebarWidth;
   const width =
@@ -84,7 +86,7 @@ export function WindowedPopoutDock({ sidebarWidth }: { readonly sidebarWidth: nu
   if (width === 0) return null;
   const active = liveSlots.includes(chosen) ? chosen : liveSlots[0]!;
   const activeSlot = slots[active];
-  if (activeSlot === null) return null;
+  if (activeSlot?.kind !== "thread") return null;
 
   return (
     <aside

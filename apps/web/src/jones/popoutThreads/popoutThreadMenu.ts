@@ -3,7 +3,7 @@ import { msg } from "gt-react";
 
 import { m } from "../../i18n/messages";
 import { usePopoutSlotStore } from "./popoutSlotStore";
-import { isSameThread, type PopoutSlotName } from "./popoutSlots";
+import { isSameThread, popoutSlotThreadRef, type PopoutSlotName } from "./popoutSlots";
 
 export const POPOUT_LEFT_MENU_ID = "jones:popout-left" as const;
 export const POPOUT_RIGHT_MENU_ID = "jones:popout-right" as const;
@@ -43,7 +43,7 @@ export function withThreadPopoutMenu<T extends string>(
     ["left", "right"] as const
   ).map((slot, index) => ({
     id: MENU_ID_BY_SLOT[slot],
-    label: menuLabel(slot, isSameThread(slots[slot]?.ref ?? null, threadRef)),
+    label: menuLabel(slot, isSameThread(popoutSlotThreadRef(slots[slot]), threadRef)),
     ...(index === 0 ? { separatorBefore: true } : {}),
   }));
   const copy = items.findIndex((item) => item.id === "copy");
@@ -78,6 +78,6 @@ export function runThreadPopoutMenuAction(
 ): void {
   const slot = slotOfMenuId(id);
   const store = usePopoutSlotStore.getState();
-  if (isSameThread(store[slot]?.ref ?? null, threadRef)) store.closeSlot(slot);
+  if (isSameThread(popoutSlotThreadRef(store[slot]), threadRef)) store.closeSlot(slot);
   else store.openThreadInSlot(slot, threadRef);
 }

@@ -21,8 +21,13 @@ import {
 } from "../focusMode/focusModePreferences";
 import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
+import {
+  finishWorkstreamReferenceDrag,
+  startWorkstreamReferenceDrag,
+  workstreamDragType,
+} from "../workstreams/workstreamReferenceDrop";
 import { usePopoutSlotStore } from "./popoutSlotStore";
-import { threadSlot } from "./popoutSlots";
+import { threadSlot, workstreamSlot } from "./popoutSlots";
 import { setDockedMainOutletWidth } from "./windowedDockLayout";
 
 // What the panes read from the app, held where the tests can change it. `navigate` moves the main
@@ -39,6 +44,8 @@ const harness = vi.hoisted(() => {
     navigate: vi.fn((options: { params: Main }) => setMain(options.params)),
     /** One entry per drop a composer took: which composer, and which threads it was given. */
     composerDrops: [] as Array<{ composer: string; threads: string[] }>,
+    /** One entry per Workstream the chat column inserted as a link: which chat, and which one. */
+    workstreamLinks: [] as Array<{ chat: string; workstream: string }>,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
@@ -151,6 +158,8 @@ vi.mock("../../components/ChatView", async () => {
   const { threadContextDropTargetProps, useThreadContextDrop } =
     await import("../../components/chat/threadContextDrag");
   const { ComposerLayout, ComposerLayoutLane } = await import("../composer/ComposerLayout");
+  const { workstreamReferenceDropHandlers } =
+    await import("../workstreams/workstreamReferenceDrop");
   const { useThreadPaneDrop } = await import("./useThreadPaneDrop");
 
   function ChatViewStub(props: {
@@ -175,8 +184,14 @@ vi.mock("../../components/ChatView", async () => {
         threads: refs.map((dropped) => dropped.threadId),
       });
     });
+    // The real chat column takes a dragged Workstream as a link, except where a pane takes it.
+    const workstreamHandlers = workstreamReferenceDropHandlers((reference) =>
+      harness.workstreamLinks.push({ chat: props.threadId, workstream: reference.id }),
+    );
     return (
       <section
+        {...workstreamHandlers}
+        data-chat-column=""
         data-testid="chat"
         data-thread-id={props.threadId}
         data-embedded={String(props.embedded !== undefined)}
@@ -201,6 +216,7 @@ vi.mock("../../components/ChatView", async () => {
                 <form
                   ref={composerRef}
                   {...threadContextDropTargetProps()}
+                  data-chat-composer-form="true"
                   aria-label={`Composer ${props.threadId}`}
                   className="h-24 rounded-xl border bg-card p-3"
                 >
@@ -403,6 +419,8 @@ function resetState() {
   harness.setMain(null);
   harness.navigate.mockClear();
   harness.composerDrops.length = 0;
+  harness.workstreamLinks.length = 0;
+  finishWorkstreamReferenceDrag();
   setDockedMainOutletWidth(null);
 }
 
@@ -954,12 +972,12 @@ describe("cancelling and other drags", () => {
     expect(slots()).toEqual({ left: null, right: null });
   });
 
-  it("neither prevents nor stops a native drop, so a workstream card drag is left alone", async () => {
+  it("neither prevents nor stops a native drop nobody started, so a foreign drag is left alone", async () => {
     await using _fixture = await fixture({ focus: true });
     await using _screen = await mount(<App />, { main: c, ready: [mainTimeline] });
 
     const transfer = new DataTransfer();
-    transfer.setData("application/x-jones-workstream", "workstream-1");
+    transfer.setData(workstreamDragType, "workstream-1");
     const reached: string[] = [];
     document.addEventListener("drop", () => reached.push("document"), { once: true });
     const event = new DragEvent("drop", {
@@ -972,6 +990,200 @@ describe("cancelling and other drags", () => {
     expect(event.defaultPrevented).toBe(false);
     expect(reached).toEqual(["document"]);
     expect(harness.navigate).not.toHaveBeenCalled();
+    expect(harness.workstreamLinks).toEqual([]);
     expect(slots()).toEqual({ left: null, right: null });
+  });
+});
+
+/** A Workstream card drag started in this window, as the sidebar's header starts one. */
+function startWorkstreamDrag(id = "ws-1", name = "Alpha") {
+  const source = document.createElement("div");
+  document.body.append(source);
+  const transfer = new DataTransfer();
+  startWorkstreamReferenceDrag({ dataTransfer: transfer, currentTarget: source } as never, id, {
+    id,
+    name,
+  });
+  return {
+    transfer,
+    end() {
+      finishWorkstreamReferenceDrag();
+      source.remove();
+    },
+  };
+}
+
+function nativeDrag(target: Element, type: "dragover" | "drop", transfer: DataTransfer) {
+  const event = new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: transfer });
+  return act(() => {
+    target.dispatchEvent(event);
+  }).then(() => event);
+}
+
+const paneOverElements = () => [...document.querySelectorAll("[data-workstream-pane-over]")];
+
+describe("a dragged Workstream", () => {
+  it("opens in an empty gutter, which says so while the pointer is over it", async () => {
+    await using _fixture = await fixture({ focus: true });
+    await using _screen = await mount(<App />, { main: c, ready: [() => gutterZone("left")] });
+    const drag = startWorkstreamDrag();
+
+    const over = await nativeDrag(gutterZone("left")!, "dragover", drag.transfer);
+    expect(over.defaultPrevented).toBe(true);
+    expect(paneOverElements()).toEqual([gutterZone("left")]);
+    expect(labelOf(gutterZone("left")!)).toBe("Drop to open Workstream");
+    expect(document.documentElement.hasAttribute("data-workstream-drag")).toBe(true);
+
+    const dropped = await nativeDrag(gutterZone("left")!, "drop", drag.transfer);
+    expect(dropped.defaultPrevented).toBe(true);
+    expect(slots()).toEqual({ left: workstreamSlot("ws-1"), right: null });
+    expect(paneOverElements()).toEqual([]);
+    expect(document.documentElement.hasAttribute("data-workstream-drag")).toBe(false);
+    expect(harness.workstreamLinks).toEqual([]);
+    expect(harness.navigate).not.toHaveBeenCalled();
+    drag.end();
+  });
+
+  it("takes the other gutter's place when that one already shows it, so it is never in both", async () => {
+    await using _fixture = await fixture({ focus: true });
+    usePopoutSlotStore.getState().openWorkstreamInSlot("right", "ws-1");
+    usePopoutSlotStore.getState().openThreadInSlot("left", a);
+    await using _screen = await mount(<App />, {
+      main: c,
+      ready: [() => paneTimeline("left"), () => slotPane("right")],
+    });
+    const drag = startWorkstreamDrag();
+
+    await nativeDrag(paneHeader("left")!, "dragover", drag.transfer);
+    expect(labelOf(paneHeader("left")!)).toBe("Drop to switch Workstream");
+    await nativeDrag(paneHeader("left")!, "drop", drag.transfer);
+
+    expect(slots()).toEqual({ left: workstreamSlot("ws-1"), right: threadSlot(a) });
+    drag.end();
+  });
+
+  it("replaces a thread when it is released on that pop-out's header", async () => {
+    await using _fixture = await fixture({ focus: true });
+    usePopoutSlotStore.getState().openThreadInSlot("right", b);
+    await using _screen = await mount(<App />, { main: c, ready: [() => paneHeader("right")] });
+    const drag = startWorkstreamDrag();
+
+    const dropped = await nativeDrag(paneHeader("right")!, "drop", drag.transfer);
+
+    expect(dropped.defaultPrevented).toBe(true);
+    expect(slots()).toEqual({ left: null, right: workstreamSlot("ws-1") });
+    drag.end();
+  });
+
+  it("replaces a thread when it is released on that pop-out's transcript, not the main chat's link drop", async () => {
+    await using _fixture = await fixture({ focus: true });
+    usePopoutSlotStore.getState().openThreadInSlot("left", a);
+    await using _screen = await mount(<App />, {
+      main: c,
+      ready: [() => paneTimeline("left"), mainTimeline],
+    });
+    const drag = startWorkstreamDrag();
+
+    await nativeDrag(paneTimeline("left")!, "dragover", drag.transfer);
+    expect(paneOverElements()).toEqual([paneTimeline("left")]);
+    expect(labelOf(paneTimeline("left")!)).toBe("Drop to switch Workstream");
+    await nativeDrag(paneTimeline("left")!, "drop", drag.transfer);
+
+    expect(slots()).toEqual({ left: workstreamSlot("ws-1"), right: null });
+    // The chat column's capture handler stepped aside, so no link went into any composer.
+    expect(harness.workstreamLinks).toEqual([]);
+    drag.end();
+  });
+
+  it("is still added as a link when it is released on a pop-out's composer", async () => {
+    await using _fixture = await fixture({ focus: true });
+    usePopoutSlotStore.getState().openThreadInSlot("left", a);
+    await using _screen = await mount(<App />, { main: c, ready: [() => paneComposer("left")] });
+    const drag = startWorkstreamDrag();
+
+    await nativeDrag(paneComposer("left")!, "dragover", drag.transfer);
+    expect(paneOverElements()).toEqual([]);
+    const dropped = await nativeDrag(paneComposer("left")!, "drop", drag.transfer);
+
+    expect(dropped.defaultPrevented).toBe(true);
+    expect(harness.workstreamLinks).toEqual([{ chat: "thread-a", workstream: "ws-1" }]);
+    expect(slots()).toEqual({ left: threadSlot(a), right: null });
+    drag.end();
+  });
+
+  it("is added as a link on the main chat's transcript, which is not a pane to replace", async () => {
+    await using _fixture = await fixture({ focus: true });
+    usePopoutSlotStore.getState().openThreadInSlot("left", a);
+    await using _screen = await mount(<App />, { main: c, ready: [mainTimeline] });
+    const drag = startWorkstreamDrag();
+
+    await nativeDrag(mainTimeline()!, "dragover", drag.transfer);
+    expect(paneOverElements()).toEqual([]);
+    await nativeDrag(mainTimeline()!, "drop", drag.transfer);
+
+    expect(harness.workstreamLinks).toEqual([{ chat: "thread-c", workstream: "ws-1" }]);
+    expect(slots()).toEqual({ left: threadSlot(a), right: null });
+    drag.end();
+  });
+
+  it("ignores a Workstream drag this window did not start", async () => {
+    await using _fixture = await fixture({ focus: true });
+    await using _screen = await mount(<App />, { main: c, ready: [() => gutterZone("left")] });
+    const transfer = new DataTransfer();
+    transfer.setData(workstreamDragType, "ws-1");
+
+    const over = await nativeDrag(gutterZone("left")!, "dragover", transfer);
+    const dropped = await nativeDrag(gutterZone("left")!, "drop", transfer);
+
+    expect(over.defaultPrevented).toBe(false);
+    expect(dropped.defaultPrevented).toBe(false);
+    expect(slots()).toEqual({ left: null, right: null });
+  });
+
+  it("ignores a drop whose payload is not the Workstream being dragged", async () => {
+    await using _fixture = await fixture({ focus: true });
+    await using _screen = await mount(<App />, { main: c, ready: [() => gutterZone("left")] });
+    const drag = startWorkstreamDrag("ws-1");
+    const other = new DataTransfer();
+    other.setData(workstreamDragType, "ws-2");
+
+    const dropped = await nativeDrag(gutterZone("left")!, "drop", other);
+
+    expect(dropped.defaultPrevented).toBe(false);
+    expect(slots()).toEqual({ left: null, right: null });
+    drag.end();
+  });
+
+  it("is dropped on nothing once the source is gone", async () => {
+    await using _fixture = await fixture({ focus: true });
+    await using _screen = await mount(<App />, { main: c, ready: [() => gutterZone("left")] });
+    const drag = startWorkstreamDrag();
+    drag.end();
+
+    const dropped = await nativeDrag(gutterZone("left")!, "drop", drag.transfer);
+
+    expect(dropped.defaultPrevented).toBe(false);
+    expect(slots()).toEqual({ left: null, right: null });
+  });
+
+  it("leaves a dragged thread working on a Workstream gutter, which the thread then takes", async () => {
+    await using _fixture = await fixture({ focus: true });
+    usePopoutSlotStore.getState().openWorkstreamInSlot("left", "ws-missing");
+    await using _screen = await mount(<App />, {
+      main: c,
+      ready: [() => document.querySelector('[data-jones-popout-kind="workstream"]')],
+    });
+
+    const notice = () =>
+      document.querySelector<HTMLElement>(
+        '[data-jones-popout-kind="workstream"] [data-jones-popout-notice]',
+      );
+    await expect.poll(notice).not.toBeNull();
+    const over = pointIn(notice());
+    await dragTo(d, over);
+    expect(overElements()).toEqual([notice()]);
+    await release(over);
+
+    expect(slots()).toEqual({ left: threadSlot(d), right: null });
   });
 });

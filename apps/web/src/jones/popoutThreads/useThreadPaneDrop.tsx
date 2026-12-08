@@ -10,20 +10,28 @@ import {
 } from "../../components/chat/threadContextDrag";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { buildThreadRouteParams } from "../../threadRoutes";
+import {
+  workstreamPaneDropHandlers,
+  type WorkstreamReference,
+} from "../workstreams/workstreamReferenceDrop";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import type { PopoutSlotName, PopoutSlots } from "./popoutSlots";
 import { resolveThreadPaneDrop, type ThreadPaneDropTarget } from "./threadPaneDrop";
 import { useMainThreadRef } from "./useMainThreadRef";
 import "./threadPaneDrop.css";
 
+/** What a thread or a Workstream dropped on a pop-out pane does. */
+export interface PopoutPaneDrop {
+  readonly dropThread: (dropped: ScopedThreadRef) => void;
+  readonly dropWorkstream: (dropped: WorkstreamReference) => void;
+}
+
 /**
  * What a drop on a pop-out pane does, given by the pane to the chat it embeds. A chat inside it is
  * a swap target; any other embedded chat, such as a right-panel side chat or a workflow run, has no
  * such context and stays a non-target.
  */
-export const PopoutPaneDropContext = createContext<((dropped: ScopedThreadRef) => void) | null>(
-  null,
-);
+export const PopoutPaneDropContext = createContext<PopoutPaneDrop | null>(null);
 
 function readSlots(): PopoutSlots {
   const { left, right } = usePopoutSlotStore.getState();
@@ -56,12 +64,24 @@ function useOpenThreadInMain(): (ref: ScopedThreadRef) => void {
  * it in. The main chat's thread comes from the router at drop time, so a pane that never
  * re-renders for it still decides against the thread that is open now.
  */
-export function usePopoutDropHandler(slot: PopoutSlotName): (dropped: ScopedThreadRef) => void {
+function usePopoutDropHandler(slot: PopoutSlotName): (dropped: ScopedThreadRef) => void {
   const openInMain = useOpenThreadInMain();
   const mainThreadRef = useMainThreadRef();
   return useStableCallback((dropped) =>
     dropOnPane({ kind: "slot", slot }, mainThreadRef, dropped, openInMain),
   );
+}
+
+/**
+ * The drop actions for a pop-out slot: a thread or a Workstream dropped on its gutter, header,
+ * notice or transcript takes the slot, trading places with the other slot when that one holds it.
+ */
+export function usePopoutPaneDrop(slot: PopoutSlotName): PopoutPaneDrop {
+  const dropThread = usePopoutDropHandler(slot);
+  const dropWorkstream = useStableCallback((dropped: WorkstreamReference) =>
+    usePopoutSlotStore.getState().openWorkstreamInSlot(slot, dropped.id),
+  );
+  return { dropThread, dropWorkstream };
 }
 
 export type ThreadDropSurfaceKind = "main" | "swap" | "gutter";
@@ -79,6 +99,11 @@ export function useThreadDropSurface<Element extends HTMLElement>(input: {
   readonly kind: ThreadDropSurfaceKind;
   readonly label: string;
   readonly onDrop: (dropped: ScopedThreadRef) => void;
+  /** Also takes a dragged Workstream, which opens in the slot; the label names that drop. */
+  readonly workstream?: {
+    readonly label: string;
+    readonly onDrop: (dropped: WorkstreamReference) => void;
+  };
 }) {
   const targetRef = useRef<Element | null>(null);
   const attach = (element: Element | null) => {
@@ -89,20 +114,24 @@ export function useThreadDropSurface<Element extends HTMLElement>(input: {
     if (!input.enabled || !isActive() || first === undefined) return;
     input.onDrop(scopeThreadRef(first.environmentId, first.threadId));
   });
+  const { workstream } = input;
   const props = input.enabled
     ? {
         ...threadContextDropTargetProps(),
         "data-jones-pane-drop": input.kind,
         "data-jones-drop-label": input.label,
+        ...(workstream
+          ? workstreamPaneDropHandlers({ label: workstream.label, onDrop: workstream.onDrop })
+          : {}),
       }
     : {};
   return { attach, props };
 }
 
 /**
- * The drop surface for a chat's transcript. The composer is outside it, in an overlay whose margins
- * take no drop, so a release beside the editor never moves the chat. The main chat opens the
- * dropped thread and a pop-out swaps it in; drafts and other embedded chats take none.
+ * The drop surface for a chat's transcript; the composer overlay is outside it. The main chat
+ * opens a dropped thread and a pop-out swaps it in; drafts and other embedded chats take none.
+ * Only a pop-out's transcript takes a dragged Workstream; the main chat leaves it to the composer.
  */
 export function useThreadPaneDrop(input: {
   readonly threadRef: ScopedThreadRef;
@@ -127,8 +156,16 @@ export function useThreadPaneDrop(input: {
     kind: role === "popout" ? "swap" : "main",
     label: role === "popout" ? gt`Drop to swap thread` : gt`Drop to open thread`,
     onDrop: (dropped) => {
-      if (role === "popout") popoutDrop?.(dropped);
+      if (role === "popout") popoutDrop?.dropThread(dropped);
       else dropOnPane({ kind: "main" }, input.threadRef, dropped, openInMain);
     },
+    ...(role === "popout" && popoutDrop
+      ? {
+          workstream: {
+            label: gt`Drop to switch Workstream`,
+            onDrop: popoutDrop.dropWorkstream,
+          },
+        }
+      : {}),
   });
 }

@@ -3,6 +3,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import {
   isSameThread,
   openThreadInSlot,
+  popoutSlotThreadRef,
   slotHoldingThread,
   threadSlot,
   type PopoutSlotName,
@@ -11,7 +12,8 @@ import {
 
 /**
  * Where a dragged thread was released. `slot` is a pop-out slot, empty or not: an empty one is a
- * gutter that opens the thread, an occupied one swaps. `main` is the main chat's transcript.
+ * gutter that opens the thread, an occupied one swaps (a Workstream gutter gives way to the
+ * thread). `main` is the main chat's transcript.
  */
 export type ThreadPaneDropTarget =
   | { readonly kind: "slot"; readonly slot: PopoutSlotName }
@@ -52,13 +54,14 @@ function dropOnSlot(
   slot: PopoutSlotName,
   dropped: ScopedThreadRef,
 ): ThreadPaneDropResult {
-  const occupant = slots[slot]?.ref ?? null;
+  // A Workstream has no single thread of its own to hand back, so it counts as no occupant.
+  const occupant = popoutSlotThreadRef(slots[slot]);
   if (isSameThread(occupant, dropped)) return { slots, openInMain: null };
   // A thread already in the other slot trades places with this one, so the slots never repeat it,
   // even when that other slot is only parked behind the main chat.
   if (slotHoldingThread(slots, dropped) === null && isSameThread(mainThreadRef, dropped)) {
     // The main chat's thread beside itself would be a parked pane with nothing to show, so it
-    // changes places with the pane's thread; an empty gutter has none to hand over.
+    // changes places with the pane's thread; an empty or Workstream gutter has none to hand over.
     if (occupant === null) return { slots, openInMain: null };
     return { slots: { ...slots, [slot]: threadSlot(dropped) }, openInMain: occupant };
   }

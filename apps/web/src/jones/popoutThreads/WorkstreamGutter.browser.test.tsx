@@ -1,0 +1,649 @@
+import "~/index.css";
+
+import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  personalThreadKey,
+  type PersonalWorkstreamsState,
+} from "@t3tools/client-runtime/jones/workstreams/personal";
+import { ThreadId } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { createMemoryHistory } from "@tanstack/react-router";
+import type * as Context from "effect/Context";
+import { Atom } from "effect/reactivity";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import { AppRoot } from "../../AppRoot";
+import { THREAD_SIDEBAR_WIDTH_STORAGE_KEY } from "../../components/threadSidebarWidth";
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { __setClientSettingsForTests } from "../../hooks/useSettings";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { getRouter } from "../../router";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
+import {
+  ENVIRONMENT_ID,
+  type FakeDriver,
+  type FakeThread,
+  installFakeEnvironment,
+  threadWithHistory,
+  runningRun,
+} from "../../../test/fakeEnvironment";
+import { act, render } from "../../../test/render";
+import {
+  FOCUS_MODE_PREFERENCES_KEY,
+  writeFocusModePreferences,
+} from "../focusMode/focusModePreferences";
+import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
+import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
+import {
+  finishWorkstreamReferenceDrag,
+  startWorkstreamReferenceDrag,
+} from "../workstreams/workstreamReferenceDrop";
+import { usePopoutSlotStore } from "./popoutSlotStore";
+import { workstreamSlot, type PopoutSlots } from "./popoutSlots";
+import { WORKSTREAM_GUTTER_WIDE_PX } from "./WorkstreamGutterPane";
+import { setWorkstreamGutterFilter } from "./workstreamGutterFilter";
+
+// A chat that only says which thread it is, so the pane's wiring is what the tests read. The main
+// one also reports the right panel, as the real chat does, so Focus Mode can hand it the gutter.
+vi.mock("../../components/ChatView", async () => {
+  const [{ useRef, useState }, { useReportFocusRightPanel }] = await Promise.all([
+    import("react"),
+    import("../focusMode/FocusModeLayoutContext"),
+  ]);
+  let mounts = 0;
+  function ChatViewStub(props: { threadId: string; embedded?: unknown }) {
+    const mount = useRef(++mounts);
+    const [panelOpen, setPanelOpen] = useState(false);
+    const main = props.embedded === undefined;
+    useReportFocusRightPanel({ enabled: main, occupied: panelOpen, maximized: false });
+    return (
+      <section
+        data-testid="chat"
+        data-thread-id={props.threadId}
+        data-embedded={String(!main)}
+        data-mount={mount.current}
+      >
+        Chat of {props.threadId}
+        {main ? (
+          <button
+            type="button"
+            aria-label="Toggle right panel"
+            onClick={() => setPanelOpen((open) => !open)}
+          >
+            Panel
+          </button>
+        ) : null}
+      </section>
+    );
+  }
+  return { default: ChatViewStub };
+});
+vi.mock(import("../../state/workstreamsPersonal"), async (original) => ({
+  ...(await original()),
+  usePersonalWorkstreams: vi.fn(),
+}));
+vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (original) => {
+  const [actual, { fakeDriver }, Layer] = await Promise.all([
+    original<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+    import("../../../test/fakeEnvironment"),
+    import("effect/Layer"),
+  ]);
+  return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+});
+
+const at = "2026-03-17T19:12:28.000Z";
+const WORKSTREAM = "ws-gutter";
+const OTHER_WORKSTREAM = "ws-other";
+
+const make = (name: string, fields: Partial<FakeThread> = {}): FakeThread => ({
+  ...threadWithHistory(name, 1),
+  ...fields,
+});
+// The Workstream lists these in this order: its top thread is `beta`.
+const main = make("alpha");
+const beta = make("beta", { activeOrderKey: "a" });
+const gamma = make("gamma", { activeOrderKey: "m" });
+// The one thread that is working, which the status filter tells apart from the others.
+const delta = {
+  ...make("delta", { activeOrderKey: "t" }),
+  runs: [runningRun(ThreadId.make("delta"), "delta-run-0", 1, "delta-user-0")],
+} satisfies FakeThread;
+const elsewhere = make("elsewhere", { activeOrderKey: "z" });
+const members = [beta, gamma, delta];
+const ref = (id: string) => scopeThreadRef(ENVIRONMENT_ID, ThreadId.make(id));
+
+interface Options {
+  readonly slots?: PopoutSlots;
+  readonly assigned?: ReadonlyArray<string>;
+  readonly viewport?: number;
+  readonly focusPercent?: number;
+  readonly lifecycle?: "active" | "completed";
+}
+
+/** What a test leaves behind outside its tree: the stores, storage and viewport it set up. */
+function gutterFixture(): AsyncDisposable {
+  const { innerWidth, innerHeight } = window;
+  return {
+    async [Symbol.asyncDispose]() {
+      usePopoutSlotStore.setState({ left: null, right: null });
+      setWorkstreamGutterFilter("left", WORKSTREAM, null);
+      setWorkstreamGutterFilter("right", WORKSTREAM, null);
+      useComposerDraftStore.setState({ draftsByThreadKey: {} });
+      useRightPanelStore.setState({ byThreadKey: {} });
+      useFocusModeSessionStore.setState({ windowFullscreen: false, fullscreenOverride: null });
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+      finishWorkstreamReferenceDrag();
+      for (const key of [
+        "chat_thread_sidebar_open",
+        THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
+        FOCUS_SIDEBAR_WIDTH_STORAGE_KEY,
+        FOCUS_MODE_PREFERENCES_KEY,
+      ]) {
+        localStorage.removeItem(key);
+      }
+      await page.viewport(innerWidth, innerHeight);
+    },
+  };
+}
+
+async function renderGutter(options: Options = {}) {
+  const fixture = gutterFixture();
+  const assigned = options.assigned ?? members.map((thread) => thread.id);
+  const state: PersonalWorkstreamsState = {
+    workstreams: [WORKSTREAM, OTHER_WORKSTREAM].map((id, index) => ({
+      id,
+      name: id === WORKSTREAM ? "Gutter Work" : "Other Work",
+      lifecycle: id === WORKSTREAM ? (options.lifecycle ?? "active") : "active",
+      color: null,
+      orderKey: index === 0 ? "m" : "t",
+      createdAt: at,
+      updatedAt: at,
+    })),
+    environments: [
+      { environmentId: ENVIRONMENT_ID, status: "ready", confirmed: true, workstreamCount: 2 },
+    ],
+    assignmentsByThreadKey: new Map(
+      [
+        ...assigned.map((id) => [id, WORKSTREAM] as const),
+        ["elsewhere", OTHER_WORKSTREAM] as const,
+      ].map(([id, workstreamId]) => [
+        personalThreadKey({ environmentId: ENVIRONMENT_ID, id: ThreadId.make(id) }),
+        { threadId: ThreadId.make(id), workstreamId, revision: 1, updatedAt: at },
+      ]),
+    ),
+    pendingThreadKeys: new Set(),
+    canCreate: true,
+  };
+  const stateAtom = Atom.make(state);
+  const unexpected = async () => {
+    throw new Error("Unexpected Workstream write");
+  };
+  const controller: ReturnType<typeof usePersonalWorkstreams>["controller"] = {
+    get state() {
+      return stateAtom;
+    },
+    canAssign: () => true,
+    assign: unexpected,
+    acknowledgeRouted: unexpected,
+    create: unexpected,
+    rename: unexpected,
+    setColor: unexpected,
+    setLifecycle: unexpected,
+    reorder: unexpected,
+    remove: unexpected,
+    createAndAssign: unexpected,
+    setEnvironments: vi.fn(),
+    loadCache: vi.fn(),
+    dispose: vi.fn(),
+  };
+  vi.mocked(usePersonalWorkstreams).mockImplementation(function useGutterWorkstreams() {
+    return { controller, state: useAtomValue(stateAtom) };
+  });
+  writeFocusModePreferences({
+    manualFocusModeEnabled: true,
+    ...(options.focusPercent === undefined ? {} : { focusModeWidthPercent: options.focusPercent }),
+  });
+  localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, "256");
+  const slots = options.slots ?? { left: workstreamSlot(WORKSTREAM), right: null };
+  usePopoutSlotStore.setState({ left: slots.left, right: slots.right });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: at,
+  });
+  await page.viewport(options.viewport ?? 1920, 1080);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${main.id}`] }),
+  );
+  await router.load();
+  const screen = await render(<AppRoot router={router} />, { router: false }).catch(
+    async (error: unknown) => {
+      await fixture[Symbol.asyncDispose]();
+      throw error;
+    },
+  );
+  return {
+    router,
+    stateAtom,
+    async [Symbol.asyncDispose]() {
+      try {
+        await screen[Symbol.asyncDispose]();
+      } finally {
+        await fixture[Symbol.asyncDispose]();
+      }
+    },
+  };
+}
+
+const pane = (side: "left" | "right" = "left") =>
+  document.querySelector<HTMLElement>(`[data-jones-popout-slot="${side}"]`);
+const rail = (side: "left" | "right" = "left") =>
+  pane(side)?.querySelector<HTMLElement>("[data-jones-popout-workstream-sidebar]") ?? null;
+const railRows = () =>
+  [...(rail()?.querySelectorAll<HTMLElement>("[data-personal-thread]") ?? [])].map(
+    (row) => (JSON.parse(row.dataset.personalThread!) as [string, string])[1],
+  );
+const railRow = (id: string) =>
+  [...(rail()?.querySelectorAll<HTMLElement>("[data-personal-thread]") ?? [])].find(
+    (row) => row.dataset.personalThread === JSON.stringify([ENVIRONMENT_ID, id]),
+  ) ?? null;
+const paneChat = (side: "left" | "right" = "left") =>
+  pane(side)?.querySelector<HTMLElement>('[data-testid="chat"]') ?? null;
+const mainChat = () =>
+  document.querySelector<HTMLElement>('[data-testid="chat"][data-embedded="false"]');
+const notice = (kind: string) =>
+  pane()?.querySelector<HTMLElement>(`[data-jones-popout-notice="${kind}"]`) ?? null;
+const body = () => pane()?.querySelector<HTMLElement>("[data-jones-workstream-body]") ?? null;
+const header = () => pane()?.querySelector<HTMLElement>("[data-jones-popout-header]") ?? null;
+const selectedThread = () => {
+  const slot = usePopoutSlotStore.getState().left;
+  return slot?.kind === "workstream" ? (slot.selectedThreadRef?.threadId ?? null) : null;
+};
+/** The rail's row for the thread the gutter shows, which the sidebar marks as the current page. */
+const activeRows = () =>
+  [...(rail()?.querySelectorAll<HTMLElement>("[data-sidebar-row][aria-current]") ?? [])].map(
+    (row) =>
+      (
+        JSON.parse(row.closest<HTMLElement>("[data-personal-thread]")!.dataset.personalThread!) as [
+          string,
+          string,
+        ]
+      )[1],
+  );
+const clickRow = async (id: string) => {
+  const target = railRow(id)?.querySelector<HTMLElement>("[data-sidebar-row]");
+  if (!target) throw new Error(`No row for ${id} in the Workstream sidebar`);
+  await userEvent.click(page.elementLocator(target));
+};
+
+it("opens the Workstream's own sidebar beside the live chat of its top thread", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+
+  await expect.poll(() => rail()).not.toBeNull();
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+  expect(paneChat()?.dataset.embedded).toBe("true");
+  expect(mainChat()?.dataset.threadId).toBe("alpha");
+
+  // The sidebar is the sidebar's own card for this one Workstream, and no other.
+  const sidebar = rail()!;
+  expect(sidebar.matches("[data-jones-thread-board]")).toBe(true);
+  expect(sidebar.querySelectorAll("[data-native-workstream]")).toHaveLength(1);
+  expect(sidebar.querySelector('[data-jones-board-section="workstream"]')).not.toBeNull();
+  expect(sidebar.querySelector('[data-workstream-group-slot="ws-gutter"]')).not.toBeNull();
+  expect(sidebar.querySelector("[data-workstream-header]")?.textContent).toContain("Gutter Work");
+  expect(sidebar.querySelector('[data-status-pill="option-c"]')).not.toBeNull();
+  expect(sidebar.textContent).not.toContain("Other Work");
+  expect(railRow("elsewhere")).toBeNull();
+  expect(railRow("alpha")).toBeNull();
+  expect(getComputedStyle(sidebar.closest("[data-jones-workstream-rail]")!).backgroundColor).toBe(
+    getComputedStyle(document.querySelector('[data-slot="sidebar-inner"]')!).backgroundColor,
+  );
+  // The thread shown is the active row, though nothing was picked by hand.
+  expect(activeRows()).toEqual(["beta"]);
+  expect(selectedThread()).toBeNull();
+});
+
+it("gives the pane the main chat's top bar, with its own sidebar, details, open and close controls", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+
+  const bar = header()!;
+  expect(bar.matches("[data-chat-header]")).toBe(true);
+  // The main chat's top bar height, which the stubbed chat here does not draw.
+  expect(Math.round(bar.getBoundingClientRect().height)).toBe(52);
+  expect(bar.querySelector("h2")?.textContent).toBe("Thread beta");
+  expect(bar.textContent).not.toMatch(/left|right/i);
+  for (const name of [
+    "Hide Workstream sidebar",
+    "Toggle thread details panel",
+    "Open in main",
+    "Close pop-out",
+  ]) {
+    await expect.element(page.elementLocator(bar).getByRole("button", { name })).toBeVisible();
+  }
+  // No Netdata strip or host status in a pane's bar.
+  expect(bar.querySelector('[role="status"]')).toBeNull();
+});
+
+it("switches only the gutter's thread when a row is picked, and the main view stays put", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using gutter = await renderGutter();
+  const { router } = gutter;
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+  const firstMount = paneChat()!.dataset.mount;
+
+  await clickRow("gamma");
+
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("gamma");
+  // A new chat for the new thread, keyed by the thread.
+  expect(paneChat()!.dataset.mount).not.toBe(firstMount);
+  expect(selectedThread()).toBe("gamma");
+  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/alpha`);
+  expect(mainChat()?.dataset.threadId).toBe("alpha");
+  expect(activeRows()).toEqual(["gamma"]);
+  await expect.element(page.elementLocator(header()!).getByText("Thread gamma")).toBeVisible();
+  expect(rail()).not.toBeNull();
+});
+
+it("keeps the rail's scroll position and mount while the thread changes", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+  await expect.poll(() => rail()).not.toBeNull();
+  const sidebar = rail();
+
+  await clickRow("delta");
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("delta");
+
+  expect(rail()).toBe(sidebar);
+});
+
+it("keeps an explicit pick when the filter hides its row, and the sidebar's own filters untouched", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+  await clickRow("gamma");
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("gamma");
+  const mainSidebarRows = () =>
+    document.querySelectorAll('[data-native-workstream="ws-gutter"] [data-personal-thread]').length;
+  const before = mainSidebarRows();
+
+  await userEvent.click(
+    page.elementLocator(rail()!.querySelector('[data-status-pill-segment="working"]')!),
+  );
+
+  // Only the thread waiting on an answer is listed, and the gutter still shows the picked one.
+  await expect.poll(() => railRows()).toEqual(["delta"]);
+  expect(paneChat()?.dataset.threadId).toBe("gamma");
+  expect(selectedThread()).toBe("gamma");
+  // The sidebar's lists were never filtered by a gutter's choice.
+  expect(mainSidebarRows()).toBe(before);
+  expect(localStorage.getItem('jones:workstreams:status-filter:"ws-gutter"')).toBeNull();
+
+  // Clearing the choice brings every thread back.
+  await act(() => setWorkstreamGutterFilter("left", WORKSTREAM, null));
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+});
+
+it("falls back to the top thread when the picked thread leaves the Workstream", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using gutter = await renderGutter();
+  const { stateAtom } = gutter;
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+  await clickRow("gamma");
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("gamma");
+
+  const current = appAtomRegistry.get(stateAtom);
+  const assignments = new Map(current.assignmentsByThreadKey);
+  assignments.delete(
+    personalThreadKey({ environmentId: ENVIRONMENT_ID, id: ThreadId.make("gamma") }),
+  );
+  await act(() =>
+    appAtomRegistry.set(stateAtom, { ...current, assignmentsByThreadKey: assignments }),
+  );
+
+  await expect.poll(() => railRows()).toEqual(["beta", "delta"]);
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+});
+
+it("parks only the chat while the main view shows the picked thread, and the sidebar stays usable", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using gutter = await renderGutter();
+  const { router } = gutter;
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: "beta" },
+    }),
+  );
+
+  await expect.poll(() => notice("parked")).not.toBeNull();
+  expect(paneChat()).toBeNull();
+  expect(mainChat()?.dataset.threadId).toBe("beta");
+  expect(rail()).not.toBeNull();
+  expect(railRows()).toEqual(["beta", "gamma", "delta"]);
+  // The rail still picks a thread to show, which is no longer parked.
+  await clickRow("gamma");
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("gamma");
+  expect(notice("parked")).toBeNull();
+  expect(mainChat()?.dataset.threadId).toBe("beta");
+
+  // And when the main view moves on, the pick returns.
+  await clickRow("beta");
+  await expect.poll(() => notice("parked")).not.toBeNull();
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: "alpha" },
+    }),
+  );
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+});
+
+it("shows a notice instead of a chat for a Workstream with no active thread, with the sidebar's new-thread control", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter({ assigned: [] });
+
+  await expect.poll(() => notice("empty")).not.toBeNull();
+  expect(notice("empty")?.textContent).toContain("No active threads");
+  expect(paneChat()).toBeNull();
+  expect(rail()).not.toBeNull();
+  expect(railRows()).toEqual([]);
+  expect(rail()?.textContent).toContain("No threads match the current filters");
+  expect(header()?.querySelector("h2")?.textContent).toBe("Gutter Work");
+  await expect
+    .element(
+      page.elementLocator(rail()!).getByRole("button", { name: "New thread in Gutter Work" }),
+    )
+    .toBeVisible();
+});
+
+it("shows a notice for a Workstream that was closed, and still takes a Workstream dropped on it", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter({ lifecycle: "completed" });
+
+  await expect.poll(() => notice("missing")).not.toBeNull();
+  expect(notice("missing")?.textContent).toContain("Workstream not found");
+  expect(rail()).toBeNull();
+  expect(paneChat()).toBeNull();
+
+  const source = document.createElement("div");
+  document.body.append(source);
+  const transfer = new DataTransfer();
+  startWorkstreamReferenceDrag(
+    { dataTransfer: transfer, currentTarget: source } as never,
+    OTHER_WORKSTREAM,
+    { id: OTHER_WORKSTREAM, name: "Other Work" },
+  );
+  await act(() => {
+    notice("missing")!.dispatchEvent(
+      new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: transfer }),
+    );
+  });
+  source.remove();
+
+  await expect
+    .poll(() => usePopoutSlotStore.getState().left)
+    .toEqual(workstreamSlot(OTHER_WORKSTREAM));
+  await expect.poll(() => rail()?.textContent).toContain("Other Work");
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("elsewhere");
+});
+
+it("closes the slot from the pane's close button, leaving an empty gutter to drop on", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+  await expect.poll(() => rail()).not.toBeNull();
+
+  await userEvent.click(
+    page.elementLocator(header()!).getByRole("button", { name: "Close pop-out" }),
+  );
+
+  await expect.poll(() => usePopoutSlotStore.getState().left).toBeNull();
+  await expect
+    .poll(() => document.querySelector('[data-jones-popout-gutter-drop="left"]'))
+    .not.toBeNull();
+  expect(pane()).toBeNull();
+});
+
+it("opens the picked thread in the main view from the header", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using gutter = await renderGutter();
+  const { router } = gutter;
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+  await clickRow("gamma");
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("gamma");
+
+  await userEvent.click(
+    page.elementLocator(header()!).getByRole("button", { name: "Open in main" }),
+  );
+
+  await expect.poll(() => router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/gamma`);
+  // The thread is the main view's now, so the pane parks its chat and keeps the sidebar.
+  await expect.poll(() => notice("parked")).not.toBeNull();
+  expect(rail()).not.toBeNull();
+});
+
+it("docks the sidebar when the gutter is wide, remembers a hand toggle, and restores it", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter({ focusPercent: 40 });
+  await expect.poll(() => rail()).not.toBeNull();
+  expect(body()!.getBoundingClientRect().width).toBeGreaterThanOrEqual(WORKSTREAM_GUTTER_WIDE_PX);
+  const docked = () => pane()?.querySelector('[data-jones-workstream-rail="docked"]') ?? null;
+  expect(docked()).not.toBeNull();
+  // The rail sits to the left of the chat, inside the pane's body under its top bar.
+  expect(rail()!.getBoundingClientRect().right).toBeLessThanOrEqual(
+    paneChat()!.getBoundingClientRect().left + 1,
+  );
+  expect(rail()!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    header()!.getBoundingClientRect().bottom - 1,
+  );
+
+  await userEvent.click(
+    page.elementLocator(header()!).getByRole("button", { name: "Hide Workstream sidebar" }),
+  );
+  await expect.poll(docked).toBeNull();
+  expect(rail()).toBeNull();
+  expect(usePopoutSlotStore.getState().left).toEqual({
+    ...workstreamSlot(WORKSTREAM),
+    sidebarOpen: false,
+  });
+  expect(paneChat()?.dataset.threadId).toBe("beta");
+
+  await userEvent.click(
+    page.elementLocator(header()!).getByRole("button", { name: "Show Workstream sidebar" }),
+  );
+  await expect.poll(docked).not.toBeNull();
+  expect(usePopoutSlotStore.getState().left).toEqual({
+    ...workstreamSlot(WORKSTREAM),
+    sidebarOpen: true,
+  });
+});
+
+it("collapses the sidebar into a slide-over drawer when the gutter is narrow", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter({ focusPercent: 80 });
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("beta");
+  expect(body()!.getBoundingClientRect().width).toBeLessThan(WORKSTREAM_GUTTER_WIDE_PX);
+  expect(rail()).toBeNull();
+
+  await userEvent.click(
+    page.elementLocator(header()!).getByRole("button", { name: "Show Workstream sidebar" }),
+  );
+  await expect.poll(() => rail()).not.toBeNull();
+  const drawer = pane()!.querySelector<HTMLElement>('[data-jones-workstream-rail="drawer"]')!;
+  expect(drawer).not.toBeNull();
+  // It slides over the chat instead of pushing it.
+  expect(paneChat()!.getBoundingClientRect().width).toBe(body()!.getBoundingClientRect().width);
+  expect(usePopoutSlotStore.getState().left).toEqual(workstreamSlot(WORKSTREAM));
+
+  await clickRow("gamma");
+  await expect.poll(() => paneChat()?.dataset.threadId).toBe("gamma");
+  // Picking is what the drawer was for.
+  await expect.poll(() => rail()).toBeNull();
+
+  await userEvent.click(
+    page.elementLocator(header()!).getByRole("button", { name: "Show Workstream sidebar" }),
+  );
+  await expect.poll(() => rail()).not.toBeNull();
+  await userEvent.keyboard("{Escape}");
+  await expect.poll(() => rail()).toBeNull();
+
+  await userEvent.click(
+    page.elementLocator(header()!).getByRole("button", { name: "Show Workstream sidebar" }),
+  );
+  await expect.poll(() => rail()).not.toBeNull();
+  // The part of the scrim the drawer leaves uncovered, at the pane's right edge.
+  const scrim = pane()!.querySelector<HTMLElement>("[data-jones-workstream-scrim]")!;
+  await userEvent.click(page.elementLocator(scrim), {
+    position: { x: scrim.getBoundingClientRect().width - 6, y: 40 },
+  });
+  await expect.poll(() => rail()).toBeNull();
+});
+
+it("keeps the Workstream in storage while the right panel takes the right gutter, and restores it", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter({
+    slots: {
+      left: null,
+      right: { ...workstreamSlot(WORKSTREAM, ref("gamma")), sidebarOpen: true },
+    },
+    focusPercent: 40,
+  });
+  await expect.poll(() => paneChat("right")?.dataset.threadId).toBe("gamma");
+  const stored = usePopoutSlotStore.getState().right;
+
+  await userEvent.click(page.getByRole("button", { name: "Toggle right panel", exact: true }));
+  await expect
+    .poll(() => document.querySelector("[data-focus-core]")?.getAttribute("data-focus-right-panel"))
+    .toBe("gutter");
+  await expect.poll(() => pane("right")).toBeNull();
+  expect(usePopoutSlotStore.getState().right).toEqual(stored);
+
+  await userEvent.click(page.getByRole("button", { name: "Toggle right panel", exact: true }));
+  await expect.poll(() => paneChat("right")?.dataset.threadId).toBe("gamma");
+  expect(rail("right")).not.toBeNull();
+  expect(usePopoutSlotStore.getState().right).toEqual(stored);
+});
+
+it("starts another Workstream in the slot from the baseline filter", async () => {
+  using _environment = installFakeEnvironment([main, ...members, elsewhere]);
+  await using _gutter = await renderGutter();
+  await expect.poll(() => railRows()).toEqual(["beta", "gamma", "delta"]);
+  await userEvent.click(
+    page.elementLocator(rail()!.querySelector('[data-status-pill-segment="working"]')!),
+  );
+  await expect.poll(() => railRows()).toEqual(["delta"]);
+
+  // The other Workstream is not narrowed by a choice made for this one.
+  usePopoutSlotStore.getState().openWorkstreamInSlot("left", OTHER_WORKSTREAM);
+  await expect.poll(() => railRows()).toEqual(["elsewhere"]);
+  expect(
+    rail()?.querySelector('[data-status-pill-segment="working"][aria-pressed="true"]'),
+  ).toBeNull();
+});
