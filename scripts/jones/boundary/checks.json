@@ -6631,6 +6631,15 @@
       ]
     },
     {
+      "id": "jones-pointer-cursors",
+      "tests": ["apps/web/src/jones/pointerCursors/pointerCursors.browser.test.tsx"],
+      "commands": [
+        "vp test run --root apps/web --config vite.config.ts --project browser src/jones/pointerCursors/pointerCursors.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-workspace-session-duty",
       "tests": [
         "apps/server/src/jones/workspaceRetirement/SessionDuty.test.ts",
