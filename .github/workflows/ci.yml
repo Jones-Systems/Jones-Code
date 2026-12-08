@@ -60,6 +60,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     outputs:
       typecheck: ${{ steps.detect.outputs.typecheck }}
       build: ${{ steps.detect.outputs.build }}
@@ -73,6 +74,12 @@ jobs:
       test_client_runtime: ${{ steps.detect.outputs.test_client_runtime }}
       rust: ${{ steps.detect.outputs.rust }}
       release_smoke: ${{ steps.detect.outputs.release_smoke }}
+      server_weights_mode: ${{ steps.weights.outputs.mode }}
+      server_weights_source_run_id: ${{ steps.weights.outputs.source_run_id }}
+      server_weights_digest: ${{ steps.weights.outputs.digest }}
+      server_weights: ${{ steps.weights.outputs.weights }}
+      server_shards: ${{ steps.weights.outputs.shards }}
+      server_shard_count: ${{ steps.weights.outputs.shard_count }}
     steps:
       - name: Checkout
         shell: bash
@@ -122,6 +129,35 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/jones/ci/linux-changes.cjs
+
+      # Picks the server shard weights once for the whole run, so every shard
+      # splits the same file list the same way. Cache-eligible PRs prefer the
+      # original main push completed by PR creation. Otherwise this uses the
+      # newest usable main weights, then the checked-in map. Manual pins still
+      # require their source. Choosing here rather than in a separate job lets
+      # the server shards start as soon as this job finishes.
+      - name: Setup Vite+
+        if: steps.detect.outputs.test_server != 'false'
+        uses: voidzero-dev/setup-vp@v1
+        with:
+          node-version: 26.13.1
+          cache: false
+          run-install: false
+
+      - name: Select server shard weights
+        id: weights
+        if: steps.detect.outputs.test_server != 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_SERVER_SHARDS: ${{ inputs.server_shards }}
+          INPUT_WEIGHTS_SOURCE_RUN_ID: ${{ inputs.weights_source_run_id }}
+          PR_WEIGHTS_CREATED_AT: >-
+            ${{ github.repository == 'Jones-Systems/Jones-Code' &&
+                github.event_name == 'pull_request' &&
+                vars.JONES_SERVER_RESULT_CACHE == 'on' &&
+                steps.detect.outputs.server_cache_eligible == 'true' &&
+                github.event.pull_request.created_at || '' }}
+        run: node scripts/jones/server-shard-weights/select.ts
 
   # Lint, typecheck, and the desktop build each get a runner so they run side by
   # side instead of one after another. The `Check` job at the end of this file
@@ -874,101 +910,16 @@ jobs:
       - *test_receipt_upload
       - *test_receipt_cleanup
 
-  # Picks the server shard weights once for the whole run, so every shard splits
-  # the same file list the same way. Cache-eligible PRs prefer the original
-  # main push completed by PR creation. Otherwise this uses the newest usable
-  # main weights, then the checked-in map. Manual pins still require their source.
-  server_weights:
-    needs: linux_changes
-    if: ${{ !cancelled() && needs.linux_changes.outputs.test_server != 'false' }}
-    name: Server Weights
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      mode: ${{ steps.select.outputs.mode }}
-      source_run_id: ${{ steps.select.outputs.source_run_id }}
-      digest: ${{ steps.select.outputs.digest }}
-      weights: ${{ steps.select.outputs.weights }}
-      shards: ${{ steps.select.outputs.shards }}
-      shard_count: ${{ steps.select.outputs.shard_count }}
-    steps:
-      - name: Checkout
-        shell: bash
-        env:
-          GITHUB_REPOSITORY: Jones-Systems/Jones-Code
-          JONES_CHECKOUT_SHA: ${{ github.sha }}
-          JONES_CHECKOUT_DEPTH: "1"
-          JONES_CHECKOUT_CONE: "false"
-          JONES_CHECKOUT_SPARSE: |
-            /package.json
-            /scripts/jones/server-shard-weights/
-        run: |
-          set -euo pipefail
-          # Bootstrap is copied into checkout steps because repository source is not available yet.
-          # anonymous-checkout.node-test.mjs binds every copy to this exact script.
-          test "$GITHUB_REPOSITORY" = Jones-Systems/Jones-Code
-          [[ "$JONES_CHECKOUT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
-          case "$JONES_CHECKOUT_DEPTH" in 0|1|2) ;; *) exit 2 ;; esac
-          case "$JONES_CHECKOUT_CONE" in true|false) ;; *) exit 2 ;; esac
-          test ! -L "$GITHUB_WORKSPACE"
-          test "$(pwd -P)" = "$GITHUB_WORKSPACE"
-          shopt -s nullglob dotglob
-          checkout_entries=("$GITHUB_WORKSPACE"/*)
-          test "${#checkout_entries[@]}" -eq 0
-          unset GIT_CONFIG_PARAMETERS GIT_CONFIG GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE
-          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0
-          export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false
-          git init .
-          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
-          if test "$JONES_CHECKOUT_CONE" = true; then
-            git sparse-checkout init --cone
-            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --cone --stdin
-          else
-            git sparse-checkout init --no-cone
-            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --no-cone --stdin
-          fi
-          if test "$JONES_CHECKOUT_DEPTH" = 0; then
-            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --tags origin '+refs/heads/*:refs/remotes/origin/*' "$JONES_CHECKOUT_SHA"
-          else
-            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --no-tags --depth="$JONES_CHECKOUT_DEPTH" origin "$JONES_CHECKOUT_SHA"
-          fi
-          git checkout --detach "$JONES_CHECKOUT_SHA"
-          test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
-
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
-        with:
-          node-version: 26.13.1
-          cache: false
-          run-install: false
-
-      - name: Select server shard weights
-        id: select
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_SERVER_SHARDS: ${{ inputs.server_shards }}
-          INPUT_WEIGHTS_SOURCE_RUN_ID: ${{ inputs.weights_source_run_id }}
-          PR_WEIGHTS_CREATED_AT: >-
-            ${{ github.repository == 'Jones-Systems/Jones-Code' &&
-                github.event_name == 'pull_request' &&
-                vars.JONES_SERVER_RESULT_CACHE == 'on' &&
-                needs.linux_changes.outputs.server_cache_eligible == 'true' &&
-                github.event.pull_request.created_at || '' }}
-        run: node scripts/jones/server-shard-weights/select.ts
-
   # apps/server sets `fileParallelism: false`, so its test files run strictly
   # one at a time. Sharding spreads them over separate runners instead of
   # separate workers, so no two server test files ever share a machine and the
   # isolation that flag buys is preserved exactly. The shards
   # split files by recorded duration (apps/server/src/testUtils/weightedShardSequencer.ts),
-  # using the weights `server_weights` picked, and each records its own timings.
+  # using the weights `linux_changes` picked, and each records its own timings.
   test_server:
     name: Test Server ${{ matrix.shard }}
-    needs: [linux_changes, server_weights]
-    if: ${{ !cancelled() && needs.linux_changes.outputs.test_server != 'false' && needs.server_weights.result == 'success' }}
+    needs: linux_changes
+    if: ${{ !cancelled() && needs.linux_changes.outputs.test_server != 'false' && needs.linux_changes.result == 'success' }}
     runs-on: ubuntu-24.04
     # Shard 1 runs ~17 min on an idle main; under concurrent PR load it crosses 20 min while still
     # progressing, so 20 cancelled healthy shards. A hung test is still bounded by vitest's own timeouts.
@@ -979,7 +930,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.server_weights.outputs.shards || '[1]') }}
+        shard: ${{ fromJSON(needs.linux_changes.outputs.server_shards || '[1]') }}
     env:
       TEST_COMMAND: vp run --filter t3 test --shard ${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=github-actions --reporter=../../scripts/jones/ci-test-progress-reporter.ts --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
     steps:
@@ -1080,10 +1031,10 @@ jobs:
       - &server_load_weights
         name: Load server shard weights
         env:
-          WEIGHTS_MODE: ${{ needs.server_weights.outputs.mode }}
-          WEIGHTS: ${{ needs.server_weights.outputs.weights }}
-          WEIGHTS_DIGEST: ${{ needs.server_weights.outputs.digest }}
-          WEIGHTS_SOURCE_RUN_ID: ${{ needs.server_weights.outputs.source_run_id }}
+          WEIGHTS_MODE: ${{ needs.linux_changes.outputs.server_weights_mode }}
+          WEIGHTS: ${{ needs.linux_changes.outputs.server_weights }}
+          WEIGHTS_DIGEST: ${{ needs.linux_changes.outputs.server_weights_digest }}
+          WEIGHTS_SOURCE_RUN_ID: ${{ needs.linux_changes.outputs.server_weights_source_run_id }}
         run: |
           set -euo pipefail
           case "$WEIGHTS_MODE" in
@@ -1267,9 +1218,10 @@ jobs:
   # saves one cold result archive and restores it on a separate runner.
   server_cache_cold:
     name: Server Result Cache (cold pilot)
-    needs: [linux_changes, server_weights]
+    needs: linux_changes
     if: >-
-      ${{ !cancelled() && needs.server_weights.result == 'success' &&
+      ${{ !cancelled() && needs.linux_changes.result == 'success' &&
+          needs.linux_changes.outputs.server_weights_mode != '' &&
           (inputs.server_cache_pilot == true ||
             (needs.linux_changes.outputs.server_cache_pilot == 'true' &&
               (vars.JONES_SERVER_RESULT_CACHE != 'on' ||
@@ -1278,7 +1230,7 @@ jobs:
     timeout-minutes: 30
     env:
       JONES_RESULT_CACHE_PHASE: cold
-      JONES_RESULT_CACHE_SHARDS: ${{ needs.server_weights.outputs.shard_count }}
+      JONES_RESULT_CACHE_SHARDS: ${{ needs.linux_changes.outputs.server_shard_count }}
       VP_REMOTE_CACHE: "off"
     steps: &server_cache_steps
       - *server_checkout
@@ -1385,13 +1337,13 @@ jobs:
 
   server_cache_warm:
     name: Server Result Cache (warm pilot)
-    needs: [server_weights, server_cache_cold, test_server]
+    needs: [linux_changes, server_cache_cold, test_server]
     if: ${{ !cancelled() && needs.server_cache_cold.result == 'success' && needs.test_server.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       JONES_RESULT_CACHE_PHASE: warm
-      JONES_RESULT_CACHE_SHARDS: ${{ needs.server_weights.outputs.shard_count }}
+      JONES_RESULT_CACHE_SHARDS: ${{ needs.linux_changes.outputs.server_shard_count }}
       VP_REMOTE_CACHE: "off"
     steps: *server_cache_steps
 
@@ -1414,8 +1366,8 @@ jobs:
   # fail this job.
   server_timings:
     name: Server Timings
-    needs: [linux_changes, server_weights, test_server]
-    if: ${{ !cancelled() && needs.linux_changes.outputs.test_server != 'false' && needs.server_weights.result == 'success' }}
+    needs: [linux_changes, test_server]
+    if: ${{ !cancelled() && needs.linux_changes.outputs.test_server != 'false' && needs.linux_changes.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -1476,17 +1428,17 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          pattern: server-timings-a${{ github.run_attempt }}-s*-of-${{ needs.server_weights.outputs.shard_count }}
+          pattern: server-timings-a${{ github.run_attempt }}-s*-of-${{ needs.linux_changes.outputs.server_shard_count }}
           path: ${{ runner.temp }}/server-timings
 
       - name: Combine server shard timings
         id: combine
         env:
           TEST_SERVER_RESULT: ${{ needs.test_server.result }}
-          SHARD_COUNT: ${{ needs.server_weights.outputs.shard_count }}
-          WEIGHTS_MODE: ${{ needs.server_weights.outputs.mode }}
-          WEIGHTS_DIGEST: ${{ needs.server_weights.outputs.digest }}
-          WEIGHTS_SOURCE_RUN_ID: ${{ needs.server_weights.outputs.source_run_id }}
+          SHARD_COUNT: ${{ needs.linux_changes.outputs.server_shard_count }}
+          WEIGHTS_MODE: ${{ needs.linux_changes.outputs.server_weights_mode }}
+          WEIGHTS_DIGEST: ${{ needs.linux_changes.outputs.server_weights_digest }}
+          WEIGHTS_SOURCE_RUN_ID: ${{ needs.linux_changes.outputs.server_weights_source_run_id }}
           CAPTURES_DIR: ${{ runner.temp }}/server-timings
           WEIGHTS_OUT: ${{ runner.temp }}/server-shard-weights.json
         run: node scripts/jones/server-shard-weights/aggregate-cli.ts
@@ -2058,7 +2010,6 @@ jobs:
         test_desktop,
         test_mobile,
         test_client_runtime,
-        server_weights,
         test_server,
         transfer-report,
         server_timings,
