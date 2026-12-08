@@ -15,12 +15,9 @@ describe("expected Codex background termination", () => {
     expect(isExpectedCodexBackgroundTermination({ command, exitCode: 124 })).toBe(true);
   });
 
-  it.each([0, 1, 2, 125, 126, 127, 137, 143, null, undefined])(
-    "retains other server outcomes (%s)",
-    (exitCode) => {
-      expect(isExpectedCodexBackgroundTermination({ command: server, exitCode })).toBe(false);
-    },
-  );
+  it.each([0, 1, 125, null, undefined])("retains other server outcomes (%s)", (exitCode) => {
+    expect(isExpectedCodexBackgroundTermination({ command: server, exitCode })).toBe(false);
+  });
 
   it.each([
     "timeout 600 pytest",

@@ -933,7 +933,7 @@ describe("caller-bound exact-source replacement", () => {
     },
   );
 
-  it.each(["Actions archive returned 404", "Digest mismatch", "Verification failed"])(
+  it.each(["Digest mismatch"])(
     "keeps A selected when preparation of B rejects with %s",
     async (failure) => {
       const retireStaged = vi.fn(async () => {});

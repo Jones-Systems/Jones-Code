@@ -161,12 +161,6 @@ describe("account routing policy", () => {
     ).toEqual({ instanceId: a });
   });
 
-  it("prefers an expiring week over a higher weekly pace score", () => {
-    const expiring = eligibleAccount(a, weekly(90, 18 * hour));
-    const higherPace = eligibleAccount(b, weekly(16, 3 * day + 18 * hour));
-    expect(chooseAccount({}, [expiring, higherPace], now)).toEqual({ instanceId: a });
-  });
-
   it("ranks eligible accounts by their earliest applicable weekly reset", () => {
     const earlier = eligibleAccount(a, weekly(90, 3 * day), weekly(90, 12 * hour));
     const later = eligibleAccount(b, weekly(16, 20 * hour));

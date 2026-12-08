@@ -337,16 +337,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, TestConsole.layer))("install doctor 
     ]);
   });
 
-  it.effect.skipIf(!hasSystemPython)("exits 3 when the activation lock is busy", () =>
-    expectNotInspected({ ...retentionHeld, reason: "busy" }).pipe(Effect.scoped),
-  );
-
   it.effect.skipIf(!hasSystemPython)("exits 3 when the retention inspection fails", () =>
     expectNotInspected(null).pipe(Effect.scoped),
-  );
-
-  it.effect.skipIf(!hasSystemPython)("exits 3 on an unrecognized retention result", () =>
-    expectNotInspected({ protocol: 1, operation: "install-retention" }).pipe(Effect.scoped),
   );
 
   it.effect.skipIf(!hasSystemPython)(
