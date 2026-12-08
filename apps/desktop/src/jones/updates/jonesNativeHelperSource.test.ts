@@ -4,7 +4,7 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterAll, describe, expect, it } from "vite-plus/test";
 import { jonesNativeHelperSource as productionNativeHelperSource } from "./jonesNativeHelperSource.ts";
 import { hashMacApp } from "./jonesMacStaging.ts";
 
@@ -15,12 +15,60 @@ const jonesNativeHelperSource = productionNativeHelperSource.replace(
   "\nverify_signing_transition = lambda expected, candidate: None\nverify_rollback_signature = lambda expected, retained: None\nparser = argparse.ArgumentParser()",
 );
 
+type ExecOptions = Omit<NodeChildProcess.ExecFileSyncOptionsWithStringEncoding, "input"> & {
+  readonly input?: string;
+};
+
+// Asynchronous equivalents of execFileSync/spawnSync, so independent fixtures can run their
+// Python processes concurrently. Same argv, stdin, encoding, timeout and buffer limits; a
+// failed command rejects with the exit status and captured output, as execFileSync throws.
+function spawnAsync(
+  command: string,
+  args: ReadonlyArray<string>,
+  { input, ...options }: ExecOptions,
+): Promise<{
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+}> {
+  return new Promise((resolve) => {
+    const child = NodeChildProcess.execFile(command, args, options, (error, stdout, stderr) => {
+      const code = (error as { code?: unknown } | null)?.code;
+      resolve({
+        status: error ? (typeof code === "number" ? code : null) : 0,
+        signal: child.signalCode,
+        stdout: String(stdout),
+        stderr: String(stderr),
+        ...(error && typeof code !== "number" ? { error } : {}),
+      });
+    });
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input ?? "");
+  });
+}
+
+async function execFileAsync(
+  command: string,
+  args: ReadonlyArray<string>,
+  options: ExecOptions,
+): Promise<string> {
+  const result = await spawnAsync(command, args, options);
+  if (result.status === 0 && !result.error) return result.stdout;
+  const error = Object.assign(
+    result.error ?? new Error(`Command failed: ${[command, ...args].join(" ")}\n${result.stderr}`),
+    result,
+  );
+  throw error;
+}
+
 function runPython(
   source: string,
   args: ReadonlyArray<string>,
-  options: Omit<NodeChildProcess.ExecFileSyncOptionsWithStringEncoding, "input">,
-): string {
-  return NodeChildProcess.execFileSync("python3", ["-", ...args], { ...options, input: source });
+  options: ExecOptions,
+): Promise<string> {
+  return execFileAsync("python3", ["-", ...args], { ...options, input: source });
 }
 
 const fixtures = new Set<string>();
@@ -28,7 +76,9 @@ async function cleanupFixture(root: string): Promise<void> {
   await NodeFSP.rm(root, { recursive: true, force: true });
   fixtures.delete(root);
 }
-afterEach(async () => {
+// Every test removes its own fixture in a finally block. Concurrent tests share this module,
+// so the safety net for an interrupted test runs once the file's tests have all finished.
+afterAll(async () => {
   for (const root of fixtures) await cleanupFixture(root);
 });
 
@@ -678,7 +728,7 @@ else:
 print(json.dumps({'case': manual_fault, 'passed': True}))
 `;
 
-describe("Jones native helper", () => {
+describe("Jones native helper", { concurrent: true }, () => {
   it("seeds equivalent private records and restores real durability before activation", async () => {
     const f = await fixture();
     try {
@@ -713,11 +763,15 @@ assert os.fsync is observed_fsync, 'Failed fixture seeding did not restore real 
 assert len(fsync_calls) == 2 * len(records)
 assert not list(manifest_path.parent.glob(manifest_path.name + '.*'))
 `;
-      runPython(`${definitions}\n${observe}\n${setup}\n${scenario}`, [f.directory, "success"], {
-        encoding: "utf8",
-        timeout: 10000,
-        maxBuffer: 1024 * 1024,
-      });
+      await runPython(
+        `${definitions}\n${observe}\n${setup}\n${scenario}`,
+        [f.directory, "success"],
+        {
+          encoding: "utf8",
+          timeout: 10000,
+          maxBuffer: 1024 * 1024,
+        },
+      );
     } finally {
       await f.cleanup();
     }
@@ -791,7 +845,7 @@ with open(manifest_path.with_name('jones-activation.lock'), 'w+') as retention_l
         assert all((generation / 'previous-pair' / 'state.sqlite').exists() for generation in generations)
     finally: retention_exclusion_held = False
 `;
-      runPython(`${definitions}\n${runtime}\n${scenario}`, [f.directory, "success"], {
+      await runPython(`${definitions}\n${runtime}\n${scenario}`, [f.directory, "success"], {
         encoding: "utf8",
         timeout: 10_000,
         maxBuffer: 1024 * 1024,
@@ -871,11 +925,15 @@ else:
             assert 'cleanup' in journal['message']
         else: assert 'recoveryReserveCleanup' not in journal
 `;
-        runPython(`${definitions}\n${runtime}\n${scenario}`, [f.directory, "success", boundary], {
-          encoding: "utf8",
-          timeout: 10_000,
-          maxBuffer: 1024 * 1024,
-        });
+        await runPython(
+          `${definitions}\n${runtime}\n${scenario}`,
+          [f.directory, "success", boundary],
+          {
+            encoding: "utf8",
+            timeout: 10_000,
+            maxBuffer: 1024 * 1024,
+          },
+        );
       } finally {
         await f.cleanup();
       }
@@ -932,7 +990,7 @@ assert run('--claim-preparation', staged['handle'], '--transaction', transaction
 assert run('--claim-activation', str(request))['reason'] == 'preparation-withdrawn'
 assert read(pathlib.Path(retired['retiredPath']) / 'preparation-withdrawal.json') == proof
 `;
-      runPython(`${definitions}\n${setup}\n${scenario}`, [f.directory, "withdraw"], {
+      await runPython(`${definitions}\n${setup}\n${scenario}`, [f.directory, "withdraw"], {
         encoding: "utf8",
         timeout: 15_000,
         maxBuffer: 1024 * 1024,
@@ -1027,7 +1085,7 @@ else:
 assert selection_path.exists() and attempt_path.exists()
 assert (profile / 'opaque').read_text() == 'same-host-profile'
 `;
-      runPython(`${definitions}\n${setup}\n${scenario}`, [f.directory, fault], {
+      await runPython(`${definitions}\n${setup}\n${scenario}`, [f.directory, fault], {
         encoding: "utf8",
         timeout: 10_000,
         maxBuffer: 1024 * 1024,
@@ -1106,7 +1164,7 @@ finally:
     if child.poll() is None: child.kill()
     child.wait(timeout=5)
 `;
-        runPython(`${definitions}\n${setup}\n${scenario}`, [f.directory, order], {
+        await runPython(`${definitions}\n${setup}\n${scenario}`, [f.directory, order], {
           encoding: "utf8",
           timeout: 20_000,
           maxBuffer: 1024 * 1024,
@@ -1235,10 +1293,14 @@ else:
     assert (tx / 'journal.json').read_bytes() == before_journal
     assert writes == []
 `;
-      runPython(definitions + "\n" + setup + "\n" + scenario, [f.directory, "success", mode], {
-        encoding: "utf8",
-        timeout: 10000,
-      });
+      await runPython(
+        definitions + "\n" + setup + "\n" + scenario,
+        [f.directory, "success", mode],
+        {
+          encoding: "utf8",
+          timeout: 10000,
+        },
+      );
     } finally {
       await f.cleanup();
     }
@@ -1278,7 +1340,7 @@ assert read(manifest_path.with_name(manifest_path.name + '.superseded')) == stal
 assert (state / 'statev2.sqlite').read_bytes() == b'synthetic state'
 assert reconcile_running(request, digest(request)) == {'protocol': 1, 'status': 'refused', 'reason': 'running-changed'}
 `;
-      runPython(definitions + "\n" + scenario, [f.directory], {
+      await runPython(definitions + "\n" + scenario, [f.directory], {
         encoding: "utf8",
         timeout: 10000,
       });
@@ -1371,7 +1433,7 @@ else:
 `;
         const script = NodePath.join(f.directory, "reconcile-running.py");
         await NodeFSP.writeFile(script, definitions + "\n" + setup + "\n" + scenario);
-        NodeChildProcess.execFileSync("python3", [script, f.directory, "success", fault], {
+        await execFileAsync("python3", [script, f.directory, "success", fault], {
           encoding: "utf8",
           timeout: 10000,
         });
@@ -1463,7 +1525,7 @@ else:
     assert result == ({'kind': 'absent'} if fault == 'absent' else guard) if operation == 'fence' else result['state'] in ('advanced', 'absent')
 assert len(calls) == (0 if fault in ('wrong-source', 'wrong-version', 'digest-drift', 'binary-link', 'binary-mode') else 1)
 `;
-        runPython(nativeFunctions + "\n" + scenario, [f.directory, fault], {
+        await runPython(nativeFunctions + "\n" + scenario, [f.directory, fault], {
           encoding: "utf8",
           maxBuffer: 1024 * 1024,
           timeout: 10000,
@@ -1474,7 +1536,7 @@ assert len(calls) == (0 if fault in ('wrong-source', 'wrong-version', 'digest-dr
     },
   );
 
-  it("launches the exact bundle once through LaunchServices with an explicit environment", () => {
+  it("launches the exact bundle once through LaunchServices with an explicit environment", async () => {
     const nativeFunctions = jonesNativeHelperSource.split(
       "\nparser = argparse.ArgumentParser()",
     )[0];
@@ -1525,7 +1587,7 @@ del os.environ['T3CODE_NATIVE_AUTHORITY_STATE_DIR']
 launch(active)
 assert 'T3CODE_NATIVE_AUTHORITY_STATE_DIR' not in json.loads(calls[-1][0][5])['environment']
 `;
-    runPython(nativeFunctions + "\n" + scenario, [], {
+    await runPython(nativeFunctions + "\n" + scenario, [], {
       encoding: "utf8",
       maxBuffer: 1024 * 1024,
       timeout: 10000,
@@ -1573,7 +1635,7 @@ assert journal['candidateWriter'] == candidate_proof and journal['backendWriter'
 assert journal['trialReceipt']['backendProcess'] == {'pid': 654, 'identity': 'tracked-native-backend'}
 assert read(manifest_path) == expected
 `;
-      runPython(`${definitions}\n${runtime}\n${scenario}`, [f.directory, "success"], {
+      await runPython(`${definitions}\n${runtime}\n${scenario}`, [f.directory, "success"], {
         encoding: "utf8",
         maxBuffer: 1024 * 1024,
         timeout: 10000,
@@ -1633,7 +1695,7 @@ if fault == 'relaunch-eperm':
     assert journal['relaunchDiagnostics'] == {'error': 'process-inspection-failed', 'call': 'proc_pidpath', 'errno': 1}
     assert 'Candidate trial identity does not match install intent.' in journal['message']
 `;
-        runPython(`${definitions}\n${runtime}\n${scenario}`, [f.directory, fault], {
+        await runPython(`${definitions}\n${runtime}\n${scenario}`, [f.directory, fault], {
           encoding: "utf8",
           maxBuffer: 1024 * 1024,
           timeout: 10000,
@@ -1644,7 +1706,7 @@ if fault == 'relaunch-eperm':
     },
   );
 
-  it("rejects unproved LaunchServices outcomes after one attempt without direct fallback", () => {
+  it("rejects unproved LaunchServices outcomes after one attempt without direct fallback", async () => {
     const nativeFunctions = jonesNativeHelperSource.split(
       "\nparser = argparse.ArgumentParser()",
     )[0];
@@ -1703,14 +1765,14 @@ for fault in cases:
     assert len(calls) == 1 and direct == [], fault
     assert observed == ([456] if fault in ('exited', 'identity-wrong', 'identity-prefix', 'identity-io', 'identity-eperm') else []), fault
 `;
-    runPython(nativeFunctions + "\n" + scenario, [], {
+    await runPython(nativeFunctions + "\n" + scenario, [], {
       encoding: "utf8",
       maxBuffer: 1024 * 1024,
       timeout: 10000,
     });
   });
 
-  it("admits launch support only for the exact availability reply", () => {
+  it("admits launch support only for the exact availability reply", async () => {
     const nativeFunctions = jonesNativeHelperSource.split(
       "\nparser = argparse.ArgumentParser()",
     )[0];
@@ -1734,19 +1796,19 @@ def unavailable(command, **kwargs):
 subprocess.run = unavailable
 assert launch_services_available() is False and len(calls) == 1
 `;
-    runPython(nativeFunctions + "\n" + scenario, [], {
+    await runPython(nativeFunctions + "\n" + scenario, [], {
       encoding: "utf8",
       maxBuffer: 1024 * 1024,
       timeout: 10000,
     });
   });
 
-  it("keeps the validated LaunchServices script parseable through the raw materializer", () => {
+  it("keeps the validated LaunchServices script parseable through the raw materializer", async () => {
     const nativeFunctions = jonesNativeHelperSource.split(
       "\nparser = argparse.ArgumentParser()",
     )[0];
     const script = JSON.parse(
-      runPython(nativeFunctions + "\nprint(json.dumps(LAUNCH_SERVICES_SCRIPT))", [], {
+      await runPython(nativeFunctions + "\nprint(json.dumps(LAUNCH_SERVICES_SCRIPT))", [], {
         encoding: "utf8",
         maxBuffer: 1024 * 1024,
         timeout: 10000,
@@ -1785,7 +1847,7 @@ assert launch_services_available() is False and len(calls) == 1
           "--require-clone requires a manual installation action",
         ],
       ] as const) {
-        const result = NodeChildProcess.spawnSync(
+        const result = await spawnAsync(
           "python3",
           ["-I", "-", "--manifest", manifest, ...arguments_],
           { input: source, encoding: "utf8", timeout: 10_000 },
@@ -1823,7 +1885,7 @@ assert launch_services_available() is False and len(calls) == 1
       )[0];
       const setup = activationScenario.split("\nevents = []")[0];
       const result = JSON.parse(
-        runPython(
+        await runPython(
           nativeFunctions +
             "\n" +
             setup +
@@ -1863,7 +1925,10 @@ finally: os.umask(mask)
 assert app_digest(source) == before == app_digest(copied)
 assert os.readlink(copied / 'entry') == 'Contents/MacOS/Jones'
 `;
-      runPython(definitions + "\n" + scenario, [f.directory], { encoding: "utf8", timeout: 10000 });
+      await runPython(definitions + "\n" + scenario, [f.directory], {
+        encoding: "utf8",
+        timeout: 10000,
+      });
     } finally {
       await f.cleanup();
     }
@@ -2122,7 +2187,7 @@ else:
         assert pair.is_dir() and incoming.is_dir() and reserve.exists() and marker.exists() == (manual_fault == 'forged-marker')
 activation_lock.close()
 `;
-      runPython(
+      await runPython(
         definitions + "\n" + setup + "\n" + manualInstallSetup + "\n" + scenario,
         [f.directory, "success", fault],
         { encoding: "utf8", timeout: 20000 },
@@ -2378,7 +2443,7 @@ else:
             refused(lambda: manual_install_plan(plan_path, digest(plan_path), clone_required))
 activation_lock.close()
 `;
-      runPython(
+      await runPython(
         definitions + "\n" + setup + "\n" + manualInstallSetup + "\n" + scenario,
         [f.directory, "success", fault],
         { encoding: "utf8", timeout: 20000 },
@@ -2492,7 +2557,7 @@ else:
     assert install_doctor()['status'] == 'clean'
 activation_lock.close()
 `;
-      runPython(
+      await runPython(
         definitions + "\n" + setup + "\n" + manualInstallSetup + "\n" + scenario,
         [f.directory, "success", fault],
         { encoding: "utf8", timeout: 20000 },
@@ -2562,10 +2627,14 @@ else:
     assert install_doctor()['status'] == 'clean'
 activation_lock.close()
 `;
-        runPython(definitions + "\n" + setup + "\n" + scenario, [f.directory, "success", fault], {
-          encoding: "utf8",
-          timeout: 20000,
-        });
+        await runPython(
+          definitions + "\n" + setup + "\n" + scenario,
+          [f.directory, "success", fault],
+          {
+            encoding: "utf8",
+            timeout: 20000,
+          },
+        );
       } finally {
         await f.cleanup();
       }
@@ -2631,7 +2700,10 @@ refuses([proof(501)], 'does not capture a live Desktop main process')
 table[801] = KernelProcessError('process-inspection-failed', 'proc_pidpath', 1)
 refuses([proof(501)], 'process discovery failed (process-inspection-failed)')
 `;
-      runPython(definitions + "\n" + scenario, [f.directory], { encoding: "utf8", timeout: 10000 });
+      await runPython(definitions + "\n" + scenario, [f.directory], {
+        encoding: "utf8",
+        timeout: 10000,
+      });
     } finally {
       await f.cleanup();
     }
@@ -2716,7 +2788,7 @@ else:
     discovered = subprocess.run([sys.executable, '-I', '-B', helper, '--manifest', str(manifest_path), '--discover-processes'], capture_output=True, text=True, timeout=60)
     assert discovered.returncode == 0 and json.loads(discovered.stdout)['status'] == 'desktop-down', discovered
 `;
-        runPython(
+        await runPython(
           definitions + "\n" + setup + "\n" + manualInstallSetup + "\n" + scenario,
           [f.directory, "success", mode, helperPath],
           { encoding: "utf8", timeout: 60000 },
@@ -2834,7 +2906,7 @@ else:
 print(json.dumps({'case': manual_fault, 'passed': True}))
 `;
         const result = JSON.parse(
-          runPython(
+          await runPython(
             nativeFunctions + "\n" + setup + "\n" + scenario,
             [f.directory, "success", fault],
             { encoding: "utf8", maxBuffer: 1024 * 1024, timeout: 10000 },
@@ -2973,7 +3045,7 @@ with open(manifest_path.with_name('jones-activation.lock'), 'w+') as retention_l
         assert {path: path.read_bytes() for path in live_bindings} == live_bindings
     finally: retention_exclusion_held = False
 `;
-        runPython(
+        await runPython(
           `${nativeFunctions}\n${runtime}\n${scenario}`,
           [f.directory, "trial-mismatch", fault],
           {
@@ -3156,7 +3228,7 @@ with open(manifest_path.with_name('jones-activation.lock'), 'w+') as retention_l
       // Keep generated programs out of argv: Linux limits each argument to 128 KiB.
       const script = NodePath.join(f.directory, "retirement-scenario.py");
       await NodeFSP.writeFile(script, `${nativeFunctions}\n${runtime}\n${scenario}`);
-      NodeChildProcess.execFileSync("python3", [script, f.directory, "trial-mismatch", fault], {
+      await execFileAsync("python3", [script, f.directory, "trial-mismatch", fault], {
         encoding: "utf8",
         timeout: 10000,
         maxBuffer: 1024 * 1024,
@@ -3209,11 +3281,15 @@ assert (profile / 'opaque').read_text() == 'advanced-profile'
 assert {str(path): digest(path) for path in first.rglob('*') if path.is_file()} == retained
 assert read(staged['receiptPath'])['app'] == staged
 `;
-      runPython(`${nativeFunctions}\n${runtime}\n${scenario}`, [f.directory, "trial-mismatch"], {
-        encoding: "utf8",
-        timeout: 10000,
-        maxBuffer: 1024 * 1024,
-      });
+      await runPython(
+        `${nativeFunctions}\n${runtime}\n${scenario}`,
+        [f.directory, "trial-mismatch"],
+        {
+          encoding: "utf8",
+          timeout: 10000,
+          maxBuffer: 1024 * 1024,
+        },
+      );
     } finally {
       await f.cleanup();
     }
@@ -3257,7 +3333,7 @@ assert read(tx / 'journal.json') == prior_journal
 assert (tx / 'retained-evidence').read_text() == 'previous attempt retained'
 assert read(staged['receiptPath'])['app']['handle'] == staged['handle']
 `;
-        runPython(`${nativeFunctions}\n${setup}\n${scenario}`, [f.directory, fault], {
+        await runPython(`${nativeFunctions}\n${setup}\n${scenario}`, [f.directory, fault], {
           encoding: "utf8",
           timeout: 10000,
           maxBuffer: 1024 * 1024,
@@ -3308,7 +3384,7 @@ finally:
     sys.platform = original_platform
 assert not path.exists() and sibling.read_text() == 'keep'
 `;
-      runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
+      await runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
         encoding: "utf8",
         timeout: 10000,
         maxBuffer: 1024 * 1024,
@@ -3364,7 +3440,7 @@ else:
         assert not (tx / 'journal.json').exists()
 assert (profile / 'opaque').read_text() == 'same-host-profile'
 `;
-      runPython(`${nativeFunctions}\n${setup}\n${scenario}`, [f.directory, fault], {
+      await runPython(`${nativeFunctions}\n${setup}\n${scenario}`, [f.directory, fault], {
         encoding: "utf8",
         timeout: 10000,
         maxBuffer: 1024 * 1024,
@@ -3425,7 +3501,7 @@ finally:
     if child.poll() is None: child.kill()
     child.wait(timeout=5)
 `;
-      runPython(`${nativeFunctions}\n${setup}\n${scenario}`, [f.directory, "interleaved"], {
+      await runPython(`${nativeFunctions}\n${setup}\n${scenario}`, [f.directory, "interleaved"], {
         encoding: "utf8",
         timeout: 15000,
         maxBuffer: 1024 * 1024,
@@ -3479,7 +3555,7 @@ except RuntimeError as error: assert 'inode changed' in str(error)
 else: raise AssertionError('Replaced lease inode was accepted')
 assert old.exists()
 `;
-      runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
+      await runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
         encoding: "utf8",
         timeout: 10000,
         maxBuffer: 1024 * 1024,
@@ -3567,7 +3643,7 @@ assert payload.read_text() == 'synthetic-qualified-dmg'
 assert (profile / 'opaque').read_text() == 'same-host-profile'
 with sqlite3.connect(database) as db: assert db.execute('SELECT value FROM identity').fetchone()[0] == 'previous-state'
 `;
-      runPython(`${nativeFunctions}\n${setup}\n${scenario}`, [f.directory, fault], {
+      await runPython(`${nativeFunctions}\n${setup}\n${scenario}`, [f.directory, fault], {
         encoding: "utf8",
         maxBuffer: 1024 * 1024,
         timeout: 10000,
@@ -3749,7 +3825,7 @@ else:
 assert (profile / 'opaque').read_text() == 'same-host-profile'
 with sqlite3.connect(database) as db: assert db.execute('SELECT value FROM identity').fetchone()[0] == 'previous-state'
 `;
-      runPython(
+      await runPython(
         `${nativeFunctions}\n${setup}\n${preparationOnlyScenario}\n${scenario}`,
         [f.directory, fault],
         { encoding: "utf8", maxBuffer: 1024 * 1024, timeout: 10000 },
@@ -3789,7 +3865,7 @@ held()
 recovered(run('--retire-preparation', transaction_id, '--plan-sha256', inspected['planSha256'], '--quiescent'), 'writers-quiescent')
 assert run('--discard-staged', staged['handle'], '--selection', str(selection_path), '--selection-sha256', selection_digest)['reason'] == 'activation-pending'
 `;
-      runPython(
+      await runPython(
         `${nativeFunctions}\n${setup}\n${preparationOnlyScenario}\n${scenario}`,
         [f.directory, "operator"],
         { encoding: "utf8", maxBuffer: 1024 * 1024, timeout: 20000 },
@@ -3828,7 +3904,7 @@ with open(lock_path, 'r+') as lock:
         assert json.loads(result.stdout) == {'protocol': 1, 'operation': operation, 'transactionId': 'e' * 64, 'status': 'refused', 'reason': 'busy'}
 assert sorted(path.name for path in root.iterdir()) == ['jones-activation.lock', 'manifest.json', 'synthetic-helper.py']
 `;
-      runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
+      await runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
         encoding: "utf8",
         maxBuffer: 1024 * 1024,
         timeout: 10000,
@@ -3976,7 +4052,7 @@ assert 'restart-previous' not in events
             : nativeFunctions;
         await NodeFSP.writeFile(script, `${functions}\n${activationScenario}\n${heldLaunch}`);
         const result = JSON.parse(
-          NodeChildProcess.execFileSync(
+          await execFileAsync(
             "python3",
             [
               script,
@@ -4026,7 +4102,7 @@ restore_pair(expected, root / 'pair', root / 'advanced', expected)
 with sqlite3.connect(database) as db:
     assert db.execute('SELECT value FROM identity').fetchone()[0] == 'previous'
 `;
-      runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
+      await runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
         encoding: "utf8",
         maxBuffer: 1024 * 1024,
         timeout: 10000,
@@ -4113,7 +4189,7 @@ try: storage_preflight(expected, staged, recursive)
 except RuntimeError as error: assert 'own destination' in str(error)
 else: raise AssertionError('Recursive database snapshot was accepted')
 `;
-      runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
+      await runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
         encoding: "utf8",
         maxBuffer: 1024 * 1024,
         timeout: 10000,
@@ -4162,7 +4238,7 @@ for suffix in ('', '-wal', '-shm'):
     assert pathlib.Path(str(database) + suffix).read_bytes() == ('old' + suffix).encode()
     assert (tx / 'advanced' / (database.name + suffix)).read_bytes() == ('advanced' + suffix).encode()
 `;
-      runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
+      await runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
         encoding: "utf8",
         maxBuffer: 1024 * 1024,
         timeout: 10000,
@@ -4208,7 +4284,7 @@ for suffix, content in contents.items():
     assert pathlib.Path(str(database) + suffix).read_bytes() == content
     assert (root / 'copy-advanced' / ('state.sqlite' + suffix)).read_bytes() == b'advanced state'
 `;
-      runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
+      await runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
         encoding: "utf8",
         maxBuffer: 1024 * 1024,
         timeout: 10000,
@@ -4218,7 +4294,7 @@ for suffix, content in contents.items():
     }
   });
 
-  it("stops its owned child through the unreaped zombie window and refuses a live mismatch", () => {
+  it("stops its owned child through the unreaped zombie window and refuses a live mismatch", async () => {
     const nativeFunctions = jonesNativeHelperSource.split(
       "\nparser = argparse.ArgumentParser()",
     )[0];
@@ -4254,14 +4330,14 @@ finally:
     if child.returncode is None: child.kill()
     child.wait(timeout=2)
 `;
-    runPython(`${nativeFunctions}\n${scenario}`, [], {
+    await runPython(`${nativeFunctions}\n${scenario}`, [], {
       encoding: "utf8",
       maxBuffer: 1024 * 1024,
       timeout: 10000,
     });
   });
 
-  it("withholds signals on reused identities and failed observations, and retains the stop deadline", () => {
+  it("withholds signals on reused identities and failed observations, and retains the stop deadline", async () => {
     const nativeFunctions = jonesNativeHelperSource.split(
       "\nparser = argparse.ArgumentParser()",
     )[0];
@@ -4336,14 +4412,14 @@ for birth in ('Sa 10 Okt 08:20:14 2026', '2026年10月10日 08:20:14'):
     blocked([result(birth + ' /different/process'), result(birth + ' S')], 'Process identity changed; signal withheld.')
     blocked([zombie, result(birth.replace('08:20:14', '08:20:15') + ' Z')], 'Process identity changed; signal withheld.')
 `;
-    runPython(`${nativeFunctions}\n${scenario}`, [], {
+    await runPython(`${nativeFunctions}\n${scenario}`, [], {
       encoding: "utf8",
       maxBuffer: 1024 * 1024,
       timeout: 10000,
     });
   });
 
-  it("checks native files and the whole profile tree, refusing writers or incomplete access", () => {
+  it("checks native files and the whole profile tree, refusing writers or incomplete access", async () => {
     const nativeFunctions = jonesNativeHelperSource.split(
       "\nparser = argparse.ArgumentParser()",
     )[0];
@@ -4393,14 +4469,14 @@ try: inspect('', 1, "lsof: WARNING: can't stat() /synthetic/profile/Local Storag
 except RuntimeError: pass
 else: raise AssertionError('An incomplete profile inspection was accepted')
 `;
-    runPython(`${nativeFunctions}\n${scenario}`, [], {
+    await runPython(`${nativeFunctions}\n${scenario}`, [], {
       encoding: "utf8",
       maxBuffer: 1024 * 1024,
       timeout: 10000,
     });
   });
 
-  it("rechecks transient helper descriptors, then fails closed with sanitized diagnostics", () => {
+  it("rechecks transient helper descriptors, then fails closed with sanitized diagnostics", async () => {
     const nativeFunctions = jonesNativeHelperSource.split(
       "\nparser = argparse.ArgumentParser()",
     )[0];
@@ -4465,14 +4541,14 @@ for output in ('p12\nc\nf3\nax\nc-late\n', 'pnot-a-pid\n', 'unparsed'):
     else: raise AssertionError('Malformed output was accepted')
     assert len(calls) == 1 and waits == []
 `;
-    runPython(`${nativeFunctions}\n${scenario}`, [], {
+    await runPython(`${nativeFunctions}\n${scenario}`, [], {
       encoding: "utf8",
       maxBuffer: 1024 * 1024,
       timeout: 10000,
     });
   });
 
-  it("awaits only exact kernel-lineage helpers of stopped app processes and never signals them", () => {
+  it("awaits only exact kernel-lineage helpers of stopped app processes and never signals them", async () => {
     const nativeFunctions = jonesNativeHelperSource.split(
       "\nparser = argparse.ArgumentParser()",
     )[0];
@@ -4532,7 +4608,7 @@ assert signals == [(100, signal.SIGTERM)] and clock[0] == 0.0
 listed.clear(); kernel_child_pids = lambda pid: listed.append(pid) or []
 assert owned_helper_processes({'pid': 100, 'identity': 'legacy'}) == [] and listed == []
 `;
-    runPython(`${nativeFunctions}\n${scenario}`, [], {
+    await runPython(`${nativeFunctions}\n${scenario}`, [], {
       encoding: "utf8",
       maxBuffer: 1024 * 1024,
       timeout: 10000,
@@ -4569,7 +4645,7 @@ for key, bad in (('sourceSha', 'c' * 40), ('sourceTree', 'd' * 40), ('version', 
     except RuntimeError: pass
     else: raise AssertionError('A changed bundle identity was accepted')
 `;
-      runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
+      await runPython(`${nativeFunctions}\n${scenario}`, [f.directory], {
         encoding: "utf8",
         maxBuffer: 1024 * 1024,
         timeout: 10000,
@@ -4579,9 +4655,9 @@ for key, bad in (('sourceSha', 'c' * 40), ('sourceTree', 'd' * 40), ('version', 
     }
   });
 
-  it("has valid standalone Python syntax", () => {
+  it("has valid standalone Python syntax", async () => {
     expect(
-      NodeChildProcess.execFileSync(
+      await execFileAsync(
         "python3",
         ["-c", "import sys; compile(sys.stdin.read(), '<jones-native-helper>', 'exec')"],
         {
@@ -4643,7 +4719,7 @@ assert (root / 'advanced-state' / 'profile').exists() == legacy
 if legacy: assert (root / 'advanced-state' / 'profile' / 'opaque-profile').read_text() == 'advanced-profile'
 assert (pair / 'state.sqlite').exists() == legacy
 `;
-        runPython(`${nativeFunctions}\n${scenario}`, [f.directory, String(legacy)], {
+        await runPython(`${nativeFunctions}\n${scenario}`, [f.directory, String(legacy)], {
           encoding: "utf8",
           maxBuffer: 1024 * 1024,
           timeout: 10000,
@@ -4715,7 +4791,7 @@ else:
     assert (profile / 'opaque').read_bytes() == b'profile'
     assert not (advanced / 'profile').exists()
 `;
-        runPython(definitions + "\n" + scenario, [f.directory, fault], {
+        await runPython(definitions + "\n" + scenario, [f.directory, fault], {
           encoding: "utf8",
           timeout: 10000,
         });
@@ -4738,11 +4814,13 @@ else:
       const nativeFunctions = jonesNativeHelperSource.split(
         "\nparser = argparse.ArgumentParser()",
       )[0];
-      const digest = runPython(`${nativeFunctions}\nprint(app_digest(sys.argv[1]))`, [app], {
-        encoding: "utf8",
-        maxBuffer: 1024 * 1024,
-        timeout: 10000,
-      }).trim();
+      const digest = (
+        await runPython(`${nativeFunctions}\nprint(app_digest(sys.argv[1]))`, [app], {
+          encoding: "utf8",
+          maxBuffer: 1024 * 1024,
+          timeout: 10000,
+        })
+      ).trim();
       expect(await hashMacApp(app)).toBe(digest);
       await NodeFSP.symlink(f.directory, NodePath.join(app, "escape"));
       await expect(hashMacApp(app)).rejects.toThrow("escapes");
@@ -4752,7 +4830,7 @@ else:
   });
 });
 
-it("settles pre-effect exit-wait failures without replacing native app or state", async () => {
+it.concurrent("settles pre-effect exit-wait failures without replacing native app or state", async () => {
   const f = await fixture();
   try {
     const definitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0];
@@ -4787,7 +4865,7 @@ assert '/private/' not in json.dumps(journal['preEffect'])
 assert len(json.dumps(journal['preEffect'].get('diagnostics', {})).encode()) <= 1024
 print(json.dumps({'phase': journal['phase'], 'preEffect': journal['preEffect']}))
 `;
-    runPython(
+    await runPython(
       definitions + "\nactual_stop_exact = stop_exact\n" + runtime + "\n" + scenario,
       [f.directory, "success"],
       { encoding: "utf8", timeout: 10000 },
@@ -4797,7 +4875,7 @@ print(json.dumps({'phase': journal['phase'], 'preEffect': journal['preEffect']})
   }
 });
 
-it.each([
+it.concurrent.each([
   "storage-refused",
   "reserve-denied",
   "bundle-error",
@@ -4854,7 +4932,7 @@ assert previous_app.joinpath('Contents/MacOS/Jones').read_text() == 'previous-ex
 assert (home / 'settings.json').read_text() == '{"fixture":"previous-settings"}'
 assert (profile / 'opaque').read_text() == 'same-host-profile'
 `;
-    runPython(definitions + "\n" + runtime + "\n" + scenario, [f.directory, mode, mode], {
+    await runPython(definitions + "\n" + runtime + "\n" + scenario, [f.directory, mode, mode], {
       encoding: "utf8",
       timeout: 10000,
     });
@@ -4863,7 +4941,7 @@ assert (profile / 'opaque').read_text() == 'same-host-profile'
   }
 });
 
-it.each([
+it.concurrent.each([
   "intent",
   "preparing",
   "quiescent",
@@ -4971,7 +5049,7 @@ assert previous_app.joinpath('Contents/MacOS/Jones').read_text() == 'previous-ex
 assert (home / 'settings.json').read_text() == '{"fixture":"previous-settings"}'
 assert (profile / 'opaque').read_text() == 'same-host-profile'
 `;
-    runPython(
+    await runPython(
       definitions +
         "\n" +
         setup +
@@ -5058,9 +5136,9 @@ def invoke(argv, fault='live', platform='darwin'):
 `);
 }
 
-describe("kernel process identity prerequisite", () => {
-  it("emits the closed read-only identity CLI without a manifest", () => {
-    const result = runPython(
+describe("kernel process identity prerequisite", { concurrent: true }, () => {
+  it("emits the closed read-only identity CLI without a manifest", async () => {
+    const result = await runPython(
       `${kernelCliHarness()}\ncode, out, err, calls = invoke(['--process-identity', '4321'])\nassert code == 0, (code, err)\nassert not err\nassert out.endswith('\\n') and out.count('\\n') == 1\nassert json.loads(out) == {'pid':4321,'startSec':1234567890,'startUsec':654321,'executable':'/Applications/Jones Code.app/Contents/MacOS/Jones'}\nassert calls == ['proc_pidinfo','proc_pidpath','proc_pidinfo','proc_pidpath']\nprint('closed-kernel-identity')`,
       [],
       { encoding: "utf8", timeout: 10000 },
@@ -5068,8 +5146,8 @@ describe("kernel process identity prerequisite", () => {
     expect(result.trim()).toBe("closed-kernel-identity");
   });
 
-  it("decodes the complete ABI and refuses errors, malformed buffers and races", () => {
-    const result = runPython(
+  it("decodes the complete ABI and refuses errors, malformed buffers and races", async () => {
+    const result = await runPython(
       kernelScenario(String.raw`
 for fault, error, call, number in [
     ('bsd-esrch','process-exited','proc_pidinfo',errno.ESRCH),
@@ -5117,8 +5195,8 @@ print('kernel-errors-and-races')
     expect(result.trim()).toBe("kernel-errors-and-races");
   });
 
-  it("rejects mixed and invalid CLI input before library or state access", () => {
-    const result = runPython(
+  it("rejects mixed and invalid CLI input before library or state access", async () => {
+    const result = await runPython(
       `${kernelCliHarness()}\n` +
         String.raw`
 for argv in [
@@ -5150,8 +5228,8 @@ print('kernel-cli-refusals')
 
   it.skipIf(HostProcess.Platform.defaultValue() !== "darwin")(
     "reads an owned Darwin child through live, zombie and reaped states (libproc requires macOS)",
-    () => {
-      const result = runPython(
+    async () => {
+      const result = await runPython(
         `${jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0]}\n` +
           String.raw`
 # Framework Python's launcher can differ from its loaded Mach-O image.
@@ -5209,8 +5287,8 @@ print('darwin-owned-child')
   );
 });
 
-it("retains original kernel proofs when checking exited or replaced writers", () => {
-  runPython(
+it.concurrent("retains original kernel proofs when checking exited or replaced writers", async () => {
+  await runPython(
     kernelScenario(String.raw`
 proof = {'pid':4321, 'startSec':1234567890, 'startUsec':654321, 'executable':'/Applications/Jones Code.app/Contents/MacOS/Jones'}
 def forbidden(*args, **kwargs): raise AssertionError('kernel proof reached legacy inspection or signaling')
@@ -5245,8 +5323,8 @@ print('original-kernel-proof-preserved')
   );
 });
 
-it("joins original kernel requesters to closed roles and proves the complete helper parentage", () => {
-  runPython(
+it.concurrent("joins original kernel requesters to closed roles and proves the complete helper parentage", async () => {
+  await runPython(
     kernelScenario(String.raw`
 main = {'pid': 4321, 'startSec': 12, 'startUsec': 34, 'executable': '/Jones'}
 backend = dict(main, pid=8765, executable='/node')
@@ -5293,7 +5371,7 @@ else: raise AssertionError('Foreign helper parent accepted')
   );
 });
 
-it.each(["parent", "main-reused", "inspection"])(
+it.concurrent.each(["parent", "main-reused", "inspection"])(
   "terminalizes kernel capture failure before storage or signals: %s",
   async (fault) => {
     const f = await fixture();
@@ -5326,17 +5404,21 @@ assert 'capturedProcesses' not in journal and not (tx / 'previous-pair').exists(
 assert (tx / 'intent.json').read_bytes() == intent_raw and (tx / 'prepare-request.json').read_bytes() == prepare_raw
 assert read(manifest_path) == expected
 `;
-      runPython(definitions + "\n" + setup + "\n" + scenario, [f.directory, "success", fault], {
-        encoding: "utf8",
-        timeout: 10000,
-      });
+      await runPython(
+        definitions + "\n" + setup + "\n" + scenario,
+        [f.directory, "success", fault],
+        {
+          encoding: "utf8",
+          timeout: 10000,
+        },
+      );
     } finally {
       await f.cleanup();
     }
   },
 );
 
-it("keeps role recovery joined to the original request bytes without recapturing historical PIDs", async () => {
+it.concurrent("keeps role recovery joined to the original request bytes without recapturing historical PIDs", async () => {
   const f = await fixture();
   try {
     const definitions = jonesNativeHelperSource.split("\nparser = argparse.ArgumentParser()")[0];
@@ -5377,7 +5459,7 @@ assert result == {'protocol': 1, 'status': 'settled'}, result
 assert read(tx / 'journal.json')['intent'] == intent and seen == [123]
 assert (tx / 'prepare-request.json').read_bytes() == raw
 `;
-    runPython(definitions + "\n" + setup + "\n" + scenario, [f.directory, "success"], {
+    await runPython(definitions + "\n" + setup + "\n" + scenario, [f.directory, "success"], {
       encoding: "utf8",
       timeout: 10000,
     });
