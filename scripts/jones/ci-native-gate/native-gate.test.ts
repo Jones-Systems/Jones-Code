@@ -21,10 +21,11 @@ const workflows = {
   "desktop-artifact": text(PROFILES["desktop-artifact"].workflow),
   "thread-monitor": text(PROFILES["thread-monitor"].workflow),
 };
-const noRead = () => {
+type Read = (side: "base" | "head", path: string) => string | null;
+const noRead: Read = () => {
   throw new Error("unexpected read");
 };
-const gate = (profile: keyof typeof workflows, paths: string[], read = noRead) =>
+const gate = (profile: keyof typeof workflows, paths: string[], read: Read = noRead) =>
   decide({ profile, workflowText: workflows[profile], paths, read });
 
 const lockfile = (overrides: { desktopDep?: string; mobileDep?: string; settings?: string } = {}) =>
