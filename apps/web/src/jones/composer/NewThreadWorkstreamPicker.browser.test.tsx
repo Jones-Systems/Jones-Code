@@ -1,13 +1,16 @@
 import "~/index.css";
-import { RegistryContext } from "@effect/atom-react";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type {
-  PersonalWorkstreamsController,
-  PersonalWorkstreamView,
-  PersonalWorkstreamsState,
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  personalThreadKey,
+  type PersonalThreadRef,
+  type PersonalWorkstreamsController,
+  type PersonalWorkstreamView,
+  type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
+import { createContext, useContext } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
@@ -24,10 +27,17 @@ import {
   workstreamReferenceDropHandlers,
   type WorkstreamReference,
 } from "../workstreams/workstreamReferenceDrop";
-import { NewThreadWorkstreamPicker } from "./NewThreadWorkstreamPicker";
+import {
+  NewThreadWorkstreamPicker,
+  ThreadWorkstreamPicker,
+  useCanShowThreadWorkstreamPicker,
+} from "./NewThreadWorkstreamPicker";
 
 vi.mock("../../state/workstreamsPersonal", () => ({
-  usePersonalWorkstreams: () => ({ state: personalState }),
+  usePersonalWorkstreams: () => {
+    const controller = useContext(PickerControllerContext);
+    return { controller, state: useAtomValue(controller?.state ?? defaultPickerState) };
+  },
   personalWorkstreamsController: {},
 }));
 
@@ -72,6 +82,8 @@ const personalState: PersonalWorkstreamsState = {
   pendingThreadKeys: new Set(),
   canCreate: true,
 };
+const defaultPickerState = Atom.make(personalState);
+const PickerControllerContext = createContext<PersonalWorkstreamsController | null>(null);
 
 function DraftPicker({
   targetEnvironmentId = environmentId,
@@ -128,11 +140,19 @@ function dragFixture({
   selected = null,
   targetEnvironmentId = environmentId,
   disabled = false,
+  persisted = false,
+  pending = false,
+  canOperate = true,
+  canAssign = true,
 }: {
   sourceId?: string;
   selected?: string | null;
   targetEnvironmentId?: EnvironmentId;
   disabled?: boolean;
+  persisted?: boolean;
+  pending?: boolean;
+  canOperate?: boolean;
+  canAssign?: boolean;
 } = {}) {
   const registry = AtomRegistry.make();
   const source = personalState.workstreams.find(({ id }) => id === sourceId)!;
@@ -153,18 +173,46 @@ function dragFixture({
     createAndAssign: vi.fn(),
   };
   const drafts = useComposerDraftStore.getState();
-  drafts.setProjectDraftThreadId(project, draftId, {
-    threadId: ThreadId.make("picker-drag-test-thread"),
+  const thread = {
+    environmentId: targetEnvironmentId,
+    id: ThreadId.make("picker-drag-test-thread"),
+  };
+  const threadKey = personalThreadKey(thread);
+  const composerTarget = persisted ? scopeThreadRef(thread.environmentId, thread.id) : draftId;
+  const assignment = (workstreamId: string | null) =>
+    new Map([
+      [threadKey, { threadId: thread.id, workstreamId, revision: 1, updatedAt: timestamp }],
+    ]);
+  const pickerState = Atom.make<PersonalWorkstreamsState>({
+    ...personalState,
+    assignmentsByThreadKey: selected === null ? new Map() : assignment(selected),
+    pendingThreadKeys: new Set(pending ? [threadKey] : []),
   });
-  drafts.setNewThreadWorkstream(draftId, selected);
+  const assign = vi.fn<PersonalWorkstreamsController["assign"]>(async (_, id) => {
+    registry.set(pickerState, {
+      ...registry.get(pickerState),
+      assignmentsByThreadKey: assignment(id),
+    });
+    return { ok: true, value: undefined };
+  });
+  const pickerController: PersonalWorkstreamsController = {
+    ...controller,
+    state: pickerState,
+    canAssign: () => canAssign,
+    assign,
+  };
+  if (!persisted) {
+    drafts.setProjectDraftThreadId(project, draftId, { threadId: thread.id });
+    drafts.setNewThreadWorkstream(draftId, selected);
+  }
   const onDropWorkstream = vi.fn((reference: WorkstreamReference) => {
-    const prompt = drafts.getComposerDraft(draftId)?.prompt ?? "";
+    const prompt = drafts.getComposerDraft(composerTarget)?.prompt ?? "";
     return insertWorkstreamReference({
-      target: draftId,
+      target: composerTarget,
       reference,
       prompt,
       insertAtEnd: (text) => {
-        drafts.setPrompt(draftId, prompt + text);
+        drafts.setPrompt(composerTarget, prompt + text);
         return true;
       },
     });
@@ -188,20 +236,43 @@ function dragFixture({
           onDrop={onUnclaimedDrag}
         >
           <div data-conversation>Timeline</div>
-          <DraftPicker targetEnvironmentId={targetEnvironmentId} disabled={disabled} />
+          <PickerControllerContext.Provider value={pickerController}>
+            {persisted ? (
+              <PersistedPicker thread={thread} canOperate={canOperate} />
+            ) : (
+              <DraftPicker targetEnvironmentId={targetEnvironmentId} disabled={disabled} />
+            )}
+          </PickerControllerContext.Provider>
         </div>
       </RegistryContext.Provider>
     ),
     onDropWorkstream,
     onUnclaimedDrag,
+    assign,
+    thread,
     assignment: () => drafts.getDraftSession(draftId)?.newThreadWorkstreamId ?? null,
-    draft: () => drafts.getComposerDraft(draftId),
+    draft: () => drafts.getComposerDraft(composerTarget),
     [Symbol.dispose]() {
       finishWorkstreamReferenceDrag();
-      drafts.clearDraftThread(draftId);
+      drafts.clearDraftThread(composerTarget);
       registry.dispose();
     },
   };
+}
+
+function PersistedPicker({
+  thread,
+  canOperate,
+}: {
+  thread: PersonalThreadRef;
+  canOperate: boolean;
+}) {
+  const visible = useCanShowThreadWorkstreamPicker(thread, canOperate);
+  return (
+    <div data-picker-visible={String(visible)}>
+      <ThreadWorkstreamPicker thread={thread} canOperate={canOperate} />
+    </div>
+  );
 }
 
 function dragTargets(container: HTMLElement) {
@@ -355,6 +426,162 @@ it.each(["Files", "text/plain", workstreamDragType])(
     expect(target.assignOver()).toBe(false);
     expect(target.referenceOver()).toBe(false);
     expect(fixture.assignment()).toBeNull();
+    expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+  },
+);
+
+it("assigns and clears a persisted thread through the picker menu", async () => {
+  using fixture = dragFixture({ persisted: true });
+  await using _screen = await render(fixture.ui, { router: false });
+  const unassigned = page.getByRole("button", { name: "Workstream for thread" });
+  await expect.element(unassigned).toHaveTextContent("Workstream");
+  await unassigned.click();
+  await page.getByRole("menuitemradio", { name: "Alpha" }).click();
+
+  const assigned = page.getByRole("button", { name: "Workstream: Alpha" });
+  await expect.element(assigned).toHaveTextContent("Alpha");
+  expect(fixture.assign).toHaveBeenCalledExactlyOnceWith(fixture.thread, "alpha");
+
+  await assigned.click();
+  await page.getByRole("menuitemradio", { name: "No Workstream" }).click();
+  await expect.element(unassigned).toBeVisible();
+  expect(fixture.assign).toHaveBeenCalledTimes(2);
+  expect(fixture.assign).toHaveBeenLastCalledWith(fixture.thread, null);
+});
+
+it.each([
+  { scenario: "assigns an unassigned thread", selected: null },
+  { scenario: "moves a thread from another Workstream", selected: "paused" },
+  { scenario: "keeps the same Workstream without a write", selected: "alpha" },
+])("$scenario on a persisted thread pill drop", async ({ selected }) => {
+  using fixture = dragFixture({ persisted: true, selected });
+  await using screen = await render(fixture.ui, { router: false });
+  const target = dragTargets(screen.container);
+  const button = target.picker.querySelector("button")!;
+
+  await act(() => {
+    target.start();
+    expect(target.drag(target.timeline, "dragover")).toBe(false);
+    expect(target.referenceOver()).toBe(true);
+    expect(target.drag(button, "dragover")).toBe(false);
+    expect(target.assignOver()).toBe(true);
+    expect(target.referenceOver()).toBe(false);
+    expect(target.transfer.dropEffect).toBe("move");
+    expect(target.drag(button, "drop")).toBe(false);
+  });
+
+  await expect.element(page.getByRole("button", { name: "Workstream: Alpha" })).toBeVisible();
+  if (selected === "alpha") {
+    expect(fixture.assign).not.toHaveBeenCalled();
+  } else {
+    expect(fixture.assign).toHaveBeenCalledExactlyOnceWith(fixture.thread, "alpha");
+  }
+  expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+  expect(fixture.draft()?.prompt ?? "").toBe("");
+  expect(target.assignOver()).toBe(false);
+});
+
+it("inserts a timeline reference after moving the drag off the persisted thread pill", async () => {
+  using fixture = dragFixture({ persisted: true, selected: "paused" });
+  await using screen = await render(fixture.ui, { router: false });
+  const target = dragTargets(screen.container);
+
+  await act(() => {
+    target.start();
+    expect(target.drag(target.picker, "dragover")).toBe(false);
+    expect(target.assignOver()).toBe(true);
+    expect(target.drag(target.timeline, "dragover")).toBe(false);
+    expect(target.assignOver()).toBe(false);
+    expect(target.referenceOver()).toBe(true);
+    expect(target.transfer.dropEffect).toBe("copy");
+    expect(target.drag(target.timeline, "drop")).toBe(false);
+  });
+
+  expect(fixture.assign).not.toHaveBeenCalled();
+  expect(fixture.draft()?.prompt).toContain("[Alpha](t3-context://v1/workstream/");
+  expect(fixture.draft()?.workstreamContexts).toMatchObject([{ workstreamId: "alpha" }]);
+  expect(target.referenceOver()).toBe(false);
+});
+
+it.each([
+  { scenario: "a closed Workstream", sourceId: "closed" },
+  { scenario: "a snoozed Workstream", sourceId: "snoozed" },
+  { scenario: "a pending write", pending: true },
+  { scenario: "missing operate permission", canOperate: false },
+  { scenario: "controller assignment denial", canAssign: false },
+  { scenario: "an unconfirmed environment", targetEnvironmentId: unconfirmedEnvironmentId },
+  { scenario: "an offline environment", targetEnvironmentId: offlineEnvironmentId },
+])(
+  "blocks persisted assignment and context insertion for $scenario",
+  async ({ scenario: _, ...options }) => {
+    using fixture = dragFixture({ ...options, persisted: true, selected: "paused" });
+    await using screen = await render(fixture.ui, { router: false });
+    const target = dragTargets(screen.container);
+
+    await act(() => {
+      target.start();
+      expect(target.drag(target.timeline, "dragover")).toBe(false);
+      expect(target.referenceOver()).toBe(true);
+      expect(target.drag(target.picker, "dragover")).toBe(true);
+      expect(target.assignOver()).toBe(false);
+      expect(target.referenceOver()).toBe(false);
+      expect(target.drag(target.picker, "drop")).toBe(false);
+    });
+
+    expect(fixture.assign).not.toHaveBeenCalled();
+    expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+    expect(fixture.onUnclaimedDrag).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  { canOperate: false },
+  { canAssign: false },
+  { targetEnvironmentId: unconfirmedEnvironmentId },
+  { targetEnvironmentId: offlineEnvironmentId },
+])(
+  "agrees with the visibility hook for unassigned threads when assignment is unavailable",
+  async (options) => {
+    using fixture = dragFixture({ ...options, persisted: true });
+    await using screen = await render(fixture.ui, { router: false });
+
+    expect(screen.container.querySelector('[data-picker-visible="false"]')).toBeEmptyDOMElement();
+    await expect
+      .element(page.getByRole("button", { name: "Workstream for thread" }))
+      .not.toBeInTheDocument();
+  },
+);
+
+it("keeps the assigned Workstream visible and disabled when offline", async () => {
+  using fixture = dragFixture({
+    persisted: true,
+    selected: "alpha",
+    targetEnvironmentId: offlineEnvironmentId,
+  });
+  await using screen = await render(fixture.ui, { router: false });
+
+  expect(screen.container.querySelector('[data-picker-visible="true"]')).toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Workstream: Alpha" })).toBeDisabled();
+});
+
+it.each(["Files", "text/plain", workstreamDragType])(
+  "lets unrelated %s drags through the persisted thread picker",
+  async (type) => {
+    using fixture = dragFixture({ persisted: true });
+    await using screen = await render(fixture.ui, { router: false });
+    const target = dragTargets(screen.container);
+    if (type === "Files") {
+      target.transfer.items.add(new File(["example"], "example.txt"));
+    } else {
+      target.transfer.setData(type, "alpha");
+    }
+
+    expect(target.drag(target.picker, "dragover")).toBe(true);
+    expect(target.drag(target.picker, "drop")).toBe(true);
+    expect(fixture.onUnclaimedDrag).toHaveBeenCalledTimes(2);
+    expect(target.assignOver()).toBe(false);
+    expect(target.referenceOver()).toBe(false);
+    expect(fixture.assign).not.toHaveBeenCalled();
     expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
   },
 );

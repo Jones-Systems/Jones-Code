@@ -26,7 +26,11 @@ import {
   ComposerLayoutHeadline,
   ComposerLayoutFooter,
 } from "../jones/composer/ComposerLayout";
-import { NewThreadWorkstreamPicker } from "../jones/composer/NewThreadWorkstreamPicker";
+import {
+  NewThreadWorkstreamPicker,
+  ThreadWorkstreamPicker,
+  useCanShowThreadWorkstreamPicker,
+} from "../jones/composer/NewThreadWorkstreamPicker";
 import { assignNewThreadWorkstream } from "../jones/composer/newThreadWorkstream";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
@@ -1112,6 +1116,9 @@ export default function ChatView(props: ChatViewProps) {
         );
   // A linked environment's agent may have delegated this thread from there.
   const delegatedFrom = activeThread?.delegatedFrom ?? null;
+  // A delegated task is a remote thread's subagent.
+  const isSubagentThread =
+    activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
   const delegatedFromEnvironment = useEnvironment(delegatedFrom?.environmentId ?? null);
   const delegatedFromRef =
     delegatedFrom === null
@@ -2175,6 +2182,20 @@ export default function ChatView(props: ChatViewProps) {
       isGitRepo,
       showEnvironmentIndicator: showComposerEnvironmentIndicator,
     });
+  const mainServerThread =
+    !embedded &&
+    isServerThread &&
+    serverThread !== null &&
+    activeProject !== null &&
+    !showProviderSubagentBar &&
+    !isSubagentThread &&
+    serverThread.lineage.sideChat !== true
+      ? serverThread
+      : null;
+  const showStandaloneThreadWorkstreamStrip = useCanShowThreadWorkstreamPicker(
+    showComposerContextStrip ? null : mainServerThread,
+    canOperateThread,
+  );
   const terminalShortcutLabelOptions = {
     context: {
       terminalFocus: true,
@@ -3282,9 +3303,6 @@ export default function ChatView(props: ChatViewProps) {
   ]);
 
   usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
-  // A delegated task is a remote thread's subagent.
-  const isSubagentThread =
-    activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
   // Side chats do not nest or start from subagents, and older servers would fork a listed thread.
   const sideChatsOffered =
     !embedded &&
@@ -4240,7 +4258,9 @@ export default function ChatView(props: ChatViewProps) {
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     <div className="relative">
-                      <ComposerSurface.Shell contextRow={showComposerContextStrip}>
+                      <ComposerSurface.Shell
+                        contextRow={showComposerContextStrip || showStandaloneThreadWorkstreamStrip}
+                      >
                         <ComposerSurface.Host
                           inert={queuedRunEdit.isSaving}
                           aria-busy={queuedRunEdit.isSaving}
@@ -4552,7 +4572,15 @@ export default function ChatView(props: ChatViewProps) {
                                             showContextDivider={hasWorkspaceControls}
                                           />
                                         )
-                                      : undefined
+                                      : mainServerThread !== null
+                                        ? (hasWorkspaceControls) => (
+                                            <ThreadWorkstreamPicker
+                                              thread={mainServerThread}
+                                              canOperate={canOperateThread}
+                                              showContextDivider={hasWorkspaceControls}
+                                            />
+                                          )
+                                        : undefined
                                   }
                                   trailing={
                                     !isServerThread ? (
@@ -4576,6 +4604,19 @@ export default function ChatView(props: ChatViewProps) {
                                 />
                               </div>
                             )}
+                            {!showComposerContextStrip &&
+                              showStandaloneThreadWorkstreamStrip &&
+                              mainServerThread !== null && (
+                                <div className="pointer-events-auto">
+                                  <ComposerSurface.ContextStrip className="gap-1 text-xs font-normal text-foreground/70 dark:text-muted-foreground">
+                                    <ThreadWorkstreamPicker
+                                      thread={mainServerThread}
+                                      canOperate={canOperateThread}
+                                      constrainWidth={false}
+                                    />
+                                  </ComposerSurface.ContextStrip>
+                                </div>
+                              )}
                           </div>
                         </div>
                       </ComposerSurface.Shell>
