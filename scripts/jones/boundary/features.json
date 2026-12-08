@@ -942,6 +942,11 @@
       "scope": "Retained integration, history, authentication or updater coverage after retirement of the Workstreams registry runtime. The listed tests retain their non-retired assertions."
     },
     {
+      "id": "browser-api-cors-write-methods",
+      "tests": ["apps/server/src/jones/httpCors.test.ts", "apps/server/src/http.test.ts"],
+      "scope": "The shared browser CORS middleware uses Jones route classification to allow PUT for remote admission, fleet updates, and preview companion writes, plus PUT and PATCH for tokenized webhooks. Integration tests cover wildcard and credentialed dev CORS and keep the default method list for unrelated paths."
+    },
+    {
       "id": "sqlite-checkpoint-lifecycle",
       "tests": [
         "packages/shared/src/nodeSqliteClient.test.ts",
