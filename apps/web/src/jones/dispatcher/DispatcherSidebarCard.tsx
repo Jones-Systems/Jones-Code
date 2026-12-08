@@ -13,7 +13,7 @@ import {
   dispatcherPresentation,
   dispatcherReadinessLabel,
   orderDispatcherHosts,
-  selectDispatcherHost,
+  resolveDispatcherSelection,
 } from "./model";
 import { DispatcherNotificationCoordinator } from "./DispatcherNotificationCoordinator";
 import { retryDispatcherSlot, useDispatcherHosts } from "./useDispatcherHosts";
@@ -49,7 +49,7 @@ export function DispatcherSidebarCard({
     revision: number;
   } | null>(null);
   const ordered = orderDispatcherHosts(hosts, primary, preference);
-  const host = selectDispatcherHost(ordered, inspection);
+  const { host, awaiting } = resolveDispatcherSelection(ordered, inspection);
   const { receipt, retries, busy, error } = rotation;
   const slot =
     host &&
@@ -57,7 +57,7 @@ export function DispatcherSidebarCard({
     receipt.slot.revision > (host.slot?.revision ?? -1)
       ? receipt.slot
       : host?.slot;
-  const presentation = dispatcherPresentation(slot);
+  const presentation = dispatcherPresentation(slot, awaiting !== undefined);
   const threadId = slot?.binding?.threadId;
   const canOpen =
     host &&
@@ -190,10 +190,10 @@ export function DispatcherSidebarCard({
                 </span>
               )}
             </span>
-            {host && (
+            {(host ?? awaiting) && (
               <span className="flex min-w-0 items-center gap-1 text-2xs text-muted-foreground">
                 <span className="truncate">
-                  {host.label}
+                  {(host ?? awaiting)?.label}
                   {modelLabel ? ` · ${modelLabel}` : ""}
                 </span>
                 {speed && (

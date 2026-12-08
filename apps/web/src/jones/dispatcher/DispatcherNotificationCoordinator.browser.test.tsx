@@ -22,7 +22,9 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
   latest: "ready",
   failedRunId: "first-run",
+  observed: vi.fn<(environmentId: EnvironmentId) => unknown>(),
 }));
+vi.mock("./useDispatcherHosts", () => ({ readObservedDispatcherSlot: mocks.observed }));
 vi.mock(import("../../threadNotifications"), async (original) => ({
   ...(await original()),
   unlockNotificationAudio: mocks.unlock,
@@ -138,6 +140,12 @@ it("alerts once even with thread notifications off and opens or rotates the fail
     expect(open).toHaveBeenCalledWith({ environmentId, threadId });
     await userEvent.click(screen.getByRole("button", { name: "Rotate" }));
     expect(rotate).toHaveBeenCalledWith(checkout, checkout.slot);
+    // A toast that outlived its slot rotates from the live revision.
+    const live = { ...checkout.slot, revision: 2 };
+    mocks.observed.mockReturnValueOnce(live);
+    await userEvent.click(screen.getByRole("button", { name: "Rotate" }));
+    expect(mocks.observed).toHaveBeenLastCalledWith(environmentId);
+    expect(rotate).toHaveBeenLastCalledWith(checkout, live);
 
     mocks.failedRunId = "next-run";
     await screen.rerender(ui(failed));

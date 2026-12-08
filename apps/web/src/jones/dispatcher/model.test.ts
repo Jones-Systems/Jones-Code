@@ -1,6 +1,12 @@
-import { EnvironmentId, type DispatcherSlotState } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId, type DispatcherSlotState } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
-import { orderDispatcherHosts, selectDispatcherHost, type DispatcherHost } from "./model";
+import {
+  dispatcherPresentation,
+  orderDispatcherHosts,
+  resolveDispatcherSelection,
+  selectDispatcherHost,
+  type DispatcherHost,
+} from "./model";
 
 const laptop = EnvironmentId.make("laptop");
 const mini = EnvironmentId.make("mini");
@@ -20,7 +26,7 @@ function host(environmentId: EnvironmentId, state: Partial<DispatcherHost> = {})
 }
 
 describe("Dispatcher failover", () => {
-  it("defaults to the primary host, skips offline, older and not-yet-observed hosts", () => {
+  it("defaults to the primary host, skips offline, older and failed hosts", () => {
     const hosts = [
       host(vps),
       host(old, { available: false, slot: undefined }),
@@ -39,7 +45,11 @@ describe("Dispatcher failover", () => {
     ).toBe(mini);
     expect(
       selectDispatcherHost(
-        orderDispatcherHosts([host(laptop, { slot: undefined }), host(mini)], laptop, []),
+        orderDispatcherHosts(
+          [host(laptop, { slot: undefined, readiness: "failed" }), host(mini)],
+          laptop,
+          [],
+        ),
         null,
       )?.environmentId,
     ).toBe(mini);
@@ -52,5 +62,58 @@ describe("Dispatcher failover", () => {
       selectDispatcherHost([host(laptop), host(mini, { available: false })], mini)?.environmentId,
     ).toBe(laptop);
     expect(selectDispatcherHost([host(laptop, { available: false })], null)).toBeUndefined();
+  });
+
+  const bound = {
+    ...slot,
+    status: "ready",
+    binding: {
+      threadId: ThreadId.make("dispatcher"),
+      projectId: ProjectId.make("project"),
+      threadCreatedAt: "2026-12-08T00:00:00Z",
+      updatedAt: "2026-12-08T00:00:00Z",
+    },
+  } satisfies DispatcherSlotState;
+  const connecting = host(laptop, { slot: undefined, readiness: "loading" });
+
+  it("holds failover while the preferred host is still connecting", () => {
+    const selection = resolveDispatcherSelection([connecting, host(mini, { slot: bound })], null);
+    expect(selection.host).toBeUndefined();
+    expect(selection.awaiting?.environmentId).toBe(laptop);
+    // Once it answers, the preferred host wins without a detour through the secondary.
+    expect(
+      selectDispatcherHost([host(laptop, { slot: bound }), host(mini, { slot: bound })], null)
+        ?.environmentId,
+    ).toBe(laptop);
+    expect(dispatcherPresentation(undefined, true)).toMatchObject({ tone: "unavailable" });
+  });
+
+  it("fails over at once when the preferred host fails, disconnects or reports a broken slot", () => {
+    const secondary = host(mini, { slot: bound });
+    for (const preferred of [
+      host(laptop, { slot: undefined, readiness: "failed" }),
+      host(laptop, { slot: undefined, available: false, readiness: "offline" }),
+      host(laptop, { slot: undefined, canRotate: false, readiness: "missing_permissions" }),
+      host(laptop, { readiness: "needs_setup" }),
+      host(laptop, { slot: { ...bound, status: "needs_reset" }, readiness: "needs_reset" }),
+    ]) {
+      const selection = resolveDispatcherSelection([preferred, secondary], null);
+      expect(selection.awaiting).toBeUndefined();
+      expect(selection.host?.environmentId).toBe(mini);
+    }
+  });
+
+  it("does not hold for a lower-priority host and lets an explicit inspection override", () => {
+    const secondary = host(mini, { slot: bound });
+    expect(
+      resolveDispatcherSelection(
+        [secondary, host(vps, { slot: undefined, readiness: "loading" })],
+        null,
+      ).host?.environmentId,
+    ).toBe(mini);
+    expect(resolveDispatcherSelection([connecting, secondary], mini)).toEqual({
+      host: secondary,
+      awaiting: undefined,
+    });
   });
 });

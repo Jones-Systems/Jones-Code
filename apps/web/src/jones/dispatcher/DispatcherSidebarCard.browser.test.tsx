@@ -9,6 +9,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { mergeDispatcherFailoverOrder } from "@t3tools/shared/dispatcherFailoverOrder";
+import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -368,7 +369,8 @@ it("recovers a failed slot subscription from the card and the host list", async 
   await userEvent.click(screen.getByRole("button", { name: "Retry dispatcher connection" }));
   expect(retryDispatcherSlot).toHaveBeenCalledExactlyOnceWith(laptop);
 
-  await userEvent.click(screen.getByRole("button", { name: /Dispatcher Unavailable/ }));
+  // The failed preferred host releases failover; the next host is still connecting.
+  await userEvent.click(screen.getByRole("button", { name: /Dispatcher Checking… Mac mini/ }));
   await expect.element(page.getByText("Subscription failed")).toBeVisible();
   await expect.element(page.getByText("Checking dispatcher")).toBeVisible();
   await userEvent.click(page.getByRole("button", { name: "Retry MacBook Pro" }));
@@ -388,6 +390,37 @@ it("recovers a failed slot subscription from the card and the host list", async 
   await expect
     .element(screen.getByRole("button", { name: "Retry dispatcher connection" }))
     .not.toBeInTheDocument();
+});
+
+it("waits for a connecting preferred host instead of flipping to a secondary", async () => {
+  using _fixture = useFixture();
+  const connecting = { ...host(bound), slot: undefined, readiness: "loading" as const };
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [connecting, host(bound, mini)],
+    isReady: true,
+  });
+  await using screen = await render(card());
+  await expect
+    .element(screen.getByRole("button", { name: /Dispatcher Checking… MacBook Pro/ }))
+    .toBeVisible();
+  await expect.element(screen.getByText(/Mac mini \(2\) · Sol/)).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: "Start new dispatcher thread" }))
+    .toBeDisabled();
+
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [host(bound), host(bound, mini)],
+    isReady: true,
+  });
+  await screen.rerender(card());
+  await expect.element(screen.getByText(/MacBook Pro · Sol/)).toBeVisible();
+
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [{ ...connecting, readiness: "failed" as const }, host(bound, mini)],
+    isReady: true,
+  });
+  await screen.rerender(card());
+  await expect.element(screen.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
 });
 
 it("starts a fresh thread from the card body when the bound thread is unavailable", async () => {
@@ -458,6 +491,75 @@ it("catches up a partitioned host at the same revision and increments only on a 
   expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
     environmentIds: [laptop, mini],
     revision: 8,
+  });
+});
+
+it("retries a transient peer write failure and reconciles again on window focus", async () => {
+  using _fixture = useFixture();
+  const cached = { environmentIds: [mini, laptop], revision: 4, updatedAt: time };
+  const stale = { ...cached, environmentIds: [laptop, mini], revision: 3 };
+  localStorage.setItem(key, JSON.stringify(cached));
+  const peers = new Map<EnvironmentId, DispatcherFailoverOrder>([[laptop, stale]]);
+  failoverRpc.read
+    .mockReset()
+    .mockImplementation(async ({ environmentId }) =>
+      AsyncResult.success(peers.get(environmentId) ?? null),
+    );
+  failoverRpc.write
+    .mockReset()
+    .mockResolvedValueOnce(AsyncResult.failure(Cause.fail(new Error("transient"))))
+    .mockImplementation(async ({ environmentId, input }) => {
+      const result = mergeDispatcherFailoverOrder(peers.get(environmentId), [input])!;
+      peers.set(environmentId, result);
+      return AsyncResult.success(result);
+    });
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [host(bound, laptop, { syncGeneration: 1 })],
+    isReady: true,
+  });
+  await using _screen = await render(card());
+  await expect.poll(() => failoverRpc.write.mock.calls.length).toBe(1);
+  expect(peers.get(laptop)).toEqual(stale);
+  // The bounded retry converges without a new connection generation.
+  await expect.poll(() => peers.get(laptop), { timeout: 4_000 }).toEqual(cached);
+  expect(failoverRpc.write).toHaveBeenCalledTimes(2);
+
+  // Another client edits the peer; focusing the window reconciles without a reconnect.
+  const remote = { ...cached, environmentIds: [laptop, mini], revision: 5 };
+  peers.set(laptop, remote);
+  window.dispatchEvent(new Event("focus"));
+  await expect.poll(() => JSON.parse(localStorage.getItem(key)!)).toEqual(remote);
+});
+
+it("keeps a priority edit made before any host answered over an older remote revision", async () => {
+  using _fixture = useFixture();
+  const cached = { environmentIds: [laptop, mini], revision: 2, updatedAt: time };
+  const remote = { ...cached, revision: 5 };
+  localStorage.setItem(key, JSON.stringify(cached));
+  const peers = new Map<EnvironmentId, DispatcherFailoverOrder>([[laptop, remote]]);
+  const answer = Promise.withResolvers<void>();
+  failoverRpc.read.mockReset().mockImplementation(async ({ environmentId }) => {
+    await answer.promise;
+    return AsyncResult.success(peers.get(environmentId) ?? null);
+  });
+  failoverRpc.write.mockReset().mockImplementation(async ({ environmentId, input }) => {
+    const result = mergeDispatcherFailoverOrder(peers.get(environmentId), [input])!;
+    peers.set(environmentId, result);
+    return AsyncResult.success(result);
+  });
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [host(bound, laptop, { syncGeneration: 1 }), host(bound, mini)],
+    isReady: true,
+  });
+  await using screen = await render(card());
+  await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
+  await userEvent.click(page.getByRole("button", { name: "Move Mac mini (2) up" }));
+  answer.resolve();
+  await expect.poll(() => peers.get(laptop)?.revision).toBe(6);
+  expect(peers.get(laptop)?.environmentIds).toEqual([mini, laptop]);
+  expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
+    environmentIds: [mini, laptop],
+    revision: 6,
   });
 });
 

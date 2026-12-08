@@ -248,7 +248,11 @@ export function MobileOrchestratorScreen() {
   );
   const routingThread =
     targetShell && isOrchestratorConversation(targetShell) ? targetShell : undefined;
-  const loading = AsyncResult.isInitial(preferences) || workspace.isLoadingConnections;
+  const loading =
+    AsyncResult.isInitial(preferences) ||
+    workspace.isLoadingConnections ||
+    // A preferred host is still answering; failover waits rather than flip twice.
+    dispatcher.awaitingEnvironmentId !== null;
   const canAddEnvironment = !loading && !workspace.hasConnections;
   const setupMessage = targetRef
     ? null

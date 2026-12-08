@@ -86,6 +86,7 @@ describe("Dispatcher failover", () => {
     expect(resolveDispatcherHost(hosts, [laptop, vps, mini], legacy)).toEqual({
       target: { environmentId: mini, threadId: miniThread },
       setupEnvironmentId: laptop,
+      awaitingEnvironmentId: null,
     });
   });
 
@@ -100,12 +101,66 @@ describe("Dispatcher failover", () => {
     expect(resolveDispatcherHost([preferred], order, undefined)).toEqual({
       target: null,
       setupEnvironmentId: laptop,
+      awaitingEnvironmentId: null,
     });
     const nextThread = ThreadId.make("rotated-dispatcher");
     const rotated = { ...slot(nextThread), revision: 2, previousThreadId: laptopThread };
     expect(
       resolveDispatcherHost([{ ...preferred, slot: rotated }], order, undefined).target?.threadId,
     ).toBe(nextThread);
+  });
+});
+
+describe("Dispatcher startup failover hold", () => {
+  const order = [laptop, mini];
+  const secondary = {
+    environmentId: mini,
+    reachable: true,
+    supported: true,
+    readiness: "ready",
+    slot: slot(miniThread),
+  } as const;
+  const connecting = {
+    environmentId: laptop,
+    reachable: true,
+    supported: true,
+    readiness: "loading",
+  } as const;
+
+  it("holds a send while the preferred host awaits its first slot, then routes to it", () => {
+    expect(resolveDispatcherHost([connecting, secondary], order, undefined)).toEqual({
+      target: null,
+      setupEnvironmentId: null,
+      awaitingEnvironmentId: laptop,
+    });
+    expect(
+      resolveDispatcherHost(
+        [{ ...connecting, readiness: "ready", slot: slot(laptopThread) }, secondary],
+        order,
+        undefined,
+      ).target,
+    ).toEqual({ environmentId: laptop, threadId: laptopThread });
+  });
+
+  it("fails over at once when the preferred host fails, disconnects or needs setup", () => {
+    for (const preferred of [
+      { ...connecting, readiness: "failed" },
+      { ...connecting, reachable: false },
+      { ...connecting, supported: undefined },
+      { ...connecting, readiness: "needs_setup", slot: slot(laptopThread, "unbound") },
+      { ...connecting, readiness: "needs_reset", slot: slot(laptopThread, "needs_reset") },
+    ] as const) {
+      expect(resolveDispatcherHost([preferred, secondary], order, undefined)).toMatchObject({
+        target: { environmentId: mini, threadId: miniThread },
+        awaitingEnvironmentId: null,
+      });
+    }
+  });
+
+  it("does not hold for a lower-priority host", () => {
+    expect(
+      resolveDispatcherHost([secondary, { ...connecting }], [mini, laptop], undefined).target,
+    ).toEqual({ environmentId: mini, threadId: miniThread });
   });
 });
 

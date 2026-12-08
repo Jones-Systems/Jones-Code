@@ -29,26 +29,35 @@ export function resolveDispatcherHost(
   hosts: readonly DispatcherHost[],
   order: readonly EnvironmentId[],
   legacy: { readonly environmentId: string; readonly threadId: string } | undefined,
-): { readonly target: ScopedThreadRef | null; readonly setupEnvironmentId: EnvironmentId | null } {
+): {
+  readonly target: ScopedThreadRef | null;
+  readonly setupEnvironmentId: EnvironmentId | null;
+  /** A higher-priority host still awaiting its first slot holds failover until it answers. */
+  readonly awaitingEnvironmentId: EnvironmentId | null;
+} {
   const byId = new Map(hosts.map((host) => [host.environmentId, host]));
   let setupEnvironmentId: EnvironmentId | null = null;
   let legacyTarget: ScopedThreadRef | null = null;
   for (const environmentId of order) {
     const host = byId.get(environmentId);
     if (!host?.reachable) continue;
+    if (host.supported === true && !host.slot && host.readiness === "loading") {
+      return { target: null, setupEnvironmentId: null, awaitingEnvironmentId: environmentId };
+    }
     if (host.supported === true && host.slot) {
       setupEnvironmentId ??= environmentId;
       if (host.slot.binding && (host.slot.status === "ready" || host.slot.status === "routing"))
         return {
           target: { environmentId, threadId: host.slot.binding.threadId },
           setupEnvironmentId,
+          awaitingEnvironmentId: null,
         };
     }
     if (host.supported === false && legacy?.environmentId === environmentId) {
       legacyTarget = { environmentId, threadId: ThreadId.make(legacy.threadId) };
     }
   }
-  return { target: legacyTarget, setupEnvironmentId };
+  return { target: legacyTarget, setupEnvironmentId, awaitingEnvironmentId: null };
 }
 
 /**

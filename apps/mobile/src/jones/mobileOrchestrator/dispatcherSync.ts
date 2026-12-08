@@ -12,9 +12,11 @@ import {
   dispatcherHostReadiness,
   observeDispatcherSlot,
   sameDispatcherFailoverOrder,
+  startDispatcherFailoverReconciliation,
   syncDispatcherFailoverOrder,
 } from "@t3tools/shared/dispatcherFailoverOrder";
 import { useEffect, useEffectEvent, useMemo } from "react";
+import { AppState, type AppStateStatus } from "react-native";
 
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentCatalog } from "../../connection/catalog";
@@ -75,6 +77,22 @@ export function readObservedDispatcherSlot(environmentId: EnvironmentId) {
 export function retryDispatcherSlot(environmentId: EnvironmentId) {
   const atom = subscribe({ environmentId, input: {} });
   if (observeDispatcherSlot(appAtomRegistry.get(atom)).failed) appAtomRegistry.refresh(atom);
+}
+
+/** Wakes reconciliation when the app returns to the foreground. */
+export function subscribeDispatcherForeground(
+  wake: () => void,
+  appState: {
+    readonly addEventListener: (
+      type: "change",
+      listener: (state: AppStateStatus) => void,
+    ) => { readonly remove: () => void };
+  } = AppState,
+): () => void {
+  const subscription = appState.addEventListener("change", (state) => {
+    if (state === "active") wake();
+  });
+  return () => subscription.remove();
 }
 
 export function useDispatcherSlots(
@@ -190,12 +208,13 @@ export function useDispatcherSlots(
       signal,
     ),
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the durable cache on connection generation and local edits.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the durable cache on connection generation, local edits and foregrounding, retrying transient peer failures.
   useEffect(() => {
     if (cacheKey === undefined || peersKey === "[]") return;
-    const abort = new AbortController();
-    void sync(abort.signal);
-    return () => abort.abort();
+    return startDispatcherFailoverReconciliation(
+      (signal) => sync(signal),
+      (wake) => subscribeDispatcherForeground(wake),
+    );
   }, [peersKey, cacheKey]);
 
   const legacy = preferences?.mobileOrchestratorTarget;
