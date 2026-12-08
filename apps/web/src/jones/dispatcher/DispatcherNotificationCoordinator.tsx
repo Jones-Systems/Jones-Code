@@ -32,6 +32,7 @@ import {
   type DispatcherAlertSnapshot,
 } from "./dispatcherAlertTransitions";
 import type { DispatcherHost } from "./model";
+import { readObservedDispatcherSlot } from "./useDispatcherHosts";
 
 interface HostAlert {
   readonly snapshot: DispatcherAlertSnapshot;
@@ -186,7 +187,10 @@ export function DispatcherNotificationCoordinator({
           ? {
               secondaryActionProps: {
                 children: gt`Rotate`,
-                onClick: () => onRotate(host, slot),
+                // The toast can outlive its slot: rotate from the live revision so a
+                // slot that has moved on does not fail with a revision conflict.
+                onClick: () =>
+                  onRotate(host, readObservedDispatcherSlot(host.environmentId) ?? slot),
               },
             }
           : {}),

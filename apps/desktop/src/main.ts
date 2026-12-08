@@ -79,6 +79,7 @@ import * as PreviewManager from "./preview/Manager.ts";
 import * as PreviewPasskeys from "./preview/Passkeys.ts";
 import * as DesktopDeviceMediaTunnel from "./jones/deviceMedia/DesktopDeviceMediaTunnel.ts";
 import * as DesktopSuperwhisperService from "./jones/superwhisper/DesktopSuperwhisperService.ts";
+import * as DesktopJarvisStatusService from "./jones/jarvis/DesktopJarvisStatusService.ts";
 import * as CompanionConfig from "./jones/previewCompanion/CompanionConfig.ts";
 import * as CompanionProduct from "./jones/previewCompanion/CompanionProduct.ts";
 import * as CompanionUplink from "./jones/previewCompanion/CompanionUplink.ts";
@@ -260,6 +261,7 @@ const layerDesktopApplication = Layer.mergeAll(
   ),
   Layer.provideMerge(DesktopDeviceMediaTunnel.layer),
   Layer.provideMerge(DesktopSuperwhisperService.layer.pipe(Layer.provide(layerDesktopWindow))),
+  Layer.provideMerge(DesktopJarvisStatusService.layer),
   // Updates closes the same tunnels the SSH IPC opens before quitAndInstall.
   Layer.provideMerge(layerDesktopSsh),
   Layer.provideMerge(layerDesktopWslBackend),

@@ -23,6 +23,7 @@ import {
 import { useCustomThemes } from "../../hooks/useCustomThemes";
 import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { useTheme } from "../../hooks/useTheme";
+import { ComposerWorkstreamStyleRow } from "../../jones/composer/ComposerWorkstreamStyleRow";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
@@ -377,6 +378,7 @@ export function AppearanceSettingsPanel() {
             </div>
           }
         />
+        <ComposerWorkstreamStyleRow />
         <SettingsRow
           {...searchableSetting("math-rendering")}
           description={gt`Typeset LaTeX math, such as $x^2$ or \\[x^2\\], in messages and Markdown previews. The composer keeps TeX source editable.`}

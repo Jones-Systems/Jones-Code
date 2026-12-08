@@ -115,6 +115,20 @@ const measurementKeys = Object.keys(THREAD_BOARD_MEASUREMENTS) as ThreadBoardMea
 const STATUS_PILL_PINNED_STYLES = ["badge", "counts"] as const;
 export type StatusPillPinnedStyle = (typeof STATUS_PILL_PINNED_STYLES)[number];
 
+const RUNNING_AGENTS_DEFAULT_STYLES = ["d3", "d1", "d2", "d4"] as const;
+export type RunningAgentsDefaultStyle = (typeof RUNNING_AGENTS_DEFAULT_STYLES)[number];
+
+const RUNNING_AGENTS_RECORDING_STYLES = ["solid-red", "mic-morph"] as const;
+export type RunningAgentsRecordingStyle = (typeof RUNNING_AGENTS_RECORDING_STYLES)[number];
+
+export const RUNNING_AGENTS_DARK_BACKING_MIN = 0;
+export const RUNNING_AGENTS_DARK_BACKING_MAX = 80;
+export const DEFAULT_RUNNING_AGENTS_PILL_APPEARANCE = {
+  defaultStyle: "d3" as RunningAgentsDefaultStyle,
+  darkBacking: 15,
+  recordingStyle: "solid-red" as RunningAgentsRecordingStyle,
+} as const;
+
 export const STATUS_PILL_MEASUREMENT_KEYS = [
   "statusPillHeight",
   "statusPillFontSize",
@@ -222,6 +236,16 @@ export const ThreadBoardAppearanceSchema = Schema.Struct({
   statusPillItemGap: measurement("statusPillItemGap"),
   statusPillBgOpacity: measurement("statusPillBgOpacity"),
   statusPillPinnedStyle: Schema.optionalKey(Schema.Literals(STATUS_PILL_PINNED_STYLES)),
+  runningAgentsDefaultStyle: Schema.optionalKey(Schema.Literals(RUNNING_AGENTS_DEFAULT_STYLES)),
+  runningAgentsDarkBacking: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isBetween({
+        minimum: RUNNING_AGENTS_DARK_BACKING_MIN,
+        maximum: RUNNING_AGENTS_DARK_BACKING_MAX,
+      }),
+    ),
+  ),
+  runningAgentsRecordingStyle: Schema.optionalKey(Schema.Literals(RUNNING_AGENTS_RECORDING_STYLES)),
   headerIconFit: Schema.optionalKey(Schema.Literals(["padded", "tight", "flush"])),
   headerIconAlign: Schema.optionalKey(Schema.Literals(["center", "top"])),
   headerTitleLines: Schema.optionalKey(Schema.Literals(["1", "2", "2-uniform"])),
@@ -283,6 +307,25 @@ export function resolveStatusPillAppearance(
     bgOpacity,
     hasExplicitBgOpacity,
     pinnedStyle: board.statusPillPinnedStyle ?? "badge",
+  };
+}
+
+export interface ResolvedRunningAgentsPillAppearance {
+  readonly defaultStyle: RunningAgentsDefaultStyle;
+  readonly darkBacking: number;
+  readonly recordingStyle: RunningAgentsRecordingStyle;
+}
+
+export function resolveRunningAgentsPillAppearance(
+  board: ThreadBoardAppearance,
+): ResolvedRunningAgentsPillAppearance {
+  return {
+    defaultStyle:
+      board.runningAgentsDefaultStyle ?? DEFAULT_RUNNING_AGENTS_PILL_APPEARANCE.defaultStyle,
+    darkBacking:
+      board.runningAgentsDarkBacking ?? DEFAULT_RUNNING_AGENTS_PILL_APPEARANCE.darkBacking,
+    recordingStyle:
+      board.runningAgentsRecordingStyle ?? DEFAULT_RUNNING_AGENTS_PILL_APPEARANCE.recordingStyle,
   };
 }
 

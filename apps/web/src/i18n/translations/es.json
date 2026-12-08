@@ -22914,7 +22914,6 @@
   "f5de8b9ddf26973d": "Drag a Workstream here to switch it",
   "f4d204ebe9b88875": "Hide Workstream sidebar",
   "b0fd6e585aacd635": "Show Workstream sidebar",
-  "cc186907ca69ee1c": "Workstream",
   "1190d86bc29279e9": "Workstream sidebar",
   "cab67fa44cb27e70": "Workstream not found",
   "633b20937a31df95": "Loading the Workstream…",
@@ -23921,5 +23920,16 @@
   "271bde6b40ee0633": [["stage"], " stage"],
   "3a4ce6b6f18250b7": ["Technical details for ", ["device"], " ", ["stage"], " stage"],
   "667be825b872299d": "Stage",
-  "bce990591545dddc": "Not started"
+  "bce990591545dddc": "Not started",
+  "88c08d175e06ebbf": "Estilo de Workstream en el editor",
+  "0b198e497300b26c": "Píldora (predeterminado)",
+  "3a7a75d316c6e712": "Sencillo",
+  "c7421435e7d4c6cd": "Muestra el control de Workstream de los hilos principales junto a Adjuntar como una píldora o un botón sencillo.",
+  "c688ddf9d536548e": "Restablecer el estilo de Workstream en el editor",
+  "2ef4bef9d8343ba7": "Workstream para el hilo nuevo",
+  "436778ceb3da5e3d": "Workstream para el hilo",
+  "cc186907ca69ee1c": "Workstream",
+  "29f0307625286219": "Workstream no disponible",
+  "254be81ff6dd7759": ["Workstream: ", ["label"]],
+  "db4ef36b4d1a24fd": "Sin Workstream"
 }

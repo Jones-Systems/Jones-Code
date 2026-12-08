@@ -10,6 +10,8 @@
     "apps/web/src/jones/workstreams/personalPlacementOperation.ts",
     "apps/web/src/jones/composer/NewThreadWorkstreamPicker.tsx",
     "apps/web/src/jones/composer/NewThreadWorkstreamPicker.browser.test.tsx",
+    "apps/web/src/jones/composer/ComposerWorkstreamStyleRow.tsx",
+    "apps/web/src/jones/composer/composerWorkstreamStyle.ts",
     "apps/web/src/jones/composer/newThreadWorkstream.ts",
     "apps/web/src/jones/composer/newThreadWorkstream.test.ts",
     "apps/web/src/jones/workstreams/personalSnooze.ts",
@@ -121,6 +123,7 @@
     "apps/web/src/jones/workstreams/threadMenuBridge.ts"
   ],
   "hookPaths": [
+    "apps/web/src/components/settings/AppearanceSettingsPanel.tsx",
     "apps/desktop/src/shell/DesktopShellEnvironment.test.ts",
     "apps/desktop/src/shell/DesktopShellEnvironment.ts",
     "apps/mobile/src/features/home/HomeScreen.tsx",
@@ -841,6 +844,10 @@
     {
       "from": "apps/web/src/components/ChatView.tsx",
       "to": "apps/web/src/jones/composer/NewThreadWorkstreamPicker.tsx"
+    },
+    {
+      "from": "apps/web/src/components/settings/AppearanceSettingsPanel.tsx",
+      "to": "apps/web/src/jones/composer/ComposerWorkstreamStyleRow.tsx"
     },
     {
       "from": "apps/web/src/components/ChatView.tsx",

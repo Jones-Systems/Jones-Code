@@ -42,34 +42,66 @@ export function orderDispatcherHosts(
   );
 }
 
+type UsableDispatcherHost = DispatcherHost & { readonly slot: DispatcherSlotState };
+
+export interface DispatcherSelection {
+  readonly host: UsableDispatcherHost | undefined;
+  /** A higher-priority host still awaiting its first slot; failover holds for it. */
+  readonly awaiting: DispatcherHost | undefined;
+}
+
+const usable = (host: DispatcherHost): host is UsableDispatcherHost =>
+  host.available && host.slot !== undefined;
+
+/** Connected, supported and operable, with its first slot frame still in flight. */
+const awaitingFirstSlot = (host: DispatcherHost) =>
+  host.available && host.canRotate && host.slot === undefined && host.readiness === "loading";
+
+/**
+ * An explicit inspection wins while that host is usable. Otherwise the first healthy host
+ * in failover order wins, but a higher-priority host that is still connecting holds the
+ * selection instead of letting a lower host win and flip back once it answers. A host
+ * that fails, disconnects or reports a broken slot releases the hold.
+ */
+export function resolveDispatcherSelection(
+  ordered: readonly DispatcherHost[],
+  inspection: EnvironmentId | null,
+): DispatcherSelection {
+  const inspected = ordered.find(
+    (host): host is UsableDispatcherHost => host.environmentId === inspection && usable(host),
+  );
+  if (inspected) return { host: inspected, awaiting: undefined };
+  let fallback: UsableDispatcherHost | undefined;
+  for (const host of ordered) {
+    if (awaitingFirstSlot(host)) return { host: undefined, awaiting: host };
+    if (!usable(host)) continue;
+    if (
+      host.canRotate &&
+      host.slot.binding &&
+      (host.slot.status === "ready" || host.slot.status === "routing")
+    ) {
+      return { host, awaiting: undefined };
+    }
+    fallback ??= host;
+  }
+  return { host: fallback, awaiting: undefined };
+}
+
 export function selectDispatcherHost(
   ordered: readonly DispatcherHost[],
   inspection: EnvironmentId | null,
-): (DispatcherHost & { readonly slot: DispatcherSlotState }) | undefined {
-  const usable = (
-    host: DispatcherHost,
-  ): host is DispatcherHost & { readonly slot: DispatcherSlotState } =>
-    host.available && host.slot !== undefined;
-  return (
-    ordered.find(
-      (host): host is DispatcherHost & { readonly slot: DispatcherSlotState } =>
-        host.environmentId === inspection && usable(host),
-    ) ??
-    ordered.find(
-      (host): host is DispatcherHost & { readonly slot: DispatcherSlotState } =>
-        usable(host) &&
-        host.canRotate &&
-        !!host.slot.binding &&
-        (host.slot.status === "ready" || host.slot.status === "routing"),
-    ) ??
-    ordered.find(usable)
-  );
+): UsableDispatcherHost | undefined {
+  return resolveDispatcherSelection(ordered, inspection).host;
 }
 
-export function dispatcherPresentation(slot: DispatcherSlotState | undefined): {
+export function dispatcherPresentation(
+  slot: DispatcherSlotState | undefined,
+  awaiting = false,
+): {
   tone: "ready" | "routing" | "issue" | "unavailable";
   label: string | Msg | null;
 } {
+  if (!slot && awaiting) return { tone: "unavailable", label: msg`Checking…` };
   switch (slot?.status) {
     case "ready":
       return { tone: "ready", label: null };

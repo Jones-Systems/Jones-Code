@@ -12,6 +12,7 @@ import { ThreadStatusFilterPill } from "../threadStatusFilter/ThreadStatusFilter
 import type { ThreadStatusFilter } from "../threadStatusFilter/model";
 import { sidebarAppearanceScope, type SidebarAppearance } from "./model";
 import { SidebarAppearanceOverride } from "./SidebarAppearanceContext";
+import { RunningAgentsPillAppearanceControls } from "./RunningAgentsPillAppearanceControls";
 import { StatusPillAppearanceControls } from "./StatusPillAppearanceControls";
 import {
   THREAD_BOARD_MEASUREMENTS,
@@ -569,6 +570,20 @@ export function ThreadBoardAppearanceSettings() {
                   onPatch={patch}
                   variant="settings"
                   idPrefix="thread-board"
+                />
+              </div>
+            </fieldset>
+            <fieldset className="min-w-0 border-t border-border pb-1">
+              <legend className="pr-2 text-sm font-semibold">
+                <T>Agents pill &amp; Jarvis status</T>
+              </legend>
+              <div className="pt-3">
+                <RunningAgentsPillAppearanceControls
+                  appearance={appearance}
+                  onSet={set}
+                  onPatch={patch}
+                  variant="settings"
+                  idPrefix="thread-board-agents"
                 />
               </div>
             </fieldset>

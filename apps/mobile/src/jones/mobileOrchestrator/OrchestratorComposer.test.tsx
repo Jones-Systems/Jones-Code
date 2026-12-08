@@ -829,6 +829,7 @@ vi.mock("./dispatcherSync", () => ({
   useDispatcherSlots: () => ({
     target: mocks.savedTarget ?? null,
     setupEnvironmentId: null,
+    awaitingEnvironmentId: null,
     hosts: [
       {
         environmentId: target.environmentId,

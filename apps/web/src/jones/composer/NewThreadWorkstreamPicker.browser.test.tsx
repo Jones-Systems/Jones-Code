@@ -1,16 +1,20 @@
 import "~/index.css";
 import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type {
-  PersonalWorkstreamsController,
-  PersonalWorkstreamView,
-  PersonalWorkstreamsState,
+import {
+  personalThreadKey,
+  type PersonalThreadRef,
+  type PersonalWorkstreamsController,
+  type PersonalWorkstreamView,
+  type PersonalWorkstreamsState,
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import { act, render } from "../../../test/render";
+import { ComposerAttachButton } from "../../components/chat/ComposerAttachmentStrip";
+import { toastManager } from "../../components/ui/toast";
 import { WorkstreamNativeSidebar } from "../../components/workstreams/WorkstreamNativeSidebar";
 import {
   DraftId,
@@ -24,10 +28,13 @@ import {
   workstreamReferenceDropHandlers,
   type WorkstreamReference,
 } from "../workstreams/workstreamReferenceDrop";
-import { NewThreadWorkstreamPicker } from "./NewThreadWorkstreamPicker";
+import { ComposerLayoutActions } from "./ComposerLayout";
+import { ComposerWorkstreamStyleRow } from "./ComposerWorkstreamStyleRow";
+import { resetComposerWorkstreamStyle } from "./composerWorkstreamStyle";
+import { NewThreadWorkstreamPicker, ThreadWorkstreamPicker } from "./NewThreadWorkstreamPicker";
 
 vi.mock("../../state/workstreamsPersonal", () => ({
-  usePersonalWorkstreams: () => ({ state: personalState }),
+  usePersonalWorkstreams: () => ({ state: pickerState, controller: pickerController }),
   personalWorkstreamsController: {},
 }));
 
@@ -36,6 +43,7 @@ const unconfirmedEnvironmentId = EnvironmentId.make("picker-unconfirmed-environm
 const offlineEnvironmentId = EnvironmentId.make("picker-offline-environment");
 const project = scopeProjectRef(environmentId, ProjectId.make("picker-test-project"));
 const draftId = DraftId.make("picker-test-draft");
+const mainThread: PersonalThreadRef = { environmentId, id: ThreadId.make("picker-main-thread") };
 const timestamp = "2026-11-17T12:00:00.000Z";
 const workstream: PersonalWorkstreamView = {
   id: "alpha",
@@ -72,6 +80,33 @@ const personalState: PersonalWorkstreamsState = {
   pendingThreadKeys: new Set(),
   canCreate: true,
 };
+
+let pickerState = personalState;
+const pickerController = {
+  canAssign: vi.fn<PersonalWorkstreamsController["canAssign"]>(() => true),
+  assign: vi.fn<PersonalWorkstreamsController["assign"]>(async () => ({
+    ok: true,
+    value: undefined,
+  })),
+};
+
+function setAssignment(thread: PersonalThreadRef, workstreamId: string) {
+  pickerState = {
+    ...pickerState,
+    assignmentsByThreadKey: new Map([
+      [
+        personalThreadKey(thread),
+        { threadId: thread.id, workstreamId, revision: 1, updatedAt: null },
+      ],
+    ]),
+  };
+}
+
+function resetPickerState() {
+  pickerState = personalState;
+  pickerController.canAssign.mockClear().mockReturnValue(true);
+  pickerController.assign.mockClear();
+}
 
 function DraftPicker({
   targetEnvironmentId = environmentId,
@@ -128,11 +163,17 @@ function dragFixture({
   selected = null,
   targetEnvironmentId = environmentId,
   disabled = false,
+  inline = false,
+  rightGap = 48,
+  canOperate = true,
 }: {
   sourceId?: string;
   selected?: string | null;
   targetEnvironmentId?: EnvironmentId;
   disabled?: boolean;
+  inline?: boolean;
+  rightGap?: number;
+  canOperate?: boolean;
 } = {}) {
   const registry = AtomRegistry.make();
   const source = personalState.workstreams.find(({ id }) => id === sourceId)!;
@@ -171,7 +212,7 @@ function dragFixture({
   });
   const onUnclaimedDrag = vi.fn();
   return {
-    ui: (
+    ui: () => (
       <RegistryContext.Provider value={registry}>
         <WorkstreamNativeSidebar
           controller={controller}
@@ -183,12 +224,31 @@ function dragFixture({
         />
         <div
           data-chat-column
+          className={inline ? "min-h-96" : undefined}
           {...workstreamReferenceDropHandlers(onDropWorkstream)}
           onDragOver={onUnclaimedDrag}
           onDrop={onUnclaimedDrag}
         >
           <div data-conversation>Timeline</div>
-          <DraftPicker targetEnvironmentId={targetEnvironmentId} disabled={disabled} />
+          {inline ? (
+            <form data-slot="composer-host" className="my-8 ms-24 w-96">
+              <textarea aria-label="Prompt" className="block h-12 w-full" />
+              <ComposerLayoutActions>
+                <div className="me-1.5 flex shrink-0 items-center">
+                  <ComposerAttachButton onOpenPicker={() => {}} />
+                </div>
+                <ThreadWorkstreamPicker
+                  thread={{ ...mainThread, environmentId: targetEnvironmentId }}
+                  canOperate={canOperate}
+                />
+                <div data-chat-composer-actions="right" style={{ marginLeft: rightGap }}>
+                  <button type="button">Model</button>
+                </div>
+              </ComposerLayoutActions>
+            </form>
+          ) : (
+            <DraftPicker targetEnvironmentId={targetEnvironmentId} disabled={disabled} />
+          )}
         </div>
       </RegistryContext.Provider>
     ),
@@ -200,6 +260,7 @@ function dragFixture({
       finishWorkstreamReferenceDrag();
       drafts.clearDraftThread(draftId);
       registry.dispose();
+      if (inline) resetPickerState();
     },
   };
 }
@@ -250,7 +311,7 @@ it.each([
   { scenario: "keeps the same assignment", selected: "alpha" },
 ])("$scenario when a sidebar Workstream is dropped on the picker", async ({ selected }) => {
   using fixture = dragFixture({ selected });
-  await using screen = await render(fixture.ui, { router: false });
+  await using screen = await render(fixture.ui(), { router: false });
   const target = dragTargets(screen.container);
   const button = target.picker.querySelector("button")!;
 
@@ -275,7 +336,7 @@ it.each([
 
 it("returns to copying a context reference when the drag moves back onto the chat column", async () => {
   using fixture = dragFixture({ selected: "paused" });
-  await using screen = await render(fixture.ui, { router: false });
+  await using screen = await render(fixture.ui(), { router: false });
   const target = dragTargets(screen.container);
 
   await act(() => {
@@ -298,7 +359,7 @@ it("returns to copying a context reference when the drag moves back onto the cha
 
 it("clears assignment feedback on leave and when the sidebar drag ends", async () => {
   using fixture = dragFixture();
-  await using screen = await render(fixture.ui, { router: false });
+  await using screen = await render(fixture.ui(), { router: false });
   const target = dragTargets(screen.container);
 
   await act(() => {
@@ -326,7 +387,7 @@ it.each([
   { scenario: "an offline environment", targetEnvironmentId: offlineEnvironmentId },
 ])("blocks assignment and context insertion for $scenario", async ({ scenario: _, ...options }) => {
   using fixture = dragFixture({ ...options, selected: "paused" });
-  await using screen = await render(fixture.ui, { router: false });
+  await using screen = await render(fixture.ui(), { router: false });
   const target = dragTargets(screen.container);
 
   await act(() => {
@@ -348,7 +409,7 @@ it.each(["Files", "text/plain", workstreamDragType])(
   "lets an unrelated %s drag pass through the picker",
   async (type) => {
     using fixture = dragFixture();
-    await using screen = await render(fixture.ui, { router: false });
+    await using screen = await render(fixture.ui(), { router: false });
     const target = dragTargets(screen.container);
     if (type === "Files") {
       target.transfer.items.add(new File(["example"], "example.txt"));
@@ -384,7 +445,7 @@ it.each([
   async ({ point }) => {
     using fixture = dragFixture({ selected: null });
     await using screen = await render(
-      <div style={{ padding: "80px 120px 120px" }}>{fixture.ui}</div>,
+      <div style={{ padding: "80px 120px 120px" }}>{fixture.ui()}</div>,
       { router: false },
     );
     const target = dragTargets(screen.container);
@@ -410,7 +471,7 @@ it.each([
 it("does not expand the assignment zone upward into the composer above the picker", async () => {
   using fixture = dragFixture({ selected: "paused" });
   await using screen = await render(
-    <div style={{ padding: "80px 120px 120px" }}>{fixture.ui}</div>,
+    <div style={{ padding: "80px 120px 120px" }}>{fixture.ui()}</div>,
     { router: false },
   );
   const target = dragTargets(screen.container);
@@ -433,7 +494,7 @@ it("does not expand the assignment zone upward into the composer above the picke
 it("blocks ineligible drops inside the forgiving zone and clears highlight on column leave", async () => {
   using fixture = dragFixture({ sourceId: "closed", selected: "paused" });
   await using screen = await render(
-    <div style={{ padding: "80px 120px 120px" }}>{fixture.ui}</div>,
+    <div style={{ padding: "80px 120px 120px" }}>{fixture.ui()}</div>,
     { router: false },
   );
   const target = dragTargets(screen.container);
@@ -455,7 +516,7 @@ it("blocks ineligible drops inside the forgiving zone and clears highlight on co
 it("keeps assign highlight steady when moving from picker into the forgiving zone and clears on column leave", async () => {
   using fixture = dragFixture({ selected: null });
   await using screen = await render(
-    <div style={{ padding: "80px 120px 120px" }}>{fixture.ui}</div>,
+    <div style={{ padding: "80px 120px 120px" }}>{fixture.ui()}</div>,
     { router: false },
   );
   const target = dragTargets(screen.container);
@@ -476,4 +537,296 @@ it("keeps assign highlight steady when moving from picker into the forgiving zon
     target.drag(target.column, "dragleave", document.body);
     expect(target.assignOver()).toBe(false);
   });
+});
+
+it("selects, reassigns, and clears the persisted thread's Workstream", async () => {
+  using _pickerState = { [Symbol.dispose]: resetPickerState };
+  const picker = <ThreadWorkstreamPicker thread={mainThread} canOperate />;
+  await using screen = await render(picker, { router: false });
+  for (const [from, to, id] of [
+    ["Workstream for thread", "Alpha", "alpha"],
+    ["Workstream: Alpha", "Paused", "paused"],
+    ["Workstream: Paused", "No Workstream", null],
+  ] as const) {
+    await page.getByRole("button", { name: from }).click();
+    await page.getByRole("menuitemradio", { name: to }).click();
+    expect(pickerController.assign).toHaveBeenLastCalledWith(mainThread, id);
+    if (id === null) pickerState = personalState;
+    else setAssignment(mainThread, id);
+    await screen.rerender(<ThreadWorkstreamPicker thread={mainThread} canOperate />);
+  }
+  await expect.element(page.getByRole("button", { name: "Workstream for thread" })).toBeEnabled();
+  expect(pickerController.assign).toHaveBeenCalledTimes(3);
+});
+
+it("consumes a same-Workstream drop without another assignment or toast", async () => {
+  setAssignment(mainThread, "alpha");
+  const notify = vi.spyOn(toastManager, "add");
+  try {
+    using fixture = dragFixture({ inline: true });
+    await using screen = await render(fixture.ui(), { router: false });
+    const target = dragTargets(screen.container);
+    const button = target.picker.querySelector("button")!;
+
+    await act(() => {
+      target.start();
+      expect(target.drag(button, "dragover")).toBe(false);
+      expect(target.assignOver()).toBe(true);
+      expect(target.transfer.dropEffect).toBe("move");
+      expect(target.drag(button, "drop")).toBe(false);
+    });
+    expect(target.assignOver()).toBe(false);
+    expect(target.referenceOver()).toBe(false);
+    expect(pickerController.assign).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+    expect(fixture.onUnclaimedDrag).not.toHaveBeenCalled();
+  } finally {
+    notify.mockRestore();
+  }
+});
+
+it.each([
+  { scenario: "unconfirmed", targetEnvironmentId: unconfirmedEnvironmentId },
+  { scenario: "offline", targetEnvironmentId: offlineEnvironmentId },
+  { scenario: "read-only", canOperate: false },
+  { scenario: "controller-denied", controllerAllows: false },
+])(
+  "hides empty and disables assigned $scenario thread controls",
+  async ({ targetEnvironmentId = environmentId, canOperate = true, controllerAllows = true }) => {
+    const thread = { ...mainThread, environmentId: targetEnvironmentId };
+    pickerController.canAssign.mockReturnValue(controllerAllows);
+    using fixture = dragFixture({ inline: true, targetEnvironmentId, canOperate });
+    await using screen = await render(fixture.ui(), { router: false });
+    expect(screen.container.querySelector("[data-workstream-assign-drop-target]")).toBeNull();
+
+    setAssignment(thread, "paused");
+    await screen.rerender(fixture.ui());
+    await expect.element(page.getByRole("button", { name: "Workstream: Paused" })).toBeDisabled();
+    const target = dragTargets(screen.container);
+    const rect = target.picker.getBoundingClientRect();
+    const near = { clientX: rect.left - 2, clientY: rect.top + 2 };
+    await act(() => {
+      target.start();
+      expect(target.drag(target.column, "dragover", undefined, near)).toBe(true);
+      expect(target.assignOver()).toBe(false);
+      expect(target.referenceOver()).toBe(false);
+      expect(target.drag(target.column, "drop", undefined, near)).toBe(false);
+    });
+    expect(pickerController.assign).not.toHaveBeenCalled();
+    expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+    expect(fixture.onUnclaimedDrag).not.toHaveBeenCalled();
+  },
+);
+
+it("blocks a drop when the thread becomes pending during a drag", async () => {
+  using fixture = dragFixture({ inline: true });
+  await using screen = await render(fixture.ui(), { router: false });
+  const target = dragTargets(screen.container);
+  await act(() => {
+    target.start();
+    target.drag(target.picker, "dragover");
+    expect(target.assignOver()).toBe(true);
+  });
+  pickerState = { ...personalState, pendingThreadKeys: new Set([personalThreadKey(mainThread)]) };
+  await screen.rerender(fixture.ui());
+  await expect.element(page.getByRole("button", { name: "Workstream for thread" })).toBeDisabled();
+  await act(() => {
+    expect(target.drag(target.picker, "dragover")).toBe(true);
+    expect(target.assignOver()).toBe(false);
+    expect(target.drag(target.picker, "drop")).toBe(false);
+  });
+  expect(pickerController.assign).not.toHaveBeenCalled();
+  expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+});
+
+it("switches from Pill to Plain live in Appearance and restores the default", async () => {
+  using _style = { [Symbol.dispose]: resetComposerWorkstreamStyle };
+  await using screen = await render(
+    <>
+      <ComposerWorkstreamStyleRow />
+      <ThreadWorkstreamPicker thread={mainThread} canOperate />
+    </>,
+    { router: false },
+  );
+  const style = page.getByRole("combobox", { name: "Composer Workstream style" });
+  const reset = page.getByRole("button", { name: "Reset Composer Workstream style to default" });
+  const pill = page.getByRole("button", { name: "Workstream for thread" }).element();
+  const background = () => getComputedStyle(pill).backgroundColor;
+  const divider = () => screen.container.querySelector("[data-orientation=vertical]");
+  const restingPillColor = background();
+  await expect.element(style).toHaveTextContent("Pill (default)");
+  await expect.element(reset).not.toBeInTheDocument();
+  expect(restingPillColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(divider()).toBeNull();
+
+  await style.click();
+  await page.getByRole("option", { name: "Plain" }).click();
+  await expect.element(style).toHaveTextContent("Plain");
+  expect(background()).toBe("rgba(0, 0, 0, 0)");
+  expect(divider()).not.toBeNull();
+  expect(window.localStorage.getItem("jones.composer-workstream-style.v1")).toBe('"subtle"');
+
+  await reset.click();
+  await expect.element(style).toHaveTextContent("Pill (default)");
+  expect(background()).toBe(restingPillColor);
+  expect(divider()).toBeNull();
+  expect(window.localStorage.getItem("jones.composer-workstream-style.v1")).toBeNull();
+});
+
+it.each([390, 1120])(
+  "centers and truncates the inline control at a %dpx viewport",
+  async (width) => {
+    const previous = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(width, 740);
+    try {
+      const longName = "A very long Workstream name ".repeat(12).trim();
+      pickerState = { ...personalState, workstreams: [{ ...workstream, name: longName }] };
+      setAssignment(mainThread, workstream.id);
+      using fixture = dragFixture({ inline: true });
+      await using screen = await render(fixture.ui(), { router: false });
+      const target = dragTargets(screen.container);
+      const attach = page.getByRole("button", { name: "Attach files" }).element();
+      const pill = page.getByRole("button", { name: `Workstream: ${longName}` }).element();
+      const label = pill.querySelector("[data-composer-label-motion]")!;
+      const rect = pill.getBoundingClientRect();
+      const attachRect = attach.getBoundingClientRect();
+
+      expect(rect.height).toBe(28);
+      expect(attachRect.height).toBe(rect.height);
+      expect(attachRect.top).toBe(rect.top);
+      expect(attachRect.right).toBeLessThan(rect.left);
+      expect(pill.querySelector("svg")!.getBoundingClientRect().width).toBe(14);
+      expect(label.scrollWidth).toBeGreaterThan(label.clientWidth);
+      expect(
+        target.column.querySelector("[data-chat-composer-actions] button")!.getBoundingClientRect()
+          .left,
+      ).toBeGreaterThan(rect.right);
+    } finally {
+      await page.viewport(previous.width, previous.height);
+    }
+  },
+);
+
+function inlineGeometry(container: HTMLElement) {
+  const target = dragTargets(container);
+  const pill = target.picker.getBoundingClientRect();
+  const card = target.column.querySelector("form")!.getBoundingClientRect();
+  const attach = page
+    .getByRole("button", { name: "Attach files" })
+    .element()
+    .getBoundingClientRect();
+  const model = page.getByRole("button", { name: "Model" }).element().getBoundingClientRect();
+  return {
+    target,
+    pill,
+    card,
+    model,
+    attachX: Math.round(attach.left + attach.width / 2),
+    centerX: Math.round(pill.left + pill.width / 2),
+    centerY: Math.round(pill.top + pill.height / 2),
+    rightEdge: pill.right + Math.max(pill.width * 0.25, 24),
+    bottomEdge: pill.bottom + Math.max(pill.height * 1.5, 48),
+  };
+}
+
+it.each<{
+  area: string;
+  effect: "copy" | "move";
+  rightGap?: number;
+  point: (geometry: ReturnType<typeof inlineGeometry>) => [number, number];
+}>([
+  { area: "one pixel above the pill", effect: "copy", point: (g) => [g.centerX, g.pill.top - 1] },
+  { area: "at the card's left edge", effect: "move", point: (g) => [g.card.left, g.centerY] },
+  { area: "over the paperclip", effect: "move", point: (g) => [g.attachX, g.centerY] },
+  { area: "left of the card", effect: "copy", point: (g) => [g.card.left - 1, g.centerY] },
+  {
+    area: "at the right halo edge",
+    effect: "move",
+    point: (g) => [Math.floor(g.rightEdge), g.centerY],
+  },
+  {
+    area: "beyond the right halo",
+    effect: "copy",
+    point: (g) => [Math.floor(g.rightEdge) + 1, g.centerY],
+  },
+  {
+    area: "just before the model picker",
+    effect: "move",
+    rightGap: 4,
+    point: (g) => [Math.ceil(g.model.left) - 1, g.centerY],
+  },
+  {
+    area: "on the model picker's left edge",
+    effect: "copy",
+    rightGap: 4,
+    point: (g) => [Math.ceil(g.model.left), g.centerY],
+  },
+  {
+    area: "at the bottom halo edge",
+    effect: "move",
+    point: (g) => [g.centerX, Math.floor(g.bottomEdge)],
+  },
+  {
+    area: "beyond the bottom halo",
+    effect: "copy",
+    point: (g) => [g.centerX, Math.floor(g.bottomEdge) + 1],
+  },
+])("routes drops $area to $effect", async ({ effect, rightGap = 48, point }) => {
+  using fixture = dragFixture({ inline: true, rightGap });
+  await using screen = await render(fixture.ui(), { router: false });
+  const geometry = inlineGeometry(screen.container);
+  const { target } = geometry;
+  const [clientX, clientY] = point(geometry);
+  const element = document.elementFromPoint(clientX, clientY)!;
+  expect(target.column.contains(element)).toBe(true);
+  const coords = { clientX, clientY };
+
+  await act(() => {
+    target.start();
+    expect(target.drag(element, "dragover", undefined, coords)).toBe(false);
+    expect(target.transfer.dropEffect).toBe(effect);
+    expect(target.assignOver()).toBe(effect === "move");
+    expect(target.referenceOver()).toBe(effect === "copy");
+    expect(target.drag(element, "drop", undefined, coords)).toBe(false);
+  });
+
+  if (effect === "move") {
+    expect(pickerController.assign).toHaveBeenCalledExactlyOnceWith(mainThread, "alpha");
+    expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+  } else {
+    expect(pickerController.assign).not.toHaveBeenCalled();
+    expect(fixture.onDropWorkstream).toHaveBeenCalledExactlyOnceWith({
+      id: "alpha",
+      name: "Alpha",
+    });
+  }
+  expect(fixture.onUnclaimedDrag).not.toHaveBeenCalled();
+  expect(target.assignOver()).toBe(false);
+  expect(target.referenceOver()).toBe(false);
+});
+
+it.each(["Files", "text/plain"])("passes %s through the entire inline hit-zone", async (type) => {
+  using fixture = dragFixture({ inline: true });
+  await using screen = await render(fixture.ui(), { router: false });
+  const { target, card, attachX, centerX, centerY } = inlineGeometry(screen.container);
+  if (type === "Files") {
+    target.transfer.items.add(new File(["example"], "example.txt"));
+  } else {
+    target.transfer.setData(type, "example");
+  }
+  for (const clientX of [card.left, attachX, centerX]) {
+    const element = document.elementFromPoint(clientX, centerY)!;
+    expect(target.column.contains(element)).toBe(true);
+    const coords = { clientX, clientY: centerY };
+    expect(target.drag(element, "dragover", undefined, coords)).toBe(true);
+    expect(target.drag(element, "drop", undefined, coords)).toBe(true);
+  }
+
+  expect(target.transfer.dropEffect).toBe("none");
+  expect(fixture.onUnclaimedDrag).toHaveBeenCalledTimes(6);
+  expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
+  expect(pickerController.assign).not.toHaveBeenCalled();
+  expect(target.assignOver()).toBe(false);
+  expect(target.referenceOver()).toBe(false);
 });

@@ -14,6 +14,7 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 import * as IpcChannels from "./ipc/channels.ts";
 import * as CompanionChannels from "./jones/previewCompanion/channels.ts";
 import { createSuperwhisperBridge } from "./jones/superwhisper/preloadBridge.ts";
+import { createJarvisStatusBridge } from "./jones/jarvis/preloadBridge.ts";
 import { createDesktopUpdateBridge } from "./jones/updates/updateBridge.ts";
 import { mergeLegacyLocalStorage } from "./legacyLocalStorageMerge.ts";
 import { createAttentionPanelBridge } from "./jones/attentionPanel/bridge.ts";
@@ -120,6 +121,7 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ? { threadMonitor: createThreadMonitorMainBridge() }
     : {}),
   superwhisper: createSuperwhisperBridge(ipcRenderer),
+  jarvisStatus: createJarvisStatusBridge(ipcRenderer),
   previewCompanion: {
     getState: () => ipcRenderer.invoke(CompanionChannels.GET_STATE),
     configure: (input) => ipcRenderer.invoke(CompanionChannels.CONFIGURE, input),

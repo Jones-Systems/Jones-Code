@@ -781,6 +781,8 @@ export function ComposerAttachButton({
   const gt = useGT();
   // The clip's weight sits in its upper loop; 1px down reads as centered on the row.
   const icon = <PaperclipIcon className="translate-y-px" />;
+  const inlineWorkstreamSize =
+    "in-[[data-chat-composer-footer]:has([data-workstream-assign-drop-target=inline])]:size-7";
   if (onPickFolder === undefined) {
     return (
       <SharedTooltipTrigger
@@ -789,6 +791,7 @@ export function ComposerAttachButton({
             type="button"
             variant="ghost"
             size="icon-sm"
+            className={inlineWorkstreamSize}
             onPointerDown={(event) => event.preventDefault()}
             onClick={onOpenPicker}
             aria-label={gt`Attach files`}
@@ -814,6 +817,7 @@ export function ComposerAttachButton({
                 type="button"
                 variant="ghost"
                 size="icon-sm"
+                className={inlineWorkstreamSize}
                 aria-label={gt`Attach files or a folder`}
               />
             }

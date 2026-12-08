@@ -1,5 +1,7 @@
 import type { DispatcherFailoverOrder, DispatcherSlotState } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
 
 /**
  * Missing peers never invalidate the local cache. Choose a stable winner among concurrent
@@ -92,19 +94,29 @@ type UpdateCache = (
   update: (current: DispatcherFailoverOrder | null) => DispatcherFailoverOrder | null,
 ) => Promise<DispatcherFailoverOrder | null | undefined>;
 
+export interface DispatcherFailoverSyncResult {
+  /**
+   * A peer read or write, or the cache write, failed, or the pass was aborted. Another
+   * pass may still converge without a reconnect.
+   */
+  readonly incomplete: boolean;
+}
+
 /** Read hosts concurrently. UpdateCache must merge against the current durable value. */
 export async function syncDispatcherFailoverOrder(
   peers: readonly DispatcherFailoverPeer[],
   updateCache: UpdateCache,
   signal: AbortSignal,
-): Promise<void> {
+): Promise<DispatcherFailoverSyncResult> {
   const observations = await Promise.all(
     peers.map(async (peer) => ({
       peer,
       order: await peer.read().catch(() => undefined),
     })),
   );
-  if (signal.aborted || observations.every(({ order }) => order === undefined)) return;
+  const failedRead = observations.some(({ order }) => order === undefined);
+  if (signal.aborted) return { incomplete: true };
+  if (observations.every(({ order }) => order === undefined)) return { incomplete: failedRead };
 
   const mergeObserved = (
     current: DispatcherFailoverOrder | null,
@@ -116,22 +128,99 @@ export async function syncDispatcherFailoverOrder(
       observations.map(({ order }) => order),
     ),
   );
-  if (!winner || signal.aborted) return;
+  if (signal.aborted) return { incomplete: true };
+  if (!winner) return { incomplete: failedRead || winner === undefined };
 
+  let failedWrite = false;
   const receipts = await Promise.all(
-    observations.map(({ peer, order }) =>
-      order !== undefined && mergeDispatcherFailoverOrder(order, [winner]) !== order
-        ? peer.write?.(winner).catch(() => undefined)
-        : undefined,
-    ),
+    observations.map(async ({ peer, order }) => {
+      if (
+        order === undefined ||
+        !peer.write ||
+        mergeDispatcherFailoverOrder(order, [winner]) === order
+      ) {
+        return undefined;
+      }
+      const receipt = await peer.write(winner).catch(() => undefined);
+      if (receipt === undefined) failedWrite = true;
+      return receipt;
+    }),
   );
+  if (signal.aborted) return { incomplete: true };
   // The server returns its actual row if another writer won the CAS.
-  if (
-    !signal.aborted &&
-    receipts.some((order) => mergeDispatcherFailoverOrder(winner, [order]) !== winner)
-  ) {
-    await updateCache((current) => mergeObserved(current, receipts));
+  if (receipts.some((order) => mergeDispatcherFailoverOrder(winner, [order]) !== winner)) {
+    const merged = await updateCache((current) => mergeObserved(current, receipts));
+    if (merged === undefined) return { incomplete: true };
   }
+  return { incomplete: failedRead || failedWrite || signal.aborted };
+}
+
+/** Delays before each retry of an incomplete pass, so one cycle makes at most four passes. */
+const DISPATCHER_FAILOVER_RETRY_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000];
+
+/** Resolves after the delay, or as soon as the signal aborts. */
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return Effect.runPromise(Effect.sleep(Duration.millis(ms)), { signal }).catch(() => undefined);
+}
+
+/**
+ * Each wake (and the start) replaces the running cycle. An incomplete pass retries with
+ * bounded backoff, so transient peer failures converge without a reconnect; the returned
+ * function stops the cycle, its pending retry and the wake subscription.
+ */
+export function startDispatcherFailoverReconciliation(
+  pass: (signal: AbortSignal) => Promise<DispatcherFailoverSyncResult>,
+  subscribeWake: (wake: () => void) => () => void,
+  options: {
+    readonly retryDelaysMs?: readonly number[];
+    readonly delay?: (ms: number, signal: AbortSignal) => Promise<void>;
+  } = {},
+): () => void {
+  const retryDelaysMs = options.retryDelaysMs ?? DISPATCHER_FAILOVER_RETRY_DELAYS_MS;
+  const delay = options.delay ?? abortableDelay;
+  let cycle = new AbortController();
+  let stopped = false;
+  const run = async (signal: AbortSignal) => {
+    for (let attempt = 0; !signal.aborted; attempt += 1) {
+      const result = await pass(signal).catch(() => ({ incomplete: true }));
+      const wait = retryDelaysMs[attempt];
+      if (!result.incomplete || signal.aborted || wait === undefined) return;
+      await delay(wait, signal);
+    }
+  };
+  const wake = () => {
+    if (stopped) return;
+    cycle.abort();
+    cycle = new AbortController();
+    void run(cycle.signal);
+  };
+  const unsubscribe = subscribeWake(wake);
+  wake();
+  return () => {
+    stopped = true;
+    cycle.abort();
+    unsubscribe();
+  };
+}
+
+/**
+ * A local edit made before this client first observed any host was based on a cache that
+ * may be stale. When it is newer by wall clock than the merged winner it never saw, it is
+ * reapplied on top of that winner instead of being lost to a higher revision.
+ */
+export function rebaseUnobservedDispatcherEdit(
+  merged: DispatcherFailoverOrder | null,
+  edit: DispatcherFailoverOrder,
+): DispatcherFailoverOrder | null {
+  if (
+    merged === null ||
+    sameDispatcherFailoverOrder(merged, edit) ||
+    merged.revision < edit.revision ||
+    Date.parse(edit.updatedAt) <= Date.parse(merged.updatedAt)
+  ) {
+    return merged;
+  }
+  return editDispatcherFailoverOrder(merged, edit.environmentIds);
 }
 
 export type DispatcherHostReadiness =

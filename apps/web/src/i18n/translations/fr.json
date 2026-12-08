@@ -23027,7 +23027,6 @@
   "f5de8b9ddf26973d": "Drag a Workstream here to switch it",
   "f4d204ebe9b88875": "Hide Workstream sidebar",
   "b0fd6e585aacd635": "Show Workstream sidebar",
-  "cc186907ca69ee1c": "Workstream",
   "1190d86bc29279e9": "Workstream sidebar",
   "cab67fa44cb27e70": "Workstream not found",
   "633b20937a31df95": "Loading the Workstream…",
@@ -24028,5 +24027,16 @@
   "271bde6b40ee0633": [["stage"], " stage"],
   "3a4ce6b6f18250b7": ["Technical details for ", ["device"], " ", ["stage"], " stage"],
   "667be825b872299d": "Stage",
-  "bce990591545dddc": "Not started"
+  "bce990591545dddc": "Not started",
+  "88c08d175e06ebbf": "Style du Workstream dans l’éditeur",
+  "0b198e497300b26c": "Pastille (par défaut)",
+  "3a7a75d316c6e712": "Simple",
+  "c7421435e7d4c6cd": "Affichez le contrôle Workstream des fils principaux à côté de Joindre, sous forme de pastille ou de bouton simple.",
+  "c688ddf9d536548e": "Rétablir le style par défaut du Workstream dans l’éditeur",
+  "2ef4bef9d8343ba7": "Workstream du nouveau fil",
+  "436778ceb3da5e3d": "Workstream du fil",
+  "cc186907ca69ee1c": "Workstream",
+  "29f0307625286219": "Workstream indisponible",
+  "254be81ff6dd7759": ["Workstream : ", ["label"]],
+  "db4ef36b4d1a24fd": "Aucun Workstream"
 }
