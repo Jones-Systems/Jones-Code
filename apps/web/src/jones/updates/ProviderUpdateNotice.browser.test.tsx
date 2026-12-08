@@ -559,6 +559,9 @@ describe("current provider update notice rows", () => {
     await expect
       .element(page.getByText(/Restart the provider server to use the new version/))
       .toBeVisible();
+    await expect
+      .element(page.getByText("Review provider settings for manual update instructions."))
+      .not.toBeInTheDocument();
   });
 
   it.each(["manual", "disconnected", "permission", "running"])(
@@ -864,6 +867,10 @@ describe("current provider update notice rows", () => {
           "Update manually with the app or tool that installed this provider. Review provider settings for details.",
         ),
       )
+      .toBeVisible();
+    const laptopRow = page.getByRole("region", { name: "Provider updates on Laptop" });
+    await expect
+      .element(laptopRow.getByText("Review provider settings for manual update instructions."))
       .toBeVisible();
     const wslRow = page.getByRole("region", { name: "Provider updates on WSL" });
     await wslRow.getByRole("button", { name: "Update", exact: true }).click();

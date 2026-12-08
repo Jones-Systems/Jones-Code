@@ -230,57 +230,74 @@ describe("ProviderUpdateEnvironmentRows", () => {
     },
   );
 
-  it.each(["npm install -g @openai/codex@latest", "bun add -g @openai/codex@latest"])(
-    "dispatches and completes every environment instance with sibling command %s",
-    async (updateCommand) => {
-      const secondEnvironmentId = "env-primary" as EnvironmentId;
-      const personal = { ...provider(), instanceId: ProviderInstanceId.make("personal") };
-      const work = {
-        ...provider(),
-        instanceId: ProviderInstanceId.make("work"),
-        versionAdvisory: { ...provider().versionAdvisory!, updateCommand },
-      };
-      testState.permittedEnvironmentIds.add(secondEnvironmentId);
-      testState.groups = buildLocalEnvironmentUpdateGroups(
-        [environmentId, secondEnvironmentId].map((id) => ({
-          environmentId: id,
-          label: id,
-          isPrimary: id === secondEnvironmentId,
-          connectionState: "ready",
-          providers: [personal, work, personal],
-        })),
-      ).groups;
-      testState.updateProvider.mockImplementation(async () =>
-        AsyncResult.success({
-          providers: [personal, work].map((snapshot) => ({
+  it("reuses mirrored server results for shared installations and still dispatches distinct installations", async () => {
+    const secondEnvironmentId = "env-primary" as EnvironmentId;
+    const personal = { ...provider(), instanceId: ProviderInstanceId.make("personal") };
+    const sharedWork = { ...provider(), instanceId: ProviderInstanceId.make("work") };
+    const distinctWork = {
+      ...provider(),
+      instanceId: ProviderInstanceId.make("work"),
+      versionAdvisory: {
+        ...provider().versionAdvisory!,
+        updateCommand: "bun add -g @openai/codex@latest",
+      },
+    };
+    testState.permittedEnvironmentIds.add(secondEnvironmentId);
+    testState.groups = buildLocalEnvironmentUpdateGroups([
+      {
+        environmentId,
+        label: environmentId,
+        isPrimary: false,
+        connectionState: "ready",
+        providers: [personal, sharedWork, personal],
+      },
+      {
+        environmentId: secondEnvironmentId,
+        label: secondEnvironmentId,
+        isPrimary: true,
+        connectionState: "ready",
+        providers: [personal, distinctWork, personal],
+      },
+    ]).groups;
+    testState.updateProvider.mockImplementation(async (request) => {
+      if (request.environmentId === environmentId) {
+        return AsyncResult.success({
+          providers: [personal, sharedWork].map((snapshot) => ({
             ...provider("succeeded"),
             instanceId: snapshot.instanceId,
           })),
-        }),
-      );
-      hooks.beginRender();
-      const updates = useProviderUpdates();
-      const runs = await updates.updateAll({ quiet: true });
-      await flushPromises();
+        });
+      }
+      return AsyncResult.success({
+        providers: [
+          {
+            ...provider("succeeded"),
+            instanceId: request.input.instanceId,
+          },
+        ],
+      });
+    });
+    hooks.beginRender();
+    const updates = useProviderUpdates();
+    const runs = await updates.updateAll({ quiet: true });
+    await flushPromises();
 
-      expect(
-        testState.updateProvider.mock.calls.map(([request]) => [
-          request.environmentId,
-          request.input.instanceId,
-        ]),
-      ).toEqual([
-        [environmentId, "personal"],
-        [environmentId, "work"],
-        [secondEnvironmentId, "personal"],
-        [secondEnvironmentId, "work"],
-      ]);
-      expect(updates.machines).toHaveLength(2);
-      expect(runs.map((run) => getProviderUpdateRunOutcome(run).status)).toEqual([
-        "updated",
-        "updated",
-        "updated",
-        "updated",
-      ]);
-    },
-  );
+    expect(
+      testState.updateProvider.mock.calls.map(([request]) => [
+        request.environmentId,
+        request.input.instanceId,
+      ]),
+    ).toEqual([
+      [environmentId, "personal"],
+      [secondEnvironmentId, "personal"],
+      [secondEnvironmentId, "work"],
+    ]);
+    expect(updates.machines).toHaveLength(2);
+    expect(runs.map((run) => getProviderUpdateRunOutcome(run).status)).toEqual([
+      "updated",
+      "updated",
+      "updated",
+      "updated",
+    ]);
+  });
 });

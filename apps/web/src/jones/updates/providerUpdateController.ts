@@ -66,6 +66,59 @@ const failed = (
   result: AsyncResult.failure(Cause.die(new Error(message))),
 });
 
+function freshestProviderByInstanceId(
+  providers: ReadonlyArray<ServerProvider>,
+  instanceId: ServerProvider["instanceId"],
+): ServerProvider | undefined {
+  let latest: ServerProvider | undefined;
+  for (const provider of providers) {
+    if (provider.instanceId !== instanceId) continue;
+    if (!latest || provider.checkedAt.localeCompare(latest.checkedAt) >= 0) {
+      latest = provider;
+    }
+  }
+  return latest;
+}
+
+function isTerminalUpdateState(
+  state: ServerProvider["updateState"],
+): state is NonNullable<ServerProvider["updateState"]> {
+  return (
+    state !== undefined &&
+    (state.status === "succeeded" || state.status === "unchanged" || state.status === "failed") &&
+    (state.startedAt !== null || state.finishedAt !== null)
+  );
+}
+
+// When sibling instances share an installation, the server mirrors the finished
+// updateState onto every enabled sibling in the returned provider snapshot.
+// Reusing that settled result avoids redundant updates and prevents failing the
+// post-update eligibility recheck once the shared binary is already current.
+function findSharedInstallationSettledResult(
+  priorRuns: ReadonlyArray<ProviderUpdateRun>,
+  candidate: ProviderUpdateCandidate,
+): ProviderUpdateRun["result"] | null {
+  for (const priorRun of priorRuns) {
+    if (priorRun.result._tag !== "Success") continue;
+    const providers = priorRun.result.value.providers;
+    const priorProvider = freshestProviderByInstanceId(providers, priorRun.instanceId);
+    const siblingProvider = freshestProviderByInstanceId(providers, candidate.instanceId);
+    if (!priorProvider || !siblingProvider) continue;
+    const priorState = priorProvider.updateState;
+    const siblingState = siblingProvider.updateState;
+    if (!isTerminalUpdateState(priorState) || !isTerminalUpdateState(siblingState)) continue;
+    if (
+      siblingState.status === priorState.status &&
+      siblingState.startedAt === priorState.startedAt &&
+      siblingState.finishedAt === priorState.finishedAt &&
+      siblingState.message === priorState.message
+    ) {
+      return priorRun.result;
+    }
+  }
+  return null;
+}
+
 export function createProviderUpdateController(deps: {
   readonly readCurrent: (environmentId: EnvironmentId) => {
     readonly connected: boolean;
@@ -152,47 +205,76 @@ export function createProviderUpdateController(deps: {
         true,
       );
     }, deps.timeoutMs ?? PROVIDER_UPDATE_CLIENT_TIMEOUT_MS);
+    const byDriver = new Map<
+      ServerProvider["driver"],
+      Array<{ index: number; candidate: ProviderUpdateCandidate }>
+    >();
+    for (const [index, candidate] of machine.candidates.entries()) {
+      const group = byDriver.get(candidate.driver);
+      if (group) group.push({ index, candidate });
+      else byDriver.set(candidate.driver, [{ index, candidate }]);
+    }
+    const orderedRuns: Array<ProviderUpdateRun | undefined> = Array.from(
+      { length: machine.candidates.length },
+      () => undefined,
+    );
     void Promise.all(
-      machine.candidates.map(async (candidate): Promise<ProviderUpdateRun> => {
-        let run: ProviderUpdateRun;
-        try {
-          const current = deps.readCurrent(machine.environmentId);
-          const reason = !current.connected
-            ? "Connect this environment before updating providers."
-            : !current.permitted
-              ? "This connection cannot manage provider accounts."
-              : !canOneClickUpdateProviderCandidate(candidate, current.providers)
-                ? "This provider update is no longer available. Refresh provider settings."
-                : null;
-          run =
-            reason === null
-              ? {
-                  environmentId: machine.environmentId,
-                  machineLabel: machine.label,
-                  driver: candidate.driver,
-                  instanceId: candidate.instanceId,
-                  result: await update({
-                    environmentId: machine.environmentId,
-                    input: { provider: candidate.driver, instanceId: candidate.instanceId },
-                  }),
-                }
-              : failed(machine, candidate, reason);
-        } catch (error) {
-          run = failed(
-            machine,
-            candidate,
-            error instanceof Error ? error.message : "Provider update failed.",
-          );
+      [...byDriver.values()].map(async (group) => {
+        const driverRuns: ProviderUpdateRun[] = [];
+        for (const { index, candidate } of group) {
+          if (!isCurrent()) break;
+          let run: ProviderUpdateRun;
+          const settledResult = findSharedInstallationSettledResult(driverRuns, candidate);
+          if (settledResult !== null) {
+            run = {
+              environmentId: machine.environmentId,
+              machineLabel: machine.label,
+              driver: candidate.driver,
+              instanceId: candidate.instanceId,
+              result: settledResult,
+            };
+          } else {
+            try {
+              const current = deps.readCurrent(machine.environmentId);
+              const reason = !current.connected
+                ? "Connect this environment before updating providers."
+                : !current.permitted
+                  ? "This connection cannot manage provider accounts."
+                  : !canOneClickUpdateProviderCandidate(candidate, current.providers)
+                    ? "This provider update is no longer available. Refresh provider settings."
+                    : null;
+              run =
+                reason === null
+                  ? {
+                      environmentId: machine.environmentId,
+                      machineLabel: machine.label,
+                      driver: candidate.driver,
+                      instanceId: candidate.instanceId,
+                      result: await update({
+                        environmentId: machine.environmentId,
+                        input: { provider: candidate.driver, instanceId: candidate.instanceId },
+                      }),
+                    }
+                  : failed(machine, candidate, reason);
+            } catch (error) {
+              run = failed(
+                machine,
+                candidate,
+                error instanceof Error ? error.message : "Provider update failed.",
+              );
+            }
+          }
+          driverRuns.push(run);
+          orderedRuns[index] = run;
+          if (isCurrent()) {
+            const prior = snapshot.get(machine.environmentId)!;
+            publish(machine.environmentId, { ...prior, runs: [...prior.runs, run] });
+          }
         }
-        if (isCurrent()) {
-          const prior = snapshot.get(machine.environmentId)!;
-          publish(machine.environmentId, { ...prior, runs: [...prior.runs, run] });
-        }
-        return run;
       }),
-    ).then((runs) => {
+    ).then(() => {
       clearTimeout(timeout);
-      finish(runs);
+      finish(orderedRuns.filter((run): run is ProviderUpdateRun => run !== undefined));
     });
     return promise;
   };
