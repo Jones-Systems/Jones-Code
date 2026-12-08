@@ -181,6 +181,7 @@ export function getLatestThreadForProject<
 // Jones: the pinned-order helpers live in @t3tools/shared so the server's MCP
 // pin placement plans keys exactly as the sidebars do.
 export {
+  bottomOfPinnedRunOrderKey,
   planPinnedReorder,
   sortPinnedThreadsByOrderKey,
   toSortableTimestamp,

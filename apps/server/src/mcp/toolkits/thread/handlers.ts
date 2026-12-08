@@ -19,7 +19,7 @@ import * as Option from "effect/Option";
 import * as ThreadSelfConfiguration from "../../../jones/threadConfiguration/ThreadSelfConfiguration.ts";
 import type { ProjectionRecordField } from "../../../orchestration-v2/ProjectionStore.ts";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
-import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
+import { bottomOfPinnedRunOrderKey } from "@t3tools/shared/jones/pinOrder";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -86,17 +86,17 @@ const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
 });
 
 /**
- * Places an agent pin at the top of the Pinned section, as a client pin is placed.
+ * Places an agent pin at the bottom of the Pinned section, as a client pin is placed.
  * Without a key the sidebar sorts the pin below every keyed pin. Ordering is
  * best effort: if the index cannot be read, the pin still lands, keyless.
  */
-const topOfPinnedRunKey = Effect.fn("mcp.topOfPinnedRunKey")(function* (
+const bottomOfPinnedRunKey = Effect.fn("mcp.bottomOfPinnedRunKey")(function* (
   threads: Pick<ThreadManagement.ThreadManagementService["Service"], "listActiveShellIndex">,
 ) {
   const index = yield* threads.listActiveShellIndex().pipe(Effect.orElseSucceed(() => null));
   if (index === null) return undefined;
   const pinnedKeys = index.flatMap((entry) => (entry.pinnedAt == null ? [] : [entry.pinOrderKey]));
-  return topOfPinnedRunOrderKey(pinnedKeys) ?? undefined;
+  return bottomOfPinnedRunOrderKey(pinnedKeys) ?? undefined;
 });
 
 const readQuestion = Effect.fn("mcp.readQuestion")(function* (
@@ -557,7 +557,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             // Always send a key, as the client does: the reducer ignores it for a
             // thread that is already pinned, and a projection read before this
             // command can be stale if an unpin commits in between.
-            const orderKey = yield* topOfPinnedRunKey(threads);
+            const orderKey = yield* bottomOfPinnedRunKey(threads);
             command = { ...common, type: "thread.pin", ...(orderKey ? { orderKey } : {}) };
             break;
           }

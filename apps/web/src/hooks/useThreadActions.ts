@@ -40,7 +40,10 @@ import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
-import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
+import {
+  bottomOfPinnedRunOrderKey,
+  getFallbackThreadIdAfterDelete,
+} from "../components/Sidebar.logic";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { readEnvironment } from "../state/environments";
@@ -141,13 +144,12 @@ export class ThreadSnoozeBlockedError extends Schema.TaggedError<ThreadSnoozeBlo
   }
 }
 
-function topOfPinnedRunOrderKey(): string | undefined {
-  let firstKey: string | null = null;
+function bottomOfPinnedRunKey(): string | undefined {
+  const pinnedKeys: Array<string | null | undefined> = [];
   for (const shell of readThreadShells()) {
-    if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
-    if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
+    if (shell.pinnedAt != null) pinnedKeys.push(shell.pinOrderKey);
   }
-  return pinOrderKeyBetween(null, firstKey) ?? undefined;
+  return bottomOfPinnedRunOrderKey(pinnedKeys) ?? undefined;
 }
 
 export class ThreadAutoSettleOptOutUnsupportedError extends Schema.TaggedError<ThreadAutoSettleOptOutUnsupportedError>()(
@@ -824,7 +826,7 @@ export function useThreadActions() {
     }
     const orderKey = readEnvironmentSupportsPinReorder(target.environmentId)
       ? opts.orderKey === undefined
-        ? topOfPinnedRunOrderKey()
+        ? bottomOfPinnedRunKey()
         : (opts.orderKey ?? undefined)
       : undefined;
     ThreadUndo.invalidate("pin", scopedThreadKey(target));

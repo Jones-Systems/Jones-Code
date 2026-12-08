@@ -1065,7 +1065,10 @@ export type SidebarV2TopStatusKind =
 
 export { sortInboxThreadsByReturn } from "@t3tools/client-runtime/state/thread-inbox";
 
-export { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
+export {
+  bottomOfPinnedRunOrderKey,
+  pinOrderKeyBetween,
+} from "@t3tools/client-runtime/state/thread-sort";
 export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@t3tools/client-runtime/state/thread-sort";
 
 export function pullRequestMatchesSearchQuery(
