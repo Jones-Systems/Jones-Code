@@ -28,6 +28,10 @@ import {
   isSettingsSearchScopeAvailable,
   movedSettingsPath,
 } from "../components/settings/settingsSearch";
+import {
+  resolveReopenSettingsRedirect,
+  useRecordSettingsNavigation,
+} from "../jones/settings/settingsNavigationPersistence";
 
 function RestoreDeviceDefaultsButton({ onRestored }: { onRestored: () => void }) {
   const { changedSettingLabels, restoreDefaults } = useSettingsRestore(onRestored);
@@ -182,6 +186,11 @@ function SettingsRouteLayout() {
   const navigate = Route.useNavigate();
   const router = useRouter();
   const pathname = useRenderedSettingsPathname();
+  const committedSearch = useLocation({
+    select: (location) =>
+      location.pathname === pathname ? (location.search as Record<string, unknown>) : null,
+  });
+  useRecordSettingsNavigation(pathname, committedSearch);
   return (
     <SettingsScopeProvider
       search={rawSearch}
@@ -217,7 +226,7 @@ export const Route = createFileRoute("/_chat/settings")({
   search: { middlewares: [retainSettingsScope] },
   beforeLoad: async ({ location }) => {
     if (location.pathname === "/settings") {
-      throw redirect({ to: "/settings/general", replace: true });
+      throw redirect(resolveReopenSettingsRedirect(location.search as Record<string, unknown>));
     }
     const moved = movedSettingsPath(location.pathname, location.hash);
     if (moved) throw redirect({ to: moved, search: true, hash: true, replace: true });

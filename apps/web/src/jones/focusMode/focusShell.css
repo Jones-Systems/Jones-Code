@@ -15,8 +15,9 @@
   display: none;
 }
 
-[data-focus-mode="active"] [data-chat-header] nav [aria-current="page"] {
-  min-inline-size: min(8rem, 75%);
+/* Measure the available header track (after controls clearance) for tight Focus Mode layouts. */
+[data-focus-mode="active"] [data-chat-header] > div:has(> nav) {
+  container-type: inline-size;
 }
 
 /* Compact the breadcrumb gaps and status fallback to give the active title more room. */
@@ -27,15 +28,33 @@
     column-gap: 0.25rem;
   }
 
-  > nav [aria-current="page"] {
-    min-inline-size: min(10rem, calc(100% - 1.625rem));
-  }
-
   > [role="status"] {
     flex: 1 1 0;
     min-inline-size: 1.75rem;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+}
+
+/*
+ * Only when the Focus Mode header's available width is tight, let the active thread title keep its
+ * natural width before the project crumb does — without forcing short titles (such as "New thread")
+ * wider than their own text or shrinking the project name when there is plenty of space.
+ */
+@container (inline-size < 20rem) {
+  [data-focus-mode="active"] [data-chat-header] > div:has(> nav) > nav ol {
+    > li:not([aria-current="page"]):not([aria-hidden="true"]) {
+      flex-shrink: 1000;
+    }
+
+    > li:first-child:not([aria-current="page"]) {
+      min-inline-size: 0.875rem;
+    }
+
+    > [aria-current="page"] {
+      flex: 1 1 auto;
+      min-inline-size: 0;
+    }
   }
 }

@@ -1,0 +1,25 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "settings-navigation-persistence",
+  "jonesOwnedPaths": [
+    "apps/web/src/jones/settings/settingsNavigationPersistence.ts",
+    "apps/web/src/jones/settings/settingsNavigationPersistence.test.ts",
+    "apps/web/src/jones/settings/settingsNavigationPersistence.browser.test.tsx"
+  ],
+  "hookPaths": ["apps/web/src/routes/_chat.settings.tsx"],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/web/src/routes/_chat.settings.tsx",
+      "to": "apps/web/src/jones/settings/settingsNavigationPersistence.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/settingsLayout.tsx",
+      "to": "apps/web/src/jones/settings/settingsNavigationPersistence.ts"
+    },
+    {
+      "from": "apps/web/src/components/settings/SettingsSidebarNav.tsx",
+      "to": "apps/web/src/jones/settings/settingsNavigationPersistence.ts"
+    }
+  ]
+}

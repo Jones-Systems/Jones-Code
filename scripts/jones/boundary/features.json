@@ -61,9 +61,18 @@
         "apps/web/src/jones/focusMode/focusModeSession.test.ts",
         "apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
         "apps/web/src/jones/focusMode/FocusShell.browser.test.tsx",
+        "apps/web/src/jones/focusMode/FocusHeaderBreadcrumb.browser.test.tsx",
         "apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx"
       ],
       "scope": "Focus Mode centers the workspace between black gutters, activated by macOS desktop fullscreen or a manual device-local toggle (settings, thread toolbar, command palette). Native window fullscreen that HTML element fullscreen causes is ignored. Pure geometry keeps the three tracks equal to the viewport, caps the sidebar inside the workspace without rewriting the saved windowed width, and falls back to the normal layout below 1200px. The inline right panel stays mounted in the thread view and is pinned to the right gutter's width while the workspace spans that track, so the chat column keeps its exact position; maximizing spans all three tracks. Preferences are browser-local with no contract or keybinding change."
+    },
+    {
+      "id": "settings-navigation-persistence",
+      "tests": [
+        "apps/web/src/jones/settings/settingsNavigationPersistence.test.ts",
+        "apps/web/src/jones/settings/settingsNavigationPersistence.browser.test.tsx"
+      ],
+      "scope": "Persists the last visited Settings subroute, scope/subtarget search params, per-page scroll position, and sidebar navigation scroll position in browser-local storage so reopening /settings returns to the exact page and scroll offset where Settings was closed without overriding explicit deep links or #hash search targets."
     },
     {
       "id": "jones-popout-threads",
