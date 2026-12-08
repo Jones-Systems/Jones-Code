@@ -25,15 +25,31 @@ export interface FamilyAdapter extends FamilyRoutingTraits {
   ) => Effect.Effect<AccountObservation | undefined>;
 }
 
-// A live adapter is unique to its instance and survives registry presentation wrapping.
-const familyAdapters = new WeakMap<ProviderInstance["orchestrationAdapter"], FamilyAdapter>();
+const familyAdapterToken = Symbol("jones.accountRouting.familyAdapterToken");
+const familyAdapters = new WeakMap<object, FamilyAdapter>();
 
 export const registerFamilyAdapter = (
   adapter: ProviderInstance["orchestrationAdapter"],
   family: FamilyAdapter,
-) => familyAdapters.set(adapter, family);
+) => {
+  if (Object.isExtensible(adapter)) {
+    const token = {};
+    // The registry's object spread carries the token onto its wrapped adapter.
+    Object.defineProperty(adapter, familyAdapterToken, {
+      value: token,
+      enumerable: true,
+      configurable: true,
+    });
+    familyAdapters.set(token, family);
+  }
+  familyAdapters.set(adapter, family);
+};
 
 export const familyAdapterFor = (instance: ProviderInstance) => {
-  const family = familyAdapters.get(instance.orchestrationAdapter);
+  const adapter = instance.orchestrationAdapter;
+  const token = (adapter as Record<PropertyKey, unknown>)[familyAdapterToken];
+  const family =
+    (typeof token === "object" && token !== null ? familyAdapters.get(token) : undefined) ??
+    familyAdapters.get(adapter);
   return family?.driverKind === instance.driverKind ? family : undefined;
 };

@@ -34,9 +34,11 @@ import {
   claudeAllowance,
   readRoutingEvidence,
   type AllowanceWindow,
+  type ObservedPaidSafety,
 } from "./policy.ts";
 
 import { accountIdentityDigest } from "./accountBinding.ts";
+import { recordReactiveAccountLimit } from "./reactiveAccountLimits.ts";
 import {
   deduplicateCandidatesByAccount,
   evaluateRoutingPolicy,
@@ -66,6 +68,11 @@ const session = (used: number, resetIn = 3 * hour) => window(used, resetIn, 5 * 
 const weekly = (used: number, resetIn = 2 * day) => window(used, resetIn, 7 * day);
 const claude = (fiveHour: AllowanceWindow | undefined, ...weeks: ReadonlyArray<AllowanceWindow>) =>
   claudeAllowance({ session: fiveHour, weekly: weeks, hasOverallWeek: weeks.length > 0, now });
+
+const eligibleAccount = (
+  instanceId: ProviderInstanceId,
+  ...windows: ReadonlyArray<AllowanceWindow>
+) => ({ instanceId, allowance: { status: "eligible" as const, weekly: windows } });
 
 describe("account routing policy", () => {
   it("recognizes an attributed Codex allowance refusal through startup error wrappers", () => {
@@ -154,6 +161,60 @@ describe("account routing policy", () => {
     ).toEqual({ instanceId: a });
   });
 
+  it("prefers an expiring week over a higher weekly pace score", () => {
+    const expiring = eligibleAccount(a, weekly(90, 18 * hour));
+    const higherPace = eligibleAccount(b, weekly(16, 3 * day + 18 * hour));
+    expect(chooseAccount({}, [expiring, higherPace], now)).toEqual({ instanceId: a });
+  });
+
+  it("ranks eligible accounts by their earliest applicable weekly reset", () => {
+    const earlier = eligibleAccount(a, weekly(90, 3 * day), weekly(90, 12 * hour));
+    const later = eligibleAccount(b, weekly(16, 20 * hour));
+    expect(chooseAccount({}, [later, earlier], now)).toEqual({ instanceId: a });
+  });
+
+  it.each([
+    ["24 hours", now + day, a],
+    ["24 hours plus 1 ms", now + day + 1, b],
+    ["right now", now, b],
+    ["in the past", now - 1, b],
+    ["missing", null, b],
+    ["infinite", Infinity, b],
+    ["not a number", NaN, b],
+  ] as const)("uses the appropriate ranking for a reset %s", (_, resetsAt, expected) => {
+    expect(
+      chooseAccount(
+        {},
+        [eligibleAccount(a, { ...weekly(90), resetsAt }), eligibleAccount(b, weekly(16, 3 * day))],
+        now,
+      ),
+    ).toEqual({ instanceId: expected });
+  });
+
+  it("breaks reset ties by weekly pace, then instance ID", () => {
+    const reset = 18 * hour;
+    const lowerPace = eligibleAccount(a, weekly(90, reset));
+    const higherPace = eligibleAccount(b, weekly(16, reset));
+    const equalPace = eligibleAccount(c, weekly(16, reset));
+    expect(chooseAccount({}, [equalPace, lowerPace, higherPace], now)).toEqual({ instanceId: b });
+  });
+
+  it("uses the expiring account even when a Claude session detour would qualify", () => {
+    const expiring = { instanceId: a, allowance: claude(session(50), weekly(20, 18 * hour)) };
+    const detour = { instanceId: b, allowance: claude(session(50, hour), weekly(55)) };
+    expect(chooseAccount({ shortResetSessionDetour: true }, [detour, expiring], now)).toEqual({
+      instanceId: a,
+    });
+  });
+
+  it("spills from a blocked expiring account to the next eligible account", () => {
+    const blocked = { instanceId: a, allowance: claude(session(100), weekly(20, 6 * hour)) };
+    const expiring = eligibleAccount(b, weekly(90, 18 * hour));
+    const higherPace = eligibleAccount(c, weekly(16, 3 * day));
+    expect(chooseAccount({}, [blocked, expiring, higherPace], now)).toEqual({ instanceId: b });
+    expect(chooseAccount({}, [blocked, higherPace], now)).toEqual({ instanceId: c });
+  });
+
   it("falls back only to verified unknown, deterministically, and otherwise reports reset", () => {
     const unknown = { status: "unknown" as const };
     const blocked = claude(session(80), weekly(97));
@@ -178,6 +239,153 @@ describe("account routing policy", () => {
       nextReset: now + 2 * day,
     });
     expect(chooseAccount({ shortResetSessionDetour: true }, [], now)).toEqual({ nextReset: null });
+  });
+});
+
+describe("Claude baseline routing", () => {
+  const family = ProviderDriverKind.make("claudeAgent");
+  const candidate = (
+    instanceId: ProviderInstanceId,
+    sessionUsed: number,
+    weeklyUsed: number,
+    resetIn: number,
+    scope: "weekly" | "account" = "weekly",
+    billing: ObservedPaidSafety = { status: "verified_off" },
+  ) => {
+    const week = weekly(weeklyUsed, resetIn);
+    const input = { session: session(sessionUsed), weekly: [week], hasOverallWeek: true, now };
+    return {
+      instanceId,
+      accountIdentityDigest: accountIdentityDigest(family, `baseline-${instanceId}`),
+      billingSafety: () => billing,
+      allowance: claudeAllowance(input),
+      evidence: {
+        observedAt: now,
+        windows: [{ ...week, scope }],
+        zeroAllowance: claudeAllowance({ ...input, drainToZero: true }),
+      },
+    };
+  };
+  const fallback = candidate(b, 10, 16, 3 * day);
+  const evaluate = (candidates: ReadonlyArray<RoutingCandidate>, policy?: FamilyRoutingPolicy) =>
+    evaluateRoutingPolicy({
+      family,
+      candidates,
+      now,
+      traits: { requiresPaidSafety: true },
+      ...(policy ? { policy } : {}),
+    });
+
+  it.each([
+    [75, 50],
+    [50, 92],
+    [99.9, 99.9],
+  ])(
+    "verifies expiring allowance at %s%% session and %s%% weekly usage",
+    (sessionUsed, weeklyUsed) => {
+      const expiring = candidate(a, sessionUsed, weeklyUsed, day);
+      const result = evaluate([expiring, fallback]);
+      expect(result.decision).toEqual({ instanceId: a, allowanceVerified: true });
+      expect(result.launchCandidates[0]?.allowance).toBe(expiring.evidence.zeroAllowance);
+    },
+  );
+
+  it.each([
+    [100, 50],
+    [50, 100],
+  ])("spills at %s%% session and %s%% weekly usage", (sessionUsed, weeklyUsed) => {
+    expect(evaluate([candidate(a, sessionUsed, weeklyUsed, day), fallback]).decision).toEqual({
+      instanceId: b,
+      allowanceVerified: true,
+    });
+  });
+
+  it.each([
+    [75, 50],
+    [50, 92],
+  ])(
+    "keeps normal reserves after 24 hours at %s%% session and %s%% weekly usage",
+    (sessionUsed, weeklyUsed) => {
+      expect(evaluate([candidate(a, sessionUsed, weeklyUsed, day + 1), fallback]).decision).toEqual(
+        {
+          instanceId: b,
+          allowanceVerified: true,
+        },
+      );
+    },
+  );
+
+  it("requires an account-wide weekly reset to open normal reserves", () => {
+    expect(evaluate([candidate(a, 75, 50, day, "account"), fallback]).decision).toEqual({
+      instanceId: b,
+      allowanceVerified: true,
+    });
+  });
+
+  const policy: FamilyRoutingPolicy = {
+    schemaVersion: 1,
+    family,
+    revision: 1,
+    epoch: 1,
+    updatedAt: checkedAt,
+    agentPins: "honor",
+    exclude: [],
+    rules: [],
+  };
+
+  it("keeps normal reserves in an active manual phase", () => {
+    const expiring = candidate(a, 75, 92, day);
+    expect(
+      evaluate([expiring, fallback], {
+        ...policy,
+        rules: [
+          {
+            id: "manual",
+            label: "Manual",
+            enabled: true,
+            onComplete: "hold",
+            phases: [
+              {
+                id: "first",
+                accounts: [expiring.accountIdentityDigest, fallback.accountIdentityDigest],
+                strategy: "ordered",
+                drainTo: "normal",
+                until: "allHitWeeklyZero",
+                whenStalled: "wait",
+              },
+            ],
+          },
+        ],
+      }),
+    ).toMatchObject({
+      decision: { instanceId: b, allowanceVerified: true },
+      ruleId: "manual",
+      phaseIndex: 0,
+    });
+  });
+
+  it.each([
+    { status: "on" },
+    { status: "unknown", attestationAllowed: true },
+  ] satisfies ReadonlyArray<ObservedPaidSafety>)(
+    "excludes expiring allowance with paid safety $status",
+    (billing) => {
+      expect(evaluate([candidate(a, 75, 92, day, "weekly", billing), fallback]).decision).toEqual({
+        instanceId: b,
+        allowanceVerified: true,
+      });
+    },
+  );
+
+  it("honors explicit exclusions and reactive limits on expiring accounts", () => {
+    const expiring = candidate(c, 75, 92, day);
+    const candidates = [expiring, fallback];
+    expect(
+      evaluate(candidates, { ...policy, exclude: [expiring.accountIdentityDigest] }).decision,
+    ).toEqual({ instanceId: b, allowanceVerified: true });
+
+    recordReactiveAccountLimit(family, expiring.accountIdentityDigest, now + hour, now);
+    expect(evaluate(candidates).decision).toEqual({ instanceId: b, allowanceVerified: true });
   });
 });
 
@@ -784,6 +992,21 @@ describe("family routing policies", () => {
       expect(
         evaluate(policy([{ ...first, strategy: "balanced" }]), members).decision,
       ).toMatchObject({
+        instanceId: "wallace",
+      });
+    });
+
+    it("keeps weekly pace ranking in an active Balanced phase", () => {
+      const first = { ...phase("one", [malcolm, wallace]), strategy: "balanced" } as const;
+      const expiring = {
+        ...account("malcolm", malcolm, 89),
+        allowance: {
+          status: "eligible",
+          weekly: [{ usedPercent: 89, resetsAt: monday + day, durationMs: 7 * day }],
+        } as const,
+      };
+      const higherPace = account("wallace", wallace, 16);
+      expect(evaluate(policy([first]), [expiring, higherPace]).decision).toMatchObject({
         instanceId: "wallace",
       });
     });
