@@ -5253,6 +5253,7 @@
         "packages/client-runtime/src/jones/updates/jonesUpdates.test.ts",
         "packages/client-runtime/src/jones/updates/targetStatus.test.ts",
         "packages/client-runtime/src/jones/installPlan/progress.test.ts",
+        "packages/client-runtime/src/jones/installPlan/stages.test.ts",
         "packages/client-runtime/src/jones/installPlan/statusPoll.test.ts"
       ],
       "commands": [
@@ -5261,7 +5262,7 @@
         "vp run knip --workspace packages/client-runtime",
         "vp lint packages/client-runtime/src/jones/fleetUpdates/campaignController.test.ts packages/client-runtime/src/jones/fleetUpdates/campaignController.ts packages/client-runtime/src/jones/fleetUpdates/hostBridge.test.ts packages/client-runtime/src/jones/fleetUpdates/hostBridge.ts packages/client-runtime/src/jones/installPlan/index.ts packages/client-runtime/src/jones/installPlan/model.test.ts packages/client-runtime/src/jones/installPlan/model.ts packages/client-runtime/src/jones/installPlan/presentation.test.ts packages/client-runtime/src/jones/installPlan/presentation.ts packages/client-runtime/src/jones/installPlan/runner.test.ts packages/client-runtime/src/jones/installPlan/runner.ts packages/client-runtime/src/jones/updates/executor.test.ts packages/client-runtime/src/jones/updates/executor.ts packages/client-runtime/src/jones/updates/jonesUpdates.test.ts packages/client-runtime/src/jones/updates/jonesUpdates.ts packages/client-runtime/src/jones/updates/targetStatus.test.ts packages/client-runtime/src/jones/updates/targetStatus.ts packages/client-runtime/src/jones/updates/actionJournal.test.ts packages/client-runtime/src/jones/updates/actionJournal.ts",
         "vp fmt --check packages/client-runtime/package.json packages/client-runtime/src/jones/fleetUpdates/campaignController.test.ts packages/client-runtime/src/jones/fleetUpdates/campaignController.ts packages/client-runtime/src/jones/fleetUpdates/hostBridge.test.ts packages/client-runtime/src/jones/fleetUpdates/hostBridge.ts packages/client-runtime/src/jones/installPlan/index.ts packages/client-runtime/src/jones/installPlan/model.test.ts packages/client-runtime/src/jones/installPlan/model.ts packages/client-runtime/src/jones/installPlan/presentation.test.ts packages/client-runtime/src/jones/installPlan/presentation.ts packages/client-runtime/src/jones/installPlan/runner.test.ts packages/client-runtime/src/jones/installPlan/runner.ts packages/client-runtime/src/jones/updates/executor.test.ts packages/client-runtime/src/jones/updates/executor.ts packages/client-runtime/src/jones/updates/jonesUpdates.test.ts packages/client-runtime/src/jones/updates/jonesUpdates.ts packages/client-runtime/src/jones/updates/targetStatus.test.ts packages/client-runtime/src/jones/updates/targetStatus.ts packages/client-runtime/src/jones/updates/actionJournal.test.ts packages/client-runtime/src/jones/updates/actionJournal.ts",
-        "vp test run packages/client-runtime/src/jones/installPlan/progress.test.ts packages/client-runtime/src/jones/installPlan/statusPoll.test.ts --maxWorkers=1 --no-file-parallelism"
+        "vp test run packages/client-runtime/src/jones/installPlan/progress.test.ts packages/client-runtime/src/jones/installPlan/stages.test.ts packages/client-runtime/src/jones/installPlan/statusPoll.test.ts --maxWorkers=1 --no-file-parallelism"
       ]
     },
     {

@@ -1,3 +1,4 @@
+import type { M } from "gt-react";
 import {
   hostElapsedMs,
   installPlanPresentation,
@@ -11,7 +12,7 @@ import type { InstallStatusDevice, InstallStatusSnapshot } from "./panelUi";
 import { selectedHistoryPlan } from "./panelUi";
 import { lastHeardLabel, updateCheckFailedLabel } from "./copy";
 
-export function panelPresentation(snapshot: InstallStatusSnapshot, now: number) {
+export function panelPresentation(snapshot: InstallStatusSnapshot, now: number, resolve?: M) {
   const native = snapshot.native;
   if (native === null) return null;
   const archived =
@@ -50,6 +51,7 @@ export function panelPresentation(snapshot: InstallStatusSnapshot, now: number) 
     now,
     devices,
     planless: preview,
+    ...(resolve === undefined ? {} : { resolve }),
     // The desktop main process pushes Laptop's own state over local IPC; no network read can lag.
     ...(snapshot.desktop?.jones === undefined
       ? {}

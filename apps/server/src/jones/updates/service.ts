@@ -78,8 +78,10 @@ import {
 import { isJonesRuntime, isPreviewRuntime } from "./qualification.ts";
 import { publishJonesUpdateCapabilityReceipt } from "./capabilityReceipt.ts";
 import {
+  createProgressHistory,
   createProgressRecorder,
   readJonesUpdateProgress,
+  readJonesUpdateProgressHistory,
   reconcileProgressAtStartup,
 } from "./progress.ts";
 import { qualifiedServerCapability } from "./serverCapability.ts";
@@ -1050,7 +1052,11 @@ export const layer = Layer.effect(
         },
       });
     // Best effort: the progress record never fails or delays an update.
-    const progressRecorder = createProgressRecorder(config.baseDir);
+    const progressHistory = createProgressHistory(
+      config.baseDir,
+      yield* Effect.promise(() => readJonesUpdateProgressHistory(config.baseDir)),
+    );
+    const progressRecorder = createProgressRecorder(config.baseDir, undefined, progressHistory);
     let recordingState = true;
     yield* Effect.addFinalizer(() =>
       Effect.promise(async () => {
@@ -1073,6 +1079,7 @@ export const layer = Layer.effect(
         publishCapability(state);
         progressRecorder.persist(state);
       },
+      progressHistory: (activeOperationId) => progressHistory.served(activeOperationId),
       checkFailed: (context) => void run(Effect.logWarning("Jones update check failed", context)),
       startupOutcome: () => {
         const latest = launcher.qualifiedStartupOutcome;
