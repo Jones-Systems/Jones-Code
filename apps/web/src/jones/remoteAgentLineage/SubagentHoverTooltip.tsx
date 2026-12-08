@@ -12,6 +12,11 @@ function readHoverClientX(event: Event | undefined): number | null {
   return clientX !== 0 || clientY !== 0 ? clientX : null;
 }
 
+interface HoverAnchorState {
+  readonly trigger: HTMLElement;
+  readonly offsetX: number | null;
+}
+
 /**
  * Keys Base UI's Tooltip when the trigger tag swaps (`div` <-> `button`) so hover listeners
  * re-bind, and anchors the card above the hovered point instead of centered over wide rows.
@@ -29,24 +34,24 @@ export function SubagentHoverTooltip(props: {
   const triggerElRef = useRef<HTMLElement | null>(null);
   const pointerOffsetXRef = useRef<number | null>(null);
   const isOpenRef = useRef(false);
-  const [anchorOffsetX, setAnchorOffsetX] = useState<number | null>(null);
+  const [anchorState, setAnchorState] = useState<HoverAnchorState | null>(null);
 
-  const virtualAnchor = {
-    getBoundingClientRect(): DOMRect {
-      const trigger = triggerElRef.current;
-      if (!trigger) return new DOMRect(0, 0, 0, 0);
-      const rect = trigger.getBoundingClientRect();
-      if (anchorOffsetX === null) return rect;
-      const x = Math.min(
-        Math.max(rect.left + anchorOffsetX - HOVER_CARD_CURSOR_LEAD_PX, rect.left),
-        rect.right,
-      );
-      return new DOMRect(x, rect.top, 0, rect.height);
-    },
-    get contextElement() {
-      return triggerElRef.current ?? undefined;
-    },
-  };
+  const virtualAnchor: ComponentProps<typeof ThreadHoverCardPopup>["anchor"] =
+    anchorState === null
+      ? triggerElRef
+      : anchorState.offsetX === null
+        ? anchorState.trigger
+        : {
+            getBoundingClientRect(): DOMRect {
+              const rect = anchorState.trigger.getBoundingClientRect();
+              const x = Math.min(
+                Math.max(rect.left + anchorState.offsetX! - HOVER_CARD_CURSOR_LEAD_PX, rect.left),
+                rect.right,
+              );
+              return new DOMRect(x, rect.top, 0, rect.height);
+            },
+            contextElement: anchorState.trigger,
+          };
 
   const recordPointer = (element: HTMLElement, clientX: number, clientY: number) => {
     triggerElRef.current = element;
@@ -68,19 +73,19 @@ export function SubagentHoverTooltip(props: {
           pointerOffsetXRef.current = null;
           return;
         }
+        const trigger = triggerElRef.current;
         if (details.reason === "trigger-focus") {
           pointerOffsetXRef.current = null;
-          setAnchorOffsetX(null);
+          setAnchorState(trigger ? { trigger, offsetX: null } : null);
           return;
         }
-        const trigger = triggerElRef.current;
         const clientX = readHoverClientX(details.event);
         const nextOffset =
           trigger !== null && clientX !== null
             ? clientX - trigger.getBoundingClientRect().left
             : pointerOffsetXRef.current;
         pointerOffsetXRef.current = nextOffset;
-        setAnchorOffsetX(nextOffset);
+        setAnchorState(trigger ? { trigger, offsetX: nextOffset } : null);
       }}
     >
       <TooltipTrigger
