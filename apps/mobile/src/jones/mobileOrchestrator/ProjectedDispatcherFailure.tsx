@@ -45,6 +45,7 @@ interface Actions {
   readonly composerVisible?: boolean | undefined;
   readonly onChangeModel: (ref: ScopedThreadRef) => void;
   readonly onOpenDispatcher: (ref: ScopedThreadRef) => void;
+  readonly onUseManualThread?: (() => void) | undefined;
   readonly onRotateDispatcher: ((target: DispatcherRecoveryTarget) => void) | undefined;
   readonly rotationPending: boolean | undefined;
   readonly rotationBusy: boolean | undefined;
@@ -331,6 +332,10 @@ function ProjectedRecoveryCard({
                     : actions.onRotateDispatcher?.(target),
               },
             ]
+          : []),
+        ...((recovery.kind === "needs_reset" || recovery.kind === "needs_checkout") &&
+        actions.onUseManualThread
+          ? [{ label: gt`Use a thread on this phone`, onPress: actions.onUseManualThread }]
           : []),
         ...(recovery.kind !== "needs_reset"
           ? [{ label: gt`Open dispatcher`, onPress: () => actions.onOpenDispatcher(target) }]

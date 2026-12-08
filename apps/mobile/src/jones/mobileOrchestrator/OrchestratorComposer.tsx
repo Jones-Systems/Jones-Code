@@ -103,12 +103,17 @@ import { dismissClarificationReply } from "./clarificationReplyStore";
 import { queuedThreadDeliveryStatus } from "../threadConfiguration/outboxDelivery";
 import type { DispatcherRecoveryTarget } from "./dispatcherFailure";
 import type { AnswerNotice } from "./answerNotices";
+import {
+  FirstPartyDispatcherHeader,
+  ManualThreadBanner,
+  ManualThreadButton,
+} from "./DispatcherRoutingIdentity";
 import { DispatcherFailureRecovery } from "./DispatcherFailureRecovery";
 import {
   SwipeableScrollGateProvider,
   useSwipeableScrollGate,
 } from "../../features/home/thread-swipe-actions";
-import { readObservedDispatcherSlot } from "./dispatcherSync";
+import { dispatcherSlotsEnabled, readObservedDispatcherSlot } from "./dispatcherSync";
 import {
   ORCHESTRATOR_DIRECT_THREAD_ROUTE,
   OrchestratorThreadLinkContext,
@@ -143,6 +148,19 @@ export function OrchestratorComposer(props: {
   readonly thread: EnvironmentThreadShell | undefined;
   readonly savedTarget: ScopedThreadRef | null;
   readonly dispatcherSlotRequest?: boolean;
+  readonly manualIdentity?:
+    | { readonly threadTitle: string; readonly hostLabel: string }
+    | undefined;
+  readonly manualSaving?: boolean;
+  readonly showManualEscape?: boolean;
+  readonly firstPartyIdentity: {
+    readonly title: string | undefined;
+    readonly hostLabel: string | undefined;
+    readonly fallbacks: { readonly ready: number; readonly total: number };
+  };
+  readonly browsingDraft: boolean;
+  readonly onUseManualThread?: (() => void) | undefined;
+  readonly onReturnToDispatcher?: () => Promise<void>;
   readonly onChooseThread: () => void;
   readonly environmentLabel: string | undefined;
   readonly dispatcherHostLabel?: (id: EnvironmentId) => string;
@@ -180,6 +198,7 @@ export function OrchestratorComposer(props: {
           navigation.dispatch(StackActions.push(ORCHESTRATOR_DIRECT_THREAD_ROUTE, params))
       : null;
   const target = props.thread;
+  const manual = props.manualIdentity !== undefined;
   const dispatcherRef = props.savedTarget;
   const environmentId = dispatcherRef?.environmentId ?? null;
   const dispatcherDraftKey = props.savedTarget
@@ -329,6 +348,7 @@ export function OrchestratorComposer(props: {
   });
   const blockedReason = dispatcherRef && waitReason ? messages(waitReason) : null;
   const fallbackAvailable =
+    !manual &&
     waitReason === null &&
     props.recoveryTargets?.some(
       ({ environmentId, threadId, slot }) =>
@@ -364,12 +384,6 @@ export function OrchestratorComposer(props: {
     if (openDirectThread) openDirectThread(ref);
     else navigation.dispatch(StackActions.push("ThreadInspectorFullscreen", ref));
   };
-  const chooseThread = () => {
-    dismissKeyboard();
-    setFeedback(null);
-    setLastSubmitted(null);
-    props.onChooseThread();
-  };
 
   const runComposerAction = (action: () => Promise<void>, error: string) => {
     if (inFlight.current) return;
@@ -383,15 +397,27 @@ export function OrchestratorComposer(props: {
         setSaving(false);
       });
   };
-  const afterEditorFlush = (action: () => void) => {
+  const afterEditorFlush = (action: () => void | Promise<void>) => {
     void runComposerAction(
       async () => {
         await inputRef.current?.flushPendingInput();
-        action();
+        await action();
       },
       gt`Could not save the current editor contents.`,
     );
   };
+
+  const chooseThread = () =>
+    afterEditorFlush(() => {
+      dismissKeyboard();
+      setLastSubmitted(null);
+      props.onChooseThread();
+    });
+  const openManualPicker = () =>
+    afterEditorFlush(() => {
+      dismissKeyboard();
+      props.onUseManualThread?.();
+    });
 
   const queueMessage = async (key: string) => {
     if (!dispatcherRef) return;
@@ -421,7 +447,9 @@ export function OrchestratorComposer(props: {
       text: request,
       attachments: snapshot.attachments,
       fromOrchestrator: true,
-      ...(props.dispatcherSlotRequest &&
+      ...(!manual &&
+      props.dispatcherSlotRequest &&
+      dispatcherSlotsEnabled() &&
       key === dispatcherDraftKey &&
       !snapshot.orchestratorAnswerReply
         ? { dispatcherSlotRequest: true }
@@ -460,7 +488,7 @@ export function OrchestratorComposer(props: {
     readonly text: string;
     readonly target: ScopedThreadRef;
   }) => {
-    if (!dispatcherRef || waitReason !== null || inFlight.current) return;
+    if (manual || !dispatcherRef || waitReason !== null || inFlight.current) return;
     const { environmentId, threadId } = dispatcherRef;
     const label = props.environmentLabel ?? environmentId;
     const startLabel = gt`Start on ${{ fallback: label }} instead`;
@@ -570,36 +598,45 @@ export function OrchestratorComposer(props: {
               {props.leading}
               <View className="flex-row items-center gap-2">
                 <View className="min-w-0 flex-1 gap-2">
-                  <View className="flex-row flex-wrap items-center gap-2">
-                    <Button
-                      label={
-                        target?.title ??
-                        (dispatcherRef ? gt`Saved dispatcher` : gt`Choose dispatcher`)
+                  {props.manualIdentity ? (
+                    <ManualThreadBanner
+                      {...props.manualIdentity}
+                      disabled={saving || props.manualSaving === true}
+                      onReturn={() =>
+                        afterEditorFlush(async () => {
+                          dismissKeyboard();
+                          await props.onReturnToDispatcher?.();
+                        })
                       }
-                      accessibilityLabel={
-                        target
-                          ? gt`Change dispatcher, currently ${{ thread: target.title }}`
-                          : undefined
-                      }
-                      icon="point.3.connected.trianglepath.dotted"
-                      size="compact"
+                    />
+                  ) : (
+                    <FirstPartyDispatcherHeader
+                      {...props.firstPartyIdentity}
                       onPress={chooseThread}
                       disabled={saving}
                     />
+                  )}
+                  <View className="flex-row flex-wrap items-center gap-2">
+                    {manual ? (
+                      <Button
+                        label={gt`Change thread`}
+                        tone="text"
+                        size="compact"
+                        onPress={chooseThread}
+                        disabled={saving}
+                      />
+                    ) : null}
                     {target ? (
                       <Button
-                        label={gt`Open dispatcher`}
+                        label={
+                          manual || props.browsingDraft ? gt`Open thread` : gt`Open dispatcher`
+                        }
                         tone="text"
                         size="compact"
                         onPress={() => openDispatcher(props.savedTarget)}
                       />
                     ) : null}
                   </View>
-                  {props.environmentLabel || project?.title ? (
-                    <Text className="text-sm text-foreground-muted">
-                      {[props.environmentLabel, project?.title].filter(Boolean).join(" · ")}
-                    </Text>
-                  ) : null}
                 </View>
                 {/* Stays in place while dictating, so the row never reflows under the thumb. */}
                 <View className="w-32 shrink-0">
@@ -617,7 +654,7 @@ export function OrchestratorComposer(props: {
                   />
                 </View>
               </View>
-              {limitedRouting && !blockedReason ? (
+              {!manual && limitedRouting && !blockedReason ? (
                 <Text className="text-sm text-foreground-muted">
                   {gt`This environment does not advertise Jones Code Workstreams. Thread routing depends on the dispatcher’s tools.`}
                 </Text>
@@ -635,7 +672,16 @@ export function OrchestratorComposer(props: {
                 />
               ) : null}
               {props.onCreateChat ? (
-                <Button label={gt`Create a chat`} size="compact" onPress={props.onCreateChat} />
+                <Button
+                  label={gt`Create a chat`}
+                  size="compact"
+                  onPress={() =>
+                    afterEditorFlush(() => {
+                      dismissKeyboard();
+                      props.onCreateChat?.();
+                    })
+                  }
+                />
               ) : null}
               {offline && environmentId && runtime?.connectionState !== "connecting" && target ? (
                 <Button
@@ -652,6 +698,7 @@ export function OrchestratorComposer(props: {
                   onPress={() => openDispatcher(dispatcherRef)}
                 />
               ) : null}
+              {props.showManualEscape ? <ManualThreadButton onPress={openManualPicker} /> : null}
               {props.children}
               <DispatcherFailureRecovery
                 answers={props.answers}
@@ -671,10 +718,11 @@ export function OrchestratorComposer(props: {
                     : undefined
                 }
                 recoveryTargets={props.recoveryTargets}
-                rotationPending={props.rotationPending}
+                rotationPending={manual ? undefined : props.rotationPending}
                 rotationBusy={props.rotationBusy}
-                onRetryRotation={props.onRetryRotation}
-                onRotateDispatcher={props.onRotateDispatcher}
+                onRetryRotation={manual ? undefined : props.onRetryRotation}
+                onRotateDispatcher={manual ? undefined : props.onRotateDispatcher}
+                onUseManualThread={props.onUseManualThread ? openManualPicker : undefined}
                 onChangeModel={openModelPicker}
                 onChangeDispatcher={chooseThread}
                 onOpenDispatcher={openDispatcher}

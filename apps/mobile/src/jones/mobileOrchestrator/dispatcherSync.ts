@@ -57,14 +57,25 @@ const setFailoverOrder = createEnvironmentRpcCommand(connectionAtomRuntime, {
 });
 const quiet = { reportFailure: false, reportDefect: false } as const;
 
+const dispatcherSlotsEnabledAtom = Atom.make((get) => {
+  const saved = get(mobilePreferencesAtom);
+  return AsyncResult.isSuccess(saved) && saved.value.manualThreadOverride === undefined;
+});
+
+export function dispatcherSlotsEnabled() {
+  return appAtomRegistry.get(dispatcherSlotsEnabledAtom);
+}
+
 const dispatcherSlotObservationAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get) => observeDispatcherSlot(get(subscribe({ environmentId, input: {} })))).pipe(
-    Atom.setIdleTTL(0),
-  ),
+  Atom.make((get) =>
+    get(dispatcherSlotsEnabledAtom)
+      ? observeDispatcherSlot(get(subscribe({ environmentId, input: {} })))
+      : undefined,
+  ).pipe(Atom.setIdleTTL(0)),
 );
 
 export const observedDispatcherSlotAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get) => get(dispatcherSlotObservationAtom(environmentId)).slot).pipe(
+  Atom.make((get) => get(dispatcherSlotObservationAtom(environmentId))?.slot).pipe(
     Atom.setIdleTTL(0),
   ),
 );
@@ -75,6 +86,7 @@ export function readObservedDispatcherSlot(environmentId: EnvironmentId) {
 
 /** Restarts a failed slot subscription; a live subscription is left alone. */
 export function retryDispatcherSlot(environmentId: EnvironmentId) {
+  if (!dispatcherSlotsEnabled()) return;
   const atom = subscribe({ environmentId, input: {} });
   if (observeDispatcherSlot(appAtomRegistry.get(atom)).failed) appAtomRegistry.refresh(atom);
 }
@@ -101,6 +113,7 @@ export function useDispatcherSlots(
   preferences: Preferences | undefined,
 ) {
   const readable = useEnvironmentsWithScope(environments, AuthOrchestrationReadScope);
+  const slotsEnabled = preferences !== undefined && preferences.manualThreadOverride === undefined;
   const hostsAtom = useMemo(
     () =>
       Atom.make((get) => {
@@ -112,13 +125,14 @@ export function useDispatcherSlots(
             config.environment.capabilities.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION;
           const connected = isEnabled && connectionState === "connected";
           const observation =
-            connected && supported && readable.has(environmentId)
+            slotsEnabled && connected && supported && readable.has(environmentId)
               ? get(dispatcherSlotObservationAtom(environmentId))
               : undefined;
           const slot = observation?.slot;
           const canRead = readable.has(environmentId);
           const canOperate = permitted.has(environmentId);
           const syncGeneration =
+            slotsEnabled &&
             connected &&
             canRead &&
             config?.environment.capabilities.dispatcherFailoverSyncVersion ===
@@ -155,7 +169,13 @@ export function useDispatcherSlots(
           };
         });
       }),
-    [environments, permitted, readable, preferences?.mobileOrchestratorTarget?.environmentId],
+    [
+      environments,
+      permitted,
+      readable,
+      slotsEnabled,
+      preferences?.mobileOrchestratorTarget?.environmentId,
+    ],
   );
   const hosts = useAtomValue(hostsAtom);
   const peers = hosts.filter(({ syncGeneration }) => syncGeneration !== undefined);
@@ -177,12 +197,14 @@ export function useDispatcherSlots(
     syncDispatcherFailoverOrder(
       peers.map(({ environmentId, canOperate }) => ({
         read: async () => {
+          if (signal.aborted || !dispatcherSlotsEnabled()) return;
           const result = await readOrder({ environmentId, input: {} }, { signal });
           return result._tag === "Success" ? result.value : undefined;
         },
         ...(canOperate
           ? {
               write: async (input) => {
+                if (signal.aborted || !dispatcherSlotsEnabled()) return;
                 const result = await writeOrder({ environmentId, input }, { signal });
                 return result._tag === "Success" ? result.value : undefined;
               },
@@ -190,6 +212,7 @@ export function useDispatcherSlots(
           : {}),
       })),
       async (update) => {
+        if (signal.aborted || !dispatcherSlotsEnabled()) return;
         const preferences = appAtomRegistry.get(mobilePreferencesAtom);
         const current =
           AsyncResult.getOrElse(preferences, () => null)?.dispatcherFailoverOrder ?? null;
@@ -197,11 +220,12 @@ export function useDispatcherSlots(
         const result = await savePreferences({
           optimistic: false,
           transform: (stored) => {
+            if (stored.manualThreadOverride || signal.aborted) return {};
             const next = update(stored.dispatcherFailoverOrder ?? null);
             return next ? { dispatcherFailoverOrder: next } : {};
           },
         });
-        return result._tag === "Success"
+        return result._tag === "Success" && !result.value.manualThreadOverride
           ? (result.value.dispatcherFailoverOrder ?? null)
           : undefined;
       },

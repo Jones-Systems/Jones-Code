@@ -108,7 +108,15 @@ export function createMobilePreferencesState(
     return yield* (
       "transform" in update ? store.update(update.transform) : store.savePatch(update)
     ).pipe(
-      Effect.tap((saved) => Effect.sync(() => registry.set(confirmedPreferencesAtom, saved))),
+      Effect.tap((saved) =>
+        Effect.sync(() => {
+          registry.set(confirmedPreferencesAtom, {
+            ...saved,
+            // Every save reads the full store. Absence must mask an earlier hydrated override.
+            manualThreadOverride: saved.manualThreadOverride,
+          });
+        }),
+      ),
       Effect.ensuring(
         Effect.sync(() => {
           if (staged) settlePatch(registry, staged.patch, staged.version);

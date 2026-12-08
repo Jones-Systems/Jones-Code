@@ -25,7 +25,7 @@ import type { DispatcherOutboxFallbacks } from "./dispatcherOutboxFailover";
 
 export const dispatcherOutboxFallbacksAtom = Atom.make((get): DispatcherOutboxFallbacks | null => {
   const saved = get(mobilePreferencesAtom);
-  if (!AsyncResult.isSuccess(saved)) return null;
+  if (!AsyncResult.isSuccess(saved) || saved.value.manualThreadOverride) return null;
   const preferences = saved.value;
   const environments = get(workspaceConnections.environmentsAtom);
   const configs = get(environmentServerConfigsAtom);

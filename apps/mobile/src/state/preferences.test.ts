@@ -227,7 +227,73 @@ describe("mobile preferences state", () => {
           mobileDispatcherRecoveries: [],
           mobileOrchestratorNoticeDismissals: [dismissal],
         });
+        const manualThreadOverride = {
+          environmentId: "laptop",
+          threadId: "ordinary",
+          enabledAt: "2026-12-08T00:00:00Z",
+          reason: "Route locally",
+        };
+        yield* provideStore(
+          MobilePreferences.MobilePreferencesStore.use((store) =>
+            store.update(() => ({ manualThreadOverride })),
+          ),
+        );
+        expect(yield* read).toMatchObject({
+          dispatcherFailoverOrder: order,
+          mobileOrchestratorTarget: replacement,
+          manualThreadOverride,
+        });
+        yield* provideStore(
+          MobilePreferences.MobilePreferencesStore.use((store) =>
+            store.update(() => ({ manualThreadOverride: undefined })),
+          ),
+        );
+        expect(JSON.parse(stored!.payload)).not.toHaveProperty("manualThreadOverride");
+        expect(yield* read).not.toHaveProperty("manualThreadOverride");
+        stored = {
+          ...stored!,
+          payload: JSON.stringify({
+            ...JSON.parse(stored!.payload),
+            manualThreadOverride: { ...manualThreadOverride, enabledAt: "bad-date" },
+          }),
+        };
+        expect(yield* read).not.toHaveProperty("manualThreadOverride");
       }),
+  );
+
+  it.effect("keeps a cleared override absent after a later save omits the key", () =>
+    Effect.gen(function* () {
+      const override = {
+        environmentId: "mini",
+        threadId: "ordinary",
+        enabledAt: "2026-12-08T00:00:00Z",
+      };
+      let stored: MobilePreferences.Preferences = { manualThreadOverride: override };
+      const save = (patch: Partial<MobilePreferences.Preferences>) =>
+        Effect.sync(() => {
+          stored = JSON.parse(JSON.stringify({ ...stored, ...patch }));
+          return stored;
+        });
+      const state = makePreferencesState({
+        load: Effect.sync(() => stored),
+        savePatch: save,
+        update: (transform) => save(transform(stored)),
+      });
+      const registry = AtomRegistry.make();
+      const read = AtomRegistry.getResult(registry, state.preferencesAtom, {
+        suspendOnWaiting: true,
+      });
+      expect((yield* read).manualThreadOverride).toEqual(override);
+      yield* state.savePreferences.run(registry, {
+        optimistic: false,
+        transform: () => ({ manualThreadOverride: undefined }),
+      });
+      expect((yield* read).manualThreadOverride).toBeUndefined();
+      yield* state.savePreferences.run(registry, { baseFontSize: 18 });
+      expect(yield* read).toEqual({ baseFontSize: 18 });
+      expect(stored).not.toHaveProperty("manualThreadOverride");
+      registry.dispose();
+    }),
   );
 
   it.effect("keeps the prior dispatcher visible until its replacement is saved", () =>

@@ -131,6 +131,11 @@ const mocks = vi.hoisted(() => ({
   hasEarlierHistory: false,
   cadenceStorage: new Map<string, string>(),
   savePreferences: vi.fn(),
+  bindSlot: vi.fn(),
+  rotateSlot: vi.fn(),
+  dispatcherUnavailable: false,
+  manualOverride: undefined as Preferences["manualThreadOverride"],
+  failoverOrder: undefined as Preferences["dispatcherFailoverOrder"],
   assignDraft: vi.fn(),
   blocked: false,
   savedTarget: undefined as ScopedThreadRef | undefined,
@@ -178,6 +183,10 @@ const readySlot: DispatcherSlotState = {
   previousThreadId: null,
   modelSummary: null,
 };
+const manualThread = presentThreadShell(
+  routedTarget.environmentId,
+  makeRawThreadShell({ id: routedTarget.threadId, title: "Laptop chat" }),
+);
 const newTarget = { environmentId: target.environmentId, threadId: ThreadId.make("fixture-id") };
 const draftKey = orchestratorDraftKey(target);
 const recoveryKey = orchestratorRecoveryDraftKey(target);
@@ -372,7 +381,21 @@ vi.mock("@effect/atom-react", async (importOriginal) => {
     },
   };
 });
-vi.mock("@legendapp/list/react-native", () => ({ LegendList: Host }));
+vi.mock("@legendapp/list/react-native", () => ({
+  LegendList: ({
+    data,
+    renderItem,
+  }: {
+    data?: readonly (typeof thread)[];
+    renderItem?: (props: { item: typeof thread; index: number }) => ReactNode;
+  }) => (
+    <>
+      {data?.map((item, index) => (
+        <div key={item.id}>{renderItem?.({ item, index })}</div>
+      ))}
+    </>
+  ),
+}));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaProvider: Host, SafeAreaView: Host }));
 vi.mock("../../components/ui/AppBar", () => ({ AppBar: () => null }));
 vi.mock("../../components/ui/AppSymbol", () => ({ SymbolView: () => null }));
@@ -640,6 +663,8 @@ const testRegistry = AtomRegistry.make();
 
 function readPreferences(): Preferences {
   return {
+    manualThreadOverride: mocks.manualOverride,
+    ...(mocks.failoverOrder ? { dispatcherFailoverOrder: mocks.failoverOrder } : {}),
     ...(mocks.savedTarget ? { mobileOrchestratorTarget: mocks.savedTarget } : {}),
     mobileDispatcherRecoveries: mocks.recoveries,
     mobileOrchestratorNoticeDismissals: mocks.noticeDismissals,
@@ -677,7 +702,12 @@ vi.mock("../../state/entities", () => ({
           ref.environmentId,
           makeRawThreadShell({
             id: ref.threadId,
-            title: ref.threadId === newTarget.threadId ? "Fresh dispatcher" : "Dispatcher",
+            title:
+              ref.threadId === newTarget.threadId
+                ? "Fresh dispatcher"
+                : ref.threadId === routedTarget.threadId
+                  ? "Laptop chat"
+                  : "Dispatcher",
             threadMessagesBlocked: mocks.blocked,
           }),
         )
@@ -702,7 +732,9 @@ vi.mock("../../state/session", () => ({
   useEnvironmentScopeDenied: () => false,
   useEnvironmentsWithScope: (_environments: unknown, scope: string) =>
     new Set(
-      scope === "orchestration:read" ? [target.environmentId, routedTarget.environmentId] : [],
+      scope === "orchestration:read" || mocks.canOperate
+        ? [target.environmentId, routedTarget.environmentId]
+        : [],
     ),
 }));
 vi.mock("../../state/thread-composer-error", () => ({
@@ -823,11 +855,13 @@ vi.mock("./dispatcherRecoveryStore", () => ({
 }));
 // These tests exercise composing for a selected target. The failover tests cover host resolution.
 vi.mock("./dispatcherSync", () => ({
-  bindDispatcher: vi.fn(),
-  rotateDispatcher: vi.fn(),
+  bindDispatcher: mocks.bindSlot,
+  rotateDispatcher: mocks.rotateSlot,
+  dispatcherSlotsEnabled: () => !mocks.manualOverride,
   readObservedDispatcherSlot: () => mocks.dispatcherSlot,
   useDispatcherSlots: () => ({
-    target: mocks.savedTarget ?? null,
+    target:
+      mocks.dispatcherUnavailable || mocks.manualOverride ? null : (mocks.savedTarget ?? null),
     setupEnvironmentId: null,
     awaitingEnvironmentId: null,
     hosts: [
@@ -836,7 +870,7 @@ vi.mock("./dispatcherSync", () => ({
         reachable: mocks.connected && mocks.canOperate,
         supported: mocks.dispatcherSlot !== undefined,
         slot: mocks.dispatcherSlot,
-        readiness: "ready",
+        readiness: mocks.dispatcherUnavailable ? "failed" : "ready",
       },
     ],
     order: mocks.syncedOrder ?? [target.environmentId],
@@ -851,7 +885,9 @@ vi.mock("../../features/threads/useOpenLinkedThread", () => ({
 vi.mock("./NewDispatcherProjectPicker", () => ({
   NewDispatcherProjectPicker: ({
     onCreate,
+    manual,
   }: {
+    manual?: boolean;
     onCreate: (
       project: { environmentId: typeof target.environmentId; id: ProjectId },
       settings: {
@@ -868,7 +904,7 @@ vi.mock("./NewDispatcherProjectPicker", () => ({
         )
       }
     >
-      Create dispatcher
+      {manual ? "Create thread" : "Create dispatcher"}
     </button>
   ),
 }));
@@ -884,7 +920,7 @@ vi.mock("./pastedImages", () => ({ attachOrchestratorPastedImages: vi.fn() }));
 vi.mock("./useOrchestratorQueues", () => ({
   orchestratorViewAtom: {},
   useOrchestratorQueues: () => ({
-    threads: [thread],
+    threads: [thread, manualThread],
     hideThread: mocks.hideThread,
     queues: {
       done: { visible: mocks.completedThread ? [mocks.completedThread] : [], hidden: [] },
@@ -914,6 +950,11 @@ beforeEach(() => {
   mocks.blocked = false;
   mocks.canOperate = true;
   mocks.savedTarget = target;
+  mocks.manualOverride = undefined;
+  mocks.failoverOrder = undefined;
+  mocks.dispatcherUnavailable = false;
+  mocks.bindSlot.mockReset();
+  mocks.rotateSlot.mockReset();
   mocks.recoveries = [];
   mocks.noticeDismissals = [];
   mocks.statusSwipeEnabled = true;
@@ -953,10 +994,15 @@ beforeEach(() => {
             threadId: ThreadId.make(value.mobileOrchestratorTarget.threadId),
           };
         }
+        if ("manualThreadOverride" in value) {
+          expect(update.optimistic).toBe(false);
+          mocks.manualOverride = value.manualThreadOverride;
+        }
+        if (value.dispatcherFailoverOrder) mocks.failoverOrder = value.dispatcherFailoverOrder;
         if (value.mobileOrchestratorNoticeDismissals) {
           mocks.noticeDismissals = value.mobileOrchestratorNoticeDismissals;
         }
-        return AsyncResult.success(value);
+        return AsyncResult.success({ ...readPreferences(), ...value });
       },
     );
   mocks.drag = undefined;
@@ -2381,6 +2427,132 @@ describe("Orchestrator clarification replies", () => {
   });
 });
 
+describe("Manual thread override", () => {
+  function choosePickerThread(screen: ReturnType<typeof mountScreen>, title: string) {
+    const dialog = screen.container.querySelector<HTMLElement>('[role="dialog"]')!;
+    return act(async () => {
+      const row = Array.from(dialog.querySelectorAll("button")).find((item) =>
+        item.textContent?.startsWith(title),
+      );
+      row!.click();
+    });
+  }
+
+  it("escapes a failed slot subscription from setup and saves a thread on another host", async () => {
+    mocks.dispatcherUnavailable = true;
+    using screen = mountScreen();
+    expect(screen.container.textContent).toContain("First-Party Dispatcher is unavailable on vps.");
+    await act(async () => button(screen.container, "Use a thread on this phone")!.click());
+    await choosePickerThread(screen, "Laptop chat");
+
+    expect(mocks.manualOverride).toEqual({ ...routedTarget, enabledAt: expect.any(String) });
+    expect(mocks.bindSlot).not.toHaveBeenCalled();
+    expect(mocks.rotateSlot).not.toHaveBeenCalled();
+    expect(screen.container.textContent).toContain("Manual thread override");
+    expect(screen.container.textContent).toContain("laptop · Laptop chat");
+  });
+
+  it.each(["in flight", "awaiting retry"])(
+    "chooses a phone-only thread while the original bind is %s",
+    async (stage) => {
+      const bindResult = Promise.withResolvers<AsyncResult.AsyncResult<never, Error>>();
+      mocks.dispatcherSlot = readySlot;
+      mocks.bindSlot.mockReturnValue(bindResult.promise);
+      drafts[draftKey] = { text, attachments: [image] };
+      const manualDraftKey = orchestratorDraftKey(routedTarget);
+      drafts[manualDraftKey] = { text: "Laptop draft", attachments: [] };
+      using screen = mountScreen();
+      await act(async () =>
+        button(screen.container, "Change First-Party Dispatcher, currently Dispatcher")!.click(),
+      );
+      const picker = screen.container.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(picker.textContent).toContain("Bind thread to Primary slot");
+      expect(picker.textContent).toContain("This phone only");
+      await choosePickerThread(screen, "Dispatcher");
+      const failBind = () =>
+        act(async () =>
+          bindResult.resolve(AsyncResult.failure(Cause.fail(new Error("Slot unavailable")))),
+        );
+      if (stage === "awaiting retry") {
+        await failBind();
+        expect(button(picker, "Retry dispatcher selection")).toBeDefined();
+      }
+      await act(async () => button(picker, "Use a thread on this phone")!.click());
+      await choosePickerThread(screen, "Laptop chat");
+      if (stage === "in flight") await failBind();
+
+      expect(mocks.manualOverride).toMatchObject(routedTarget);
+      expect(mocks.bindSlot).toHaveBeenCalledOnce();
+      expect(mocks.rotateSlot).not.toHaveBeenCalled();
+      expect(screen.editor().value).toBe("Laptop draft");
+      expect(drafts[draftKey]).toEqual({ text, attachments: [image] });
+    },
+  );
+
+  it("creates a plain thread and retries saving it without rotating a ready slot", async () => {
+    mocks.dispatcherSlot = readySlot;
+    mocks.savePreferences.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Save failed"))),
+    );
+    using screen = mountScreen();
+    await act(async () =>
+      button(screen.container, "Change First-Party Dispatcher, currently Dispatcher")!.click(),
+    );
+    screen.click("Use a thread on this phone");
+    screen.click("Start new thread");
+    await act(async () => button(screen.container, "Create thread")!.click());
+    expect(mocks.manualOverride).toBeUndefined();
+    expect(mocks.create).toHaveBeenCalledExactlyOnceWith({
+      environmentId: newTarget.environmentId,
+      input: expect.objectContaining({ threadId: newTarget.threadId, title: "New thread" }),
+    });
+    await act(async () => button(screen.container, "Retry thread creation")!.click());
+    expect(mocks.manualOverride).toMatchObject(newTarget);
+    expect(mocks.create).toHaveBeenCalledOnce();
+    expect(mocks.bindSlot).not.toHaveBeenCalled();
+    expect(mocks.rotateSlot).not.toHaveBeenCalled();
+  });
+
+  it("sends a same-slot override as a scoped request and returns to First-Party in one tap", async () => {
+    mocks.dispatcherSlot = readySlot;
+    mocks.syncedOrder = [target.environmentId, EnvironmentId.make("mini")];
+    const failoverOrder = {
+      environmentIds: mocks.syncedOrder,
+      revision: 3,
+      updatedAt: "2026-12-08T00:00:00.000Z",
+    };
+    mocks.failoverOrder = failoverOrder;
+    drafts[draftKey] = { text, attachments: [] };
+    using screen = mountScreen();
+    expect(screen.container.textContent).toContain("0 of 1 fallbacks ready");
+    await act(async () =>
+      button(screen.container, "Change First-Party Dispatcher, currently Dispatcher")!.click(),
+    );
+    expect(mocks.flushPendingInput).toHaveBeenCalledOnce();
+    screen.click("Use a thread on this phone");
+    await choosePickerThread(screen, "Dispatcher");
+    expect(screen.editor().value).toBe(text);
+    expect(screen.container.textContent).toContain("Manual thread override");
+    await act(async () => screen.sends()[0]!.click());
+    expect(mocks.storeRequest.mock.lastCall?.[2]).toMatchObject({
+      ...target,
+      fromOrchestrator: true,
+    });
+    expect(mocks.storeRequest.mock.lastCall?.[2]).not.toHaveProperty("dispatcherSlotRequest");
+
+    mocks.flushPendingInput.mockClear();
+    await act(async () => button(screen.container, "Return to First-Party Dispatcher")!.click());
+    expect(mocks.flushPendingInput).toHaveBeenCalledOnce();
+    expect(mocks.manualOverride).toBeUndefined();
+    expect(mocks.savedTarget).toEqual(target);
+    expect(mocks.failoverOrder).toEqual(failoverOrder);
+    expect(screen.container.textContent).toContain("First-Party Dispatcher");
+    expect(screen.container.textContent).not.toContain("Manual thread override");
+    await act(async () => screen.sends()[0]!.click());
+    expect(mocks.storeRequest.mock.lastCall?.[2]).toHaveProperty("dispatcherSlotRequest", true);
+  });
+});
+
 describe("Dispatcher failure and selection", () => {
   function currentReceiptRun() {
     dispatcherReceiptFixture(routedTarget);
@@ -2388,11 +2560,13 @@ describe("Dispatcher failure and selection", () => {
     return { origin, run: origin.runs[0] as OrchestrationV2Run };
   }
 
-  it("shows a synced Mini with no phone connection and opens scoped pairing", () => {
+  it("shows a synced Mini with no phone connection and opens scoped pairing", async () => {
     const mini = EnvironmentId.make("mini");
     mocks.syncedOrder = [target.environmentId, mini];
     using screen = mountScreen();
-    screen.click("Change dispatcher, currently Dispatcher");
+    await act(async () =>
+      button(screen.container, "Change First-Party Dispatcher, currently Dispatcher")!.click(),
+    );
     act(() => button(screen.container, "Failover order")!.click());
     expect(screen.container.textContent).toContain("Not connected on this device");
     act(() => button(screen.container, "Connect mini")!.click());
@@ -2941,8 +3115,8 @@ describe("Dispatcher failure and selection", () => {
         orchestrator: true,
       }),
     );
-    act(() => button(screen.container, "Change dispatcher")!.click());
-    expect(button(screen.container, "New Dispatcher")).toBeDefined();
+    await act(async () => button(screen.container, "Change dispatcher")!.click());
+    expect(button(screen.container, "Start new Dispatcher thread")).toBeDefined();
     act(() => button(screen.container, "Close")!.click());
     expect(screen.container.textContent).toContain("Dispatcher failed");
     expect(mocks.recoveries).toEqual([originalFailure]);
@@ -3097,8 +3271,8 @@ describe("Dispatcher failure and selection", () => {
     mocks.recoveries = [originalFailure];
     mocks.savePreferences.mockResolvedValueOnce({ _tag: "Failure" });
     using screen = mountScreen();
-    act(() => button(screen.container, "Change dispatcher")!.click());
-    act(() => button(screen.container, "New Dispatcher")!.click());
+    await act(async () => button(screen.container, "Change dispatcher")!.click());
+    act(() => button(screen.container, "Start new Dispatcher thread")!.click());
     await act(async () => button(screen.container, "Create dispatcher")!.click());
     expect(mocks.savedTarget).toEqual(target);
     expect(mocks.create).toHaveBeenCalledExactlyOnceWith({
@@ -3125,8 +3299,8 @@ describe("Dispatcher failure and selection", () => {
     mocks.savedTarget = undefined;
     mocks.recoveries = [originalFailure];
     using screen = mountScreen();
-    act(() => button(screen.container, "Change dispatcher")!.click());
-    act(() => button(screen.container, "New Dispatcher")!.click());
+    await act(async () => button(screen.container, "Change dispatcher")!.click());
+    act(() => button(screen.container, "Start new Dispatcher thread")!.click());
     expect(mocks.assignDraft).not.toHaveBeenCalled();
     await act(async () => button(screen.container, "Create dispatcher")!.click());
     expect(mocks.savedTarget).toEqual(newTarget);
@@ -3184,8 +3358,8 @@ describe("Dispatcher failure and selection", () => {
     mocks.recoveries = [originalFailure];
     mocks.create.mockResolvedValueOnce({ _tag: "Failure" });
     using screen = mountScreen();
-    act(() => button(screen.container, "Change dispatcher")!.click());
-    act(() => button(screen.container, "New Dispatcher")!.click());
+    await act(async () => button(screen.container, "Change dispatcher")!.click());
+    act(() => button(screen.container, "Start new Dispatcher thread")!.click());
     await act(async () => button(screen.container, "Create dispatcher")!.click());
     expect(mocks.savedTarget).toEqual(target);
     expect(mocks.savePreferences).not.toHaveBeenCalled();
