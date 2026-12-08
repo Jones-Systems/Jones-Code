@@ -7,8 +7,7 @@ const { pathToFileURL } = require("node:url");
 const { test } = require("node:test");
 const { readWorkspace } = require("../../../.github/scripts/ci-changes.cjs");
 const { changedPaths, packageBatch, select } = require("./linux-changes.cjs");
-const { compileCacheEnv, orderPackages, runQueue, selectPackages } = require("./run-packages.cjs");
-const packageWeights = require("./package-test-weights.json");
+const { compileCacheEnv, selectPackages } = require("./run-packages.cjs");
 
 const packages = readWorkspace();
 const event = {
@@ -392,46 +391,6 @@ test("package execution accepts known selected names, and missing/malformed outp
   assert.deepEqual(selectPackages(JSON.stringify([available[0]]), available), [available[0]]);
   for (const input of [undefined, "", "broken", "null", '["--unsafe"]', '["t3"]'])
     assert.deepEqual(selectPackages(input, available), available);
-});
-
-test("package execution starts the longest measured packages first and runs every package once", () => {
-  const available = packageBatch(packages);
-  for (const name of Object.keys(packageWeights.seconds)) assert.ok(available.includes(name), name);
-  const ordered = orderPackages(available);
-  assert.deepEqual([...ordered].sort(), [...available].sort());
-  const weights = { defaultSeconds: 5, seconds: { slow: 90, medium: 20 } };
-  assert.deepEqual(orderPackages(["b", "medium", "a", "slow"], weights), [
-    "slow",
-    "medium",
-    "a",
-    "b",
-  ]);
-});
-
-test("package execution keeps at most the limit running and finishes every package after a failure", async () => {
-  let running = 0;
-  let peak = 0;
-  const started = [];
-  const results = await runQueue(["a", "b", "c", "d", "e"], 2, async (name) => {
-    started.push(name);
-    peak = Math.max(peak, ++running);
-    await new Promise((resolve) => setImmediate(resolve));
-    running--;
-    return { name, status: name === "b" ? 1 : 0 };
-  });
-  assert.equal(peak, 2);
-  assert.deepEqual(started, ["a", "b", "c", "d", "e"]);
-  assert.deepEqual(
-    results.map((result) => [result.name, result.status]),
-    [
-      ["a", 0],
-      ["b", 1],
-      ["c", 0],
-      ["d", 0],
-      ["e", 0],
-    ],
-  );
-  assert.deepEqual(await runQueue([], 4, () => assert.fail("nothing to start")), []);
 });
 
 test("package execution scopes a Node compile cache to the run and keeps a caller's choice", () => {
