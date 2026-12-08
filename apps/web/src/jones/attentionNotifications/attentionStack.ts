@@ -168,6 +168,13 @@ export function deriveAttentionEntries(input: {
   ];
 }
 
+function compareAttentionEntryPriority(left: AttentionEntry, right: AttentionEntry): number {
+  if (left.kind !== right.kind) return left.kind === "destructive" ? -1 : 1;
+  const leftAt = left.waitingSince ?? "";
+  const rightAt = right.waitingSince ?? "";
+  return leftAt === rightAt ? 0 : leftAt < rightAt ? -1 : 1;
+}
+
 /** Destructive holds first, then whoever has waited longest. Stable for equal waits. */
 export function orderAttentionEntries(
   entries: ReadonlyArray<AttentionEntry>,
@@ -175,10 +182,8 @@ export function orderAttentionEntries(
   return entries
     .map((entry, index) => ({ entry, index }))
     .toSorted((left, right) => {
-      if (left.entry.kind !== right.entry.kind) return left.entry.kind === "destructive" ? -1 : 1;
-      const leftAt = left.entry.waitingSince ?? "";
-      const rightAt = right.entry.waitingSince ?? "";
-      return leftAt === rightAt ? left.index - right.index : leftAt < rightAt ? -1 : 1;
+      const priority = compareAttentionEntryPriority(left.entry, right.entry);
+      return priority !== 0 ? priority : left.index - right.index;
     })
     .map(({ entry }) => entry);
 }
@@ -219,15 +224,31 @@ export function visibleAttentionEntries(
 }
 
 /**
- * Which entry a surface shows. Keeps the user's choice, or the card they are working in, while it
- * is still waiting; otherwise the first one. A new arrival never takes the card away from someone
- * who is typing: the choice only moves when its own entry leaves.
+ * Keeps the user's current entry while it is waiting so arrivals never steal focus. When it
+ * leaves, advances to the next newer entry; only when none remain does it fall back to the most
+ * recent prior entry (or the first entry when there is no known prior choice).
  */
 export function selectAttentionEntry(
   entries: ReadonlyArray<AttentionEntry>,
   preferredKey: string | null,
+  previousEntries: ReadonlyArray<AttentionEntry> = [],
 ): AttentionEntry | null {
-  return entries.find((entry) => entry.key === preferredKey) ?? entries[0] ?? null;
+  if (entries.length === 0) return null;
+  if (preferredKey === null) return entries[0] ?? null;
+  const current = entries.find((entry) => entry.key === preferredKey);
+  if (current !== undefined) return current;
+
+  const previousIndex = previousEntries.findIndex((entry) => entry.key === preferredKey);
+  if (previousIndex < 0) return entries[0] ?? null;
+  const previousEntry = previousEntries[previousIndex]!;
+  const previousIndexByKey = new Map(previousEntries.map((entry, index) => [entry.key, index]));
+
+  const nextNewer = entries.find((entry) => {
+    const oldIndex = previousIndexByKey.get(entry.key);
+    if (oldIndex !== undefined) return oldIndex > previousIndex;
+    return compareAttentionEntryPriority(entry, previousEntry) >= 0;
+  });
+  return nextNewer ?? entries.at(-1) ?? null;
 }
 
 export function attentionKeysOf(entries: ReadonlyArray<AttentionEntry>): ReadonlySet<string> {
