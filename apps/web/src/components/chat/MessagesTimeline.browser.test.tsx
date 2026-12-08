@@ -2696,6 +2696,24 @@ describe("MessagesTimeline scroll position", () => {
       scrollOffset: offset,
     });
   });
+
+  it("hides its vertical scrollbar while keeping overflowing content scrollable", async () => {
+    const props = baseProps();
+    await using _screen = await renderTimeline(tallEntries, {
+      ...props,
+      liveFollowEnabled: false,
+    });
+    const viewport = await waitForList(props);
+    expect(viewport.classList.contains("messages-timeline-scroll")).toBe(true);
+    expect(getComputedStyle(viewport).scrollbarWidth).toBe("none");
+    expect(viewport.offsetWidth).toBe(viewport.clientWidth);
+    expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
+
+    viewport.scrollTop = 0;
+    const before = viewport.scrollTop;
+    viewport.scrollTop = 240;
+    expect(viewport.scrollTop).toBeGreaterThan(before);
+  });
 });
 
 describe("MessagesTimeline send anchor", () => {

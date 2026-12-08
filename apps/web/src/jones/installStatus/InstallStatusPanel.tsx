@@ -954,7 +954,11 @@ function InstallStatusPlan({
       )}
       {page || !snapshot.collapsed ? (
         <div
-          className={page ? "space-y-3" : "min-h-0 overflow-y-auto overscroll-contain px-1 pb-1"}
+          className={
+            page
+              ? "space-y-3"
+              : "min-h-0 overflow-y-auto overscroll-contain px-1 pb-1 [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          }
           data-install-body
         >
           {page && !editing ? (
