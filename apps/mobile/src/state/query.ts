@@ -33,6 +33,27 @@ export function formatEnvironmentQueryError(
     : resolve(msg("The environment request failed."));
 }
 
+function environmentResultView<A, E>(
+  result: AsyncResult.AsyncResult<A, E>,
+  view: Pick<EnvironmentQueryView<A>, "successResult" | "isPending" | "refresh">,
+  resolve: MessageResolver,
+): EnvironmentQueryView<A> {
+  return {
+    data: AsyncResult.getOrElse(result, () => null),
+    successResult: view.successResult,
+    failure: result._tag === "Failure" ? Cause.squash(result.cause) : null,
+    error: result._tag === "Failure" ? formatEnvironmentQueryError(result.cause, resolve) : null,
+    isPending: view.isPending,
+    isSuccess: result._tag === "Success",
+    refresh: view.refresh,
+  };
+}
+
+/**
+ * For a request that settles: a unary query or a stream that completes (`completeWhen`).
+ * `isPending` follows `waiting`, so it also covers a refetch. Read an open subscription with
+ * `useEnvironmentSubscription` instead.
+ */
 export function useEnvironmentQuery<A, E>(
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
 ): EnvironmentQueryView<A> {
@@ -40,14 +61,37 @@ export function useEnvironmentQuery<A, E>(
   const result = useAtomValue(selectedAtom);
   const refresh = useAtomRefresh(selectedAtom);
   const resolve = useMessages();
-  return {
-    data: AsyncResult.getOrElse(result, () => null),
-    // Data may be structurally shared; only a settled success proves a new response.
-    successResult: result._tag === "Success" && !result.waiting ? result : null,
-    failure: result._tag === "Failure" ? Cause.squash(result.cause) : null,
-    error: result._tag === "Failure" ? formatEnvironmentQueryError(result.cause, resolve) : null,
-    isPending: atom !== null && result.waiting,
-    isSuccess: result._tag === "Success",
-    refresh,
-  };
+  return environmentResultView(
+    result,
+    {
+      // Data may be structurally shared; only a settled success proves a new response.
+      successResult: result._tag === "Success" && !result.waiting ? result : null,
+      isPending: atom !== null && result.waiting,
+      refresh,
+    },
+    resolve,
+  );
+}
+
+/**
+ * For an open subscription stream that never completes. Each value it emits arrives as a
+ * success that is still `waiting`, so `isPending` holds only until the first value or failure,
+ * and every emitted success counts as a new response.
+ */
+export function useEnvironmentSubscription<A, E>(
+  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
+): EnvironmentQueryView<A> {
+  const selectedAtom = atom ?? EMPTY_ASYNC_RESULT_ATOM;
+  const result = useAtomValue(selectedAtom);
+  const refresh = useAtomRefresh(selectedAtom);
+  const resolve = useMessages();
+  return environmentResultView(
+    result,
+    {
+      successResult: result._tag === "Success" ? result : null,
+      isPending: atom !== null && result._tag === "Initial",
+      refresh,
+    },
+    resolve,
+  );
 }

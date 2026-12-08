@@ -323,7 +323,7 @@ import {
 } from "../../state/entities";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { useThreadSelection } from "../../state/use-thread-selection";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { useLinkedEnvironments } from "../../state/peerLinks";
 import { serverEnvironment } from "../../state/server";
 import { useModelMentions } from "../../state/model-mentions";
@@ -1797,7 +1797,7 @@ function ThreadAutomationMessageRow(props: {
 }) {
   const gt = useGT();
   const navigation = useNavigation();
-  const tasks = useEnvironmentQuery(
+  const tasks = useEnvironmentSubscription(
     props.scheduledTaskId
       ? serverEnvironment.scheduledTasksLive({ environmentId: props.environmentId, input: {} })
       : null,

@@ -59,7 +59,7 @@ vi.mock(import("../../state/query"), async (original) => {
   };
   return {
     ...(await original()),
-    useEnvironmentQuery: ((atom: string) => ({
+    useEnvironmentSubscription: ((atom: string) => ({
       data: useSyncExternalStore(subscribe, () =>
         atom === "auth" ? setup.auth : setup.installation,
       ),

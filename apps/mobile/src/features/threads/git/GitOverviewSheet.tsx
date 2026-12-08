@@ -31,7 +31,7 @@ import { SheetPane } from "../../../components/ui/SheetPane";
 import { InspectorSheetContext } from "../../layout/workspace-inspector-sheet";
 import { AppText as Text } from "../../../components/ui/AppText";
 import { filesystemEnvironment } from "../../../state/filesystem";
-import { useEnvironmentQuery } from "../../../state/query";
+import { useEnvironmentQuery, useEnvironmentSubscription } from "../../../state/query";
 import {
   gitRepositoryRouteParams,
   gitRepositoryTargetFromRoute,
@@ -115,7 +115,7 @@ function GitOverviewSheetContent(props: GitOverviewSheetProps) {
   const gitActions = useSelectedThreadGitActions(repository);
   const { canWriteSourceControl, canChangeThreadBranch } = gitActions;
 
-  const gitStatus = useEnvironmentQuery(
+  const gitStatus = useEnvironmentSubscription(
     selectedThread !== null && selectedThreadCwd !== null
       ? vcsEnvironment.status({
           environmentId: selectedThread.environmentId,

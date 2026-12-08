@@ -81,7 +81,11 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { usePaginatedBranches, useThreadSearch } from "../../state/queries";
-import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
+import {
+  formatEnvironmentQueryError,
+  useEnvironmentQuery,
+  useEnvironmentSubscription,
+} from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { threadFamilies } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -426,7 +430,7 @@ export function ScheduledTasksSettings(target: {
       entry.connection.phase === "connected" &&
       entry.serverConfig !== null,
   );
-  const linkedTasksQuery = useEnvironmentQuery(
+  const linkedTasksQuery = useEnvironmentSubscription(
     target.taskId !== undefined && linkedEnvironmentId !== undefined && linkedEnvironmentConnected
       ? serverEnvironment.scheduledTasksLive({ environmentId: linkedEnvironmentId, input: {} })
       : null,
@@ -711,7 +715,7 @@ function ScheduledTaskEnvironmentSection({
   const { scope } = useSettingsScope();
   const connected =
     environment.connection.phase === "connected" && environment.serverConfig !== null;
-  const tasksQuery = useEnvironmentQuery(
+  const tasksQuery = useEnvironmentSubscription(
     connected
       ? serverEnvironment.scheduledTasksLive({
           environmentId: environment.environmentId,
@@ -1516,7 +1520,7 @@ function ScheduledTaskEditorForm({
     environment?.serverConfig?.environment.capabilities.scheduledTaskThreadModes === true;
   const connected =
     environment?.connection.phase === "connected" && environment.serverConfig !== null;
-  const tasksQuery = useEnvironmentQuery(
+  const tasksQuery = useEnvironmentSubscription(
     connected ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
     messages,
   );

@@ -94,9 +94,8 @@ vi.mock(import("~/state/presentation"), async (original) => {
     },
   };
 });
-vi.mock(import("~/state/query"), async (original) => ({
-  ...(await original()),
-  useEnvironmentQuery: (() => ({
+vi.mock(import("~/state/query"), async (original) => {
+  const read = (() => ({
     data: environmentQuery.data,
     dataUpdatedAt: 0,
     error: environmentQuery.error,
@@ -104,8 +103,9 @@ vi.mock(import("~/state/query"), async (original) => ({
     isPending: false,
     isSuccess: false,
     refresh: () => {},
-  })) as never,
-}));
+  })) as never;
+  return { ...(await original()), useEnvironmentQuery: read, useEnvironmentSubscription: read };
+});
 
 const stubbedAsset = vi.hoisted(() => ({ url: "", failed: false }));
 vi.mock(import("~/assets/assetUrls"), async (original) => {

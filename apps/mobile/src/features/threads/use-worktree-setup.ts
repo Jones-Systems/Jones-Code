@@ -4,7 +4,7 @@ import {
   type HeldWorktreeSetup,
 } from "@t3tools/client-runtime/worktree-setup";
 import { useState } from "react";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { vcsEnvironment } from "../../state/vcs";
 import { resolveWorktreeSetupSnapshot } from "./worktree-setup-state";
 
@@ -21,7 +21,7 @@ export function useWorktreeSetup(input: {
   const [held, setHeld] = useState<{ key: string; hold: HeldWorktreeSetup } | null>(null);
   const current = held?.key === key ? held.hold : null;
   const live = current?.snapshot ?? null;
-  const query = useEnvironmentQuery(
+  const query = useEnvironmentSubscription(
     input.environmentId &&
       input.threadId &&
       (input.preparing ||
