@@ -540,23 +540,25 @@ describe("t3_thread_organize placement", () => {
       }),
   );
 
-  it.effect("plain re-pin supplies a bottom key if an unpin commits after the projection read", () =>
-    Effect.gen(function* () {
-      const env = makeEnvironment(
-        [shell("anchor", { pinOrderKey: "g" }), shell("target", { pinOrderKey: "t" })],
-        "full-access",
-        { unpinBeforeDispatch: ThreadId.make("target") },
-      );
-      const result = yield* env.invoke({ action: "pin", threadId: "target" });
-      expect(result.isFailure).toBe(false);
-      expect(result.result).toEqual({ sequence: 1 });
-      expect(result.encodedResult).toEqual({ sequence: 1 });
-      expect(env.commands).toEqual([
-        { type: "thread.pin", commandId: expect.any(String), threadId: "target", orderKey: "x" },
-      ]);
-      expect(env.keyOf("target")).toBe("x");
-      expect(env.pinnedOrder()).toEqual(["anchor", "target"]);
-    }),
+  it.effect(
+    "plain re-pin supplies a bottom key if an unpin commits after the projection read",
+    () =>
+      Effect.gen(function* () {
+        const env = makeEnvironment(
+          [shell("anchor", { pinOrderKey: "g" }), shell("target", { pinOrderKey: "t" })],
+          "full-access",
+          { unpinBeforeDispatch: ThreadId.make("target") },
+        );
+        const result = yield* env.invoke({ action: "pin", threadId: "target" });
+        expect(result.isFailure).toBe(false);
+        expect(result.result).toEqual({ sequence: 1 });
+        expect(result.encodedResult).toEqual({ sequence: 1 });
+        expect(env.commands).toEqual([
+          { type: "thread.pin", commandId: expect.any(String), threadId: "target", orderKey: "x" },
+        ]);
+        expect(env.keyOf("target")).toBe("x");
+        expect(env.pinnedOrder()).toEqual(["anchor", "target"]);
+      }),
   );
 
   it.effect("plain pin still dispatches keyless when the index read fails", () =>
