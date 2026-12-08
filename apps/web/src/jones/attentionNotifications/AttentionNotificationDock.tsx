@@ -207,8 +207,9 @@ export function AttentionNotificationDock({
       {current === null ? null : minimized ? (
         <AttentionMinimizedBar
           entry={current}
-          waitingCount={entries.length}
+          additionalWaitingCount={Math.max(0, entries.length - 1)}
           onExpand={() => setMinimized(false)}
+          onOpenThread={() => onOpenThread(current)}
         />
       ) : (
         <AttentionCard
