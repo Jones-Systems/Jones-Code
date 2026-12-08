@@ -12,7 +12,12 @@ import {
 } from "../../sidebarProjectGrouping";
 import type { Project } from "../../types";
 import { legacyProjectCwdPreferenceKey } from "../../uiStateStore";
-import { groupPreferenceIds, mergeVisibleOrder, orderProjectGroups } from "./projectOrder";
+import {
+  groupPreferenceIds,
+  mergePinnedProjectOrder,
+  mergeVisibleOrder,
+  orderProjectGroups,
+} from "./projectOrder";
 
 function project(id: string, environment = "local", overrides: Partial<Project> = {}): Project {
   return {
@@ -187,5 +192,64 @@ describe("logical project presentation order", () => {
       "updated_at",
     );
     expect(names(pickableProjectGroups(result))).toEqual(["A", "B", "D", "C"]);
+  });
+
+  it.each(["manual", "updated_at", "created_at"] as const)(
+    "reorders grouped pinned projects in %s and retains unpinned, hidden and offline positions",
+    (sortOrder) => {
+      const pinnedAt = "2026-06-01T00:00:00Z";
+      const root = project("A");
+      const checkout = project("A-docs", "local", {
+        workspaceRoot: "/local/A/docs",
+        repositoryIdentity: root.repositoryIdentity,
+        pinnedAt,
+      });
+      const remoteCheckout = project("A-docs", "remote", {
+        workspaceRoot: "/remote/A/docs",
+        repositoryIdentity: { ...root.repositoryIdentity!, rootPath: "/remote/A" },
+        pinnedAt,
+      });
+      const items = groups(
+        [
+          root,
+          checkout,
+          remoteCheckout,
+          project("B", "local", { pinnedAt }),
+          project("C", "local", { archivedAt: pinnedAt }),
+        ],
+        "repository_path",
+      );
+      const byKey = new Map(items.map((group) => [group.projectKey, group]));
+      const rootKey = "github.com/example/A";
+      const groupedKey = `${rootKey}::docs`;
+      const otherKey = "github.com/example/B";
+      const hiddenKey = "github.com/example/C";
+      expect(byKey.get(groupedKey)?.memberProjects).toHaveLength(2);
+      const stored = mergePinnedProjectOrder(
+        ["local:/local/A/docs", rootKey, "remote:/remote/A/docs", hiddenKey, "offline", otherKey],
+        [otherKey, groupedKey],
+        byKey,
+      );
+      expect(stored).toEqual([otherKey, rootKey, hiddenKey, "offline", groupedKey]);
+      expect(
+        pickableProjectGroups(ordered(items, stored, sortOrder)).map((group) => group.projectKey),
+      ).toEqual([otherKey, groupedKey, rootKey]);
+    },
+  );
+
+  it("hides a group only after all members are hidden and restores it when one is unhidden", () => {
+    const archivedAt = "2026-06-01T00:00:00Z";
+    const local = project("A", "local", { archivedAt });
+    const remote = project("A", "remote", { archivedAt });
+    const hidden = groups([local, remote]);
+    expect(hidden[0]?.archived).toBe(true);
+    expect(pickableProjectGroups(hidden)).toEqual([]);
+    const visible = groups([local, { ...remote, archivedAt: null }]);
+    expect(visible[0]?.archived).toBe(false);
+    const [entry] = buildSidebarProjectPickerEntries({
+      groups: pickableProjectGroups(visible),
+      preferredProjectRef: null,
+    });
+    expect(entry?.targetProject.environmentId).toBe(remote.environmentId);
   });
 });

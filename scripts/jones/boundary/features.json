@@ -2687,6 +2687,7 @@
     {
       "id": "presentation-order",
       "tests": [
+        "apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx",
         "apps/web/src/jones/presentationOrder/SortableOrderList.browser.test.tsx",
         "apps/web/src/jones/presentationOrder/environmentOrder.test.ts",
         "apps/web/src/jones/presentationOrder/projectOrder.test.ts",
@@ -2694,7 +2695,7 @@
         "apps/web/src/components/Sidebar.logic.test.ts",
         "apps/web/src/hooks/useHandleNewThread.test.ts"
       ],
-      "scope": "Device-local project and environment ordering across connected environments. Jones owns ranking, migration-compatible keys, absent-item retention and sortable Settings \u2192 Jones Code controls. Shared hooks route sidebar, palette, draft and Run on lists through the same order without changing target environment defaults. uiStateStore persistence and restore-default wiring remain accepted shared edits; store tests require the upstream persistence harness."
+      "scope": "Device-local project and environment ordering across connected environments. Jones owns ranking, migration-compatible keys, absent-item retention and sortable Settings \u2192 Jones Code controls. Sidebar and the draft hero share picker organization controls, while preserving their respective selection behavior. Their browser integration and fake project shell update use the existing app harness. Shared hooks route sidebar, palette, draft and Run on lists through the same order without changing target environment defaults. uiStateStore persistence and restore-default wiring remain accepted shared edits; store tests require the upstream persistence harness."
     },
     {
       "id": "pr-lookup-git-state",

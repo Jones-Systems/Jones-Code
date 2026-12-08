@@ -95,3 +95,17 @@ export function mergeVisibleOrder(
   result.push(...visibleKeys.slice(index));
   return [...new Set(result)];
 }
+
+/** A pinned reorder can replace legacy aliases, but must preserve other groups' exact keys. */
+export function mergePinnedProjectOrder(
+  stored: readonly string[],
+  pinnedKeys: readonly string[],
+  groupsByKey: ReadonlyMap<string, SidebarProjectSnapshot>,
+): string[] {
+  return mergeVisibleOrder(stored, pinnedKeys, (key) => {
+    const group = groupsByKey.get(key);
+    return group
+      ? groupPreferenceIds(group).filter((id) => id === key || !groupsByKey.has(id))
+      : [key];
+  });
+}

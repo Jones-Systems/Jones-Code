@@ -720,7 +720,9 @@ export function installFakeEnvironment(
   options?: {
     readonly acceptCommands?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
-    readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
+    readonly extraProjects?: ReadonlyArray<
+      Pick<OrchestrationProjectShell, "id" | "title" | "pinnedAt" | "archivedAt">
+    >;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
@@ -895,6 +897,22 @@ export async function emitThreadEvent(
       event: { ...event, id: EventId.make(`event-${sequence}`), threadId, occurredAt: AT },
     } as OrchestrationV2ThreadStreamItem),
   );
+}
+
+/** Updates a fixture project and delivers the same shell event as a server mutation. */
+export async function updateFakeProject(
+  id: ProjectId,
+  fields: Pick<OrchestrationProjectShell, "pinnedAt" | "archivedAt">,
+): Promise<OrchestrationProjectShell> {
+  const previous = projects.find((candidate) => candidate.id === id);
+  if (!previous) throw new Error(`Unknown synthetic project ${id}`);
+  const updated = { ...previous, ...fields };
+  projects = projects.map((candidate) => (candidate.id === id ? updated : candidate));
+  const event = { kind: "project.updated", sequence: ++sequence, project: updated } as const;
+  for (const queue of shellSubscribers) {
+    await Effect.runPromise(Queue.offer(queue, event));
+  }
+  return updated;
 }
 
 export function runningRun(
