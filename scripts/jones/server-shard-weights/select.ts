@@ -16,7 +16,8 @@ import {
 export const WORKFLOW_PATH = ".github/workflows/ci.yml";
 export const SOURCE_BRANCH = "main";
 export const DEFAULT_SHARD_COUNT = 8;
-const ALLOWED_SHARD_COUNTS = [6, 7, 8, 9];
+// fileParallelism stays false at every count: each shard is one runner running files serially.
+const ALLOWED_SHARD_COUNTS = [6, 7, 8, 9, 10, 12, 14, 16];
 /** How many of the newest successful main pushes to look through. */
 export const MAX_SOURCE_RUNS = 20;
 const CANONICAL_REPOSITORY = "Jones-Systems/Jones-Code";

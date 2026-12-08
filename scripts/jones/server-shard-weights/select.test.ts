@@ -726,11 +726,15 @@ describe("parseShardCount", () => {
     ["7", 7],
     ["8", 8],
     ["9", 9],
+    ["10", 10],
+    ["12", 12],
+    ["14", 14],
+    ["16", 16],
   ])("reads %s as %i shards", (input, count) => {
     expect(parseShardCount(input)).toBe(count);
   });
 
-  it.each(["1", "5", "10", "six"])("rejects %s", (input) => {
+  it.each(["1", "5", "11", "13", "15", "17", "64", "8.5", "six"])("rejects %s", (input) => {
     expect(() => parseShardCount(input)).toThrow();
   });
 });
