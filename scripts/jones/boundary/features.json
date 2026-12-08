@@ -3552,6 +3552,7 @@
         "apps/web/src/jones/installStatus/finishPlan.test.ts",
         "apps/web/src/jones/installStatus/presentation.test.ts",
         "packages/client-runtime/src/jones/installPlan/progress.test.ts",
+        "packages/client-runtime/src/jones/installPlan/stages.test.ts",
         "packages/client-runtime/src/jones/installPlan/statusPoll.test.ts",
         "apps/server/src/jones/updates/installCloseoutCli.test.ts"
       ],

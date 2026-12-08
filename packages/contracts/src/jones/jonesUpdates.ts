@@ -92,6 +92,11 @@ export const JonesUpdateCapability = Schema.Struct({
   operationReceipts: Schema.optionalKey(Schema.Literal(1)),
   recoveryPolicy: Schema.optionalKey(Schema.Literal(1)),
   abandonStage: Schema.optionalKey(Schema.Literal(1)),
+  /**
+   * The host keeps a bounded history of finished download and install records and serves it as
+   * `progressHistory`. Absent means an older host, which records only the latest operation.
+   */
+  progressHistory: Schema.optionalKey(Schema.Literal(1)),
   reason: Schema.optionalKey(
     Schema.Literals([
       "bootstrap-required",
@@ -234,6 +239,13 @@ export const JonesUpdateState = Schema.Struct({
   policy: Schema.optionalKey(JonesUpdatePolicy),
   /** Structured download or install steps. Older hosts omit it; older clients ignore it. */
   progress: Schema.optionalKey(JonesUpdateProgress),
+  /**
+   * Earlier finished records, newest first, for operations other than `progress`. Older hosts
+   * omit it; older clients ignore it. Each entry keeps the strict `schema: 1` shape.
+   */
+  progressHistory: Schema.optionalKey(
+    Schema.Array(JonesUpdateProgress).check(Schema.isMaxLength(4)),
+  ),
   lastCheck: Schema.optionalKey(JonesUpdateLastCheck),
   /** The staged build's source or tree is the one already running; installing it changes nothing. */
   stagedAlreadyRunning: Schema.optionalKey(Schema.Literal(true)),

@@ -2000,6 +2000,113 @@ describe("Install status step progress", () => {
   });
 });
 
+describe("Install status stage timeline", () => {
+  const stageTab = (detail: Element, key: string) =>
+    detail.querySelector<HTMLElement>(`[role="tab"][data-stage-chip="${key}"]`)!;
+
+  it("switches stage chips by click and arrow keys, and names the stages a device skipped", async () => {
+    await using world = await setup();
+    const { screen, fixture } = world;
+    await act(() => fixture.showcaseStepProgress());
+    await click(screen, "VPS update details");
+    const detail = screen.container.querySelector<HTMLElement>('[aria-label="VPS update status"]')!;
+    expect(detail.querySelector('[role="tablist"]')?.getAttribute("aria-label")).toBe(
+      "Update stages",
+    );
+    expect(detail.querySelectorAll('[role="tab"]')).toHaveLength(3);
+    // The running stage is selected, and only its steps show.
+    expect(stageTab(detail, "install").getAttribute("aria-selected")).toBe("true");
+    expect(stageTab(detail, "install").dataset.stageStatus).toBe("active");
+    expect(stageTab(detail, "install").querySelector("[data-elapsed]")).not.toBeNull();
+    expect(stageTab(detail, "setup").dataset.stageStatus).toBe("skipped");
+    expect(stageTab(detail, "download").dataset.stageStatus).toBe("skipped");
+    expect(detail.querySelectorAll("[data-step-status]")).toHaveLength(7);
+
+    stageTab(detail, "install").focus();
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect
+      .poll(() => stageTab(detail, "download").getAttribute("aria-selected"))
+      .toBe("true");
+    expect(document.activeElement).toBe(stageTab(detail, "download"));
+    expect(detail.querySelector('[role="tabpanel"]')?.textContent).toBe("Already staged");
+    expect(detail.querySelectorAll("[data-step-status]")).toHaveLength(0);
+    await userEvent.keyboard("{ArrowLeft}");
+    await expect.poll(() => stageTab(detail, "setup").getAttribute("aria-selected")).toBe("true");
+    expect(detail.querySelector('[role="tabpanel"]')?.textContent).toBe("Not needed");
+    await userEvent.keyboard("{End}");
+    await expect.poll(() => stageTab(detail, "install").getAttribute("aria-selected")).toBe("true");
+    expect(detail.querySelectorAll("[data-step-status]")).toHaveLength(7);
+    await userEvent.click(stageTab(detail, "download"));
+    expect(detail.querySelector('[role="tabpanel"]')?.textContent).toBe("Already staged");
+  });
+
+  it("derives setup from the plan while the host has yet to confirm it", async () => {
+    await using world = await setup();
+    const { screen, fixture, controller, services } = world;
+    await act(() => fixture.showcaseStepProgress());
+    controller.close();
+    const current = fixture.snapshot().current!;
+    const vps = current.devices.find((device) => device.label === "VPS")!;
+    const directiveId = "35000000-0000-4000-8000-0000000000aa";
+    const at = (offsetMs: number) => new Date(services.now() + offsetMs).toISOString();
+    await act(() => {
+      fixture.store.update({
+        native: {
+          ...fixture.snapshot(),
+          current: {
+            ...current,
+            devices: current.devices.map((device) =>
+              device.environmentId !== vps.environmentId
+                ? device
+                : {
+                    ...device,
+                    route: "follower-operations" as const,
+                    operations: [
+                      {
+                        step: "directive" as const,
+                        operationId: directiveId,
+                        lease: {
+                          claimant: "window:a",
+                          reservedAt: at(-30_000),
+                          leaseUntil: at(300_000),
+                        },
+                        request: {
+                          kind: "plan-directive" as const,
+                          input: {
+                            environmentId: vps.environmentId,
+                            enrollmentId: "35000000-0000-4000-8000-0000000000bb",
+                            directiveId,
+                            expectedDirectiveId: null,
+                            repository: current.target.repository,
+                            targetSource: current.target.sourceSha,
+                            targetTree: current.target.sourceTree,
+                          },
+                        },
+                      },
+                    ],
+                  },
+            ),
+          },
+        },
+      });
+    });
+    await click(screen, "VPS update details");
+    const detail = screen.container.querySelector<HTMLElement>('[aria-label="VPS update status"]')!;
+    expect(stageTab(detail, "setup").getAttribute("aria-selected")).toBe("true");
+    const steps = [...detail.querySelectorAll<HTMLElement>("[data-step-status]")];
+    expect(steps.map((step) => step.dataset.stepStatus)).toEqual(["done", "current", "pending"]);
+    expect(steps.map((step) => step.querySelector("span + span")?.textContent)).toEqual([
+      "Setup sent to VPS",
+      "Waiting for VPS to confirm",
+      "Host applies setup",
+    ]);
+    expect(steps[1]!.querySelector("[data-elapsed]")).not.toBeNull();
+    expect(detail.querySelector("[data-setup-wait]")?.textContent).toMatch(
+      /^Last heard \d+s ago · Request expires in \d+:\d{2}$/,
+    );
+  });
+});
+
 /** The sidebar panel beside a main area that shows the full page on its route. */
 function RoutedInstallStatus({ store }: { readonly store: InstallStatusStore }) {
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -2079,6 +2186,39 @@ describe("Install status full page", () => {
       await expect
         .element(screen.getByRole("button", { name: "Open Install status full view" }))
         .toBeVisible();
+    } finally {
+      stopTracking();
+    }
+  });
+
+  it("lists every started stage expanded with its operation ID in technical details", async () => {
+    await using world = await setup({
+      route: "/environment-1/thread-1",
+      ui: (store) => <RoutedInstallStatus store={store} />,
+    });
+    const { screen, fixture } = world;
+    const stopTracking = startMainAppLocationTracking(screen.router!);
+    try {
+      await act(() => fixture.showcaseStepProgress());
+      await screen.getByRole("button", { name: "Open Install status full view" }).click();
+      await expect.poll(() => screen.router!.state.location.pathname).toBe(INSTALL_STATUS_PATH);
+      await click(screen, "VPS update details");
+      const pageView = screen.container.querySelector("[data-install-status-page]")!;
+      expect(pageView.querySelectorAll('[role="tablist"]')).toHaveLength(0);
+      const install = pageView.querySelector<HTMLElement>('[data-stage-section="install"]')!;
+      expect(install.querySelectorAll("[data-step-status]")).toHaveLength(7);
+      expect(install.dataset.stageStatus).toBe("active");
+      // Stages the device never needed fold into one muted line instead of empty sections.
+      expect(pageView.querySelectorAll("[data-stage-section]")).toHaveLength(1);
+      expect(pageView.querySelector("[data-stage-folded]")?.textContent).toBe(
+        "Setup not needed · Download already staged",
+      );
+      const operationId = fixture
+        .snapshot()
+        .current!.devices.find((device) => device.label === "VPS")!.operations[0]!.operationId;
+      expect(await technicalDetails(screen, "Technical details for VPS Install stage")).toContain(
+        operationId,
+      );
     } finally {
       stopTracking();
     }

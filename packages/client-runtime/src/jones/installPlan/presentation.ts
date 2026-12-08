@@ -1,3 +1,4 @@
+import type { M } from "gt-i18n";
 import type { EnvironmentId } from "@t3tools/contracts";
 import type {
   JonesInstallPlan,
@@ -29,6 +30,7 @@ import {
   type InstallPlanDeviceState,
 } from "./model.ts";
 import { installProgressView, progressForOperation, type InstallProgressView } from "./progress.ts";
+import { deviceStageTimeline } from "./stages.ts";
 
 const copy: Record<InstallPlanDeviceState, string> = {
   removed: "Removed · never started",
@@ -154,6 +156,8 @@ export function installPlanPresentation(
     readonly laptop?: JonesUpdateObservation;
     /** The plan is a local preview with no ledger, so any host progress is shown. */
     readonly planless?: boolean;
+    /** Resolves stage copy; defaults to the English source text. */
+    readonly resolve?: M;
   },
 ) {
   const planless = options.planless === true;
@@ -366,6 +370,12 @@ export function installPlanPresentation(
       activeWork:
         sourceHeadline || launcherOutcomeUnconfirmed ? undefined : activeWork(phase, progress),
       ...(progress === undefined ? {} : { progress }),
+      /** Setup, Download and Install, each with the steps the host or plan can still show. */
+      stages: deviceStageTimeline(device, hostState, observed?.observation.heardAt, {
+        now: options.now,
+        targetSource: plan.target.sourceSha,
+        ...(options.resolve === undefined ? {} : { resolve: options.resolve }),
+      }),
       ...(latest === undefined ? {} : { operationId: latest.operationId }),
       actions: {
         remove:
