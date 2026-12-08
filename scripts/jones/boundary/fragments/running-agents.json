@@ -2,18 +2,45 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "running-agents",
   "jonesOwnedPaths": [
+    "apps/desktop/src/jones/jarvis/",
     "apps/web/src/jones/runningAgents/RunningAgentsPill.browser.test.tsx",
     "apps/web/src/jones/runningAgents/RunningAgentsPill.tsx",
+    "apps/web/src/jones/runningAgents/jarvisStatus.ts",
     "apps/web/src/jones/runningAgents/model.test.ts",
     "apps/web/src/jones/runningAgents/model.ts",
+    "apps/web/src/jones/runningAgents/runningAgentsPill.css",
     "apps/web/src/jones/runningAgents/state.ts"
   ],
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/desktop/src/app/DesktopApp.test.ts",
+      "to": "apps/desktop/src/jones/jarvis/DesktopJarvisStatusService.ts"
+    },
+    {
+      "from": "apps/desktop/src/ipc/DesktopIpcHandlers.ts",
+      "to": "apps/desktop/src/jones/jarvis/index.ts"
+    },
+    {
+      "from": "apps/desktop/src/main.ts",
+      "to": "apps/desktop/src/jones/jarvis/DesktopJarvisStatusService.ts"
+    },
+    {
+      "from": "apps/desktop/src/preload.ts",
+      "to": "apps/desktop/src/jones/jarvis/preloadBridge.ts"
+    },
+    {
       "from": "apps/web/src/components/sidebar/SidebarChrome.tsx",
       "to": "apps/web/src/jones/runningAgents/RunningAgentsPill.tsx"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/jarvisStatus.ts"
+    },
+    {
+      "from": "packages/contracts/src/ipc.ts",
+      "to": "packages/contracts/src/jones/jarvisStatus.ts"
     }
   ]
 }

@@ -10,6 +10,7 @@ import {
   sidebarAppearancePresetName,
   type SidebarAppearance,
 } from "./model";
+import { RunningAgentsPillAppearanceControls } from "./RunningAgentsPillAppearanceControls";
 import { StatusPillAppearanceControls } from "./StatusPillAppearanceControls";
 import { ThreadTitleBrightnessSlider } from "./ThreadTitleBrightnessSlider";
 import { useSidebarAppearanceHostContext } from "./useSidebarAppearanceHost";
@@ -176,6 +177,18 @@ export function SidebarAppearanceControls() {
           onPatch={boardControls.patch}
           variant="compact"
           idPrefix="sidebar-panel"
+        />
+      </section>
+      <section className="space-y-3">
+        <h3 className="text-sm font-medium">
+          <T>Agents pill &amp; Jarvis status</T>
+        </h3>
+        <RunningAgentsPillAppearanceControls
+          appearance={boardControls.appearance}
+          onSet={boardControls.set}
+          onPatch={boardControls.patch}
+          variant="compact"
+          idPrefix="sidebar-panel-agents"
         />
       </section>
       <section className="space-y-3">
