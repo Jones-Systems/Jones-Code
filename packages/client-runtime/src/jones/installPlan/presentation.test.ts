@@ -167,6 +167,63 @@ it("shows post-gate scheduling evidence and keeps unconfirmed setup visible afte
     });
 });
 
+it("gives each row its update stages, with setup derived from the plan while unconfirmed", () => {
+  const { host, opened, state, row } = rollout();
+  const directiveId = "22222222-2222-4222-8222-222222222222";
+  const enrollmentId = "33333333-3333-4333-8333-333333333333";
+  const heardAt = Date.parse(now) - 5_000;
+  const waiting: JonesInstallPlan = {
+    ...opened,
+    devices: [
+      {
+        ...opened.devices[0]!,
+        route: "follower-operations",
+        enrollmentId,
+        operations: [
+          {
+            step: "directive",
+            operationId: directiveId,
+            lease: {
+              claimant: "window:a",
+              reservedAt: "2026-10-27T04:59:00Z",
+              leaseUntil: "2026-10-27T05:09:00Z",
+            },
+            request: {
+              kind: "plan-directive",
+              input: {
+                environmentId: host,
+                enrollmentId,
+                directiveId,
+                expectedDirectiveId: null,
+                repository: opened.target.repository,
+                targetSource: source,
+                targetTree: tree,
+              },
+            },
+          },
+        ],
+      },
+    ],
+  };
+  const stages = row(waiting, {
+    observation: { freshness: "fresh", state, heardAt },
+    canOperate: true,
+    fleetStatus: null,
+  }).stages;
+  expect(stages.defaultStage).toBe("setup");
+  expect(stages.stages.map(({ key, status }) => [key, status])).toEqual([
+    ["setup", "active"],
+    ["download", "pending"],
+    ["install", "pending"],
+  ]);
+  expect(stages.stages[0]?.setupWait).toMatchObject({ label: "Mini", lastHeardAt: heardAt });
+  expect(row(opened).stages.stages.map(({ status }) => status)).toEqual([
+    "skipped",
+    "pending",
+    "pending",
+  ]);
+});
+
 it("keeps recorded running-source proof beside an exact late launcher receipt in history", () => {
   const { host, opened, row, state } = rollout();
   const operationId = "22222222-2222-4222-8222-222222222222";

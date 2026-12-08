@@ -36,7 +36,7 @@ import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { Atom } from "effect/reactivity";
 import { HttpClientError, type HttpClient } from "effect/http";
 import { EnvironmentRegistry } from "../../connection/registry.ts";
 import { EnvironmentSupervisor } from "../../connection/supervisor.ts";
@@ -51,8 +51,11 @@ import {
   createEnvironmentCommand,
   isAtomCommandInterrupted,
   type AtomCommandResult,
-  createEnvironmentSubscriptionAtomFamily,
 } from "../../state/runtime.ts";
+import {
+  createLiveEnvironmentSubscriptionAtomFamily,
+  latestLiveSubscriptionValue,
+} from "../liveSubscription.ts";
 
 export class JonesUpdateDisconnectedError extends Schema.TaggedError<JonesUpdateDisconnectedError>()(
   "JonesUpdateDisconnectedError",
@@ -423,7 +426,7 @@ export function createJonesUpdateAtoms<R, E>(
     kickWaiters.delete(environmentId);
     for (const wake of waiters ?? []) wake();
   };
-  const subscription = createEnvironmentSubscriptionAtomFamily(runtime, {
+  const subscription = createLiveEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment:jones-updates",
     subscribe: ({ environmentId }: { readonly environmentId: EnvironmentId }) =>
       Stream.unwrap(
@@ -441,8 +444,10 @@ export function createJonesUpdateAtoms<R, E>(
   });
   const observation = Atom.family((environmentId: import("@t3tools/contracts").EnvironmentId) =>
     Atom.make((get): JonesUpdateObservation =>
+      // The status stream stays open, so the latest delivered observation is current; after a
+      // failure the last one it delivered stands, as before.
       Option.getOrElse(
-        AsyncResult.value(get(subscription({ environmentId, input: { environmentId } }))),
+        latestLiveSubscriptionValue(get(subscription({ environmentId, input: { environmentId } }))),
         () => ({ state: null, freshness: "loading" }) as const,
       ),
     ),

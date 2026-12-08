@@ -1,6 +1,5 @@
 import type { DispatcherFailoverOrder, DispatcherSlotState } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { AsyncResult } from "effect/reactivity";
 
 /**
  * Missing peers never invalidate the local cache. Choose a stable winner among concurrent
@@ -185,17 +184,29 @@ export interface DispatcherSlotObservation {
 }
 
 /**
- * The slot subscription is an open stream, so each live value arrives as a success that is
- * still `waiting` while the connection stays up. Use every emitted value; only the absence
- * of one is pending.
+ * A slot subscription's state: structurally the `LiveSubscriptionState` of
+ * `@t3tools/client-runtime/jones/live-subscription`, which shared code cannot import.
+ */
+export type DispatcherSlotSubscription =
+  | { readonly status: "connecting" }
+  | { readonly status: "live"; readonly value: DispatcherSlotState }
+  | { readonly status: "failed"; readonly retrying: boolean };
+
+/**
+ * The slot subscription is an open stream: every delivered value is live while the
+ * connection stays up. Only the absence of a value is pending, and a failure that is not
+ * retrying is reported apart from loading.
  */
 export function observeDispatcherSlot(
-  state: AsyncResult.AsyncResult<DispatcherSlotState, unknown> | undefined,
+  state: DispatcherSlotSubscription | undefined,
 ): DispatcherSlotObservation {
   if (state === undefined) return { slot: undefined, pending: false, failed: false };
-  if (AsyncResult.isSuccess(state)) return { slot: state.value, pending: false, failed: false };
-  if (AsyncResult.isFailure(state)) {
-    return { slot: undefined, pending: state.waiting, failed: !state.waiting };
+  switch (state.status) {
+    case "live":
+      return { slot: state.value, pending: false, failed: false };
+    case "failed":
+      return { slot: undefined, pending: state.retrying, failed: !state.retrying };
+    case "connecting":
+      return { slot: undefined, pending: true, failed: false };
   }
-  return { slot: undefined, pending: true, failed: false };
 }

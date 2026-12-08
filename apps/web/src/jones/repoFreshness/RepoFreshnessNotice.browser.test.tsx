@@ -1,7 +1,8 @@
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import type { RepoFreshnessProjectHealth } from "@t3tools/contracts/jones/repoFreshness";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import type { LiveSubscriptionState } from "@t3tools/client-runtime/jones/live-subscription";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -76,9 +77,9 @@ it("stacks qualifying projects by staleness duration, excludes non-default branc
   const storageKey = "t3code:repo-freshness-dismissals:v1";
   localStorage.removeItem(storageKey);
   const registry = AtomRegistry.make();
-  const replay = Atom.make<AsyncResult.AsyncResult<ReadonlyArray<RepoFreshnessProjectHealth>>>(
-    AsyncResult.initial(),
-  );
+  const replay = Atom.make<
+    LiveSubscriptionState<ReadonlyArray<RepoFreshnessProjectHealth>, unknown>
+  >({ status: "connecting" });
   fixture.health.mockReturnValue(replay);
   fixture.environments = [
     {
@@ -98,7 +99,7 @@ it("stacks qualifying projects by staleness duration, excludes non-default branc
     blocker: "empty_index_or_no_checkout",
   });
   const publish = (...rows: ReadonlyArray<RepoFreshnessProjectHealth>) =>
-    act(() => registry.set(replay, AsyncResult.success(rows)));
+    act(() => registry.set(replay, { status: "live", value: rows }));
 
   await using _screen = await render(
     <RegistryContext.Provider value={registry}>

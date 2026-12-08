@@ -7,11 +7,11 @@ import {
   supportsRepoFreshnessHealth,
   type RepoFreshnessIncident,
 } from "@t3tools/client-runtime/jones/repo-freshness";
+import { latestLiveSubscriptionValue } from "@t3tools/client-runtime/jones/live-subscription";
 import { AuthOrchestrationReadScope, AuthSourceControlWriteScope } from "@t3tools/contracts";
 import { RepoFreshnessBlocker } from "@t3tools/contracts/jones/repoFreshness";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { AsyncResult } from "effect/reactivity";
 import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ChevronRightIcon, GitBranchIcon } from "lucide-react";
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
@@ -197,7 +197,7 @@ export function RepoFreshnessNotice() {
     targets.flatMap((environment, index) => {
       const result = health[index];
       const rows =
-        result === undefined ? [] : Option.getOrElse(AsyncResult.value(result), () => []);
+        result === undefined ? [] : Option.getOrElse(latestLiveSubscriptionValue(result), () => []);
       return rows.map((row) => ({
         ...row,
         environmentId: environment.environmentId,

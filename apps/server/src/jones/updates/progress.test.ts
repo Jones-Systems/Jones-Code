@@ -9,9 +9,14 @@ import { ServiceLauncherClientError } from "../../cloud/serviceLauncherClient.ts
 import type { JonesActionsCandidate } from "@t3tools/shared/jones/jonesActions";
 import { JonesUpdater, type JonesUpdaterHost } from "./JonesUpdater.ts";
 import {
+  archiveProgress,
+  completeProgress,
+  createProgressHistory,
   createProgressRecorder,
   publishJonesUpdateProgress,
+  publishJonesUpdateProgressHistory,
   readJonesUpdateProgress,
+  readJonesUpdateProgressHistory,
   reconcileProgressAtStartup,
   startProgress,
   advanceProgress,
@@ -472,5 +477,233 @@ describe("durable progress record", () => {
     await f.updater.stageExact(candidate.source);
     await recorder.flushed();
     expect(f.updater.snapshot()).toMatchObject({ phase: "staged", progress: { phase: "done" } });
+  });
+});
+
+describe("bounded progress history", () => {
+  const at = "2026-11-10T00:00:00.000Z";
+  const done = "2026-11-10T00:01:00.000Z";
+  const finished = (kind: "download" | "install", operationId: string) =>
+    completeProgress(startProgress(kind, at, { operationId }), done)!;
+  /** A finished record near the 4 KiB per-record bound. */
+  const wide = (operationId: string) => {
+    const record = finished("install", operationId);
+    return {
+      ...record,
+      steps: (record.steps ?? []).map((step) => ({
+        ...step,
+        label: "l".repeat(80),
+        startedAt: "s".repeat(240),
+        endedAt: "e".repeat(240),
+      })),
+    };
+  };
+  const withBase = async (body: (baseDir: string) => Promise<void>) => {
+    const baseDir = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-progress-hist-"));
+    try {
+      await body(baseDir);
+    } finally {
+      await NodeFSP.rm(baseDir, { recursive: true, force: true });
+    }
+  };
+  const historyFile = (baseDir: string) =>
+    NodePath.join(baseDir, "runtime", "jones-update-progress-history.json");
+  const ids = (entries: ReadonlyArray<{ readonly operationId?: string }>) =>
+    entries.map((entry) => entry.operationId);
+
+  it("archives a finished record, then keeps it after a different operation starts", () =>
+    withBase(async (baseDir) => {
+      const history = createProgressHistory(baseDir);
+      const recorder = createProgressRecorder(baseDir, publishJonesUpdateProgress, history);
+      const download = startProgress("download", at, { operationId: "d-1" });
+      recorder.persist({ progress: download });
+      expect(history.entries()).toEqual([]);
+      recorder.persist({ progress: completeProgress(download, done)! });
+      expect(ids(history.entries())).toEqual(["d-1"]);
+      recorder.persist({ progress: startProgress("install", done, { operationId: "i-1" }) });
+      await recorder.flushed();
+      expect(ids(history.entries())).toEqual(["d-1"]);
+      expect(history.entries()[0]).toMatchObject({ kind: "download", phase: "done" });
+      expect(ids(await readJonesUpdateProgressHistory(baseDir))).toEqual(["d-1"]);
+      // The record file keeps its original single-record shape for older readers.
+      expect(await readJonesUpdateProgress(baseDir)).toMatchObject({ operationId: "i-1" });
+    }));
+
+  it("archives a record that a different operation replaces before it finished", () =>
+    withBase(async (baseDir) => {
+      const history = createProgressHistory(baseDir);
+      const recorder = createProgressRecorder(baseDir, publishJonesUpdateProgress, history);
+      recorder.persist({ progress: startProgress("download", at, { operationId: "d-1" }) });
+      recorder.persist({ progress: startProgress("download", done, { operationId: "d-2" }) });
+      await recorder.flushed();
+      expect(history.entries()).toHaveLength(1);
+      expect(history.entries()[0]).toMatchObject({
+        operationId: "d-1",
+        phase: "failed",
+        error: { code: "interrupted" },
+      });
+    }));
+
+  it("never keeps a record without an operation id", () => {
+    expect(archiveProgress([], completeProgress(startProgress("download", at), done))).toEqual([]);
+  });
+
+  it("keeps the newest four, deduplicated by operation with the newer snapshot winning", () => {
+    let history: ReturnType<typeof archiveProgress> = [];
+    for (const id of ["a", "b", "c", "d", "e"])
+      history = archiveProgress(history, finished("download", id));
+    expect(ids(history)).toEqual(["e", "d", "c", "b"]);
+    const failed = failedCopy("c");
+    history = archiveProgress(history, failed);
+    expect(ids(history)).toEqual(["c", "e", "d", "b"]);
+    expect(history[0]).toMatchObject({ phase: "failed" });
+  });
+
+  function failedCopy(operationId: string) {
+    const record = startProgress("install", at, { operationId });
+    return { ...record, phase: "failed" as const, error: { code: "install-failed", message: "x" } };
+  }
+
+  it("holds the file to 12 KiB by dropping the oldest entries first", () =>
+    withBase(async (baseDir) => {
+      let history: ReturnType<typeof archiveProgress> = [];
+      for (const id of ["o1", "o2", "o3", "o4"]) history = archiveProgress(history, wide(id));
+      // Each wide record is near 4 KiB, so only the newest two fit beside the wrapper.
+      expect(ids(history)).toEqual(["o4", "o3"]);
+      expect(
+        new TextEncoder().encode(JSON.stringify({ schema: 1, entries: history })).length,
+      ).toBeLessThanOrEqual(12 * 1024);
+      await publishJonesUpdateProgressHistory(baseDir, history);
+      expect((await NodeFSP.stat(historyFile(baseDir))).size).toBeLessThanOrEqual(12 * 1024);
+      expect(ids(await readJonesUpdateProgressHistory(baseDir))).toEqual(["o4", "o3"]);
+      // Step detail of a record over its own 4 KiB bound is dropped rather than the record.
+      const oversized = {
+        ...wide("big"),
+        steps: [{ key: "x", label: "l", startedAt: "s".repeat(5000) }],
+      };
+      expect(archiveProgress([], oversized)[0]?.steps).toBeUndefined();
+    }));
+
+  it("reads an owner-only file entry by entry and skips what does not decode", () =>
+    withBase(async (baseDir) => {
+      const good = finished("download", "good");
+      await publishJonesUpdateProgressHistory(baseDir, [good]);
+      const target = historyFile(baseDir);
+      const body = {
+        schema: 1,
+        entries: [{ schema: 1, kind: "nonsense" }, finished("install", "ok"), 7, null, good],
+      };
+      await NodeFSP.writeFile(target, JSON.stringify(body), { mode: 0o600 });
+      expect(ids(await readJonesUpdateProgressHistory(baseDir))).toEqual(["ok", "good"]);
+      await NodeFSP.writeFile(target, "{not json", { mode: 0o600 });
+      expect(await readJonesUpdateProgressHistory(baseDir)).toEqual([]);
+      await NodeFSP.writeFile(target, JSON.stringify({ schema: 1, entries: "nope" }), {
+        mode: 0o600,
+      });
+      expect(await readJonesUpdateProgressHistory(baseDir)).toEqual([]);
+    }));
+
+  it("ignores a group-readable, symlinked or oversized file and writes owner-only", () =>
+    withBase(async (baseDir) => {
+      await publishJonesUpdateProgressHistory(baseDir, [finished("download", "d-1")]);
+      const target = historyFile(baseDir);
+      expect((await NodeFSP.stat(target)).mode & 0o777).toBe(0o600);
+      expect(await NodeFSP.readdir(NodePath.dirname(target))).toEqual([
+        "jones-update-progress-history.json",
+      ]);
+      await NodeFSP.chmod(target, 0o644);
+      expect(await readJonesUpdateProgressHistory(baseDir)).toEqual([]);
+      await NodeFSP.chmod(target, 0o600);
+      expect(ids(await readJonesUpdateProgressHistory(baseDir))).toEqual(["d-1"]);
+      const real = NodePath.join(baseDir, "elsewhere.json");
+      await NodeFSP.rename(target, real);
+      await NodeFSP.symlink(real, target);
+      expect(await readJonesUpdateProgressHistory(baseDir)).toEqual([]);
+      await NodeFSP.rm(target);
+      await NodeFSP.writeFile(target, "x".repeat(13 * 1024), { mode: 0o600 });
+      expect(await readJonesUpdateProgressHistory(baseDir)).toEqual([]);
+    }));
+
+  it("survives a restart and archives the settled startup record", () =>
+    withBase(async (baseDir) => {
+      const first = createProgressHistory(baseDir);
+      const firstRecorder = createProgressRecorder(baseDir, publishJonesUpdateProgress, first);
+      firstRecorder.persist({
+        progress: completeProgress(startProgress("download", at, { operationId: "d-1" }), done)!,
+      });
+      // The install was running when the server went away.
+      const running = advanceProgress(
+        startProgress("install", done, { operationId: "i-1" }),
+        "restart",
+        done,
+      )!;
+      firstRecorder.persist({ progress: running });
+      await firstRecorder.flushed();
+      const restored = await readJonesUpdateProgressHistory(baseDir);
+      expect(ids(restored)).toEqual(["d-1"]);
+      const settled = reconcileProgressAtStartup(
+        await readJonesUpdateProgress(baseDir),
+        { status: "committed", id: "i-1" },
+        Date.parse("2026-11-10T00:05:00.000Z"),
+      );
+      const second = createProgressHistory(baseDir, restored);
+      const secondRecorder = createProgressRecorder(baseDir, publishJonesUpdateProgress, second);
+      secondRecorder.persist({ progress: settled! });
+      await secondRecorder.flushed();
+      expect(ids(second.entries())).toEqual(["i-1", "d-1"]);
+      expect(ids(await readJonesUpdateProgressHistory(baseDir))).toEqual(["i-1", "d-1"]);
+      // The record the updater currently reports is never also served as history.
+      expect(ids(second.served("i-1"))).toEqual(["d-1"]);
+      expect(ids(second.served(undefined))).toEqual(["i-1", "d-1"]);
+    }));
+
+  it("fails an unmatched startup install into history as interrupted", () =>
+    withBase(async (baseDir) => {
+      const history = createProgressHistory(baseDir);
+      const recorder = createProgressRecorder(baseDir, publishJonesUpdateProgress, history);
+      const running = startProgress("download", at, { operationId: "d-1" });
+      const settled = reconcileProgressAtStartup(running, undefined, Date.parse(done));
+      recorder.persist({ progress: settled! });
+      await recorder.flushed();
+      expect(history.entries()[0]).toMatchObject({
+        operationId: "d-1",
+        phase: "failed",
+        error: { code: "interrupted" },
+      });
+    }));
+
+  it("stamps history entries with the same response clock", () => {
+    const state = {
+      progress: startProgress("install", at, { operationId: "i-1" }),
+      progressHistory: [finished("download", "d-1")],
+    } as unknown as JonesUpdateState;
+    const stamped = stampProgressReportedAt(state, Date.parse(done));
+    expect(stamped.progressHistory?.[0]?.reportedAt).toBe(done);
+    expect(stamped.progress?.reportedAt).toBe(done);
+    expect(state.progressHistory?.[0]?.reportedAt).toBe(done);
+    expect(
+      stampProgressReportedAt(
+        { progressHistory: state.progressHistory } as JonesUpdateState,
+        Date.parse(at),
+      ).progressHistory?.[0]?.reportedAt,
+    ).toBe(at);
+  });
+
+  it("serves history and advertises the capability only when the host keeps one", () => {
+    const served = [finished("download", "d-1")];
+    const without = fixture();
+    expect(without.updater.snapshot().capability.progressHistory).toBeUndefined();
+    expect(without.updater.snapshot().progressHistory).toBeUndefined();
+    const active = fixture({
+      progressHistory: (activeOperationId) =>
+        served.filter((entry) => entry.operationId !== activeOperationId),
+    });
+    expect(active.updater.snapshot()).toMatchObject({
+      capability: { progressHistory: 1 },
+      progressHistory: [{ operationId: "d-1" }],
+    });
+    const empty = fixture({ progressHistory: () => [] });
+    expect(empty.updater.snapshot().capability.progressHistory).toBe(1);
+    expect(empty.updater.snapshot().progressHistory).toBeUndefined();
   });
 });

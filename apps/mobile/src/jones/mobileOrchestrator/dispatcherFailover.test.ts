@@ -1,7 +1,11 @@
 import { EnvironmentId, ProjectId, ThreadId, type DispatcherSlotState } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { dispatcherHostOrder, resolveDispatcherHost } from "./dispatcherFailover";
+import {
+  dispatcherHostOrder,
+  dispatcherSelectionBlocker,
+  resolveDispatcherHost,
+} from "./dispatcherFailover";
 
 const laptop = EnvironmentId.make("laptop");
 const mini = EnvironmentId.make("mini");
@@ -102,5 +106,26 @@ describe("Dispatcher failover", () => {
     expect(
       resolveDispatcherHost([{ ...preferred, slot: rotated }], order, undefined).target?.threadId,
     ).toBe(nextThread);
+  });
+});
+
+describe("Dispatcher selection", () => {
+  const host = { environmentId: mini, reachable: true, supported: true } as const;
+
+  it("reports a failed slot subscription apart from one still connecting", () => {
+    expect(dispatcherSelectionBlocker({ ...host, readiness: "failed" })).toBe(
+      "subscription_failed",
+    );
+    expect(dispatcherSelectionBlocker({ ...host, readiness: "loading" })).toBe("connecting");
+    expect(dispatcherSelectionBlocker({ ...host, supported: undefined })).toBe("connecting");
+    expect(dispatcherSelectionBlocker({ ...host, reachable: false })).toBe("connecting");
+    expect(dispatcherSelectionBlocker(undefined)).toBe("connecting");
+  });
+
+  it("lets a host with a slot, or a legacy host, take the change", () => {
+    expect(
+      dispatcherSelectionBlocker({ ...host, readiness: "ready", slot: slot(miniThread) }),
+    ).toBe(null);
+    expect(dispatcherSelectionBlocker({ ...host, supported: false })).toBe(null);
   });
 });

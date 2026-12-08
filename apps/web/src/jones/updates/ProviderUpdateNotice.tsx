@@ -52,13 +52,18 @@ export function ProviderUpdateEnvironmentRows() {
       {updates.groups.map((group) => {
         const attempt = providerUpdatePresentationAttempt(group.attempt, group.allCandidates);
         const pending = attempt?.phase === "running";
+        const hasManualCandidates = group.allCandidates.some(
+          (candidate) => !candidate.versionAdvisory.canUpdate,
+        );
         const reason = !group.connected
           ? "Connect this environment before updating providers."
           : !group.canManage
             ? "This connection cannot manage provider accounts."
-            : group.candidates.length === 0
+            : group.candidates.length === 0 && hasManualCandidates
               ? "Review provider settings for manual update instructions."
               : null;
+        const disabledReason =
+          reason ?? (group.candidates.length === 0 ? "No provider updates available." : null);
         const retry = attempt && attempt.phase !== "running" && attempt.phase !== "succeeded";
         const targets = attempt?.machine.candidates ?? group.allCandidates;
         const expanded = !collapsedEnvironments.has(group.environmentId);
@@ -95,13 +100,16 @@ export function ProviderUpdateEnvironmentRows() {
               <Tooltip>
                 <TooltipTrigger
                   render={
-                    <span tabIndex={reason ? 0 : undefined} aria-label={reason ?? undefined} />
+                    <span
+                      tabIndex={disabledReason ? 0 : undefined}
+                      aria-label={disabledReason ?? undefined}
+                    />
                   }
                 >
                   <Button
                     size="xs"
                     variant="outline"
-                    disabled={pending || reason !== null}
+                    disabled={pending || disabledReason !== null}
                     onClick={() => {
                       void updates.updateEnvironment(group.environmentId);
                     }}
@@ -112,7 +120,7 @@ export function ProviderUpdateEnvironmentRows() {
                 <TooltipPopup>
                   {pending
                     ? "Provider updates are still running."
-                    : (reason ?? "Update providers on this environment.")}
+                    : (disabledReason ?? "Update providers on this environment.")}
                 </TooltipPopup>
               </Tooltip>
             </div>

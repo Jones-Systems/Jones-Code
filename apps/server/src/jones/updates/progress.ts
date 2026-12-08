@@ -183,13 +183,24 @@ export function failProgress(
   };
 }
 
-/** Stamps a served state's record with the host clock at response time. */
+/**
+ * Stamps a served state's current record and history entries with the host clock at response
+ * time, so a client cancels clock skew for each of them the same way.
+ */
 export function stampProgressReportedAt<S extends JonesUpdateState | null>(
   state: S,
   nowMs: number,
 ): S {
-  if (state === null || state.progress === undefined) return state;
-  return { ...state, progress: { ...state.progress, reportedAt: new Date(nowMs).toISOString() } };
+  if (state === null || (state.progress === undefined && state.progressHistory === undefined))
+    return state;
+  const reportedAt = new Date(nowMs).toISOString();
+  return {
+    ...state,
+    ...(state.progress === undefined ? {} : { progress: { ...state.progress, reportedAt } }),
+    ...(state.progressHistory === undefined
+      ? {}
+      : { progressHistory: state.progressHistory.map((entry) => ({ ...entry, reportedAt })) }),
+  };
 }
 
 export interface ProgressStartupOutcome {
@@ -314,6 +325,169 @@ export async function readJonesUpdateProgress(
   }
 }
 
+const MAX_HISTORY_ENTRIES = 4;
+/** Whole-file cap; the oldest entries go first, then step lists. */
+const MAX_HISTORY_BYTES = 12 * 1024;
+const encoder = new TextEncoder();
+
+function historyPath(baseDir: string) {
+  return NodePath.join(baseDir, "runtime", "jones-update-progress-history.json");
+}
+
+function serializedBytes(value: unknown): number {
+  return encoder.encode(`${JSON.stringify(value)}\n`).byteLength;
+}
+
+function historyBody(entries: readonly JonesUpdateProgress[]) {
+  return { schema: 1, entries };
+}
+
+function withoutSteps(entry: JonesUpdateProgress): JonesUpdateProgress {
+  const { steps: _steps, ...compact } = entry;
+  return compact;
+}
+
+/**
+ * Adds one finished record to the archive: newest first, at most four, one per operation (the
+ * newer snapshot replaces the older), within `MAX_HISTORY_BYTES`. A record with no operation id
+ * cannot be matched to a plan, so it is never kept.
+ */
+export function archiveProgress(
+  history: readonly JonesUpdateProgress[],
+  record: JonesUpdateProgress | undefined,
+): readonly JonesUpdateProgress[] {
+  if (record?.operationId === undefined) return history;
+  // An oversized single record loses its step list before it competes for space.
+  const entry = serializedBytes(record) <= MAX_RECORD_BYTES ? record : withoutSteps(record);
+  if (serializedBytes(entry) > MAX_RECORD_BYTES) return history;
+  let kept = [
+    entry,
+    ...history.filter((existing) => existing.operationId !== record.operationId),
+  ].slice(0, MAX_HISTORY_ENTRIES);
+  while (kept.length > 1 && serializedBytes(historyBody(kept)) > MAX_HISTORY_BYTES)
+    kept = kept.slice(0, -1);
+  if (serializedBytes(historyBody(kept)) > MAX_HISTORY_BYTES) kept = kept.map(withoutSteps);
+  return serializedBytes(historyBody(kept)) > MAX_HISTORY_BYTES ? history : kept;
+}
+
+/** The archive as served: never the operation the state is currently reporting. */
+export function servedProgressHistory(
+  history: readonly JonesUpdateProgress[],
+  activeOperationId: string | undefined,
+): readonly JonesUpdateProgress[] {
+  return history.filter((entry) => entry.operationId !== activeOperationId);
+}
+
+/** Atomically replaces the history file with the same owner-only discipline as the record. */
+export async function publishJonesUpdateProgressHistory(
+  baseDir: string,
+  entries: readonly JonesUpdateProgress[],
+): Promise<void> {
+  const body = `${JSON.stringify(historyBody(entries))}\n`;
+  if (encoder.encode(body).byteLength > MAX_HISTORY_BYTES) return;
+  const directory = NodePath.join(baseDir, "runtime");
+  await makePrivateDirectory(directory, { recursive: true });
+  const scratch = NodePath.join(directory, `.jones-progress-history-${NodeCrypto.randomUUID()}`);
+  const handle = await NodeFSP.open(scratch, "wx", 0o600);
+  try {
+    await handle.writeFile(body);
+    await handle.sync();
+    await handle.close();
+    await NodeFSP.rename(scratch, historyPath(baseDir));
+  } finally {
+    await handle.close();
+    await NodeFSP.rm(scratch, { force: true });
+  }
+}
+
+/**
+ * Reads the owner-only, bounded archive. Entries decode individually, so one bad entry costs
+ * only itself; anything else about the file reads as an empty archive.
+ */
+export async function readJonesUpdateProgressHistory(
+  baseDir: string,
+): Promise<readonly JonesUpdateProgress[]> {
+  const handle = await NodeFSP.open(
+    historyPath(baseDir),
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW,
+  ).catch(() => undefined);
+  if (handle === undefined) return [];
+  try {
+    const stat = await handle.stat();
+    if (
+      !stat.isFile() ||
+      stat.uid !== NodeOS.userInfo().uid ||
+      (stat.mode & 0o077) !== 0 ||
+      stat.size > MAX_HISTORY_BYTES
+    )
+      return [];
+    const parsed: unknown = JSON.parse(await handle.readFile("utf8"));
+    const entries =
+      typeof parsed === "object" && parsed !== null && "entries" in parsed
+        ? (parsed as { readonly entries: unknown }).entries
+        : undefined;
+    if (!Array.isArray(entries)) return [];
+    // Oldest first, so each archive call leaves the newest in front.
+    return [...entries]
+      .reverse()
+      .reduce<readonly JonesUpdateProgress[]>(
+        (kept, entry) => archiveProgress(kept, Option.getOrUndefined(decodeProgress(entry))),
+        [],
+      );
+  } catch {
+    return [];
+  } finally {
+    await handle.close();
+  }
+}
+
+/** A record that was replaced before it finished ended without an outcome; it is not running. */
+function settleReplaced(record: JonesUpdateProgress, now: string): JonesUpdateProgress {
+  return (
+    failProgress(
+      record,
+      now,
+      "This step was replaced by a newer operation before it finished.",
+      "interrupted",
+    ) ?? record
+  );
+}
+
+/**
+ * The bounded archive of finished records, in memory and on disk. Hosts older than this feature
+ * keep only `jones-update-progress.json`, which this never touches.
+ */
+export function createProgressHistory(
+  baseDir: string,
+  initial: readonly JonesUpdateProgress[] = [],
+  write: typeof publishJonesUpdateProgressHistory = publishJonesUpdateProgressHistory,
+) {
+  let entries = initial;
+  let writes = Promise.resolve();
+  const commit = (next: readonly JonesUpdateProgress[]) => {
+    if (JSON.stringify(next) === JSON.stringify(entries)) return;
+    entries = next;
+    writes = writes.catch(() => {}).then(() => write(baseDir, next));
+    void writes.catch(() => {});
+  };
+  return {
+    entries: (): readonly JonesUpdateProgress[] => entries,
+    /** Archives a record that finished, or that a different operation replaced. */
+    archive(record: JonesUpdateProgress | undefined, replaced = false): void {
+      if (record === undefined || (!replaced && !terminal(record))) return;
+      commit(
+        archiveProgress(
+          entries,
+          terminal(record) ? record : settleReplaced(record, new Date().toISOString()),
+        ),
+      );
+    },
+    served: (activeOperationId: string | undefined) =>
+      servedProgressHistory(entries, activeOperationId),
+    flushed: (): Promise<void> => writes.catch(() => {}),
+  };
+}
+
 function sameRecord(left: JonesUpdateProgress | undefined, right: JonesUpdateProgress): boolean {
   if (left === undefined) return false;
   const { reportedAt: _left, ...a } = left;
@@ -323,11 +497,13 @@ function sameRecord(left: JonesUpdateProgress | undefined, right: JonesUpdatePro
 
 /**
  * Persists each changed record in order. Writes are best effort: a failed write never fails or
- * delays the update that produced it.
+ * delays the update that produced it. A finished record, and an unfinished one that a different
+ * operation replaces, also enters the archive.
  */
 export function createProgressRecorder(
   baseDir: string,
   write: typeof publishJonesUpdateProgress = publishJonesUpdateProgress,
+  history: ReturnType<typeof createProgressHistory> = createProgressHistory(baseDir),
 ) {
   let last: JonesUpdateProgress | undefined;
   let writes = Promise.resolve();
@@ -335,11 +511,15 @@ export function createProgressRecorder(
     persist(state: Pick<JonesUpdateState, "progress">): void {
       const progress = state.progress;
       if (progress === undefined || sameRecord(last, progress)) return;
+      if (last !== undefined && last.operationId !== progress.operationId)
+        history.archive(last, true);
       last = progress;
+      history.archive(progress);
       writes = writes.catch(() => {}).then(() => write(baseDir, progress));
       void writes.catch(() => {});
     },
     /** Settles pending writes; for tests and orderly shutdown. */
-    flushed: (): Promise<void> => writes.catch(() => {}),
+    flushed: (): Promise<void> =>
+      Promise.all([writes.catch(() => {}), history.flushed()]).then(() => {}),
   };
 }

@@ -129,7 +129,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   supportsAttentionInbox: Schema.optionalKey(Schema.Boolean),
   /** Queue dispatch accepts an optional `ingressProvenance` and records it beside the command. */
   supportsIngressProvenance: Schema.optionalKey(Schema.Boolean),
-  dispatcherSlotVersion: Schema.optionalKey(Schema.Literal(DISPATCHER_SLOT_VERSION)),
+  /** A future slot version decodes as absent, so clients enable v1 RPCs only on an exact match. */
+  dispatcherSlotVersion: ForwardCompatibleOptional(Schema.Literal(DISPATCHER_SLOT_VERSION)),
   dispatcherFailoverSyncVersion: ForwardCompatibleOptional(
     Schema.Literal(DISPATCHER_FAILOVER_SYNC_VERSION),
   ),

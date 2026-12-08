@@ -3,10 +3,9 @@ import {
   applyAttentionInboxEvent,
   type AttentionInboxState,
 } from "@t3tools/client-runtime/jones/attention-notifications";
-import { createEnvironmentRpcSubscriptionAtomFamily } from "@t3tools/client-runtime/state/runtime";
+import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "@t3tools/client-runtime/jones/live-subscription";
 import { AuthOrchestrationReadScope, type EnvironmentId } from "@t3tools/contracts";
 import * as Stream from "effect/Stream";
-import { AsyncResult } from "effect/reactivity";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
@@ -15,7 +14,7 @@ import { useEnvironmentsWithScope } from "../../state/session";
 
 // The subscription opens with a snapshot and then sends deltas; folding them here keeps one
 // current copy per environment. A resubscription opens with a fresh snapshot, which replaces it.
-const subscribe = createEnvironmentRpcSubscriptionAtomFamily(connectionAtomRuntime, {
+const subscribe = createLiveEnvironmentRpcSubscriptionAtomFamily(connectionAtomRuntime, {
   label: "web:attention-inbox",
   tag: "attentionInbox.subscribe",
   idleTtlMs: 0,
@@ -64,10 +63,8 @@ export function useAttentionInboxes(): AttentionInboxes {
   const results = useAtomValue(subscriptions(environmentIdsKey(subscribed)));
   const byEnvironment = new Map<string, AttentionInboxState>();
   subscribed.forEach((environmentId, index) => {
-    const result = results[index];
-    if (result !== undefined && AsyncResult.isSuccess(result)) {
-      byEnvironment.set(environmentId, result.value);
-    }
+    const state = results[index];
+    if (state?.status === "live") byEnvironment.set(environmentId, state.value);
   });
   return { byEnvironment, guardHoldEnvironments };
 }

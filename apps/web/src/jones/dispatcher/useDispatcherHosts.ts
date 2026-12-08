@@ -1,8 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  createEnvironmentRpcCommand,
-  createEnvironmentRpcSubscriptionAtomFamily,
-} from "@t3tools/client-runtime/state/runtime";
+import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "@t3tools/client-runtime/jones/live-subscription";
+import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
@@ -25,7 +23,7 @@ import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/sess
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { DispatcherHost } from "./model";
 
-const subscribe = createEnvironmentRpcSubscriptionAtomFamily(connectionAtomRuntime, {
+const subscribe = createLiveEnvironmentRpcSubscriptionAtomFamily(connectionAtomRuntime, {
   label: "web:dispatcher-slot",
   tag: "jones.dispatcher.subscribe",
   idleTtlMs: 0,
