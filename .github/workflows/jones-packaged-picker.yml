@@ -10,6 +10,7 @@ on:
     paths:
       - .github/workflows/artifact-desktop-mac.yml
       - .github/workflows/jones-packaged-picker.yml
+      - scripts/jones/ci-native-gate/**
       - apps/desktop/**
       - scripts/build-desktop-artifact.ts
       - scripts/update-release-package-versions.ts
@@ -44,11 +45,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  locate:
-    name: Locate current-source producer
+  # The PR producer builds only when artifact-desktop-mac.yml's gate selects macOS.
+  # This job runs the same profile on the same diff, so locate neither waits on a
+  # Linux runner for a DMG that will not exist nor starts the macOS picker. Only an
+  # explicit macos=false skips; a failed gate leaves the output empty and locates.
+  producer_gate:
+    name: Select producer from the PR diff
     if: >-
       github.repository == 'Jones-Systems/Jones-Code' &&
-      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      macos: ${{ steps.gate.outputs.macos }}
+    steps:
+      - name: Checkout exact gate source
+        env:
+          SOURCE_COMMIT: ${{ github.event.pull_request.head.sha }}
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git init -q .
+          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
+          git sparse-checkout set --no-cone /scripts/jones/ci-native-gate/
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 --filter=blob:none origin "$SOURCE_COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+      - name: Select producer from the exact merge-base diff
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/jones/ci-native-gate/native-gate.mjs desktop-artifact
+
+  locate:
+    name: Locate current-source producer
+    needs: producer_gate
+    if: >-
+      !cancelled() &&
+      github.repository == 'Jones-Systems/Jones-Code' &&
+      ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+        needs.producer_gate.outputs.macos != 'false') ||
        (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository &&
         (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')))

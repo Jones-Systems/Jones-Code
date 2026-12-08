@@ -8,10 +8,14 @@ on:
     - cron: "45 4 * * *"
       timezone: "America/New_York"
   workflow_dispatch:
+  # A same-repository PR starts the scarce shared macOS runner only after the Linux
+  # gate in nightly_preflight proves that a non-test input of the DMG changed. Test
+  # files, and lockfile changes outside the desktop install closure, do not build it.
   pull_request:
     branches: [main, work/jones-rebuild/staging]
     paths:
       - .github/workflows/artifact-desktop-mac.yml
+      - scripts/jones/ci-native-gate/**
       - apps/desktop/**
       - scripts/build-desktop-artifact.ts
       - scripts/update-release-package-versions.ts
@@ -53,7 +57,8 @@ jobs:
        (github.event_name == 'schedule' &&
         (needs.nightly_preflight.result != 'success' || needs.nightly_preflight.outputs.duplicate != 'true')) ||
        github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+        needs.nightly_preflight.outputs.macos != 'false'))
     runs-on: macos-15
     timeout-minutes: 45
     env:
@@ -362,17 +367,51 @@ jobs:
           fi
           rm -rf -- "$TMPDIR"
 
+  # Schedule: skips a nightly build whose source already has push evidence.
+  # Pull request: the macOS input gate. The build skips only on an explicit
+  # macos=false; a failed, timed-out or skipped gate leaves it empty and builds.
+  # jones-packaged-picker.yml runs the same gate profile so it never waits for a
+  # DMG this workflow skipped.
   nightly_preflight:
-    name: Check for a qualified push DMG
-    if: github.repository == 'Jones-Systems/Jones-Code' && github.event_name == 'schedule'
+    name: ${{ github.event_name == 'pull_request' && 'Select macOS build from the PR diff' || 'Check for a qualified push DMG' }}
+    if: >-
+      github.repository == 'Jones-Systems/Jones-Code' &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 5
     continue-on-error: true
     outputs:
       duplicate: ${{ steps.record_duplicate.outputs.duplicate }}
+      macos: ${{ steps.gate.outputs.macos }}
     steps:
+      - name: Checkout exact gate source
+        if: github.event_name == 'pull_request'
+        env:
+          SOURCE_COMMIT: ${{ github.event.pull_request.head.sha }}
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_TERMINAL_PROMPT: "0"
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          git init -q .
+          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
+          git sparse-checkout set --no-cone /scripts/jones/ci-native-gate/
+          git -c protocol.version=2 fetch -q --no-tags --depth=1 --filter=blob:none origin "$SOURCE_COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+
+      - name: Select macOS build from the exact merge-base diff
+        id: gate
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/jones/ci-native-gate/native-gate.mjs desktop-artifact
+
       - name: Check exact-source push and picker evidence
         id: proof
+        if: github.event_name == 'schedule'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -386,7 +425,7 @@ jobs:
 
       - name: Record duplicate nightly
         id: record_duplicate
-        if: steps.proof.outputs.duplicate == 'true'
+        if: github.event_name == 'schedule' && steps.proof.outputs.duplicate == 'true'
         run: echo 'duplicate=true' >> "$GITHUB_OUTPUT"
 
   reproduce_original_stage:
