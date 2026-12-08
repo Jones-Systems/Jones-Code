@@ -17,7 +17,7 @@ import { render } from "../../../test/render";
 import { FastBolt } from "../../components/chat/EffortGlyph";
 import { DispatcherSidebarCard } from "./DispatcherSidebarCard";
 import type { DispatcherHost } from "./model";
-import { useDispatcherHosts, useRotateDispatcher } from "./useDispatcherHosts";
+import { retryDispatcherSlot, useDispatcherHosts, useRotateDispatcher } from "./useDispatcherHosts";
 
 const failoverRpc = vi.hoisted(() => ({
   read: vi.fn<(call: { environmentId: EnvironmentId }) => Promise<unknown>>(),
@@ -47,6 +47,7 @@ vi.mock("../../state/use-atom-command", async (importOriginal) => {
 });
 
 vi.mock("./useDispatcherHosts", () => ({
+  retryDispatcherSlot: vi.fn(),
   useDispatcherHosts: vi.fn(),
   useRotateDispatcher: vi.fn(),
 }));
@@ -112,6 +113,7 @@ function useFixture() {
   vi.mocked(useRotateDispatcher).mockReturnValue(rotate);
   rotate.mockReset().mockResolvedValue({ kind: "result", result: AsyncResult.success(rotated) });
   open.mockReset();
+  vi.mocked(retryDispatcherSlot).mockReset();
   return {
     [Symbol.dispose]() {
       if (previous === null) localStorage.removeItem(key);
@@ -257,7 +259,7 @@ it("recovers a failure directly and replays the same request on the original hos
   expect(open).toHaveBeenCalledExactlyOnceWith({ environmentId: laptop, threadId: nextThread });
 });
 
-it("starts from the card body when the slot is unbound and disables actions for older hosts", async () => {
+it("starts from the card body when the slot is unbound and explains an unavailable host", async () => {
   using _fixture = useFixture();
   const unbound = host({ ...bound, status: "unbound", binding: null, modelSummary: null });
   vi.mocked(useDispatcherHosts).mockReturnValue({ hosts: [unbound], isReady: true });
@@ -265,16 +267,73 @@ it("starts from the card body when the slot is unbound and disables actions for 
   await userEvent.click(screen.getByRole("button", { name: /Dispatcher Set up/ }));
   expect(rotate).toHaveBeenCalledTimes(1);
   vi.mocked(useDispatcherHosts).mockReturnValue({
-    hosts: [{ ...unbound, available: false, slot: undefined }],
+    hosts: [{ ...unbound, available: false, slot: undefined, readiness: "unsupported" }],
     isReady: true,
   });
   await screen.rerender(card());
   await expect
-    .element(screen.getByRole("button", { name: /Dispatcher Unavailable/ }))
-    .toBeDisabled();
-  await expect
     .element(screen.getByRole("button", { name: "Start new dispatcher thread" }))
     .toBeDisabled();
+  const body = screen.getByRole("button", { name: /Dispatcher Unavailable/ });
+  await expect.element(body).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(body);
+  await expect.element(page.getByText("Dispatcher failover order")).toBeVisible();
+  await expect.element(page.getByText("Dispatcher slots unavailable")).toBeVisible();
+  await expect.element(body).toHaveAttribute("aria-expanded", "true");
+  expect(rotate).toHaveBeenCalledTimes(1);
+});
+
+it("recovers a failed slot subscription from the card and the host list", async () => {
+  using _fixture = useFixture();
+  const failed = {
+    ...host(bound),
+    available: true,
+    slot: undefined,
+    readiness: "failed" as const,
+  };
+  const loading = { ...host(bound, mini), slot: undefined, readiness: "loading" as const };
+  vi.mocked(useDispatcherHosts).mockReturnValue({ hosts: [failed, loading], isReady: true });
+  await using screen = await render(card());
+  await expect
+    .element(screen.getByRole("button", { name: "Start new dispatcher thread" }))
+    .not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Retry dispatcher connection" }));
+  expect(retryDispatcherSlot).toHaveBeenCalledExactlyOnceWith(laptop);
+
+  await userEvent.click(screen.getByRole("button", { name: /Dispatcher Unavailable/ }));
+  await expect.element(page.getByText("Subscription failed")).toBeVisible();
+  await expect.element(page.getByText("Checking dispatcher")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Retry MacBook Pro" }));
+  expect(vi.mocked(retryDispatcherSlot).mock.calls).toEqual([[laptop], [laptop]]);
+  await expect
+    .element(page.getByRole("button", { name: "Retry Mac mini (2)" }))
+    .not.toBeInTheDocument();
+
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [host(bound), loading],
+    isReady: true,
+  });
+  await screen.rerender(card());
+  await expect
+    .element(screen.getByRole("button", { name: "Start new dispatcher thread" }))
+    .toBeEnabled();
+  await expect
+    .element(screen.getByRole("button", { name: "Retry dispatcher connection" }))
+    .not.toBeInTheDocument();
+});
+
+it("starts a fresh thread from the card body when the bound thread is unavailable", async () => {
+  using _fixture = useFixture();
+  vi.mocked(useDispatcherHosts).mockReturnValue({
+    hosts: [host({ ...bound, status: "needs_reset", issueReason: "thread_unavailable" })],
+    isReady: true,
+  });
+  await using screen = await render(card());
+  await userEvent.click(screen.getByRole("button", { name: /Dispatcher Needs reset/ }));
+  expect(rotate).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ environmentId: laptop, input: expect.anything() }),
+  );
+  expect(open).not.toHaveBeenCalledWith({ environmentId: laptop, threadId: firstThread });
 });
 
 it("inspects another host and persists the edited automatic priority across remounts", async () => {

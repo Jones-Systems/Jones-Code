@@ -45,7 +45,7 @@ import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { revealThreadTerminal } from "../lib/revealThreadTerminal";
 
-import { useEnvironmentQuery } from "../state/query";
+import { useEnvironmentQuery, useEnvironmentSubscription } from "../state/query";
 import {
   linkedPullRequestDetailAtom,
   useLinkedThreadPullRequestSummary,
@@ -1117,7 +1117,7 @@ export function ThreadRowLeadingStatus({ thread }: { thread: SidebarThreadSummar
     thread.branchPullRequest,
     thread.projectId,
   );
-  const gitStatus = useEnvironmentQuery(
+  const gitStatus = useEnvironmentSubscription(
     leaseLiveStatus &&
       thread.linkedPullRequest == null &&
       (thread.branch != null || thread.worktreePath !== null) &&

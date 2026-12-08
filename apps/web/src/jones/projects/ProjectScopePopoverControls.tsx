@@ -31,12 +31,10 @@ import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 
 export function PinnedProjectsDndProvider({
   pinnedKeys,
-  enabled,
   onReorder,
   children,
 }: {
   readonly pinnedKeys: readonly string[];
-  readonly enabled: boolean;
   readonly onReorder: (nextKeys: readonly string[]) => void;
   readonly children: ReactNode;
 }) {
@@ -45,10 +43,6 @@ export function PinnedProjectsDndProvider({
       activationConstraint: { distance: 4 },
     }),
   );
-
-  if (!enabled || pinnedKeys.length < 2) {
-    return <>{children}</>;
-  }
 
   const handleDragEnd = (event: DragEndEvent) => {
     const { active, over } = event;
@@ -76,31 +70,30 @@ export function PinnedProjectsDndProvider({
 export function SortablePinnedProjectRow({
   id,
   name,
-  enabled,
   children,
 }: {
   readonly id: string;
   readonly name: string;
-  readonly enabled: boolean;
   readonly children: (dragHandle: ReactNode) => ReactNode;
 }) {
   const gt = useGT();
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id,
-    disabled: !enabled,
-  });
-
-  if (!enabled) {
-    return <>{children(null)}</>;
-  }
+  const {
+    attributes,
+    listeners,
+    setActivatorNodeRef,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id });
 
   const dragHandle = (
     <button
       type="button"
+      ref={setActivatorNodeRef}
+      data-project-drag-handle=""
       aria-label={gt`Drag to reorder ${{ name }}`}
-      className={cn(
-        "inline-flex size-6 shrink-0 cursor-grab items-center justify-center rounded-sm text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground active:cursor-grabbing",
-      )}
+      className="inline-flex size-6 shrink-0 touch-none cursor-grab items-center justify-center rounded-sm text-muted-foreground/70 transition-colors hover:bg-accent hover:text-foreground active:cursor-grabbing"
       onMouseDown={(event) => event.preventDefault()}
       onClick={(event) => {
         event.preventDefault();
@@ -108,6 +101,12 @@ export function SortablePinnedProjectRow({
       }}
       {...attributes}
       {...listeners}
+      onPointerDown={(event) => {
+        // dnd-kit rejects a canceled pointerdown. Start its sensor first, then
+        // suppress focus and the compatibility mouseup that can select an option.
+        listeners?.onPointerDown?.(event);
+        event.preventDefault();
+      }}
       tabIndex={-1}
     >
       <EllipsisVerticalIcon className="size-3.5" aria-hidden />

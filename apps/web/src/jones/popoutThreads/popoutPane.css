@@ -1,0 +1,38 @@
+/*
+ * A pop-out's header takes the main chat header's theme through `data-chat-header`, which fills
+ * every button in a header as a toolbar control. Its actions sit beside a ghost Thread Details
+ * toggle, like the panel layout controls in the main header, so they stay ghost too: they take the
+ * themed foreground, and `revert-layer` hands background and border back to the component's own
+ * variant (ghost, or the dock switcher's selected pill), hover and pressed states included.
+ */
+html[data-theme-id] [data-chat-header] [data-jones-popout-header-controls] [data-slot="button"],
+html[data-theme-id] [data-chat-header] [data-jones-popout-switcher] [data-slot="button"] {
+  --control-icon-color: var(--contrast-toolbar-foreground);
+  background-color: revert-layer;
+  border-color: revert-layer;
+  color: var(--contrast-toolbar-foreground);
+}
+
+html[data-theme-id]
+  [data-chat-header]
+  [data-jones-popout-header-controls]
+  [data-slot="button"]:is(:hover, [data-pressed]),
+html[data-theme-id]
+  [data-chat-header]
+  [data-jones-popout-switcher]
+  [data-slot="button"]:is(:hover, [data-pressed]) {
+  background-color: revert-layer;
+}
+
+/*
+ * The header's inline padding. A Focus Mode gutter sets `--jones-popout-header-start` to clear
+ * the macOS traffic lights or a window-controls overlay; at the window's end edge the overlay's
+ * native controls are cleared unless the gutter sets `--jones-popout-header-end`.
+ */
+[data-jones-popout-header] {
+  padding-inline: var(--jones-popout-header-start, 0.75rem) 0.75rem;
+}
+
+.wco [data-jones-popout-header] {
+  padding-inline-end: var(--jones-popout-header-end, var(--workspace-native-controls-inset));
+}

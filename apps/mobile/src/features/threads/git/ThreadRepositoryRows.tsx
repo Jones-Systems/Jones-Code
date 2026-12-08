@@ -32,7 +32,7 @@ import { ListRow } from "../../../components/ui/ListRow";
 import { ListSection } from "../../../components/ui/ListSection";
 import type { MessageResolver } from "../../../i18n/messages";
 import { filesystemEnvironment } from "../../../state/filesystem";
-import { useEnvironmentQuery } from "../../../state/query";
+import { useEnvironmentQuery, useEnvironmentSubscription } from "../../../state/query";
 import { useEnvironmentScope } from "../../../state/session";
 import {
   pinRepositoryToThread,
@@ -69,7 +69,7 @@ const RepositoryRow = memo(function RepositoryRow(props: {
 }) {
   // Local status only: a remote read for every listed repository would fetch on a timer. The
   // repository opened for actions holds the full subscription, and its remote updates land here.
-  const status = useEnvironmentQuery(
+  const status = useEnvironmentSubscription(
     vcsEnvironment.status({
       environmentId: props.environmentId,
       input: { cwd: props.section.cwd, includeRemote: false },

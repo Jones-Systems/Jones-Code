@@ -59,7 +59,7 @@ vi.mock("../../../components/ui/Button", () => ({
   },
 }));
 vi.mock("../../../state/query", () => ({
-  useEnvironmentQuery: () => ({
+  useEnvironmentSubscription: () => ({
     data: {
       refName: state.refName,
       isDefaultRef: false,

@@ -48,7 +48,7 @@ vi.mock("../../../components/ui/ListChoiceRow", () => ({
   },
 }));
 vi.mock("../../../state/query", () => ({
-  useEnvironmentQuery: () => ({
+  useEnvironmentSubscription: () => ({
     data: state.refName === null ? undefined : { refName: state.refName },
   }),
 }));

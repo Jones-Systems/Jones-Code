@@ -26,7 +26,7 @@ import {
   getSourceControlPresentationForKind,
 } from "~/sourceControlPresentation";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { useEnvironmentQuery } from "~/state/query";
+import { useEnvironmentSubscription } from "~/state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { vcsEnvironment } from "~/state/vcs";
 import { offHeadPullRequestCheckoutToast } from "./pullRequest/pullRequestCheckoutToast";
@@ -93,7 +93,7 @@ export function PullRequestThreadDialog({
     { wait: 450 },
     (debouncerState) => ({ isPending: debouncerState.isPending }),
   );
-  const { data: gitStatus } = useEnvironmentQuery(
+  const { data: gitStatus } = useEnvironmentSubscription(
     cwd === null
       ? null
       : vcsEnvironment.status({

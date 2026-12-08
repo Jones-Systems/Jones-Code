@@ -67,7 +67,7 @@ import { usePreparedConnection } from "../../state/session";
 import { buildModelOptions } from "../../lib/modelOptions";
 import { withImplicitFastModeSelection } from "../../lib/providerOptions";
 import { useProjects, useEnvironmentServerConfig } from "../../state/entities";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { usePaginatedBranches } from "../../state/queries";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -738,7 +738,7 @@ function TaskForm({
   const locale = useLocale();
   const { readEditor } = useScheduledTaskEditor();
   const navigation = useNavigation<NativeStackNavigationProp<ScheduledTaskRoutes>>();
-  const tasks = useEnvironmentQuery(
+  const tasks = useEnvironmentSubscription(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
   // Pinned first. The chosen project stays listed after it is archived.
@@ -1573,7 +1573,7 @@ function EnvironmentTasks({
   const m = useMessages();
   const locale = useLocale();
   const environmentId = environment.environmentId;
-  const tasks = useEnvironmentQuery(
+  const tasks = useEnvironmentSubscription(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
   const visibleTasks = tasks.data?.tasks.filter(

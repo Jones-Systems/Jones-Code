@@ -2,7 +2,11 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "jones-popout-threads",
   "jonesOwnedPaths": ["apps/web/src/jones/popoutThreads/"],
-  "hookPaths": [],
+  "hookPaths": [
+    "apps/web/src/components/chat/ThreadDetailsCard.tsx",
+    "apps/web/src/components/chat/useChatShortcuts.ts",
+    "apps/web/src/lib/sideChatPane.ts"
+  ],
   "tombstones": [],
   "allowedImports": [
     {

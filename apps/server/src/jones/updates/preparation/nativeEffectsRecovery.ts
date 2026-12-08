@@ -31,6 +31,7 @@ const QUALIFIED_PRODUCER_SOURCES = new Set([
   "02f2dc63e2b216dbf5f9033afec52de380b02585",
   "7c92ecf0944474e96e823dcc357b4188be82b47c",
   "16d685c4c81f6b90aa098659e369eb0fa1a89e09",
+  "48c7f1f408a1aa61aca33f4deed55162486ed9c9",
 ]);
 /** The build-job stamp, inlined at bundle time. Unstamped development builds have none. */
 const BUILD_SOURCE = readJonesBuildSource(packageJson)?.sha;

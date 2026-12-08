@@ -57,7 +57,7 @@ import { RepoFreshnessControl } from "../../jones/repoFreshness/RepoFreshnessCon
 
 interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
-  "anchor" | "handle"
+  "anchor" | "handle" | "controlled"
 > {
   forceNewWorktree?: boolean;
   environmentId: EnvironmentId;
@@ -164,6 +164,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
       anchor={props.anchor}
       handle={props.handle}
+      {...(props.controlled ? { controlled: props.controlled } : {})}
       contentKey={`${order.join()}:${THREAD_DETAILS_ITEMS.filter((item) => visible[item.id])
         .map((item) => item.id)
         .join()}`}

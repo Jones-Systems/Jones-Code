@@ -36,7 +36,11 @@ import provenanceMigration from "../persistence/Migrations/188_JonesAccountRouti
 import * as RoutingControl from "./AccountRoutingControlService.ts";
 import { accountIdentityDigest } from "./accountBinding.ts";
 import { makeAccountBindingStore } from "./accountBindingStore.ts";
-import { registerFamilyAdapter, type AccountObservation } from "./accountObservation.ts";
+import {
+  familyAdapterFor,
+  registerFamilyAdapter,
+  type AccountObservation,
+} from "./accountObservation.ts";
 import { observeAntigravityAccount } from "./antigravityEvidence.ts";
 import {
   withRoutingEvidence,
@@ -140,12 +144,19 @@ const makeInstance = (
   return instance;
 };
 
+const wrapInstance = (instance: ProviderInstance): ProviderInstance => ({
+  ...instance,
+  orchestrationAdapter: { ...instance.orchestrationAdapter, retired: Effect.never },
+});
+
 const routingFixture = (
   candidates: ReadonlyArray<Candidate>,
   family = driver,
   traits?: FamilyRoutingTraits,
 ) => {
-  const instances = candidates.map((candidate) => makeInstance(candidate, family, traits));
+  const instances = candidates.map((candidate) =>
+    wrapInstance(makeInstance(candidate, family, traits)),
+  );
   return Layer.mergeAll(
     Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
       getInstance: (id) => Effect.succeed(instances.find((instance) => instance.instanceId === id)),
@@ -174,6 +185,18 @@ const routingFixture = (
     NodePath.layer,
   );
 };
+
+it("keeps the registered family adapter across registry wrapping and checks the driver", () => {
+  const instance = makeInstance(fast("codex_wrapped", eligible), driver);
+  const wrapped = wrapInstance(instance);
+  const family = familyAdapterFor(instance);
+  assert.isDefined(family);
+  assert.notStrictEqual(wrapped.orchestrationAdapter, instance.orchestrationAdapter);
+  assert.strictEqual(familyAdapterFor(wrapped), family);
+  assert.isUndefined(
+    familyAdapterFor({ ...wrapped, driverKind: ProviderDriverKind.make("claudeAgent") }),
+  );
+});
 
 const run = (
   candidates: ReadonlyArray<Candidate>,
@@ -362,6 +385,55 @@ describe("selectAutoAccount deadline", () => {
   );
 });
 
+const routingControlFixture = (candidates: ReadonlyArray<Candidate>) =>
+  RoutingControl.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        routingFixture(candidates),
+        Layer.effect(
+          RoutingPolicyStore,
+          Effect.gen(function* () {
+            yield* routingMigration;
+            yield* clientLaunchMigration;
+            yield* bindingMigration;
+            yield* provenanceMigration;
+            const sql = yield* SqlClient.SqlClient;
+            return makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
+          }),
+        ),
+      ),
+    ),
+    Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+  );
+
+it.effect("previews and selects the earliest expiring account through wrapped adapters", () => {
+  const expiring = (usedPercent: number, resetsAt: number): AccountAllowance => ({
+    status: "eligible",
+    weekly: [{ usedPercent, resetsAt, durationMs: 7 * DAY_MS }],
+  });
+  const layer = routingControlFixture([
+    fast("codex_early", expiring(90, DAY_MS / 2)),
+    fast("codex_late", expiring(16, DAY_MS)),
+    fast("codex_normal", eligible),
+  ]);
+  return Effect.gen(function* () {
+    const control = yield* RoutingControl.AccountRoutingControlService;
+    const preview = yield* control.preview({ family: "codex", projectId, model });
+    const winner = yield* selectAutoAccount({
+      projectId,
+      modelSelection: { family: "codex", model },
+      runtimeMode: "full-access",
+    });
+    assert.equal(preview.selectedInstanceId, "codex_early");
+    assert.equal(winner.modelSelection.instanceId, preview.selectedInstanceId);
+    assert.equal(
+      preview.candidates?.find(({ instanceId }) => instanceId === preview.selectedInstanceId)
+        ?.reason,
+      "selected",
+    );
+  }).pipe(Effect.provide(layer));
+});
+
 it.effect(
   "previews without writing latches, records policy provenance and reports binding staleness",
   () => {
@@ -375,25 +447,7 @@ it.effect(
       },
     );
     const candidates = [fast("codex_burn", exhausted), fast("codex_next", eligible)];
-    const layer = RoutingControl.layer.pipe(
-      Layer.provideMerge(
-        Layer.mergeAll(
-          routingFixture(candidates),
-          Layer.effect(
-            RoutingPolicyStore,
-            Effect.gen(function* () {
-              yield* routingMigration;
-              yield* clientLaunchMigration;
-              yield* bindingMigration;
-              yield* provenanceMigration;
-              const sql = yield* SqlClient.SqlClient;
-              return makeRoutingPolicyStore(sql, makeJonesTablePresence(sql));
-            }),
-          ),
-        ),
-      ),
-      Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
-    );
+    const layer = routingControlFixture(candidates);
     return Effect.gen(function* () {
       const control = yield* RoutingControl.AccountRoutingControlService;
       const rpc = yield* makeAccountRoutingRpcHandlers;

@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import {
   chooseAccount,
   currentObservation,
+  isExpiringWeeklyReset,
   isPaidSafetyOff,
   paidSafetyStatus,
   type AccountAllowance,
@@ -295,21 +296,30 @@ export function evaluateRoutingPolicy(input: {
   let completedPhase = false;
 
   const baseline = (phaseIndex: number | null): RoutingPolicyEvaluation => {
-    const selection = chooseAccount(traits, candidates, now);
+    const launchCandidates = candidates.map((candidate) => {
+      const { evidence } = candidate;
+      return evidence?.zeroAllowance &&
+        evidence.windows.some(
+          ({ scope, resetsAt }) => scope === "weekly" && isExpiringWeeklyReset(resetsAt, now),
+        )
+        ? { ...candidate, allowance: evidence.zeroAllowance }
+        : candidate;
+    });
+    const selection = chooseAccount(traits, launchCandidates, now);
     return {
       ...base,
       decision:
         "instanceId" in selection
           ? {
               ...selection,
-              allowanceVerified: candidates.some(
+              allowanceVerified: launchCandidates.some(
                 ({ instanceId, allowance }) =>
                   instanceId === selection.instanceId && allowance.status === "eligible",
               ),
             }
           : { ...selection, reason: "noAllowance" },
       preferredAccounts: accountKeys(candidates),
-      launchCandidates: candidates,
+      launchCandidates,
       phaseIndex,
       newLatches,
       completedPhase,
@@ -402,7 +412,7 @@ export function evaluateRoutingPolicy(input: {
       const decision =
         phase.strategy === "ordered"
           ? { instanceId: ordered.instanceId }
-          : chooseAccount(traits, launchable, now);
+          : chooseAccount(traits, launchable, now, { prioritizeExpiringWeekly: false });
       if ("instanceId" in decision)
         return {
           ...base,
