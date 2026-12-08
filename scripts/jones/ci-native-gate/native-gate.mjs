@@ -1,9 +1,6 @@
-// Decides whether an advisory native workflow needs its macOS job for a pull request.
-// The shared organization macOS runners are scarce, so a Linux job reads the exact PR
-// diff first. Every uncertain case runs macOS: an unreadable diff, an unknown lockfile
-// shape, a parse surprise or a failed command all select the macOS job. Only a complete
-// diff whose matching paths are all proved irrelevant to the macOS job skips it.
-// Plain ESM with no dependencies: the gate job runs it on the runner's own Node.
+// Decides whether an advisory native workflow needs its scarce macOS job for a pull request.
+// Only a complete diff whose matching paths are all proved irrelevant skips macOS; any
+// uncertainty or failure selects it. Plain dependency-free ESM for the runner's own Node.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -82,9 +79,6 @@ export function pullRequestPaths(workflowText) {
 export function isTestOnly(path) {
   return TEST_FILE.test(path) || TEST_DIRECTORY.test(path);
 }
-
-// ---------------------------------------------------------------------------
-// pnpm lockfile closure
 
 const unquote = (value) => {
   const text = value.trim();
@@ -270,9 +264,6 @@ export function lockfileImpact(baseText, headText, roots) {
   return { impact: false, reason: "lockfile changes are outside the macOS build closure" };
 }
 
-// ---------------------------------------------------------------------------
-// Decision
-
 /**
  * @param {{ profile: keyof typeof PROFILES, workflowText: string,
  *   paths: string[], read: (side: "base" | "head", path: string) => string | null }} input
@@ -321,10 +312,6 @@ export function decide({ profile: name, workflowText, paths, read }) {
   return { macos: false, reasons: ignored.length ? ignored : ["no macOS input changed"] };
 }
 
-// ---------------------------------------------------------------------------
-// CLI: node native-gate.mjs <profile>
-// Reads the pull_request event, fetches the exact merge base and head into a
-// blob-less scratch repository and writes `macos=true|false` to GITHUB_OUTPUT.
 
 function run(command, args, options = {}) {
   return NodeChildProcess.execFileSync(command, args, {
@@ -386,6 +373,10 @@ function collect(profile) {
   return { paths, workflowText, read };
 }
 
+/**
+ * `node native-gate.mjs <profile>` fetches the PR's merge base and head without blobs
+ * and writes `macos=true|false` to GITHUB_OUTPUT.
+ */
 export function main(argv = process.argv.slice(2)) {
   const [profile] = argv;
   if (process.env.GITHUB_EVENT_NAME !== "pull_request") {
