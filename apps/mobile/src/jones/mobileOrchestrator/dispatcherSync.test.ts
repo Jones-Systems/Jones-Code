@@ -1,4 +1,16 @@
-import { EnvironmentId, ProjectId, ThreadId, type DispatcherSlotState } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  type DispatcherFailoverOrder,
+  type DispatcherSlotState,
+} from "@t3tools/contracts";
+import {
+  mergeDispatcherFailoverOrder,
+  startDispatcherFailoverReconciliation,
+  syncDispatcherFailoverOrder,
+} from "@t3tools/shared/dispatcherFailoverOrder";
+import type { AppStateStatus } from "react-native";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -6,6 +18,7 @@ import {
   observedDispatcherSlotAtom,
   readObservedDispatcherSlot,
   retryDispatcherSlot,
+  subscribeDispatcherForeground,
 } from "./dispatcherSync";
 
 const streams = vi.hoisted(() => ({
@@ -49,6 +62,9 @@ vi.mock("@t3tools/client-runtime/state/runtime", async () => {
     createEnvironmentRpcCommand: (_: unknown, options: { label: string }) => options,
   };
 });
+vi.mock("react-native", () => ({
+  AppState: { addEventListener: () => ({ remove: () => {} }) },
+}));
 vi.mock("../../connection/runtime", () => ({ connectionAtomRuntime: {} }));
 vi.mock("../../connection/catalog", () => ({ environmentCatalog: {} }));
 vi.mock("../../state/preferences", () => ({
@@ -89,5 +105,58 @@ describe("observedDispatcherSlotAtom", () => {
     await expect.poll(() => readObservedDispatcherSlot(environmentId)).toEqual(slot);
     expect(streams.attempts.get(environmentId)).toBe(2);
     unmount();
+  });
+});
+
+describe("Dispatcher failover-order reconciliation", () => {
+  it("retries a transient peer write failure and reconciles again on foreground", async () => {
+    const time = "2026-12-08T00:00:00Z";
+    const cached = { environmentIds: ["mini", "laptop"], revision: 4, updatedAt: time };
+    const stale = { ...cached, environmentIds: ["laptop", "mini"], revision: 3 };
+    let stored: DispatcherFailoverOrder = stale;
+    let cache: DispatcherFailoverOrder | null = cached;
+    const write = vi
+      .fn<(order: DispatcherFailoverOrder) => Promise<DispatcherFailoverOrder | undefined>>()
+      .mockRejectedValueOnce(new Error("transient"))
+      .mockImplementation(
+        async (order) => (stored = mergeDispatcherFailoverOrder(stored, [order]) ?? order),
+      );
+    const listeners = new Set<(state: AppStateStatus) => void>();
+    const appState = {
+      addEventListener: (_: "change", listener: (state: AppStateStatus) => void) => {
+        listeners.add(listener);
+        return { remove: () => void listeners.delete(listener) };
+      },
+    };
+    const emit = (state: AppStateStatus) => {
+      for (const listener of listeners) listener(state);
+    };
+    const pass = vi.fn((signal: AbortSignal) =>
+      syncDispatcherFailoverOrder(
+        [{ read: async () => stored, write }],
+        async (update) => (cache = update(cache)),
+        signal,
+      ),
+    );
+    const stop = startDispatcherFailoverReconciliation(
+      pass,
+      (wake) => subscribeDispatcherForeground(wake, appState),
+      { retryDelaysMs: [1, 1, 1] },
+    );
+    // The retry converges without a new connection generation.
+    await expect.poll(() => stored).toEqual(cached);
+    expect(write).toHaveBeenCalledTimes(2);
+
+    const remote = { ...cached, environmentIds: ["laptop", "mini"], revision: 5 };
+    stored = remote;
+    const passes = pass.mock.calls.length;
+    // A wake starts its pass synchronously, so backgrounding would show up here at once.
+    emit("background");
+    expect(pass).toHaveBeenCalledTimes(passes);
+    emit("active");
+    expect(pass).toHaveBeenCalledTimes(passes + 1);
+    await expect.poll(() => cache).toEqual(remote);
+    stop();
+    expect(listeners.size).toBe(0);
   });
 });

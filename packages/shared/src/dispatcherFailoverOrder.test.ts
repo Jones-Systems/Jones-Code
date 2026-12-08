@@ -11,6 +11,8 @@ import {
   mergeDispatcherFailoverOrder,
   migrateDispatcherFailoverOrder,
   observeDispatcherSlot,
+  rebaseUnobservedDispatcherEdit,
+  startDispatcherFailoverReconciliation,
   syncDispatcherFailoverOrder,
 } from "./dispatcherFailoverOrder.ts";
 
@@ -135,6 +137,130 @@ it("keeps its revision when an older server returns a losing equal-revision rece
     new AbortController().signal,
   );
   expect(cache).toEqual(preferred);
+});
+
+it("reports a pass incomplete when a peer read or write fails and complete once converged", async () => {
+  const newest = { ...legacy, revision: 3, updatedAt: time };
+  const stale = fixturePeer(legacy);
+  const writeStale = stale.write!;
+  const failingWrite = vi
+    .fn<(order: DispatcherFailoverOrder) => Promise<DispatcherFailoverOrder | undefined>>()
+    .mockRejectedValueOnce(new Error("transient"))
+    .mockImplementation(writeStale);
+  const flaky = { read: stale.read, write: failingWrite };
+  let cache: DispatcherFailoverOrder | null = newest;
+  const updateCache = async (update: (order: typeof cache) => typeof cache) =>
+    (cache = update(cache));
+  const signal = new AbortController().signal;
+  expect(await syncDispatcherFailoverOrder([flaky], updateCache, signal)).toEqual({
+    incomplete: true,
+  });
+  expect(stale.stored()).toEqual(legacy);
+  expect(await syncDispatcherFailoverOrder([flaky], updateCache, signal)).toEqual({
+    incomplete: false,
+  });
+  expect(stale.stored()).toEqual(newest);
+
+  const offline = { read: async () => Promise.reject(new Error("offline")) };
+  expect(await syncDispatcherFailoverOrder([offline, stale], updateCache, signal)).toEqual({
+    incomplete: true,
+  });
+  expect(await syncDispatcherFailoverOrder([offline], updateCache, signal)).toEqual({
+    incomplete: true,
+  });
+  // A read-only host that lags is not a failure: this client cannot write it.
+  const readOnly = fixturePeer(legacy, false);
+  expect(await syncDispatcherFailoverOrder([readOnly], updateCache, signal)).toEqual({
+    incomplete: false,
+  });
+  // A failed cache write leaves the pass incomplete.
+  expect(
+    await syncDispatcherFailoverOrder([fixturePeer(null)], async () => undefined, signal),
+  ).toEqual({ incomplete: true });
+});
+
+it("retries an incomplete pass with bounded backoff until it converges", async () => {
+  const waits: number[] = [];
+  const delay = async (ms: number) => {
+    waits.push(ms);
+  };
+  const results = [true, true, false];
+  const pass = vi.fn(async () => ({ incomplete: results.shift() ?? false }));
+  const stop = startDispatcherFailoverReconciliation(pass, () => () => {}, {
+    retryDelaysMs: [10, 20, 40],
+    delay,
+  });
+  await vi.waitFor(() => expect(pass).toHaveBeenCalledTimes(3));
+  expect(waits).toEqual([10, 20]);
+  stop();
+
+  // A pass that never converges stops after the last retry and waits for the next wake.
+  waits.length = 0;
+  const failing = vi.fn(async () => ({ incomplete: true }));
+  let wake = () => {};
+  const unsubscribe = vi.fn();
+  const stopFailing = startDispatcherFailoverReconciliation(
+    failing,
+    (next) => {
+      wake = next;
+      return unsubscribe;
+    },
+    { retryDelaysMs: [10, 20, 40], delay },
+  );
+  await vi.waitFor(() => expect(failing).toHaveBeenCalledTimes(4));
+  expect(waits).toEqual([10, 20, 40]);
+  wake();
+  await vi.waitFor(() => expect(failing).toHaveBeenCalledTimes(8));
+  stopFailing();
+  expect(unsubscribe).toHaveBeenCalledOnce();
+  wake();
+  expect(failing).toHaveBeenCalledTimes(8);
+});
+
+it("aborts a pending retry when a new wake starts a cycle or the owner stops", async () => {
+  vi.useFakeTimers();
+  try {
+    const signals: AbortSignal[] = [];
+    const pass = vi.fn(async (signal: AbortSignal) => {
+      signals.push(signal);
+      return { incomplete: true };
+    });
+    let wake = () => {};
+    const stop = startDispatcherFailoverReconciliation(pass, (next) => {
+      wake = next;
+      return () => {};
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pass).toHaveBeenCalledTimes(1);
+    wake();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(pass).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(pass).toHaveBeenCalledTimes(3);
+    stop();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(pass).toHaveBeenCalledTimes(3);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("reapplies an edit made before any host answered when it is newer than the winner", () => {
+  const remote = { environmentIds: ["mini", "laptop"], revision: 5, updatedAt: time };
+  const edit = {
+    environmentIds: ["vps", "laptop"],
+    revision: 2,
+    updatedAt: "2026-12-07T01:00:00Z",
+  };
+  const rebased = rebaseUnobservedDispatcherEdit(remote, edit);
+  expect(rebased).toMatchObject({ environmentIds: ["vps", "laptop"], revision: 6 });
+  // A remote edit made after the local one wins, and the merged edit itself is unchanged.
+  const later = { ...remote, updatedAt: "2026-12-07T02:00:00Z" };
+  expect(rebaseUnobservedDispatcherEdit(later, edit)).toBe(later);
+  expect(rebaseUnobservedDispatcherEdit(edit, edit)).toBe(edit);
+  expect(rebaseUnobservedDispatcherEdit(null, edit)).toBeNull();
 });
 
 const readySlot = {

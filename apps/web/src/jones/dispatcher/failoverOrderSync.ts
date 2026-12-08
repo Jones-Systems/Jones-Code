@@ -3,11 +3,13 @@ import { DispatcherFailoverOrder, EnvironmentId } from "@t3tools/contracts";
 import {
   editDispatcherFailoverOrder,
   migrateDispatcherFailoverOrder,
+  rebaseUnobservedDispatcherEdit,
   sameDispatcherFailoverOrder,
+  startDispatcherFailoverReconciliation,
   syncDispatcherFailoverOrder,
 } from "@t3tools/shared/dispatcherFailoverOrder";
 import * as Schema from "effect/Schema";
-import { useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
 import {
@@ -51,6 +53,20 @@ const setOrder = createEnvironmentRpcCommand(connectionAtomRuntime, {
 });
 const quiet = { reportFailure: false, reportDefect: false } as const;
 
+/** Wakes reconciliation when the window regains focus or the page becomes visible. */
+function subscribeDispatcherWindowWake(wake: () => void): () => void {
+  const onFocus = () => wake();
+  const onVisibility = () => {
+    if (document.visibilityState === "visible") wake();
+  };
+  window.addEventListener("focus", onFocus);
+  document.addEventListener("visibilitychange", onVisibility);
+  return () => {
+    window.removeEventListener("focus", onFocus);
+    document.removeEventListener("visibilitychange", onVisibility);
+  };
+}
+
 export function useDispatcherFailoverOrder(hosts: readonly DispatcherHost[]) {
   const [stored] = useLocalStorage(key, null, preferenceSchema);
   const cache = revisioned(stored);
@@ -65,6 +81,9 @@ export function useDispatcherFailoverOrder(hosts: readonly DispatcherHost[]) {
   );
   const readOrder = useAtomCommand(getOrder, quiet);
   const writeOrder = useAtomCommand(setOrder, quiet);
+  // An edit made before any host answered was based on a possibly stale cache.
+  const observed = useRef(false);
+  const unobservedEdit = useRef<DispatcherFailoverOrder | null>(null);
   const sync = useEffectEvent((signal: AbortSignal) => {
     const raw = readCache();
     if (raw !== null && !isRevisioned(raw)) writeCache(migrateDispatcherFailoverOrder(raw));
@@ -85,24 +104,34 @@ export function useDispatcherFailoverOrder(hosts: readonly DispatcherHost[]) {
       })),
       async (update) => {
         const current = revisioned(readCache());
-        const next = update(current);
+        let next = update(current);
+        const edit = unobservedEdit.current;
+        if (!signal.aborted) {
+          observed.current = true;
+          unobservedEdit.current = null;
+          if (edit) next = rebaseUnobservedDispatcherEdit(next, edit);
+        }
         if (next && !sameDispatcherFailoverOrder(current, next)) writeCache(next);
         return revisioned(readCache());
       },
       signal,
     );
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the durable cache on connection generation and local edits.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the durable cache on connection generation, local edits and window focus, retrying transient peer failures.
   useEffect(() => {
     if (cacheKey === "null" && peersKey === "[]") return;
-    const abort = new AbortController();
-    void sync(abort.signal);
-    return () => abort.abort();
+    return startDispatcherFailoverReconciliation(
+      (signal) => sync(signal),
+      subscribeDispatcherWindowWake,
+    );
   }, [peersKey, cacheKey]);
 
   return {
     order: cache?.environmentIds ?? [],
-    setOrder: (ids: readonly EnvironmentId[]) =>
-      writeCache(editDispatcherFailoverOrder(revisioned(readCache()), ids)),
+    setOrder: (ids: readonly EnvironmentId[]) => {
+      const next = editDispatcherFailoverOrder(revisioned(readCache()), ids);
+      if (!observed.current) unobservedEdit.current = next;
+      writeCache(next);
+    },
   };
 }
