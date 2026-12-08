@@ -20,6 +20,8 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useOptionalSettingsScope } from "./SettingsScopeContext";
 import { SettingsScopeSentence } from "./SettingsScopeSentence";
+import { useRenderedSettingsPathname } from "./useRenderedSettingsPathname";
+import { useSettingsPageScrollPersistence } from "../../jones/settings/settingsNavigationPersistence";
 import {
   isProjectScopedSettingKey,
   listProjectOverrides,
@@ -638,11 +640,21 @@ export function SettingsPageContainer({
   searchTargetFallbacks?: Readonly<Record<string, string | undefined>>;
 }) {
   const navigate = useNavigate();
+  const pathname = useRenderedSettingsPathname();
+  const committedSearch = useLocation({
+    select: (location) =>
+      location.pathname === pathname ? (location.search as Record<string, unknown>) : null,
+  });
   const hash = useLocation({ select: (location) => location.hash });
   const highlightTarget = useLocation({
     select: (location) => location.state.settingsTargetHighlight !== false,
   });
   const targetId = hash.replace(/^#/, "") || null;
+  const scrollRef = useSettingsPageScrollPersistence({
+    pathname,
+    search: committedSearch,
+    hasHashTarget: targetId !== null,
+  });
   const clearTargetHash = () => {
     void navigate({
       hash: "",
@@ -660,6 +672,7 @@ export function SettingsPageContainer({
       onTargetHandled={clearTargetHash}
     >
       <div
+        ref={scrollRef}
         className="topbar-scroll-fade scrollbar-gutter-both flex-1 overflow-y-auto"
         data-settings-page-scroll
       >

@@ -1,5 +1,6 @@
 import type { DispatcherFailoverOrder, DispatcherSlotState } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { AsyncResult } from "effect/reactivity";
 
 /**
  * Missing peers never invalidate the local cache. Choose a stable winner among concurrent
@@ -145,6 +146,7 @@ export type DispatcherHostReadiness =
   | "needs_checkout"
   | "needs_reset"
   | "loading"
+  | "failed"
   | "unsupported";
 
 export function dispatcherHostReadiness(
@@ -156,6 +158,8 @@ export function dispatcherHostReadiness(
         readonly canOperate: boolean;
         readonly supported: boolean | undefined;
         readonly slot: DispatcherSlotState | undefined;
+        /** The slot subscription ended with a failure and is not retrying. */
+        readonly subscriptionFailed?: boolean | undefined;
       }
     | undefined,
 ): DispatcherHostReadiness {
@@ -164,10 +168,34 @@ export function dispatcherHostReadiness(
   if (!host.connected) return "offline";
   if (!host.canRead || !host.canOperate) return "missing_permissions";
   if (host.supported === false) return "unsupported";
-  if (!host.slot) return "loading";
+  if (!host.slot) return host.subscriptionFailed ? "failed" : "loading";
   if (host.slot.status === "unbound") return "needs_setup";
   if (host.slot.status === "needs_reset") {
     return host.slot.issueReason === "checkout_unavailable" ? "needs_checkout" : "needs_reset";
   }
   return host.slot.binding ? host.slot.status : "needs_setup";
+}
+
+export interface DispatcherSlotObservation {
+  readonly slot: DispatcherSlotState | undefined;
+  /** No value yet: the first value or a retry after a failure is outstanding. */
+  readonly pending: boolean;
+  /** The subscription failed and is not retrying. */
+  readonly failed: boolean;
+}
+
+/**
+ * The slot subscription is an open stream, so each live value arrives as a success that is
+ * still `waiting` while the connection stays up. Use every emitted value; only the absence
+ * of one is pending.
+ */
+export function observeDispatcherSlot(
+  state: AsyncResult.AsyncResult<DispatcherSlotState, unknown> | undefined,
+): DispatcherSlotObservation {
+  if (state === undefined) return { slot: undefined, pending: false, failed: false };
+  if (AsyncResult.isSuccess(state)) return { slot: state.value, pending: false, failed: false };
+  if (AsyncResult.isFailure(state)) {
+    return { slot: undefined, pending: state.waiting, failed: !state.waiting };
+  }
+  return { slot: undefined, pending: true, failed: false };
 }

@@ -2,6 +2,15 @@
   "schema": "jones.boundary-checks/v1",
   "groups": [
     {
+      "id": "environment-subscription-pending",
+      "tests": ["apps/mobile/src/state/query.test.ts", "apps/web/src/state/query.test.ts"],
+      "commands": [
+        "vp run --filter @t3tools/web test src/state/query.test.ts",
+        "vp run --filter @t3tools/mobile test src/state/query.test.ts",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "mobile-thread-swipe-unread",
       "tests": [
         "apps/mobile/src/jones/threadSwipeUnread/policy.test.ts",
@@ -77,13 +86,27 @@
         "apps/web/src/jones/focusMode/focusModeSession.test.ts",
         "apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
         "apps/web/src/jones/focusMode/FocusShell.browser.test.tsx",
+        "apps/web/src/jones/focusMode/FocusHeaderBreadcrumb.browser.test.tsx",
         "apps/web/src/jones/focusMode/FocusShellChrome.browser.test.tsx",
         "apps/web/src/jones/focusMode/mainWorkspaceOverlays.browser.test.tsx",
         "apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx"
       ],
       "commands": [
         "vp test run apps/web/src/jones/focusMode/resolveFocusLayout.test.ts apps/web/src/jones/focusMode/focusModeSession.test.ts apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
-        "vp run --filter @t3tools/web test src/jones/focusMode/FocusShell.browser.test.tsx src/jones/focusMode/FocusShellChrome.browser.test.tsx src/jones/focusMode/mainWorkspaceOverlays.browser.test.tsx src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx src/components/ui/toast.browser.test.tsx src/jones/attentionNotifications/AttentionNotificationDock.browser.test.tsx src/components/AppSidebarLayout.browser.test.tsx src/components/ui/sidebar.browser.test.tsx src/components/RightPanelTabs.browser.test.tsx",
+        "vp run --filter @t3tools/web test src/jones/focusMode/FocusShell.browser.test.tsx src/jones/focusMode/FocusHeaderBreadcrumb.browser.test.tsx src/jones/focusMode/FocusShellChrome.browser.test.tsx src/jones/focusMode/mainWorkspaceOverlays.browser.test.tsx src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx src/components/ui/toast.browser.test.tsx src/jones/attentionNotifications/AttentionNotificationDock.browser.test.tsx src/components/AppSidebarLayout.browser.test.tsx src/components/ui/sidebar.browser.test.tsx src/components/RightPanelTabs.browser.test.tsx",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "settings-navigation-persistence",
+      "tests": [
+        "apps/web/src/jones/settings/settingsNavigationPersistence.test.ts",
+        "apps/web/src/jones/settings/settingsNavigationPersistence.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run apps/web/src/jones/settings/settingsNavigationPersistence.test.ts",
+        "vp run --filter @t3tools/web test src/jones/settings/settingsNavigationPersistence.browser.test.tsx src/components/AppRouteModal.browser.test.tsx src/components/settings/SettingsSidebarNav.composition.browser.test.tsx",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
@@ -128,6 +151,7 @@
         "apps/desktop/src/ipc/methods/notificationBadge.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx",
         "apps/web/src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
+        "apps/web/src/jones/dispatcher/useDispatcherHosts.browser.test.tsx",
         "apps/server/src/peer/PeerForwarding.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx",
         "apps/mobile/src/state/preferences.test.ts",
@@ -136,6 +160,7 @@
         "packages/shared/src/toolOutput.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
@@ -143,8 +168,8 @@
       ],
       "commands": [
         "vp test run --maxWorkers=1 --no-file-parallelism packages/contracts/src/jones/dispatcher.test.ts packages/shared/src/agentAwareness.test.ts packages/shared/src/dispatcherFailoverOrder.test.ts infra/relay/src/agentActivity/AgentActivityPublisher.test.ts infra/relay/src/agentActivity/ApnsDeliveries.test.ts infra/relay/src/agentActivity/FcmDeliveries.test.ts infra/relay/src/environments/EnvironmentPublishSignatures.test.ts",
-        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts apps/server/src/jones/dispatcher/failoverOrderStore.test.ts apps/server/src/peer/PeerForwarding.test.ts apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts",
-        "cd apps/web && vp test run --maxWorkers=1 --no-file-parallelism src/jones/dispatcher/model.test.ts src/jones/dispatcher/dispatcherAlertTransitions.test.ts src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
+        "vp test run --maxWorkers=1 --no-file-parallelism apps/server/src/jones/dispatcher/DispatcherSlotService.test.ts apps/server/src/jones/dispatcher/failoverOrderStore.test.ts apps/server/src/peer/PeerForwarding.test.ts apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.test.ts apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts apps/server/src/jones/persistence/Migrations.test.ts apps/server/src/jones/persistence/UpstreamIsolation.test.ts apps/server/src/jones/updates/migrationPlan.test.ts",
+        "cd apps/web && vp test run --maxWorkers=1 --no-file-parallelism src/jones/dispatcher/model.test.ts src/jones/dispatcher/dispatcherAlertTransitions.test.ts src/jones/dispatcher/DispatcherNotificationCoordinator.browser.test.tsx src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx src/jones/dispatcher/useDispatcherHosts.browser.test.tsx",
         "vp test run --maxWorkers=1 --no-file-parallelism packages/contracts/src/settings.test.ts apps/desktop/src/ipc/methods/notificationBadge.test.ts",
         "cd apps/mobile && vp test run --project unit --project react --maxWorkers=1 --no-file-parallelism src/reactCompilerCoverage.test.ts src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx src/state/preferences.test.ts src/state/threadOutboxDelivery.permissions.test.ts",
         "cd apps/web && vp test run --project unit --maxWorkers=1 --no-file-parallelism src/reactCompilerCoverage.test.ts",
@@ -1400,6 +1425,15 @@
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict",
         "vp test run apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx --maxWorkers=1"
+      ]
+    },
+    {
+      "id": "jones-browser-api-cors-write-methods",
+      "tests": ["apps/server/src/jones/httpCors.test.ts", "apps/server/src/http.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/jones/httpCors.test.ts apps/server/src/http.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
       ]
     },
     {
@@ -4049,6 +4083,7 @@
     {
       "id": "jones-presentation-order",
       "tests": [
+        "apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx",
         "apps/web/src/jones/presentationOrder/SortableOrderList.browser.test.tsx",
         "apps/web/src/jones/presentationOrder/environmentOrder.test.ts",
         "apps/web/src/jones/presentationOrder/projectOrder.test.ts",
@@ -4058,9 +4093,9 @@
       ],
       "commands": [
         "vp test run apps/web/src/jones/presentationOrder/environmentOrder.test.ts apps/web/src/jones/presentationOrder/projectOrder.test.ts apps/web/src/uiStateStore.test.ts apps/web/src/components/Sidebar.logic.test.ts apps/web/src/hooks/useHandleNewThread.test.ts --maxWorkers=1 --no-file-parallelism",
-        "cd apps/web && vp test run --project browser src/jones/presentationOrder/SortableOrderList.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "cd apps/web && vp test run --project browser src/jones/presentationOrder/SortableOrderList.browser.test.tsx src/components/chat/DraftHeroHeadline.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
         "vp run --filter @t3tools/web typecheck",
-        "vp lint apps/web/src/components/CommandPalette.tsx apps/web/src/components/sidebar/SidebarChrome.tsx apps/web/src/components/chat/DraftHeroHeadline.tsx apps/web/src/components/settings/SettingsPanels.tsx apps/web/src/components/settings/settingsSearch.ts apps/web/src/hooks/useHandleNewThread.test.ts apps/web/src/hooks/useHandleNewThread.ts apps/web/src/hooks/useLogicalProjectEnvironments.ts apps/web/src/hooks/useSidebarProjectGroups.ts apps/web/src/jones/workQueue/PromptsSettings.tsx apps/web/src/uiStateStore.test.ts apps/web/src/uiStateStore.ts apps/web/src/jones/presentationOrder/PresentationOrderSettings.tsx apps/web/src/jones/presentationOrder/SortableOrderList.browser.test.tsx apps/web/src/jones/presentationOrder/SortableOrderList.tsx apps/web/src/jones/presentationOrder/environmentOrder.test.ts apps/web/src/jones/presentationOrder/environmentOrder.ts apps/web/src/jones/presentationOrder/projectOrder.test.ts apps/web/src/jones/presentationOrder/projectOrder.ts",
+        "vp lint apps/web/src/components/Sidebar.tsx apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx apps/web/src/jones/projects/ProjectPickerList.tsx apps/web/src/jones/projects/ProjectScopePopoverControls.tsx apps/web/test/fakeEnvironment.ts apps/web/src/components/CommandPalette.tsx apps/web/src/components/sidebar/SidebarChrome.tsx apps/web/src/components/chat/DraftHeroHeadline.tsx apps/web/src/components/settings/SettingsPanels.tsx apps/web/src/components/settings/settingsSearch.ts apps/web/src/hooks/useHandleNewThread.test.ts apps/web/src/hooks/useHandleNewThread.ts apps/web/src/hooks/useLogicalProjectEnvironments.ts apps/web/src/hooks/useSidebarProjectGroups.ts apps/web/src/jones/workQueue/PromptsSettings.tsx apps/web/src/uiStateStore.test.ts apps/web/src/uiStateStore.ts apps/web/src/jones/presentationOrder/PresentationOrderSettings.tsx apps/web/src/jones/presentationOrder/SortableOrderList.browser.test.tsx apps/web/src/jones/presentationOrder/SortableOrderList.tsx apps/web/src/jones/presentationOrder/environmentOrder.test.ts apps/web/src/jones/presentationOrder/environmentOrder.ts apps/web/src/jones/presentationOrder/projectOrder.test.ts apps/web/src/jones/presentationOrder/projectOrder.ts",
         "node scripts/jones/check-boundary.ts --strict"
       ]
     },

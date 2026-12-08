@@ -20,6 +20,7 @@ const threadId = ThreadId.make("dispatcher-thread");
 const fixture = makeThreadFixture({ environmentId, id: threadId, title: "Normal active thread" });
 
 vi.mock("./useDispatcherHosts", () => ({
+  retryDispatcherSlot: vi.fn(),
   useDispatcherHosts: vi.fn(),
   useRotateDispatcher: () => vi.fn(),
 }));

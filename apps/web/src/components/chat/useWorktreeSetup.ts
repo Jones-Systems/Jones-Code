@@ -9,7 +9,7 @@ import type {
 import { workspacePreparationRetryRunIds } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { useState } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { vcsEnvironment } from "../../state/vcs";
@@ -75,7 +75,7 @@ export function useWorktreeSetup(input: {
     ),
   ].join("\n");
   // Stop settles the run before checkout cleanup publishes the final setup snapshot.
-  const snapshotQuery = useEnvironmentQuery(
+  const snapshotQuery = useEnvironmentSubscription(
     started ||
       (heldSnapshot?.threadId === target.threadId && heldSnapshot.phase === "running") ||
       (activeThread?.id === routeThreadRef.threadId &&

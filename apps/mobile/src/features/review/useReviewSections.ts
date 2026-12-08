@@ -12,7 +12,7 @@ import { deriveThreadCheckpointSummaries } from "@t3tools/client-runtime/state/t
 import type { EnvironmentId, ReviewDiffPreviewSource, ThreadId } from "@t3tools/contracts";
 
 import { useCheckpointDiff } from "../../state/queries";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentQuery, useEnvironmentSubscription } from "../../state/query";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { lastReviewGitSectionsAtom, reviewEnvironment } from "../../state/review";
 import { reviewTurnDiffText } from "@t3tools/client-runtime/state/thread-repositories";
@@ -75,7 +75,7 @@ export function useReviewSections(input: {
           input: { cwd: selectedThreadCwd, sourceKind },
         })
       : null;
-  const gitStatus = useEnvironmentQuery(
+  const gitStatus = useEnvironmentSubscription(
     enabled && environmentId !== undefined && selectedThreadCwd !== null
       ? vcsEnvironment.status({ environmentId, input: { cwd: selectedThreadCwd } })
       : null,

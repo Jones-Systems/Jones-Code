@@ -9,7 +9,7 @@ import { FitSheet } from "../../../components/ui/FitSheet";
 import { FormField, FormSection } from "../../../components/ui/FormSection";
 import { ListChoiceRow } from "../../../components/ui/ListChoiceRow";
 import { ListSection } from "../../../components/ui/ListSection";
-import { useEnvironmentQuery } from "../../../state/query";
+import { useEnvironmentSubscription } from "../../../state/query";
 import { usePaginatedBranches } from "../../../state/queries";
 import { useThreadSelection } from "../../../state/use-thread-selection";
 import { useSelectedThreadGitActions } from "../../../state/use-selected-thread-git-actions";
@@ -34,7 +34,7 @@ export function GitBranchesSheet(_props: GitBranchesSheetProps) {
   const gitActions = useSelectedThreadGitActions();
   const { canChangeThreadBranch } = gitActions;
 
-  const gitStatus = useEnvironmentQuery(
+  const gitStatus = useEnvironmentSubscription(
     selectedThread !== null && selectedThreadCwd !== null
       ? vcsEnvironment.branch({
           environmentId: selectedThread.environmentId,

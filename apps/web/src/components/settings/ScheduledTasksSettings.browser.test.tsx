@@ -174,9 +174,8 @@ vi.mock(import("../../state/threads"), async (original) => {
   };
 });
 // Mirrors the real query: a null request (disconnected environment) has no data.
-vi.mock(import("../../state/query"), async (original) => ({
-  ...(await original()),
-  useEnvironmentQuery: ((request: unknown) => ({
+vi.mock(import("../../state/query"), async (original) => {
+  const read = ((request: unknown) => ({
     data:
       request === null || request === threadFamilyRead
         ? request
@@ -184,8 +183,9 @@ vi.mock(import("../../state/query"), async (original) => ({
     error: null,
     isPending: false,
     refresh: vi.fn(),
-  })) as never,
-}));
+  })) as never;
+  return { ...(await original()), useEnvironmentQuery: read, useEnvironmentSubscription: read };
+});
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   useEnvironment: ((id: EnvironmentId) =>

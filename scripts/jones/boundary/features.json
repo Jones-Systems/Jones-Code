@@ -4,6 +4,11 @@
   "baseline": "4c924ff4e6d0828e0a5810336ec7d7827d752645",
   "features": [
     {
+      "id": "environment-subscription-pending",
+      "tests": ["apps/mobile/src/state/query.test.ts", "apps/web/src/state/query.test.ts"],
+      "scope": "Open, non-terminating subscription atoms are read through useEnvironmentSubscription on web and mobile, so pending ends at the first value or failure even though every emitted value stays waiting. Unary queries and completing streams keep useEnvironmentQuery."
+    },
+    {
       "id": "mobile-thread-swipe-unread",
       "tests": [
         "apps/mobile/src/jones/threadSwipeUnread/policy.test.ts",
@@ -61,11 +66,20 @@
         "apps/web/src/jones/focusMode/focusModeSession.test.ts",
         "apps/web/src/jones/focusMode/useFullscreenFocusState.test.ts",
         "apps/web/src/jones/focusMode/FocusShell.browser.test.tsx",
+        "apps/web/src/jones/focusMode/FocusHeaderBreadcrumb.browser.test.tsx",
         "apps/web/src/jones/focusMode/FocusShellChrome.browser.test.tsx",
         "apps/web/src/jones/focusMode/mainWorkspaceOverlays.browser.test.tsx",
         "apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx"
       ],
       "scope": "Focus Mode centers the workspace between black gutters, activated by macOS desktop fullscreen or a manual device-local toggle (settings, thread toolbar, command palette). Native window fullscreen that HTML element fullscreen causes is ignored. Pure geometry keeps the three tracks equal to the viewport, caps the sidebar inside the workspace without rewriting the saved windowed width, and falls back to the normal layout below 1200px. The inline right panel stays mounted in the thread view and is pinned to the right gutter's width while the workspace spans that track, so the chat column keeps its exact position; maximizing spans all three tracks. A gutter's pop-out pane reaches the top of the window; only an empty gutter keeps a desktop drag strip. The shell, and the windowed pop-out dock outside Focus Mode, publish the main workspace's left and right insets as document CSS properties, one share per source so neither clears the other, and toasts and floating input requests stay inside them. Preferences are browser-local with no contract or keybinding change."
+    },
+    {
+      "id": "settings-navigation-persistence",
+      "tests": [
+        "apps/web/src/jones/settings/settingsNavigationPersistence.test.ts",
+        "apps/web/src/jones/settings/settingsNavigationPersistence.browser.test.tsx"
+      ],
+      "scope": "Persists the last visited Settings subroute, scope/subtarget search params, per-page scroll position, and sidebar navigation scroll position in browser-local storage so reopening /settings returns to the exact page and scroll offset where Settings was closed without overriding explicit deep links or #hash search targets."
     },
     {
       "id": "jones-popout-threads",
@@ -102,6 +116,7 @@
         "apps/desktop/src/ipc/methods/notificationBadge.test.ts",
         "apps/web/src/jones/dispatcher/DispatcherSidebarCard.browser.test.tsx",
         "apps/web/src/jones/dispatcher/DispatcherSidebarPlacement.browser.test.tsx",
+        "apps/web/src/jones/dispatcher/useDispatcherHosts.browser.test.tsx",
         "apps/server/src/peer/PeerForwarding.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/OrchestratorComposer.test.tsx",
         "apps/mobile/src/state/preferences.test.ts",
@@ -110,6 +125,7 @@
         "packages/shared/src/toolOutput.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailover.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/dispatcherFailure.test.ts",
+        "apps/mobile/src/jones/mobileOrchestrator/dispatcherSync.test.ts",
         "apps/mobile/src/jones/mobileOrchestrator/requestRecovery.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
@@ -944,6 +960,11 @@
         "apps/web/src/components/settings/ProjectSettingsPanel.browser.test.tsx"
       ],
       "scope": "Retained integration, history, authentication or updater coverage after retirement of the Workstreams registry runtime. The listed tests retain their non-retired assertions."
+    },
+    {
+      "id": "browser-api-cors-write-methods",
+      "tests": ["apps/server/src/jones/httpCors.test.ts", "apps/server/src/http.test.ts"],
+      "scope": "The shared browser CORS middleware uses Jones route classification to allow PUT for remote admission, fleet updates, and preview companion writes, plus PUT and PATCH for tokenized webhooks. Integration tests cover wildcard and credentialed dev CORS and keep the default method list for unrelated paths."
     },
     {
       "id": "sqlite-checkpoint-lifecycle",
@@ -2670,6 +2691,7 @@
     {
       "id": "presentation-order",
       "tests": [
+        "apps/web/src/components/chat/DraftHeroHeadline.browser.test.tsx",
         "apps/web/src/jones/presentationOrder/SortableOrderList.browser.test.tsx",
         "apps/web/src/jones/presentationOrder/environmentOrder.test.ts",
         "apps/web/src/jones/presentationOrder/projectOrder.test.ts",
@@ -2677,7 +2699,7 @@
         "apps/web/src/components/Sidebar.logic.test.ts",
         "apps/web/src/hooks/useHandleNewThread.test.ts"
       ],
-      "scope": "Device-local project and environment ordering across connected environments. Jones owns ranking, migration-compatible keys, absent-item retention and sortable Settings \u2192 Jones Code controls. Shared hooks route sidebar, palette, draft and Run on lists through the same order without changing target environment defaults. uiStateStore persistence and restore-default wiring remain accepted shared edits; store tests require the upstream persistence harness."
+      "scope": "Device-local project and environment ordering across connected environments. Jones owns ranking, migration-compatible keys, absent-item retention and sortable Settings \u2192 Jones Code controls. Sidebar and the draft hero share picker organization controls, while preserving their respective selection behavior. Their browser integration and fake project shell update use the existing app harness. Shared hooks route sidebar, palette, draft and Run on lists through the same order without changing target environment defaults. uiStateStore persistence and restore-default wiring remain accepted shared edits; store tests require the upstream persistence harness."
     },
     {
       "id": "pr-lookup-git-state",

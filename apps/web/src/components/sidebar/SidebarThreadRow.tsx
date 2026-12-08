@@ -90,7 +90,7 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
 import { useSidebarLinkedIssueState } from "../../state/issues";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
 import {
   readEnvironmentScope,
@@ -892,7 +892,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     leaseLiveStatus && (thread.branch != null || thread.worktreePath !== null) && gitCwd !== null
       ? { environmentId: thread.environmentId, cwd: gitCwd }
       : null;
-  const gitStatus = useEnvironmentQuery(
+  const gitStatus = useEnvironmentSubscription(
     branchTarget === null
       ? null
       : vcsEnvironment.branch({
@@ -2485,7 +2485,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
     leaseLiveStatus && (thread.branch != null || thread.worktreePath !== null) && gitCwd !== null
       ? { environmentId: thread.environmentId, cwd: gitCwd }
       : null;
-  const gitStatus = useEnvironmentQuery(
+  const gitStatus = useEnvironmentSubscription(
     branchTarget === null
       ? null
       : vcsEnvironment.branch({

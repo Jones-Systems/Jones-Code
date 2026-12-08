@@ -1,9 +1,18 @@
-import type { DispatcherFailoverOrder } from "@t3tools/contracts";
+import {
+  ProjectId,
+  ThreadId,
+  type DispatcherFailoverOrder,
+  type DispatcherSlotState,
+} from "@t3tools/contracts";
+import * as Stream from "effect/Stream";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import {
+  dispatcherHostReadiness,
   editDispatcherFailoverOrder,
   mergeDispatcherFailoverOrder,
   migrateDispatcherFailoverOrder,
+  observeDispatcherSlot,
   syncDispatcherFailoverOrder,
 } from "./dispatcherFailoverOrder.ts";
 
@@ -128,4 +137,62 @@ it("keeps its revision when an older server returns a losing equal-revision rece
     new AbortController().signal,
   );
   expect(cache).toEqual(preferred);
+});
+
+const readySlot = {
+  slot: "primary",
+  revision: 3,
+  binding: {
+    threadId: ThreadId.make("dispatcher"),
+    projectId: ProjectId.make("project"),
+    threadCreatedAt: "2026-12-06T00:00:00Z",
+    updatedAt: "2026-12-06T00:00:00Z",
+  },
+  previousThreadId: null,
+  status: "ready",
+  modelSummary: null,
+} satisfies DispatcherSlotState;
+
+it("uses every value of the open slot subscription and separates failure from loading", async () => {
+  const registry = AtomRegistry.make();
+  const live = Atom.make(Stream.concat(Stream.succeed(readySlot), Stream.never));
+  const unmount = registry.mount(live);
+  await expect.poll(() => AsyncResult.isSuccess(registry.get(live))).toBe(true);
+  const open = registry.get(live);
+  // The open stream never completes, so the current value stays `waiting`.
+  expect(open.waiting).toBe(true);
+  expect(observeDispatcherSlot(open)).toEqual({ slot: readySlot, pending: false, failed: false });
+  unmount();
+
+  expect(observeDispatcherSlot(undefined)).toEqual({
+    slot: undefined,
+    pending: false,
+    failed: false,
+  });
+  expect(observeDispatcherSlot(AsyncResult.initial(true))).toMatchObject({ pending: true });
+  const failure = AsyncResult.fail(new Error("denied"));
+  expect(observeDispatcherSlot(failure)).toEqual({
+    slot: undefined,
+    pending: false,
+    failed: true,
+  });
+  expect(observeDispatcherSlot(AsyncResult.waiting(failure))).toEqual({
+    slot: undefined,
+    pending: true,
+    failed: false,
+  });
+
+  const host = {
+    isEnabled: true,
+    connected: true,
+    canRead: true,
+    canOperate: true,
+    supported: true,
+    slot: undefined,
+  };
+  expect(dispatcherHostReadiness(host)).toBe("loading");
+  expect(dispatcherHostReadiness({ ...host, subscriptionFailed: true })).toBe("failed");
+  expect(dispatcherHostReadiness({ ...host, slot: readySlot, subscriptionFailed: true })).toBe(
+    "ready",
+  );
 });

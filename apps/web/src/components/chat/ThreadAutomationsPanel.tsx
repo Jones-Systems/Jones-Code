@@ -23,7 +23,7 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { ScheduledRelativeLabel } from "../settings/ScheduledTasksSettings";
 import { scheduleLabel } from "../settings/scheduledTasksSettings.logic";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 
@@ -80,7 +80,7 @@ export function ThreadAutomationsPanel(props: {
   const canOperate = useAtomValue(
     serverEnvironment.runScheduledTaskNow.permissionAtom(props.environmentId),
   );
-  const tasksQuery = useEnvironmentQuery(
+  const tasksQuery = useEnvironmentSubscription(
     serverEnvironment.scheduledTasksLive({ environmentId: props.environmentId, input: {} }),
     useMessages(),
   );

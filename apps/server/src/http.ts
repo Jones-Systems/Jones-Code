@@ -3,7 +3,6 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
-  REMOTE_ADMISSION_POLICY_PATH,
 } from "@t3tools/contracts";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
 import {
@@ -75,6 +74,7 @@ import {
   DESKTOP_RENDERER_ORIGINS,
   MCP_HTTP_PATH,
 } from "./httpCors.ts";
+import { browserApiCorsMethodGroup } from "./jones/httpCors.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
@@ -349,7 +349,9 @@ export const layerBrowserApiCors = Layer.unwrap(
       maxAge: 600,
     };
     const corsFor = (
-      allowedMethods: ReadonlyArray<(typeof browserApiCorsAllowedMethods)[number] | "PUT">,
+      allowedMethods: ReadonlyArray<
+        (typeof browserApiCorsAllowedMethods)[number] | "PUT" | "PATCH"
+      >,
     ) => ({
       wildcard: HttpMiddleware.cors({ ...options, allowedMethods }),
       // Credentialed dev requests need explicit Vite/Electron origins.
@@ -362,15 +364,17 @@ export const layerBrowserApiCors = Layer.unwrap(
           })
         : undefined,
     });
-    const cors = corsFor(browserApiCorsAllowedMethods);
-    const admissionPolicyCors = corsFor([...browserApiCorsAllowedMethods, "PUT"]);
+    const cors = {
+      default: corsFor(browserApiCorsAllowedMethods),
+      put: corsFor([...browserApiCorsAllowedMethods, "PUT"]),
+      webhook: corsFor([...browserApiCorsAllowedMethods, "PUT", "PATCH"]),
+    };
     return HttpRouter.middleware(
       (httpEffect) =>
         Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
-          const path = request.url.split("?", 1)[0];
-          if (path === MCP_HTTP_PATH || path?.startsWith(`${MCP_HTTP_PATH}/up/`)) return httpEffect;
-          const { wildcard, dev } =
-            path === REMOTE_ADMISSION_POLICY_PATH ? admissionPolicyCors : cors;
+          const path = request.url.split("?", 1)[0] ?? "";
+          if (path === MCP_HTTP_PATH || path.startsWith(`${MCP_HTTP_PATH}/up/`)) return httpEffect;
+          const { wildcard, dev } = cors[browserApiCorsMethodGroup(path)];
           const withWildcardCors = wildcard(httpEffect);
           if (dev === undefined) return withWildcardCors;
           if (request.headers.origin !== undefined) return dev(httpEffect);

@@ -58,10 +58,10 @@ vi.mock(import("../../state/query"), async (original) => {
   return {
     ...actual,
     // Exercise the actual adapter: a live Success snapshot can still be waiting.
-    useEnvironmentQuery: ((query: unknown) =>
-      actual.useEnvironmentQuery(
+    useEnvironmentSubscription: ((query: unknown) =>
+      actual.useEnvironmentSubscription(
         query ? state.metadata : null,
-      )) as typeof actual.useEnvironmentQuery,
+      )) as typeof actual.useEnvironmentSubscription,
   };
 });
 

@@ -28,7 +28,7 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { ScreenScrollView } from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentQuery, useEnvironmentSubscription } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentSessionId } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -412,7 +412,9 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
 /** One run, read from top to bottom: what each agent said, the question it asks, how it ended. */
 export function WorkflowRunRouteScreen({ route }: StaticScreenProps<WorkflowRunParams>) {
   const environmentId = EnvironmentId.make(route.params.environmentId);
-  const live = useEnvironmentQuery(serverEnvironment.workflowsLive({ environmentId, input: {} }));
+  const live = useEnvironmentSubscription(
+    serverEnvironment.workflowsLive({ environmentId, input: {} }),
+  );
   const { runId } = route.params;
   // A run the list leaves out is read on its own: the list holds only the newest runs.
   const lookUp = live.data !== null && !live.data.runs.some((run) => run.runId === runId);

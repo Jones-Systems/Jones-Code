@@ -13,10 +13,14 @@
     "apps/web/src/jones/remoteAgentLineage/subagentSummary.ts",
     "apps/web/src/jones/remoteAgentLineage/subagentSummary.test.ts",
     "apps/web/src/jones/remoteAgentLineage/SubagentEnvironmentBadge.tsx",
+    "apps/web/src/jones/remoteAgentLineage/SubagentHoverTooltip.tsx",
     "apps/web/src/jones/remoteAgentLineage/SubagentGroupHoverCard.tsx",
     "apps/web/src/jones/remoteAgentLineage/SubagentGroupHoverCard.browser.test.tsx"
   ],
-  "hookPaths": ["apps/web/src/components/chat/TimelineV2EventRow.tsx"],
+  "hookPaths": [
+    "apps/web/src/components/chat/TimelineV2EventRow.tsx",
+    "apps/web/src/components/chat/WorkflowOpeningBlock.tsx"
+  ],
   "tombstones": [
     "apps/web/src/components/BranchToolbar.panel.browser.test.tsx",
     "apps/web/src/components/chat/ThreadRelationshipsControl.agents.browser.test.tsx"
@@ -39,8 +43,16 @@
       "to": "apps/web/src/jones/remoteAgentLineage/SubagentEnvironmentBadge.tsx"
     },
     {
+      "from": "apps/web/src/components/chat/V2LifecycleRow.tsx",
+      "to": "apps/web/src/jones/remoteAgentLineage/SubagentHoverTooltip.tsx"
+    },
+    {
       "from": "apps/web/src/components/chat/TimelineV2EventRow.tsx",
       "to": "apps/web/src/jones/remoteAgentLineage/SubagentGroupHoverCard.tsx"
+    },
+    {
+      "from": "apps/web/src/components/chat/WorkflowOpeningBlock.tsx",
+      "to": "apps/web/src/jones/remoteAgentLineage/SubagentHoverTooltip.tsx"
     }
   ]
 }

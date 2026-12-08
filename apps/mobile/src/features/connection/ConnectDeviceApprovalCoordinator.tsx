@@ -16,7 +16,7 @@ import { m } from "../../i18n/messages";
 import { loadPreferences, updatePreferences } from "../../persistence/imperative";
 import { authEnvironment } from "../../state/auth";
 import { useEnvironments } from "../../state/environments";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { useEnvironmentsWithScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -181,7 +181,7 @@ function NewConnectDeviceWatcher(props: {
   readonly environmentLabel: string;
   readonly announce: boolean;
 }) {
-  const access = useEnvironmentQuery(
+  const access = useEnvironmentSubscription(
     authEnvironment.accessChanges({ environmentId: props.environmentId, input: null }),
   );
   // Older servers omit the list.
@@ -283,7 +283,7 @@ function EnvironmentApprovalWatcher(props: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
 }) {
-  const access = useEnvironmentQuery(
+  const access = useEnvironmentSubscription(
     authEnvironment.accessChanges({ environmentId: props.environmentId, input: null }),
   );
   const approve = useAtomCommand(authEnvironment.approveConnectDevice, { reportFailure: false });
