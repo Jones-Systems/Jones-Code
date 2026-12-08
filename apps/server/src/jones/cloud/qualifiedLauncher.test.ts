@@ -79,18 +79,30 @@ const readMarker = (file: string) => {
 
 const preparedClockReads = ["received", "validated", "before-pointer-write"] as const;
 
-async function runWithAdvancedHandoff(base: string, run: () => Promise<void>) {
+/**
+ * How each armed 2-second handoff may advance: after the active child's acceptance receipt,
+ * or (for a child that ignores acceptance) as soon as the launcher yields after arming it.
+ */
+type HandoffTrigger = "receipt" | "armed";
+
+async function runWithAdvancedHandoff(
+  base: string,
+  run: () => Promise<void>,
+  triggers: readonly HandoffTrigger[] = ["receipt"],
+) {
   const runtime = NodePath.join(base, "runtime");
   const receipt = "observed-active-launcher.json";
   const receiptPath = NodePath.join(runtime, receipt);
   const schedule = globalThis.setTimeout;
   const cancel = globalThis.clearTimeout;
-  let handoff: { timer: NodeJS.Timeout; fire: () => void } | undefined;
-  let advanced = false;
+  const pending = [...triggers];
+  let handoff: { timer: NodeJS.Timeout; fire: () => void; trigger: HandoffTrigger } | undefined;
+  let advanced = 0;
   const advanceIfReady = () => {
-    if (handoff === undefined || !NodeFS.existsSync(receiptPath)) return;
+    if (handoff === undefined) return;
+    if (handoff.trigger === "receipt" && !NodeFS.existsSync(receiptPath)) return;
     cancel(handoff.timer);
-    advanced = true;
+    advanced += 1;
     handoff.fire();
   };
   const watcher = NodeFS.watch(runtime, (_event, filename) => {
@@ -100,35 +112,57 @@ async function runWithAdvancedHandoff(base: string, run: () => Promise<void>) {
     using scheduleSpy = vi
       .spyOn(globalThis, "setTimeout")
       .mockImplementation((callback, delay, ...args) => {
-        // In these serial fixtures the affirmative handoff is the first 2-second timeout.
+        // In these serial fixtures each affirmative handoff is a 2-second timeout.
         // @effect-diagnostics-next-line globalTimers:off -- Forward every other timeout to Node.
-        if (delay !== 2_000) return schedule(callback, delay, ...args);
-        scheduleSpy.mockRestore();
+        if (delay !== 2_000 || pending.length === 0) return schedule(callback, delay, ...args);
+        const trigger = pending.shift()!;
+        if (pending.length === 0) scheduleSpy.mockRestore();
         const fire = () => {
           handoff = undefined;
-          cancelSpy.mockRestore();
           callback(...args);
         };
         // @effect-diagnostics-next-line globalTimers:off -- Return a native handle the launcher can cancel.
         const timer = schedule(fire, delay);
-        handoff = { timer, fire };
+        handoff = { timer, fire, trigger };
         // The child may have published the receipt before this handle was assigned.
-        queueMicrotask(advanceIfReady);
+        if (trigger === "receipt") queueMicrotask(advanceIfReady);
+        else setImmediate(advanceIfReady);
         return timer;
       });
-    using cancelSpy = vi.spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
-      if (handoff !== undefined && timer === handoff.timer) {
-        handoff = undefined;
-        cancelSpy.mockRestore();
-      }
+    using _cancelSpy = vi.spyOn(globalThis, "clearTimeout").mockImplementation((timer) => {
+      if (handoff !== undefined && timer === handoff.timer) handoff = undefined;
       cancel(timer);
     });
     await run();
-    assert.isTrue(advanced, "Expected to advance the armed handoff after child receipt");
+    assert.equal(advanced, triggers.length, "Expected to advance every armed handoff");
   } finally {
     if (handoff !== undefined) cancel(handoff.timer);
     watcher.close();
   }
+}
+
+/** Runs a launcher expected to fail, advancing its affirmative handoffs as they are armed. */
+async function rejectsWithAdvancedHandoff(
+  base: string,
+  launcher: Launcher,
+  expected: RegExp,
+  triggers: readonly HandoffTrigger[],
+) {
+  let failure: unknown;
+  await runWithAdvancedHandoff(
+    base,
+    () =>
+      launcher.run().then(
+        () => {
+          throw new Error("Unexpected launcher completion");
+        },
+        (cause: unknown) => {
+          failure = cause;
+        },
+      ),
+    triggers,
+  );
+  assert.match(String(failure), expected);
 }
 
 async function runScenario(
@@ -144,7 +178,7 @@ async function runScenario(
   body: (base: string, launcherFailure: unknown) => Promise<void>,
   onLauncher?: (launcher: Launcher) => void,
   options: {
-    readonly advanceHandoff?: boolean;
+    readonly advanceHandoff?: true | readonly HandoffTrigger[];
     readonly backupAdapter?: QualifiedBackupAdapter;
     readonly stateRecovery?: "clone-required" | "clone-or-copy";
     readonly productionMain?: boolean;
@@ -447,7 +481,7 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
     const receipt = JSON.stringify({
       receipt: JSON.parse(readFileSync(${JSON.stringify(NodePath.join(base, "runtime", "jones-launcher-capability.json"))}, "utf8")), childPid:process.pid,
     });
-    if (${JSON.stringify(options.advanceHandoff === true)}) {
+    if (${JSON.stringify(options.advanceHandoff !== undefined)}) {
       writeFileSync(receiptPath + ".pending", receipt);
       renameSync(receiptPath + ".pending", receiptPath);
     } else writeFileSync(receiptPath, receipt);
@@ -714,7 +748,12 @@ if (${JSON.stringify(options.settlementRequests !== undefined)}) {
             launcherFailure = cause;
           },
         );
-      if (options.advanceHandoff) await runWithAdvancedHandoff(base, run);
+      if (options.advanceHandoff !== undefined)
+        await runWithAdvancedHandoff(
+          base,
+          run,
+          options.advanceHandoff === true ? undefined : options.advanceHandoff,
+        );
       else await run();
     } finally {
       if (options.productionMain) {
@@ -898,7 +937,7 @@ it("admits a different operation once the refused reservation is recorded as rej
       );
     },
     undefined,
-    { operationFailure: "reserve", retryWithDifferentOperation: true },
+    { advanceHandoff: true, operationFailure: "reserve", retryWithDifferentOperation: true },
   );
 });
 
@@ -946,7 +985,7 @@ it("a fresh launcher records only an abandoned reservation as rejected", async (
       );
     },
     undefined,
-    { afterOperationReserve: () => {} },
+    { advanceHandoff: true, afterOperationReserve: () => {} },
   );
 });
 
@@ -1034,6 +1073,7 @@ it("waits for graceful child drain before capturing the rollback database", asyn
     },
     undefined,
     {
+      advanceHandoff: true,
       delayedGracefulClose: true,
       backupAdapter: {
         availableBytes: async () => 100 * 1024 * 1024,
@@ -1143,49 +1183,54 @@ it("commits a qualified trial and retains the resume guard after snapshot cleanu
 });
 
 it("holds a stale child transaction until the lifetime owner releases the home", async () => {
-  await runScenario("stale-child", async (base) => {
-    const state = await readServiceState(NodePath.join(base, "runtime", "service-state.json"));
-    assert.equal(state.activeVersion, baseline);
-    assert.equal(state.update?.status, "pending");
-    assert.equal(state.update?.startupReceipt, undefined);
-    const backup = NodePath.join(base, "runtime", "db-backup", state.update!.id);
-    assert.equal(readMarker(NodePath.join(backup, "database")), "before");
-    assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "after");
-    await NodeAssert.rejects(NodeFSP.access(NodePath.join(backup, "resume-dispatched.json")));
-    const statePath = NodePath.join(base, "runtime", "service-state.json");
-    const beforeRecovery = await NodeFSP.readFile(statePath, "utf8");
-    const owner = new NodeSqlite.DatabaseSync(
-      NodePath.join(base, "userdata", "server-owner.sqlite"),
-    );
-    owner.exec("BEGIN EXCLUSIVE;");
-    try {
-      await NodeAssert.rejects(
-        new Launcher(base, state, { startupGateProtocol: 1 }).run(),
-        /state-dir-owned/,
-      );
-      assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "after");
+  await runScenario(
+    "stale-child",
+    async (base) => {
+      const state = await readServiceState(NodePath.join(base, "runtime", "service-state.json"));
+      assert.equal(state.activeVersion, baseline);
+      assert.equal(state.update?.status, "pending");
+      assert.equal(state.update?.startupReceipt, undefined);
+      const backup = NodePath.join(base, "runtime", "db-backup", state.update!.id);
       assert.equal(readMarker(NodePath.join(backup, "database")), "before");
-    } finally {
-      owner.close();
-    }
-    assert.equal(await NodeFSP.readFile(statePath, "utf8"), beforeRecovery);
-    assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "after");
-    await NodeAssert.rejects(
-      new Launcher(base, state, {
-        startupGateProtocol: 1,
-      }).run(),
-      /Active child exited unexpectedly/,
-    );
-    const recovered = await readServiceState(statePath);
-    assert.equal(recovered.activeVersion, baseline);
-    assert.equal(recovered.update?.status, "rolled-back");
-    assert.equal(
-      recovered.update?.status === "pending" ? undefined : recovered.update?.reason,
-      "launcher-restarted",
-    );
-    assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "before");
-    await assertRecoveryPayloadRemoved(base, state.update!.id);
-  });
+      assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "after");
+      await NodeAssert.rejects(NodeFSP.access(NodePath.join(backup, "resume-dispatched.json")));
+      const statePath = NodePath.join(base, "runtime", "service-state.json");
+      const beforeRecovery = await NodeFSP.readFile(statePath, "utf8");
+      const owner = new NodeSqlite.DatabaseSync(
+        NodePath.join(base, "userdata", "server-owner.sqlite"),
+      );
+      owner.exec("BEGIN EXCLUSIVE;");
+      try {
+        await NodeAssert.rejects(
+          new Launcher(base, state, { startupGateProtocol: 1 }).run(),
+          /state-dir-owned/,
+        );
+        assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "after");
+        assert.equal(readMarker(NodePath.join(backup, "database")), "before");
+      } finally {
+        owner.close();
+      }
+      assert.equal(await NodeFSP.readFile(statePath, "utf8"), beforeRecovery);
+      assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "after");
+      await NodeAssert.rejects(
+        new Launcher(base, state, {
+          startupGateProtocol: 1,
+        }).run(),
+        /Active child exited unexpectedly/,
+      );
+      const recovered = await readServiceState(statePath);
+      assert.equal(recovered.activeVersion, baseline);
+      assert.equal(recovered.update?.status, "rolled-back");
+      assert.equal(
+        recovered.update?.status === "pending" ? undefined : recovered.update?.reason,
+        "launcher-restarted",
+      );
+      assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "before");
+      await assertRecoveryPayloadRemoved(base, state.update!.id);
+    },
+    undefined,
+    { advanceHandoff: true },
+  );
 });
 
 it("rejects insufficient copy capacity before accepting Install or stopping the active child", async () => {
@@ -1245,7 +1290,7 @@ it("binds the qualified startup gate through production main", async () => {
       assert.equal(state.update?.status, "committed");
     },
     undefined,
-    { productionMain: true },
+    { advanceHandoff: true, productionMain: true },
   );
 });
 
@@ -1295,6 +1340,7 @@ it("promotes a private stage only for an accepted Install, then commits the qual
     },
     undefined,
     {
+      advanceHandoff: true,
       privateStage: true,
       beforeLaunch: async (base, staged) => {
         await NodeAssert.rejects(
@@ -1363,9 +1409,12 @@ it("settles a busy private-stage promotion on restart and admits a fresh Install
         assert.equal(restarted.childVersion, baseline);
 
         await NodeFSP.writeFile(NodePath.join(base, "runtime", "retry-settled"), "");
-        await NodeAssert.rejects(
-          new Launcher(base, failed, { startupGateProtocol: 1 }).run(),
+        // The fixture child ignores acceptance on this retry, so its handoff advances once armed.
+        await rejectsWithAdvancedHandoff(
+          base,
+          new Launcher(base, failed, { startupGateProtocol: 1 }),
           /Active child exited unexpectedly/,
+          ["armed"],
         );
         const final = await readServiceState(statePath);
         const rejectionPath = NodePath.join(base, "runtime", "settlement-rejection-2.json");
@@ -1384,6 +1433,7 @@ it("settles a busy private-stage promotion on restart and admits a fresh Install
       },
       undefined,
       {
+        advanceHandoff: true,
         privateStage: true,
         settlementRetry: true,
         afterOperationReserve: () => undefined,
@@ -1419,6 +1469,7 @@ it("waits for a briefly held runtime lock before promoting an accepted private s
       },
       undefined,
       {
+        advanceHandoff: true,
         privateStage: true,
         beforeLaunch: async (base) => {
           lock = new NodeSqlite.DatabaseSync(
@@ -1426,7 +1477,7 @@ it("waits for a briefly held runtime lock before promoting an accepted private s
           );
           lock.exec("PRAGMA busy_timeout=0; BEGIN EXCLUSIVE");
           const receipt = NodePath.join(base, "runtime", "observed-active-launcher.json");
-          // Release one second after the 2-second handoff starts promotion.
+          // Release one second after the advanced handoff starts promotion.
           // @effect-diagnostics-next-line globalTimers:off -- The fixture acts on the detached launcher's real clock.
           releaser = setInterval(() => {
             if (!NodeFS.existsSync(receipt)) return;
@@ -1435,7 +1486,7 @@ it("waits for a briefly held runtime lock before promoting an accepted private s
             releaser = setTimeout(() => {
               lock?.close();
               lock = undefined;
-            }, 3_000);
+            }, 1_000);
           }, 10);
         },
       },
@@ -1527,58 +1578,63 @@ it("rolls back an accepted private stage and preserves the previous runtime and 
       await NodeFSP.access(NodePath.join(base, "runtime", "versions", target, ".install-complete"));
     },
     undefined,
-    { privateStage: true },
+    { advanceHandoff: true, privateStage: true },
   );
 });
 
 it("F2 resumes an interrupted restore marker before starting the previous runtime", async () => {
-  await runScenario("stale-child", async (base) => {
-    const statePath = NodePath.join(base, "runtime", "service-state.json");
-    const state = await readServiceState(statePath);
-    const backup = NodePath.join(base, "runtime", "db-backup", state.update!.id);
-    const advanced = NodePath.join(backup, "advanced-state");
-    const database = NodePath.join(base, "userdata", "statev2.sqlite");
-    await NodeFSP.mkdir(advanced, { mode: 0o700 });
-    const names = ["database", ...QUALIFIED_STARTUP_STATE_FILES];
-    const entries = [];
-    for (const name of names) {
-      const source = name === "database" ? database : NodePath.join(base, "userdata", name);
-      const stat = await NodeFSP.stat(source, { bigint: true }).catch(
-        (cause: NodeJS.ErrnoException) => {
-          if (cause.code === "ENOENT") return undefined;
-          throw cause;
-        },
+  await runScenario(
+    "stale-child",
+    async (base) => {
+      const statePath = NodePath.join(base, "runtime", "service-state.json");
+      const state = await readServiceState(statePath);
+      const backup = NodePath.join(base, "runtime", "db-backup", state.update!.id);
+      const advanced = NodePath.join(backup, "advanced-state");
+      const database = NodePath.join(base, "userdata", "statev2.sqlite");
+      await NodeFSP.mkdir(advanced, { mode: 0o700 });
+      const names = ["database", ...QUALIFIED_STARTUP_STATE_FILES];
+      const entries = [];
+      for (const name of names) {
+        const source = name === "database" ? database : NodePath.join(base, "userdata", name);
+        const stat = await NodeFSP.stat(source, { bigint: true }).catch(
+          (cause: NodeJS.ErrnoException) => {
+            if (cause.code === "ENOENT") return undefined;
+            throw cause;
+          },
+        );
+        if (stat !== undefined)
+          entries.push({ name, device: stat.dev.toString(), inode: stat.ino.toString() });
+      }
+      await NodeFSP.writeFile(
+        NodePath.join(advanced, "rename-journal.json"),
+        JSON.stringify(entries),
       );
-      if (stat !== undefined)
-        entries.push({ name, device: stat.dev.toString(), inode: stat.ino.toString() });
-    }
-    await NodeFSP.writeFile(
-      NodePath.join(advanced, "rename-journal.json"),
-      JSON.stringify(entries),
-    );
-    await NodeFSP.writeFile(NodePath.join(backup, ".restore-pending"), "");
-    await NodeFSP.rename(database, NodePath.join(advanced, "database"));
-    await NodeFSP.copyFile(NodePath.join(backup, "database"), database);
-    await NodeAssert.rejects(
-      new Launcher(base, state, {
-        startupGateProtocol: 1,
-      }).run(),
-      /Active child exited unexpectedly/,
-    );
-    const recovered = await readServiceState(statePath);
-    assert.equal(recovered.update?.status, "rolled-back");
-    assert.equal(readMarker(database), "before");
-    assert.equal(
-      await NodeFSP.readFile(NodePath.join(base, "userdata", "settings.json"), "utf8"),
-      "before-settings",
-    );
-    await assertRecoveryPayloadRemoved(base, state.update!.id);
-    const restarted = JSON.parse(
-      await NodeFSP.readFile(NodePath.join(base, "runtime", "restart-context.json"), "utf8"),
-    );
-    assert.equal(restarted.childVersion, baseline);
-    assert.equal(restarted.update.status, "rolled-back");
-  });
+      await NodeFSP.writeFile(NodePath.join(backup, ".restore-pending"), "");
+      await NodeFSP.rename(database, NodePath.join(advanced, "database"));
+      await NodeFSP.copyFile(NodePath.join(backup, "database"), database);
+      await NodeAssert.rejects(
+        new Launcher(base, state, {
+          startupGateProtocol: 1,
+        }).run(),
+        /Active child exited unexpectedly/,
+      );
+      const recovered = await readServiceState(statePath);
+      assert.equal(recovered.update?.status, "rolled-back");
+      assert.equal(readMarker(database), "before");
+      assert.equal(
+        await NodeFSP.readFile(NodePath.join(base, "userdata", "settings.json"), "utf8"),
+        "before-settings",
+      );
+      await assertRecoveryPayloadRemoved(base, state.update!.id);
+      const restarted = JSON.parse(
+        await NodeFSP.readFile(NodePath.join(base, "runtime", "restart-context.json"), "utf8"),
+      );
+      assert.equal(restarted.childVersion, baseline);
+      assert.equal(restarted.update.status, "rolled-back");
+    },
+    undefined,
+    { advanceHandoff: true },
+  );
 });
 
 it("records stop intent during prepared validation before committing or granting qualified resume", async () => {
@@ -1604,6 +1660,7 @@ it("records stop intent during prepared validation before committing or granting
       captured = launcher;
     },
     {
+      advanceHandoff: true,
       preparedClock: (read) => {
         if (read === "validated") {
           if (captured === undefined) throw new Error("missing controlled launcher");
@@ -1725,7 +1782,7 @@ it("rolls back instead of committing a pointer after the prepared exchange expir
       );
     },
     undefined,
-    { preparedClock: (read) => (read === "received" ? 0 : 60_000) },
+    { advanceHandoff: true, preparedClock: (read) => (read === "received" ? 0 : 60_000) },
   );
 });
 
@@ -1811,6 +1868,7 @@ it("names the pointer-write failure and retains the pending pair", async () => {
     },
     undefined,
     {
+      advanceHandoff: true,
       preparedClock: (read, statePath) => {
         if (read === "before-pointer-write") {
           // Preserve the pending selection after the lease has re-read it.
@@ -1841,7 +1899,7 @@ it("F2 restores the SQLite sentinel after a prepared timeout and removes the sna
       await assertRecoveryPayloadRemoved(base, state.update!.id);
     },
     undefined,
-    { preparedTimeoutMs: 1000 },
+    { advanceHandoff: true, preparedTimeoutMs: 1000 },
   );
 });
 
@@ -1883,7 +1941,7 @@ it("keeps a durable commit and its resume guard when recovery payload cleanup fa
         );
       },
       undefined,
-      { cleanupFailure: true },
+      { advanceHandoff: true, cleanupFailure: true },
     );
   } finally {
     stderr.mockRestore();
@@ -1920,19 +1978,24 @@ it("reports launcher drift when a qualified trial becomes active", async () => {
 });
 
 it("rolls back a later failed trial in the launcher that committed its predecessor", async () => {
-  await runScenario("commit-then-rollback", async (base, failure) => {
-    const state = await readServiceState(NodePath.join(base, "runtime", "service-state.json"));
-    assert.equal(state.activeVersion, target, String(failure));
-    assert.equal(state.update?.targetVersion, laterTarget);
-    assert.equal(state.update?.status, "rolled-back", String(failure));
-    assert.match(String(failure), /Active child exited unexpectedly/);
-    assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "after");
-    const restarted = JSON.parse(
-      await NodeFSP.readFile(NodePath.join(base, "runtime", "restart-context.json"), "utf8"),
-    );
-    assert.equal(restarted.childVersion, target);
-    assert.equal(restarted.update.status, "rolled-back");
-  });
+  await runScenario(
+    "commit-then-rollback",
+    async (base, failure) => {
+      const state = await readServiceState(NodePath.join(base, "runtime", "service-state.json"));
+      assert.equal(state.activeVersion, target, String(failure));
+      assert.equal(state.update?.targetVersion, laterTarget);
+      assert.equal(state.update?.status, "rolled-back", String(failure));
+      assert.match(String(failure), /Active child exited unexpectedly/);
+      assert.equal(readMarker(NodePath.join(base, "userdata", "statev2.sqlite")), "after");
+      const restarted = JSON.parse(
+        await NodeFSP.readFile(NodePath.join(base, "runtime", "restart-context.json"), "utf8"),
+      );
+      assert.equal(restarted.childVersion, target);
+      assert.equal(restarted.update.status, "rolled-back");
+    },
+    undefined,
+    { advanceHandoff: ["receipt", "armed"] },
+  );
 });
 
 it.each(["committed", "rolled-back"] as const)(
@@ -1971,6 +2034,7 @@ it.each(["committed", "rolled-back"] as const)(
       },
       undefined,
       {
+        advanceHandoff: true,
         previous,
         backupAdapter: {
           copyFile: async (source, target) =>
@@ -2043,7 +2107,7 @@ it("leaves a previous failed generation held while permitting a later Install", 
       );
     },
     undefined,
-    { previous: "failed", previousFault: "restore-intent" },
+    { advanceHandoff: true, previous: "failed", previousFault: "restore-intent" },
   );
 });
 
@@ -2103,9 +2167,12 @@ it("settles a pre-trial re-verification failure before admitting a fresh Install
       assert.equal(settled?.basis, "launcher-recorded");
       assert.equal((await readUpdateOperationCause(base, failedId))?.step, "reverify");
       await NodeFSP.writeFile(NodePath.join(base, "runtime", "retry-settled"), "");
-      await NodeAssert.rejects(
-        new Launcher(base, failed, { startupGateProtocol: 1 }).run(),
+      // The fixture child ignores acceptance on this retry, so its handoff advances once armed.
+      await rejectsWithAdvancedHandoff(
+        base,
+        new Launcher(base, failed, { startupGateProtocol: 1 }),
         /Active child exited unexpectedly/,
+        ["armed"],
       );
       const final = await readServiceState(statePath);
       const rejectionPath = NodePath.join(base, "runtime", "settlement-rejection-2.json");
@@ -2128,6 +2195,7 @@ it("settles a pre-trial re-verification failure before admitting a fresh Install
     },
     undefined,
     {
+      advanceHandoff: true,
       settlementRetry: true,
       afterOperationReserve: async (base) => {
         const entry = NodePath.join(base, "runtime", "versions", target, "t3");
@@ -2177,6 +2245,7 @@ it.each(["reverify", "backup", "ownership", "cause-write"] as const)(
       },
       undefined,
       {
+        advanceHandoff: true,
         afterOperationReserve: async () => {},
         ...(step === "backup"
           ? {
@@ -2752,7 +2821,7 @@ it.each([{ migrated: false }, { migrated: true }])(
           await assertRecoveryHoldsForAnotherWriter(base, state, logs.output, migrated);
         },
         undefined,
-        { applyTrialMigration: migrated },
+        { advanceHandoff: true, applyTrialMigration: migrated },
       );
     } finally {
       logs.restore();
@@ -2772,7 +2841,7 @@ it.each([{ migrated: false }, { migrated: true }])(
           await assertRecoveryHoldsForAnotherWriter(base, state, logs.output, migrated, true);
         },
         undefined,
-        { applyTrialMigration: migrated },
+        { advanceHandoff: true, applyTrialMigration: migrated },
       );
     } finally {
       logs.restore();
@@ -2842,6 +2911,7 @@ it.each([
         })();
       },
       {
+        advanceHandoff: true,
         preparedTimeoutMs: 600_000,
         stoppedByTest: true,
         beforeLaunch: async (base) => {
@@ -2857,43 +2927,50 @@ it.each([
 it("keeps what restart rollback replaces when nothing recorded who wrote last", async () => {
   const logs = captureStderr();
   try {
-    await runScenario("stale-child", async (base) => {
-      const state = await readServiceState(launcherStatePath(base));
-      const updateId = state.update!.id;
-      const generation = recoveryGeneration(base, updateId);
-      // A launcher killed outright never recorded the end of the trial.
-      await NodeFSP.rm(NodePath.join(generation, "trial-ended.json"));
-      await NodeAssert.rejects(
-        new Launcher(base, state, { startupGateProtocol: 1 }).run(),
-        /Active child exited unexpectedly/,
-      );
-      const recovered = await readServiceState(launcherStatePath(base));
-      assert.equal(recovered.update?.status, "rolled-back");
-      assert.equal(readMarker(liveDatabase(base)), "before");
-      assert.include(logs.output.join(""), "Nothing recorded who last wrote the live state");
-      const assertRetained = async () => {
-        const advanced = NodePath.join(generation, "advanced-state");
-        assert.equal(readMarker(NodePath.join(advanced, "database")), "after");
-        assert.equal(
-          await NodeFSP.readFile(NodePath.join(advanced, "settings.json"), "utf8"),
-          "after-settings",
+    await runScenario(
+      "stale-child",
+      async (base) => {
+        const state = await readServiceState(launcherStatePath(base));
+        const updateId = state.update!.id;
+        const generation = recoveryGeneration(base, updateId);
+        // A launcher killed outright never recorded the end of the trial.
+        await NodeFSP.rm(NodePath.join(generation, "trial-ended.json"));
+        await NodeAssert.rejects(
+          new Launcher(base, state, { startupGateProtocol: 1 }).run(),
+          /Active child exited unexpectedly/,
         );
-        assert.isTrue(
-          (await NodeFSP.lstat(NodePath.join(generation, "advanced-state-retained.json"))).isFile(),
+        const recovered = await readServiceState(launcherStatePath(base));
+        assert.equal(recovered.update?.status, "rolled-back");
+        assert.equal(readMarker(liveDatabase(base)), "before");
+        assert.include(logs.output.join(""), "Nothing recorded who last wrote the live state");
+        const assertRetained = async () => {
+          const advanced = NodePath.join(generation, "advanced-state");
+          assert.equal(readMarker(NodePath.join(advanced, "database")), "after");
+          assert.equal(
+            await NodeFSP.readFile(NodePath.join(advanced, "settings.json"), "utf8"),
+            "after-settings",
+          );
+          assert.isTrue(
+            (
+              await NodeFSP.lstat(NodePath.join(generation, "advanced-state-retained.json"))
+            ).isFile(),
+          );
+        };
+        await assertRetained();
+        // The next Install's cleanup of this settled generation must not delete it either.
+        await removeQualifiedRecoveryPayload(
+          base,
+          updateId,
+          liveDatabase(base),
+          { transactionId: updateId, qualified: state.update!.qualified },
+          "rolled-back",
         );
-      };
-      await assertRetained();
-      // The next Install's cleanup of this settled generation must not delete it either.
-      await removeQualifiedRecoveryPayload(
-        base,
-        updateId,
-        liveDatabase(base),
-        { transactionId: updateId, qualified: state.update!.qualified },
-        "rolled-back",
-      );
-      await assertRetained();
-      assert.equal(readMarker(liveDatabase(base)), "before");
-    });
+        await assertRetained();
+        assert.equal(readMarker(liveDatabase(base)), "before");
+      },
+      undefined,
+      { advanceHandoff: true },
+    );
   } finally {
     logs.restore();
   }
@@ -3047,9 +3124,12 @@ it("resumes the previous server after another server refuses a trial, then settl
 
         // Reconcile settles it from the retained evidence, and the next Install commits.
         await NodeFSP.rm(NodePath.join(base, "runtime", "skip-reconcile"));
-        await NodeAssert.rejects(
-          new Launcher(base, refused, { startupGateProtocol: 1 }).run(),
+        // The fixture child ignores acceptance on this retry, so its handoff advances once armed.
+        await rejectsWithAdvancedHandoff(
+          base,
+          new Launcher(base, refused, { startupGateProtocol: 1 }),
           /Active child exited unexpectedly/,
+          ["armed"],
         );
         const reply = JSON.parse(
           await NodeFSP.readFile(NodePath.join(base, "runtime", "reconcile-reply.json"), "utf8"),
@@ -3361,7 +3441,7 @@ it.each(["commit", "rollback"] as const)(
         );
       },
       undefined,
-      { historicalReceipt: "supported" },
+      { advanceHandoff: true, historicalReceipt: "supported" },
     );
   },
 );
@@ -3549,6 +3629,7 @@ it("a strict clone lost after preflight never copies state and preserves the pre
     },
     undefined,
     {
+      advanceHandoff: true,
       stateRecovery: "clone-required",
       afterOperationReserve: () => {},
       beforeLaunch: async (base) => {
@@ -3617,7 +3698,7 @@ it("hands off a committed qualified child only after actual-ready IPC and defers
       (launcher) => {
         observed = launcher;
       },
-      { launcherHandoff: mode },
+      { advanceHandoff: true, launcherHandoff: mode },
     );
   }
 });
@@ -3655,7 +3736,7 @@ it("promotes a captured healthy pending launcher and bounds a child that never a
         }
       },
       undefined,
-      { launcherHandoff: "accept", handoffResume: resume },
+      { advanceHandoff: true, launcherHandoff: "accept", handoffResume: resume },
     );
   }
 });
