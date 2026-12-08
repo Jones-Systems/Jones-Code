@@ -373,8 +373,22 @@ const pressEscape = () =>
   act(() => void document.dispatchEvent(new KeyboardEvent("keydown", ESCAPE)));
 
 async function setViewport(width: number) {
-  await page.viewport(width, 1000);
-  await expect.poll(() => window.innerWidth).toBe(width);
+  const target = { width, height: 1000 };
+  const changes = window.innerWidth !== target.width || window.innerHeight !== target.height;
+  let resizedTo: { width: number; height: number } | null = null;
+  const onResize = () => {
+    resizedTo = { width: window.innerWidth, height: window.innerHeight };
+  };
+  window.addEventListener("resize", onResize);
+  try {
+    await page.viewport(target.width, target.height);
+    await expect.poll(() => window.innerWidth).toBe(width);
+    // The resize event can land after the new width does, and a sidebar drag cancels on resize,
+    // so a drag started before it arrives would end on its own.
+    if (changes) await expect.poll(() => resizedTo).toEqual(target);
+  } finally {
+    window.removeEventListener("resize", onResize);
+  }
 }
 
 function resetState() {

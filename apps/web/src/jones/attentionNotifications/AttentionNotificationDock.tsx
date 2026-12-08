@@ -163,8 +163,10 @@ export function AttentionNotificationDock({
   surface: "dock" | "popout";
   tombstones?: ReadonlyArray<AttentionTombstone>;
   /**
-   * `floating` sits at the bottom right of the page, `floating-top` at the top right (the pop-out
-   * panel inside a page, where there is no window of its own); `fill` fills a window of its own.
+   * `floating` sits at the bottom right of the main workspace, `floating-top` at its top right
+   * (the pop-out panel inside a page, where there is no window of its own); `fill` fills a window
+   * of its own. Floating cards stay inside the main workspace's insets, so they never cover a
+   * Focus Mode gutter or the windowed pop-out dock.
    */
   layout?: "floating" | "floating-top" | "fill";
   onOpenThread: (entry: AttentionEntry) => void;
@@ -190,7 +192,7 @@ export function AttentionNotificationDock({
         "flex min-w-0 flex-col gap-2",
         layout === "fill"
           ? "h-full w-full p-2"
-          : "pointer-events-none fixed right-4 z-50 w-[min(28rem,calc(100vw-2rem))] [&>*]:pointer-events-auto",
+          : "pointer-events-none fixed right-[calc(1rem+var(--jones-main-right-inset,0px))] z-50 w-[min(28rem,calc(100vw-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-2rem))] [&>*]:pointer-events-auto [&>*]:[-webkit-app-region:no-drag]",
         layout === "floating" && "bottom-4",
         layout === "floating-top" && "top-12",
       )}

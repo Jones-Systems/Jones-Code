@@ -1,11 +1,13 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useGT } from "gt-react";
-import { XIcon } from "lucide-react";
+import { PanelLeftIcon, PanelRightIcon } from "lucide-react";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { Button } from "../../components/ui/button";
+import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
+import { Toggle } from "../../components/ui/toggle";
 import { useSidebar } from "../../components/ui/sidebar";
 import { useFocusModeLayout } from "../focusMode/FocusModeLayoutContext";
+import { useMainWorkspaceInsets } from "../focusMode/mainWorkspaceInsets";
 import { PopoutThreadPane } from "./PopoutThreadPane";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import {
@@ -27,10 +29,9 @@ function readViewportWidth(): number {
 }
 
 /**
- * Pop-outs outside Focus Mode: one column docked beside the chat, for the slots whose threads the
- * main chat is not showing. It opens only when the window can hold it beside the sidebar and a
- * usable chat column; otherwise the slots wait in storage. With both slots live, a switcher picks
- * which one the column shows. Rendered inside the sidebar provider so it knows the sidebar's width.
+ * Pop-outs outside Focus Mode: one column beside the chat, opened only when the window fits it
+ * beside the sidebar and a usable chat column (otherwise the slots wait in storage). With both
+ * slots live, a switcher at the start of the pane's top bar picks the one shown.
  */
 export function WindowedPopoutDock({ sidebarWidth }: { readonly sidebarWidth: number }) {
   const gt = useGT();
@@ -42,7 +43,6 @@ export function WindowedPopoutDock({ sidebarWidth }: { readonly sidebarWidth: nu
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
   const [chosen, setChosen] = useState<PopoutSlotName>("left");
   const dockRef = useRef<HTMLElement>(null);
-  const closeSlot = usePopoutSlotStore((state) => state.closeSlot);
 
   const slots: Record<PopoutSlotName, PopoutSlot | null> = { left, right };
   const liveSlots = POPOUT_SLOT_NAMES.filter(
@@ -78,6 +78,9 @@ export function WindowedPopoutDock({ sidebarWidth }: { readonly sidebarWidth: nu
     };
   }, [width]);
 
+  // Toasts and input requests stay over the chat, clear of the dock.
+  useMainWorkspaceInsets("windowed-popout-dock", width > 0 ? { left: 0, right: width } : null);
+
   if (width === 0) return null;
   const active = liveSlots.includes(chosen) ? chosen : liveSlots[0]!;
   const activeSlot = slots[active];
@@ -91,40 +94,46 @@ export function WindowedPopoutDock({ sidebarWidth }: { readonly sidebarWidth: nu
       data-jones-popout-dock=""
       style={{ width }}
     >
-      {liveSlots.length > 1 ? (
-        <div
-          role="group"
-          aria-label={gt`Pop-out slots`}
-          className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-1.5 wco:pr-(--workspace-native-controls-inset)"
-          data-jones-popout-switcher=""
-        >
-          {liveSlots.map((name) => (
-            <div key={name} className="flex items-center" data-jones-popout-switch={name}>
-              <Button
-                variant={name === active ? "secondary" : "ghost"}
-                size="xs"
-                aria-pressed={name === active}
-                onClick={() => setChosen(name)}
-              >
-                {name === "left" ? gt`Left` : gt`Right`}
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-xs"
-                aria-label={name === "left" ? gt`Close left pop-out` : gt`Close right pop-out`}
-                onClick={() => closeSlot(name)}
-              >
-                <XIcon />
-              </Button>
-            </div>
-          ))}
-        </div>
-      ) : null}
       <PopoutThreadPane
         key={scopedThreadKey(activeSlot.ref)}
         slot={active}
         threadRef={activeSlot.ref}
-        showClose={liveSlots.length === 1}
+        headerLeading={
+          liveSlots.length > 1 ? (
+            <div
+              role="group"
+              aria-label={gt`Pop-out slots`}
+              className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
+              data-jones-popout-switcher=""
+            >
+              {liveSlots.map((name) => {
+                const label = name === "left" ? gt`Left pop-out` : gt`Right pop-out`;
+                const Icon = name === "left" ? PanelLeftIcon : PanelRightIcon;
+                return (
+                  <SharedTooltipTrigger
+                    key={name}
+                    render={
+                      <Toggle
+                        pressed={name === active}
+                        onPressedChange={(pressed) => {
+                          if (pressed) setChosen(name);
+                        }}
+                        aria-label={label}
+                        variant="ghost"
+                        size="sm"
+                        data-jones-popout-switch={name}
+                      >
+                        <Icon className="size-4" />
+                      </Toggle>
+                    }
+                    label={label}
+                    side="bottom"
+                  />
+                );
+              })}
+            </div>
+          ) : undefined
+        }
       />
     </aside>
   );

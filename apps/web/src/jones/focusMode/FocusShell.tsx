@@ -9,7 +9,7 @@ import {
 import { isElectron } from "../../env";
 import { useClientSettings } from "../../hooks/useSettings";
 import { getLocalStorageItem } from "../../hooks/useLocalStorage";
-import { cn } from "../../lib/utils";
+import { cn, isMacPlatform } from "../../lib/utils";
 import { PopoutGutterSlot } from "../popoutThreads/PopoutGutterSlot";
 import {
   FocusModeLayoutContext,
@@ -18,6 +18,7 @@ import {
 } from "./FocusModeLayoutContext";
 import { useFocusModePreferences } from "./focusModePreferences";
 import { resolveFocusModeWanted, useFocusModeSessionStore } from "./focusModeSession";
+import { useMainWorkspaceInsets } from "./mainWorkspaceInsets";
 import { fullWidthLayout, resolveFocusLayout } from "./resolveFocusLayout";
 import { useFullscreenFocusState } from "./useFullscreenFocusState";
 import "./focusShell.css";
@@ -76,6 +77,12 @@ export function FocusShell({ children }: FocusShellProps) {
   const occupied = active && rightPanelPlacement?.occupied === true && !maximized;
   const layout = active ? focusLayout : fullWidthLayout(viewportWidth);
   const coreLeft = active && !maximized ? layout.leftGutterWidth : 0;
+  // Toasts and input requests stay over the core column, even where the right panel spans the
+  // right gutter, so they never jump as the panel opens or float over a pop-out.
+  useMainWorkspaceInsets(
+    "focus-mode",
+    active && !maximized ? { left: layout.leftGutterWidth, right: layout.rightGutterWidth } : null,
+  );
 
   const value: FocusModeLayoutContextValue = {
     isFocusModeActive: active,
@@ -118,7 +125,12 @@ export function FocusShell({ children }: FocusShellProps) {
         style={shellStyle}
       >
         {active ? (
-          <FocusGutter side="left" hidden={maximized} column="1 / 2">
+          <FocusGutter
+            side="left"
+            hidden={maximized}
+            column="1 / 2"
+            headerInsets={leftGutterHeaderInsets(windowFullscreen)}
+          >
             <PopoutGutterSlot slot="left" />
           </FocusGutter>
         ) : null}
@@ -141,18 +153,37 @@ export function FocusShell({ children }: FocusShellProps) {
 }
 
 /**
+ * Where a pop-out header in the left gutter starts and ends. That gutter holds the window's top-left
+ * corner, so its header clears the macOS traffic lights, or a native caption area on the left; the
+ * native caption buttons on the right sit over the other gutter.
+ */
+function leftGutterHeaderInsets(windowFullscreen: boolean): CSSProperties {
+  const macosTrafficLights = isElectron && isMacPlatform(navigator.platform) && !windowFullscreen;
+  return {
+    "--jones-popout-header-start": macosTrafficLights
+      ? "var(--desktop-window-controls-inset, 90px)"
+      : "calc(env(titlebar-area-x, 0px) + 0.75rem)",
+    "--jones-popout-header-end": "0.75rem",
+  } as CSSProperties;
+}
+
+/**
  * A hidden gutter renders none of its children. Hiding them with CSS would leave a pop-out's chat
- * mounted, still listening for window focus to mark its thread read while nobody can see it.
+ * mounted, still listening for window focus to mark its thread read while nobody can see it. A
+ * pane in the gutter reaches the top of the window, like the chat beside it; only an empty gutter
+ * keeps a strip to drag the window by.
  */
 function FocusGutter({
   side,
   hidden,
   column,
+  headerInsets,
   children,
 }: {
   readonly side: "left" | "right";
   readonly hidden: boolean;
   readonly column: string;
+  readonly headerInsets?: CSSProperties | undefined;
   readonly children: ReactNode;
 }) {
   return (
@@ -161,11 +192,9 @@ function FocusGutter({
       className="relative z-20 flex min-h-0 min-w-0 flex-col bg-black [-webkit-app-region:no-drag]"
       data-focus-gutter={side}
       hidden={hidden}
-      style={{ gridColumn: column, gridRow: 1 }}
+      style={{ gridColumn: column, gridRow: 1, ...headerInsets }}
     >
-      {/* The gutters stay interactive for their content; only this top strip drags the window. */}
-      {isElectron ? <div aria-hidden className="drag-region h-3 w-full shrink-0" /> : null}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">{hidden ? null : children}</div>
+      {hidden ? null : children}
     </div>
   );
 }

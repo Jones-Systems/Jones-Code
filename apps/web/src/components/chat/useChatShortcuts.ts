@@ -32,11 +32,15 @@ const SIDE_CHAT_PANE_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "rightPanel.close",
   "rightPanel.toggleMaximized",
 ]);
-/** A side chat's own commands, run from anywhere in its pane: its find and its queue. */
+/**
+ * A side chat's own commands, run from anywhere in its pane: its find, its queue, and the Thread
+ * Details popover its host may give it.
+ */
 const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "chat.find",
   "thread.steerQueuedMessage",
   "thread.editQueuedMessage",
+  "threadPanel.toggle",
 ]);
 // The narrow right panel renders as a sheet-popup, so it must not block closing itself.
 const OPEN_LAYER = `:is(${TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR}):not([data-slot="sheet-popup"])`;
@@ -207,10 +211,16 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
   });
   const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent, pane: HTMLElement) => {
     if (event.defaultPrevented || isCommandPaletteOpen()) return;
-    if (sideChatOwnerFor(event.target) !== pane || !isSideChatCommandTarget(event.target)) return;
+    if (sideChatOwnerFor(event.target) !== pane) return;
     const command = resolveChatShortcutCommand(event, input.keybindings, input.scriptKeybindings, {
       context: input.getShortcutContext(event.target),
     });
+    // Its Thread Details popover portals out of the pane, so the toggle also runs from inside it.
+    const inOwnDetails =
+      command === "threadPanel.toggle" &&
+      event.target instanceof Element &&
+      event.target.closest("[data-side-chat-details]") !== null;
+    if (!inOwnDetails && !isSideChatCommandTarget(event.target)) return;
     let run: ChatShortcutHandler | undefined;
     if (command && SIDE_CHAT_OWN_COMMANDS.has(command)) run = input.commands[command];
     else if (
