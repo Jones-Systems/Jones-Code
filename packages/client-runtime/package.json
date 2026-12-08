@@ -791,6 +791,10 @@
       "types": "./src/providerInstanceIds.ts",
       "default": "./src/providerInstanceIds.ts"
     },
+    "./jones/live-subscription": {
+      "types": "./src/jones/liveSubscription.ts",
+      "default": "./src/jones/liveSubscription.ts"
+    },
     "./jones/thread-activity-label": {
       "types": "./src/jones/threadActivityLabel.ts",
       "default": "./src/jones/threadActivityLabel.ts"

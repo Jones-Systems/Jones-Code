@@ -431,6 +431,7 @@ it.layer(NodeServices.layer)("settlement service and native evidence", (it) => {
               install: false,
               reason: "blocked",
               operationReceipts: 1,
+              progressHistory: 1,
             });
             const retained = (yield* updates.operationRead(read)).receipts[0]?.receipt;
             expect(retained).toMatchObject({

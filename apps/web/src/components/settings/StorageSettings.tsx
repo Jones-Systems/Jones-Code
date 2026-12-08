@@ -371,7 +371,8 @@ function CleanupSection() {
       environmentId,
       allowed: permissions[index]!,
       report: query._tag === "Success" ? query.value : null,
-      loading: query.waiting,
+      // The report stream stays open, so a delivered value (even `null`) is never `waiting`-free.
+      loading: query._tag === "Initial",
       failed: query._tag === "Failure",
     };
   });

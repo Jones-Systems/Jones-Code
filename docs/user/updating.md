@@ -34,6 +34,14 @@ does. When an earlier plan still holds a
 machine, its **Review … in Recovery history** link opens that plan with the
 machine's details showing.
 
+A machine's details show its **Setup**, **Download** and **Install** stages.
+In the narrow panel, the stage chips switch between them; the full page lists
+every stage that started. Setup shows when the request was sent and when it
+expires while the machine has yet to confirm it. A machine that needs no setup,
+or already holds the build, shows that stage as not needed. A finished
+Download keeps its step timings after Install begins when the machine's server
+keeps progress history; an older server shows only a summary.
+
 Use **Edit** to change your selection. You can leave Edit with **Cancel** or
 open a device to see its recovery actions. A device with work in progress or
 a staged build needs attention before you remove it. **Stop update** ends plan

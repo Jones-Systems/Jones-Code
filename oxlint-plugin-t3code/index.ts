@@ -25,11 +25,13 @@ import noPollingLoopInTests from "./rules/no-polling-loop-in-tests.ts";
 import noLayoutCommandApprovalWrites from "./rules/no-layout-command-approval-writes.ts";
 import noRawMcpRegistration from "./rules/no-raw-mcp-registration.ts";
 import noRawResizeObserver from "./rules/no-raw-resize-observer.ts";
+import noRawSubscriptionAtomInJones from "./rules/no-raw-subscription-atom-in-jones.ts";
 import noRealTimeWaitInTests from "./rules/no-real-time-wait-in-tests.ts";
 import noTestInLoop from "./rules/no-test-in-loop.ts";
 import noTestTimeoutOrUnreasonedSkip from "./rules/no-test-timeout-or-unreasoned-skip.ts";
 import noRpcPermissionBypass from "./rules/no-rpc-permission-bypass.ts";
 import noUnscopedHas from "./rules/no-unscoped-has.ts";
+import noWaitingGateOnOpenSubscription from "./rules/no-waiting-gate-on-open-subscription.ts";
 import noWallClockInTests from "./rules/no-wall-clock-in-tests.ts";
 import preferCatchTags from "./rules/prefer-catch-tags.ts";
 import preferEffectFn from "./rules/prefer-effect-fn.ts";
@@ -67,11 +69,13 @@ export default definePlugin({
     "no-layout-command-approval-writes": noLayoutCommandApprovalWrites,
     "no-raw-mcp-registration": noRawMcpRegistration,
     "no-raw-resize-observer": noRawResizeObserver,
+    "no-raw-subscription-atom-in-jones": noRawSubscriptionAtomInJones,
     "no-real-time-wait-in-tests": noRealTimeWaitInTests,
     "no-test-in-loop": noTestInLoop,
     "no-test-timeout-or-unreasoned-skip": noTestTimeoutOrUnreasonedSkip,
     "no-rpc-permission-bypass": noRpcPermissionBypass,
     "no-unscoped-has": noUnscopedHas,
+    "no-waiting-gate-on-open-subscription": noWaitingGateOnOpenSubscription,
     "no-wall-clock-in-tests": noWallClockInTests,
     "prefer-catch-tags": preferCatchTags,
     "prefer-effect-fn": preferEffectFn,

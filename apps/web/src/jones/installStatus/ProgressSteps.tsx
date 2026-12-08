@@ -1,4 +1,4 @@
-import type { InstallProgressView } from "@t3tools/client-runtime/jones/install-plan";
+import type { StageStepsView } from "@t3tools/client-runtime/jones/install-plan";
 import { CheckIcon, CircleIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { cn } from "../../lib/utils";
 import { formatElapsed } from "./copy";
@@ -16,7 +16,7 @@ const STATUS_LABEL = {
  * The host's steps for one download or install: done with its duration, the current step with a
  * live timer, pending steps, and any reported step error or missing outcome.
  */
-export function ProgressSteps({ progress }: { readonly progress: InstallProgressView }) {
+export function ProgressSteps({ progress }: { readonly progress: StageStepsView }) {
   if (progress.steps.length === 0)
     return (
       <>

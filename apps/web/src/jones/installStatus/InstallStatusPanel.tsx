@@ -42,6 +42,7 @@ import {
 } from "./presentation";
 import { Elapsed, HeardAgo } from "./Elapsed";
 import { ProgressSteps } from "./ProgressSteps";
+import { StageTimeline, stageTimelineHasData } from "./StageTimeline";
 import {
   desktopCanPreviewInstallPlan,
   retainedRecoveryIssue,
@@ -131,10 +132,11 @@ export function InstallStatusPanel({
   onBack,
 }: InstallStatusPanelProps) {
   const snapshot = useInstallPlan(store);
+  const resolve = useMessages();
   const page = layout === "page";
   // The full page shows the same plan whether or not the sidebar panel is open.
   const visible = page || snapshot.open;
-  const view = panelPresentation(snapshot, snapshot.updatedAt);
+  const view = panelPresentation(snapshot, snapshot.updatedAt, resolve);
   const active = useInstallPlanBinding();
   const binding = active?.store === store ? active : undefined;
   const selection = snapshot.historySelection;
@@ -1653,9 +1655,22 @@ function InstallStatusPlan({
                           </select>
                         </label>
                       ) : null}
-                      {rowMatchesAttempt && row?.progress ? (
+                      {row !== undefined && stageTimelineHasData(row.stages) ? (
                         <DetailSteps>
-                          <ProgressSteps progress={row.progress} />
+                          <StageTimeline
+                            timeline={row.stages}
+                            page={page}
+                            deviceLabel={label}
+                            selectedOperationId={view.archived ? operationId : undefined}
+                            onSelectOperation={
+                              view.archived
+                                ? (id) =>
+                                    setAttemptChoices((choices) =>
+                                      new Map(choices).set(environmentId, id),
+                                    )
+                                : undefined
+                            }
+                          />
                         </DetailSteps>
                       ) : null}
                       <DetailNotes>

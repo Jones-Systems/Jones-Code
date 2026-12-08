@@ -24,7 +24,7 @@ import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { assignOrchestratorDraft, flushComposerDrafts } from "../../state/use-composer-drafts";
 import { orchestratorDraftKey, UNASSIGNED_ORCHESTRATOR_DRAFT } from "./draft";
-import type { DispatcherHost } from "./dispatcherFailover";
+import { dispatcherSelectionBlocker, type DispatcherHost } from "./dispatcherFailover";
 import { bindDispatcher, rotateDispatcher } from "./dispatcherSync";
 import type { NewDispatcherSettings } from "./NewDispatcherProjectPicker";
 
@@ -154,7 +154,14 @@ export function useDispatcherSelection(
         return;
       }
       const host = hosts.find((candidate) => candidate.environmentId === environmentId);
-      if (!host?.reachable || host.supported === undefined || (host.supported && !host.slot)) {
+      const blocker = dispatcherSelectionBlocker(host);
+      if (blocker === "subscription_failed") {
+        setError(
+          gt`This environment’s dispatcher subscription failed. Retry its connection, then try again.`,
+        );
+        return;
+      }
+      if (blocker === "connecting" || !host) {
         setError(gt`This environment’s dispatcher is still connecting.`);
         return;
       }

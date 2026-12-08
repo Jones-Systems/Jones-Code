@@ -8,7 +8,10 @@ import {
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { collectProviderUpdateCandidates } from "@t3tools/client-runtime/jones/provider-updates";
-import { getProviderUpdateRunOutcome } from "~/components/ProviderUpdateLaunchNotification.logic";
+import {
+  getProviderUpdateRunOutcome,
+  type ProviderUpdateRun,
+} from "~/components/ProviderUpdateLaunchNotification.logic";
 import {
   createProviderUpdateController,
   PROVIDER_UPDATE_CLIENT_TIMEOUT_MS,
@@ -312,5 +315,120 @@ describe("provider update controller", () => {
       status: "failed",
       line: expect.stringContaining("Connection lost"),
     });
+  });
+
+  it("serializes same-driver updates and reuses mirrored server results for shared installations", async () => {
+    const ids = ["codex", "codex_jace_codex", "codex_malcolm_codex", "codex_steven_codex"];
+    let currentProviders = ids.map((id) => provider(id));
+    const controller = createProviderUpdateController({
+      readCurrent: () => ({ connected: true, permitted: true, providers: currentProviders }),
+    });
+    let inFlight = false;
+    const update = vi.fn(
+      async ({
+        input,
+      }: {
+        input: { instanceId: string };
+      }): Promise<ProviderUpdateRun["result"]> => {
+        if (inFlight) {
+          return AsyncResult.failure(
+            Cause.die(
+              new Error(
+                `Provider update failed for ${input.instanceId}: An update is already running for this provider.`,
+              ),
+            ),
+          );
+        }
+        inFlight = true;
+        await Promise.resolve();
+        inFlight = false;
+        const updated = ids.map((id) => ({
+          ...provider(id, "succeeded"),
+          versionAdvisory: {
+            ...provider(id).versionAdvisory!,
+            status: "current" as const,
+            currentVersion: "2.0.0",
+          },
+        }));
+        // Simulate server push updating client state to current before the RPC promise settles.
+        currentProviders = updated;
+        return AsyncResult.success({ providers: updated });
+      },
+    );
+
+    const runs = await controller.start(machine(currentProviders), update);
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({
+      environmentId,
+      input: { provider: "codex", instanceId: "codex" },
+    });
+    expect(runs.map((run) => [run.instanceId, getProviderUpdateRunOutcome(run).status])).toEqual([
+      ["codex", "updated"],
+      ["codex_jace_codex", "updated"],
+      ["codex_malcolm_codex", "updated"],
+      ["codex_steven_codex", "updated"],
+    ]);
+    expect(controller.getSnapshot().get(environmentId)).toMatchObject({
+      phase: "succeeded",
+      message: "Providers updated. New sessions will use the updated providers.",
+    });
+  });
+
+  it("still updates distinct installations of the same driver sequentially while running other drivers concurrently", async () => {
+    const npmCodex = provider("codex_npm");
+    const bunCodex: ServerProvider = {
+      ...provider("codex_bun"),
+      versionAdvisory: {
+        ...provider("codex_bun").versionAdvisory!,
+        updateCommand: "bun add -g @openai/codex@latest",
+      },
+    };
+    const claude: ServerProvider = {
+      ...provider("claude"),
+      driver: ProviderDriverKind.make("claude"),
+      versionAdvisory: {
+        ...provider("claude").versionAdvisory!,
+        updateCommand: "claude update",
+      },
+    };
+    const providers = [npmCodex, bunCodex, claude];
+    const controller = createProviderUpdateController({
+      readCurrent: () => ({ connected: true, permitted: true, providers }),
+    });
+    const npmDeferred = deferred<ReturnType<typeof success>>();
+    const claudeDeferred = deferred<ReturnType<typeof success>>();
+    const dispatched: string[] = [];
+    const update = vi.fn(
+      async ({
+        input,
+      }: {
+        input: { instanceId: string };
+      }): Promise<ProviderUpdateRun["result"]> => {
+        dispatched.push(input.instanceId);
+        if (input.instanceId === "codex_npm") return npmDeferred.promise;
+        if (input.instanceId === "claude") return claudeDeferred.promise;
+        return success([provider("codex_bun", "succeeded")]);
+      },
+    );
+
+    const pending = controller.start(machine(providers), update);
+    await flush();
+    // Different drivers start concurrently; same-driver sibling waits for the first to finish.
+    expect(dispatched).toEqual(["codex_npm", "claude"]);
+
+    npmDeferred.resolve(success([provider("codex_npm", "succeeded"), bunCodex]));
+    await flush();
+    expect(dispatched).toEqual(["codex_npm", "claude", "codex_bun"]);
+
+    claudeDeferred.resolve(
+      success([{ ...provider("claude", "succeeded"), driver: ProviderDriverKind.make("claude") }]),
+    );
+    const runs = await pending;
+    expect(runs.map((run) => [run.instanceId, getProviderUpdateRunOutcome(run).status])).toEqual([
+      ["codex_npm", "updated"],
+      ["codex_bun", "updated"],
+      ["claude", "updated"],
+    ]);
+    expect(controller.getSnapshot().get(environmentId)?.phase).toBe("succeeded");
   });
 });

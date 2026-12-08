@@ -19,8 +19,8 @@ import type { RpcSession } from "../rpc/session.ts";
 import {
   createEnvironmentRpcCommand,
   createEnvironmentRpcQueryAtomFamily,
-  createEnvironmentRpcSubscriptionAtomFamily,
 } from "../state/runtime.ts";
+import { createLiveEnvironmentRpcSubscriptionAtomFamily } from "./liveSubscription.ts";
 
 export const supportsRepoFreshness = (
   environment: Pick<ExecutionEnvironmentDescriptor, "capabilities"> | null | undefined,
@@ -58,7 +58,8 @@ export function createRepoFreshnessAtoms<R, E>(
 ) {
   const revision = Atom.family((_key: string) => Atom.make(0));
   return {
-    health: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+    /** An open stream: read it with `latestLiveSubscriptionValue`, which keeps rows through a failure. */
+    health: createLiveEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "jones:repo-freshness:health",
       tag: WS_METHODS.vcsSubscribeRepoFreshnessHealth,
       idleTtlMs: 0,

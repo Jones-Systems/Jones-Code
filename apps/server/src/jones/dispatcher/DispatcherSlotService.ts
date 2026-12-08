@@ -17,6 +17,8 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
@@ -29,6 +31,8 @@ import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
 import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
 import { ProjectStoreV2 } from "../../orchestration-v2/ProjectStore.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
+import type { ApplicationRecordedLifecycleEvent } from "../../orchestration-v2/RecordedTypes.ts";
+import { OrchestrationEventStore } from "../../persistence/OrchestrationEventStore.ts";
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import { ProviderRegistry } from "../../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
@@ -72,6 +76,23 @@ const sameState = Schema.toEquivalence(DispatcherSlotState);
 const storageError = (cause: unknown) =>
   isDispatcherSlotError(cause) ? cause : new DispatcherSlotError({ code: "storage_unavailable" });
 
+/** Catches checkout loss and restoration that no event reports, such as a removed directory. */
+const CHECK_INTERVAL = "30 seconds";
+/** A transient read failure retries for about 15 seconds before the subscription fails. */
+const READ_RETRY = { schedule: Schedule.exponential("500 millis"), times: 5 } as const;
+/** A lost event feed resubscribes forever, backing off to one attempt per check interval. */
+const FEED_RETRY = Schedule.min([
+  Schedule.exponential("500 millis"),
+  Schedule.spaced(CHECK_INTERVAL),
+]);
+
+/** The project whose deletion or root change can make a bound checkout unavailable. */
+const changedProject = (event: ApplicationRecordedLifecycleEvent) =>
+  "aggregateKind" in event &&
+  (event.type === "project.deleted" || event.type === "project.meta-updated")
+    ? event.payload.projectId
+    : undefined;
+
 const eligible = <T extends { archivedAt: unknown; deletedAt: unknown }>(
   thread: T | null,
 ): thread is T => thread !== null && thread.archivedAt === null && thread.deletedAt === null;
@@ -83,6 +104,8 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStoreV2;
   const projects = yield* ProjectStoreV2;
   const events = yield* EventSinkV2;
+  // Project events are application events; the thread event sink does not carry them.
+  const applicationEvents = yield* OrchestrationEventStore;
   const folders = yield* ManagedProjectFolders;
   const providers = yield* ProviderRegistry;
   const settings = yield* ServerSettingsService;
@@ -305,7 +328,11 @@ const make = Effect.gen(function* () {
         );
       // A concurrent matching request or a lost acknowledgement can already have committed.
       const recorded = yield* replaySlotRequest(request);
-      if (recorded) return recorded;
+      if (recorded) {
+        // Subscribers otherwise rely on the thread event feed, which can lag or overflow.
+        yield* PubSub.publish(bindings, undefined);
+        return recorded;
+      }
       if ((yield* readSlot()).revision !== slot.revision)
         return yield* new DispatcherSlotError({ code: "revision_conflict" });
       if (result._tag === "Failure") return yield* result.failure;
@@ -315,36 +342,111 @@ const make = Effect.gen(function* () {
     Effect.mapError(storageError),
   );
 
+  const read = get.pipe(
+    Effect.tapError((error) =>
+      Effect.logWarning("Could not read the Dispatcher slot; retrying", error),
+    ),
+    Effect.retry(READ_RETRY),
+  );
+
+  /**
+   * Keeps an event feed open across overflow and transient failure. Events committed while the
+   * feed was down are not replayed; once it is back, one wake asks for a full read instead.
+   */
+  const reconnecting = <E>(
+    name: string,
+    wake: Queue.Queue<void>,
+    open: Effect.Effect<Stream.Stream<unknown, E>, E>,
+  ) =>
+    Effect.map(Ref.make(false), (lost) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const feed = yield* open;
+          if (yield* Ref.getAndSet(lost, false)) yield* Queue.offer(wake, undefined);
+          return feed;
+        }),
+      ).pipe(
+        Stream.tapError((error) =>
+          Effect.logWarning(`Dispatcher ${name} feed was lost; resubscribing`, error).pipe(
+            Effect.andThen(Ref.set(lost, true)),
+          ),
+        ),
+        Stream.retry(FEED_RETRY),
+        Stream.map((): void => undefined),
+        Stream.mapError(storageError),
+      ),
+    );
+
   const subscribe = Stream.unwrap(
     Effect.gen(function* () {
       const bound = yield* PubSub.subscribe(bindings);
-      const afterSequence = yield* events.latestSequence();
-      let current = yield* get;
-      const changes = Stream.merge(
-        Stream.fromSubscription(bound),
-        events.stream({ afterSequence, bounded: true }).pipe(
-          Stream.filter(
-            ({ event, commandId }) =>
-              (event.type === "thread.created" &&
-                commandId?.startsWith(ROTATION_COMMAND_PREFIX) === true) ||
-              (event.threadId === current.binding?.threadId &&
-                (event.type.startsWith("thread.") ||
-                  event.type.startsWith("run.") ||
-                  event.type === "runtime-request.updated" ||
-                  event.type === "provider-thread.updated")),
-          ),
-          Stream.map(() => undefined),
+      const resynced = yield* Queue.sliding<void>(1);
+      const first = yield* read;
+      // The feed filters read the latest binding while reads replace it.
+      const latest = yield* Ref.make(first);
+      const boundTo = Effect.map(Ref.get(latest), (state) => state.binding);
+      const threadEvents = yield* reconnecting(
+        "thread event",
+        resynced,
+        Effect.map(events.latestSequence(), (afterSequence) =>
+          events
+            .stream({ afterSequence, bounded: true })
+            .pipe(
+              Stream.filterEffect(({ event, commandId }) =>
+                Effect.map(
+                  boundTo,
+                  (binding) =>
+                    (event.type === "thread.created" &&
+                      commandId?.startsWith(ROTATION_COMMAND_PREFIX) === true) ||
+                    (event.threadId === binding?.threadId &&
+                      (event.type.startsWith("thread.") ||
+                        event.type.startsWith("run.") ||
+                        event.type === "runtime-request.updated" ||
+                        event.type === "provider-thread.updated")),
+                ),
+              ),
+            ),
         ),
       );
+      // Deleting the bound project, or moving its root, changes checkout availability.
+      const projectEvents = yield* reconnecting(
+        "project event",
+        resynced,
+        Effect.map(applicationEvents.latestApplicationSequence, (afterSequence) =>
+          applicationEvents
+            .streamProjectedApplicationEvents({
+              afterSequence,
+              project: (event) => ({ sequence: event.sequence, projectId: changedProject(event) }),
+              filter: (event) => changedProject(event) !== undefined,
+            })
+            .pipe(
+              Stream.filterEffect(({ projectId }) =>
+                Effect.map(boundTo, (binding) => projectId === binding?.projectId),
+              ),
+            ),
+        ),
+      );
+      const wakes = Stream.mergeAll(
+        [
+          Stream.fromSubscription(bound),
+          Stream.fromQueue(resynced),
+          threadEvents,
+          projectEvents,
+          Stream.tick(CHECK_INTERVAL),
+        ],
+        { concurrency: "unbounded" },
+      );
       return Stream.concat(
-        Stream.succeed(current),
-        changes.pipe(
-          Stream.mapEffect(() => get),
-          Stream.filter((next) => {
-            if (sameState(next, current)) return false;
-            current = next;
-            return true;
-          }),
+        Stream.succeed(first),
+        wakes.pipe(
+          // Wakes during a read collapse into one more read.
+          Stream.buffer({ capacity: 1, strategy: "sliding" }),
+          Stream.mapEffect(() => read),
+          Stream.filterEffect((next) =>
+            Ref.modify(latest, (current) =>
+              sameState(next, current) ? [false, current] : [true, next],
+            ),
+          ),
         ),
       );
     }),
@@ -354,8 +456,8 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     publish: (event: DispatcherDegradation) => Effect.Effect<boolean>,
   ) {
-    // Thread events wake this worker immediately. The timer detects filesystem-only
-    // breakage and retries publication while a degradation is still current.
+    // The subscription reports each change, including checkout loss. The timer retries
+    // publication while a degradation is still current.
     return Stream.merge(
       subscribe,
       Stream.tick("30 seconds").pipe(Stream.mapEffect(() => get)),

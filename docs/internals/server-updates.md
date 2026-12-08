@@ -479,6 +479,17 @@ record for the launcher's reported operation finishes at `confirm-restart` as
 record belongs to an exited process and fails as `interrupted`, or as
 `outcome-unavailable` after a handoff the launcher reported nothing for.
 
+A finished or replaced record is also archived to
+`runtime/jones-update-progress-history.json`, a separate file so startup
+settling of the active record and older hosts are unchanged. It keeps the
+newest four records by `operationId` within 12 KiB, dropping the oldest and
+then step lists, under the same owner-only, no-symlink, atomic-write rules; an
+unreadable entry is skipped on its own. The state serves them as optional
+`progressHistory`, excluding the active operation, and advertises
+`capability.progressHistory: 1`. Clients match an entry to a plan operation by
+`operationId`, so a stale or unrelated entry never renders, and a host without
+the capability leaves only the ledger's receipt summary for a finished stage.
+
 The record rides the authenticated read-scope long-poll. `reportedAt` is the
 host clock when the long-poll answered, so a client can compare it with
 `updatedAt` and `stepStartedAt` without trusting its own clock. Older hosts omit

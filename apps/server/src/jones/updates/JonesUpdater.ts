@@ -102,6 +102,13 @@ export interface JonesUpdaterHost {
   }>;
   readonly retireStaged?: (input: JonesStagedRetirementInput) => Promise<void>;
   readonly stateChanged?: (state: JonesUpdateState) => void;
+  /**
+   * Earlier finished progress records, newest first, excluding `activeOperationId`. Providing it
+   * advertises `capability.progressHistory`; a host without it serves only the current record.
+   */
+  readonly progressHistory?: (
+    activeOperationId: string | undefined,
+  ) => NonNullable<JonesUpdateState["progressHistory"]>;
   /** Receives each failed check with its sanitized reason; the host logs it. */
   readonly checkFailed?: (context: {
     readonly targetSource?: string;
@@ -318,8 +325,15 @@ export class JonesUpdater {
       this.state.outcome !== undefined || ["preparing", "installing"].includes(this.state.phase)
         ? undefined
         : this.host.startupOutcome?.();
+    const history = this.host.progressHistory?.(this.state.progress?.operationId);
     return {
       ...this.state,
+      ...(history === undefined
+        ? {}
+        : {
+            capability: { ...this.state.capability, progressHistory: 1 as const },
+            ...(history.length === 0 ? {} : { progressHistory: history }),
+          }),
       ...(outcome === undefined
         ? {}
         : {
