@@ -15,7 +15,7 @@ import { SheetIntro } from "../../../components/ui/SheetIntro";
 import { useSelectedThreadGitActions } from "../../../state/use-selected-thread-git-actions";
 import { useSelectedThreadWorktree } from "../../../state/use-selected-thread-worktree";
 import { useThreadSelection } from "../../../state/use-thread-selection";
-import { useEnvironmentQuery } from "../../../state/query";
+import { useEnvironmentSubscription } from "../../../state/query";
 import {
   gitRepositoryTargetFromRoute,
   type GitRepositoryRouteParams,
@@ -51,7 +51,7 @@ export function GitConfirmSheet(props: GitConfirmSheetProps) {
   const threadWorktree = useSelectedThreadWorktree();
   const selectedThreadCwd = repository?.cwd ?? threadWorktree.selectedThreadCwd;
   // The Git controls that opened this sheet already hold the checkout's status subscription.
-  const gitStatus = useEnvironmentQuery(
+  const gitStatus = useEnvironmentSubscription(
     selectedThread !== null && selectedThreadCwd !== null
       ? vcsEnvironment.status({
           environmentId: selectedThread.environmentId,

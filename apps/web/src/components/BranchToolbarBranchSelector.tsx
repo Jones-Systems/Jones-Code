@@ -39,7 +39,7 @@ import { useOpenPrLink } from "../lib/openPullRequestLink";
 import { usePaginatedBranches } from "../state/queries";
 import { useProjectClone } from "../state/projectClones";
 import { readThreadShell, useProject, useQuietThreadShell } from "../state/entities";
-import { useEnvironmentQuery } from "../state/query";
+import { useEnvironmentQuery, useEnvironmentSubscription } from "../state/query";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -271,7 +271,7 @@ export function BranchToolbarBranchSelector({
   const [isBranchMenuOpen, setIsBranchMenuOpen] = useState(false);
   const [branchQuery, setBranchQuery] = useState("");
 
-  const branchStatusQuery = useEnvironmentQuery(
+  const branchStatusQuery = useEnvironmentSubscription(
     branchCwd === null
       ? null
       : vcsEnvironment.status({
@@ -279,7 +279,7 @@ export function BranchToolbarBranchSelector({
           input: { cwd: branchCwd },
         }),
   );
-  const projectStatusQuery = useEnvironmentQuery(
+  const projectStatusQuery = useEnvironmentSubscription(
     activeProjectCwd === null
       ? null
       : vcsEnvironment.status({ environmentId, input: { cwd: activeProjectCwd } }),

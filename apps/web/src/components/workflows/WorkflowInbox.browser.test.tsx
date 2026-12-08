@@ -77,9 +77,8 @@ vi.mock(import("../../state/server"), async (original) => {
     },
   };
 });
-vi.mock(import("../../state/query"), async (original) => ({
-  ...(await original()),
-  useEnvironmentQuery: ((request: unknown) => {
+vi.mock(import("../../state/query"), async (original) => {
+  const read = ((request: unknown) => {
     const answered = (data: unknown) => ({ data, error: null, isPending: false, refresh: vi.fn() });
     if (request === null) return answered(null);
     if (request === state.live) return answered(state.snapshot);
@@ -101,8 +100,9 @@ vi.mock(import("../../state/query"), async (original) => ({
       isPending: false,
       refresh: vi.fn(),
     };
-  }) as never,
-}));
+  }) as never;
+  return { ...(await original()), useEnvironmentQuery: read, useEnvironmentSubscription: read };
+});
 vi.mock(import("../../state/use-atom-command"), async (original) => ({
   ...(await original()),
   useAtomCommand: (() => (value: { readonly input: unknown }) => {

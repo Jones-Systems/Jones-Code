@@ -36,7 +36,7 @@ import { ManagedControl } from "../ManagedPolicy";
 import { useEnvironmentHttpBaseUrl } from "../../state/environments";
 import { environmentPresentations } from "../../state/presentation";
 import { primaryEnvironmentIdAtom } from "../../state/primaryEnvironment";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -286,8 +286,11 @@ function ManagedCodexSetup({
 }) {
   const gt = useGT();
   const target = { environmentId, input: { instanceId } };
-  const authQuery = useEnvironmentQuery(serverEnvironment.providerAuthState(target), useMessages());
-  const installQuery = useEnvironmentQuery(
+  const authQuery = useEnvironmentSubscription(
+    serverEnvironment.providerAuthState(target),
+    useMessages(),
+  );
+  const installQuery = useEnvironmentSubscription(
     serverEnvironment.providerInstallState(target),
     useMessages(),
   );
@@ -295,7 +298,7 @@ function ManagedCodexSetup({
     environmentId: EnvironmentId;
     input: ChatGptHandoffInput;
   } | null>(null);
-  const handoffQuery = useEnvironmentQuery(
+  const handoffQuery = useEnvironmentSubscription(
     handoff ? serverEnvironment.chatGptHandoffState(handoff) : null,
     useMessages(),
   );
@@ -1123,7 +1126,7 @@ export function CodexManagedRuntimeFields({
   readonly provider: ServerProvider | undefined;
 }) {
   const gt = useGT();
-  const installation = useEnvironmentQuery(
+  const installation = useEnvironmentSubscription(
     serverEnvironment.providerInstallState({
       environmentId,
       input: { instanceId },

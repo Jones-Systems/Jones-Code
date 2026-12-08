@@ -18,7 +18,7 @@ import { useRef, useState } from "react";
 import { Trash2Icon } from "lucide-react";
 
 import { ensureLocalApi } from "../../localApi";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
@@ -111,8 +111,11 @@ function ProviderSetupActions({
 }) {
   const gt = useGT();
   const target = { environmentId, input: { instanceId } };
-  const authQuery = useEnvironmentQuery(serverEnvironment.providerAuthState(target), useMessages());
-  const installQuery = useEnvironmentQuery(
+  const authQuery = useEnvironmentSubscription(
+    serverEnvironment.providerAuthState(target),
+    useMessages(),
+  );
+  const installQuery = useEnvironmentSubscription(
     serverEnvironment.providerInstallState(target),
     useMessages(),
   );

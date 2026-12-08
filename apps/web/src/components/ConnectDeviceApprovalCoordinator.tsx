@@ -22,7 +22,7 @@ import { m } from "../i18n/messages";
 import { authEnvironment } from "../state/auth";
 import { environmentAtomList, environmentIdsKey } from "../state/environmentAtomList";
 import { useEnvironments } from "../state/environments";
-import { useEnvironmentQuery } from "../state/query";
+import { useEnvironmentSubscription } from "../state/query";
 import { useEnvironmentsWithScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 import { describeConnectDeviceClient } from "./settings/ConnectionsSettings.logic";
@@ -231,7 +231,9 @@ function ConnectDeviceRequestToasts({
   readonly environmentLabel: string;
 }) {
   const navigate = useNavigate();
-  const access = useEnvironmentQuery(authEnvironment.accessChanges({ environmentId, input: null }));
+  const access = useEnvironmentSubscription(
+    authEnvironment.accessChanges({ environmentId, input: null }),
+  );
   const approve = useAtomCommand(authEnvironment.approveConnectDevice, { reportFailure: false });
   const deny = useAtomCommand(authEnvironment.revokePairingLink, { reportFailure: false });
   const toasts = useRef(new Map<string, { toastId: string; renderedKey: string }>());

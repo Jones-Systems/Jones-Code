@@ -29,7 +29,7 @@ vi.mock("../../../components/ui/SheetIntro", () => ({
   },
 }));
 vi.mock("../../../state/query", () => ({
-  useEnvironmentQuery: () => ({
+  useEnvironmentSubscription: () => ({
     data: state.refName === null ? undefined : { refName: state.refName },
   }),
 }));

@@ -28,7 +28,10 @@ vi.mock("./session", () => ({
   readEnvironmentScope: (environmentId: string, scope: string) =>
     state.scopes.get(environmentId)?.has(scope) === true,
 }));
-vi.mock("./query", () => ({ useEnvironmentQuery: () => ({ refresh: () => {} }) }));
+vi.mock("./query", () => ({
+  useEnvironmentQuery: () => ({ refresh: () => {} }),
+  useEnvironmentSubscription: () => ({ refresh: () => {} }),
+}));
 vi.mock("./use-atom-command", () => ({
   useAtomCommand:
     (command: { action: string; environmentId?: string }) =>
