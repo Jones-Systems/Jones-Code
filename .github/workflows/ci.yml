@@ -210,6 +210,18 @@ jobs:
           "$dir/actionlint" -version
           "$dir/actionlint" -no-color -shellcheck= -pyflakes=
 
+      # pnpm checks the lockfile against its supply-chain policies with a
+      # registry round trip (about 11s) unless its cache already records a
+      # pass for the same lockfile hash and policy. Restoring that record for
+      # an identical lockfile, workspace policy and pnpm version skips only the
+      # repeat; a changed lockfile or policy misses and is verified again.
+      - &pnpm_lockfile_verification
+        name: Restore pnpm lockfile verification
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pnpm/lockfile-verified.jsonl
+          key: pnpm-lockfile-verified-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -323,6 +335,8 @@ jobs:
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
+      - *pnpm_lockfile_verification
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -398,6 +412,8 @@ jobs:
           fi
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
+
+      - *pnpm_lockfile_verification
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
@@ -481,6 +497,8 @@ jobs:
         run: |
           node scripts/jones/ci/apt-setup.mjs --no-install-recommends build-essential libsecret-1-dev pkg-config
           command -v cc
+
+      - *pnpm_lockfile_verification
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
@@ -601,6 +619,8 @@ jobs:
           node scripts/jones/ci/apt-setup.mjs --no-install-recommends build-essential libsecret-1-dev pkg-config
           command -v cc
 
+      - *pnpm_lockfile_verification
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -699,6 +719,8 @@ jobs:
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
+      - *pnpm_lockfile_verification
+
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
         with:
@@ -765,6 +787,8 @@ jobs:
           fi
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
+
+      - *pnpm_lockfile_verification
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
@@ -838,6 +862,8 @@ jobs:
           fi
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
+
+      - *pnpm_lockfile_verification
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
@@ -1026,6 +1052,8 @@ jobs:
           fi
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
+
+      - *pnpm_lockfile_verification
 
       - &server_setup_vp
         name: Setup Vite+
@@ -1282,6 +1310,7 @@ jobs:
       VP_REMOTE_CACHE: "off"
     steps: &server_cache_steps
       - *server_checkout
+      - *pnpm_lockfile_verification
       - *server_setup_vp
       - *server_playwright_version
       - *server_chromium_cache
@@ -2024,6 +2053,8 @@ jobs:
           fi
           git checkout --detach "$JONES_CHECKOUT_SHA"
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
+
+      - *pnpm_lockfile_verification
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
