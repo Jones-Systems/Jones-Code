@@ -4270,7 +4270,12 @@
     "apps/server/src/mcp/McpGateway.test.ts": "jones-tests-in-upstream",
     "apps/server/src/peer/handoff/HandoffImport.test.ts": "jones-tests-in-upstream",
     "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts": "jones-tests-in-upstream",
-    "apps/mobile/src/state/thread-row-permissions.test.ts": "jones-tests-in-upstream"
+    "apps/mobile/src/state/thread-row-permissions.test.ts": "jones-tests-in-upstream",
+    "scripts/jones/boundary/fragments/open-stream-loading-gates.json": "jones-owned",
+    "apps/mobile/src/state/projectClones.ts": "accepted-shared",
+    "apps/mobile/src/state/projectClones.test.ts": "jones-tests-in-upstream",
+    "apps/mobile/src/state/use-terminal-session.ts": "accepted-shared",
+    "apps/mobile/src/state/use-terminal-session.test.tsx": "jones-tests-in-upstream"
   },
   "jonesOwnedPaths": [
     "apps/desktop/scripts/ui-evidence/",

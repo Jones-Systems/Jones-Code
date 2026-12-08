@@ -22,6 +22,8 @@ const state = vi.hoisted(() => ({
   update: vi.fn(),
   report: null as StorageCleanupReport | null,
   reports: {} as Record<string, StorageCleanupReport>,
+  /** The real report subscription stays open, so its values arrive `waiting`. */
+  reportWaiting: false,
   installRetentionSupported: true,
   retirementSupported: false,
 }));
@@ -33,7 +35,7 @@ vi.mock(import("../../state/server"), async (original) => {
     Atom.make(() => ({
       _tag: "Success",
       value: state.reports[environmentId] ?? state.report,
-      waiting: false,
+      waiting: state.reportWaiting,
     })),
   );
   const allowed = Atom.family((environmentId: string) =>
@@ -176,6 +178,7 @@ function setup() {
   }));
   state.report = null;
   state.reports = {};
+  state.reportWaiting = false;
   state.run.mockReset();
   state.update.mockReset();
 }
@@ -630,6 +633,36 @@ it("distinguishes no retained report from a completed zero-count run", async () 
     "No completed report available for this server session.",
   );
   expect(screen.container.textContent).not.toContain("Completed · 0 removed");
+});
+
+it("shows no report, not loading, for an empty value from the open report stream", async () => {
+  setup();
+  state.reportWaiting = true;
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+  const view = () => (
+    <RegistryContext.Provider value={registry}>
+      <StorageCleanupSections />
+    </RegistryContext.Provider>
+  );
+  await using screen = await render(view());
+  await screen.getByRole("button", { name: /Last run/ }).click();
+  expect(screen.container.textContent).toContain(
+    "No completed report available for this server session.",
+  );
+  expect(screen.container.textContent).not.toContain("Loading report");
+
+  state.reports = { "env-a": cleanupReport("env-a", 3) };
+  await act(() =>
+    registry.refresh(
+      serverEnvironment.storageCleanupReport({
+        environmentId: "env-a" as EnvironmentId,
+        input: {},
+      }),
+    ),
+  );
+  await expect.poll(() => cleanupRows(screen.container)).toHaveLength(3);
+  expect(screen.container.textContent).not.toContain("Loading report");
 });
 
 it("keeps proposal progress and an unconfirmed request visible beside the previous report", async () => {

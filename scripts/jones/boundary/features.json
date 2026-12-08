@@ -4762,6 +4762,15 @@
         "apps/desktop/src/backend/DesktopBackendManager.test.ts"
       ],
       "scope": "Timed scheduled tasks start on time and fail visibly. The poll scan only claims due tasks and dispatches them through a bounded, single-flight dispatcher, so one stalled task never delays another. A timed dispatch is bounded at 90 seconds with the stage it stopped in; a failure before dispatch is recorded with a retry time, and a run stuck running with no in-process owner is recovered. A timed run the update fence refuses is restored untouched and replays under its occurrence's command id, while webhook deliveries keep their durable hold. Fixed-time grace is judged when the dispatch starts. Scheduled wakes skip the worker batch cap but still honor a macOS swap hold, the scheduler reports busy sources and clock jumps, MCP summaries add run diagnostics, and the macOS desktop holds an App Nap guard while its local backend runs."
+    },
+    {
+      "id": "open-stream-loading-gates",
+      "tests": [
+        "apps/mobile/src/state/projectClones.test.ts",
+        "apps/mobile/src/state/use-terminal-session.test.tsx",
+        "apps/web/src/components/settings/StorageSettings.browser.test.tsx"
+      ],
+      "scope": "Three small accepted shared-file fixes stop treating an open subscription's permanent waiting flag as loading: the handoff clone wait settles on a fresh snapshot, storage cleanup loads only before its first report, and terminal sessions load only before their first list. Colocated regressions cover each."
     }
   ]
 }
