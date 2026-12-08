@@ -16,7 +16,7 @@ import {
   selectDispatcherHost,
 } from "./model";
 import { DispatcherNotificationCoordinator } from "./DispatcherNotificationCoordinator";
-import { useDispatcherHosts } from "./useDispatcherHosts";
+import { retryDispatcherSlot, useDispatcherHosts } from "./useDispatcherHosts";
 import { useDispatcherRotation } from "./useDispatcherRotation";
 
 import { useDispatcherFailoverOrder } from "./failoverOrderSync";
@@ -43,6 +43,7 @@ export function DispatcherSidebarCard({
   const rotation = useDispatcherRotation(onOpenThread);
   const { order: preference, setOrder: setPreference } = useDispatcherFailoverOrder(hosts);
   const [inspection, setInspection] = useState<EnvironmentId | null>(null);
+  const [hostsOpen, setHostsOpen] = useState(false);
   const [confirmation, setConfirmation] = useState<{
     environmentId: EnvironmentId;
     revision: number;
@@ -71,6 +72,17 @@ export function DispatcherSidebarCard({
     activeThread.threadId === threadId;
   const healthy = slot?.status === "ready" || slot?.status === "routing";
   const canRotate = Boolean(host?.canRotate && !busy && !retry);
+  const failedHosts = ordered.filter((item) => item.readiness === "failed");
+  // With no usable host, the rotate control retries failed subscriptions instead.
+  const retryingConnection = host === undefined && failedHosts.length > 0;
+  // The card body always explains or recovers; it never silently ignores a click.
+  const cardAction = canOpen
+    ? "open"
+    : (slot?.status === "unbound" || slot?.status === "needs_reset") && canRotate
+      ? "rotate"
+      : !busy && ordered.length > 0
+        ? "hosts"
+        : null;
   const confirming = Boolean(
     healthy &&
     host &&
@@ -106,6 +118,10 @@ export function DispatcherSidebarCard({
     rotation.start(host, slot);
   }
 
+  function retryFailedHosts() {
+    for (const item of failedHosts) retryDispatcherSlot(item.environmentId);
+  }
+
   function moveHost(index: number, direction: -1 | 1) {
     const ids = ordered.map((item) => item.environmentId);
     const neighbor = index + direction;
@@ -130,11 +146,14 @@ export function DispatcherSidebarCard({
         <button
           type="button"
           aria-current={selected ? "page" : undefined}
-          disabled={!canOpen && !(slot?.status === "unbound" && canRotate)}
+          aria-haspopup={cardAction === "hosts" ? "dialog" : undefined}
+          aria-expanded={cardAction === "hosts" ? hostsOpen : undefined}
+          disabled={cardAction === null}
           className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-1.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
           onClick={() => {
             if (canOpen) void onOpenThread({ environmentId: host.environmentId, threadId });
-            else if (slot?.status === "unbound") startRotation();
+            else if (cardAction === "rotate") startRotation();
+            else if (cardAction === "hosts") setHostsOpen(true);
           }}
         >
           <span
@@ -189,42 +208,53 @@ export function DispatcherSidebarCard({
             )}
           </span>
         </button>
-        <Popover
-          open={confirming}
-          onOpenChange={(open) =>
-            setConfirmation(
-              open && healthy && canRotate && host && slot
-                ? { environmentId: host.environmentId, revision: slot.revision }
-                : null,
-            )
-          }
-        >
-          <PopoverTrigger
-            render={<Button variant="ghost-muted" size="icon-sm-pill" />}
-            aria-label={gt`Start new dispatcher thread`}
-            disabled={!canRotate}
-            onClick={healthy ? undefined : startRotation}
+        {retryingConnection ? (
+          <Button
+            variant="ghost-muted"
+            size="icon-sm-pill"
+            aria-label={gt`Retry dispatcher connection`}
+            onClick={retryFailedHosts}
           >
             <RotateCwIcon />
-          </PopoverTrigger>
-          <PopoverPopup width="sm" align="end" padding="compact">
-            <PopoverTitle>
-              <T>Start a fresh Dispatcher thread?</T>
-            </PopoverTitle>
-            <p className="mt-2 text-xs text-muted-foreground">
-              <T>Previous history stays in your threads.</T>
-            </p>
-            <div className="mt-3 flex justify-end gap-2">
-              <Button variant="ghost" size="compact" onClick={() => setConfirmation(null)}>
-                <T>Cancel</T>
-              </Button>
-              <Button size="compact" onClick={startRotation}>
-                <T>Start new thread</T>
-              </Button>
-            </div>
-          </PopoverPopup>
-        </Popover>
-        <Popover>
+          </Button>
+        ) : (
+          <Popover
+            open={confirming}
+            onOpenChange={(open) =>
+              setConfirmation(
+                open && healthy && canRotate && host && slot
+                  ? { environmentId: host.environmentId, revision: slot.revision }
+                  : null,
+              )
+            }
+          >
+            <PopoverTrigger
+              render={<Button variant="ghost-muted" size="icon-sm-pill" />}
+              aria-label={gt`Start new dispatcher thread`}
+              disabled={!canRotate}
+              onClick={healthy ? undefined : startRotation}
+            >
+              <RotateCwIcon />
+            </PopoverTrigger>
+            <PopoverPopup width="sm" align="end" padding="compact">
+              <PopoverTitle>
+                <T>Start a fresh Dispatcher thread?</T>
+              </PopoverTitle>
+              <p className="mt-2 text-xs text-muted-foreground">
+                <T>Previous history stays in your threads.</T>
+              </p>
+              <div className="mt-3 flex justify-end gap-2">
+                <Button variant="ghost" size="compact" onClick={() => setConfirmation(null)}>
+                  <T>Cancel</T>
+                </Button>
+                <Button size="compact" onClick={startRotation}>
+                  <T>Start new thread</T>
+                </Button>
+              </div>
+            </PopoverPopup>
+          </Popover>
+        )}
+        <Popover open={hostsOpen} onOpenChange={setHostsOpen}>
           <PopoverTrigger
             render={<Button variant="ghost-muted" size="icon-xs" />}
             aria-label={gt`Dispatcher hosts`}
@@ -263,6 +293,16 @@ export function DispatcherSidebarCard({
                     <Link to="/settings/connections" className="shrink-0 text-xs underline">
                       <T>Connect</T>
                     </Link>
+                  )}
+                  {item.readiness === "failed" && (
+                    <Button
+                      variant="outline"
+                      size="compact"
+                      aria-label={gt`Retry ${{ host: item.label }}`}
+                      onClick={() => retryDispatcherSlot(item.environmentId)}
+                    >
+                      <T>Retry</T>
+                    </Button>
                   )}
                   <Button
                     variant="ghost-muted"

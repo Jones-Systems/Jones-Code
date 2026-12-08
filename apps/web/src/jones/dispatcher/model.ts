@@ -105,6 +105,7 @@ const readinessText = {
   needs_checkout: msg`Needs checkout`,
   needs_reset: msg`Needs reset`,
   loading: msg`Checking dispatcher`,
+  failed: msg`Subscription failed`,
   unsupported: msg`Dispatcher slots unavailable`,
 } satisfies Record<DispatcherHostReadiness, string | Msg>;
 
