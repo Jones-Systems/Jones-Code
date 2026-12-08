@@ -140,6 +140,7 @@ function DispatcherRecoveryContent({
       params: buildThreadRouteParams(ref),
     }),
   );
+  const pendingRotation = rotation.retryFor(host.environmentId);
   const started = useRef(false);
   const [feedback, setFeedback] = useState<
     "sending" | "submitted" | "uncertain" | "changed" | null
@@ -250,7 +251,7 @@ function DispatcherRecoveryContent({
           <Button
             size="compact"
             onClick={() => void retryPrompt()}
-            disabled={feedback !== null || rotation.busy || !!rotation.retry}
+            disabled={feedback !== null || rotation.busy || !!pendingRotation}
           >
             {gt`Retry prompt`}
           </Button>
@@ -269,16 +270,21 @@ function DispatcherRecoveryContent({
             size="compact"
             variant="outline"
             disabled={rotation.busy || feedback === "sending"}
-            onClick={rotation.retry ? rotation.retryRequest : () => rotation.start(host, slot)}
+            onClick={
+              pendingRotation
+                ? () => rotation.retryRequest(host.environmentId)
+                : () => rotation.start(host, slot)
+            }
           >
             <RotateCwIcon aria-hidden="true" />
-            {rotation.retry ? gt`Retry rotation` : gt`Rotate Dispatcher`}
+            {pendingRotation ? gt`Retry rotation` : gt`Rotate Dispatcher`}
           </Button>
         )}
       </div>
-      {(feedback || rotation.error) && (
+      {(feedback || rotation.error || pendingRotation) && (
         <p className="mt-1 text-xs text-muted-foreground" role="status">
           {rotation.error ??
+            (pendingRotation && rotation.unconfirmedMessage(pendingRotation)) ??
             (feedback === "sending"
               ? gt`Submitting retry…`
               : feedback === "submitted"

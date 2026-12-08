@@ -11,28 +11,39 @@ import {
   ProviderInstanceId,
   RunId,
   ThreadId,
+  type ApplicationProjectEvent,
   type ModelSelection,
   type OrchestrationV2Run,
   type ServerProvider,
 } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import type * as Duration from "effect/Duration";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 
 import type { ProviderAdapterV2Shape } from "@t3tools/provider-core/server/ProviderAdapter";
 import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as ServerConfig from "../../config.ts";
-import { EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
+import { EventSinkStreamError, EventSinkV2 } from "../../orchestration-v2/EventSink.ts";
+import { LiveStreamBufferError } from "../../orchestration-v2/LiveStreamBudget.ts";
 import { OrchestratorV2 } from "../../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../../orchestration-v2/ProjectStore.ts";
 import { ProjectionStoreV2 } from "../../orchestration-v2/ProjectionStore.ts";
 import * as Adapters from "../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as Replay from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import { OrchestrationEventStore } from "../../persistence/OrchestrationEventStore.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import { ManagedProjectFolders } from "../../project/ManagedProjectFolders.ts";
 import * as Providers from "../../provider/testUtils/providerRegistryMock.ts";
@@ -87,7 +98,106 @@ const dependencies = Layer.mergeAll(
   runtime,
   NodeServices.layer,
 );
-const layer = Dispatcher.layer.pipe(Layer.provideMerge(dependencies));
+
+/** Failures injected into what the Dispatcher service alone reads. */
+class Faults extends Context.Service<
+  Faults,
+  {
+    /** The next N project reads fail. */
+    readonly failingReads: Ref.Ref<number>;
+    /** Completing this overflows the first thread event feed. */
+    readonly overflow: Deferred.Deferred<void>;
+    readonly firstFeedClosed: Deferred.Deferred<void>;
+    readonly threadFeeds: Ref.Ref<number>;
+    /** Silences thread event feeds, so only direct notifications reach subscribers. */
+    readonly muted: Ref.Ref<boolean>;
+    readonly projectEvents: PubSub.PubSub<ApplicationProjectEvent>;
+  }
+>()("t3/jones/dispatcher/DispatcherSlotService.test/Faults") {}
+
+const faults = Layer.effect(
+  Faults,
+  Effect.all({
+    failingReads: Ref.make(0),
+    overflow: Deferred.make<void>(),
+    firstFeedClosed: Deferred.make<void>(),
+    threadFeeds: Ref.make(0),
+    muted: Ref.make(false),
+    projectEvents: PubSub.unbounded<ApplicationProjectEvent>(),
+  }),
+);
+const faultyReads = Layer.effect(
+  ProjectStore.ProjectStoreV2,
+  Effect.gen(function* () {
+    const real = yield* ProjectStore.ProjectStoreV2;
+    const { failingReads } = yield* Faults;
+    return {
+      ...real,
+      get: (id, options) =>
+        Effect.flatMap(
+          Ref.modify(failingReads, (left) => [left > 0, Math.max(0, left - 1)] as const),
+          (fail) =>
+            fail
+              ? Effect.fail(
+                  new ProjectStore.ProjectStoreV2Error({ operation: "get", cause: "injected" }),
+                )
+              : real.get(id, options),
+        ),
+    };
+  }),
+);
+const faultyFeeds = Layer.effect(
+  EventSinkV2,
+  Effect.gen(function* () {
+    const real = yield* EventSinkV2;
+    const injected = yield* Faults;
+    return {
+      ...real,
+      stream: (input) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const feed = yield* Ref.getAndUpdate(injected.threadFeeds, (count) => count + 1);
+            if (yield* Ref.get(injected.muted)) return Stream.never;
+            if (feed > 0) return real.stream(input);
+            const overflow = Stream.fromEffect(Deferred.await(injected.overflow)).pipe(
+              Stream.flatMap(() =>
+                Stream.fail(
+                  new EventSinkStreamError({
+                    cause: new LiveStreamBufferError({ message: "subscriber fell behind" }),
+                  }),
+                ),
+              ),
+            );
+            return Stream.merge(real.stream(input), overflow).pipe(
+              Stream.ensuring(Deferred.succeed(injected.firstFeedClosed, undefined)),
+            );
+          }),
+        ),
+    };
+  }),
+);
+// Project events reach the service only through the application event store.
+const projectEventFeed = Layer.effect(
+  OrchestrationEventStore,
+  Effect.map(Faults, ({ projectEvents }) =>
+    OrchestrationEventStore.of({
+      latestApplicationSequence: Effect.succeed(0),
+      streamProjectedApplicationEvents: (
+        input: Parameters<
+          OrchestrationEventStore["Service"]["streamProjectedApplicationEvents"]
+        >[0],
+      ) =>
+        Stream.fromPubSub(projectEvents).pipe(
+          Stream.filter((event) => input.filter?.(event) ?? true),
+          Stream.map(input.project),
+        ),
+    } as unknown as OrchestrationEventStore["Service"]),
+  ),
+);
+const layer = Dispatcher.layer.pipe(
+  Layer.provide(Layer.mergeAll(faultyReads, faultyFeeds, projectEventFeed)),
+  Layer.provideMerge(Layer.mergeAll(dependencies, faults)),
+);
 
 const seedProject = Effect.gen(function* () {
   const project = yield* ProjectStore.ProjectStoreV2;
@@ -396,4 +506,143 @@ it.effect(
       assert.strictEqual((yield* dispatcher.get).status, "ready");
       assert.isFalse(yield* isDegradationPending(environmentId, alert));
     }).pipe(Effect.provide(layer)),
+);
+
+/** Advances the test clock until the next update arrives. */
+const nextUpdate = <A>(updates: Queue.Queue<A>, step: Duration.Input = "500 millis") =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const update = yield* Queue.poll(updates);
+      if (Option.isSome(update)) return update.value;
+      yield* TestClock.adjust(step);
+    }
+    return yield* Effect.die("no Dispatcher slot update arrived");
+  });
+
+const subscribeBound = (worktreePath: string | null = null) =>
+  Effect.gen(function* () {
+    const dispatcher = yield* Dispatcher.DispatcherSlotService;
+    const orchestrator = yield* OrchestratorV2;
+    yield* seedProject;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("resilience-thread"),
+      threadId,
+      projectId,
+      title: "Dispatcher",
+      modelSelection: selection,
+      runtimeMode: "approval-required",
+      interactionMode: "default",
+      branch: null,
+      worktreePath,
+      createdBy: "user",
+      creationSource: "server",
+    });
+    const bound = yield* dispatcher.bind({ threadId, clientRequestId: "bind-resilience" });
+    const updates = yield* Queue.unbounded<Awaited<Effect.Success<typeof dispatcher.get>>>();
+    const subscription = yield* dispatcher.subscribe.pipe(
+      Stream.runForEach((state) => Queue.offer(updates, state)),
+      Effect.forkScoped,
+    );
+    assert.deepEqual(yield* Queue.take(updates), bound);
+    const editModel = (model: string) =>
+      orchestrator.dispatch({
+        type: "thread.model-selection.set",
+        commandId: CommandId.make("edit-" + model),
+        threadId,
+        modelSelection: { ...selection, model },
+      });
+    return { dispatcher, updates, subscription, bound, editModel };
+  });
+
+it.effect("keeps a subscription open through transient slot read failures", () =>
+  Effect.gen(function* () {
+    const { updates, subscription, editModel } = yield* subscribeBound();
+    const { failingReads } = yield* Faults;
+    yield* Ref.set(failingReads, 3);
+    yield* editModel("gpt-after-failures");
+    assert.strictEqual((yield* nextUpdate(updates)).modelSummary?.model, "gpt-after-failures");
+    assert.strictEqual(yield* Ref.get(failingReads), 0);
+    assert.isUndefined(subscription.pollUnsafe());
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("fails the subscription when slot reads keep failing", () =>
+  Effect.gen(function* () {
+    const { subscription, editModel } = yield* subscribeBound();
+    yield* Ref.set((yield* Faults).failingReads, 100);
+    yield* editModel("gpt-unreadable");
+    for (let attempt = 0; attempt < 60 && !subscription.pollUnsafe(); attempt++)
+      yield* TestClock.adjust("1 second");
+    const exit = subscription.pollUnsafe();
+    assert.isTrue(exit !== undefined && exit._tag === "Failure");
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("resubscribes after the event feed overflows and resyncs what it missed", () =>
+  Effect.gen(function* () {
+    const { updates, subscription, editModel } = yield* subscribeBound();
+    const injected = yield* Faults;
+    yield* Deferred.succeed(injected.overflow, undefined);
+    yield* Deferred.await(injected.firstFeedClosed);
+    // Committed while no feed is open; only the resync can report it.
+    yield* editModel("gpt-missed");
+    assert.strictEqual((yield* nextUpdate(updates)).modelSummary?.model, "gpt-missed");
+    assert.strictEqual(yield* Ref.get(injected.threadFeeds), 2);
+    // The new feed delivers live events again.
+    yield* editModel("gpt-live");
+    assert.strictEqual((yield* Queue.take(updates)).modelSummary?.model, "gpt-live");
+    assert.isUndefined(subscription.pollUnsafe());
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("notifies subscribers of a confirmed rotation without a thread event", () =>
+  Effect.gen(function* () {
+    yield* Ref.set((yield* Faults).muted, true);
+    const { dispatcher, updates, bound } = yield* subscribeBound();
+    const rotated = yield* dispatcher.rotate({
+      expectedRevision: bound.revision,
+      clientRequestId: "rotate-quietly",
+    });
+    assert.deepEqual(yield* Queue.take(updates), rotated);
+  }).pipe(Effect.provide(layer)),
+);
+
+it.effect("pushes checkout loss and restoration, and the bound project's deletion", () =>
+  Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const checkout = yield* fileSystem.makeTempDirectoryScoped({ prefix: "jones-dispatcher-" });
+    const { updates } = yield* subscribeBound(checkout);
+    yield* fileSystem.remove(checkout);
+    yield* TestClock.adjust("30 seconds");
+    assert.deepInclude(yield* Queue.take(updates), {
+      status: "needs_reset",
+      issueReason: "checkout_unavailable",
+    });
+    yield* fileSystem.makeDirectory(checkout);
+    yield* TestClock.adjust("30 seconds");
+    assert.strictEqual((yield* Queue.take(updates)).status, "ready");
+
+    const projects = yield* ProjectStore.ProjectStoreV2;
+    const deleted: ApplicationProjectEvent = {
+      sequence: 2,
+      eventId: EventId.make("fixture-project-deleted"),
+      aggregateKind: "project",
+      aggregateId: projectId,
+      occurredAt: "2026-01-02T00:00:00.000Z",
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      type: "project.deleted",
+      payload: { projectId, deletedAt: "2026-01-02T00:00:00.000Z" },
+    };
+    yield* projects.apply(deleted);
+    yield* PubSub.publish((yield* Faults).projectEvents, deleted);
+    // No clock advance: the project event alone wakes the subscription.
+    assert.deepInclude(yield* Queue.take(updates), {
+      status: "needs_reset",
+      issueReason: "checkout_unavailable",
+    });
+  }).pipe(Effect.provide(layer)),
 );

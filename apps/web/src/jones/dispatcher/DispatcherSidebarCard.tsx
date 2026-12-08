@@ -50,11 +50,11 @@ export function DispatcherSidebarCard({
   } | null>(null);
   const ordered = orderDispatcherHosts(hosts, primary, preference);
   const host = selectDispatcherHost(ordered, inspection);
-  const { receipt, retry, busy, error } = rotation;
+  const { receipt, retries, busy, error } = rotation;
   const slot =
     host &&
     receipt?.environmentId === host.environmentId &&
-    receipt.slot.revision > host.slot.revision
+    receipt.slot.revision > (host.slot?.revision ?? -1)
       ? receipt.slot
       : host?.slot;
   const presentation = dispatcherPresentation(slot);
@@ -71,7 +71,8 @@ export function DispatcherSidebarCard({
     activeThread?.environmentId === host.environmentId &&
     activeThread.threadId === threadId;
   const healthy = slot?.status === "ready" || slot?.status === "routing";
-  const canRotate = Boolean(host?.canRotate && !busy && !retry);
+  // Only this host's unconfirmed rotation holds it; another host stays rotatable.
+  const canRotate = Boolean(host?.canRotate && !busy && !rotation.retryFor(host.environmentId));
   const failedHosts = ordered.filter((item) => item.readiness === "failed");
   // With no usable host, the rotate control retries failed subscriptions instead.
   const retryingConnection = host === undefined && failedHosts.length > 0;
@@ -337,20 +338,34 @@ export function DispatcherSidebarCard({
         </Popover>
       </div>
       {error && (
-        <div className="mt-1 flex items-center gap-1 px-1 text-xs text-destructive">
+        <div className="mt-1 px-1 text-xs text-destructive">
           <span role="status">{error}</span>
-          {retry && (
-            <Button
-              variant="outline"
-              size="compact"
-              disabled={busy}
-              onClick={rotation.retryRequest}
-            >
-              <T>Retry</T>
-            </Button>
-          )}
         </div>
       )}
+      {retries.map((pending) => (
+        <div
+          key={pending.environmentId}
+          className="mt-1 flex flex-wrap items-center gap-1 px-1 text-xs text-destructive"
+        >
+          <span role="status">{rotation.unconfirmedMessage(pending)}</span>
+          <Button
+            variant="outline"
+            size="compact"
+            disabled={busy}
+            onClick={() => rotation.retryRequest(pending.environmentId)}
+          >
+            <T>Retry</T>
+          </Button>
+          <Button
+            variant="ghost"
+            size="compact"
+            aria-label={gt`Dismiss unconfirmed rotation on ${{ host: pending.hostLabel }}`}
+            onClick={() => rotation.dismissRetry(pending.environmentId)}
+          >
+            <T>Dismiss</T>
+          </Button>
+        </div>
+      ))}
     </div>
   );
 }

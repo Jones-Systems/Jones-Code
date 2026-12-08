@@ -50,3 +50,16 @@ export function resolveDispatcherHost(
   }
   return { target: legacyTarget, setupEnvironmentId };
 }
+
+/**
+ * Why a host cannot take a Dispatcher change yet. A failed slot subscription is reported
+ * apart from one still connecting, so the person knows to retry it rather than wait.
+ */
+export function dispatcherSelectionBlocker(
+  host: DispatcherHost | undefined,
+): "subscription_failed" | "connecting" | null {
+  if (host?.readiness === "failed") return "subscription_failed";
+  if (!host?.reachable || host.supported === undefined || (host.supported && !host.slot))
+    return "connecting";
+  return null;
+}

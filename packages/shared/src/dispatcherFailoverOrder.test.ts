@@ -4,8 +4,6 @@ import {
   type DispatcherFailoverOrder,
   type DispatcherSlotState,
 } from "@t3tools/contracts";
-import * as Stream from "effect/Stream";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import {
   dispatcherHostReadiness,
@@ -153,30 +151,26 @@ const readySlot = {
   modelSummary: null,
 } satisfies DispatcherSlotState;
 
-it("uses every value of the open slot subscription and separates failure from loading", async () => {
-  const registry = AtomRegistry.make();
-  const live = Atom.make(Stream.concat(Stream.succeed(readySlot), Stream.never));
-  const unmount = registry.mount(live);
-  await expect.poll(() => AsyncResult.isSuccess(registry.get(live))).toBe(true);
-  const open = registry.get(live);
-  // The open stream never completes, so the current value stays `waiting`.
-  expect(open.waiting).toBe(true);
-  expect(observeDispatcherSlot(open)).toEqual({ slot: readySlot, pending: false, failed: false });
-  unmount();
-
+it("uses every value of the open slot subscription and separates failure from loading", () => {
+  // The open-stream contract (a delivered value is live, never `waiting`) is covered by
+  // client-runtime's liveSubscription test; this covers what the Dispatcher reads from it.
+  expect(observeDispatcherSlot({ status: "live", value: readySlot })).toEqual({
+    slot: readySlot,
+    pending: false,
+    failed: false,
+  });
   expect(observeDispatcherSlot(undefined)).toEqual({
     slot: undefined,
     pending: false,
     failed: false,
   });
-  expect(observeDispatcherSlot(AsyncResult.initial(true))).toMatchObject({ pending: true });
-  const failure = AsyncResult.fail(new Error("denied"));
-  expect(observeDispatcherSlot(failure)).toEqual({
+  expect(observeDispatcherSlot({ status: "connecting" })).toMatchObject({ pending: true });
+  expect(observeDispatcherSlot({ status: "failed", retrying: false })).toEqual({
     slot: undefined,
     pending: false,
     failed: true,
   });
-  expect(observeDispatcherSlot(AsyncResult.waiting(failure))).toEqual({
+  expect(observeDispatcherSlot({ status: "failed", retrying: true })).toEqual({
     slot: undefined,
     pending: true,
     failed: false,

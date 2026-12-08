@@ -7325,6 +7325,41 @@
         "vp run --filter t3 --filter @t3tools/contracts --filter @t3tools/desktop --concurrency-limit 1 typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-live-subscription-state",
+      "tests": [
+        "packages/client-runtime/src/jones/liveSubscription.test.ts",
+        "oxlint-plugin-t3code/rules/no-raw-subscription-atom-in-jones.test.ts",
+        "oxlint-plugin-t3code/rules/no-waiting-gate-on-open-subscription.test.ts",
+        "packages/shared/src/dispatcherFailoverOrder.test.ts",
+        "packages/client-runtime/src/jones/repoFreshness.test.ts",
+        "packages/client-runtime/src/jones/updates/jonesUpdates.test.ts",
+        "apps/web/src/jones/repoFreshness/RepoFreshnessNotice.browser.test.tsx"
+      ],
+      "commands": [
+        "vp test run packages/client-runtime/src/jones/liveSubscription.test.ts packages/client-runtime/src/jones/repoFreshness.test.ts packages/client-runtime/src/jones/updates/jonesUpdates.test.ts packages/shared/src/dispatcherFailoverOrder.test.ts",
+        "vp test run --config vite.config.ts --dir oxlint-plugin-t3code oxlint-plugin-t3code/rules/no-raw-subscription-atom-in-jones.test.ts oxlint-plugin-t3code/rules/no-waiting-gate-on-open-subscription.test.ts",
+        "vp run --filter @t3tools/web test src/jones/repoFreshness/RepoFreshnessNotice.browser.test.tsx",
+        "vp lint",
+        "vp run --filter @t3tools/client-runtime typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-open-stream-loading-gates",
+      "tests": [
+        "apps/mobile/src/state/projectClones.test.ts",
+        "apps/mobile/src/state/use-terminal-session.test.tsx",
+        "apps/web/src/components/settings/StorageSettings.browser.test.tsx"
+      ],
+      "commands": [
+        "vp run --filter @t3tools/mobile test src/state/projectClones.test.ts src/state/use-terminal-session.test.tsx",
+        "vp run --filter @t3tools/web test src/components/settings/StorageSettings.browser.test.tsx",
+        "vp run --filter @t3tools/mobile typecheck",
+        "vp run --filter @t3tools/web typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
     }
   ]
 }
