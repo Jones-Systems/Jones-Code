@@ -1,8 +1,8 @@
 import { ProviderAccountGlyph } from "../../jones/composer/ProviderShortcutIcon";
 import { SubagentEnvironmentBadge } from "../../jones/remoteAgentLineage/SubagentEnvironmentBadge";
+import { SubagentHoverTooltip } from "../../jones/remoteAgentLineage/SubagentHoverTooltip";
 import { runStopReasonLabel } from "@t3tools/client-runtime/contract-labels";
 import { subagentAccountDisplayName } from "../../jones/subagents/accountDisplayName";
-import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { AgentElapsed } from "./AgentElapsed";
 import { projectedSubagentsToRuntime } from "@t3tools/client-runtime/state/subagentRuntime";
 import { use, type ReactNode } from "react";
@@ -55,7 +55,6 @@ import {
   MessageSquareIcon,
 } from "lucide-react";
 
-import { Tooltip, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import {
   applyProviderInstanceSettings,
@@ -577,44 +576,41 @@ function SubagentTimelineLink(props: {
   const className =
     "group/subagent flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-left";
   return (
-    <Tooltip>
-      <TooltipTrigger
-        delay={200}
-        render={
-          open === null ? (
-            <div data-v2-item-type="subagent" aria-description={statusLabel} className={className}>
-              {content}
-            </div>
-          ) : (
-            <button
-              type="button"
-              data-v2-item-type="subagent"
-              aria-label={gt`Open ${{ title: props.title }}`}
-              aria-description={statusLabel}
-              {...trigger(open, { panel })}
-              className={cn(
-                className,
-                "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
-              )}
-            >
-              {content}
-            </button>
-          )
-        }
+    <SubagentHoverTooltip
+      triggerKey={open === null ? "static" : "interactive"}
+      trigger={
+        open === null ? (
+          <div data-v2-item-type="subagent" aria-description={statusLabel} className={className}>
+            {content}
+          </div>
+        ) : (
+          <button
+            type="button"
+            data-v2-item-type="subagent"
+            aria-label={gt`Open ${{ title: props.title }}`}
+            aria-description={statusLabel}
+            {...trigger(open, { panel })}
+            className={cn(
+              className,
+              "cursor-pointer transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+            )}
+          >
+            {content}
+          </button>
+        )
+      }
+    >
+      <SubagentTimelineTooltip
+        {...props}
+        remote={remote}
+        elapsed={agent ? <AgentElapsed agent={projectedSubagentsToRuntime([agent])[0]!} /> : null}
+        model={agent?.model ?? null}
+        modelSelection={agent?.modelSelection}
+        status={liveStatus}
+        result={agent?.result ?? props.result}
+        progress={agent?.progress ?? props.progress}
       />
-      <ThreadHoverCardPopup>
-        <SubagentTimelineTooltip
-          {...props}
-          remote={remote}
-          elapsed={agent ? <AgentElapsed agent={projectedSubagentsToRuntime([agent])[0]!} /> : null}
-          model={agent?.model ?? null}
-          modelSelection={agent?.modelSelection}
-          status={liveStatus}
-          result={agent?.result ?? props.result}
-          progress={agent?.progress ?? props.progress}
-        />
-      </ThreadHoverCardPopup>
-    </Tooltip>
+    </SubagentHoverTooltip>
   );
 }
 

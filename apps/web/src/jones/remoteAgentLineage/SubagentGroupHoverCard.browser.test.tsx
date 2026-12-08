@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useState } from "react";
 import {
   EnvironmentId,
   ProviderDriverKind,
@@ -6,10 +6,10 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
-import { render as renderTest } from "../../../test/render";
+import { act, render as renderTest } from "../../../test/render";
 import { TooltipProvider } from "../../components/ui/tooltip";
 
 const state = vi.hoisted(() => ({
@@ -60,6 +60,7 @@ vi.mock(import("../../state/entities"), async (original) => ({
 
 import { SubagentEnvironmentBadge } from "./SubagentEnvironmentBadge";
 import { SubagentGroupHoverTooltip } from "./SubagentGroupHoverCard";
+import { SubagentHoverTooltip } from "./SubagentHoverTooltip";
 
 it("renders bare colorful environment emojis on subagent avatars including Laptop", async () => {
   state.environments = [
@@ -261,7 +262,7 @@ it("shows per-environment provider breakdown and descendant active total on hove
   });
 });
 
-it("positions the hover card beside the compact summary anchor instead of centered above a full-width row", async () => {
+it("positions the grouped hover card directly above the hovered icon instead of offset right or centered", async () => {
   state.environments = [
     {
       environmentId: "laptop-env",
@@ -275,15 +276,13 @@ it("positions the hover card beside the compact summary anchor instead of center
   ]);
   state.shells = [];
 
-  function WideRowHarness() {
-    const anchorRef = useRef<HTMLSpanElement | null>(null);
-    return (
-      <div className="p-8">
+  await using screen = await renderTest(
+    <TooltipProvider delay={0}>
+      <div className="px-8 pt-44 pb-8">
         <SubagentGroupHoverTooltip
           parentEnvironmentId={EnvironmentId.make("laptop-env")}
-          label="3 subagents"
-          statusSummary="3 working"
-          anchor={anchorRef}
+          label="2 subagents"
+          statusSummary="2 working"
           agents={[
             {
               providerInstanceId: ProviderInstanceId.make("codex-1"),
@@ -298,41 +297,177 @@ it("positions the hover card beside the compact summary anchor instead of center
               style={{ width: 680 }}
               className="flex items-center justify-between py-2 text-left"
             >
-              <span
-                ref={anchorRef}
-                data-testid="summary-anchor"
-                className="mr-auto inline-flex items-center gap-2 pr-1"
-              >
-                3 subagents
+              <span className="mr-auto inline-flex items-center gap-2.5 pr-1">
+                <span data-testid="group-icons" className="inline-flex size-6 items-center">
+                  JC
+                </span>
+                <span>2 subagents</span>
               </span>
-              <span>3m 45s</span>
+              <span>1m 17s</span>
             </button>
           }
         />
       </div>
-    );
-  }
-
-  await using screen = await renderTest(
-    <TooltipProvider delay={0}>
-      <WideRowHarness />
     </TooltipProvider>,
     { router: false },
   );
 
-  const anchor = screen.container.querySelector('[data-testid="summary-anchor"]')!;
-  const trigger = screen.container.querySelector("button")!;
-  await userEvent.hover(anchor);
+  const icons = screen.container.querySelector<HTMLElement>('[data-testid="group-icons"]')!;
+  const trigger = screen.container.querySelector<HTMLElement>("button")!;
+  await userEvent.hover(icons);
 
   await vi.waitFor(() => {
-    const popup = document.body.querySelector<HTMLElement>('[data-slot="tooltip-popup"]');
+    const popup = document.body.querySelector<HTMLElement>(
+      '[data-slot="tooltip-popup"][data-open]',
+    );
     expect(popup).not.toBeNull();
-    const anchorRect = anchor.getBoundingClientRect();
+    const iconsRect = icons.getBoundingClientRect();
     const triggerRect = trigger.getBoundingClientRect();
     const popupRect = popup!.getBoundingClientRect();
     expect(triggerRect.width).toBeGreaterThanOrEqual(600);
-    expect(popupRect.left).toBeGreaterThanOrEqual(anchorRect.right);
-    expect(popupRect.left - anchorRect.right).toBeLessThanOrEqual(16);
-    expect(Math.abs(popupRect.top - anchorRect.top)).toBeLessThanOrEqual(16);
+    // Directly above the icons and flush with the row's start edge (not shifted right or centered).
+    expect(Math.abs(popupRect.left - triggerRect.left)).toBeLessThanOrEqual(16);
+    expect(popupRect.left).toBeLessThanOrEqual(iconsRect.right);
+    expect(popupRect.bottom).toBeLessThanOrEqual(triggerRect.top);
+    expect(triggerRect.top - popupRect.bottom).toBeLessThanOrEqual(16);
+  });
+});
+
+it("keeps hover details working after a subagent row transitions from non-interactive div to button", async () => {
+  let setOpenable!: (value: boolean) => void;
+  function TransitionHarness() {
+    const [openable, _setOpenable] = useState(false);
+    setOpenable = _setOpenable;
+    return (
+      <TooltipProvider delay={0}>
+        <div className="px-8 pt-44 pb-8">
+          <SubagentHoverTooltip
+            delay={20}
+            triggerKey={openable ? "interactive" : "static"}
+            trigger={
+              openable ? (
+                <button
+                  type="button"
+                  data-testid="subagent-row"
+                  style={{ width: 680 }}
+                  className="flex items-center gap-2.5 px-2 py-1.5 text-left"
+                >
+                  <span data-testid="subagent-icon" className="inline-flex size-6 shrink-0">
+                    MC
+                  </span>
+                  <span data-testid="subagent-title" className="flex-1">
+                    Remote task on Mac mini
+                  </span>
+                </button>
+              ) : (
+                <div
+                  data-testid="subagent-row"
+                  style={{ width: 680 }}
+                  className="flex items-center gap-2.5 px-2 py-1.5 text-left"
+                >
+                  <span data-testid="subagent-icon" className="inline-flex size-6 shrink-0">
+                    MC
+                  </span>
+                  <span data-testid="subagent-title" className="flex-1">
+                    Remote task on Mac mini
+                  </span>
+                </div>
+              )
+            }
+          >
+            <div>Remote subagent hover details</div>
+          </SubagentHoverTooltip>
+        </div>
+      </TooltipProvider>
+    );
+  }
+
+  await using screen = await renderTest(<TransitionHarness />, { router: false });
+  expect(screen.container.querySelector('[data-testid="subagent-row"]')?.tagName).toBe("DIV");
+
+  await act(() => {
+    setOpenable(true);
+  });
+  const row = screen.container.querySelector<HTMLElement>('[data-testid="subagent-row"]')!;
+  const icon = screen.container.querySelector<HTMLElement>('[data-testid="subagent-icon"]')!;
+  expect(row.tagName).toBe("BUTTON");
+
+  await userEvent.hover(icon);
+  await vi.waitFor(() => {
+    const popup = document.body.querySelector<HTMLElement>(
+      '[data-slot="tooltip-popup"][data-open]',
+    );
+    expect(popup?.textContent).toContain("Remote subagent hover details");
+    const rowRect = row.getBoundingClientRect();
+    const popupRect = popup!.getBoundingClientRect();
+    expect(Math.abs(popupRect.left - rowRect.left)).toBeLessThanOrEqual(16);
+    expect(popupRect.bottom).toBeLessThanOrEqual(rowRect.top);
+  });
+});
+
+it("anchors a wide single-subagent hover card near the hovered position on the row", async () => {
+  await page.viewport(1024, 600);
+  await using screen = await renderTest(
+    <TooltipProvider delay={0}>
+      <div className="px-8 pt-44 pb-8">
+        <SubagentHoverTooltip
+          delay={20}
+          trigger={
+            <button
+              type="button"
+              data-testid="wide-subagent-row"
+              style={{ width: 720 }}
+              className="flex items-center justify-between px-2 py-1.5 text-left"
+            >
+              <span data-testid="row-icon" className="inline-flex size-6 shrink-0">
+                AN
+              </span>
+              <span data-testid="row-mid" className="mx-auto px-4">
+                Hide scrollbars
+              </span>
+              <span data-testid="row-end" className="shrink-0">
+                2m 04s
+              </span>
+            </button>
+          }
+        >
+          <div>Subagent details card</div>
+        </SubagentHoverTooltip>
+      </div>
+    </TooltipProvider>,
+    { router: false },
+  );
+
+  const row = screen.container.querySelector<HTMLElement>('[data-testid="wide-subagent-row"]')!;
+  const icon = screen.container.querySelector<HTMLElement>('[data-testid="row-icon"]')!;
+  const mid = screen.container.querySelector<HTMLElement>('[data-testid="row-mid"]')!;
+
+  await userEvent.hover(icon);
+  await vi.waitFor(() => {
+    const popup = document.body.querySelector<HTMLElement>(
+      '[data-slot="tooltip-popup"][data-open]',
+    );
+    expect(popup).not.toBeNull();
+    const rowRect = row.getBoundingClientRect();
+    const popupRect = popup!.getBoundingClientRect();
+    expect(Math.abs(popupRect.left - rowRect.left)).toBeLessThanOrEqual(16);
+  });
+
+  await userEvent.unhover(icon);
+  await vi.waitFor(() => {
+    expect(document.body.querySelector('[data-slot="tooltip-popup"][data-open]')).toBeNull();
+  });
+
+  await userEvent.hover(mid);
+  await vi.waitFor(() => {
+    const popup = document.body.querySelector<HTMLElement>(
+      '[data-slot="tooltip-popup"][data-open]',
+    );
+    expect(popup).not.toBeNull();
+    const midRect = mid.getBoundingClientRect();
+    const midCenterX = midRect.left + midRect.width / 2;
+    const popupRect = popup!.getBoundingClientRect();
+    expect(popupRect.left).toBeLessThanOrEqual(midCenterX);
+    expect(popupRect.right).toBeGreaterThanOrEqual(midCenterX);
   });
 });

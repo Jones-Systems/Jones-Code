@@ -8,7 +8,7 @@ import {
   summarizeSubagentStatuses,
 } from "@t3tools/client-runtime/state/subagent-display";
 import { useGT, useMessages, plural, part } from "gt-react";
-import { memo, use, useRef, useState } from "react";
+import { memo, use, useState } from "react";
 import { ChevronDownIcon } from "lucide-react";
 import { cn } from "~/lib/utils";
 import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "../ui/collapsible";
@@ -92,7 +92,6 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
   const gt = useGT();
   const m = useMessages();
   const groupId = `subagent-group:${row.id}`;
-  const summaryAnchorRef = useRef<HTMLSpanElement | null>(null);
   const [expanded, setExpanded] = useState(() =>
     ctx.workGroupViewState.expandedEntries.has(groupId),
   );
@@ -149,7 +148,6 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
           label={label}
           statusSummary={statusSummary}
           elapsed={<SubagentElapsed agent={subagentGroupTiming(agents)} />}
-          anchor={summaryAnchorRef}
           trigger={
             <CollapsibleTrigger
               aria-label={label}
@@ -161,10 +159,7 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
                   : "text-muted-foreground opacity-55",
               )}
             >
-              <span
-                ref={summaryAnchorRef}
-                className="mr-auto inline-flex min-w-0 items-center gap-2.5 pr-1"
-              >
+              <span className="mr-auto inline-flex min-w-0 items-center gap-2.5 pr-1">
                 <span className="flex shrink-0 items-center -space-x-1.5" aria-hidden>
                   {agents.slice(0, 3).map(({ item, status, remoteChild }) => (
                     <EnvironmentSubagentAvatar

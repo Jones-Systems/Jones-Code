@@ -2,9 +2,20 @@ import "~/index.css";
 import "~/components/ChatView";
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  EnvironmentId,
+  NodeId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { createMemoryHistory } from "@tanstack/react-router";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
@@ -190,5 +201,82 @@ it("leaves room for the active title alongside unavailable host status in Focus 
     activeTitle.style.letterSpacing = "0.1em";
     expect(activeTitle.scrollWidth).toBe(activeTitle.clientWidth);
     activeTitle.style.removeProperty("letter-spacing");
+  }
+});
+
+it("shows subagent hover details beside the hovered icon in left, main, and right Focus Mode panes", async () => {
+  await using _fixture = workspaceFixture();
+  await page.viewport(2200, 1080);
+
+  const at = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+  const withSubagent = (name: string, remote = false) => {
+    const base = threadWithHistory(name, 1);
+    const runId = RunId.make(`${name}-run-0`);
+    const item = {
+      id: TurnItemId.make(`${name}-sub-1`),
+      threadId: base.id,
+      runId,
+      nodeId: NodeId.make(`node-${name}-sub-1`),
+      ordinal: 2,
+      type: "subagent",
+      status: "running",
+      createdAt: at,
+      updatedAt: at,
+      subagentId: NodeId.make(`node-${name}-sub-1`),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      origin: "app_owned",
+      title: `${name} delegated agent`,
+      childThreadId: remote ? null : ThreadId.make(`child-${name}-1`),
+      result: null,
+      progress: remote ? "Running in the linked environment." : "Working on fix",
+      startedAt: at,
+      completedAt: null,
+      ...(remote
+        ? {
+            remoteChild: {
+              environmentId: EnvironmentId.make("remote-mini"),
+              threadId: ThreadId.make("remote-child-1"),
+              label: "MJones's Mac mini (2)",
+            },
+          }
+        : {}),
+    } as unknown as OrchestrationV2TurnItem;
+    return { ...base, items: [...base.items, item] };
+  };
+
+  const mainThread = withSubagent("Alpha");
+  const leftThread = withSubagent("Beta", true);
+  const rightThread = withSubagent("Gamma");
+
+  using _environment = installFakeEnvironment([mainThread, leftThread, rightThread]);
+  await using _screen = await renderWorkspace(true);
+
+  await expect
+    .poll(() => document.querySelectorAll('[data-v2-item-type="subagent"]').length)
+    .toBe(3);
+
+  for (const [selector, expectedTitle] of [
+    ['[data-jones-popout-slot="left"]', "Beta delegated agent"],
+    ["[data-focus-core]", "Alpha delegated agent"],
+    ['[data-jones-popout-slot="right"]', "Gamma delegated agent"],
+  ] as const) {
+    const row = document.querySelector<HTMLElement>(`${selector} [data-v2-item-type="subagent"]`)!;
+    expect(row).not.toBeNull();
+    const icon = row.querySelector<HTMLElement>("span")!;
+    await userEvent.hover(icon);
+    await expect
+      .poll(() => document.querySelector('[data-slot="tooltip-popup"][data-open]')?.textContent)
+      .toContain(expectedTitle);
+    const popup = document.querySelector<HTMLElement>('[data-slot="tooltip-popup"][data-open]')!;
+    const rowRect = row.getBoundingClientRect();
+    const popupRect = popup.getBoundingClientRect();
+    // Anchored right above the hovered icon at the start of the row, not centered across the full row.
+    expect(Math.abs(popupRect.left - rowRect.left)).toBeLessThanOrEqual(16);
+    expect(popupRect.bottom).toBeLessThanOrEqual(rowRect.top);
+    await userEvent.unhover(icon);
+    await expect
+      .poll(() => document.querySelector('[data-slot="tooltip-popup"][data-open]'))
+      .toBeNull();
   }
 });
