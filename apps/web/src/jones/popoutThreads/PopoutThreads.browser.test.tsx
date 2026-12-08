@@ -9,6 +9,8 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { AppSidebarLayout } from "../../components/AppSidebarLayout";
 import { THREAD_SIDEBAR_WIDTH_STORAGE_KEY } from "../../components/threadSidebarWidth";
 import { useComposerDraftStore } from "../../composerDraftStore";
+import type { SideChatThreadDetails } from "../../lib/sideChatPane";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { act, render } from "../../../test/render";
 import { useReportFocusRightPanel } from "../focusMode/FocusModeLayoutContext";
 import { FocusShell } from "../focusMode/FocusShell";
@@ -18,8 +20,9 @@ import {
 } from "../focusMode/focusModePreferences";
 import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
-import { usePopoutSlotStore } from "./popoutSlotStore";
+import { POPOUT_SLOTS_STORAGE_KEY, usePopoutSlotStore } from "./popoutSlotStore";
 import { threadSlot } from "./popoutSlots";
+import { usePopoutThreadDetailsStore } from "./popoutThreadDetails";
 import { usePopoutCommandPaletteItems } from "./usePopoutCommandPaletteItems";
 import { setDockedMainOutletWidth, usePopoutAwareSheetPreference } from "./windowedDockLayout";
 
@@ -60,13 +63,28 @@ vi.mock("../../hooks/useShownThreadRouteTarget", async () => {
   };
 });
 
-// Every thread but `ghost` has a shell; `ghost` is known to the server as deleted.
+// Every thread but `ghost` has a shell; `ghost` is known to the server as deleted. Only
+// `thread-a` belongs to a loaded project.
 vi.mock("../../state/entities", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   useQuietThreadShell: (ref: { threadId: string } | null) =>
     ref === null || ref.threadId === "ghost"
       ? null
-      : { title: `Title ${ref.threadId}`, deletedAt: null },
+      : {
+          title: `Title ${ref.threadId}`,
+          deletedAt: null,
+          projectId: ref.threadId === "thread-a" ? "project-a" : null,
+        },
+  useProject: (ref: { environmentId: string; projectId: string } | null) =>
+    ref?.projectId === "project-a"
+      ? {
+          environmentId: ref.environmentId,
+          workspaceRoot: "/repo/project-a",
+          title: "Project Alpha",
+          faviconPath: null,
+          projectIcon: { kind: "emoji", emoji: "A" },
+        }
+      : null,
 }));
 vi.mock("../../state/shell", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -103,11 +121,13 @@ vi.mock("../../components/ChatView", async () => {
   const { useComposerDraftStore: drafts, useComposerThreadDraft } =
     await import("../../composerDraftStore");
   const { useChatShortcuts } = await import("../../components/chat/useChatShortcuts");
+  const { ThreadDetailsCard } = await import("../../components/chat/ThreadDetailsCard");
   const { compileResolvedKeybindingsConfig } = await import("@t3tools/shared/keybindings");
 
   const keybindings = compileResolvedKeybindingsConfig([
     { key: "ctrl+shift+m", command: "modelPicker.toggle", when: "!terminalFocus" },
     { key: "ctrl+shift+x", command: "thread.stop", when: "!terminalFocus" },
+    { key: "ctrl+shift+b", command: "threadPanel.toggle", when: "!terminalFocus" },
   ]);
   const shortcutContext = {
     terminalFocus: false,
@@ -125,6 +145,7 @@ vi.mock("../../components/ChatView", async () => {
     embedded?: {
       hostRef: { threadId: string };
       runShellCommand: (command: string) => void;
+      threadDetails?: SideChatThreadDetails;
     };
   }) {
     const ref = scope(props.environmentId as never, props.threadId as never);
@@ -148,9 +169,22 @@ vi.mock("../../components/ChatView", async () => {
       },
       branchToolbarRef: { current: null },
       closeThreadFind: () => {},
-      commands: { "thread.stop": () => void harness.shortcuts.push(`stop:${props.threadId}`) },
+      commands: {
+        "thread.stop": () => void harness.shortcuts.push(`stop:${props.threadId}`),
+        // As the real chat does: an embedded chat toggles the details its host gives it.
+        ...(props.embedded
+          ? {
+              "threadPanel.toggle": () => {
+                const details = props.embedded?.threadDetails;
+                if (!details) return false;
+                details.onOpenChange(!details.open);
+              },
+            }
+          : {}),
+      },
       fallback: () => undefined,
     });
+    const details = props.embedded?.threadDetails;
     return (
       <section
         data-testid="chat"
@@ -171,6 +205,17 @@ vi.mock("../../components/ChatView", async () => {
           <button type="button" onClick={() => props.embedded?.runShellCommand("ls")}>
             Run in {props.threadId}
           </button>
+        ) : null}
+        {details ? (
+          <ThreadDetailsCard
+            threadRef={ref}
+            anchor={details.anchor}
+            handle={details.handle}
+            controlled={details}
+            contentKey="stub"
+          >
+            {() => <p data-testid="details-content">Details of {props.threadId}</p>}
+          </ThreadDetailsCard>
         ) : null}
       </section>
     );
@@ -230,6 +275,12 @@ const composer = (threadId: string) =>
   document.querySelector<HTMLTextAreaElement>(`textarea[aria-label="Message ${threadId}"]`);
 const closeButtonIn = (slot: "left" | "right") =>
   slotPane(slot)?.querySelector<HTMLElement>('button[aria-label="Close pop-out"]');
+const headerIn = (slot: "left" | "right") =>
+  slotPane(slot)?.querySelector<HTMLElement>("[data-jones-popout-header]") ?? null;
+const detailsToggleIn = (slot: "left" | "right") =>
+  slotPane(slot)?.querySelector<HTMLElement>('button[aria-label="Toggle thread details panel"]') ??
+  null;
+const detailsPopup = () => document.querySelector<HTMLElement>("[data-side-chat-details]");
 const gutterState = () =>
   document.querySelector("[data-focus-shell]")?.getAttribute("data-focus-mode");
 
@@ -245,6 +296,7 @@ function resetState() {
   localStorage.setItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_WIDTH));
   useFocusModeSessionStore.setState({ windowFullscreen: false, fullscreenOverride: null });
   usePopoutSlotStore.setState({ left: null, right: null });
+  usePopoutThreadDetailsStore.setState({ openThreadKeyBySlot: { left: null, right: null } });
   useComposerDraftStore.setState({ draftsByThreadKey: {} });
   harness.setMain(null);
   harness.navigate.mockClear();
@@ -298,6 +350,151 @@ describe("Focus Mode gutters", () => {
     expect(composer("thread-a")?.value).toBe("left draft");
     expect(composer("thread-b")?.value).toBe("right draft");
     expect(composer("thread-c")?.value).toBe("main draft");
+  });
+
+  it("gives each pane a top bar like the main chat's, flush with the window top", async () => {
+    await using _fixture = await fixture({ viewport: 1512, focus: true });
+    usePopoutSlotStore.getState().openThreadInSlot("left", a);
+    usePopoutSlotStore.getState().openThreadInSlot("right", b);
+    harness.setMain(c);
+    await using _screen = await render(<App />, { router: "/" });
+    await expect.poll(() => headerIn("left") !== null && headerIn("right") !== null).toBe(true);
+
+    const topBarHeight = Number.parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue("--workspace-topbar-height"),
+    );
+    for (const slot of ["left", "right"] as const) {
+      const header = headerIn(slot)!;
+      // The main chat header's theme and height, at the very top: no drag strip above it.
+      expect(header.hasAttribute("data-chat-header")).toBe(true);
+      expect(header.getBoundingClientRect()).toMatchObject({ top: 0, height: topBarHeight });
+      expect(document.querySelector(`[data-jones-gutter-drag-strip="${slot}"]`)).toBeNull();
+      // Which slot it is shows in its accessible name only.
+      expect(header.getAttribute("aria-label")).toBe(
+        `${slot === "left" ? "Left" : "Right"} pop-out`,
+      );
+      expect(header.textContent).not.toMatch(/\b(left|right)\b/i);
+    }
+
+    // The breadcrumb reads as the main chat's: the project, a separator, then the thread's title.
+    const crumbs = [
+      ...headerIn("left")!.querySelectorAll('nav[aria-label="Pop-out thread"] li'),
+    ].map((item) => item.textContent?.trim());
+    expect(crumbs).toEqual([expect.stringContaining("Project Alpha"), "/", "Title thread-a"]);
+    expect(
+      headerIn("left")!.querySelector('li[aria-current="page"] h2')?.getAttribute("aria-label"),
+    ).toBe("Title thread-a");
+    // A thread with no loaded project shows its title alone.
+    expect(headerIn("right")!.querySelector("[data-jones-popout-project]")).toBeNull();
+
+    // Ghost toolbar controls of one size, with the app's own icons.
+    const controls = [
+      detailsToggleIn("left")!,
+      slotPane("left")!.querySelector<HTMLElement>('button[aria-label="Open in main"]')!,
+      closeButtonIn("left")!,
+    ];
+    const sizes = controls.map((control) => {
+      const box = control.getBoundingClientRect();
+      return `${box.width}x${box.height}`;
+    });
+    expect(new Set(sizes).size).toBe(1);
+    expect(controls[0]!.querySelector('svg[class*="lucide-square-menu"]')).not.toBeNull();
+    expect(controls[1]!.querySelector('svg[class*="lucide-external-link"]')).not.toBeNull();
+    expect(controls[2]!.querySelector('svg[class*="lucide-x"]')).not.toBeNull();
+  });
+
+  it("opens a pane's own Thread Details from its header, leaving the main view's alone", async () => {
+    await using _fixture = await fixture({ viewport: 1512, focus: true });
+    usePopoutSlotStore.getState().openThreadInSlot("left", a);
+    usePopoutSlotStore.getState().openThreadInSlot("right", b);
+    harness.setMain(c);
+    await using _screen = await render(<App />, { router: "/" });
+    await expect.poll(() => detailsToggleIn("left")).not.toBeNull();
+    const mainDetails = useRightPanelStore.getState().threadPanelVisibilityByThreadKey;
+
+    await userEvent.click(detailsToggleIn("left")!);
+    await expect.poll(() => detailsPopup()?.textContent ?? "").toContain("Details of thread-a");
+    expect(detailsToggleIn("left")!.getAttribute("aria-pressed")).toBe("true");
+    expect(detailsToggleIn("right")!.getAttribute("aria-pressed")).toBe("false");
+    // It hangs below the pane's own header, inside the pane's width.
+    const popup = detailsPopup()!.getBoundingClientRect();
+    const header = headerIn("left")!.getBoundingClientRect();
+    expect(popup.top).toBeGreaterThanOrEqual(header.bottom);
+    expect(popup.left).toBeGreaterThanOrEqual(header.left);
+    expect(popup.right).toBeLessThanOrEqual(header.right);
+    expect(useRightPanelStore.getState().threadPanelVisibilityByThreadKey).toBe(mainDetails);
+
+    await userEvent.click(detailsToggleIn("left")!);
+    await expect.poll(detailsPopup).toBeNull();
+    expect(detailsToggleIn("left")!.getAttribute("aria-pressed")).toBe("false");
+    expect(useRightPanelStore.getState().threadPanelVisibilityByThreadKey).toBe(mainDetails);
+  });
+
+  it("toggles only the focused pane's Thread Details with the thread panel shortcut", async () => {
+    await using _fixture = await fixture({ viewport: 1512, focus: true });
+    usePopoutSlotStore.getState().openThreadInSlot("left", a);
+    usePopoutSlotStore.getState().openThreadInSlot("right", b);
+    harness.setMain(c);
+    await using screen = await render(<App />, { router: "/" });
+    await expect
+      .poll(() => composer("thread-a") !== null && composer("thread-b") !== null)
+      .toBe(true);
+    const mainDetails = useRightPanelStore.getState().threadPanelVisibilityByThreadKey;
+
+    await userEvent.click(screen.getByRole("textbox", { name: "Message thread-b" }));
+    await userEvent.keyboard("{Control>}{Shift>}B{/Shift}{/Control}");
+    await expect.poll(() => detailsPopup()?.textContent ?? "").toContain("Details of thread-b");
+    expect(detailsToggleIn("left")!.getAttribute("aria-pressed")).toBe("false");
+
+    // The popover portals out of the pane, and the shortcut still closes it from inside.
+    await expect.poll(() => detailsPopup()?.contains(document.activeElement)).toBe(true);
+    await userEvent.keyboard("{Control>}{Shift>}B{/Shift}{/Control}");
+    await expect.poll(detailsPopup).toBeNull();
+
+    // The main chat's shortcut never reaches a pane's details.
+    await userEvent.click(screen.getByRole("textbox", { name: "Message thread-c" }));
+    await userEvent.keyboard("{Control>}{Shift>}B{/Shift}{/Control}");
+    expect(detailsPopup()).toBeNull();
+    expect(useRightPanelStore.getState().threadPanelVisibilityByThreadKey).toBe(mainDetails);
+  });
+
+  it("keeps both gutters' slots across leaving and re-entering Focus Mode and a reload of the saved slots", async () => {
+    await using _fixture = await fixture({ viewport: 1512, focus: true });
+    usePopoutSlotStore.getState().openThreadInSlot("left", a);
+    usePopoutSlotStore.getState().openThreadInSlot("right", b);
+    harness.setMain(c);
+    await using _screen = await render(<App />, { router: "/" });
+    await expect.poll(() => slotPane("left") !== null && slotPane("right") !== null).toBe(true);
+    await userEvent.fill(page.getByRole("textbox", { name: "Message thread-a" }), "left kept");
+
+    await act(async () => writeFocusModePreferences({ manualFocusModeEnabled: false }));
+    await expect.poll(gutterState).toBe("off");
+    expect(document.querySelector("[data-focus-gutter]")).toBeNull();
+    expect(usePopoutSlotStore.getState()).toMatchObject({
+      left: threadSlot(a),
+      right: threadSlot(b),
+    });
+
+    // A new window reads the slots back from storage.
+    const saved = localStorage.getItem(POPOUT_SLOTS_STORAGE_KEY);
+    expect(saved).not.toBeNull();
+    await act(async () => {
+      usePopoutSlotStore.setState({ left: null, right: null });
+      localStorage.setItem(POPOUT_SLOTS_STORAGE_KEY, saved!);
+      await usePopoutSlotStore.persist.rehydrate();
+    });
+    expect(usePopoutSlotStore.getState()).toMatchObject({
+      left: threadSlot(a),
+      right: threadSlot(b),
+    });
+
+    await act(async () => writeFocusModePreferences({ manualFocusModeEnabled: true }));
+    await expect.poll(gutterState).toBe("active");
+    await expect.poll(() => slotPane("left") !== null && slotPane("right") !== null).toBe(true);
+    expect(slotPane("left")!.getAttribute("data-jones-popout-state")).toBe("live");
+    expect(slotPane("right")!.getAttribute("data-jones-popout-state")).toBe("live");
+    expect(composer("thread-a")?.value).toBe("left kept");
+    expect(composer("thread-b")).not.toBeNull();
   });
 
   it("closes only the slot whose X was pressed, and the gutter goes back to empty", async () => {
@@ -362,11 +559,15 @@ describe("Focus Mode gutters", () => {
 
   it("keeps the right pop-out out of the DOM while the right panel holds the gutter, and its draft", async () => {
     await using _fixture = await fixture({ viewport: 1512, focus: true });
+    usePopoutSlotStore.getState().openThreadInSlot("left", a);
     usePopoutSlotStore.getState().openThreadInSlot("right", b);
     harness.setMain(c);
     await using screen = await render(<App />, { router: "/" });
-    await expect.poll(() => composer("thread-b")).not.toBeNull();
+    await expect
+      .poll(() => composer("thread-a") !== null && composer("thread-b") !== null)
+      .toBe(true);
     await userEvent.fill(page.getByRole("textbox", { name: "Message thread-b" }), "keep this");
+    const leftComposer = composer("thread-a");
 
     await act(async () => {
       await screen.rerender(<App panelOpen />);
@@ -380,11 +581,20 @@ describe("Focus Mode gutters", () => {
     // The slot is still there, and so is what was typed in it.
     expect(usePopoutSlotStore.getState().right).toEqual(threadSlot(b));
 
+    // The left gutter is not the panel's: its pane stays mounted throughout.
+    expect(composer("thread-a")).toBe(leftComposer);
+
     await act(async () => {
       await screen.rerender(<App />);
     });
     await expect.poll(() => composer("thread-b")?.value).toBe("keep this");
-    expect(slotPane("right")).not.toBeNull();
+    expect(slotPane("right")?.getAttribute("data-jones-popout-state")).toBe("live");
+    expect(document.querySelector<HTMLElement>('[data-focus-gutter="right"]')?.hidden).toBe(false);
+    expect(composer("thread-a")).toBe(leftComposer);
+    expect(usePopoutSlotStore.getState()).toMatchObject({
+      left: threadSlot(a),
+      right: threadSlot(b),
+    });
   });
 
   it("parks a pop-out whose thread is the main chat's, and brings it back when the main chat moves", async () => {
@@ -401,6 +611,13 @@ describe("Focus Mode gutters", () => {
     expect(document.querySelectorAll('textarea[aria-label="Message thread-a"]')).toHaveLength(1);
     expect(slotPane("left")!.querySelector("[data-testid=chat]")).toBeNull();
     expect(slotPane("left")!.textContent).toContain("open in the main view");
+    expect(
+      slotPane("left")!
+        .querySelector("[data-jones-popout-notice]")
+        ?.getAttribute("data-jones-popout-notice"),
+    ).toBe("parked");
+    // A parked pane has no chat of its own, so no details either.
+    expect(detailsToggleIn("left")).toBeNull();
     expect(slotPane("right")?.getAttribute("data-jones-popout-state")).toBe("live");
     expect(usePopoutSlotStore.getState().left).toEqual(threadSlot(a));
 
@@ -426,6 +643,21 @@ describe("Focus Mode gutters", () => {
 
     expect(slotPane("left")!.querySelector("[data-testid=chat]")).toBeNull();
     expect(slotPane("left")!.querySelector('button[aria-label="Open in main"]')).toBeNull();
+    expect(detailsToggleIn("left")).toBeNull();
+
+    // A centred statement filling the pane below its header, which still takes a dropped thread.
+    const notice = slotPane("left")!.querySelector<HTMLElement>("[data-jones-popout-notice]")!;
+    expect(notice.getAttribute("data-jones-popout-notice")).toBe("missing");
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.getAttribute("data-jones-pane-drop")).toBe("swap");
+    expect(notice.textContent).toContain("Thread not found");
+    expect(notice.textContent).toContain("Drag a thread here to swap it in");
+    const area = notice.getBoundingClientRect();
+    const content = notice.firstElementChild!.getBoundingClientRect();
+    expect(area.top).toBe(headerIn("left")!.getBoundingClientRect().bottom);
+    expect(area.bottom).toBe(slotPane("left")!.getBoundingClientRect().bottom);
+    expect(Math.abs(content.left + content.right - (area.left + area.right)) / 2).toBeLessThan(1);
+    expect(Math.abs(content.top + content.bottom - (area.top + area.bottom)) / 2).toBeLessThan(1);
     await userEvent.click(closeButtonIn("left")!);
     expect(usePopoutSlotStore.getState().left).toBeNull();
   });
@@ -469,7 +701,7 @@ describe("windowed dock", () => {
     expect(usePopoutSlotStore.getState().right).toBeNull();
   });
 
-  it("switches between two slots with Left and Right pills, each with its own X", async () => {
+  it("switches between two slots with icon toggles in the pane's top bar, and closes the one shown", async () => {
     await using _fixture = await fixture({ viewport: 1512 });
     usePopoutSlotStore.getState().openThreadInSlot("left", a);
     usePopoutSlotStore.getState().openThreadInSlot("right", b);
@@ -479,23 +711,28 @@ describe("windowed dock", () => {
 
     expect(slotPane("left")).not.toBeNull();
     expect(slotPane("right")).toBeNull();
+    // The switcher sits in the pane's top bar, which still reads no slot name.
+    const switcher = document.querySelector("[data-jones-popout-switcher]");
+    expect(headerIn("left")!.contains(switcher)).toBe(true);
+    expect(headerIn("left")!.textContent).not.toMatch(/\b(left|right)\b/i);
     expect(
       page
-        .getByRole("button", { name: "Left", exact: true })
+        .getByRole("button", { name: "Left pop-out", exact: true })
         .element()
         .getAttribute("aria-pressed"),
     ).toBe("true");
     await userEvent.fill(page.getByRole("textbox", { name: "Message thread-a" }), "kept");
 
-    await userEvent.click(page.getByRole("button", { name: "Right", exact: true }));
+    await userEvent.click(page.getByRole("button", { name: "Right pop-out", exact: true }));
     await expect.poll(() => slotPane("right")).not.toBeNull();
     expect(composer("thread-b")).not.toBeNull();
 
-    // Closing one slot leaves the other docked.
-    await userEvent.click(page.getByRole("button", { name: "Close left pop-out" }));
-    await expect.poll(() => usePopoutSlotStore.getState().left).toBeNull();
-    expect(usePopoutSlotStore.getState().right).toEqual(threadSlot(b));
+    // Closing the slot shown leaves the other docked, with its draft.
+    await userEvent.click(closeButtonIn("right")!);
+    await expect.poll(() => usePopoutSlotStore.getState().right).toBeNull();
+    expect(usePopoutSlotStore.getState().left).toEqual(threadSlot(a));
     expect(dock()).not.toBeNull();
+    await expect.poll(() => composer("thread-a")?.value).toBe("kept");
     expect(document.querySelector("[data-jones-popout-switcher]")).toBeNull();
   });
 

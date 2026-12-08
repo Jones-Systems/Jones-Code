@@ -168,10 +168,12 @@ it("leaves room for the active title alongside unavailable host status in Focus 
   await page.viewport(1512, 982);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
   await using _screen = await renderWorkspace(true);
-  const status = () => document.querySelector('[data-chat-header] [role="status"]');
+  // The main chat's header; each pop-out's top bar is built the same way.
+  const mainHeader = "[data-chat-header]:not([data-jones-popout-header])";
+  const status = () => document.querySelector(`${mainHeader} [role="status"]`);
   const title = () =>
     document.querySelector<HTMLElement>(
-      "[data-chat-header] [aria-current=page] h2 [data-slot=workspace-breadcrumb-text]",
+      `${mainHeader} [aria-current=page] h2 [data-slot=workspace-breadcrumb-text]`,
     );
 
   for (const viewport of [

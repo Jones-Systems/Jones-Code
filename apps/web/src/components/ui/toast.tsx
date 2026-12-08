@@ -639,12 +639,13 @@ function Toasts({ position }: { position: ToastPosition }) {
       <Toast.Viewport
         aria-label={gt({ context: "screen reader name of the toast area" })`Notifications`}
         className={cn(
-          "fixed z-100 mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-90 [--toast-header-offset:var(--workspace-topbar-height)] [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
+          // Jones: `--jones-main-*-inset` keep toasts over the main workspace, clear of pop-outs.
+          "fixed z-100 mx-auto flex w-[calc(100%-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-var(--toast-inset)*2)] max-w-90 [--toast-header-offset:var(--workspace-topbar-height)] [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
           "data-[position*=top]:top-[calc(var(--toast-inset)+var(--toast-header-offset))]",
           "data-[position*=bottom]:bottom-(--toast-inset)",
-          "data-[position*=left]:left-(--toast-inset)",
-          "data-[position*=right]:right-(--toast-inset)",
-          "data-[position*=center]:-translate-x-1/2 data-[position*=center]:left-1/2",
+          "data-[position*=left]:left-[calc(var(--toast-inset)+var(--jones-main-left-inset,0px))]",
+          "data-[position*=right]:right-[calc(var(--toast-inset)+var(--jones-main-right-inset,0px))]",
+          "data-[position*=center]:-translate-x-1/2 data-[position*=center]:left-[calc(50%+(var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px))/2)]",
         )}
         data-position={position}
         data-slot="toast-viewport"
@@ -667,7 +668,7 @@ function Toasts({ position }: { position: ToastPosition }) {
               className={cn(
                 "dropdown-glass absolute z-[calc(9999-var(--toast-index))] w-full overflow-visible select-none rounded-lg text-popover-foreground shadow-xl shadow-black/25 [transition:transform_.5s_cubic-bezier(.22,1,.36,1),opacity_.5s,height_.15s]",
                 toast.data?.expandableFitWidth &&
-                  "has-data-[slot=toast-expandable-panel]:w-max has-data-[slot=toast-expandable-panel]:min-w-full has-data-[slot=toast-expandable-panel]:max-w-[min(200%,calc(100vw-var(--toast-inset)*2))] data-[position*=center]:has-data-[slot=toast-expandable-panel]:left-1/2 data-[position*=center]:has-data-[slot=toast-expandable-panel]:right-auto data-[position*=center]:has-data-[slot=toast-expandable-panel]:-translate-x-1/2",
+                  "has-data-[slot=toast-expandable-panel]:w-max has-data-[slot=toast-expandable-panel]:min-w-full has-data-[slot=toast-expandable-panel]:max-w-[min(200%,calc(100vw-var(--jones-main-left-inset,0px)-var(--jones-main-right-inset,0px)-var(--toast-inset)*2))] data-[position*=center]:has-data-[slot=toast-expandable-panel]:left-1/2 data-[position*=center]:has-data-[slot=toast-expandable-panel]:right-auto data-[position*=center]:has-data-[slot=toast-expandable-panel]:-translate-x-1/2",
                 "data-[position*=right]:right-0 data-[position*=right]:left-auto",
                 "data-[position*=left]:right-auto data-[position*=left]:left-0",
                 "data-[position*=center]:right-0 data-[position*=center]:left-0",

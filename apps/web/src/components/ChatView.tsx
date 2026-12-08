@@ -609,6 +609,8 @@ export default function ChatView(props: ChatViewProps) {
     embedded: parentPanel,
   } = props;
   const embedded = parentPanel !== undefined;
+  // A pop-out pane gives its thread its own Thread Details popover; other embedded chats have none.
+  const hostThreadDetails = parentPanel?.threadDetails;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
@@ -3223,6 +3225,15 @@ export default function ChatView(props: ChatViewProps) {
       ...terminalShortcuts,
       ...rightPanelShortcuts,
       ...threadLifecycleShortcuts,
+      ...(embedded
+        ? {
+            // Toggles only the host's popover for this thread, never the main view's details.
+            "threadPanel.toggle": () => {
+              if (!hostThreadDetails) return false;
+              hostThreadDetails.onOpenChange(!hostThreadDetails.open);
+            },
+          }
+        : {}),
       "rightPanel.close": ({ event }) => {
         if (!activeRightPanelSurface) return false;
         if (!event.repeat) closeActiveRightPanelSurfaceStable();
@@ -4620,18 +4631,21 @@ export default function ChatView(props: ChatViewProps) {
               />
             ) : null}
 
-            {embedded ? null : (
+            {embedded && !hostThreadDetails ? null : (
               <>
-                <BranchRestoreConfirmHost
-                  threadKey={activeThreadKey}
-                  threadBranch={localCheckoutBranchMismatch?.threadBranch ?? ""}
-                  canWriteSourceControl={canWriteSourceControl}
-                  onConfirm={handleSwitchCheckoutToThreadStable}
-                />
+                {embedded ? null : (
+                  <BranchRestoreConfirmHost
+                    threadKey={activeThreadKey}
+                    threadBranch={localCheckoutBranchMismatch?.threadBranch ?? ""}
+                    canWriteSourceControl={canWriteSourceControl}
+                    onConfirm={handleSwitchCheckoutToThreadStable}
+                  />
+                )}
 
                 <ThreadDetailsPanel
-                  anchor={threadPanelPopoverAnchorRef}
-                  handle={threadPanelPopoverHandle}
+                  anchor={hostThreadDetails?.anchor ?? threadPanelPopoverAnchorRef}
+                  handle={hostThreadDetails?.handle ?? threadPanelPopoverHandle}
+                  {...(hostThreadDetails ? { controlled: hostThreadDetails } : {})}
                   forceNewWorktree={multipleModelSelections !== null}
                   environmentId={detailsEnvironmentId}
                   threadId={detailsThreadId}
@@ -4683,12 +4697,26 @@ export default function ChatView(props: ChatViewProps) {
                     : {})}
                   startFromOrigin={startFromOrigin}
                   onStartFromOriginChange={onStartFromOriginChange}
-                  {...(canCheckoutPullRequestIntoThread
+                  {...(canCheckoutPullRequestIntoThread && !embedded
                     ? { onCheckoutPullRequestRequest: openPullRequestDialogStable }
                     : {})}
                   onComposerFocusRequest={scheduleComposerFocusStable}
-                  {...(isGitRepo ? { onOpenChanges: openChangesFromThreadPanelStable } : {})}
-                  onRunProjectScript={runProjectScriptStable}
+                  {...(isGitRepo
+                    ? {
+                        onOpenChanges: hostThreadDetails
+                          ? () => {
+                              openChangesFromThreadPanelStable();
+                              hostThreadDetails.revealInMain();
+                            }
+                          : openChangesFromThreadPanelStable,
+                      }
+                    : {})}
+                  onRunProjectScript={
+                    hostThreadDetails
+                      ? (script) =>
+                          void runProjectScriptStable(script).then(hostThreadDetails.revealInMain)
+                      : runProjectScriptStable
+                  }
                   onAddProjectScript={saveProjectScriptStable}
                   onUpdateProjectScript={updateProjectScriptStable}
                   onDeleteProjectScript={deleteProjectScriptStable}
@@ -4702,13 +4730,15 @@ export default function ChatView(props: ChatViewProps) {
                   taskList={detailsTaskList}
                 />
 
-                <PullRequestThreadDialogHost
-                  threadKey={activeThreadKey}
-                  environmentId={detailsEnvironmentId}
-                  threadId={detailsThreadId}
-                  cwd={activeProject?.workspaceRoot ?? null}
-                  onPrepared={handlePreparedPullRequestThreadStable}
-                />
+                {embedded ? null : (
+                  <PullRequestThreadDialogHost
+                    threadKey={activeThreadKey}
+                    environmentId={detailsEnvironmentId}
+                    threadId={detailsThreadId}
+                    cwd={activeProject?.workspaceRoot ?? null}
+                    onPrepared={handlePreparedPullRequestThreadStable}
+                  />
+                )}
               </>
             )}
           </ThreadFindCanvas>

@@ -1,5 +1,6 @@
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 
+import { isElectron } from "../../env";
 import { cn } from "../../lib/utils";
 import { PopoutGutterDropZone } from "./PopoutGutterDropZone";
 import { PopoutParkedPane, PopoutThreadPane } from "./PopoutThreadPane";
@@ -16,7 +17,22 @@ export function PopoutGutterSlot({ slot }: { readonly slot: PopoutSlotName }) {
   const entry = usePopoutSlot(slot);
   const mainThreadRef = useMainThreadRef();
   const presence = resolvePopoutSlotPresence(entry, mainThreadRef);
-  if (entry === null || presence === "empty") return <PopoutGutterDropZone slot={slot} />;
+  if (entry === null || presence === "empty") {
+    return (
+      <>
+        {/* An empty gutter is bare window chrome, so its top strip drags the window. A pane's own
+            header does that once the gutter holds one. */}
+        {isElectron ? (
+          <div
+            aria-hidden
+            className="drag-region h-3 w-full shrink-0"
+            data-jones-gutter-drag-strip={slot}
+          />
+        ) : null}
+        <PopoutGutterDropZone slot={slot} />
+      </>
+    );
+  }
   return (
     <div
       className={cn(

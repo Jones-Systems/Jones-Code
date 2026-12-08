@@ -1,21 +1,47 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
+import type { ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
-import { ArrowUpRightIcon, XIcon } from "lucide-react";
-import type { ReactNode } from "react";
+import {
+  AppWindowMacIcon,
+  ArrowLeftRightIcon,
+  ExternalLinkIcon,
+  LoaderCircleIcon,
+  MessageSquareOffIcon,
+  SquareMenuIcon,
+  UnplugIcon,
+  XIcon,
+  type LucideIcon,
+} from "lucide-react";
+import { useRef, useState, type ReactNode, type RefObject } from "react";
 
 import ChatView from "../../components/ChatView";
 import { BackgroundThreadContext } from "../../components/chat/backgroundThread";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { useOpenThreadFamily } from "../../components/ThreadRouteView";
 import { Button } from "../../components/ui/button";
+import { PopoverCreateHandle, PopoverTrigger } from "../../components/ui/popover";
+import { SharedTooltipTrigger } from "../../components/ui/shared-tooltip";
+import { Toggle } from "../../components/ui/toggle";
+import { MiddleTruncate } from "../../components/ui/middle-truncate";
+import {
+  WorkspaceBreadcrumb,
+  WorkspaceBreadcrumbItem,
+  WorkspaceBreadcrumbSeparator,
+  WorkspaceBreadcrumbText,
+} from "../../components/WorkspaceBreadcrumb";
 import { ComposerHandleContext } from "../../composerHandleContext";
+import { isElectron } from "../../env";
+import { shortcutLabelForCommand } from "../../keybindings";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
+import { cn } from "../../lib/utils";
 import { environmentUnreachableAtom } from "../../state/presentation";
-import { useQuietThreadShell } from "../../state/entities";
+import { useProject, useQuietThreadShell } from "../../state/entities";
+import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useEnvironmentShellStatus } from "../../state/shell";
 import { useEnvironmentThread } from "../../state/threads";
+import { textDirection } from "../../textDirection";
 import {
   buildThreadRouteParams,
   isThreadRouteSnapshotAuthoritative,
@@ -23,11 +49,13 @@ import {
 } from "../../threadRoutes";
 import { usePopoutSlotStore } from "./popoutSlotStore";
 import type { PopoutSlotName } from "./popoutSlots";
+import { setPopoutThreadDetailsOpen, usePopoutThreadDetailsOpen } from "./popoutThreadDetails";
 import {
   PopoutPaneDropContext,
   usePopoutDropHandler,
   useThreadDropSurface,
 } from "./useThreadPaneDrop";
+import "./popoutPane.css";
 
 /** Takes the thread to the main view, which is where its panels, terminal and checkout are. */
 function useOpenThreadInMain(threadRef: ScopedThreadRef): () => void {
@@ -56,51 +84,189 @@ function usePopoutSwapDrop<Element extends HTMLElement>(
   });
 }
 
+/** The Thread Details toggle a live pane's header shows, opening the pane's own popover. */
+interface PopoutDetailsControl {
+  readonly open: boolean;
+  readonly handle: ReturnType<typeof PopoverCreateHandle>;
+}
+
+/**
+ * The thread's place in its project, laid out as the main chat's breadcrumb: the project's favicon
+ * and name, when the thread's shell names one that is loaded, then the thread's title.
+ */
+function PopoutPaneBreadcrumb(props: {
+  readonly threadRef: ScopedThreadRef;
+  readonly projectId: ProjectId | null;
+  readonly title: string;
+}) {
+  const gt = useGT();
+  const project = useProject(
+    props.projectId === null
+      ? null
+      : scopeProjectRef(props.threadRef.environmentId, props.projectId),
+  );
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
+      <WorkspaceBreadcrumb
+        ariaLabel={gt`Pop-out thread`}
+        className="flex-initial overflow-clip [overflow-clip-margin:2px]"
+      >
+        {project ? (
+          <>
+            <WorkspaceBreadcrumbItem className="shrink">
+              <span
+                className="inline-flex min-w-0 max-w-full items-center gap-1.5 text-muted-foreground"
+                data-jones-popout-project=""
+              >
+                <ProjectFavicon project={project} className="size-3.5" />
+                <MiddleTruncate
+                  data-slot="workspace-breadcrumb-text"
+                  value={project.title}
+                  showTitle={false}
+                  variant="cap-aligned"
+                />
+              </span>
+            </WorkspaceBreadcrumbItem>
+            <WorkspaceBreadcrumbSeparator>
+              <WorkspaceBreadcrumbText>/</WorkspaceBreadcrumbText>
+            </WorkspaceBreadcrumbSeparator>
+          </>
+        ) : null}
+        <WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
+          <SharedTooltipTrigger
+            render={
+              <h2
+                aria-label={props.title}
+                className="min-w-0 flex-1"
+                dir={textDirection(props.title)}
+              />
+            }
+            label={props.title}
+          >
+            <WorkspaceBreadcrumbText data-jones-popout-title="">
+              {props.title}
+            </WorkspaceBreadcrumbText>
+          </SharedTooltipTrigger>
+        </WorkspaceBreadcrumbItem>
+      </WorkspaceBreadcrumb>
+    </div>
+  );
+}
+
+/**
+ * The pane's top bar, built like the main chat's: the workspace top bar's height and padding, its
+ * breadcrumb type and its theme (`data-chat-header`), with ghost controls sized like the panel
+ * layout toggles. It drags the window in the desktop app, as the main header does, and it is a
+ * drop target that swaps the pane's thread. Which slot it is shows in its accessible name only.
+ */
 function PopoutPaneHeader(props: {
   readonly slot: PopoutSlotName;
   readonly threadRef: ScopedThreadRef;
+  readonly projectId: ProjectId | null;
   readonly title: string;
+  readonly headerRef?: RefObject<HTMLElement | null> | undefined;
+  /** Shown before the breadcrumb, such as the windowed dock's slot switcher. */
+  readonly leading?: ReactNode;
+  readonly details?: PopoutDetailsControl | undefined;
   readonly onDropThread: (dropped: ScopedThreadRef) => void;
   readonly onOpenInMain?: (() => void) | undefined;
-  readonly onClose?: (() => void) | undefined;
+  readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const { attach, props: dropProps } = usePopoutSwapDrop<HTMLElement>(
     props.threadRef,
     "header",
     props.onDropThread,
   );
+  const { headerRef } = props;
+  const setHeader = (element: HTMLElement | null) => {
+    attach(element);
+    if (headerRef) headerRef.current = element;
+  };
+  const detailsShortcut = shortcutLabelForCommand(keybindings, "threadPanel.toggle");
   return (
     <header
-      ref={attach}
+      ref={setHeader}
       {...dropProps}
-      className="flex h-9 shrink-0 items-center gap-1 border-b border-border pr-1 pl-3 transition-colors group-focus-within/popout:bg-muted/50 wco:pr-(--workspace-native-controls-inset)"
+      aria-label={props.slot === "left" ? gt`Left pop-out` : gt`Right pop-out`}
+      className={cn(
+        "relative flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 bg-background",
+        // A hairline under the bar of the pane that has the keyboard, which decides its shortcuts.
+        "before:pointer-events-none before:absolute before:inset-x-0 before:bottom-0 before:h-px before:bg-transparent before:transition-colors group-focus-within/popout:before:bg-primary/35",
+        isElectron && "drag-region",
+      )}
+      data-chat-header=""
       data-jones-popout-header=""
     >
-      <span className="shrink-0 text-3xs font-medium uppercase tracking-wide text-muted-foreground">
-        {props.slot === "left" ? gt`Left` : gt`Right`}
-      </span>
-      <h2 className="min-w-0 flex-1 truncate text-xs font-medium">{props.title}</h2>
-      {props.onOpenInMain ? (
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={gt`Open in main`}
-          onClick={props.onOpenInMain}
-        >
-          <ArrowUpRightIcon />
-        </Button>
-      ) : null}
-      {props.onClose ? (
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={gt`Close pop-out`}
-          onClick={props.onClose}
-        >
-          <XIcon />
-        </Button>
-      ) : null}
+      {props.leading}
+      <PopoutPaneBreadcrumb
+        threadRef={props.threadRef}
+        projectId={props.projectId}
+        title={props.title}
+      />
+      <div
+        className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
+        data-panel-layout-controls=""
+        data-jones-popout-header-controls=""
+      >
+        {props.details ? (
+          <SharedTooltipTrigger
+            render={<span className="flex shrink-0" data-jones-popout-details-toggle="" />}
+            label={
+              detailsShortcut
+                ? gt`Toggle thread details (${{ shortcut: detailsShortcut }})`
+                : gt`Toggle thread details`
+            }
+            side="bottom"
+          >
+            <PopoverTrigger
+              handle={props.details.handle}
+              render={
+                <Toggle
+                  className="relative shrink-0 [-webkit-app-region:no-drag]"
+                  pressed={props.details.open}
+                  aria-label={gt`Toggle thread details panel`}
+                  variant="ghost"
+                  size="sm"
+                >
+                  <SquareMenuIcon className="size-4" />
+                </Toggle>
+              }
+            />
+          </SharedTooltipTrigger>
+        ) : null}
+        {props.onOpenInMain ? (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label={gt`Open in main`}
+                onClick={props.onOpenInMain}
+              >
+                <ExternalLinkIcon className="size-4" />
+              </Button>
+            }
+            label={gt`Open in main`}
+            side="bottom"
+          />
+        ) : null}
+        <SharedTooltipTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={gt`Close pop-out`}
+              onClick={props.onClose}
+            >
+              <XIcon className="size-4" />
+            </Button>
+          }
+          label={gt`Close pop-out`}
+          side="bottom"
+        />
+      </div>
     </header>
   );
 }
@@ -126,42 +292,83 @@ function PopoutPaneFrame(props: {
   );
 }
 
-/** The pane's stand-in for a chat that is not mounted, which fills the pane so it takes a drop. */
+type PopoutNoticeKind = "parked" | "loading" | "unreachable" | "missing";
+
+const NOTICE_ICONS: Record<PopoutNoticeKind, LucideIcon> = {
+  parked: AppWindowMacIcon,
+  loading: LoaderCircleIcon,
+  unreachable: UnplugIcon,
+  missing: MessageSquareOffIcon,
+};
+
+/**
+ * The pane's stand-in for a chat that is not mounted: a short statement centred in the pane, with
+ * an icon for its state. The whole pane stays the drop target, so a thread dropped anywhere on it
+ * swaps in, and the hint says so where there is no chat to work with.
+ */
 function PopoutPaneNotice(props: {
+  readonly kind: PopoutNoticeKind;
   readonly threadRef: ScopedThreadRef;
   readonly onDropThread: (dropped: ScopedThreadRef) => void;
-  readonly children: ReactNode;
+  readonly title: string;
+  readonly description?: string | undefined;
 }) {
-  const { attach, props: dropProps } = usePopoutSwapDrop<HTMLParagraphElement>(
+  const gt = useGT();
+  const { attach, props: dropProps } = usePopoutSwapDrop<HTMLDivElement>(
     props.threadRef,
     "notice",
     props.onDropThread,
   );
+  const Icon = NOTICE_ICONS[props.kind];
   return (
-    <p
+    <div
       ref={attach}
       {...dropProps}
-      className="min-h-0 flex-1 p-3 text-xs text-muted-foreground"
+      className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-10"
+      data-jones-popout-notice={props.kind}
       role="status"
     >
-      {props.children}
-    </p>
+      <div className="flex w-full max-w-72 flex-col items-center gap-4 text-center">
+        <span
+          aria-hidden
+          className="flex size-11 items-center justify-center rounded-xl border border-border bg-muted/60 text-muted-foreground shadow-xs/5"
+        >
+          <Icon
+            className={cn(
+              "size-5",
+              props.kind === "loading" && "animate-spin motion-reduce:animate-none",
+            )}
+          />
+        </span>
+        <div className="flex flex-col gap-1.5">
+          <p className="text-sm font-medium text-foreground text-balance">{props.title}</p>
+          {props.description ? (
+            <p className="text-xs/relaxed text-muted-foreground text-pretty">{props.description}</p>
+          ) : null}
+        </div>
+        {props.kind === "loading" ? null : (
+          <p className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground/80">
+            <ArrowLeftRightIcon aria-hidden className="size-3" />
+            {gt`Drag a thread here to swap it in`}
+          </p>
+        )}
+      </div>
+    </div>
   );
 }
 
 /**
- * A thread beside the main chat, with its own transcript and composer. It embeds the same chat the
- * workflow run feed does, and like it never becomes a host for the main thread's right panel:
- * the thread may belong to another project or machine, so its diff and shell requests lead to the
- * main view, where that thread's own checkout is, instead of acting here.
+ * A thread beside the main chat, embedded like the workflow run feed's. It never hosts the main
+ * thread's right panel: the thread may live on another project or machine, so diff and shell
+ * requests open it in the main view. Its Thread Details are a popover from this pane's header.
  */
 export function PopoutThreadPane(props: {
   readonly slot: PopoutSlotName;
   readonly threadRef: ScopedThreadRef;
-  /** False where the host already offers a way to close, such as the dock's tabs. */
-  readonly showClose?: boolean;
+  /** Shown at the start of the header, such as the windowed dock's slot switcher. */
+  readonly headerLeading?: ReactNode;
 }) {
-  const { slot, threadRef, showClose = true } = props;
+  const { slot, threadRef } = props;
   const gt = useGT();
   const openInMain = useOpenThreadInMain(threadRef);
   const onDropThread = usePopoutDropHandler(slot);
@@ -186,24 +393,44 @@ export function PopoutThreadPane(props: {
     environmentUnreachable,
   });
   const title = shell?.title ?? gt`Thread`;
+  const headerRef = useRef<HTMLElement | null>(null);
+  const [detailsHandle] = useState(PopoverCreateHandle);
+  const detailsOpen = usePopoutThreadDetailsOpen(slot, threadRef);
+  const setDetailsOpen = (open: boolean) => setPopoutThreadDetailsOpen(slot, threadRef, open);
   const panel: SideChatParentPanel = {
     // Its own thread, never the main one: there is no panel here to host, so nothing is registered.
     hostRef: threadRef,
     openToolDiff: openInMain,
     runShellCommand: openInMain,
+    threadDetails: {
+      handle: detailsHandle,
+      // The header spans the pane, so the card hangs below it at the pane's edge, as in the main view.
+      anchor: headerRef,
+      open: detailsOpen,
+      onOpenChange: setDetailsOpen,
+      revealInMain: () => {
+        setDetailsOpen(false);
+        openInMain();
+      },
+    },
   };
+  const live = renderState === "ready";
 
   return (
     <PopoutPaneFrame slot={slot} state="live">
       <PopoutPaneHeader
         slot={slot}
         threadRef={threadRef}
+        projectId={shell?.projectId ?? null}
         title={title}
+        headerRef={headerRef}
+        leading={props.headerLeading}
+        details={live ? { open: detailsOpen, handle: detailsHandle } : undefined}
         onDropThread={onDropThread}
-        onOpenInMain={renderState === "ready" ? openInMain : undefined}
-        onClose={showClose ? () => closeSlot(slot) : undefined}
+        onOpenInMain={live ? openInMain : undefined}
+        onClose={() => closeSlot(slot)}
       />
-      {renderState === "ready" ? (
+      {live ? (
         <BackgroundThreadContext value>
           <ComposerHandleContext value={null}>
             <PopoutPaneDropContext value={onDropThread}>
@@ -216,14 +443,29 @@ export function PopoutThreadPane(props: {
             </PopoutPaneDropContext>
           </ComposerHandleContext>
         </BackgroundThreadContext>
+      ) : renderState === "loading" ? (
+        <PopoutPaneNotice
+          kind="loading"
+          threadRef={threadRef}
+          onDropThread={onDropThread}
+          title={gt`Loading the thread…`}
+        />
+      ) : renderState === "unreachable" ? (
+        <PopoutPaneNotice
+          kind="unreachable"
+          threadRef={threadRef}
+          onDropThread={onDropThread}
+          title={gt`Machine not connected`}
+          description={gt`This thread's machine is not connected right now.`}
+        />
       ) : (
-        <PopoutPaneNotice threadRef={threadRef} onDropThread={onDropThread}>
-          {renderState === "loading"
-            ? gt`Loading the thread…`
-            : renderState === "unreachable"
-              ? gt`This thread's machine is not connected right now.`
-              : gt`This thread is no longer there.`}
-        </PopoutPaneNotice>
+        <PopoutPaneNotice
+          kind="missing"
+          threadRef={threadRef}
+          onDropThread={onDropThread}
+          title={gt`Thread not found`}
+          description={gt`This thread is no longer there.`}
+        />
       )}
     </PopoutPaneFrame>
   );
@@ -237,9 +479,8 @@ export function PopoutThreadPane(props: {
 export function PopoutParkedPane(props: {
   readonly slot: PopoutSlotName;
   readonly threadRef: ScopedThreadRef;
-  readonly showClose?: boolean;
 }) {
-  const { slot, threadRef, showClose = true } = props;
+  const { slot, threadRef } = props;
   const gt = useGT();
   const onDropThread = usePopoutDropHandler(slot);
   const closeSlot = usePopoutSlotStore((state) => state.closeSlot);
@@ -249,13 +490,18 @@ export function PopoutParkedPane(props: {
       <PopoutPaneHeader
         slot={slot}
         threadRef={threadRef}
+        projectId={shell?.projectId ?? null}
         title={shell?.title ?? gt`Thread`}
         onDropThread={onDropThread}
-        onClose={showClose ? () => closeSlot(slot) : undefined}
+        onClose={() => closeSlot(slot)}
       />
-      <PopoutPaneNotice threadRef={threadRef} onDropThread={onDropThread}>
-        {gt`This thread is open in the main view. It returns here when you open another thread.`}
-      </PopoutPaneNotice>
+      <PopoutPaneNotice
+        kind="parked"
+        threadRef={threadRef}
+        onDropThread={onDropThread}
+        title={gt`Showing in the main view`}
+        description={gt`This thread is open in the main view. It returns here when you open another thread.`}
+      />
     </PopoutPaneFrame>
   );
 }
