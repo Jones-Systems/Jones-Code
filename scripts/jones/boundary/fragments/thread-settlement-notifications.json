@@ -36,6 +36,10 @@
       "to": "apps/web/src/jones/settlementNotifications/SettlementNotificationCoordinator.tsx"
     },
     {
+      "from": "apps/web/src/components/ui/toast.tsx",
+      "to": "apps/web/src/jones/settlementNotifications/renderedToastLimit.ts"
+    },
+    {
       "from": "apps/mobile/src/Stack.tsx",
       "to": "apps/mobile/src/jones/settlementNotifications/SettlementNotificationOverlay.tsx"
     },

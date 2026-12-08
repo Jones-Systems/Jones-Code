@@ -2274,6 +2274,7 @@
         "apps/web/src/jones/settlementNotifications/SettlementNotificationCoordinator.browser.test.tsx",
         "apps/web/src/jones/settlementNotifications/localStorageStore.test.ts",
         "apps/web/src/jones/settlementNotifications/explicitDismiss.browser.test.tsx",
+        "apps/web/src/jones/settlementNotifications/renderedToastLimit.test.ts",
         "apps/mobile/src/jones/settlementNotifications/kvStore.test.ts",
         "apps/mobile/src/jones/settlementNotifications/navigation.test.ts",
         "apps/server/src/jones/settlementOrigins/SettlementOrigins.test.ts",
