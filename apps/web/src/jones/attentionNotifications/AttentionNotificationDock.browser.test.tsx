@@ -348,14 +348,26 @@ it("does not swap the card when a new request arrives, even one that sorts first
   );
 });
 
-it("moves to the first request only when the shown one leaves", async () => {
-  await using screen = await render(
-    dock({ entries: [inputEntry("a"), inputEntry("b"), inputEntry("c")] }),
-  );
-  await screen.getByRole("button", { name: "Thread b" }).click();
+it("advances to the next newer request when the shown one leaves, then falls back to the most recent prior one at the end", async () => {
+  const a = inputEntry("a");
+  const b = inputEntry("b");
+  const c = inputEntry("c");
+  const d = inputEntry("d");
+  await using screen = await render(dock({ entries: [a, b, c, d] }));
+  // Skip a and b, start at c.
+  await screen.getByRole("button", { name: "Thread c" }).click();
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread c");
+
+  // Completing c advances forward to d rather than jumping back to skipped a or b.
+  await screen.rerender(dock({ entries: [a, b, d] }));
+  await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread d");
+
+  // Completing the last entry d has no newer entries left, so it falls back to the most recent prior one (b).
+  await screen.rerender(dock({ entries: [a, b] }));
   await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread b");
 
-  await screen.rerender(dock({ entries: [inputEntry("a"), inputEntry("c")] }));
+  // Completing b moves to the last remaining prior entry (a).
+  await screen.rerender(dock({ entries: [a] }));
   await expect.element(screen.getByTestId("input-body")).toHaveTextContent("Question for Thread a");
 });
 

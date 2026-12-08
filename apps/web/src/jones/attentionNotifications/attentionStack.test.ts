@@ -207,19 +207,40 @@ describe("visibleAttentionEntries", () => {
 });
 
 describe("selectAttentionEntry", () => {
-  const entries = [input("a"), input("b")];
+  const a = input("a", "2026-12-01T09:00:00.000Z");
+  const b = input("b", "2026-12-01T10:00:00.000Z");
+  const c = input("c", "2026-12-01T11:00:00.000Z");
+  const d = input("d", "2026-12-01T12:00:00.000Z");
+  const entries = [a, b];
 
   it("keeps the preferred entry while it is waiting", () => {
-    expect(selectAttentionEntry(entries, "env-1:request-b")?.threadId).toBe("b");
+    expect(selectAttentionEntry(entries, b.key, entries)?.threadId).toBe("b");
   });
 
-  it("falls to the first entry when the preferred one has gone or none is chosen", () => {
-    expect(selectAttentionEntry(entries, "env-1:request-gone")?.threadId).toBe("a");
+  it("starts at the first entry when none is chosen or the prior key is unknown", () => {
+    expect(selectAttentionEntry(entries, "env-1:request-gone", entries)?.threadId).toBe("a");
     expect(selectAttentionEntry(entries, null)?.threadId).toBe("a");
   });
 
+  it("advances to the next newer entry when the shown one leaves, keeping skipped earlier entries skipped", () => {
+    expect(selectAttentionEntry([a, c, d], b.key, [a, b, c, d])?.threadId).toBe("c");
+    expect(selectAttentionEntry([a, d], b.key, [a, b, c, d])?.threadId).toBe("d");
+  });
+
+  it("falls back to the most recent prior entry only when no newer entry remains", () => {
+    expect(selectAttentionEntry([a, b], c.key, [a, b, c])?.threadId).toBe("b");
+    expect(selectAttentionEntry([a, b], d.key, [a, b, c, d])?.threadId).toBe("b");
+  });
+
+  it("moves to a newly arrived newer entry when the last entry leaves, and otherwise to the most recent prior one", () => {
+    const newer = input("e", "2026-12-01T13:00:00.000Z");
+    const hold = destructive("hold", "2026-12-01T13:00:00.000Z");
+    expect(selectAttentionEntry([a, newer], b.key, [a, b])?.threadId).toBe("e");
+    expect(selectAttentionEntry([hold, a], b.key, [a, b])?.threadId).toBe("a");
+  });
+
   it("is empty when nothing waits", () => {
-    expect(selectAttentionEntry([], "env-1:request-a")).toBeNull();
+    expect(selectAttentionEntry([], a.key, entries)).toBeNull();
   });
 });
 

@@ -144,6 +144,19 @@ function AttentionCard({
   );
 }
 
+function sameAttentionSelectionSnapshot(
+  left: ReadonlyArray<AttentionEntry>,
+  right: ReadonlyArray<AttentionEntry>,
+): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    const a = left[index]!;
+    const b = right[index]!;
+    if (a.key !== b.key || a.kind !== b.kind || a.waitingSince !== b.waitingSince) return false;
+  }
+  return true;
+}
+
 /**
  * The notification stack: one card for the request being answered, a one-row minimized form, and
  * a queue bar of pills for the rest. Hiding only removes a request from here; it stays pending.
@@ -176,12 +189,23 @@ export function AttentionNotificationDock({
   destructive?: DestructiveHandlers | undefined;
 }) {
   const [minimized, setMinimized] = useState(false);
-  const [pinnedKey, setPinnedKey] = useState<string | null>(null);
-  const current = selectAttentionEntry(entries, pinnedKey);
+  const [selection, setSelection] = useState<{
+    readonly pinnedKey: string | null;
+    readonly entries: ReadonlyArray<AttentionEntry>;
+  }>(() => ({
+    pinnedKey: selectAttentionEntry(entries, null)?.key ?? null,
+    entries,
+  }));
+  const current = selectAttentionEntry(entries, selection.pinnedKey, selection.entries);
   const currentKey = current?.key ?? null;
   // Keep the card the user is on, so an arrival never swaps it away from someone typing in it:
-  // once one is showing, only its own leaving moves the choice.
-  if (currentKey !== pinnedKey) setPinnedKey(currentKey);
+  // once one is showing, only its own leaving moves the choice, advancing to the next newer entry.
+  if (
+    currentKey !== selection.pinnedKey ||
+    !sameAttentionSelectionSnapshot(entries, selection.entries)
+  ) {
+    setSelection({ pinnedKey: currentKey, entries });
+  }
 
   if (current === null && tombstones.length === 0) return null;
   return (
@@ -228,7 +252,7 @@ export function AttentionNotificationDock({
           entries={entries}
           selectedKey={current.key}
           onSelect={(key) => {
-            setPinnedKey(key);
+            setSelection({ pinnedKey: key, entries });
             setMinimized(false);
           }}
           onHide={onHide}
