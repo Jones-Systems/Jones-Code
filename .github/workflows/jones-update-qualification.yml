@@ -48,6 +48,7 @@ on:
       - packages/client-runtime/src/jones/updates/**
       - packages/client-runtime/src/jones/fleetUpdates/**
       - packages/client-runtime/src/jones/installPlan/**
+      - packages/client-runtime/src/jones/liveSubscription.ts
       - packages/contracts/src/jones/jonesUpdates*
       - packages/contracts/src/jones/jonesUpdateProgress*
       - packages/contracts/src/jones/jonesOperations*
@@ -289,6 +290,7 @@ jobs:
             'packages/client-runtime/src/jones/updates/**'
             'packages/client-runtime/src/jones/fleetUpdates/**'
             'packages/client-runtime/src/jones/installPlan/**'
+            'packages/client-runtime/src/jones/liveSubscription.ts'
             'packages/contracts/src/jones/jonesUpdates*'
             'packages/contracts/src/jones/jonesUpdateProgress*'
             'packages/contracts/src/jones/jonesOperations*'
@@ -513,6 +515,7 @@ jobs:
               packages/client-runtime/src/jones/updates/
               packages/client-runtime/src/jones/fleetUpdates/
               packages/client-runtime/src/jones/installPlan/
+              packages/client-runtime/src/jones/liveSubscription.ts
               'packages/contracts/src/jones/jonesUpdates*'
               'packages/contracts/src/jones/jonesUpdateProgress*'
               'packages/contracts/src/jones/jonesOperations*'
