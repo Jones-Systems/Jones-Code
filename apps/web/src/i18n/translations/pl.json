@@ -25485,5 +25485,16 @@
   "1d095d46a6d14ca4": "Syncing",
   "cc226f56964080b0": "Access revoked",
   "2bf4a47937791d44": "Not supported",
-  "cfab4492c4e1d9a2": "Sync failed"
+  "cfab4492c4e1d9a2": "Sync failed",
+  "88c08d175e06ebbf": "Styl Workstreamu w edytorze",
+  "0b198e497300b26c": "Pastylka (domyślnie)",
+  "3a7a75d316c6e712": "Prosty",
+  "c7421435e7d4c6cd": "Wyświetl przełącznik Workstreamu w głównych wątkach obok przycisku „Załącz” jako pastylkę lub prosty przycisk.",
+  "c688ddf9d536548e": "Przywróć domyślny styl Workstreamu w edytorze",
+  "2ef4bef9d8343ba7": "Workstream dla nowego wątku",
+  "436778ceb3da5e3d": "Workstream dla wątku",
+  "cc186907ca69ee1c": "Workstream",
+  "29f0307625286219": "Niedostępny Workstream",
+  "254be81ff6dd7759": ["Workstream: ", ["label"]],
+  "db4ef36b4d1a24fd": "Bez Workstreamu"
 }

@@ -22363,5 +22363,16 @@
   "1d095d46a6d14ca4": "Syncing",
   "cc226f56964080b0": "Access revoked",
   "2bf4a47937791d44": "Not supported",
-  "cfab4492c4e1d9a2": "Sync failed"
+  "cfab4492c4e1d9a2": "Sync failed",
+  "88c08d175e06ebbf": "编辑框 Workstream 样式",
+  "0b198e497300b26c": "胶囊（默认）",
+  "3a7a75d316c6e712": "简洁",
+  "c7421435e7d4c6cd": "在主会话的附件按钮旁，将 Workstream 控件显示为胶囊或简洁按钮。",
+  "c688ddf9d536548e": "将编辑框 Workstream 样式恢复为默认",
+  "2ef4bef9d8343ba7": "新会话的 Workstream",
+  "436778ceb3da5e3d": "会话的 Workstream",
+  "cc186907ca69ee1c": "Workstream",
+  "29f0307625286219": "不可用的 Workstream",
+  "254be81ff6dd7759": ["Workstream：", ["label"]],
+  "db4ef36b4d1a24fd": "无 Workstream"
 }

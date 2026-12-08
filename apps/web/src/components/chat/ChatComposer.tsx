@@ -440,6 +440,7 @@ export interface ChatComposerHandle {
 }
 
 export interface ChatComposerProps {
+  composerLeadingControl?: ReactNode;
   shortcutControlsHost?: HTMLDivElement | null;
   shortcutWorkspaceElement?: HTMLDivElement | null;
   independentNotices?: ReactNode;
@@ -4608,8 +4609,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
               >
                 {composerAttachButton && !dictationTakesFooter ? (
-                  <div className="me-2">{composerAttachButton}</div>
+                  <div className="me-1.5 flex shrink-0 items-center">{composerAttachButton}</div>
                 ) : null}
+                {!dictationTakesFooter ? props.composerLeadingControl : null}
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-transition-actions="true"

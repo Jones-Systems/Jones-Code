@@ -26,7 +26,10 @@ import {
   ComposerLayoutHeadline,
   ComposerLayoutFooter,
 } from "../jones/composer/ComposerLayout";
-import { NewThreadWorkstreamPicker } from "../jones/composer/NewThreadWorkstreamPicker";
+import {
+  NewThreadWorkstreamPicker,
+  ThreadWorkstreamPicker,
+} from "../jones/composer/NewThreadWorkstreamPicker";
 import { assignNewThreadWorkstream } from "../jones/composer/newThreadWorkstream";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import {
@@ -3296,6 +3299,16 @@ export default function ChatView(props: ChatViewProps) {
   // A delegated task is a remote thread's subagent.
   const isSubagentThread =
     activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
+  const mainServerThread =
+    !embedded &&
+    isServerThread &&
+    serverThread !== null &&
+    activeProject !== null &&
+    !showProviderSubagentBar &&
+    !isSubagentThread &&
+    serverThread.lineage.sideChat !== true
+      ? serverThread
+      : null;
   // Side chats do not nest or start from subagents, and older servers would fork a listed thread.
   const sideChatsOffered =
     !embedded &&
@@ -4284,6 +4297,14 @@ export default function ChatView(props: ChatViewProps) {
                             {!composerMounted ? null : (
                               <ChatComposer
                                 canOperateThread={canOperateThread}
+                                composerLeadingControl={
+                                  mainServerThread !== null ? (
+                                    <ThreadWorkstreamPicker
+                                      thread={mainServerThread}
+                                      canOperate={canOperateThread}
+                                    />
+                                  ) : null
+                                }
                                 freshAccountRoutingCapability={
                                   isLocalDraftThread && draftThread !== null
                                     ? !draftThread.promotedTo &&
