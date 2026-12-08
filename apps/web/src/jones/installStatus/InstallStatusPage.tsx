@@ -13,7 +13,10 @@ export const INSTALL_STATUS_PATH = "/install-status";
 export function InstallStatusPage({ store }: { readonly store?: InstallStatusStore }) {
   const returnToThread = useNavigateToMainApp();
   return (
-    <main className="h-full overflow-y-auto" data-install-status-page>
+    <main
+      className="h-full overflow-y-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      data-install-status-page
+    >
       <WorkspacePageContainer width="expanded" className="pt-14 sm:pt-6">
         <InstallStatusPanel
           {...(store === undefined ? {} : { store })}
