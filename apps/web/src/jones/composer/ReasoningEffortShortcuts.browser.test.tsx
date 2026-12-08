@@ -924,24 +924,30 @@ it.each(composerLayoutCases)(
           expectContained(rect, button.getBoundingClientRect());
         }
       }
+      // Every viewport checks that each button is enabled, focusable and hit-tested at its
+      // center, which is where a click lands. Clicking, Tab order, Enter and typing do not
+      // depend on the viewport, so they run at the narrowest and widest canvas for each shape.
+      const interacts = height === 240 && (width === 296 || width === 900);
       for (const button of [...accounts, ...efforts]) {
         expect(button.disabled).toBe(false);
         expect(button.tabIndex).toBe(0);
         const rect = button.getBoundingClientRect();
         const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
         expect(hit === button || button.contains(hit)).toBe(true);
-        await userEvent.click(button);
+        if (interacts) await userEvent.click(button);
       }
-      expect(onAccountSelect).toHaveBeenLastCalledWith(
-        ProviderInstanceId.make("account-9"),
-        codex ? "gpt-6.2-sol" : "test-model",
-      );
-      if (codex) {
-        expect(onProviderModelSelect).toHaveBeenLastCalledWith(instanceId, "gpt-6.2-astra", {
-          effort: { id: "reasoningEffort", value: "xhigh" },
-        });
-      } else {
-        expect(currentOptions()).toContainEqual({ id: "reasoningEffort", value: "adaptive" });
+      if (interacts) {
+        expect(onAccountSelect).toHaveBeenLastCalledWith(
+          ProviderInstanceId.make("account-9"),
+          codex ? "gpt-6.2-sol" : "test-model",
+        );
+        if (codex) {
+          expect(onProviderModelSelect).toHaveBeenLastCalledWith(instanceId, "gpt-6.2-astra", {
+            effort: { id: "reasoningEffort", value: "xhigh" },
+          });
+        } else {
+          expect(currentOptions()).toContainEqual({ id: "reasoningEffort", value: "adaptive" });
+        }
       }
       for (const button of accounts) {
         expect(button.clientHeight).toBeGreaterThanOrEqual(26);
@@ -950,6 +956,7 @@ it.each(composerLayoutCases)(
           button.getBoundingClientRect(),
         );
       }
+      if (!interacts) return;
       const visited = new Set<Element>();
       accounts[0]!.focus();
       for (let index = 0; index < accounts.length + efforts.length; index++) {
