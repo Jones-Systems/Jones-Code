@@ -1,4 +1,4 @@
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { useSelectedThreadGitActions } from "../../state/use-selected-thread-git-actions";
 import { useSelectedThreadGitState } from "../../state/use-selected-thread-git-state";
 import { useThreadSelection } from "../../state/use-thread-selection";
@@ -30,7 +30,7 @@ export function useReviewHeaderPresentation(props: {
   const { selectedThread, selectedThreadProject } = useThreadSelection();
   const gitState = useSelectedThreadGitState();
   const gitActions = useSelectedThreadGitActions();
-  const gitStatusQuery = useEnvironmentQuery(
+  const gitStatusQuery = useEnvironmentSubscription(
     selectedThread !== null && props.selectedThreadCwd !== null
       ? vcsEnvironment.status({
           environmentId: selectedThread.environmentId,

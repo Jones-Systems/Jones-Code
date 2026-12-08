@@ -73,6 +73,7 @@ import {
 } from "./useAvailableSettingsSearchItems";
 import { handleSettingsSectionKeyDown } from "./settingsSectionNavigation";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
+import { useSettingsSidebarScrollPersistence } from "../../jones/settings/settingsNavigationPersistence";
 
 const SnapShotIcon = createLucideIcon("snap-shot", [
   [
@@ -152,6 +153,8 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
   const currentHash = useLocation({ select: (location) => location.hash });
   const normalizedPathname = pathname.replace(/\/+$/, "") || "/";
   const activePath = SETTINGS_DETAIL_PAGE_PARENTS[normalizedPathname] ?? normalizedPathname;
+  const navRef = useRef<HTMLElement>(null);
+  useSettingsSidebarScrollPersistence(navRef);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   // Below md the nav is an icon rail; searching expands it over the page.
@@ -286,6 +289,7 @@ export function SettingsSidebarNav({ pathname }: { pathname: string }) {
 
   return (
     <nav
+      ref={navRef}
       {...navArea}
       role="navigation"
       className={cn(

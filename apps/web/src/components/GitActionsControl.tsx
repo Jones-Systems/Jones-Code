@@ -98,7 +98,7 @@ import {
 import { useQuietThreadProjection, useQuietThreadShell } from "~/state/entities";
 import { useProjectClone } from "~/state/projectClones";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
-import { useEnvironmentQuery } from "~/state/query";
+import { useEnvironmentQuery, useEnvironmentSubscription } from "~/state/query";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import { reviewEnvironment } from "~/state/review";
 import {
@@ -1052,7 +1052,7 @@ function CheckoutGitActionsControl({
   const inlineSuccessExpired = useDeadlinePassed(inlineSuccess?.expiresAtMs ?? null);
   const visibleInlineSuccess = inlineSuccessExpired ? null : inlineSuccess;
 
-  const gitStatusQuery = useEnvironmentQuery(
+  const gitStatusQuery = useEnvironmentSubscription(
     activeEnvironmentId !== null && gitCwd !== null
       ? vcsEnvironment.status({
           environmentId: activeEnvironmentId,
@@ -2100,7 +2100,7 @@ export default function ThreadGitActionsControl({
   );
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
   // The same subscription the control below holds, so this adds no read of its own.
-  const { data: gitStatus } = useEnvironmentQuery(
+  const { data: gitStatus } = useEnvironmentSubscription(
     activeEnvironmentId !== null && gitCwd !== null
       ? vcsEnvironment.status({ environmentId: activeEnvironmentId, input: { cwd: gitCwd } })
       : null,

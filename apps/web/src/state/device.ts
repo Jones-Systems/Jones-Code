@@ -20,7 +20,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { environmentSession } from "./session";
-import { formatEnvironmentQueryError, useEnvironmentQuery } from "./query";
+import { formatEnvironmentQueryError, useEnvironmentSubscription } from "./query";
 
 export const deviceEnvironment = createDeviceEnvironmentAtoms(connectionAtomRuntime);
 
@@ -43,7 +43,7 @@ export function useDeviceState(environmentId: EnvironmentId | null): {
   readonly refresh: () => void;
 } {
   const resolve = useMessages();
-  const query = useEnvironmentQuery(
+  const query = useEnvironmentSubscription(
     environmentId === null ? null : deviceEnvironment.state({ environmentId, input: {} }),
     resolve,
   );

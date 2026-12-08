@@ -1,6 +1,6 @@
 import { applyThemePalette } from "../../themePalette";
-import { describe, expect, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { describe, expect, onTestFinished, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 import { it } from "vite-plus/test";
 import { useLocation } from "@tanstack/react-router";
 import type { ReactNode } from "react";
@@ -2188,5 +2188,46 @@ describe("Install status technical details", () => {
     } finally {
       writeText.mockRestore();
     }
+  });
+});
+
+describe("Install status scrollbars", () => {
+  it("hides vertical scrollbars on sidebar and full-page containers while keeping them scrollable", async () => {
+    const { innerWidth, innerHeight } = window;
+    onTestFinished(() => page.viewport(innerWidth, innerHeight));
+    await page.viewport(1000, 480);
+
+    await using sidebarWorld = await setup();
+    await act(() => sidebarWorld.fixture.showcaseStepProgress());
+    await click(sidebarWorld.screen, "VPS update details");
+    const sidebarBody =
+      sidebarWorld.screen.container.querySelector<HTMLElement>("[data-install-body]")!;
+    expect(getComputedStyle(sidebarBody).scrollbarWidth).toBe("none");
+    expect(sidebarBody.offsetWidth).toBe(sidebarBody.clientWidth);
+    expect(sidebarBody.scrollHeight).toBeGreaterThan(sidebarBody.clientHeight);
+    sidebarBody.scrollTop = 0;
+    const sidebarBefore = sidebarBody.scrollTop;
+    sidebarBody.scrollTop = 120;
+    expect(sidebarBody.scrollTop).toBeGreaterThan(sidebarBefore);
+
+    await using pageWorld = await setup({
+      route: INSTALL_STATUS_PATH,
+      ui: (store) => (
+        <div className="h-64 min-h-0">
+          <InstallStatusPage store={store} />
+        </div>
+      ),
+    });
+    await act(() => pageWorld.fixture.showcaseStepProgress());
+    const pageMain = pageWorld.screen.container.querySelector<HTMLElement>(
+      "[data-install-status-page]",
+    )!;
+    expect(getComputedStyle(pageMain).scrollbarWidth).toBe("none");
+    expect(pageMain.offsetWidth).toBe(pageMain.clientWidth);
+    expect(pageMain.scrollHeight).toBeGreaterThan(pageMain.clientHeight);
+    pageMain.scrollTop = 0;
+    const pageBefore = pageMain.scrollTop;
+    pageMain.scrollTop = 120;
+    expect(pageMain.scrollTop).toBeGreaterThan(pageBefore);
   });
 });

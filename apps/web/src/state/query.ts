@@ -42,6 +42,29 @@ function queryUpdatedAt(result: AsyncResult.AsyncResult<unknown, unknown>): numb
       : 0;
 }
 
+function environmentResultView<A, E>(
+  result: AsyncResult.AsyncResult<A, E>,
+  isPending: boolean,
+  refresh: () => void,
+  resolve: MessageResolver,
+): EnvironmentQueryView<A, E> {
+  return {
+    data: AsyncResult.getOrElse(result, () => null),
+    dataUpdatedAt: queryUpdatedAt(result),
+    error: result._tag === "Failure" ? formatEnvironmentQueryError(result.cause, resolve) : null,
+    failure:
+      result._tag === "Failure" ? Option.getOrNull(Cause.findErrorOption(result.cause)) : null,
+    isPending,
+    isSuccess: result._tag === "Success",
+    refresh,
+  };
+}
+
+/**
+ * For a request that settles: a unary query or a stream that completes (`completeWhen`).
+ * `isPending` follows `waiting`, so it also covers a refetch. Read an open subscription with
+ * `useEnvironmentSubscription` instead.
+ */
 export function useEnvironmentQuery<A, E>(
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
   resolve: MessageResolver = m,
@@ -49,16 +72,26 @@ export function useEnvironmentQuery<A, E>(
   const selectedAtom = atom ?? EMPTY_ASYNC_RESULT_ATOM;
   const result = useAtomValue(selectedAtom);
   const refresh = useAtomRefresh(selectedAtom);
-  return {
-    data: AsyncResult.getOrElse(result, () => null),
-    dataUpdatedAt: queryUpdatedAt(result),
-    error: result._tag === "Failure" ? formatEnvironmentQueryError(result.cause, resolve) : null,
-    failure:
-      result._tag === "Failure" ? Option.getOrNull(Cause.findErrorOption(result.cause)) : null,
-    isPending: atom !== null && result.waiting,
-    isSuccess: result._tag === "Success",
+  return environmentResultView(result, atom !== null && result.waiting, refresh, resolve);
+}
+
+/**
+ * For an open subscription stream that never completes. Each value it emits arrives as a
+ * success that is still `waiting`, so `isPending` holds only until the first value or failure.
+ */
+export function useEnvironmentSubscription<A, E>(
+  atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
+  resolve: MessageResolver = m,
+): EnvironmentQueryView<A, E> {
+  const selectedAtom = atom ?? EMPTY_ASYNC_RESULT_ATOM;
+  const result = useAtomValue(selectedAtom);
+  const refresh = useAtomRefresh(selectedAtom);
+  return environmentResultView(
+    result,
+    atom !== null && result._tag === "Initial",
     refresh,
-  };
+    resolve,
+  );
 }
 
 /** Keep select outside the component; a new function rebuilds the derived atom on every render. */

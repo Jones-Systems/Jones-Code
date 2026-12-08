@@ -141,9 +141,10 @@ vi.mock("../../state/server", () => ({
     upsertScheduledTask: { permissionAtom: () => Atom.make(true) },
   },
 }));
-vi.mock("../../state/query", () => ({
-  useEnvironmentQuery: () => ({ data: { tasks: mocks.tasks, threads: [] } }),
-}));
+vi.mock("../../state/query", () => {
+  const read = () => ({ data: { tasks: mocks.tasks, threads: [] } });
+  return { useEnvironmentQuery: read, useEnvironmentSubscription: read };
+});
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => mocks.upsert }));
 vi.mock("../../state/queries", () => ({
   usePaginatedBranches: () => ({ refs: [], data: null, error: null }),

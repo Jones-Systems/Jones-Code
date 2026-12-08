@@ -12,6 +12,7 @@ import {
 import { AsyncResult, Atom } from "effect/reactivity";
 import {
   dispatcherHostReadiness,
+  observeDispatcherSlot,
   sameDispatcherFailoverOrder,
   syncDispatcherFailoverOrder,
 } from "@t3tools/shared/dispatcherFailoverOrder";
@@ -56,15 +57,26 @@ const setFailoverOrder = createEnvironmentRpcCommand(connectionAtomRuntime, {
 });
 const quiet = { reportFailure: false, reportDefect: false } as const;
 
+const dispatcherSlotObservationAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get) => observeDispatcherSlot(get(subscribe({ environmentId, input: {} })))).pipe(
+    Atom.setIdleTTL(0),
+  ),
+);
+
 export const observedDispatcherSlotAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get) => {
-    const state = get(subscribe({ environmentId, input: {} }));
-    return AsyncResult.isSuccess(state) && !state.waiting ? state.value : undefined;
-  }).pipe(Atom.setIdleTTL(0)),
+  Atom.make((get) => get(dispatcherSlotObservationAtom(environmentId)).slot).pipe(
+    Atom.setIdleTTL(0),
+  ),
 );
 
 export function readObservedDispatcherSlot(environmentId: EnvironmentId) {
   return appAtomRegistry.get(observedDispatcherSlotAtom(environmentId));
+}
+
+/** Restarts a failed slot subscription; a live subscription is left alone. */
+export function retryDispatcherSlot(environmentId: EnvironmentId) {
+  const atom = subscribe({ environmentId, input: {} });
+  if (observeDispatcherSlot(appAtomRegistry.get(atom)).failed) appAtomRegistry.refresh(atom);
 }
 
 export function useDispatcherSlots(
@@ -83,10 +95,11 @@ export function useDispatcherSlots(
             config &&
             config.environment.capabilities.dispatcherSlotVersion === DISPATCHER_SLOT_VERSION;
           const connected = isEnabled && connectionState === "connected";
-          const slot =
+          const observation =
             connected && supported && readable.has(environmentId)
-              ? get(observedDispatcherSlotAtom(environmentId))
+              ? get(dispatcherSlotObservationAtom(environmentId))
               : undefined;
+          const slot = observation?.slot;
           const canRead = readable.has(environmentId);
           const canOperate = permitted.has(environmentId);
           const syncGeneration =
@@ -116,6 +129,7 @@ export function useDispatcherSlots(
                   canOperate,
                   supported,
                   slot,
+                  subscriptionFailed: observation?.failed,
                 }),
             canOperate,
             syncGeneration,

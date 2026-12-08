@@ -94,9 +94,8 @@ vi.mock(import("~/state/presentation"), async (original) => {
     },
   };
 });
-vi.mock(import("~/state/query"), async (original) => ({
-  ...(await original()),
-  useEnvironmentQuery: (() => ({
+vi.mock(import("~/state/query"), async (original) => {
+  const read = (() => ({
     data: environmentQuery.data,
     dataUpdatedAt: 0,
     error: environmentQuery.error,
@@ -104,8 +103,9 @@ vi.mock(import("~/state/query"), async (original) => ({
     isPending: false,
     isSuccess: false,
     refresh: () => {},
-  })) as never,
-}));
+  })) as never;
+  return { ...(await original()), useEnvironmentQuery: read, useEnvironmentSubscription: read };
+});
 
 const stubbedAsset = vi.hoisted(() => ({ url: "", failed: false }));
 vi.mock(import("~/assets/assetUrls"), async (original) => {
@@ -2695,6 +2695,24 @@ describe("MessagesTimeline scroll position", () => {
       atEnd: false,
       scrollOffset: offset,
     });
+  });
+
+  it("hides its vertical scrollbar while keeping overflowing content scrollable", async () => {
+    const props = baseProps();
+    await using _screen = await renderTimeline(tallEntries, {
+      ...props,
+      liveFollowEnabled: false,
+    });
+    const viewport = await waitForList(props);
+    expect(viewport.classList.contains("messages-timeline-scroll")).toBe(true);
+    expect(getComputedStyle(viewport).scrollbarWidth).toBe("none");
+    expect(viewport.offsetWidth).toBe(viewport.clientWidth);
+    expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
+
+    viewport.scrollTop = 0;
+    const before = viewport.scrollTop;
+    viewport.scrollTop = 240;
+    expect(viewport.scrollTop).toBeGreaterThan(before);
   });
 });
 

@@ -90,15 +90,15 @@ vi.mock(import("~/localApi"), async (original) => {
     ensureLocalApi: (() => api) as never,
   };
 });
-vi.mock(import("../../state/query"), async (original) => ({
-  ...(await original()),
-  useEnvironmentQuery: ((query: unknown) => ({
+vi.mock(import("../../state/query"), async (original) => {
+  const read = ((query: unknown) => ({
     data: query === state.providerAuthQuery ? state.providerAuth : null,
     error: null,
     isPending: false,
     refresh: vi.fn(),
-  })) as never,
-}));
+  })) as never;
+  return { ...(await original()), useEnvironmentQuery: read, useEnvironmentSubscription: read };
+});
 vi.mock(import("../../hooks/useSettings"), async (original) => ({
   ...(await original()),
   useEnvironmentSettings: ((environmentId: string) => {

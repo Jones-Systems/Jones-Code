@@ -25,7 +25,7 @@ vi.mock(import("../../state/use-atom-command"), async (importOriginal) => {
 });
 vi.mock(import("../../state/query"), async (importOriginal) => ({
   ...(await importOriginal()),
-  useEnvironmentQuery: (() => ({ data: { tasks: [task] }, error: null })) as never,
+  useEnvironmentSubscription: (() => ({ data: { tasks: [task] }, error: null })) as never,
 }));
 
 import { act, render as renderUi } from "../../../test/render";

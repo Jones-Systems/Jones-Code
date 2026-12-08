@@ -52,12 +52,16 @@ vi.mock(import("../../state/environments"), async (importOriginal) => ({
     environmentId === "environment:linked" ? { environmentId } : null) as never,
 }));
 
-vi.mock(import("../../state/query"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  useEnvironmentQuery: (() => ({
+vi.mock(import("../../state/query"), async (importOriginal) => {
+  const read = (() => ({
     data: { tasks: [{ id: "task:webhook", title: "PR dispatcher" }] },
-  })) as never,
-}));
+  })) as never;
+  return {
+    ...(await importOriginal()),
+    useEnvironmentQuery: read,
+    useEnvironmentSubscription: read,
+  };
+});
 
 // The thread detail atoms are real, fed by one state atom the test writes.
 vi.mock(import("../../state/threads"), async (importOriginal) => {
