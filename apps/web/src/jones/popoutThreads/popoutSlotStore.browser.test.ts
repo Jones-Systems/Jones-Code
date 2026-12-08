@@ -3,7 +3,7 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import { POPOUT_SLOTS_STORAGE_KEY, usePopoutSlotStore } from "./popoutSlotStore";
-import { threadSlot } from "./popoutSlots";
+import { threadSlot, workstreamSlot } from "./popoutSlots";
 
 const env = EnvironmentId.make("environment-local");
 const a = scopeThreadRef(env, ThreadId.make("thread-a"));
@@ -119,11 +119,45 @@ describe("persistence", () => {
   it("drops a slot of a kind a newer build saved", async () => {
     using _store = cleanStore();
     save({
-      left: { kind: "workstream", workstreamId: "w1" },
+      left: { kind: "board", boardId: "w1" },
       right: { kind: "thread", ref: a },
     });
     await usePopoutSlotStore.persist.rehydrate();
     expect(usePopoutSlotStore.getState()).toMatchObject({ left: null, right: threadSlot(a) });
+  });
+
+  it("restores a saved Workstream with its pick and sidebar choice", async () => {
+    using _store = cleanStore();
+    save({
+      left: { kind: "workstream", workstreamId: "ws-1", selectedThreadRef: b, sidebarOpen: false },
+      right: { kind: "workstream", workstreamId: "ws-2" },
+    });
+    await usePopoutSlotStore.persist.rehydrate();
+    expect(usePopoutSlotStore.getState()).toMatchObject({
+      left: { ...workstreamSlot("ws-1", b), sidebarOpen: false },
+      right: workstreamSlot("ws-2"),
+    });
+  });
+
+  it("keeps a saved Workstream without a malformed pick or sidebar choice", async () => {
+    using _store = cleanStore();
+    save({
+      left: { kind: "workstream", workstreamId: "ws-1", selectedThreadRef: "junk", sidebarOpen: 1 },
+      right: { kind: "workstream", workstreamId: 7 },
+    });
+    await usePopoutSlotStore.persist.rehydrate();
+    expect(usePopoutSlotStore.getState()).toMatchObject({
+      left: workstreamSlot("ws-1"),
+      right: null,
+    });
+  });
+
+  it("saves a Workstream slot and the pick made in it", () => {
+    using _store = cleanStore();
+    const { openWorkstreamInSlot, selectWorkstreamThread } = usePopoutSlotStore.getState();
+    openWorkstreamInSlot("left", "ws-1");
+    selectWorkstreamThread("left", "ws-1", b);
+    expect(saved()).toMatchObject({ state: { left: workstreamSlot("ws-1", b), right: null } });
   });
 
   it("restores a thread saved in both slots in one", async () => {

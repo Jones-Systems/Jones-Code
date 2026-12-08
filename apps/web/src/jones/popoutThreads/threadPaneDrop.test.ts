@@ -2,7 +2,13 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { EMPTY_POPOUT_SLOTS, threadSlot, type PopoutSlots } from "./popoutSlots";
+import {
+  EMPTY_POPOUT_SLOTS,
+  popoutSlotThreadRef,
+  threadSlot,
+  workstreamSlot,
+  type PopoutSlots,
+} from "./popoutSlots";
 import { resolveThreadPaneDrop, type ThreadPaneDropTarget } from "./threadPaneDrop";
 
 const env = EnvironmentId.make("environment-local");
@@ -54,6 +60,41 @@ describe("dropping on an empty gutter", () => {
       slots: { left: threadSlot(a), right: null },
       openInMain: null,
     });
+  });
+});
+
+describe("dropping a thread on a Workstream gutter", () => {
+  const workstream = workstreamSlot("ws-1", c);
+
+  it("gives the gutter to the thread, which the Workstream's pick does not hold", () => {
+    expect(
+      drop({ slots: { left: workstream, right: null }, main: d, target: onLeft, dropped: c }),
+    ).toEqual({ slots: { left: threadSlot(c), right: null }, openInMain: null });
+  });
+
+  it("does nothing for the main chat's own thread, which a Workstream has no thread to trade for", () => {
+    const slots: PopoutSlots = { left: workstream, right: threadSlot(b) };
+    const result = drop({ slots, main: a, target: onLeft, dropped: a });
+    expect(result.slots).toBe(slots);
+    expect(result.openInMain).toBeNull();
+  });
+
+  it("moves a thread out of the other gutter into the Workstream's", () => {
+    expect(
+      drop({
+        slots: { left: workstream, right: threadSlot(a) },
+        main: d,
+        target: onLeft,
+        dropped: a,
+      }),
+    ).toEqual({ slots: { left: threadSlot(a), right: workstream }, openInMain: null });
+  });
+
+  it("leaves a Workstream gutter alone when its thread is sent to the main chat", () => {
+    const slots: PopoutSlots = { left: workstream, right: null };
+    const result = drop({ slots, main: d, target: onMain, dropped: c });
+    expect(result.slots).toBe(slots);
+    expect(result.openInMain).toEqual(c);
   });
 });
 
@@ -162,9 +203,10 @@ describe("invariants", () => {
           for (const dropped of threads) {
             for (const target of [onLeft, onRight, onMain]) {
               const result = drop({ slots, main, target, dropped });
-              const placed = [idOf(result.slots.left?.ref), idOf(result.slots.right?.ref)].filter(
-                (id) => id !== null,
-              );
+              const placed = [
+                idOf(popoutSlotThreadRef(result.slots.left)),
+                idOf(popoutSlotThreadRef(result.slots.right)),
+              ].filter((id) => id !== null);
               expect(new Set(placed).size).toBe(placed.length);
               if (result.openInMain !== null) {
                 expect(idOf(result.openInMain)).not.toBe(idOf(main));

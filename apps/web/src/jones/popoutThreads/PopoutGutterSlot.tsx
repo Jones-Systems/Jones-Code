@@ -7,11 +7,13 @@ import { PopoutParkedPane, PopoutThreadPane } from "./PopoutThreadPane";
 import { usePopoutSlot } from "./popoutSlotStore";
 import { resolvePopoutSlotPresence, type PopoutSlotName } from "./popoutSlots";
 import { useMainThreadRef } from "./useMainThreadRef";
+import { WorkstreamGutterPane } from "./WorkstreamGutterPane";
 
 /**
  * What a Focus Mode gutter holds: its slot's thread, a parked marker while that thread is the
- * main chat's, or nothing but a black place to drop a thread onto. The shell renders it only while
- * the gutter is visible, so a gutter the right panel covers mounts no chat and takes no drop.
+ * main chat's, a Workstream workspace, or nothing but a black place to drop a thread or a Workstream
+ * onto. The shell renders it only while the gutter is visible, so a gutter the right panel covers
+ * mounts no chat and takes no drop, and the slot waits in storage until the panel closes.
  */
 export function PopoutGutterSlot({ slot }: { readonly slot: PopoutSlotName }) {
   const entry = usePopoutSlot(slot);
@@ -41,7 +43,15 @@ export function PopoutGutterSlot({ slot }: { readonly slot: PopoutSlotName }) {
       )}
       data-jones-popout-gutter={slot}
     >
-      {presence === "parked" ? (
+      {entry.kind === "workstream" ? (
+        <WorkstreamGutterPane
+          // A different Workstream is a different workspace, so nothing carries over to it.
+          key={entry.workstreamId}
+          slot={slot}
+          entry={entry}
+          mainThreadRef={mainThreadRef}
+        />
+      ) : presence === "parked" ? (
         <PopoutParkedPane slot={slot} threadRef={entry.ref} />
       ) : (
         <PopoutThreadPane key={scopedThreadKey(entry.ref)} slot={slot} threadRef={entry.ref} />

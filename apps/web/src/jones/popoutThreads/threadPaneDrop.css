@@ -2,13 +2,16 @@
  * Surfaces that take a thread dragged out of a sidebar: the main chat's transcript, a pop-out's
  * header and transcript, and an empty Focus Mode gutter. The drag marks the one under the pointer
  * with `data-thread-context-over`; a composer nested in the same pane is marked separately and
- * keeps its own highlight, so the two read as different drops.
+ * keeps its own highlight, so the two read as different drops. A pop-out surface also takes a
+ * dragged Workstream: that drag marks it with `data-workstream-pane-over` and the label names the
+ * Workstream drop.
  */
 [data-jones-pane-drop] {
   position: relative;
 }
 
-[data-jones-pane-drop][data-thread-context-over]::after {
+[data-jones-pane-drop][data-thread-context-over]::after,
+[data-jones-pane-drop][data-workstream-pane-over]::after {
   content: attr(data-jones-drop-label);
   position: absolute;
   inset: 0;
@@ -30,8 +33,13 @@
   pointer-events: none;
 }
 
+[data-jones-pane-drop][data-workstream-pane-over]::after {
+  content: attr(data-jones-workstream-drop-label);
+}
+
 /* While a thread is being dragged, the gutters that would take it say so before the pointer arrives. */
-html[data-thread-context-drag] [data-jones-pane-drop="gutter"]:not([data-thread-context-over]) {
+html[data-thread-context-drag] [data-jones-pane-drop="gutter"]:not([data-thread-context-over]),
+html[data-workstream-drag] [data-jones-pane-drop="gutter"]:not([data-workstream-pane-over]) {
   outline: 1px dashed color-mix(in oklab, var(--primary) 55%, transparent);
   outline-offset: -6px;
 }
@@ -41,6 +49,7 @@ html[data-thread-context-drag] [data-jones-pane-drop="gutter"]:not([data-thread-
  * and be clicked. During a drag it catches the pointer instead: a release beside the centered
  * editor then lands on no drop at all, rather than on the transcript behind it.
  */
-html[data-thread-context-drag] [data-chat-composer-overlay] {
+html[data-thread-context-drag] [data-chat-composer-overlay],
+html[data-workstream-drag] [data-chat-composer-overlay] {
   pointer-events: auto;
 }

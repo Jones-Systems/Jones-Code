@@ -7,11 +7,18 @@ import {
   EMPTY_POPOUT_SLOTS,
   isSameThread,
   openThreadInSlot,
+  openWorkstreamInSlot,
+  popoutSlotThreadRef,
+  popoutSlotWorkstreamId,
   resolvePopoutSlotPresence,
   sanitizePopoutSlots,
+  selectWorkstreamThread,
+  setWorkstreamSidebarOpen,
   slotHoldingThread,
+  slotHoldingWorkstream,
   swapPopoutSlots,
   threadSlot,
+  workstreamSlot,
   type PopoutSlots,
 } from "./popoutSlots";
 
@@ -87,9 +94,10 @@ describe("openThreadInSlot", () => {
       ["left", a],
     ] as const) {
       slots = openThreadInSlot(slots, slot, ref);
-      expect(slots.left !== null && isSameThread(slots.left.ref, slots.right?.ref ?? null)).toBe(
-        false,
-      );
+      expect(
+        slots.left !== null &&
+          isSameThread(popoutSlotThreadRef(slots.left), popoutSlotThreadRef(slots.right)),
+      ).toBe(false);
     }
   });
 
@@ -157,7 +165,7 @@ describe("sanitizePopoutSlots", () => {
   it("drops a kind this build does not know instead of guessing", () => {
     expect(
       sanitizePopoutSlots({
-        left: { kind: "workstream", workstreamId: "w1" },
+        left: { kind: "board", boardId: "w1" },
         right: { kind: "thread", ref: b },
       }),
     ).toEqual({ left: null, right: threadSlot(b) });
@@ -173,6 +181,230 @@ describe("sanitizePopoutSlots", () => {
     expect(
       sanitizePopoutSlots({ left: { kind: "thread", ref: a }, right: { kind: "thread", ref: a } }),
     ).toEqual({ left: threadSlot(a), right: null });
+  });
+});
+
+describe("Workstream slots", () => {
+  const ws1 = workstreamSlot("ws-1");
+  const ws2 = workstreamSlot("ws-2");
+
+  it("holds a Workstream under its own kind and copies only the thread's identity", () => {
+    expect(ws1).toEqual({ kind: "workstream", workstreamId: "ws-1" });
+    expect(workstreamSlot("ws-1", { ...b, extra: "dropped" } as typeof b)).toEqual({
+      kind: "workstream",
+      workstreamId: "ws-1",
+      selectedThreadRef: { environmentId: env, threadId: "thread-b" },
+    });
+    expect(workstreamSlot("ws-1", null)).toEqual(ws1);
+  });
+
+  it("reads a slot's thread or Workstream through the narrowing helpers", () => {
+    expect(popoutSlotThreadRef(threadSlot(a))).toEqual(a);
+    expect(popoutSlotThreadRef(ws1)).toBeNull();
+    expect(popoutSlotThreadRef(null)).toBeNull();
+    expect(popoutSlotWorkstreamId(ws1)).toBe("ws-1");
+    expect(popoutSlotWorkstreamId(threadSlot(a))).toBeNull();
+    expect(popoutSlotWorkstreamId(undefined)).toBeNull();
+  });
+
+  it("opens a Workstream in either slot without touching the other", () => {
+    const left = openWorkstreamInSlot(EMPTY_POPOUT_SLOTS, "left", "ws-1");
+    expect(left).toEqual({ left: ws1, right: null });
+    expect(openWorkstreamInSlot(left, "right", "ws-2")).toEqual({ left: ws1, right: ws2 });
+  });
+
+  it("replaces whatever the slot held, a thread included", () => {
+    const slots = openWorkstreamInSlot({ left: threadSlot(a), right: null }, "left", "ws-1");
+    expect(slots).toEqual({ left: ws1, right: null });
+    expect(openThreadInSlot(slots, "left", b)).toEqual({ left: threadSlot(b), right: null });
+  });
+
+  it("changes nothing when the slot already shows the Workstream", () => {
+    const slots = openWorkstreamInSlot(EMPTY_POPOUT_SLOTS, "left", "ws-1");
+    expect(openWorkstreamInSlot(slots, "left", "ws-1")).toBe(slots);
+  });
+
+  it("trades places with the other slot's Workstream, keeping what each remembered", () => {
+    const picked = workstreamSlot("ws-1", b);
+    const slots: PopoutSlots = { left: threadSlot(a), right: picked };
+    const moved = openWorkstreamInSlot(slots, "left", "ws-1");
+    expect(moved).toEqual({ left: picked, right: threadSlot(a) });
+    expect(slotHoldingWorkstream(moved, "ws-1")).toBe("left");
+    // Moving into an empty slot is a plain move.
+    expect(openWorkstreamInSlot({ left: null, right: picked }, "left", "ws-1")).toEqual({
+      left: picked,
+      right: null,
+    });
+  });
+
+  it("never puts one Workstream in both slots across any sequence of opens", () => {
+    let slots: PopoutSlots = EMPTY_POPOUT_SLOTS;
+    for (const [slot, id] of [
+      ["left", "ws-1"],
+      ["right", "ws-1"],
+      ["left", "ws-2"],
+      ["right", "ws-2"],
+      ["left", "ws-1"],
+    ] as const) {
+      slots = openWorkstreamInSlot(slots, slot, id);
+      const ids = [popoutSlotWorkstreamId(slots.left), popoutSlotWorkstreamId(slots.right)].filter(
+        (value) => value !== null,
+      );
+      expect(new Set(ids).size).toBe(ids.length);
+    }
+  });
+
+  it("is not the home of the threads it shows, so a thread can still open beside it", () => {
+    const slots: PopoutSlots = { left: workstreamSlot("ws-1", a), right: null };
+    expect(slotHoldingThread(slots, a)).toBeNull();
+    expect(openThreadInSlot(slots, "right", a)).toEqual({
+      left: workstreamSlot("ws-1", a),
+      right: threadSlot(a),
+    });
+  });
+
+  it("finds the slot that holds a Workstream", () => {
+    const slots: PopoutSlots = { left: ws2, right: threadSlot(a) };
+    expect(slotHoldingWorkstream(slots, "ws-2")).toBe("left");
+    expect(slotHoldingWorkstream(slots, "ws-1")).toBeNull();
+  });
+
+  describe("selectWorkstreamThread", () => {
+    it("remembers the thread picked in the slot's Workstream", () => {
+      const slots: PopoutSlots = { left: ws1, right: null };
+      expect(selectWorkstreamThread(slots, "left", "ws-1", b)).toEqual({
+        left: workstreamSlot("ws-1", b),
+        right: null,
+      });
+    });
+
+    it("changes nothing for the thread already picked", () => {
+      const slots: PopoutSlots = { left: workstreamSlot("ws-1", b), right: null };
+      expect(selectWorkstreamThread(slots, "left", "ws-1", b)).toBe(slots);
+    });
+
+    it("keeps the sidebar choice when it picks", () => {
+      const slots = setWorkstreamSidebarOpen({ left: ws1, right: null }, "left", "ws-1", false);
+      expect(selectWorkstreamThread(slots, "left", "ws-1", c).left).toEqual({
+        kind: "workstream",
+        workstreamId: "ws-1",
+        sidebarOpen: false,
+        selectedThreadRef: { environmentId: env, threadId: "thread-c" },
+      });
+    });
+
+    it("ignores a pick that raced a swap or a close", () => {
+      const swapped: PopoutSlots = { left: ws2, right: ws1 };
+      expect(selectWorkstreamThread(swapped, "left", "ws-1", a)).toBe(swapped);
+      const closed: PopoutSlots = { left: null, right: ws1 };
+      expect(selectWorkstreamThread(closed, "left", "ws-1", a)).toBe(closed);
+      const thread: PopoutSlots = { left: threadSlot(a), right: null };
+      expect(selectWorkstreamThread(thread, "left", "ws-1", b)).toBe(thread);
+    });
+
+    it("keeps its pick when the Workstream trades places between the gutters", () => {
+      const slots: PopoutSlots = { left: workstreamSlot("ws-1", b), right: ws2 };
+      expect(swapPopoutSlots(slots)).toEqual({ left: ws2, right: workstreamSlot("ws-1", b) });
+    });
+  });
+
+  describe("setWorkstreamSidebarOpen", () => {
+    it("remembers the sidebar choice of the slot's Workstream", () => {
+      expect(
+        setWorkstreamSidebarOpen({ left: ws1, right: null }, "left", "ws-1", false).left,
+      ).toEqual({ kind: "workstream", workstreamId: "ws-1", sidebarOpen: false });
+    });
+
+    it("changes nothing for a choice already made, or for another Workstream or kind", () => {
+      const open = setWorkstreamSidebarOpen({ left: ws1, right: null }, "left", "ws-1", true);
+      expect(setWorkstreamSidebarOpen(open, "left", "ws-1", true)).toBe(open);
+      expect(setWorkstreamSidebarOpen(open, "left", "ws-2", false)).toBe(open);
+      const thread: PopoutSlots = { left: threadSlot(a), right: null };
+      expect(setWorkstreamSidebarOpen(thread, "left", "ws-1", false)).toBe(thread);
+    });
+  });
+});
+
+describe("sanitizePopoutSlots with Workstreams", () => {
+  it("reads a saved Workstream with its remembered thread and sidebar choice", () => {
+    expect(
+      sanitizePopoutSlots({
+        left: {
+          kind: "workstream",
+          workstreamId: "ws-1",
+          selectedThreadRef: b,
+          sidebarOpen: false,
+        },
+        right: { kind: "workstream", workstreamId: "ws-2" },
+      }),
+    ).toEqual({
+      left: { kind: "workstream", workstreamId: "ws-1", selectedThreadRef: b, sidebarOpen: false },
+      right: workstreamSlot("ws-2"),
+    });
+  });
+
+  it("drops a Workstream with no usable id", () => {
+    for (const workstreamId of [undefined, null, "", 7, {}]) {
+      expect(sanitizePopoutSlots({ left: { kind: "workstream", workstreamId } })).toEqual(
+        EMPTY_POPOUT_SLOTS,
+      );
+    }
+  });
+
+  it("forgets a malformed remembered field and keeps the Workstream and its other fields", () => {
+    expect(
+      sanitizePopoutSlots({
+        left: {
+          kind: "workstream",
+          workstreamId: "ws-1",
+          selectedThreadRef: { threadId: 7 },
+          sidebarOpen: true,
+        },
+        right: {
+          kind: "workstream",
+          workstreamId: "ws-2",
+          selectedThreadRef: b,
+          sidebarOpen: "yes",
+        },
+      }),
+    ).toEqual({
+      left: { kind: "workstream", workstreamId: "ws-1", sidebarOpen: true },
+      right: workstreamSlot("ws-2", b),
+    });
+  });
+
+  it("keeps a slot saved before Workstreams existed", () => {
+    expect(sanitizePopoutSlots({ left: { kind: "thread", ref: a }, right: null })).toEqual({
+      left: threadSlot(a),
+      right: null,
+    });
+  });
+
+  it("keeps a Workstream saved in both slots in the left one only", () => {
+    expect(
+      sanitizePopoutSlots({
+        left: { kind: "workstream", workstreamId: "ws-1", selectedThreadRef: a },
+        right: { kind: "workstream", workstreamId: "ws-1" },
+      }),
+    ).toEqual({ left: workstreamSlot("ws-1", a), right: null });
+  });
+
+  it("lets a thread and a Workstream share the gutters, even when they show the same thread", () => {
+    expect(
+      sanitizePopoutSlots({
+        left: { kind: "workstream", workstreamId: "ws-1", selectedThreadRef: a },
+        right: { kind: "thread", ref: a },
+      }),
+    ).toEqual({ left: workstreamSlot("ws-1", a), right: threadSlot(a) });
+  });
+
+  it("does not let a corrupt Workstream cost the other slot", () => {
+    expect(
+      sanitizePopoutSlots({
+        left: { kind: "workstream", workstreamId: "" },
+        right: { kind: "thread", ref: b },
+      }),
+    ).toEqual({ left: null, right: threadSlot(b) });
   });
 });
 
@@ -192,5 +424,10 @@ describe("resolvePopoutSlotPresence", () => {
     expect(resolvePopoutSlotPresence(slot, a)).toBe("parked");
     // The slot is untouched, so the pop-out is live again once the main chat moves on.
     expect(resolvePopoutSlotPresence(slot, b)).toBe("live");
+  });
+
+  it("is always live for a Workstream, even while the main chat shows the thread it picked", () => {
+    expect(resolvePopoutSlotPresence(workstreamSlot("ws-1", a), a)).toBe("live");
+    expect(resolvePopoutSlotPresence(workstreamSlot("ws-1"), null)).toBe("live");
   });
 });

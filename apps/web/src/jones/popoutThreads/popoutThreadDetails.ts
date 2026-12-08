@@ -35,8 +35,10 @@ export function setPopoutThreadDetailsOpen(
 
 export function usePopoutThreadDetailsOpen(
   slot: PopoutSlotName,
-  threadRef: ScopedThreadRef,
+  threadRef: ScopedThreadRef | null,
 ): boolean {
-  const key = scopedThreadKey(threadRef);
-  return usePopoutThreadDetailsStore((state) => state.openThreadKeyBySlot[slot] === key);
+  const key = threadRef === null ? null : scopedThreadKey(threadRef);
+  return usePopoutThreadDetailsStore(
+    (state) => key !== null && state.openThreadKeyBySlot[slot] === key,
+  );
 }

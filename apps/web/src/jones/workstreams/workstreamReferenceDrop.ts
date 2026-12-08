@@ -12,6 +12,13 @@ const assignTargetSelector = `[${assignTargetAttribute}]`;
 const chatColumnSelector = "[data-chat-column]";
 const rightActionSelector =
   '[data-chat-composer-actions="right"] :is(button, a[href], input, select, textarea, [role="button"], [role="combobox"], [tabindex])';
+/** Marks a surface where a dragged Workstream opens in a pop-out slot instead of becoming a link. */
+const paneTargetAttribute = "data-workstream-pane-drop";
+const paneOverAttribute = "data-workstream-pane-over";
+const paneLabelAttribute = "data-jones-workstream-drop-label";
+/** Set on the document for as long as a Workstream is being dragged, so styles can outline gutters. */
+const dragMarkerAttribute = "data-workstream-drag";
+const composerFormSelector = '[data-chat-composer-form="true"]';
 
 type AssignDropMode = "footer" | "inline";
 
@@ -30,6 +37,7 @@ const assignCallbacksByElement = new WeakMap<HTMLElement, WorkstreamAssignDropCa
 let activeDrag: { source: HTMLElement; id: string; reference: WorkstreamReference } | null = null;
 let over: HTMLElement | null = null;
 let assignOver: HTMLElement | null = null;
+let paneOver: HTMLElement | null = null;
 
 /**
  * Keep the top edge flush so Workstream drops in the composer text still insert references.
@@ -142,10 +150,19 @@ function setAssignOver(target: HTMLElement | null) {
   assignOver = target;
 }
 
+function setPaneOver(target: HTMLElement | null) {
+  if (target === paneOver) return;
+  paneOver?.removeAttribute(paneOverAttribute);
+  target?.setAttribute(paneOverAttribute, "");
+  paneOver = target;
+}
+
 export function finishWorkstreamReferenceDrag() {
   activeDrag = null;
   setOver(null);
   setAssignOver(null);
+  setPaneOver(null);
+  document.documentElement.removeAttribute(dragMarkerAttribute);
 }
 
 export function startWorkstreamReferenceDrag(
@@ -158,6 +175,7 @@ export function startWorkstreamReferenceDrag(
   event.dataTransfer.setData(workstreamDragType, id);
   event.dataTransfer.effectAllowed = "copyMove";
   activeDrag = { source: event.currentTarget, id, reference };
+  document.documentElement.setAttribute(dragMarkerAttribute, "");
 }
 
 function resolveAssignTarget(event: DragEvent<HTMLDivElement>): HTMLElement | null {
@@ -170,6 +188,19 @@ function resolveAssignTarget(event: DragEvent<HTMLDivElement>): HTMLElement | nu
     : resolveForgivingAssignTarget(event.currentTarget, event);
 }
 
+/**
+ * Whether the pointer is on a surface that opens the dragged Workstream in a pop-out, such as a
+ * pop-out's transcript. The composer is the exception: even nested in such a surface it keeps the
+ * Workstream as a link in the draft, as it does everywhere else.
+ */
+function isInsidePaneTarget(target: EventTarget | null) {
+  return (
+    target instanceof Element &&
+    target.closest(`[${paneTargetAttribute}]`) !== null &&
+    target.closest(composerFormSelector) === null
+  );
+}
+
 export function workstreamReferenceDropHandlers(insert: (reference: WorkstreamReference) => void) {
   const accepts = (event: DragEvent<HTMLDivElement>) =>
     activeDrag?.source.isConnected &&
@@ -180,6 +211,11 @@ export function workstreamReferenceDropHandlers(insert: (reference: WorkstreamRe
   return {
     onDragOverCapture(event: DragEvent<HTMLDivElement>) {
       if (!accepts(event)) return;
+      if (isInsidePaneTarget(event.target)) {
+        setOver(null);
+        setAssignOver(null);
+        return;
+      }
       const assignTarget = resolveAssignTarget(event);
       if (assignTarget !== null) {
         handleAssignDragOver(assignTarget, assignCallbacksByElement.get(assignTarget), event);
@@ -207,6 +243,10 @@ export function workstreamReferenceDropHandlers(insert: (reference: WorkstreamRe
     },
     onDropCapture(event: DragEvent<HTMLDivElement>) {
       if (!accepts(event) || !activeDrag) return;
+      if (isInsidePaneTarget(event.target)) {
+        setOver(null);
+        return;
+      }
       const assignTarget = resolveAssignTarget(event);
       if (assignTarget !== null) {
         handleAssignDrop(assignCallbacksByElement.get(assignTarget), event);
@@ -258,6 +298,50 @@ export function workstreamAssignDropHandlers({
     },
     onDrop(event: DragEvent<HTMLElement>) {
       handleAssignDrop(callbacks, event);
+    },
+  };
+}
+
+/**
+ * Props that make an element a place to drop a dragged Workstream so that a pop-out slot opens it.
+ * The drag must be one this renderer started, like every other Workstream drop. The element is
+ * marked so the chat column's link-inserting capture handlers step aside for it, and it is labelled
+ * for the pane drop outline.
+ */
+export function workstreamPaneDropHandlers({
+  label,
+  onDrop,
+}: {
+  label: string;
+  onDrop: (reference: WorkstreamReference) => void;
+}) {
+  const accepts = (event: DragEvent<HTMLElement>) =>
+    activeDrag?.source.isConnected === true &&
+    event.dataTransfer.types.includes(workstreamDragType) &&
+    !(event.target instanceof Element && event.target.closest(composerFormSelector));
+  return {
+    [paneTargetAttribute]: "",
+    [paneLabelAttribute]: label,
+    onDragOver(event: DragEvent<HTMLElement>) {
+      if (!accepts(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = "move";
+      setPaneOver(event.currentTarget);
+    },
+    onDragLeave(event: DragEvent<HTMLElement>) {
+      if (paneOver !== event.currentTarget) return;
+      if (event.relatedTarget instanceof Node && paneOver.contains(event.relatedTarget)) return;
+      setPaneOver(null);
+    },
+    onDrop(event: DragEvent<HTMLElement>) {
+      if (!accepts(event) || !activeDrag) return;
+      if (event.dataTransfer.getData(workstreamDragType) !== activeDrag.id) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const { reference } = activeDrag;
+      finishWorkstreamReferenceDrag();
+      onDrop(reference);
     },
   };
 }

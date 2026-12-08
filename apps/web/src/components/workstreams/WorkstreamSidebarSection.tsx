@@ -307,7 +307,19 @@ export function WorkstreamCreateForm({
     </form>
   );
 }
-function Group<T extends PersonalThreadRef>({
+/**
+ * A Workstream card shown outside the sidebar, such as in a Focus Mode gutter that holds one
+ * Workstream. It keeps its own status filter and collapsed state instead of the sidebar's, lists
+ * every member it is given instead of a window of them, always shows the status pill, and leaves
+ * the actions that need the whole sidebar (reordering, deleting, visible-thread limits) to it.
+ */
+export interface WorkstreamGroupGutter {
+  readonly statusFilter: PersonalStatusFilter | null;
+  readonly onStatusFilterChange: (filter: PersonalStatusFilter | null) => void;
+}
+
+/** One Workstream: its header, status pill, actions and the member rows `children` renders. */
+export function WorkstreamGroup<T extends PersonalThreadRef>({
   item,
   automaticColor,
   nameIconProjects,
@@ -326,6 +338,7 @@ function Group<T extends PersonalThreadRef>({
   onMinimize,
   snoozedIds,
   sharedFilter,
+  gutter,
 }: {
   item: PersonalWorkstreamView;
   automaticColor: string | undefined;
@@ -338,6 +351,7 @@ function Group<T extends PersonalThreadRef>({
   onMinimize: (arrivals: ReturnType<typeof getPersonalWorkstreamRoutedUnseenArrivals>) => void;
   snoozedIds: ReadonlySet<string>;
   sharedFilter: PersonalStatusFilter | null;
+  gutter?: WorkstreamGroupGutter | undefined;
   summary: PersonalThreadSummary;
   rosterTotal: number;
   dragging: boolean;
@@ -348,25 +362,35 @@ function Group<T extends PersonalThreadRef>({
 }) {
   const state = useAtomValue(controller.state);
   const colors = personalWorkstreamGroupColors(item, automaticColor);
-  const [collapsed, setCollapsed] = useLocalStorage(
+  const [storedCollapsed, setStoredCollapsed] = useLocalStorage(
     personalGroupCollapsedKey(item.id),
     false,
     collapsedSchema,
   );
+  const [gutterCollapsed, setGutterCollapsed] = useState(false);
+  const collapsed = gutter ? gutterCollapsed : storedCollapsed;
+  const setCollapsed = (update: boolean | ((value: boolean) => boolean)) =>
+    gutter ? setGutterCollapsed(update) : setStoredCollapsed(update);
   const [editing, setEditing] = useState<"name" | null>(null);
   const threadWindow = usePersonalThreadWindow(item.id);
-  const projected = projectPersonalThreadWindow(
-    members,
-    { ...threadWindow, collapsed },
-    {
-      state,
-      retainedThreadKey,
-    },
-  );
+  const projected = gutter
+    ? { visibleThreads: collapsed ? [] : members, showMoreCount: 0 }
+    : projectPersonalThreadWindow(
+        members,
+        { ...threadWindow, collapsed },
+        {
+          state,
+          retainedThreadKey,
+        },
+      );
   const routedArrivals = getPersonalWorkstreamRoutedUnseenArrivals(state, item.id);
-  const { filter: statusFilter, setFilter: setStatusFilter } = usePersonalStatusFilter(item.id);
+  const sidebarFilter = usePersonalStatusFilter(item.id);
+  const statusFilter = gutter ? gutter.statusFilter : sidebarFilter.filter;
+  const setStatusFilter: (filter: PersonalStatusFilter | null) => void = gutter
+    ? gutter.onStatusFilterChange
+    : sidebarFilter.setFilter;
   const activeFilter = statusFilter === "all" ? null : statusFilter;
-  const clearFilter = () => setStatusFilter(sharedFilter === "all" ? null : "all");
+  const clearFilter = () => setStatusFilter(gutter || sharedFilter === "all" ? null : "all");
   const setNameIcon = controller.setNameIcon;
   const nameIconProject = nameIconProjects.find(
     (project) => project.projectKey === item.nameIcon?.projectKey,
@@ -501,15 +525,17 @@ function Group<T extends PersonalThreadRef>({
           deferTitleToggle={!collapsed && (routedArrivals.length > 0 || retainedThreadKey !== null)}
           onToggle={() => {
             if (!collapsed) onMinimize(routedArrivals);
-            threadWindow.setExpanded(false);
+            // The sidebar's row window is its own; a gutter's toggle never touches it.
+            if (!gutter) threadWindow.setExpanded(false);
             setCollapsed((value) => !value);
             return () => {
               setCollapsed(collapsed);
-              threadWindow.setExpanded(threadWindow.expanded);
+              if (!gutter) threadWindow.setExpanded(threadWindow.expanded);
             };
           }}
           summary={summary}
           rosterTotal={rosterTotal}
+          forceFilterButtons={gutter !== undefined}
           statusFilter={statusFilter}
           onStatusFilterChange={setStatusFilter}
           snoozeControl={
@@ -730,53 +756,61 @@ function Group<T extends PersonalThreadRef>({
               onChange={(projectKey) => void run(() => setNameIcon(item.id, projectKey))}
             />
           ) : null}
-          <MenuSeparator />
-          <PersonalWorkstreamVisibleThreads
-            limit={threadWindow.limit}
-            onChange={threadWindow.setLimit}
-          />
-          <MenuSeparator />
-          <MenuItem
-            disabled={!canEdit || pending || index === 0}
-            onClick={() =>
-              void run(async () => {
-                const result = await controller.reorder(item.id, {
-                  afterId: openWorkstreams[index - 1]!.id,
-                  beforeId: openWorkstreams[index - 2]?.id ?? null,
-                });
-                return result.ok ? { ok: true, value: undefined } : result;
-              })
-            }
-          >
-            <ArrowUpIcon aria-hidden /> Move up
-          </MenuItem>
-          <MenuItem
-            disabled={!canEdit || pending || index === openWorkstreams.length - 1}
-            onClick={() =>
-              void run(async () => {
-                const result = await controller.reorder(item.id, {
-                  beforeId: openWorkstreams[index + 1]!.id,
-                  afterId: openWorkstreams[index + 2]?.id ?? null,
-                });
-                return result.ok ? { ok: true, value: undefined } : result;
-              })
-            }
-          >
-            <ArrowDownIcon aria-hidden /> Move down
-          </MenuItem>
-          <MenuSeparator />
-          <MenuItem
-            variant="destructive"
-            disabled={!canEdit || pending}
-            onClick={onDeleteRequested}
-          >
-            <TrashIcon aria-hidden /> Delete Workstream…
-          </MenuItem>
+          {gutter ? null : (
+            <>
+              <MenuSeparator />
+              <PersonalWorkstreamVisibleThreads
+                limit={threadWindow.limit}
+                onChange={threadWindow.setLimit}
+              />
+              <MenuSeparator />
+            </>
+          )}
+          {gutter ? null : (
+            <>
+              <MenuItem
+                disabled={!canEdit || pending || index === 0}
+                onClick={() =>
+                  void run(async () => {
+                    const result = await controller.reorder(item.id, {
+                      afterId: openWorkstreams[index - 1]!.id,
+                      beforeId: openWorkstreams[index - 2]?.id ?? null,
+                    });
+                    return result.ok ? { ok: true, value: undefined } : result;
+                  })
+                }
+              >
+                <ArrowUpIcon aria-hidden /> Move up
+              </MenuItem>
+              <MenuItem
+                disabled={!canEdit || pending || index === openWorkstreams.length - 1}
+                onClick={() =>
+                  void run(async () => {
+                    const result = await controller.reorder(item.id, {
+                      beforeId: openWorkstreams[index + 1]!.id,
+                      afterId: openWorkstreams[index + 2]?.id ?? null,
+                    });
+                    return result.ok ? { ok: true, value: undefined } : result;
+                  })
+                }
+              >
+                <ArrowDownIcon aria-hidden /> Move down
+              </MenuItem>
+              <MenuSeparator />
+              <MenuItem
+                variant="destructive"
+                disabled={!canEdit || pending}
+                onClick={onDeleteRequested}
+              >
+                <TrashIcon aria-hidden /> Delete Workstream…
+              </MenuItem>
+            </>
+          )}
         </MenuPopup>
       </Menu>
       {(!collapsed || projected.visibleThreads.length > 0) &&
         children(projected.visibleThreads, collapsed)}
-      {!collapsed && (
+      {!collapsed && !gutter && (
         <ThreadWindowFooter
           name={item.name}
           showMoreCount={projected.showMoreCount}
@@ -1206,7 +1240,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
                 onDrop={(event) => drop(event, item.id)}
               >
                 {insertion?.afterId === item.id ? insertionLine() : null}
-                <Group
+                <WorkstreamGroup
                   item={item}
                   automaticColor={automaticColors.get(item.id)}
                   nameIconProjects={nameIconProjects}
@@ -1246,7 +1280,7 @@ export function WorkstreamSidebarSection<T extends PersonalThreadRef>({
                   }}
                 >
                   {(members, collapsed) => renderMembers(item.id, members, collapsed)}
-                </Group>
+                </WorkstreamGroup>
               </div>
             ))
           : null}

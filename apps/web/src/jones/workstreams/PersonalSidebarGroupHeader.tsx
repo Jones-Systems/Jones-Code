@@ -60,6 +60,7 @@ export function PersonalSidebarGroupHeader({
   onStatusFilterChange,
   snoozeControl,
   newThreadControl,
+  forceFilterButtons = false,
 }: {
   name: string;
   collapsed: boolean;
@@ -76,9 +77,11 @@ export function PersonalSidebarGroupHeader({
   onStatusFilterChange?: (filter: PersonalStatusFilter | null) => void;
   snoozeControl?: ReactNode;
   newThreadControl?: ReactNode;
+  /** Shows the status pill whatever the sidebar's appearance says, for a Workstream shown outside it. */
+  forceFilterButtons?: boolean;
 }) {
   const appearance = useSidebarAppearancePresentation();
-  const showFilterButtons = appearance?.workstreamFilterButtons === "visible";
+  const showFilterButtons = forceFilterButtons || appearance?.workstreamFilterButtons === "visible";
   const total = rosterTotal ?? summary.total;
   const numericCount = appearance?.countStyle === "numeric-right";
   const descriptionId = useId();
