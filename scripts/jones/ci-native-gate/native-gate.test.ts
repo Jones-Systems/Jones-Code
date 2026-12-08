@@ -12,8 +12,6 @@ import {
   parseLockfile,
   pullRequestPaths,
 } from "./native-gate.mjs";
-// Type-only import of the companion declarations, so unused-file checks see them referenced.
-import type { GateProfile } from "./native-gate.d.mts";
 
 const root = new URL("../../../", import.meta.url);
 const text = (path: string) => NodeFS.readFileSync(new URL(path, root), "utf8");
@@ -106,7 +104,7 @@ const lockfile = (overrides: { desktopDep?: string; mobileDep?: string; settings
     "",
   ].join("\n");
 
-const roots: GateProfile["lockfileImporters"] = PROFILES["desktop-artifact"].lockfileImporters;
+const roots = PROFILES["desktop-artifact"].lockfileImporters;
 
 describe("path filters", () => {
   it("follows GitHub glob semantics", () => {

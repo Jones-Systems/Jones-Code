@@ -4801,6 +4801,11 @@
         "apps/web/src/components/settings/StorageSettings.browser.test.tsx"
       ],
       "scope": "Three small accepted shared-file fixes stop treating an open subscription's permanent waiting flag as loading: the handoff clone wait settles on a fresh snapshot, storage cleanup loads only before its first report, and terminal sessions load only before their first list. Colocated regressions cover each."
+    },
+    {
+      "id": "native-macos-runner-gate",
+      "tests": ["scripts/jones/ci-native-gate/native-gate.test.ts"],
+      "scope": "A Linux job reads the exact merge-base diff of a pull request before advisory native workflows start a scarce macOS runner. It skips macOS only when every matching path is a test the job does not run, a lockfile change outside the desktop install closure, or a shared thread-monitor input that the nightly run qualifies. Any uncertainty or failure selects macOS."
     }
   ]
 }
