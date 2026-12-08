@@ -25,7 +25,13 @@ export interface DarwinStageCommand {
 }
 /** An explicit signal stops only this command; the runner settles after its child has closed. */
 export type DarwinStageRunner = (input: DarwinStageCommand) => Promise<DarwinStageResult>;
-const DETACH_TIMEOUT_MS = 5_000;
+/**
+ * One `hdiutil detach`. DiskArbitration unmounts about 10.6s after an unresponsive approval client,
+ * so a shorter bound kills the detach and orphans the unmounted image as a held `/dev/diskN`.
+ */
+const DETACH_TIMEOUT_MS = 15_000;
+/** One attachment inventory (`hdiutil info` and its plist conversion). It never waits on an unmount. */
+const INVENTORY_TIMEOUT_MS = 5_000;
 
 export interface DarwinStageResult {
   readonly code: number;
@@ -36,7 +42,13 @@ export interface DarwinStageResult {
   readonly invalidUtf8?: boolean;
   readonly inputFailed?: boolean;
 }
-const CLEANUP_TIMEOUT_MS = 30_000;
+/**
+ * Cleanup observes the attachment, detaches it, observes, force-detaches it, and observes once
+ * more. Sizing it to the sum of those bounds lets every step reach its own bound, so one slow
+ * detach never starves the inventory that proves the result. The preparation worker's
+ * `HARD_EXIT_MS` still ends an aborted job's cleanup earlier; native recovery proves that case.
+ */
+const CLEANUP_TIMEOUT_MS = 3 * INVENTORY_TIMEOUT_MS + 2 * DETACH_TIMEOUT_MS;
 const INVENTORY_LIMIT = 2 * 1024 * 1024;
 export interface AttachmentImage {
   readonly path: string;
@@ -331,13 +343,15 @@ export async function extractQualifiedDarwinRuntime(input: {
     inventoryStep = "inventory-shape";
     return attachmentInventory(json);
   };
+  /** Runs one owned command, ending it at `limit` or the shared `deadline`, whichever is first. */
   const bounded = async <A>(
     action: (signal: AbortSignal) => Promise<A>,
+    limit: number,
     deadline: number,
     parent?: AbortSignal,
   ): Promise<A> => {
     parent?.throwIfAborted();
-    const remaining = Math.min(DETACH_TIMEOUT_MS, deadline - NodePerfHooks.performance.now());
+    const remaining = Math.min(limit, deadline - NodePerfHooks.performance.now());
     if (remaining <= 0) throw new Error("The owned DMG cleanup deadline expired.");
     const controller = new AbortController();
     const abort = () => controller.abort(parent?.reason);
@@ -357,7 +371,8 @@ export async function extractQualifiedDarwinRuntime(input: {
     imagePath = await NodeFSP.realpath(input.artifact.payloadPath);
     before = await bounded(
       inventory,
-      NodePerfHooks.performance.now() + DETACH_TIMEOUT_MS,
+      INVENTORY_TIMEOUT_MS,
+      NodePerfHooks.performance.now() + INVENTORY_TIMEOUT_MS,
       input.signal,
     );
     const orphan =
@@ -370,10 +385,11 @@ export async function extractQualifiedDarwinRuntime(input: {
       const deadline = NodePerfHooks.performance.now() + CLEANUP_TIMEOUT_MS;
       await bounded(
         (signal) => run("/usr/bin/hdiutil", ["detach", orphan], signal),
+        DETACH_TIMEOUT_MS,
         deadline,
         input.signal,
       ).catch(() => undefined);
-      before = await bounded(inventory, deadline, input.signal);
+      before = await bounded(inventory, INVENTORY_TIMEOUT_MS, deadline, input.signal);
       if (
         before.some((image) =>
           image.entities.some(
@@ -416,7 +432,8 @@ export async function extractQualifiedDarwinRuntime(input: {
       stagingStep = "journal-device";
       const attached = await bounded(
         inventory,
-        NodePerfHooks.performance.now() + DETACH_TIMEOUT_MS,
+        INVENTORY_TIMEOUT_MS,
+        NodePerfHooks.performance.now() + INVENTORY_TIMEOUT_MS,
         input.signal,
       );
       const device = attachedWholeDevice(attached, imagePath);
@@ -544,7 +561,7 @@ export async function extractQualifiedDarwinRuntime(input: {
     const observeTarget = async () => {
       cleanupStep = "inventory";
       inventoryStep = "read";
-      const images = await bounded(inventory, deadline);
+      const images = await bounded(inventory, INVENTORY_TIMEOUT_MS, deadline);
       cleanupStep = "ownership";
       return target(images);
     };
@@ -559,6 +576,7 @@ export async function extractQualifiedDarwinRuntime(input: {
           await bounded(
             (signal) =>
               run("/usr/bin/hdiutil", ["detach", device!, ...(force ? ["-force"] : [])], signal),
+            DETACH_TIMEOUT_MS,
             deadline,
           );
         } catch (cause) {
