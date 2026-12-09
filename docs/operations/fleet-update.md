@@ -198,9 +198,10 @@ and [`fleetUpdates/http.ts`](../../packages/contracts/src/jones/fleetUpdates/htt
 ## Known failure modes
 
 - **`cleanup-unconfirmed`** holds new downloads until cleanup of an earlier
-  preparation is proved. Run `inspect-cleanup`. If it reports `eligible`, run
-  `recover-cleanup` with the job ID from the same receipt. Keep the hold if it
-  reports `unproved`.
+  preparation is proved. Run `inspect-cleanup`. If it reports a mounted disk image,
+  use **Inspect cleanup** in Install status, then review and confirm **Recover cleanup**
+  to unmount and eject the image. For other eligible results, run `recover-cleanup`
+  with the job ID from the same receipt. Keep the hold if inspection reports `unproved`.
 - **`recovery-unsupported`** or **`recovery-policy-unsupported`** comes from a
   host that cannot bind a strict `clone-required` recovery. Retry with
   `clone-or-copy` or without a policy, or refresh the launcher first.

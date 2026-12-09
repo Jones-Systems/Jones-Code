@@ -22570,6 +22570,25 @@
   "bf592212623a3203": "Check whether this old setup ever ran, or void it so a delayed copy can never apply later.",
   "59de293ba96d36bc": "The old setup is void. The device will never apply it.",
   "7cbba02bca75c639": "The host confirmed that a later setup replaced the old one.",
+  "df9f3ea8691cfdb2": "Inspection could not confirm cleanup. The update remains on hold.",
+  "cddbe1fc9cd2b120": "Inspection confirmed the prior disk image is absent. The update remains on hold.",
+  "33794808da8269c4": "The leftover disk image is still attached but unmounted. Click Recover cleanup to eject it and release the hold.",
+  "cf2d9feee6d02903": "The leftover disk image is still mounted at its private staging path. Click Recover cleanup to unmount and eject it and release the hold.",
+  "20c611a240a9e78c": "Inspection found that cleanup can proceed. Recover cleanup may eject an unmounted disk image before releasing the hold.",
+  "8dadd2ced9cd10c8": [
+    "Unmount and eject the disk image at its private staging path on ",
+    ["device"],
+    " and release the cleanup hold for operation ",
+    ["operationId"],
+    "?"
+  ],
+  "f7ec4535f0e0c5c8": [
+    "Release the cleanup hold on ",
+    ["device"],
+    " for operation ",
+    ["operationId"],
+    "? The host may eject an unmounted disk image before releasing the hold."
+  ],
   "1d56747a8529b692": "Inspect cleanup",
   "251004e182c75ae1": "Recover cleanup",
   "0d9345d5d26c623e": ["Stop download on ", ["label"]],

@@ -80,6 +80,7 @@ async function setup(
     refuseFirstDownload?: boolean;
     refuseFirstInstall?: boolean;
     loseCleanupReply?: boolean;
+    cleanupAttachmentState?: "absent" | "attached" | "mounted";
     refuseCleanupReport?: boolean;
     declineManualClosure?: boolean;
     loseManualClosureReply?: boolean;
@@ -244,6 +245,9 @@ async function setup(
                       operationId: command.input.inspectCleanup,
                       status: "eligible" as const,
                       ...(options.loseCleanupReply ? { recoveryToken: fixtureRecoveryToken } : {}),
+                      ...(options.cleanupAttachmentState === undefined
+                        ? {}
+                        : { attachmentState: options.cleanupAttachmentState }),
                     },
                   }),
               receipts: result.receipts.map((entry) =>
@@ -1306,10 +1310,35 @@ describe("Install status receipt fixture", () => {
     expect(visibleDone(screen)).toHaveLength(1);
   });
 
-  it.each([false, true])(
-    "reads back the exact Mini recovery without retry (report refused: %s)",
-    async (refuseCleanupReport) => {
-      await using world = await setup({ loseCleanupReply: true, refuseCleanupReport });
+  it.each([
+    {
+      attachmentState: "legacy",
+      refuseCleanupReport: false,
+      copy: "Inspection found that cleanup can proceed. Recover cleanup may eject an unmounted disk image before releasing the hold.",
+    },
+    {
+      attachmentState: "absent",
+      refuseCleanupReport: true,
+      copy: "Inspection confirmed the prior disk image is absent. The update remains on hold.",
+    },
+    {
+      attachmentState: "attached",
+      refuseCleanupReport: false,
+      copy: "The leftover disk image is still attached but unmounted. Click Recover cleanup to eject it and release the hold.",
+    },
+    {
+      attachmentState: "mounted",
+      refuseCleanupReport: false,
+      copy: "The leftover disk image is still mounted at its private staging path. Click Recover cleanup to unmount and eject it and release the hold.",
+    },
+  ] as const)(
+    "describes $attachmentState cleanup and reads back the exact Mini recovery without retry",
+    async ({ attachmentState, refuseCleanupReport, copy }) => {
+      await using world = await setup({
+        loseCleanupReply: true,
+        refuseCleanupReport,
+        ...(attachmentState === "legacy" ? {} : { cleanupAttachmentState: attachmentState }),
+      });
       const { screen, fixture, controller, calls } = world;
       await click(screen, "Edit");
       await screen.getByRole("checkbox", { name: "Include Mini" }).click();
@@ -1327,11 +1356,7 @@ describe("Install status receipt fixture", () => {
       const held = fixture.snapshot().current!.devices[0]!.operations.at(-1)!.receipt!;
       const first = calls.length;
       await click(screen, "Inspect cleanup");
-      await expect
-        .poll(() => screen.container.textContent)
-        .toContain(
-          "Inspection confirmed the prior disk image is absent. The update remains on hold.",
-        );
+      await expect.element(screen.getByText(copy)).toBeVisible();
       expect(calls.slice(first).filter(({ action }) => action.startsWith("fixture-host-"))).toEqual(
         [
           {
@@ -1378,6 +1403,12 @@ describe("Install status receipt fixture", () => {
       expect(recoveryCalls[0]?.input).toMatchObject({
         message: expect.stringContaining(held.operationId),
       });
+      if (attachmentState === "mounted")
+        expect(recoveryCalls[0]?.input).toMatchObject({
+          message: expect.stringContaining(
+            "Unmount and eject the disk image at its private staging path",
+          ),
+        });
       expect(recoveryCalls[1]?.input).toEqual({
         environmentId: held.environmentId,
         input: {
@@ -1386,6 +1417,7 @@ describe("Install status receipt fixture", () => {
           jobId: held.jobId,
           recoveryToken: fixtureRecoveryToken,
           confirmed: true,
+          ...(attachmentState === "mounted" ? { confirmedAttachmentState: "mounted" } : {}),
         },
       });
       expect(recoveryCalls[2]?.input).toEqual({
@@ -1916,7 +1948,9 @@ describe("Install status step progress", () => {
     await click(screen, "Inspect cleanup");
     await expect
       .poll(() => screen.container.textContent)
-      .toContain("Inspection confirmed the prior disk image is absent.");
+      .toContain(
+        "Inspection found that cleanup can proceed. Recover cleanup may eject an unmounted disk image before releasing the hold.",
+      );
     expect(calls.some(({ action }) => action === "fixture-host-operationStart")).toBe(false);
   });
 
