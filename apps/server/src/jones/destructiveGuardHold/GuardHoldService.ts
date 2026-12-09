@@ -12,6 +12,7 @@ import {
   type GuardHoldListInput,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -264,6 +265,7 @@ const make = Effect.fn("GuardHoldService.make")(function* (
 
   const get: GuardHoldService["Service"]["get"] = (holdId) =>
     Store.readHold(holdId).pipe(
+      NodeSqliteClient.readOnly,
       withSql,
       Effect.mapError(storageError),
       Effect.flatMap((stored) =>
@@ -283,10 +285,15 @@ const make = Effect.fn("GuardHoldService.make")(function* (
 
   const list = Effect.fn("GuardHoldService.list")(
     function* (input: GuardHoldListInput) {
-      // A pending hold past its time must not be offered for an answer it can no longer take.
-      yield* sweep;
+      // A pending hold past its time must not be offered for an answer it can no longer take;
+      // check read-only first so steady-state polls never take the SQLite writer lock.
+      if (yield* Store.hasSweepWork(yield* nowIso).pipe(NodeSqliteClient.readOnly)) {
+        yield* sweep;
+      }
       const statuses: ReadonlyArray<DestructiveGuardHoldStatus> = input.statuses ?? ["pending"];
-      const holds = yield* Store.listHolds({ statuses, threadId: input.threadId });
+      const holds = yield* Store.listHolds({ statuses, threadId: input.threadId }).pipe(
+        NodeSqliteClient.readOnly,
+      );
       return holds.map((stored) => stored.hold);
     },
     withSql,

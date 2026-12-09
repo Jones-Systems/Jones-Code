@@ -122,6 +122,21 @@ export const findHoldByRequest = Effect.fn("GuardHoldStore.findHoldByRequest")(f
   return row === undefined ? undefined : yield* toStored(row);
 });
 
+export const hasSweepWork = Effect.fn("GuardHoldStore.hasSweepWork")(function* (now: string) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly due: number }>`
+    SELECT 1 AS due
+    FROM jones_guard_holds
+    WHERE status = 'pending' AND expires_at <= ${now}
+    UNION ALL
+    SELECT 1 AS due
+    FROM jones_guard_holds
+    WHERE status <> 'pending' AND delivered_at IS NULL
+    LIMIT 1
+  `;
+  return rows.length > 0;
+});
+
 export const listHolds = Effect.fn("GuardHoldStore.listHolds")(function* (input: {
   readonly statuses: ReadonlyArray<DestructiveGuardHoldStatus>;
   readonly threadId: string | undefined;
