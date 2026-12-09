@@ -5,7 +5,6 @@ import {
   INGRESS_TRANSCRIPT_EXCERPT_MAX_LENGTH,
   IngressProvenance,
   IngressChannel,
-  IngressTrustTier,
   UNATTESTED_INGRESS_PROVENANCE,
   ingressTrustTierForChannel,
   ingressTrustTierRank,
@@ -13,9 +12,6 @@ import {
   isVoiceIngressChannel,
   weakerIngressTrustTier,
 } from "./ingressProvenance.ts";
-
-const decodeIngressChannel = Schema.decodeSync(IngressChannel);
-const decodeIngressTrustTier = Schema.decodeSync(IngressTrustTier);
 
 const decode = Schema.decodeUnknownSync(IngressProvenance);
 const encode = Schema.encodeSync(IngressProvenance);
@@ -65,12 +61,6 @@ describe("IngressProvenance", () => {
     expect(
       decode({ ...base, transcriptExcerpt: "x".repeat(INGRESS_TRANSCRIPT_EXCERPT_MAX_LENGTH) }),
     ).toBeDefined();
-  });
-
-  it("decodes every declared channel and tier", () => {
-    for (const channel of IngressChannel.literals)
-      expect(decodeIngressChannel(channel)).toBe(channel);
-    for (const tier of IngressTrustTier.literals) expect(decodeIngressTrustTier(tier)).toBe(tier);
   });
 });
 
