@@ -44,6 +44,7 @@ import { parseGrepOutput } from "@t3tools/shared/grepOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { looksLikeInterimNarration } from "@t3tools/shared/orchestrationV2Timeline";
 import { type SelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
@@ -498,6 +499,12 @@ export interface AcpAdapterV2Flavor {
   readonly driver: ProviderDriverKind;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly supportsNativeGoals?: Effect.Effect<boolean>;
+  /**
+   * Native sessions stay bound to the workspace they were created in, so resuming
+   * across a workspace change (such as `t3_worktree_handoff`) must open a fresh
+   * native session in the new cwd and let the caller carry context forward.
+   */
+  readonly nativeSessionBoundToWorkspace?: boolean;
   readonly clientCapabilitiesMeta?: NonNullable<
     EffectAcpSchema.InitializeRequest["clientCapabilities"]
   >["_meta"];
@@ -10026,8 +10033,23 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
 
         // Read before the session exists: its own config updates replace what the client showed.
         const unsetOptionDefaults = yield* flavor.unsetOptionDefaults ?? Effect.succeed([]);
+        const workspaceChangedNativeSessionId =
+          flavor.nativeSessionBoundToWorkspace === true &&
+          input.initialNativeThreadId !== undefined &&
+          input.resumeFromSession?.cwd != null &&
+          input.runtimePolicy.cwd != null &&
+          normalizeProjectPathForComparison(input.resumeFromSession.cwd) !==
+            normalizeProjectPathForComparison(input.runtimePolicy.cwd)
+            ? input.initialNativeThreadId
+            : undefined;
+        if (workspaceChangedNativeSessionId !== undefined) {
+          itemIdentityVersion = 2;
+        }
         const initialStart = yield* Effect.result(
-          startAcpRuntime(input.threadId, input.initialNativeThreadId),
+          startAcpRuntime(
+            input.threadId,
+            workspaceChangedNativeSessionId === undefined ? input.initialNativeThreadId : undefined,
+          ),
         );
         const started = Result.isSuccess(initialStart)
           ? initialStart.success
@@ -12806,6 +12828,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 Effect.gen(function* () {
                   yield* awaitRuntimeTeardown();
                   const sessionId = yield* nativeThreadId(driver, threadInput.providerThread);
+                  if (
+                    workspaceChangedNativeSessionId !== undefined &&
+                    sessionId === workspaceChangedNativeSessionId
+                  ) {
+                    return yield* new ProviderAdapter.ProviderAdapterResumeThreadError({
+                      driver,
+                      providerSessionId: input.providerSessionId,
+                      providerThreadId: threadInput.providerThread.id,
+                      unappliedSourceNativeId: sessionId,
+                      cause: new ProviderAdapter.ProviderAdapterProtocolError({
+                        driver,
+                        detail: `Native ${flavor.runtimeHarness ?? driver} session ${sessionId} cannot resume in a different workspace.`,
+                      }),
+                    });
+                  }
                   const previousItemIdentityVersion = itemIdentityVersion;
                   useProviderThreadIdentity(threadInput.providerThread);
                   const restorePreviousItemIdentity = Effect.sync(() => {
@@ -12844,14 +12881,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             },
             (effect, threadInput) =>
               effect.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProviderAdapter.ProviderAdapterResumeThreadError({
-                      driver,
-                      providerSessionId: input.providerSessionId,
-                      providerThreadId: threadInput.providerThread.id,
-                      cause,
-                    }),
+                Effect.mapError((cause) =>
+                  cause._tag === "ProviderAdapterResumeThreadError"
+                    ? cause
+                    : new ProviderAdapter.ProviderAdapterResumeThreadError({
+                        driver,
+                        providerSessionId: input.providerSessionId,
+                        providerThreadId: threadInput.providerThread.id,
+                        cause,
+                      }),
                 ),
               ),
           ),

@@ -2214,6 +2214,7 @@ const make = Effect.fn("ThreadLaunchService.make")(function* (
       eagerAllocation:
         settings.worktreeAllocation === "eager" ||
         (yield* managedFolders.isScratchProject(request.projectId)),
+      startFromOrigin: settings.newWorktreesStartFromOrigin,
       instanceId: request.modelSelection.instanceId,
     });
   });

@@ -5041,6 +5041,46 @@ it.effect.each([
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect.each([true, false] as const)(
+  "auto eager worktree fallback respects newWorktreesStartFromOrigin=%s",
+  (newWorktreesStartFromOrigin) =>
+    Effect.gen(function* () {
+      const fetched: Array<string> = [];
+      const harness = makeHarness({
+        conversationDriver: "cursor",
+        serverSettings: { newWorktreesStartFromOrigin },
+        hasCommit: () => Effect.succeed(true),
+        fetchWorktreeBaseCommit: ({ refName }) =>
+          Effect.sync(() => {
+            fetched.push(refName);
+            return {
+              remoteName: "origin",
+              remoteRefName: `origin/${refName}`,
+              commitSha: "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+            };
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const input = launchInput({
+          command: `command:auto-origin:${String(newWorktreesStartFromOrigin)}`,
+          thread: `thread:auto-origin:${String(newWorktreesStartFromOrigin)}`,
+          workspace: { type: "auto", baseRef: "main" },
+          message: "Inspect the source.",
+        });
+        const result = yield* launches.launch(input);
+        yield* preparationSettled(result.threadId);
+        assert.deepEqual(fetched, newWorktreesStartFromOrigin ? ["main"] : []);
+        assert.equal(harness.createWorktree.mock.calls.length, 1);
+        const createInput = harness.createWorktree.mock.calls[0]?.[0];
+        assert.equal(
+          createInput?.refName,
+          newWorktreesStartFromOrigin ? "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef" : "main",
+        );
+      }).pipe(Effect.provide(harness.layer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect.each(["idle", "message"] as const)(
   "On write %s refuses deterministic placement before the thread claim and can retry",
   (kind) =>

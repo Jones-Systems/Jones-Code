@@ -29,6 +29,7 @@ import { draftFanoutSelectionsAtom } from "./chatViewSend";
 
 const resources = vi.hoisted(() => ({
   projects: [] as EnvironmentProject[],
+  environments: new Map<EnvironmentId, EnvironmentPresentation>(),
   refs: [] as VcsRef[],
   refsEnvironment: "machine-b",
   beforeRefs: vi.fn<() => Promise<void>>(),
@@ -64,6 +65,10 @@ vi.mock("../../state/entities", () => ({
     resources.projects.find(
       (project) => project.environmentId === ref.environmentId && project.id === ref.projectId,
     ) ?? null,
+}));
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  readEnvironment: (id: EnvironmentId) => resources.environments.get(id) ?? null,
 }));
 vi.mock("../../hooks/useScratchProject", () => ({ useScratchProject: () => ({}) }));
 
@@ -158,6 +163,7 @@ function setup() {
   resources.refsEnvironment = "machine-b";
   resources.beforeRefs.mockReset().mockResolvedValue(undefined);
   resources.projects = [];
+  resources.environments.clear();
   resources.projectListeners.clear();
   resources.pickedEnvironmentId = null;
   const a = EnvironmentId.make("machine-a");
@@ -510,4 +516,39 @@ it("keeps a workspace the user picked when the draft switches machine by hand", 
   await screen.getByRole("button", { name: `Switch to ${b}` }).click();
   await expect.element(screen.getByText(b)).toBeInTheDocument();
   expect(store.getDraftSession(draftId)?.envMode).toBe("local");
+});
+
+it("keeps on-write (auto) mode when switching to a conversationWorkspace-capable machine", async () => {
+  const { b, draftId, input, store } = fanoutSetup();
+  const prevEnv = input.environmentById.get(b)!;
+  const serverConfig = {
+    environment: {
+      environmentId: b,
+      label: b,
+      platform: { os: "darwin", arch: "arm64" },
+      serverVersion: "0.1.14",
+      capabilities: { conversationWorkspace: true },
+    },
+    settings: {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      defaultThreadEnvMode: null,
+      worktreeAllocation: "on-write",
+      newWorktreesStartFromOrigin: true,
+    },
+  } as unknown as NonNullable<EnvironmentPresentation["serverConfig"]>;
+  resources.environments.set(b, { ...prevEnv, serverConfig });
+
+  store.setDraftThreadContext(draftId, {
+    envMode: "auto",
+    startFromOrigin: false,
+    workspaceExplicit: false,
+  });
+  await using screen = await render(
+    <Harness
+      input={{ ...input, automaticEnvironment: false, draftThread: store.getDraftSession(draftId) }}
+    />,
+  );
+  await screen.getByRole("button", { name: `Switch to ${b}` }).click();
+  await expect.element(screen.getByText(b)).toBeInTheDocument();
+  expect(store.getDraftSession(draftId)?.envMode).toBe("auto");
 });
