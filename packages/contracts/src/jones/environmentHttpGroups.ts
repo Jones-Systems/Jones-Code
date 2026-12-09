@@ -36,6 +36,11 @@ import {
   JonesRecoveryPreflightInput,
   JonesRecoveryPreflight,
 } from "./jonesOperations.ts";
+import {
+  InstallDiagnosticsQueryFields,
+  InstallDiagnosticsInput,
+  JonesInstallDiagnosticsReport,
+} from "./jonesUpdateDiagnostics.ts";
 import { WorkQueueMetadataResult } from "./workQueueMetadata.ts";
 import { SettlementOriginsRequest, SettlementOriginsResult } from "./settlementOrigins.ts";
 import {
@@ -496,6 +501,18 @@ export const makeJonesHttpGroups = ({
         query: Schema.Struct({ after: Schema.optionalKey(Schema.NumberFromString) }),
         headers: OptionalBearerHeaders,
         success: Schema.NullOr(JonesUpdateState),
+        error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
+      }).middleware(EnvironmentAuthenticatedAuth),
+    )
+    .add(
+      HttpApiEndpoint.get("diagnostics", "/api/jones-updates/diagnostics", {
+        query: Schema.Struct({
+          ...InstallDiagnosticsQueryFields,
+          includePlan: Schema.optionalKey(Schema.Literals(["true", "false"])),
+          peerEnvironmentId: InstallDiagnosticsInput.fields.peerEnvironmentId,
+        }),
+        headers: OptionalBearerHeaders,
+        success: JonesInstallDiagnosticsReport,
         error: [EnvironmentScopeRequiredError, EnvironmentInternalError],
       }).middleware(EnvironmentAuthenticatedAuth),
     )

@@ -692,6 +692,10 @@ export const JonesInstallPlanCliRequest = Schema.Struct({
   action: Schema.Union([
     Schema.Struct({ type: Schema.Literal("read"), planId: Schema.optionalKey(JonesOperationId) }),
     Schema.Struct({
+      type: Schema.Literal("inspect-status"),
+      planId: Schema.optionalKey(JonesOperationId),
+    }),
+    Schema.Struct({
       type: Schema.Literal("cancel-plan"),
       confirmed: Schema.Literal(true),
       environmentId: EnvironmentId,

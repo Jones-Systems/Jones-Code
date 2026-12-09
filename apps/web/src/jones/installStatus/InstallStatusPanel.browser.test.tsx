@@ -366,6 +366,46 @@ async function technicalDetails(screen: Screen, label: string) {
   return text;
 }
 
+async function copyDiagnostic(screen: Screen, mode: "labeled" | "icon") {
+  const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  try {
+    const copy = screen.container.querySelector<HTMLButtonElement>(
+      `[data-copy-install-status="${mode}"]`,
+    )!;
+    expect(copy).toBeTruthy();
+    await userEvent.click(copy);
+    await expect.poll(() => copy.getAttribute("aria-label")).toBe("Copied");
+    const output = clipboard.mock.calls.at(-1)?.[0];
+    expect(output).toContain("# Jones Code Install Status");
+    expect(output).not.toContain("recoveryToken");
+    expect(output).not.toContain("stagedHandle");
+    return output!;
+  } finally {
+    clipboard.mockRestore();
+  }
+}
+
+it.each(["page", "sidebar"] as const)(
+  "copies overview and Laptop reports in the %s layout",
+  async (layout) => {
+    await using world = await setup({
+      ui: (store) => <InstallStatusPanel store={store} layout={layout} />,
+    });
+    const { screen } = world;
+    const output = await copyDiagnostic(screen, layout === "page" ? "labeled" : "icon");
+    expect(output).toContain("Scope: Overview (preview)");
+    expect(output).toContain('"scope": "overview"');
+    expect(output).toContain("t3 jones updates inspect");
+    await click(screen, "Laptop update details");
+    const detail = await copyDiagnostic(screen, "labeled");
+    expect(detail).toContain("Scope: Laptop (preview)");
+    expect(detail).toContain('"scope": "device"');
+    expect(detail).toContain('"siblings":');
+    if (layout === "sidebar")
+      expect(await copyDiagnostic(screen, "icon")).toContain("Scope: Laptop (preview)");
+  },
+);
+
 // These use real browser interactions and the real pure model/runner against scripted receipts.
 // They cannot qualify native installs, host worker exit, Electron IPC or publication.
 describe("Install status receipt fixture", () => {
@@ -806,6 +846,21 @@ describe("Install status receipt fixture", () => {
       await expect.element(chooser).toHaveFocus();
       await expect.element(chooser).toHaveValue(transferId);
       expect(await shownOperation()).toContain(transferId);
+      const copied = await copyDiagnostic(screen, "icon");
+      expect(copied).toContain("Scope: Mini (archive)");
+      const archivedReport = JSON.parse(copied.split("```json\n")[1]!.split("\n```")[0]!);
+      expect(archivedReport.device.selectedAttempt).toMatchObject({
+        operationId: transferId,
+        step: "download",
+        receipt: { operationId: transferId },
+        cleanupInspection: { status: "not_fetched" },
+      });
+      expect(archivedReport.device.stageTimeline.stages).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ key: "install", operationId: installId }),
+        ]),
+      );
+      expect(copied).toContain(`--operation-id ${transferId}`);
       await expect.element(button(screen, "Inspect cleanup")).not.toBeInTheDocument();
       expect(screen.container.textContent).not.toContain("launcher-unconfirmed");
       await click(screen, "Stop download on Mini");
@@ -1348,6 +1403,13 @@ describe("Install status receipt fixture", () => {
         ],
       );
       expect(fixture.snapshot().current?.devices[0]?.operations.at(-1)?.receipt).toEqual(held);
+      if (!refuseCleanupReport) {
+        const copied = await copyDiagnostic(screen, "labeled");
+        expect(copied).toContain("Cleanup unconfirmed");
+        expect(copied).toContain(held.operationId);
+        expect(copied).toContain('"status": "eligible"');
+        expect(copied).not.toContain(fixtureRecoveryToken);
+      }
       const confirmStart = calls.length;
       await click(screen, "Recover cleanup");
       if (refuseCleanupReport) {

@@ -3,6 +3,7 @@ import {
   CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  type JonesInstallDiagnosticsReport,
   type Project,
   ProjectId,
   ProviderInstanceId,
@@ -12,8 +13,11 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import type * as Tool from "effect/ai/Tool";
 import * as Stream from "effect/Stream";
 
+import { InstallDiagnostics } from "../../../jones/updates/diagnostics.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
@@ -266,6 +270,83 @@ it.effect("t3_mcp_server_update with projectId switches the environment's server
               }),
           }),
         ),
+      ),
+    ),
+  );
+});
+
+it.effect("reads local install status and forwards an exact environment target once", () => {
+  const mini = EnvironmentId.make("diagnostics-mini");
+  const calls: unknown[] = [];
+  const report = (hostId: EnvironmentId): JonesInstallDiagnosticsReport => ({
+    schema: 1,
+    capturedAt: "2026-12-08T12:00:00Z",
+    source: "live",
+    warnings: [],
+    host: { environmentId: hostId, platform: "darwin", architecture: "arm64" },
+    updateState: null,
+    fleet: null,
+    preparationJobs: [],
+    operations: [],
+  });
+  const effects = Layer.mergeAll(
+    layerEnvironment({ getThreadShell: () => Effect.succeed(liveThreadShell(threadId)) }),
+    Layer.succeed(InstallDiagnostics, {
+      read: (params, access) =>
+        Effect.sync(() => {
+          calls.push(["local", params, access.fenced]);
+          return report(environmentId);
+        }),
+    }),
+    Layer.mock(PeerForwarding.PeerForwarding)({
+      call: <T extends Tool.Any>(
+        _scope: McpInvocationContext.McpInvocationScope,
+        tool: T,
+        id: EnvironmentId,
+        params: Tool.Parameters<T>,
+      ) =>
+        Effect.sync(() => {
+          calls.push([tool.name, id, params]);
+          expect(tool.name).toBe("t3_install_status");
+          return report(id) as Tool.Success<T>;
+        }),
+    }),
+  );
+  return Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const run = (params: Parameters<typeof toolkit.handle<"t3_install_status">>[1]) =>
+      toolkit.handle("t3_install_status", params).pipe(Stream.unwrap, Stream.runCollect);
+    expect((yield* run({ includePlan: false })).at(-1)?.result).toEqual(report(environmentId));
+    expect((yield* run({ environmentId: mini })).at(-1)?.result).toEqual(report(mini));
+    const scope = yield* McpInvocationContext.McpInvocationContext;
+    const linked = {
+      ...scope,
+      thread: undefined,
+      client: {
+        sessionId: "linked-fixture",
+        label: "Peer",
+        access: "full-access" as const,
+        linked: true,
+      },
+    };
+    const blocked = yield* Effect.result(
+      run({ environmentId: mini }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, linked),
+      ),
+    );
+    expect(JSON.stringify(blocked)).toContain("cannot forward this read again");
+    yield* run({ device: "Mini" }).pipe(
+      Effect.provideService(McpInvocationContext.McpInvocationContext, linked),
+    );
+    expect(calls).toEqual([
+      ["local", { includePlan: false }, false],
+      ["t3_install_status", mini, { environmentId: mini }],
+      ["local", { device: "Mini" }, true],
+    ]);
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(effects),
       ),
     ),
   );

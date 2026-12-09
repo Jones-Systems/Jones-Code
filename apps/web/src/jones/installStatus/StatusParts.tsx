@@ -221,3 +221,47 @@ export function Callout({
     </div>
   );
 }
+
+export function CopyStatusButton({
+  mode,
+  size = "xs",
+  buildReport,
+}: {
+  readonly mode: "labeled" | "icon";
+  readonly size?: "xs" | "sm";
+  readonly buildReport: () => string;
+}) {
+  const gt = useGT();
+  const ref = useRef<HTMLButtonElement>(null);
+  const { copyToClipboard, isCopied } = useCopyToClipboard<void>({
+    target: {
+      target: "install status",
+      unavailableMessage: gt`Clipboard is unavailable while copying install status.`,
+      failureMessage: gt`Could not copy install status.`,
+    },
+    onError: (error) => showAnchoredCopyErrorToast(ref, error),
+  });
+  const label = isCopied ? gt`Copied` : gt`Copy status`;
+  const button = (
+    <Button
+      ref={ref}
+      size={mode === "icon" ? "icon-micro" : size}
+      variant={mode === "icon" ? "ghost-muted" : "outline"}
+      aria-label={label}
+      data-copy-install-status={mode}
+      data-copied={isCopied || undefined}
+      onClick={() => copyToClipboard(buildReport(), undefined)}
+    >
+      {isCopied ? <CheckIcon aria-hidden className="text-success" /> : <CopyIcon aria-hidden />}
+      {mode === "labeled" ? label : null}
+    </Button>
+  );
+  return mode === "labeled" ? (
+    button
+  ) : (
+    <Tooltip>
+      <TooltipTrigger render={button} />
+      <TooltipPopup side="top">{label}</TooltipPopup>
+    </Tooltip>
+  );
+}

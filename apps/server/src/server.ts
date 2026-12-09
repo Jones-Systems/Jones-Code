@@ -28,6 +28,7 @@ import { importedHistoryHttpApiLayer } from "./jones/importedHistory/http.ts";
 import * as DeviceDirectGrants from "./jones/device/DeviceDirectGrants.ts";
 import * as JonesHttp from "./jones/http/registration.ts";
 import * as JonesUpdates from "./jones/updates/service.ts";
+import * as InstallDiagnostics from "./jones/updates/diagnostics.ts";
 import { jonesUpdatesHttpApiLayer } from "./jones/updates/http.ts";
 import * as JonesSourceRelation from "./jones/updates/sourceRelation.ts";
 import * as UpdateAdmissionFence from "./jones/updates/UpdateAdmissionFence.ts";
@@ -1159,6 +1160,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(PreviewBrowser.layer),
   )
   .pipe(
+    Layer.provide(InstallDiagnostics.layer),
     Layer.provide(ThreadHandoff.layer.pipe(Layer.provide(HandoffLaunch.layer))),
     // Links to other environments, shared by Settings (WebSocket) and agents (/mcp).
     Layer.provide(

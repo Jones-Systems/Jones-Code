@@ -96,6 +96,9 @@ export class FleetUpdates extends Context.Service<
   FleetUpdates,
   {
     readonly status: (operationId?: string) => Effect.Effect<FleetHostStatus, FleetHostError>;
+    readonly inspectStatus: (
+      operationId?: string,
+    ) => Effect.Effect<FleetHostStatus, FleetHostError>;
     readonly enroll: (
       input: FleetEnrollmentInput,
     ) => Effect.Effect<FleetHostStatus, FleetHostError>;
@@ -518,6 +521,22 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
           : "Checking the last source the laptop reported.",
     } satisfies FleetFollowerStatus;
   };
+  const inspectStatus = Effect.fn("FleetUpdates.inspectStatus")(function* (operationId?: string) {
+    const { enrollment, record, operation } = yield* storage(
+      () =>
+        store.readDiagnostics?.(operationId) ??
+        Promise.resolve({ enrollment: null, record: null, operation: null }),
+    );
+    const follower = followerStatus(enrollment, record);
+    return {
+      operationProtocol: options.serviceMode && updates.fleetOperationsSupported ? 1 : null,
+      environmentId,
+      enrollment: enrollment?.environmentId === environmentId ? enrollment : null,
+      operation: operation?.input.environmentId === environmentId ? operation : null,
+      update: null,
+      ...(follower === undefined ? {} : { follower }),
+    } satisfies FleetHostStatus;
+  });
   const status = Effect.fn("FleetUpdates.status")(function* (operationId?: string) {
     const { enrollment, record } = yield* storage(() =>
       store.withConfirmedOperationRoute(async (enrollment, record) => ({ enrollment, record })),
@@ -1647,6 +1666,7 @@ export const makeFleetUpdates = Effect.fn("FleetUpdates.makeFleetUpdates")(funct
     );
   return FleetUpdates.of({
     status,
+    inspectStatus,
     enroll: Effect.fn("FleetUpdates.enroll")((input) => gate.withPermits(1)(enroll(input))),
     stage: Effect.fn("FleetUpdates.stage")((input) => gate.withPermits(1)(stage(input))),
     retire: Effect.fn("FleetUpdates.retire")((input) => gate.withPermits(1)(retire(input))),

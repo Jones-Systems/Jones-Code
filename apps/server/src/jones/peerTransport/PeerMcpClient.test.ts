@@ -1,4 +1,9 @@
-import { EnvironmentId, ThreadId, type LinkedRequestContext } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  INSTALL_STATUS_TOOL,
+  ThreadId,
+  type LinkedRequestContext,
+} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -848,6 +853,33 @@ const recordingLinks = (outcomes: Array<{ generation: string; error: string | nu
       }),
     currentGeneration: () => Effect.succeedSome("generation-1"),
   });
+
+it.effect("normalizes the exact older server diagnostics tool refusal", () => {
+  const outcomes: Array<{ generation: string; error: string | null }> = [];
+  return Effect.gen(function* () {
+    const client = yield* PeerMcpClient.PeerMcpClient;
+    const failure = yield* client
+      .call({ ...input, tool: INSTALL_STATUS_TOOL, recordLinkMetadata: false })
+      .pipe(Effect.flip);
+    expect(failure).toMatchObject({
+      code: "invalid_request",
+      message: `Unknown tool: ${INSTALL_STATUS_TOOL}`,
+    });
+    expect(outcomes).toEqual([]);
+  }).pipe(
+    Effect.provide(
+      fixture(
+        ({ id }) =>
+          Response.json({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: `Tool '${INSTALL_STATUS_TOOL}' not found` },
+          }),
+        { linkLayer: recordingLinks(outcomes) },
+      ),
+    ),
+  );
+});
 
 const heldAdmission = {
   code: "remote_admission_pending",

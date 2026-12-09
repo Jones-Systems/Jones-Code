@@ -2,6 +2,9 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   EnvironmentHttpApi,
+  JonesInstallDiagnosticsReport,
+  projectInstallDiagnostics,
+  type InstallDiagnosticsInput,
   type EnvironmentId,
 } from "@t3tools/contracts";
 import type {
@@ -22,6 +25,7 @@ import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import { resolveCliAuthConfig } from "../../cli/config.ts";
 import * as ServerConfig from "../../config.ts";
 import { readLiveServerRuntimeState } from "../../serverRuntimeState.ts";
+import { readHostInstallDiagnostics } from "./diagnostics.ts";
 import { JONES_OPERATION_RECEIPTS_HEADER } from "./serverCapability.ts";
 
 export class InstallRecoveryError extends Schema.TaggedError<InstallRecoveryError>()(
@@ -63,13 +67,18 @@ const withHost = Effect.fn("InstallRecovery.withHost")(function* <A, E, R>(
   flags: { readonly baseDir: Option.Option<string>; readonly json: boolean },
   operate: boolean,
   run: (origin: string, token: string) => Effect.Effect<A, E, R>,
+  onOffline?: () => Effect.Effect<A, E, R>,
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json });
+  const config = yield* resolveCliAuthConfig(flags, logLevel, {
+    quietLogs: flags.json,
+    ...(onOffline === undefined ? {} : { prepareDirectories: false }),
+  });
   const minimumLogLevel = flags.json ? "Error" : config.logLevel;
   return yield* Effect.gen(function* () {
     const runtime = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
     if (Option.isNone(runtime)) {
+      if (onOffline !== undefined) return yield* onOffline();
       return yield* new InstallRecoveryError({
         detail: `No running Jones Code server uses ${config.baseDir}. Run this command on the host that owns the update.`,
       });
@@ -234,5 +243,81 @@ export const runHostRecovery = Effect.fn("InstallRecovery.runHost")(function* (
       ),
       Effect.provide(FetchHttpClient.layer),
     ),
+  );
+});
+
+const decodeDiagnostics = HttpApiClient.decodeResponse(EnvironmentHttpApi, {
+  group: "jonesUpdates",
+  endpoint: "diagnostics",
+});
+
+export const runInstallInspect = Effect.fn("InstallRecovery.inspect")(function* (
+  flags: Parameters<typeof withHost>[0] & { readonly offline: boolean },
+  input: InstallDiagnosticsInput,
+) {
+  const config = yield* resolveCliAuthConfig(flags, yield* GlobalFlag.LogLevel, {
+    quietLogs: flags.json,
+    prepareDirectories: false,
+  });
+  const baseDir = config.baseDir;
+  const stateDir = config.stateDir;
+  const fallback = (warning: string) =>
+    readHostInstallDiagnostics(input, {
+      baseDir,
+      stateDir,
+      warnings: [warning],
+    });
+  if (flags.offline)
+    return yield* fallback("Offline mode selected. Skipped the local server connection.");
+  const noServer = () =>
+    fallback("The local server is unavailable. Showing retained evidence where available.");
+  return yield* withHost(
+    flags,
+    false,
+    (origin, token) =>
+      Effect.gen(function* () {
+        const api = yield* HttpApiClient.make(EnvironmentHttpApi, { baseUrl: origin });
+        const headers = { authorization: `Bearer ${token}` };
+        const { includePlan, ...fields } = input;
+        const response = yield* api.jonesUpdates
+          .diagnostics({
+            headers,
+            query: {
+              ...fields,
+              ...(includePlan === undefined ? {} : { includePlan: includePlan ? "true" : "false" }),
+            },
+            responseMode: "response-only",
+          })
+          .pipe(
+            Effect.timeoutOrElse({ duration: "16 seconds", orElse: () => Effect.succeed(null) }),
+            Effect.orElseSucceed(() => null),
+          );
+        if (response === null) return yield* noServer();
+        if (response.status === 404) {
+          const updateState = yield* api.jonesUpdates.state({ headers, query: {} }).pipe(
+            Effect.timeout("3 seconds"),
+            Effect.orElseSucceed(() => null),
+          );
+          return yield* readHostInstallDiagnostics(input, {
+            baseDir,
+            stateDir,
+            updateState,
+            warnings: [
+              "This server lacks the diagnostics route. Showing legacy server status and retained evidence where available.",
+              "Fleet evidence is read from disk because the legacy fleet status route takes a writer lock.",
+            ],
+          });
+        }
+        const unusable = () =>
+          new InstallRecoveryError({
+            detail: "The local server refused the diagnostics read or returned an unusable report.",
+          });
+        if (response.status !== 200) return yield* unusable();
+        const decoded = yield* decodeDiagnostics(response).pipe(Effect.mapError(unusable));
+        return (
+          projectInstallDiagnostics(JonesInstallDiagnosticsReport, decoded) ?? (yield* unusable())
+        );
+      }).pipe(Effect.provide(FetchHttpClient.layer)),
+    noServer,
   );
 });

@@ -132,6 +132,7 @@ describe("Jones environment HTTP registration", () => {
       ["prepareNative", "POST", "/api/jones-updates/prepare-native"],
       ["prepareQuit", "POST", "/api/jones-updates/prepare-quit"],
       ["state", "GET", "/api/jones-updates"],
+      ["diagnostics", "GET", "/api/jones-updates/diagnostics"],
       ["sourceRelation", "GET", "/api/jones-updates/source-relation"],
       ["check", "POST", "/api/jones-updates/check"],
       ["download", "POST", "/api/jones-updates/download"],

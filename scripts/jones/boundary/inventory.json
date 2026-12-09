@@ -1331,6 +1331,8 @@
     "apps/server/src/mcp/threadAccess.ts": "accepted-shared",
     "apps/server/src/mcp/toolkits/attachment/handlers.ts": "accepted-shared",
     "apps/server/src/mcp/toolkits/core.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/mcp/toolkits/environment/handlers.test.ts": "jones-tests-in-upstream",
+    "apps/server/src/mcp/toolkits/environment/handlers.ts": "accepted-shared",
     "apps/server/src/mcp/toolkits/environment/tools.ts": "accepted-shared",
     "apps/server/src/mcp/toolkits/orchestrator/handlers.ts": "accepted-shared",
     "apps/server/src/mcp/toolkits/orchestrator/tools.ts": "accepted-shared",

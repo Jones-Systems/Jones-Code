@@ -26,7 +26,7 @@ export async function ownedDirectory(directory: string, privateMode = true): Pro
 export async function readPrivateJson(file: string, limit: number): Promise<unknown | null> {
   const input = await NodeFSP.open(
     file,
-    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW,
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
   ).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;

@@ -71,7 +71,21 @@ function boundedReply(
 export const dispatchInstallPlanCli = Effect.fn("DesktopUpdates.dispatchInstallPlanCli")(function* (
   request: JonesInstallPlanCliRequest,
   installPlan: Updater,
+  inspectInstallPlan?: DesktopUpdates["Service"]["inspectInstallPlan"],
 ) {
+  const { action } = request;
+  if (action.type === "inspect-status") {
+    if (inspectInstallPlan === undefined)
+      return installPlanCliFailure(
+        request,
+        "unsupported",
+        "Desktop plan diagnostics are unavailable.",
+      );
+    const result = yield* inspectInstallPlan(action.planId);
+    return result === null
+      ? installPlanCliFailure(request, "unavailable", "The Desktop plan journal is unavailable.")
+      : boundedReply(request, result);
+  }
   if (!installPlan) {
     return installPlanCliFailure(
       request,
@@ -80,7 +94,6 @@ export const dispatchInstallPlanCli = Effect.fn("DesktopUpdates.dispatchInstallP
     );
   }
   const read = yield* installPlan({ type: "read" });
-  const { action } = request;
   const readExact = (result: JonesInstallPlanResult, planId: string) =>
     findInstallPlanResultPlan(result, planId) !== undefined ||
     result.state.view.recoveryHistory !== 1

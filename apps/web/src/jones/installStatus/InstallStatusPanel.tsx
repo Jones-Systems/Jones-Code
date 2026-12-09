@@ -24,6 +24,8 @@ import { Checkbox } from "../../components/ui/checkbox";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import {
   allowsOperationRecovery,
+  buildInstallStatusDiagnosticReport,
+  formatInstallStatusDiagnosticReport,
   deviceSelectionLocked,
   deviceStatusActive,
   operationHasUnverifiedUnsupported,
@@ -101,6 +103,7 @@ import {
 import {
   Callout,
   StatusBadge,
+  CopyStatusButton,
   TechnicalDetails,
   type CalloutTone,
   UnavailableAction,
@@ -672,6 +675,166 @@ function InstallStatusPlan({
       copy: false,
     },
   ];
+  const recoveryFor = (choice: Choice) => {
+    const { environmentId, member, row, device } = choice;
+    const operations = member?.operations;
+    const enrollment = member === undefined ? "unknown" : planEnrollmentFor(member, device);
+    const canInspect = !view.archived || archivedRecovery || plan.cancelled === true;
+    const hostRecoveryReason = view.deskReadOnly
+      ? (snapshot.native?.readOnly?.message ??
+        snapshot.nativeRefusal ??
+        "Install status is read-only.")
+      : historyRefreshing
+        ? "Reading updated recovery history."
+        : device?.canOperate === false
+          ? "This session cannot change updates."
+          : device?.observation.freshness !== "fresh" ||
+              device.observation.state?.environmentId !== environmentId
+            ? "Fresh status for this device is required."
+            : device.observation.state.capability.operations !== 1
+              ? "This device does not currently support update operations."
+              : undefined;
+    const routeUnconfirmed = "The original device route is unconfirmed. Refresh this device.";
+    const recoveryReason =
+      hostRecoveryReason ??
+      (view.archived && member !== undefined && enrollment !== "match"
+        ? routeUnconfirmed
+        : undefined);
+    const stopReason =
+      hostRecoveryReason ??
+      (!allowsOperationRecovery(enrollment, "stop") ? routeUnconfirmed : undefined);
+    const cleanupReason =
+      hostRecoveryReason ??
+      (!allowsOperationRecovery(enrollment, "cleanup") ? routeUnconfirmed : undefined);
+    const canStopArchived = (attempt: JonesInstallPlanHostOperation) =>
+      archivedRecovery && member?.abandoning !== true && canStopOperation(attempt);
+    const canFenceArchived = (attempt: JonesInstallPlanHostOperation) =>
+      archivedRecovery &&
+      member?.abandoning !== true &&
+      (attempt.request.kind !== "plan-directive" || member?.membership === "selected") &&
+      canFenceArchivedOperation(attempt, snapshot.updatedAt);
+    const fenceReasonFor = (attempt: JonesInstallPlanHostOperation) => {
+      if (hostRecoveryReason !== undefined) return hostRecoveryReason;
+      if (!allowsOperationRecovery(enrollment, "fence")) return routeUnconfirmed;
+      if (attempt.request.kind === "plan-directive") {
+        if (
+          snapshot.native?.view.directiveFence !== 1 ||
+          !supportsSetupFence(environmentId, member?.enrollmentId, device?.fleetStatus)
+        )
+          return messages(
+            msg("Voiding this old setup needs support on both this device and Laptop."),
+          );
+      } else if (
+        attempt.request.input.admission !== undefined &&
+        device?.observation.state?.capability.boundAdmission !== 1
+      )
+        return operationAdmissionMessage("admission-binding-required", messages);
+      return undefined;
+    };
+    const outstanding = view.archived ? (operations?.filter(operationOutstanding) ?? []) : [];
+    const operation = view.archived
+      ? (outstanding.find((item) => item.operationId === attemptChoices.get(environmentId)) ??
+        outstanding.find(
+          (item) =>
+            (canStopArchived(item) && stopReason === undefined) ||
+            (canFenceArchived(item) && fenceReasonFor(item) === undefined) ||
+            (canInspect && cleanupReason === undefined && heldCleanupReceipt(item) !== undefined),
+        ) ??
+        outstanding[0] ??
+        operations?.at(-1))
+      : operations?.find((item) => item.operationId === row?.operationId);
+    const operationId = operation?.operationId;
+    const receipt = operation?.receipt;
+    const attemptCleanup = heldCleanupReceipt(operation);
+    const cleanupTarget =
+      attemptCleanup === undefined
+        ? undefined
+        : {
+            ...planTarget,
+            environmentId,
+            operationId: attemptCleanup.receipt.operationId,
+            jobId: attemptCleanup.jobId,
+          };
+    const inspectKey =
+      cleanupTarget === undefined
+        ? null
+        : `${plan.planId}:${environmentId}:${cleanupTarget.operationId}:${cleanupTarget.jobId}:${receipt?.updatedAt}:cleanup`;
+    const cleanup = cleanupInspection?.key === inspectKey ? cleanupInspection : null;
+    const stopAvailable = view.archived
+      ? operation !== undefined && canStopArchived(operation)
+      : row?.actions.stop === true;
+    const fenceArchived = operation !== undefined && canFenceArchived(operation);
+    const fenceReason = operation === undefined ? undefined : fenceReasonFor(operation);
+    return {
+      operations,
+      enrollment,
+      canInspect,
+      recoveryReason,
+      stopReason,
+      cleanupReason,
+      outstanding,
+      operation,
+      operationId,
+      receipt,
+      attemptCleanup,
+      cleanupTarget,
+      inspectKey,
+      cleanup,
+      stopAvailable,
+      fenceArchived,
+      fenceReason,
+    };
+  };
+  const copyStatus = () =>
+    formatInstallStatusDiagnosticReport(
+      buildInstallStatusDiagnosticReport({
+        now: Date.now(),
+        viewKind: view.archived ? "archive" : view.preview ? "preview" : "current",
+        headline: status.label,
+        verdict: status.state,
+        detail: summary,
+        plan,
+        focusedDevice,
+        pollHealth: snapshot.pollHealth,
+        laptop: {
+          ...laptopSummary,
+          phase: laptopPhase,
+          progress: view.laptop?.progress,
+          operationId: laptopOperationId,
+          hasRecoveryDuty: view.laptop?.hasRecoveryDuty,
+          desktop: snapshot.desktop,
+          evidence: native.laptop,
+          readOnly: view.deskReadOnly,
+        },
+        devices: choices.map((choice) => {
+          const recovery = recoveryFor(choice);
+          return {
+            ...summaries.get(choice.environmentId)!,
+            phase: choice.row?.phase,
+            operationId: choice.row?.operationId,
+            hasRecoveryDuty: choice.row?.hasRecoveryDuty,
+            progress: choice.row?.progress,
+            stages: choice.row?.stages,
+            environmentId: choice.environmentId,
+            label: choice.fullLabel,
+            observation: choice.device,
+            heardAt: choice.heardAt,
+            lastObservedAt: choice.device?.lastObservedAt,
+            selectedAttempt:
+              view.archived && focusedDevice === choice.environmentId
+                ? recovery.operation
+                : undefined,
+            cleanupInspection:
+              recovery.cleanup === null || recovery.operationId === undefined
+                ? undefined
+                : { operationId: recovery.operationId, status: recovery.cleanup.inspection.status },
+          };
+        }),
+      }),
+    );
+  const copyDetailButton = (
+    <CopyStatusButton mode="labeled" size={actionSize} buildReport={copyStatus} />
+  );
   const canCancelPlan =
     !editing && !view.archived && !view.preview && snapshot.native.view.cancelPlan === 1;
   const cancelPlan = () =>
@@ -838,6 +1001,7 @@ function InstallStatusPlan({
                 <RefreshCwIcon aria-hidden />
                 {pending.has("refresh-all") ? <T>Refreshing…</T> : <T>Refresh all</T>}
               </Button>
+              {overview ? copyDetailButton : null}
               {!view.readOnly && !editing ? (
                 <Button variant="outline" size="sm" onClick={startEdit}>
                   <T>Edit devices</T>
@@ -902,6 +1066,7 @@ function InstallStatusPlan({
             {doneButton}
           </span>
           <span className="flex items-center justify-end">
+            <CopyStatusButton mode="icon" buildReport={copyStatus} />
             {onExpand === undefined ? null : (
               <Tooltip>
                 <TooltipTrigger
@@ -1072,6 +1237,7 @@ function InstallStatusPlan({
                   label={gt`Technical details for Laptop`}
                   details={laptopDetails}
                 />
+                {page ? copyDetailButton : null}
                 <StatusBadge tone={laptopSummary.tone} className="ml-auto" data-row-status="">
                   {laptopSummary.headline}
                 </StatusBadge>
@@ -1117,6 +1283,7 @@ function InstallStatusPlan({
                   ) : null}
                 </DetailCallout>
                 <DetailActions>
+                  {page ? null : copyDetailButton}
                   {laptopPlanActions(actionSize)}
                   {archivedLaptopStop && laptopOperationId !== undefined ? (
                     <Button
@@ -1314,83 +1481,25 @@ function InstallStatusPlan({
                 row?.phase === "held" ||
                 row?.phase === "unknown" ||
                 (row?.launcherOutcomeUnconfirmed === true && !row.settled);
-              const member = plan.devices.find((d) => d.environmentId === environmentId);
-              const operations = member?.operations;
-              const enrollment =
-                member === undefined ? "unknown" : planEnrollmentFor(member, device);
-              const canInspect = !view.archived || archivedRecovery || plan.cancelled === true;
-              const hostRecoveryReason = view.deskReadOnly
-                ? (snapshot.native?.readOnly?.message ??
-                  snapshot.nativeRefusal ??
-                  "Install status is read-only.")
-                : historyRefreshing
-                  ? "Reading updated recovery history."
-                  : device?.canOperate === false
-                    ? "This session cannot change updates."
-                    : device?.observation.freshness !== "fresh" ||
-                        device.observation.state?.environmentId !== environmentId
-                      ? "Fresh status for this device is required."
-                      : device.observation.state.capability.operations !== 1
-                        ? "This device does not currently support update operations."
-                        : undefined;
-              const routeUnconfirmed =
-                "The original device route is unconfirmed. Refresh this device.";
-              const recoveryReason =
-                hostRecoveryReason ??
-                (view.archived && member !== undefined && enrollment !== "match"
-                  ? routeUnconfirmed
-                  : undefined);
-              const stopReason =
-                hostRecoveryReason ??
-                (!allowsOperationRecovery(enrollment, "stop") ? routeUnconfirmed : undefined);
-              const cleanupReason =
-                hostRecoveryReason ??
-                (!allowsOperationRecovery(enrollment, "cleanup") ? routeUnconfirmed : undefined);
-              const canStopArchived = (attempt: JonesInstallPlanHostOperation) =>
-                archivedRecovery && member?.abandoning !== true && canStopOperation(attempt);
-              const canFenceArchived = (attempt: JonesInstallPlanHostOperation) =>
-                archivedRecovery &&
-                member?.abandoning !== true &&
-                (attempt.request.kind !== "plan-directive" || member?.membership === "selected") &&
-                canFenceArchivedOperation(attempt, snapshot.updatedAt);
-              const fenceReasonFor = (attempt: JonesInstallPlanHostOperation) => {
-                if (hostRecoveryReason !== undefined) return hostRecoveryReason;
-                if (!allowsOperationRecovery(enrollment, "fence")) return routeUnconfirmed;
-                if (attempt.request.kind === "plan-directive") {
-                  if (
-                    snapshot.native?.view.directiveFence !== 1 ||
-                    !supportsSetupFence(environmentId, member?.enrollmentId, device?.fleetStatus)
-                  )
-                    return messages(
-                      msg("Voiding this old setup needs support on both this device and Laptop."),
-                    );
-                } else if (
-                  attempt.request.input.admission !== undefined &&
-                  device?.observation.state?.capability.boundAdmission !== 1
-                )
-                  return operationAdmissionMessage("admission-binding-required", messages);
-                return undefined;
-              };
-              const outstanding = view.archived
-                ? (operations?.filter(operationOutstanding) ?? [])
-                : [];
-              const operation = view.archived
-                ? (outstanding.find(
-                    (item) => item.operationId === attemptChoices.get(environmentId),
-                  ) ??
-                  outstanding.find(
-                    (item) =>
-                      (canStopArchived(item) && stopReason === undefined) ||
-                      (canFenceArchived(item) && fenceReasonFor(item) === undefined) ||
-                      (canInspect &&
-                        cleanupReason === undefined &&
-                        heldCleanupReceipt(item) !== undefined),
-                  ) ??
-                  outstanding[0] ??
-                  operations?.at(-1))
-                : operations?.find((item) => item.operationId === row?.operationId);
-              const operationId = operation?.operationId;
-              const receipt = operation?.receipt;
+              const { member } = choice;
+              const {
+                enrollment,
+                canInspect,
+                recoveryReason,
+                stopReason,
+                cleanupReason,
+                outstanding,
+                operation,
+                operationId,
+                receipt,
+                attemptCleanup,
+                cleanupTarget,
+                inspectKey,
+                cleanup,
+                stopAvailable,
+                fenceArchived,
+                fenceReason,
+              } = recoveryFor(choice);
               const setupUnconfirmed =
                 operation?.step === "directive" && operationOutstanding(operation);
               const launcherUnconfirmed =
@@ -1409,26 +1518,6 @@ function InstallStatusPlan({
                 : operation !== undefined &&
                   operationOutstanding(operation) &&
                   (receipt === undefined || receipt.phase === "held" || launcherUnconfirmed);
-              const attemptCleanup = heldCleanupReceipt(operation);
-              const cleanupTarget =
-                attemptCleanup === undefined
-                  ? undefined
-                  : {
-                      ...planTarget,
-                      environmentId,
-                      operationId: attemptCleanup.receipt.operationId,
-                      jobId: attemptCleanup.jobId,
-                    };
-              const inspectKey =
-                cleanupTarget === undefined
-                  ? null
-                  : `${plan.planId}:${environmentId}:${cleanupTarget.operationId}:${cleanupTarget.jobId}:${receipt?.updatedAt}:cleanup`;
-              const cleanup = cleanupInspection?.key === inspectKey ? cleanupInspection : null;
-              const stopAvailable = view.archived
-                ? operation !== undefined && canStopArchived(operation)
-                : row?.actions.stop === true;
-              const fenceArchived = operation !== undefined && canFenceArchived(operation);
-              const fenceReason = operation === undefined ? undefined : fenceReasonFor(operation);
               const abandonTarget = deviceAbandonTarget(plan, environmentId, view.archived);
               const resumeArchived =
                 archivedRecovery && outstanding.length === 0 && abandonTarget?.resume === true;
@@ -1604,6 +1693,7 @@ function InstallStatusPlan({
                         label={gt`Technical details for ${{ label }}`}
                         details={deviceDetails}
                       />
+                      {page ? copyDetailButton : null}
                       {statusBadge}
                     </div>
                     <div className={detailBodyClass} aria-label={`${label} update status`}>
@@ -1757,6 +1847,7 @@ function InstallStatusPlan({
                       </DetailCallout>
                       {!view.readOnly || view.archived || view.deskReadOnly ? (
                         <DetailActions>
+                          {page ? null : copyDetailButton}
                           {inspectKey !== null && cleanupTarget !== undefined && canInspect ? (
                             <UnavailableAction
                               reason={cleanupReason}
@@ -1995,7 +2086,9 @@ function InstallStatusPlan({
                             {checkLabel}
                           </Button>
                         </DetailActions>
-                      ) : null}
+                      ) : page ? null : (
+                        <DetailActions>{copyDetailButton}</DetailActions>
+                      )}
                       <RecoveryHelp
                         page={page}
                         setupCheck={setupUnconfirmed}

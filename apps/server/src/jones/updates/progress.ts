@@ -303,7 +303,7 @@ export async function readJonesUpdateProgress(
 ): Promise<JonesUpdateProgress | undefined> {
   const handle = await NodeFSP.open(
     progressPath(baseDir),
-    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW,
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
   ).catch(() => undefined);
   if (handle === undefined) return undefined;
   try {
@@ -315,7 +315,11 @@ export async function readJonesUpdateProgress(
       stat.size > MAX_RECORD_BYTES
     )
       return undefined;
-    const parsed: unknown = JSON.parse(await handle.readFile("utf8"));
+    const bytes = Buffer.alloc(stat.size);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    if (bytesRead !== bytes.length || (await handle.stat()).size !== stat.size)
+      throw new Error("Progress record changed during read.");
+    const parsed: unknown = JSON.parse(bytes.toString("utf8"));
     const decoded = decodeProgress(parsed);
     return Option.getOrUndefined(decoded);
   } catch {
@@ -409,7 +413,7 @@ export async function readJonesUpdateProgressHistory(
 ): Promise<readonly JonesUpdateProgress[]> {
   const handle = await NodeFSP.open(
     historyPath(baseDir),
-    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW,
+    NodeFS.constants.O_RDONLY | NodeFS.constants.O_NOFOLLOW | NodeFS.constants.O_NONBLOCK,
   ).catch(() => undefined);
   if (handle === undefined) return [];
   try {
@@ -421,7 +425,11 @@ export async function readJonesUpdateProgressHistory(
       stat.size > MAX_HISTORY_BYTES
     )
       return [];
-    const parsed: unknown = JSON.parse(await handle.readFile("utf8"));
+    const bytes = Buffer.alloc(stat.size);
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0);
+    if (bytesRead !== bytes.length || (await handle.stat()).size !== stat.size)
+      throw new Error("Progress record changed during read.");
+    const parsed: unknown = JSON.parse(bytes.toString("utf8"));
     const entries =
       typeof parsed === "object" && parsed !== null && "entries" in parsed
         ? (parsed as { readonly entries: unknown }).entries

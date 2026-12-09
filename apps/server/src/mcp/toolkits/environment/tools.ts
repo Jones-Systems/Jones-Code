@@ -3,6 +3,9 @@ import {
   BackgroundActivityProfileSelection,
   ExecutionEnvironmentDescriptor,
   HostPressureLevel,
+  INSTALL_STATUS_TOOL,
+  InstallDiagnosticsQueryFields,
+  JonesInstallDiagnosticsReport,
   McpServerName,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -82,6 +85,24 @@ const EnvironmentReadTool = Tool.make("t3_environment_read", {
 })
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false);
+const InstallStatusTool = Tool.make(INSTALL_STATUS_TOOL, {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+  description:
+    "Read secret-free Jones Code install diagnostics, retained operations, preparation lifecycle, and the Desktop rollout. Use environmentId to query a linked host directly, or device to match a host by label or ID and keep the local plan view.",
+  parameters: Schema.Struct({
+    ...InstallDiagnosticsQueryFields,
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    includePlan: Schema.optionalKey(Schema.Boolean),
+  }),
+  success: JonesInstallDiagnosticsReport,
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false);
 const EnvironmentPreferencesTool = Tool.make("t3_environment_preferences_update", {
   ...shared,
   description:
@@ -152,6 +173,7 @@ const McpServerUpdateTool = Tool.make("t3_mcp_server_update", {
 }).annotate(Tool.Destructive, true);
 export const EnvironmentToolkit = Toolkit.make(
   EnvironmentReadTool,
+  InstallStatusTool,
   EnvironmentPreferencesTool,
   McpServersReadTool,
   McpServerUpdateTool,
