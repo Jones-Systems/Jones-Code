@@ -24,6 +24,7 @@ import { HttpClient, HttpClientResponse } from "effect/http";
 import { ChildProcessSpawner } from "effect/process";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
+import * as UpdateAdmissionFence from "../jones/updates/UpdateAdmissionFence.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import * as ModelManifest from "./ModelManifest.ts";
@@ -1459,6 +1460,7 @@ describe("providerMaintenanceRunner", () => {
     () =>
       Effect.gen(function* () {
         const kills: Array<string> = [];
+        const fence = yield* UpdateAdmissionFence.make;
         const spawned = yield* Deferred.make<void>();
         const exit = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
         const finished = yield* Deferred.make<ServerProviderUpdateState>();
@@ -1505,6 +1507,10 @@ describe("providerMaintenanceRunner", () => {
           const caller = yield* updater.updateProvider(OPENCODE_DRIVER).pipe(Effect.forkChild);
           yield* Deferred.await(spawned);
           yield* Fiber.interrupt(caller);
+          assert.strictEqual(yield* fence.activeProviderUpdateCount, 1);
+          const ticket = yield* fence.raise("automatic");
+          assert.isFalse(yield* ticket.handOff);
+          yield* ticket.release;
 
           assert.deepStrictEqual(
             kills,
@@ -1515,12 +1521,14 @@ describe("providerMaintenanceRunner", () => {
           yield* Deferred.succeed(exit, ChildProcessSpawner.ExitCode(0));
           const finalState = yield* Deferred.await(finished);
           assert.strictEqual(finalState.status, "succeeded");
+          assert.isString(finalState.updateId);
         }).pipe(
           Effect.provide(
             Layer.mergeAll(
               layerNonWindowsPlatform,
               layerLatestVersionHttpClient("0.0.0"),
               Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+              Layer.succeed(UpdateAdmissionFence.UpdateAdmissionFence, fence),
             ),
           ),
         );

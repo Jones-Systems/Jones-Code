@@ -7,6 +7,13 @@
   },
   "baseline": "72d473b6e10d29d7fa96e45a23af687f78b4867d",
   "paths": {
+    "apps/server/src/jones/provider/providerAutoUpdater.test.ts": "jones-owned",
+    "apps/server/src/jones/provider/providerAutoUpdater.ts": "jones-owned",
+    "apps/web/src/jones/updates/providerUpdateObservation.ts": "jones-owned",
+    "packages/contracts/src/jones/providerAutoUpdate.test.ts": "jones-owned",
+    "packages/contracts/src/jones/providerAutoUpdate.ts": "jones-owned",
+    "apps/mobile-nitro/src/features/settings/ServerSettingsScreen.tsx": "accepted-shared",
+    "apps/server/src/mcp/toolkits/environment/handlers.ts": "accepted-shared",
     "apps/web/src/components/chat/ThreadAutomationsPanel.permissions.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/settings/ProviderSetupSection.browser.test.tsx": "jones-tests-in-upstream",
     "apps/web/src/components/workflows/WorkflowInbox.browser.test.tsx": "jones-tests-in-upstream",
@@ -4368,6 +4375,18 @@
     "scripts/jones/boundary/fragments/experimental-typecheck.json"
   ],
   "allowedImports": [
+    {
+      "from": "apps/server/src/provider/providerMaintenanceRunner.ts",
+      "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/provider/providerAutoUpdater.ts"
+    },
+    {
+      "from": "packages/contracts/src/settings.ts",
+      "to": "packages/contracts/src/jones/providerAutoUpdate.ts"
+    },
     {
       "from": "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts",
       "to": "apps/server/src/jones/threadConfiguration/CodexObservability.ts"

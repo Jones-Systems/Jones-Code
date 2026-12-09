@@ -8,7 +8,12 @@ import { settlePromise } from "@t3tools/client-runtime/state/runtime";
 import { PROVIDER_DISPLAY_NAMES, type EnvironmentId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { T } from "gt-react";
-import { ChevronDownIcon, ChevronRightIcon, TriangleAlertIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CircleCheckIcon,
+  TriangleAlertIcon,
+} from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
@@ -20,18 +25,21 @@ import {
   providerUpdatePresentationAttempt,
   type ProviderUpdateAttempt,
 } from "./providerUpdateController";
+import {
+  createProviderUpdateObservation,
+  isProviderUpdateIssueDismissed,
+  type ProviderUpdateIssue,
+} from "./providerUpdateObservation";
 import { useJonesProviderUpdates } from "./useProviderUpdates";
 
 const providerUpdateDismissalsSchema = Schema.Struct({ keys: Schema.Array(Schema.String) });
-
-type ProviderUpdateGroups = ReturnType<typeof useJonesProviderUpdates>["groups"];
-
-function hasRunningUpdates(groups: ProviderUpdateGroups) {
-  return groups.some(
-    (group) =>
-      group.attempt?.phase === "running" ||
-      (group.connected && group.providers.some(isProviderUpdateActive)),
-  );
+const PROVIDER_UPDATE_SUCCESS_MS = 3_000;
+type NoticePhase = "available" | "installing" | "attention" | "success";
+interface ActiveNotice {
+  readonly key: string;
+  readonly id: string;
+  readonly phase: NoticePhase;
+  readonly expanded: boolean;
 }
 
 function hasRestartInstructions(attempt: ProviderUpdateAttempt) {
@@ -41,7 +49,13 @@ function hasRestartInstructions(attempt: ProviderUpdateAttempt) {
   });
 }
 
-export function ProviderUpdateEnvironmentRows() {
+export function ProviderUpdateEnvironmentRows({
+  phase,
+  issues = [],
+}: {
+  phase?: "available" | "installing" | "attention";
+  issues?: readonly ProviderUpdateIssue[];
+} = {}) {
   const updates = useJonesProviderUpdates();
   const detailsId = useId();
   const [collapsedEnvironments, setCollapsedEnvironments] = useState<ReadonlySet<EnvironmentId>>(
@@ -50,22 +64,42 @@ export function ProviderUpdateEnvironmentRows() {
   return (
     <div className="flex flex-col gap-3">
       {updates.groups.map((group) => {
-        const attempt = providerUpdatePresentationAttempt(group.attempt, group.allCandidates);
-        const pending = attempt?.phase === "running";
-        const hasManualCandidates = group.allCandidates.some(
+        const attempt =
+          phase === "available"
+            ? undefined
+            : providerUpdatePresentationAttempt(group.attempt, group.allCandidates);
+        const activeProviders = group.connected
+          ? group.providers.filter(isProviderUpdateActive)
+          : [];
+        const pending = attempt?.phase === "running" || activeProviders.length > 0;
+        const groupIssues = issues.filter((issue) => issue.environmentId === group.environmentId);
+        const candidates = phase === "available" ? group.availableCandidates : group.allCandidates;
+        if (phase === "available" && candidates.length === 0) return null;
+        if (phase === "installing" && !pending && !attempt) return null;
+        if (phase === "attention" && groupIssues.length === 0) return null;
+        const hasManualCandidates = candidates.some(
           (candidate) => !candidate.versionAdvisory.canUpdate,
         );
+        const canUpdate = candidates.some((target) => target.versionAdvisory.canUpdate);
         const reason = !group.connected
           ? "Connect this environment before updating providers."
           : !group.canManage
             ? "This connection cannot manage provider accounts."
-            : group.candidates.length === 0 && hasManualCandidates
+            : !canUpdate && hasManualCandidates
               ? "Review provider settings for manual update instructions."
               : null;
-        const disabledReason =
-          reason ?? (group.candidates.length === 0 ? "No provider updates available." : null);
-        const retry = attempt && attempt.phase !== "running" && attempt.phase !== "succeeded";
-        const targets = attempt?.machine.candidates ?? group.allCandidates;
+        const disabledReason = reason ?? (!canUpdate ? "No provider updates available." : null);
+        const retry =
+          groupIssues.length > 0 ||
+          (attempt && attempt.phase !== "running" && attempt.phase !== "succeeded");
+        const targets = [
+          ...new Map(
+            [
+              ...(attempt?.machine.candidates ?? (pending ? activeProviders : candidates)),
+              ...groupIssues.map((issue) => issue.provider),
+            ].map((target) => [target.instanceId, target]),
+          ).values(),
+        ];
         const expanded = !collapsedEnvironments.has(group.environmentId);
         const environmentDetailsId = `${detailsId}-${group.environmentId}`;
         return (
@@ -126,13 +160,17 @@ export function ProviderUpdateEnvironmentRows() {
             </div>
             {!expanded ? (
               <p role="status" className="text-xs text-muted-foreground">
-                {pending
-                  ? `${attempt.runs.length}/${targets.length} provider updates finished`
-                  : attempt?.phase === "succeeded" && !hasRestartInstructions(attempt)
-                    ? "Providers updated"
-                    : attempt
-                      ? "Update needs attention"
-                      : `${targets.length} provider ${targets.length === 1 ? "update" : "updates"} available`}
+                {pending && attempt ? (
+                  `${attempt.runs.length}/${targets.length} provider updates finished`
+                ) : attempt?.phase === "succeeded" && !hasRestartInstructions(attempt) ? (
+                  "Providers updated"
+                ) : attempt || groupIssues.length > 0 ? (
+                  "Update needs attention"
+                ) : pending ? (
+                  <T>Installing provider updates</T>
+                ) : (
+                  `${targets.length} provider ${targets.length === 1 ? "update" : "updates"} available`
+                )}
               </p>
             ) : null}
             <div id={environmentDetailsId} hidden={!expanded} className="space-y-1">
@@ -157,26 +195,50 @@ export function ProviderUpdateEnvironmentRows() {
                 {targets.map((target) => {
                   const run = attempt?.runs.find((entry) => entry.instanceId === target.instanceId);
                   const outcome = run ? getProviderUpdateRunOutcome(run) : null;
+                  const issue = groupIssues.find(
+                    (entry) => entry.provider.instanceId === target.instanceId,
+                  );
+                  const active = activeProviders.find(
+                    (provider) => provider.instanceId === target.instanceId,
+                  )?.updateState;
                   return (
                     <li key={target.instanceId}>
-                      {PROVIDER_DISPLAY_NAMES[target.driver] ?? target.driver} · {target.instanceId}
-                      {outcome
-                        ? ` · ${outcome.status === "unchanged" ? "update could not be verified" : outcome.status}`
-                        : pending
-                          ? " · updating"
-                          : ""}
-                      {outcome?.status === "updated" && outcome.message ? (
+                      <span>
+                        {PROVIDER_DISPLAY_NAMES[target.driver] ?? target.driver} ·{" "}
+                        {target.instanceId}
+                        {outcome ? (
+                          ` · ${outcome.status === "unchanged" ? "update could not be verified" : outcome.status}`
+                        ) : issue ? (
+                          ` · ${issue.kind === "restart" ? "restart required" : issue.kind}`
+                        ) : active?.status === "queued" ? (
+                          <>
+                            {" "}
+                            · <T>queued</T>
+                          </>
+                        ) : pending ? (
+                          " · updating"
+                        ) : (
+                          ""
+                        )}
+                      </span>
+                      {issue ? (
+                        <p
+                          className={issue.kind === "failed" ? "text-destructive" : "text-warning"}
+                        >
+                          {issue.message}
+                        </p>
+                      ) : null}
+                      {!issue && outcome?.status === "updated" && outcome.message ? (
                         <p className="text-warning">{outcome.message}</p>
+                      ) : null}
+                      {active?.message ? (
+                        <p className="text-muted-foreground">{active.message}</p>
                       ) : null}
                     </li>
                   );
                 })}
               </ul>
-              {group.allCandidates.some(
-                (candidate) =>
-                  !candidate.versionAdvisory.canUpdate ||
-                  candidate.versionAdvisory.updateCommand === null,
-              ) ? (
+              {hasManualCandidates ? (
                 <p className="text-xs text-muted-foreground">
                   Update manually with the app or tool that installed this provider. Review provider
                   settings for details.
@@ -186,23 +248,51 @@ export function ProviderUpdateEnvironmentRows() {
           </section>
         );
       })}
+      {issues
+        .filter(
+          (issue) => !updates.groups.some((group) => group.environmentId === issue.environmentId),
+        )
+        .map((issue) => (
+          <div key={issue.key}>
+            <p>
+              {issue.label} ·{" "}
+              {PROVIDER_DISPLAY_NAMES[issue.provider.driver] ?? issue.provider.driver} ·{" "}
+              {issue.provider.instanceId}
+            </p>
+            <p className="text-warning">{issue.message}</p>
+          </div>
+        ))}
     </div>
   );
 }
 
-function ProviderUpdateToastBody() {
+function ProviderUpdateToastBody({
+  phase,
+  initiallyExpanded,
+  issues,
+}: {
+  phase: "available" | "installing" | "attention";
+  initiallyExpanded: boolean;
+  issues: readonly ProviderUpdateIssue[];
+}) {
   const updates = useJonesProviderUpdates();
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(initiallyExpanded);
   const [submitting, setSubmitting] = useState(false);
   const inFlight = useRef(false);
   const detailsId = useId();
-  const pending = submitting || hasRunningUpdates(updates.groups);
-  const canUpdate = updates.machines.length > 0 && updates.canManage;
+  const pending = submitting || phase === "installing";
+  const canUpdate = updates.machines.some((machine) =>
+    updates.groups.some(
+      (group) =>
+        group.environmentId === machine.environmentId &&
+        group.availableCandidates.some((provider) => provider.versionAdvisory.canUpdate),
+    ),
+  );
   const updateAll = async () => {
     if (inFlight.current || pending || !canUpdate) return;
     inFlight.current = true;
     setSubmitting(true);
-    await settlePromise(() => updates.updateAll({ quiet: true }));
+    await settlePromise(() => updates.updateAll({ availableOnly: true }));
     inFlight.current = false;
     setSubmitting(false);
   };
@@ -241,14 +331,18 @@ function ProviderUpdateToastBody() {
           render={<div />}
           className="min-w-0 pt-0.5 pr-5 select-text wrap-break-word text-muted-foreground"
           data-slot="toast-description"
-        />
+        >
+          <ProviderUpdateEnvironmentRows phase={phase} issues={issues} />
+        </Toast.Description>
         <div className="mt-2 flex items-center justify-between gap-2">
           <Toast.Action render={<Button size="xs" variant="outline" />} data-slot="toast-action">
             Settings
           </Toast.Action>
-          <Button size="xs" disabled={pending || !canUpdate} onClick={() => void updateAll()}>
-            {pending ? "Updating…" : "Update All"}
-          </Button>
+          {phase !== "attention" ? (
+            <Button size="xs" disabled={pending || !canUpdate} onClick={() => void updateAll()}>
+              {pending ? "Updating…" : "Update All"}
+            </Button>
+          ) : null}
         </div>
       </div>
     </div>
@@ -273,16 +367,20 @@ export function ProviderUpdateNotice() {
     const timer = setTimeout(() => setSettleGrace({ settling: true, elapsed: true }), 30_000);
     return () => clearTimeout(timer);
   }, [isAnySettling]);
-  const primaryOnly = groups.filter((group) => group.allCandidates.length > 0);
+  const primaryOnly = groups.filter((group) => group.availableCandidates.length > 0);
   const legacyPrimaryKey =
     primaryOnly.length === 1 && primaryOnly[0]!.isPrimary
-      ? providerUpdateNotificationKey(primaryOnly[0]!.allCandidates)
+      ? providerUpdateNotificationKey(primaryOnly[0]!.availableCandidates)
       : null;
-  const active = useRef<{ key: string; id: string } | null>(null);
+  const [observe] = useState(createProviderUpdateObservation);
+  const active = useRef<ActiveNotice | null>(null);
+  const dismissSuccess = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const [expiredSuccess, setExpiredSuccess] = useState<ActiveNotice | null>(null);
   const navigate = useNavigate();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close the imperative update toast when its mounted notice owner retires.
   useEffect(
     () => () => {
+      clearTimeout(dismissSuccess.current);
       if (active.current) toastManager.close(active.current.id);
       active.current = null;
     },
@@ -290,34 +388,80 @@ export function ProviderUpdateNotice() {
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize the imperative toast manager with committed update groups and dismissal preferences.
   useEffect(() => {
-    if (isAnySettling && !settleGraceElapsed) return;
-    const running = hasRunningUpdates(groups);
-    if (
-      !running &&
-      groups.length > 0 &&
-      groups.every((group) => {
-        const attempt = providerUpdatePresentationAttempt(group.attempt, group.allCandidates);
-        return attempt?.phase === "succeeded" && !hasRestartInstructions(attempt);
-      })
-    ) {
-      if (active.current) toastManager.close(active.current.id);
+    const { activeCount, completed, issues } = observe(groups);
+    const visibleIssues = issues.filter(
+      (issue) => !isProviderUpdateIssueDismissed(issue, dismissed.keys),
+    );
+    if (active.current !== null && active.current === expiredSuccess) {
+      toastManager.close(active.current.id);
+      active.current = null;
+    }
+    const existing = active.current;
+    const available =
+      noticeKey &&
+      (!isAnySettling || settleGraceElapsed) &&
+      !dismissed.keys.includes(noticeKey) &&
+      (legacyPrimaryKey === null || !dismissed.keys.includes(legacyPrimaryKey));
+    if (existing?.phase === "success" && activeCount === 0) return;
+    const phase: NoticePhase | null =
+      activeCount > 0
+        ? "installing"
+        : completed > 0
+          ? "success"
+          : visibleIssues.length > 0
+            ? "attention"
+            : available
+              ? "available"
+              : null;
+    if (phase === null) {
+      if (existing) toastManager.close(existing.id);
       active.current = null;
       return;
     }
-    if (
-      !noticeKey ||
-      dismissed.keys.includes(noticeKey) ||
-      (legacyPrimaryKey !== null && dismissed.keys.includes(legacyPrimaryKey)) ||
-      active.current?.key === noticeKey
-    )
-      return;
-    if (active.current && running) return;
-    const key = noticeKey;
+    const key = JSON.stringify([
+      phase,
+      activeCount,
+      completed,
+      noticeKey,
+      visibleIssues.map((issue) => issue.key),
+    ]);
+    if (existing?.key === key) return;
+    clearTimeout(dismissSuccess.current);
+    const expanded =
+      phase === "installing"
+        ? existing?.phase === "installing"
+          ? existing.expanded
+          : existing?.phase === "available"
+        : true;
+    const dismissKeys =
+      phase === "attention"
+        ? visibleIssues.map((issue) => issue.key)
+        : phase === "available"
+          ? [noticeKey]
+          : [];
+    const title =
+      phase === "installing"
+        ? activeCount === 1
+          ? "Installing provider update…"
+          : "Installing provider updates…"
+        : phase === "success"
+          ? completed === 1
+            ? "Provider installed successfully"
+            : "Providers installed successfully"
+          : phase === "attention"
+            ? "Provider updates need attention"
+            : "Provider updates available";
     const options = stackedThreadToast({
-      type: "warning",
-      title: "Provider updates available",
+      type:
+        phase === "success"
+          ? "success"
+          : phase === "installing"
+            ? "loading"
+            : phase === "attention" && visibleIssues.some((issue) => issue.kind === "failed")
+              ? "error"
+              : "warning",
+      title,
       timeout: 0,
-      description: <ProviderUpdateEnvironmentRows />,
       actionProps: {
         children: "Settings",
         onClick: () => {
@@ -325,20 +469,43 @@ export function ProviderUpdateNotice() {
         },
       },
       data: {
-        bodyContent: <ProviderUpdateToastBody />,
+        bodyContent:
+          phase === "success" ? undefined : (
+            <ProviderUpdateToastBody
+              key={phase === "attention" ? JSON.stringify(dismissKeys) : "update"}
+              phase={phase}
+              initiallyExpanded={expanded}
+              issues={visibleIssues}
+            />
+          ),
+        leadingIcon:
+          phase === "success" ? (
+            <CircleCheckIcon className="size-4 text-success" aria-hidden />
+          ) : undefined,
+        explicitDismissOnly: phase !== "success",
         hideCopyButton: true,
         onClose: () => {
-          setDismissed((previous) => ({
-            keys: [...previous.keys.filter((entry) => entry !== key), key],
-          }));
-          if (active.current?.id === id) active.current = null;
+          clearTimeout(dismissSuccess.current);
+          active.current = null;
+          if (dismissKeys.length > 0) {
+            setDismissed((previous) => ({
+              keys: [...new Set([...previous.keys, ...dismissKeys])],
+            }));
+          }
         },
       },
     });
-    const existing = active.current;
-    const id = existing?.id ?? toastManager.add(options);
-    if (existing) toastManager.update(id, options);
-    active.current = { key, id };
+    const payload = phase === "success" ? { ...options, actionProps: undefined } : options;
+    const id = existing?.id ?? toastManager.add(payload);
+    if (existing) toastManager.update(id, payload);
+    const next = { key, id, phase, expanded };
+    active.current = next;
+    if (phase === "success") {
+      dismissSuccess.current = setTimeout(
+        () => setExpiredSuccess(next),
+        PROVIDER_UPDATE_SUCCESS_MS,
+      );
+    }
   }, [
     noticeKey,
     dismissed,
@@ -348,6 +515,8 @@ export function ProviderUpdateNotice() {
     isAnySettling,
     settleGraceElapsed,
     legacyPrimaryKey,
+    observe,
+    expiredSuccess,
   ]);
   return null;
 }

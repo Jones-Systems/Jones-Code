@@ -21,8 +21,10 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { HttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Option from "effect/Option";
 import * as NodeUtil from "node:util";
 
+import { UpdateAdmissionFence } from "../jones/updates/UpdateAdmissionFence.ts";
 import { resolveProviderUpdateVerification } from "../jones/provider/providerUpdateVerification.ts";
 import * as ModelManifest from "./ModelManifest.ts";
 import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
@@ -39,6 +41,7 @@ import {
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import type { ProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
 import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStreamText";
+import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
 const isServerProviderUpdateError = Schema.is(ServerProviderUpdateError);
 
 const UPDATE_OUTPUT_MAX_BYTES = 10_000;
@@ -226,7 +229,7 @@ function updateLockKey(capabilities: ProviderMaintenanceCapabilities): string | 
   return capabilities.update?.lockKey ?? capabilities.managedUpdate?.lockKey ?? null;
 }
 
-function installationTargetKey(
+export function installationTargetKey(
   provider: ProviderDriverKind,
   capabilities: ProviderMaintenanceCapabilities,
 ): string | null {
@@ -319,6 +322,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
   const httpClient = yield* HttpClient.HttpClient;
   const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
   const serviceScope = yield* Effect.scope;
+  const admission = yield* Effect.serviceOption(UpdateAdmissionFence);
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const runMaintenanceCommand = (
     update: ProviderMaintenanceCommandAction,
@@ -441,6 +445,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         ? defaultInstanceIdForDriver(provider)
         : (target.instanceId ?? defaultInstanceIdForDriver(provider));
     const targetVersion = typeof target === "string" ? undefined : target.targetVersion;
+    const updateId = yield* randomUuidV4;
     const capabilities = yield* providerRegistry.getProviderMaintenanceCapabilitiesForInstance(
       instanceId,
       provider,
@@ -472,7 +477,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
           providerRegistry.setProviderMaintenanceActionState({
             instanceIds,
             action: "update",
-            state,
+            state: state === null ? null : { ...state, updateId },
             targetVersion,
           }),
         ),
@@ -729,7 +734,17 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         targetKey,
         lockKey,
         onQueued: setQueuedState,
-        run: runProviderUpdate(),
+        run: Option.isNone(admission)
+          ? runProviderUpdate()
+          : admission.value.providerUpdateUse.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ServerProviderUpdateError({ provider, reason: cause.message, cause }),
+              ),
+              Effect.tapError(() => setUpdateState(null)),
+              Effect.andThen(runProviderUpdate()),
+              Effect.scoped,
+            ),
       })
       .pipe(
         // Server shutdown interrupts the update; a "running" state would spin until restart.
@@ -755,6 +770,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
           ? new ServerProviderUpdateError({
               provider,
               reason: error.reason,
+              cause: error.cause,
             })
           : error,
       ),
