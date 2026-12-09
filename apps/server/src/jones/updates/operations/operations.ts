@@ -955,6 +955,7 @@ export function createTargetOperations(options: {
         lifecycleHolds.delete(jobId);
         updater.releaseHeldJob(jobId);
         preparation.requestSweep?.();
+        void preparation.sweepIfNeeded?.().catch(() => undefined);
         return { recoveredCleanup };
       }),
     reconcile,

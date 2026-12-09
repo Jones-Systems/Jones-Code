@@ -1,27 +1,32 @@
 import type { PreparationSweep } from "./protocol.ts";
 
-/** A cleanup transition buys one pass and at most two retries, driven by the service ticks. */
+/** Coalesces cleanup demand and allows at most two retries per pass request. */
 export function preparationCleanupDemand(sweep: () => Promise<PreparationSweep>) {
-  let demanded = true; // One startup pass, even when there is no operation ledger.
+  let demand: "startup" | "requested" | undefined = "startup";
   let retries = 2;
   let pending: Promise<void> | undefined;
   const request = () => {
-    demanded = true;
+    demand = "requested";
     retries = 2;
   };
-  const flush = (): Promise<void> => {
-    if (pending !== undefined) return pending;
-    if (!demanded) return Promise.resolve();
-    demanded = false;
+  const flush = (mode: "maintenance" | "before-stage" = "maintenance"): Promise<void> => {
+    // Startup-only demand belongs to maintenance. A requested pass must enter the FIFO before
+    // the stage, even if an earlier sweep may already have taken its storage snapshot.
+    const shouldSchedule =
+      mode === "before-stage"
+        ? demand === "requested"
+        : demand !== undefined && pending === undefined;
+    if (!shouldSchedule) return pending ?? Promise.resolve();
+    demand = undefined;
     const retry = () => {
-      // New demand has its own retry allowance and must survive this pass.
-      if (!demanded && retries > 0) {
+      // A newer request or scheduled pass owns its own retry allowance.
+      if (pending === pass && demand === undefined && retries > 0) {
         retries -= 1;
-        demanded = true;
+        demand = "requested";
       }
     };
-    pending = Promise.resolve()
-      .then(sweep)
+    // Invoke the scheduler synchronously, including when maintenance initiates the pass.
+    const pass = Promise.try(sweep)
       .then(
         (result) => {
           if (result.failed > 0) retry();
@@ -33,9 +38,10 @@ export function preparationCleanupDemand(sweep: () => Promise<PreparationSweep>)
         },
       )
       .finally(() => {
-        pending = undefined;
+        if (pending === pass) pending = undefined;
       });
-    return pending;
+    pending = pass;
+    return pass;
   };
   return { request, flush };
 }

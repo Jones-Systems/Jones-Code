@@ -83,6 +83,8 @@ async function make(base: string, attachmentState: HeldPreparationCleanup["attac
     authorize();
     return true;
   });
+  const requestSweep = vi.fn(() => {});
+  const sweepIfNeeded = vi.fn(async () => {});
   vi.mocked(inspectHeldPreparationCleanup).mockImplementation(async (key, receipt) => {
     expect(key).toBe(base);
     expect(receipt).toEqual(held);
@@ -98,6 +100,8 @@ async function make(base: string, attachmentState: HeldPreparationCleanup["attac
       run: unexpected,
       inspect: () => "unknown",
       sweep: unexpected,
+      requestSweep,
+      sweepIfNeeded,
     },
     refreshPolicy: unexpected,
     install: unexpected,
@@ -136,6 +140,8 @@ async function make(base: string, attachmentState: HeldPreparationCleanup["attac
     download,
     stop,
     install,
+    requestSweep,
+    sweepIfNeeded,
   };
 }
 
@@ -175,6 +181,25 @@ describe("server cleanup review ownership", () => {
         expect(f.updater.admissionHeld()).toBe(false);
       }, attachmentState),
   );
+
+  it("releases the hold and replies while the requested sweep is still pending", async () =>
+    fixture(async (f) => {
+      const review = await f.inspect();
+      const sweep = Promise.withResolvers<void>();
+      f.sweepIfNeeded.mockImplementation(() => sweep.promise);
+      try {
+        expect(await f.operations.recoverCleanup(review)).toMatchObject({
+          recoveredCleanup: { code: "cleanup-recovered" },
+        });
+        expect(f.updater.admissionHeld()).toBe(false);
+        expect(f.requestSweep).toHaveBeenCalledTimes(1);
+        expect(f.sweepIfNeeded).toHaveBeenCalledExactlyOnceWith();
+        expect(f.requestSweep).toHaveBeenCalledBefore(f.sweepIfNeeded);
+      } finally {
+        sweep.reject(new Error("Synthetic background sweep failure."));
+        await sweep.promise.catch(() => undefined);
+      }
+    }));
 
   it("supersedes A with B, applies B once despite a lost caller reply and concurrent duplicate, and reads back the same stopped receipt", async () =>
     fixture(async (f) => {
@@ -233,6 +258,8 @@ describe("server cleanup review ownership", () => {
       expect(f.apply).toHaveBeenCalledTimes(1);
       expect(await f.ledger.read(review.operationId)).toEqual(f.held);
       expect(f.updater.admissionHeld()).toBe(true);
+      expect(f.requestSweep).not.toHaveBeenCalled();
+      expect(f.sweepIfNeeded).not.toHaveBeenCalled();
       for (const dispatch of [f.unexpected, f.download, f.stop, f.install])
         expect(dispatch).not.toHaveBeenCalled();
     }));

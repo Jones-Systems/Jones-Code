@@ -22572,7 +22572,7 @@
   "59de293ba96d36bc": "The old setup is void. The device will never apply it.",
   "7cbba02bca75c639": "The host confirmed that a later setup replaced the old one.",
   "df9f3ea8691cfdb2": "Inspection could not confirm cleanup. The update remains on hold.",
-  "cddbe1fc9cd2b120": "Inspection confirmed the prior disk image is absent. The update remains on hold.",
+  "94c5a6bac0782c5c": "Kontrollen bekräftade att den tidigare skivavbilden saknas. Klicka på ”Recover cleanup” för att häva spärren.",
   "33794808da8269c4": "The leftover disk image is still attached but unmounted. Click Recover cleanup to eject it and release the hold.",
   "cf2d9feee6d02903": "The leftover disk image is still mounted at its private staging path. Click Recover cleanup to unmount and eject it and release the hold.",
   "20c611a240a9e78c": "Inspection found that cleanup can proceed. Recover cleanup may eject an unmounted disk image before releasing the hold.",

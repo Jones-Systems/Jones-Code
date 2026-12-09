@@ -36,6 +36,40 @@ it("coalesces demand, shares an in-flight pass and preserves a later transition"
   expect(sweep).toHaveBeenCalledTimes(2);
 });
 
+it("schedules newer demand synchronously before staging even during an earlier pass", async () => {
+  const first = Promise.withResolvers<typeof retained>();
+  const second = Promise.withResolvers<typeof retained>();
+  const sweep = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const cleanup = preparationCleanupDemand(sweep);
+  const startup = cleanup.flush();
+  cleanup.request();
+  expect(cleanup.flush()).toBe(startup);
+
+  const preStage = cleanup.flush("before-stage");
+  expect(sweep).toHaveBeenCalledTimes(2);
+  first.resolve({ ...retained, failed: 1 });
+  await startup;
+  expect(cleanup.flush()).toBe(preStage);
+  expect(cleanup.flush("before-stage")).toBe(preStage);
+  second.resolve(retained);
+  await preStage;
+  await cleanup.flush();
+  expect(sweep).toHaveBeenCalledTimes(2);
+});
+
+it("leaves startup-only demand to maintenance but admits its retry before staging", async () => {
+  const sweep = vi.fn(async () => retained).mockRejectedValueOnce(new Error("Synthetic failure."));
+  const cleanup = preparationCleanupDemand(sweep);
+  await cleanup.flush("before-stage");
+  expect(sweep).not.toHaveBeenCalled();
+  await expect(cleanup.flush()).rejects.toThrow("Synthetic failure.");
+  const retry = cleanup.flush("before-stage");
+  expect(sweep).toHaveBeenCalledTimes(2);
+  await retry;
+  await cleanup.flush("before-stage");
+  expect(sweep).toHaveBeenCalledTimes(2);
+});
+
 it.each(["result", "throw"])("bounds failed %s retries until a new transition", async (failure) => {
   const sweep = vi.fn(async () => {
     if (failure === "throw") throw new Error("Synthetic sweep failure.");

@@ -185,7 +185,7 @@ export interface PreparationSupervisor {
   readonly inspect: (jobId: string) => PreparationJoin | "running" | "unknown";
   readonly reconcile?: (jobId: string) => Promise<PreparationJoin | "running" | "unknown">;
   readonly unreleasedJobs?: () => Promise<ReadonlyArray<string>>;
-  /** Mark a cleanup transition; the next maintenance pass consumes coalesced demand. */
+  /** Mark a cleanup transition for maintenance or the next stage admission. */
   readonly requestSweep?: () => void;
   readonly sweepIfNeeded?: () => Promise<void>;
 
@@ -556,9 +556,14 @@ export function makePreparationSupervisor(options: {
     const { jobId, signal } = runOptions;
     if (!isPreparationJobId(jobId) || joins.has(jobId))
       throw new Error("Preparation job ID is invalid or already used.");
+    if (job.kind === "stage" && !signal?.aborted)
+      void cleanup.flush("before-stage").catch(() => undefined);
     const observed: { exit?: PreparationWorkerExit; spawning?: boolean; release?: string } = {};
     joins.set(jobId, "running");
-    const queued = enqueue(() => runOnce(job, runOptions, observed));
+    const queued = enqueue(async () => {
+      signal?.throwIfAborted();
+      return runOnce(job, runOptions, observed);
+    });
     // Observe the underlying worker, not the caller's abortable outcome. A sweep never
     // schedules itself, and successful stage settlement can also leave cache scratch.
     if (job.kind !== "sweep")
@@ -618,17 +623,17 @@ export function makePreparationSupervisor(options: {
     return { outcome, settled };
   };
   let sweeping: Promise<PreparationOutcomeFor<"sweep">> | undefined;
-  const sweep = () => {
-    if (sweeping !== undefined) return sweeping;
-    sweeping = start(
+  const enqueueSweep = () => {
+    const pass = start(
       { kind: "sweep", cacheRoot: options.cacheRoot },
       { jobId: NodeCrypto.randomUUID() },
     ).outcome.finally(() => {
-      sweeping = undefined;
+      if (sweeping === pass) sweeping = undefined;
     });
-    return sweeping;
+    sweeping = pass;
+    return pass;
   };
-  const cleanup = preparationCleanupDemand(sweep);
+  const cleanup = preparationCleanupDemand(enqueueSweep);
   const reconcile: NonNullable<PreparationSupervisor["reconcile"]> = async (jobId) => {
     if (joins.get(jobId) === "running") return "running";
     try {
@@ -676,7 +681,7 @@ export function makePreparationSupervisor(options: {
     requestSweep: cleanup.request,
     sweepIfNeeded: cleanup.flush,
     run: (job, runOptions) => start(job, { ...runOptions, jobId: NodeCrypto.randomUUID() }).outcome,
-    sweep,
+    sweep: () => sweeping ?? enqueueSweep(),
   };
 }
 

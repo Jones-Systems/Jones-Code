@@ -2471,7 +2471,7 @@ function cleanupInspectionMessage(inspection: CleanupInspection, gt: ReturnType<
     return gt`Inspection could not confirm cleanup. The update remains on hold.`;
   switch (inspection.attachmentState) {
     case "absent":
-      return gt`Inspection confirmed the prior disk image is absent. The update remains on hold.`;
+      return gt`Inspection confirmed the prior disk image is absent. Click Recover cleanup to release the hold.`;
     case "attached":
       return gt`The leftover disk image is still attached but unmounted. Click Recover cleanup to eject it and release the hold.`;
     case "mounted":
