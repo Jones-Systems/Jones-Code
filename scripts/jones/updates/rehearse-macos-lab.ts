@@ -1192,7 +1192,12 @@ async function applyAndVerifySwap(
     swapped.appDigest === plan.candidate.appDigest,
     "The stable app is not the candidate bundle.",
   );
-  const previous = `${scenario.app}.jones-previous-${String(installedManifest.generation)}`;
+  const previous = NodePath.join(
+    NodePath.dirname(scenario.manifest),
+    "jones-rollbacks",
+    String(installedManifest.generation),
+    NodePath.basename(scenario.app),
+  );
   const rollback = await lab.driverJson<{ appDigest: string }>([
     "app-digest",
     lab.shared!.helper,

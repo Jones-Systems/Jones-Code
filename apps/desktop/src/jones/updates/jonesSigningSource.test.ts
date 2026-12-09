@@ -23,17 +23,23 @@ import tempfile
 from types import SimpleNamespace
 scenario = sys.argv[1]
 with tempfile.TemporaryDirectory(prefix='jones-signing-test-') as temporary:
-    root = pathlib.Path(temporary)
-    active, incoming, previous = (root / name for name in ('active.app', 'incoming.app', 'previous.app'))
+    root = pathlib.Path(temporary).resolve()
+    active, incoming = (root / name for name in ('active.app', 'incoming.app'))
+    manifest_path = root / 'runtime' / 'jones-active-install.json'
+    manifest_path.parent.mkdir(mode=0o700)
+    expected = {'appPath': str(active), 'generation': 'bootstrap', 'bundleIdentifier': PRODUCTION_BUNDLE_ID}
+    previous, _ = previous_bundle_paths(expected)
     rollback = scenario.startswith('rollback')
+    if rollback:
+        prepare_rollback_root(previous, active)
+        previous.parent.mkdir(mode=0o700)
     for app in ((active, previous) if rollback else (active, incoming)):
         (app / 'Contents').mkdir(parents=True)
         identifier = PRODUCTION_BUNDLE_ID
         if scenario == 'wrong-id' and app == incoming: identifier = 'com.other.app'
         if scenario == 'legacy-bootstrap' and app == active: identifier = 'com.t3tools.t3code'
         with open(app / 'Contents/Info.plist', 'wb') as stream: plistlib.dump({'CFBundleIdentifier': identifier}, stream)
-        (app / 'marker').write_text(app.name)
-    expected = {'appPath': str(active), 'bundleIdentifier': PRODUCTION_BUNDLE_ID}
+        (app / 'marker').write_text('previous.app' if app == previous else app.name)
     commands = []
     def command(argv, **kwargs):
         commands.append(argv)
