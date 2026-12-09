@@ -30,7 +30,10 @@ import {
 } from "../workstreams/workstreamReferenceDrop";
 import { ComposerLayoutActions } from "./ComposerLayout";
 import { ComposerWorkstreamStyleRow } from "./ComposerWorkstreamStyleRow";
-import { resetComposerWorkstreamStyle } from "./composerWorkstreamStyle";
+import {
+  resetComposerWorkstreamStyle,
+  setComposerWorkstreamStyle,
+} from "./composerWorkstreamStyle";
 import { NewThreadWorkstreamPicker, ThreadWorkstreamPicker } from "./NewThreadWorkstreamPicker";
 
 vi.mock("../../state/workstreamsPersonal", () => ({
@@ -640,7 +643,7 @@ it("blocks a drop when the thread becomes pending during a drag", async () => {
   expect(fixture.onDropWorkstream).not.toHaveBeenCalled();
 });
 
-it("switches from Pill to Plain live in Appearance and restores the default", async () => {
+it("switches from Plain to Pill live in Appearance and restores the default", async () => {
   using _style = { [Symbol.dispose]: resetComposerWorkstreamStyle };
   await using screen = await render(
     <>
@@ -651,27 +654,81 @@ it("switches from Pill to Plain live in Appearance and restores the default", as
   );
   const style = page.getByRole("combobox", { name: "Composer Workstream style" });
   const reset = page.getByRole("button", { name: "Reset Composer Workstream style to default" });
-  const pill = page.getByRole("button", { name: "Workstream for thread" }).element();
-  const background = () => getComputedStyle(pill).backgroundColor;
+  const button = page.getByRole("button", { name: "Workstream for thread" }).element();
+  const background = () => getComputedStyle(button).backgroundColor;
   const divider = () => screen.container.querySelector("[data-orientation=vertical]");
-  const restingPillColor = background();
-  await expect.element(style).toHaveTextContent("Pill (default)");
+  await expect.element(style).toHaveTextContent("Plain (default)");
   await expect.element(reset).not.toBeInTheDocument();
-  expect(restingPillColor).not.toBe("rgba(0, 0, 0, 0)");
-  expect(divider()).toBeNull();
-
-  await style.click();
-  await page.getByRole("option", { name: "Plain" }).click();
-  await expect.element(style).toHaveTextContent("Plain");
   expect(background()).toBe("rgba(0, 0, 0, 0)");
   expect(divider()).not.toBeNull();
-  expect(window.localStorage.getItem("jones.composer-workstream-style.v1")).toBe('"subtle"');
+
+  await style.click();
+  await page.getByRole("option", { name: "Pill" }).click();
+  await expect.element(style).toHaveTextContent("Pill");
+  expect(background()).not.toBe("rgba(0, 0, 0, 0)");
+  expect(divider()).toBeNull();
+  expect(window.localStorage.getItem("jones.composer-workstream-style.v1")).toBe('"pill"');
 
   await reset.click();
-  await expect.element(style).toHaveTextContent("Pill (default)");
-  expect(background()).toBe(restingPillColor);
-  expect(divider()).toBeNull();
+  await expect.element(style).toHaveTextContent("Plain (default)");
+  expect(background()).toBe("rgba(0, 0, 0, 0)");
+  expect(divider()).not.toBeNull();
   expect(window.localStorage.getItem("jones.composer-workstream-style.v1")).toBeNull();
+});
+
+it("highlights the plain inline control on hover and shares the footer drag outline in both styles", async () => {
+  using _style = { [Symbol.dispose]: resetComposerWorkstreamStyle };
+  using fixture = dragFixture({ inline: true });
+  await using screen = await render(
+    <>
+      {fixture.ui()}
+      <DraftPicker />
+    </>,
+    { router: false },
+  );
+  const target = dragTargets(screen.container);
+  const inline = page.getByRole("button", { name: "Workstream for thread" });
+  const footer = page.getByRole("button", { name: "Workstream for new thread" });
+  const footerTarget = footer.element().closest('[data-workstream-assign-drop-target="footer"]')!;
+  const inlineButtonStyle = getComputedStyle(inline.element());
+  const footerButtonStyle = getComputedStyle(footer.element());
+  const inlineTargetStyle = getComputedStyle(target.picker);
+  const footerTargetStyle = getComputedStyle(footerTarget);
+  const transparent = "rgba(0, 0, 0, 0)";
+
+  expect(inlineButtonStyle.backgroundColor).toBe(transparent);
+  expect(inlineTargetStyle.backgroundColor).toBe(transparent);
+  expect(inlineButtonStyle.boxShadow).toBe("none");
+  expect(inlineTargetStyle.boxShadow).toBe("none");
+
+  await footer.hover();
+  const hoverBackground = footerButtonStyle.backgroundColor;
+  expect(hoverBackground).not.toBe(transparent);
+  target.start();
+  expect(target.drag(footer.element(), "dragover")).toBe(false);
+  expect(footerTarget).toHaveAttribute("data-workstream-assign-over");
+  const dragBackground = footerTargetStyle.backgroundColor;
+  const dragRing = footerTargetStyle.boxShadow;
+  expect(dragBackground).not.toBe(transparent);
+  expect(dragRing).toContain("inset");
+  expect(footerButtonStyle.backgroundColor).toBe(transparent);
+  target.end();
+
+  await inline.hover();
+  expect(inlineButtonStyle.backgroundColor).toBe(hoverBackground);
+  expect(inlineButtonStyle.boxShadow).toBe("none");
+  expect(inlineTargetStyle.boxShadow).toBe("none");
+
+  for (const style of ["subtle", "pill"] as const) {
+    if (style === "pill") await act(() => setComposerWorkstreamStyle(style));
+    target.start();
+    expect(target.drag(inline.element(), "dragover")).toBe(false);
+    expect(target.assignOver()).toBe(true);
+    expect(inlineTargetStyle.backgroundColor).toBe(dragBackground);
+    expect(inlineTargetStyle.boxShadow).toBe(dragRing);
+    expect(inlineButtonStyle.backgroundColor).toBe(transparent);
+    target.end();
+  }
 });
 
 it.each([390, 1120])(

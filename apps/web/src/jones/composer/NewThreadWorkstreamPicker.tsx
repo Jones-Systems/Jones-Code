@@ -154,9 +154,9 @@ function WorkstreamPickerPill({
           <ComposerControl
             size={inlineStyle ? "sm" : "xs"}
             className={cn(
-              "in-data-[workstream-assign-over]:text-foreground",
+              "in-data-[workstream-assign-over]:text-foreground in-data-[workstream-assign-over]:bg-transparent!",
               inlineStyle &&
-                "h-7 gap-1.5 px-2 text-xs font-normal hover:bg-accent hover:text-foreground sm:text-xs [&_[data-composer-label]]:leading-none in-data-[workstream-assign-over]:bg-transparent!",
+                "h-7 gap-1.5 px-2 text-xs font-normal hover:bg-accent hover:text-foreground sm:text-xs [&_[data-composer-label]]:leading-none",
               inlineStyle === "pill" && "bg-accent/55 text-foreground/85",
               inlineStyle === "subtle" &&
                 (value === null
