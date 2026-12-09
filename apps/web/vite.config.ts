@@ -235,7 +235,7 @@ const devProxyTarget = resolveDevProxyTarget(
 function devCompressionPlugin(): Plugin {
   return {
     name: "t3code:dev-compression",
-    apply: "serve",
+    apply: (_config, env) => env.command === "serve" && env.mode !== "test",
     configureServer(server) {
       server.middlewares.use(
         compression({
@@ -405,6 +405,11 @@ const configuredAllowedHosts = (process.env.T3CODE_DEV_ALLOWED_HOSTS ?? "")
 const allowedHosts = [".ts.net", ...configuredAllowedHosts];
 
 export default defineConfig(({ command, mode }) => {
+  if (mode === "test") {
+    // Each unit test file runs in a fresh fork that recompiles Vitest and its node_modules
+    // imports. Forks inherit this, so later ones reuse V8 code compiled by earlier ones.
+    process.env.NODE_COMPILE_CACHE ??= `${import.meta.dirname}/node_modules/.cache/node-compile-cache`;
+  }
   // `vp dev` and `--built` dev pair this client with a server run from source, which reports the
   // manifest version. Only a production build is paired with a packed server.
   const configuredAppVersion =
@@ -505,9 +510,8 @@ export default defineConfig(({ command, mode }) => {
       allowedHosts,
       // Warm the module graph before first request to avoid serial import transforms over tailnet.
       // Bundled dev ignores this; warmBundledDevPlugin handles it there.
-      warmup: {
-        clientFiles: ["./src/main.tsx"],
-      },
+      // Tests import only the modules they exercise; warming the whole app graph there is waste.
+      ...(mode === "test" ? {} : { warmup: { clientFiles: ["./src/main.tsx"] } }),
       watch: { exclude: rolldownWatchExclude },
       // Tests render against an in-process fake environment; a session's T3CODE_PORT would route them to a live server.
       ...(devProxyTarget && mode !== "test"
@@ -540,7 +544,7 @@ export default defineConfig(({ command, mode }) => {
     },
     // Tailwind needs devSourcemap to avoid Rolldown SOURCEMAP_BROKEN on sourcemapped builds.
     css: {
-      devSourcemap: buildSourcemap !== false,
+      devSourcemap: buildSourcemap !== false && mode !== "test",
     },
     build: {
       outDir: "dist",
