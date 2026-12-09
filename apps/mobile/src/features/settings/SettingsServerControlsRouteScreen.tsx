@@ -560,6 +560,26 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   />
                   <View className="border-t border-border-subtle">
                     <SettingsSwitchRow
+                      icon="arrow.down.circle"
+                      label={gt`Automatically install provider updates`}
+                      subtitle={managedSubtitle(
+                        "autoUpdateProviders",
+                        gt`Install supported updates in the background. Requires provider update checks and a compatible server.`,
+                      )}
+                      value={uniform("autoUpdateProviders")}
+                      disabled={
+                        disabledFor("autoUpdateProviders") ||
+                        targets.some(
+                          (target) =>
+                            target.environment.serverConfig.environment.capabilities
+                              .providerAutoUpdate !== true,
+                        )
+                      }
+                      onValueChange={(value) => write({ autoUpdateProviders: value })}
+                    />
+                  </View>
+                  <View className="border-t border-border-subtle">
+                    <SettingsSwitchRow
                       icon="arrow.uturn.forward"
                       label={gt`Continue after restart`}
                       subtitle={managedSubtitle(

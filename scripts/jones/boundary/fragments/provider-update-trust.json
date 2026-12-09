@@ -13,7 +13,10 @@
     "apps/web/src/jones/updates/ProviderUpdateNotice.tsx",
     "apps/web/src/jones/updates/providerUpdateController.test.ts",
     "apps/web/src/jones/updates/providerUpdateController.ts",
-    "apps/web/src/jones/updates/useProviderUpdates.tsx"
+    "apps/web/src/jones/updates/useProviderUpdates.tsx",
+    "apps/server/src/jones/provider/providerAutoUpdater.test.ts",
+    "apps/server/src/jones/provider/providerAutoUpdater.ts",
+    "apps/web/src/jones/updates/providerUpdateObservation.ts"
   ],
   "hookPaths": [
     "packages/provider-core/src/server/maintenanceResolver.ts",
@@ -54,6 +57,22 @@
     {
       "from": "apps/web/src/routes/__root.tsx",
       "to": "apps/web/src/jones/updates/ProviderUpdateNotice.tsx"
+    },
+    {
+      "from": "apps/server/src/provider/providerMaintenanceRunner.ts",
+      "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
+    },
+    {
+      "from": "apps/server/src/provider/providerMaintenanceRunner.test.ts",
+      "to": "apps/server/src/jones/updates/UpdateAdmissionFence.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/provider/providerAutoUpdater.ts"
+    },
+    {
+      "from": "packages/contracts/src/settings.ts",
+      "to": "packages/contracts/src/jones/providerAutoUpdate.ts"
     }
   ]
 }

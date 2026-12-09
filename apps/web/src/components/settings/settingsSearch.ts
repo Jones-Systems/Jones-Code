@@ -995,6 +995,13 @@ const SETTINGS_SEARCH_ITEMS = [
     scope: "environment-defaults",
   },
   {
+    id: "provider-auto-update",
+    title: msg("Automatically install provider updates"),
+    to: "/settings/maintenance",
+    searchTerms: [msg("background silent automatic provider cli installs")],
+    scope: "environment-defaults",
+  },
+  {
     id: "continue-threads-after-server-update",
     title: msg("Continue threads after restarts"),
     to: "/settings/maintenance",

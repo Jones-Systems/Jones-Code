@@ -142,6 +142,23 @@ describe("scoped settings targets", () => {
 });
 
 describe("scoped settings writes", () => {
+  it("writes automatic provider updates only to servers advertising support", () => {
+    const capable = {
+      ...server,
+      serverConfig: {
+        settings: DEFAULT_SERVER_SETTINGS,
+        environment: { capabilities: { providerAutoUpdate: true } },
+      },
+    };
+    const plan = planScopedSettingsPatch(all, [laptop, capable], {
+      enableProviderUpdateChecks: false,
+      autoUpdateProviders: false,
+    });
+    expect(plan.serverWrites.map((write) => [write.environmentId, write.patch])).toEqual([
+      [laptop.environmentId, { enableProviderUpdateChecks: false }],
+      [capable.environmentId, { enableProviderUpdateChecks: false, autoUpdateProviders: false }],
+    ]);
+  });
   it("edits the effective machine policy without changing other machines' rules", () => {
     const custom = environment("Laptop", {
       settings: {

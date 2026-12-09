@@ -647,7 +647,15 @@ export function ServerSettingsScreen() {
         title={title}
         description={lockedReason ?? envOnlyNote}
         value={uniform(key)}
-        disabled={disabledFor(key)}
+        disabled={
+          disabledFor(key) ||
+          (key === "autoUpdateProviders" &&
+            displayTargets.some(
+              (target) =>
+                target.environment.serverConfig.environment.capabilities.providerAutoUpdate !==
+                true,
+            ))
+        }
         onChange={(value) => write({ [key]: value } as ServerSettingsPatch)}
       />
     );
@@ -892,6 +900,7 @@ function MaintenanceSections(props: {
   readonly toggle: (
     key:
       | "enableProviderUpdateChecks"
+      | "autoUpdateProviders"
       | "continueThreadsAfterServerUpdate"
       | "keepAwakeWhileAgentsWork",
     title: string,
@@ -923,6 +932,15 @@ function MaintenanceSections(props: {
           m(
             msg(
               "Check installed provider CLIs for newer versions and fetch model catalog updates. When off, new models may not appear.",
+            ),
+          ),
+        )}
+        {props.toggle(
+          "autoUpdateProviders",
+          m(msg("Automatically install provider updates")),
+          m(
+            msg(
+              "Install supported updates in the background. Requires provider update checks and a compatible server.",
             ),
           ),
         )}

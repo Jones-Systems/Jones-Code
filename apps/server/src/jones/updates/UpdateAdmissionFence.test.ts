@@ -104,6 +104,31 @@ const scriptedInstall =
     });
 
 describe("UpdateAdmissionFence", () => {
+  it.effect("protects active provider installs, and refuses new installs while raised", () =>
+    Effect.gen(function* () {
+      const fence = yield* attachedFence;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* fence.providerUpdateUse;
+          yield* fence.providerUpdateUse;
+          assert.strictEqual(yield* fence.activeProviderUpdateCount, 2);
+          for (const mode of ["manual", "automatic"] as const) {
+            const ticket = yield* fence.raise(mode);
+            assert.isFalse(yield* fence.isOpen);
+            assert.isFalse(yield* ticket.handOff);
+            assert.isTrue(Exit.isFailure(yield* Effect.exit(fence.providerUpdateUse)));
+            yield* ticket.release;
+          }
+        }),
+      );
+      assert.strictEqual(yield* fence.activeProviderUpdateCount, 0);
+      const ticket = yield* fence.raise("automatic");
+      assert.isTrue(yield* ticket.handOff);
+      yield* ticket.accept;
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(fence.providerUpdateUse)));
+    }),
+  );
+
   it.effect("an open fence admits all work without recording anything", () =>
     Effect.gen(function* () {
       const fence = yield* attachedFence;

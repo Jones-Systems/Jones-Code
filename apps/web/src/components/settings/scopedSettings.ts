@@ -3,6 +3,7 @@ import {
   ClientSettingsSchema,
   type ClientSettingsPatch,
   type EnvironmentId,
+  type ExecutionEnvironmentCapabilities,
   globalIdleCompaction,
   idleCompactionPatch,
   isNullableProjectSettingsOverride,
@@ -41,6 +42,7 @@ interface ScopedSettingsEnvironment {
   readonly connection: { readonly phase: EnvironmentConnectionPhase };
   readonly serverConfig: {
     readonly settings: ServerSettings;
+    readonly environment?: { readonly capabilities: Partial<ExecutionEnvironmentCapabilities> };
   } | null;
 }
 
@@ -425,15 +427,23 @@ export function planScopedSettingsPatch(
             )
         : scope.kind === "all" || scope.kind === "environment"
           ? connectedEnvironments.flatMap((environment) => {
-              const previous = environment.serverConfig?.settings;
-              if (!previous) return [];
-              const destinationPatch = resolvePatch({
+              const config = environment.serverConfig;
+              if (!config) return [];
+              const previous = config.settings;
+              const resolved = resolvePatch({
                 environmentId: environment.environmentId,
                 label: environment.label,
                 settings: previous,
                 projectId: null,
               });
-              if (destinationPatch === null) return [];
+              if (resolved === null) return [];
+              const { autoUpdateProviders, ...otherSettings } = resolved;
+              const destinationPatch =
+                autoUpdateProviders !== undefined &&
+                config.environment?.capabilities.providerAutoUpdate === true
+                  ? resolved
+                  : otherSettings;
+              if (Object.keys(destinationPatch).length === 0) return [];
               return [
                 {
                   environmentId: environment.environmentId,

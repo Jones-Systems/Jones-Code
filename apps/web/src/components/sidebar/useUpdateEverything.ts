@@ -219,7 +219,7 @@ export function useUpdateEverything(
             ? { downloadLocal: () => downloadLocal(reportLocalError) }
             : {}),
           updateProviders: async () => {
-            const runs = await providers.updateAll({ quiet: true });
+            const runs = await providers.updateAll();
             const outcomes = runs.map((run) => {
               const runOutcome = getProviderUpdateRunOutcome(run);
               if (runOutcome.status === "updated") return { status: "updated" as const };

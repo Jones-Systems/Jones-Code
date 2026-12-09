@@ -17,6 +17,7 @@ export interface ProviderUpdateMachine {
 }
 export interface ProviderUpdateAttempt {
   readonly generation: number;
+  readonly startedAt?: number;
   readonly machine: ProviderUpdateMachine;
   readonly phase: "running" | "succeeded" | "failed" | "unchanged" | "interrupted";
   readonly runs: ReadonlyArray<ProviderUpdateRun>;
@@ -40,7 +41,11 @@ export function providerUpdatePresentationAttempt(
       candidate.versionAdvisory.canUpdate,
     ]);
   const captured = new Set(attempt.machine.candidates.map(basis));
-  return candidates.some((candidate) => !captured.has(basis(candidate))) ? undefined : attempt;
+  return candidates.some(
+    (candidate) => candidate.versionAdvisory.canUpdate && !captured.has(basis(candidate)),
+  )
+    ? undefined
+    : attempt;
 }
 
 // The server bounds one provider update at 30 minutes (5 minutes before the upstream
@@ -143,6 +148,7 @@ export function createProviderUpdateController(deps: {
     const generation = (snapshot.get(machine.environmentId)?.generation ?? 0) + 1;
     const attempt: ProviderUpdateAttempt = {
       generation,
+      startedAt: Date.now(),
       machine,
       phase: "running",
       runs: [],
