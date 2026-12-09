@@ -1374,7 +1374,7 @@ describe("Install status receipt fixture", () => {
     {
       attachmentState: "absent",
       refuseCleanupReport: true,
-      copy: "Inspection confirmed the prior disk image is absent. The update remains on hold.",
+      copy: "Inspection confirmed the prior disk image is absent. Click Recover cleanup to release the hold.",
     },
     {
       attachmentState: "attached",

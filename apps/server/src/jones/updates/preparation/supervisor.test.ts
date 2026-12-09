@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeStream from "node:stream";
 import * as NodeFSP from "node:fs/promises";
@@ -13,6 +14,7 @@ import {
   darwinCleanupTimeoutMs,
   resolveDarwinDetachTimeoutMs,
 } from "../../cloud/qualifiedDarwinRuntime.ts";
+import { listStageReservations, reserveStageStorage } from "../../cloud/stageStorage.ts";
 import { preparationCancellationBudget } from "./cancellationBudget.ts";
 import {
   PREPARATION_LOCK,
@@ -382,24 +384,162 @@ describe("preparation worker command", () => {
 });
 
 describe("real preparation worker", () => {
-  it("sweeps once after successful stage settlement and then quiesces", async () => {
+  it.each([false, true])(
+    "stages without a pre-sweep when only startup maintenance can be due (settled: %s)",
+    async (startupSettled) => {
+      const fixture = await home();
+      const actions = await actionsFixture(fixture);
+      const exits: PreparationWorkerExit[] = [];
+      const supervisor = makePreparationSupervisor({
+        baseDir: fixture.base,
+        cacheRoot: fixture.cacheRoot,
+        command: sourceWorkerCommand,
+        env: actions.env,
+        observe: (exit) => exits.push(exit),
+      });
+      if (startupSettled) {
+        await supervisor.sweepIfNeeded?.();
+        expect(exits.map((exit) => exit.kind)).toEqual(["sweep"]);
+        exits.length = 0;
+      }
+      await expect(supervisor.run(stageJob(fixture, actions))).resolves.toMatchObject({
+        kind: "stage",
+      });
+      await supervisor.sweepIfNeeded?.();
+      expect(exits.map((exit) => exit.kind)).toEqual(["stage", "sweep"]);
+      for (let tick = 0; tick < 20; tick++) await supervisor.sweepIfNeeded?.();
+      expect(exits.map((exit) => exit.kind)).toEqual(["stage", "sweep"]);
+      expect(await jobsLeft(fixture)).toEqual([]);
+    },
+  );
+
+  it.each([false, true])(
+    "reclaims both released stage allocations before an immediate retry (background sweep: %s)",
+    async (backgroundSweep) => {
+      const fixture = await home();
+      const actions = await actionsFixture(fixture);
+      const exits: PreparationWorkerExit[] = [];
+      const supervisor = makePreparationSupervisor({
+        baseDir: fixture.base,
+        cacheRoot: fixture.cacheRoot,
+        command: sourceWorkerCommand,
+        env: actions.env,
+        observe: (exit) => exits.push(exit),
+      });
+      const stage = stageJob(fixture, actions);
+      if (stage.kind !== "stage") throw new Error("Expected a stage job.");
+      await supervisor.sweepIfNeeded?.(); // Consume the startup pass before simulating recovery.
+      exits.length = 0;
+      await NodeFSP.writeFile(
+        NodePath.join(fixture.base, "runtime", "service-state.json"),
+        JSON.stringify({ protocol: 4, activeVersion: BASELINE }),
+      );
+      for (const version of ["0.0.0-preview.20261002.201", "0.0.0-preview.20261002.202"]) {
+        const handle = NodeCrypto.randomUUID();
+        const scratch = NodePath.join(preparationJobsDirectory(fixture.base), handle);
+        await NodeFSP.mkdir(scratch, { recursive: true, mode: 0o700 });
+        const lifecycle = preparationLifecycle(fixture.base, handle);
+        const launch = await lifecycle.reserve("stage");
+        await launch.started({ pid: 54321, processGroup: 54321 });
+        await lifecycle.effects(54321, "clean");
+        await withQualifiedRuntimeLock(fixture.base, "qualified-runtime-lock", () =>
+          reserveStageStorage(
+            fixture.base,
+            fixture.cacheRoot,
+            1,
+            { handle, version, mode: "private" },
+            scratch,
+          ),
+        );
+        expect(await lifecycle.release(() => true)).toBe("released");
+      }
+      expect(await listStageReservations(fixture.base)).toHaveLength(2);
+
+      supervisor.requestSweep?.();
+      const background = backgroundSweep ? supervisor.sweepIfNeeded?.() : undefined;
+      let allocationsAtAdmission: Awaited<ReturnType<typeof listStageReservations>> | undefined;
+      const retry = supervisor.start(
+        { ...stage, storage: "private" },
+        {
+          jobId: NodeCrypto.randomUUID(),
+          onReserved: async () => {
+            allocationsAtAdmission = await listStageReservations(fixture.base);
+          },
+        },
+      );
+      try {
+        await expect(retry.outcome).resolves.toMatchObject({ kind: "stage" });
+        expect(allocationsAtAdmission).toEqual([]);
+        expect(exits.map((exit) => exit.kind)).toEqual(["sweep", "stage"]);
+      } finally {
+        await retry.settled;
+        await background;
+        await supervisor.sweepIfNeeded?.();
+      }
+      expect(exits.map((exit) => exit.kind)).toEqual(["sweep", "stage", "sweep"]);
+      expect(await jobsLeft(fixture)).toEqual([]);
+    },
+  );
+
+  it("cancels a queued stage while its preceding sweep settles", async () => {
     const fixture = await home();
     const actions = await actionsFixture(fixture);
+    const controller = new AbortController();
+    const cancelled = new Error("cancelled behind cleanup");
     const exits: PreparationWorkerExit[] = [];
     const supervisor = makePreparationSupervisor({
       baseDir: fixture.base,
       cacheRoot: fixture.cacheRoot,
       command: sourceWorkerCommand,
       env: actions.env,
-      observe: (exit) => exits.push(exit),
+      observe: (exit) => {
+        exits.push(exit);
+        if (exit.kind === "sweep") controller.abort(cancelled);
+      },
     });
-    await expect(supervisor.run(stageJob(fixture, actions))).resolves.toMatchObject({
-      kind: "stage",
+    const jobId = NodeCrypto.randomUUID();
+    supervisor.requestSweep?.();
+    const stage = supervisor.start(stageJob(fixture, actions), {
+      jobId,
+      signal: controller.signal,
     });
-    await supervisor.sweepIfNeeded?.();
-    expect(exits.map((exit) => exit.kind)).toEqual(["stage", "sweep"]);
-    for (let tick = 0; tick < 20; tick++) await supervisor.sweepIfNeeded?.();
-    expect(exits.map((exit) => exit.kind)).toEqual(["stage", "sweep"]);
+    try {
+      await expect(stage.outcome).rejects.toBe(cancelled);
+      await expect(stage.settled).resolves.toEqual({ jobId, kind: "not-started" });
+      expect(exits[0]).toMatchObject({ kind: "sweep", code: 0, reaped: true });
+      expect(exits.some((exit) => exit.kind === "stage")).toBe(false);
+    } finally {
+      controller.abort();
+      await stage.settled;
+      await supervisor.sweepIfNeeded?.();
+    }
+    expect(await jobsLeft(fixture)).toEqual([]);
+  });
+
+  it("lets a stage with free storage proceed after its preceding sweep fails", async () => {
+    const fixture = await home();
+    const actions = await actionsFixture(fixture);
+    const realpath = vi.spyOn(NodeFSP, "realpath");
+    const failedSweep = new Error("Synthetic sweep launch failure.");
+    const supervisor = makePreparationSupervisor({
+      baseDir: fixture.base,
+      cacheRoot: fixture.cacheRoot,
+      command: sourceWorkerCommand,
+      env: actions.env,
+    });
+    realpath.mockRejectedValueOnce(failedSweep);
+    supervisor.requestSweep?.();
+    const sweep = supervisor.sweepIfNeeded?.();
+    const failure = expect(sweep).rejects.toBe(failedSweep);
+    try {
+      await expect(supervisor.run(stageJob(fixture, actions))).resolves.toMatchObject({
+        kind: "stage",
+      });
+      await failure;
+    } finally {
+      realpath.mockRestore();
+      await supervisor.sweepIfNeeded?.();
+    }
     expect(await jobsLeft(fixture)).toEqual([]);
   });
 
