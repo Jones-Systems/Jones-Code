@@ -7,7 +7,7 @@ import { CompactSidebarHeader } from "../../jones/sidebarHeader/CompactSidebarHe
 import { Link } from "@tanstack/react-router";
 
 import { useAtomValue } from "@effect/atom-react";
-import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+import { useClientSettings, useEnvironmentIdentificationMode } from "../../hooks/useSettings";
 import { shortcutLabelForCommand } from "../../keybindings";
 import {
   navigateHistory,
@@ -55,6 +55,9 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
 }) {
   const stageLabel = useEnvironmentStageLabel();
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
+  const showHistoryNavigationButtons = useClientSettings(
+    (settings) => settings.showHistoryNavigationButtons,
+  );
   const gt = useGT();
   const backdropVariant = resolveSidebarStageBackdropVariant(
     stageLabel,
@@ -83,7 +86,7 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
       <CompactSidebarHeader>
         <div className="flex shrink-0 items-center gap-1">
           <SidebarBrand onBackdrop={backdropVariant !== null} />
-          {isElectron ? (
+          {isElectron && showHistoryNavigationButtons ? (
             <div className="hidden items-center md:flex">
               <HistoryNavigationButton direction="back" onBackdrop={backdropVariant !== null} />
               <HistoryNavigationButton direction="forward" onBackdrop={backdropVariant !== null} />
@@ -120,6 +123,9 @@ export function SidebarBrandWidthProbe({
   isElectron: boolean;
   onWidthChange: (width: number) => void;
 }) {
+  const showHistoryNavigationButtons = useClientSettings(
+    (settings) => settings.showHistoryNavigationButtons,
+  );
   const observeWidth = (probe: HTMLDivElement) => {
     return observeResize(probe, ([entry]) => {
       if (entry) onWidthChange(entry.borderBoxSize[0]?.inlineSize ?? probe.offsetWidth);
@@ -134,7 +140,9 @@ export function SidebarBrandWidthProbe({
     >
       <div className="ml-[var(--workspace-titlebar-content-left)] flex gap-1">
         <SidebarBrandMark onBackdrop={false} />
-        {isElectron ? <div className="w-[calc(2*var(--workspace-titlebar-control-size))]" /> : null}
+        {isElectron && showHistoryNavigationButtons ? (
+          <div className="w-[calc(2*var(--workspace-titlebar-control-size))]" />
+        ) : null}
       </div>
     </div>
   );

@@ -301,6 +301,14 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["sidebar appearance visibility hide work mode"],
   },
   {
+    id: "show-history-navigation-buttons",
+    title: msg("Show back and forward buttons"),
+    to: "/settings/jones-code/appearance",
+    searchTerms: [
+      "sidebar header appearance visibility hide back forward history navigation arrows buttons",
+    ],
+  },
+  {
     id: "thread-board-appearance",
     title: msg("Thread board appearance"),
     to: "/settings/jones-code/appearance",
