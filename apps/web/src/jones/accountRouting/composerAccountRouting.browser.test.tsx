@@ -324,8 +324,9 @@ it("promotes an Auto draft with edits and displays the server's concrete pick", 
   await expect.element(claudeAuto).not.toBeInTheDocument();
 });
 
+// The accepted path runs with a prompt holding literal route syntax: it takes every step and
+// assertion a plain prompt would, and also checks the launch text is sent unchanged.
 const recoveryOutcomes = [
-  "accepted",
   "accepted with literal route syntax",
   "refused",
   "refused without local image persistence",

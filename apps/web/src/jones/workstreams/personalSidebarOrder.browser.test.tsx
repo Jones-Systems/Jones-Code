@@ -358,8 +358,8 @@ async function withSidebar(
   });
 }
 
-it("lays out Unassigned before named Workstreams", async () => {
-  await withSidebar(async ({ rows }) => {
+it("lays out Unassigned before named Workstreams and traverses that order both ways", async () => {
+  await withSidebar(async ({ rows, visit, step }) => {
     const header = page.getByRole("button", { name: "Hide all Workstreams", exact: true });
     const unassigned = page.getByRole("button", { name: "Collapse Unassigned", exact: true });
     const firstNamed = page.getByRole("button", { name: "Collapse alpha", exact: true });
@@ -373,6 +373,9 @@ it("lays out Unassigned before named Workstreams", async () => {
     expect(order.slice(0, 2).sort()).toEqual(["u1", "u2"]);
     expect(order.slice(2, 7).every((id) => id.startsWith("a"))).toBe(true);
     expect(order[7]).toBe("b1");
+    await visit(order[0]!);
+    for (const id of order.slice(1)) await step("next", id);
+    for (const id of order.slice(0, -1).reverse()) await step("previous", id);
   });
 });
 
@@ -411,22 +414,6 @@ it("places drafts beneath the Workstreams header and visits them before Unassign
       .element(page.getByRole("button", { name: "Show all Workstreams", exact: true }))
       .toBeVisible();
     await expect.element(draft).toBeVisible();
-  });
-});
-
-it("traverses Unassigned before named Workstreams", async () => {
-  await withSidebar(async ({ rows, visit, step }) => {
-    const order = rows();
-    await visit(order[0]!);
-    for (const id of order.slice(1)) await step("next", id);
-  });
-});
-
-it("traverses the visible Workstream order in reverse", async () => {
-  await withSidebar(async ({ rows, visit, step }) => {
-    const order = rows();
-    await visit(order[order.length - 1]!);
-    for (const id of order.slice(0, -1).reverse()) await step("previous", id);
   });
 });
 
