@@ -24,7 +24,10 @@ import {
 } from "../JonesUpdater.ts";
 import { followerTargetRefusal } from "../followerPolicy.ts";
 import type { OperationReconciliation } from "../launcherOperation.ts";
-import { inspectHeldPreparationCleanup } from "../preparation/nativeEffectsRecovery.ts";
+import {
+  inspectHeldPreparationCleanup,
+  type HeldPreparationCleanup,
+} from "../preparation/nativeEffectsRecovery.ts";
 import type { PreparationSupervisor } from "../preparation/supervisor.ts";
 import {
   type FleetFollowerRecord,
@@ -131,7 +134,8 @@ export function createTargetOperations(options: {
       readonly token: string;
       readonly expires: number;
       readonly receipt: JonesOperationReceipt;
-      readonly apply: NonNullable<Awaited<ReturnType<typeof inspectHeldPreparationCleanup>>>;
+      readonly attachmentState: HeldPreparationCleanup["attachmentState"];
+      readonly apply: HeldPreparationCleanup["apply"];
     }
   >();
   let recoveryFailed = false;
@@ -824,7 +828,7 @@ export function createTargetOperations(options: {
       const operationId = input.inspectCleanup;
       if (operationId === undefined) return { receipts };
       const receipt = receipts[0]?.receipt;
-      const apply =
+      const inspection =
         updater.snapshot().capability.operations === 1 &&
         receipts.length === 1 &&
         receipts[0]?.operationId === operationId &&
@@ -832,10 +836,10 @@ export function createTargetOperations(options: {
         receipt.environmentId === input.environmentId
           ? await inspectHeldPreparationCleanup(options.key, receipt)
           : undefined;
-      const current = apply === undefined ? null : await ledger.read(operationId);
+      const current = inspection === undefined ? null : await ledger.read(operationId);
       if (
         receipt == null ||
-        apply === undefined ||
+        inspection === undefined ||
         JSON.stringify(current) !== JSON.stringify(receipt)
       )
         return { receipts, cleanupInspection: { operationId, status: "unproved" } };
@@ -848,10 +852,21 @@ export function createTargetOperations(options: {
         const oldest = cleanupReviews.keys().next().value;
         if (oldest !== undefined) cleanupReviews.delete(oldest);
       }
-      cleanupReviews.set(operationId, { token, expires: now + 120_000, receipt, apply });
+      cleanupReviews.set(operationId, {
+        token,
+        expires: now + 120_000,
+        receipt,
+        attachmentState: inspection.attachmentState,
+        apply: inspection.apply,
+      });
       return {
         receipts,
-        cleanupInspection: { operationId, status: "eligible", recoveryToken: token },
+        cleanupInspection: {
+          operationId,
+          status: "eligible",
+          recoveryToken: token,
+          attachmentState: inspection.attachmentState,
+        },
       };
     },
     abandonStage: (input: JonesAbandonStageInput): Promise<JonesAbandonStageResult> =>
@@ -914,6 +929,7 @@ export function createTargetOperations(options: {
           review === undefined ||
           review.token !== recoveryToken ||
           review.expires <= performance.now() ||
+          (review.attachmentState === "mounted" && input.confirmedAttachmentState !== "mounted") ||
           review.receipt.environmentId !== environmentId ||
           review.receipt.jobId !== jobId
         )

@@ -26,6 +26,7 @@ import type {
   JonesRecoveryPreflight,
 } from "@t3tools/contracts/jones/jonesOperations";
 import {
+  JONES_RECOVER_CLEANUP_TIMEOUT_MS,
   JonesBoundOperationStartInput,
   JonesLegacyOperationStartInput,
 } from "@t3tools/contracts/jones/jonesOperations";
@@ -191,6 +192,21 @@ const requestImpl = Effect.fn("clientRuntime.jonesUpdates.request")(function* (
   const signer = yield* Effect.serviceOption(ManagedRelayDpopSigner);
   const remoteAuthorization = yield* Effect.serviceOption(RemoteEnvironmentAuthorization);
   const beforeSend = "beforeSend" in input ? input.beforeSend : undefined;
+  const timeoutMs =
+    input.action === "recoverCleanup"
+      ? JONES_RECOVER_CLEANUP_TIMEOUT_MS
+      : input.action === "state"
+        ? 35_000
+        : [
+              "operationStart",
+              "operationStop",
+              "operationFence",
+              "operationRead",
+              "abandonStage",
+              "recoveryPreflight",
+            ].includes(input.action)
+          ? 60_000
+          : 20 * 60_000;
   return yield* executeAuthenticatedEnvironmentHttpRequest({
     prepared: prepared.value,
     signer,
@@ -206,20 +222,7 @@ const requestImpl = Effect.fn("clientRuntime.jonesUpdates.request")(function* (
               ? boundOperationEndpoint(input.action)
               : input.action
           ](),
-    timeoutMs:
-      input.action === "state"
-        ? 35_000
-        : [
-              "operationStart",
-              "operationStop",
-              "operationFence",
-              "operationRead",
-              "abandonStage",
-              "recoverCleanup",
-              "recoveryPreflight",
-            ].includes(input.action)
-          ? 60_000
-          : 20 * 60_000,
+    timeoutMs,
     request: Effect.fn("clientRuntime.jonesUpdates.sendAuthorizedRequest")(function* (context) {
       if (beforeSend !== undefined) {
         const permit = yield* Effect.tryPromise({

@@ -51,6 +51,7 @@
     "apps/server/src/jones/updates/preparation/stageArtifact.ts",
     "apps/server/src/jones/updates/preparation/sweep.ts",
     "apps/server/src/jones/updates/preparation/sweep.test.ts",
+    "apps/server/src/jones/updates/preparation/cancellationBudget.ts",
     "apps/server/src/jones/updates/preparation/worker.ts",
     "apps/server/src/jones/updates/preparation/supervisor.ts",
     "apps/server/src/jones/updates/preparation/supervisor.test.ts",

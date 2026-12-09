@@ -7,9 +7,10 @@ import {
   type InstallDiagnosticsInput,
   type EnvironmentId,
 } from "@t3tools/contracts";
-import type {
-  JonesOperationId,
-  JonesOperationReceipt,
+import {
+  JONES_RECOVER_CLEANUP_TIMEOUT_MS,
+  type JonesOperationId,
+  type JonesOperationReceipt,
 } from "@t3tools/contracts/jones/jonesOperations";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -199,7 +200,15 @@ export const runHostRecovery = Effect.fn("InstallRecovery.runHost")(function* (
         return {
           receipt,
           ...(inspected
-            ? { cleanup: { operationId, status: inspection?.status ?? "unproved" } }
+            ? {
+                cleanup: {
+                  operationId,
+                  status: inspection?.status ?? "unproved",
+                  ...(inspection?.attachmentState === undefined
+                    ? {}
+                    : { attachmentState: inspection.attachmentState }),
+                },
+              }
             : {}),
         };
       }
@@ -212,6 +221,12 @@ export const runHostRecovery = Effect.fn("InstallRecovery.runHost")(function* (
         return yield* new InstallRecoveryError({
           detail:
             "The requested job did not pass a fresh cleanup inspection. Read the operation again before retrying.",
+        });
+      }
+      if (inspection.attachmentState === "mounted") {
+        return yield* new InstallRecoveryError({
+          detail:
+            "The disk image is still mounted. Use Recover cleanup in the update panel to review and confirm the unmount.",
         });
       }
       const result = yield* client.recoverCleanup({
@@ -232,7 +247,11 @@ export const runHostRecovery = Effect.fn("InstallRecovery.runHost")(function* (
       }
       return { receipt: yield* verifyReceipt(result.recoveredCleanup, environmentId, operationId) };
     }).pipe(
-      Effect.timeout(Duration.seconds(20)),
+      Effect.timeout(
+        action.type === "recover-cleanup"
+          ? Duration.millis(JONES_RECOVER_CLEANUP_TIMEOUT_MS + 30_000)
+          : Duration.seconds(20),
+      ),
       Effect.mapError((error) =>
         isInstallRecoveryError(error)
           ? error

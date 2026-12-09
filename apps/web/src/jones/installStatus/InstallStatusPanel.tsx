@@ -1839,9 +1839,7 @@ function InstallStatusPlan({
                                 ? "The host released the cleanup hold. The exact receipt is saved in this plan."
                                 : cleanup.recovery === "released-plan-unconfirmed"
                                   ? "The host released the cleanup hold. Check the update outcome to refresh this plan."
-                                  : cleanup.inspection.status === "eligible"
-                                    ? "Inspection confirmed the prior disk image is absent. The update remains on hold."
-                                    : "Inspection could not confirm cleanup. The update remains on hold."}
+                                  : cleanupInspectionMessage(cleanup.inspection, gt)}
                           </p>
                         ) : null}
                       </DetailCallout>
@@ -1900,13 +1898,11 @@ function InstallStatusPlan({
                                     : `${recoveryDescription}-cleanup`
                                 }
                                 onClick={() => {
-                                  const token = cleanup.inspection.recoveryToken;
-                                  if (token === undefined) return;
                                   void perform(inspectKey, async () => {
                                     const recovery = await recoverPanelCleanup(
                                       cleanupTarget,
                                       attemptCleanup.receipt,
-                                      token,
+                                      cleanup.inspection,
                                       binding,
                                     );
                                     if (recovery !== "cancelled") {
@@ -2469,6 +2465,21 @@ function RunningBuild({
 }
 
 const CARD_CLASS = "rounded-lg border border-border bg-card p-1";
+
+function cleanupInspectionMessage(inspection: CleanupInspection, gt: ReturnType<typeof useGT>) {
+  if (inspection.status !== "eligible")
+    return gt`Inspection could not confirm cleanup. The update remains on hold.`;
+  switch (inspection.attachmentState) {
+    case "absent":
+      return gt`Inspection confirmed the prior disk image is absent. The update remains on hold.`;
+    case "attached":
+      return gt`The leftover disk image is still attached but unmounted. Click Recover cleanup to eject it and release the hold.`;
+    case "mounted":
+      return gt`The leftover disk image is still mounted at its private staging path. Click Recover cleanup to unmount and eject it and release the hold.`;
+    case undefined:
+      return gt`Inspection found that cleanup can proceed. Recover cleanup may eject an unmounted disk image before releasing the hold.`;
+  }
+}
 
 /** Exact builds for technical details: what runs now and what the plan targets. */
 function buildDetails(
