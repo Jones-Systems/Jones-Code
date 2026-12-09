@@ -6,7 +6,7 @@ const WorkstreamStyle = Schema.Literals(["pill", "subtle"]);
 const StoredWorkstreamStyle = Schema.NullOr(WorkstreamStyle);
 
 export type ComposerWorkstreamStyle = typeof WorkstreamStyle.Type;
-export const DEFAULT_COMPOSER_WORKSTREAM_STYLE: ComposerWorkstreamStyle = "pill";
+export const DEFAULT_COMPOSER_WORKSTREAM_STYLE: ComposerWorkstreamStyle = "subtle";
 
 export function useComposerWorkstreamStyle(): ComposerWorkstreamStyle {
   const [style] = useLocalStorage(STORAGE_KEY, null, StoredWorkstreamStyle);

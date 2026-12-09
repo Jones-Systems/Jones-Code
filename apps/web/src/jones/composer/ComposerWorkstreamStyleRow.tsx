@@ -18,8 +18,8 @@ export function ComposerWorkstreamStyleRow() {
   const gt = useGT();
   const style = useComposerWorkstreamStyle();
   const label = gt`Composer Workstream style`;
-  const pillLabel = gt`Pill (default)`;
-  const plainLabel = gt`Plain`;
+  const plainLabel = gt`Plain (default)`;
+  const pillLabel = gt`Pill`;
 
   return (
     <SettingsRow
@@ -46,8 +46,8 @@ export function ComposerWorkstreamStyleRow() {
               <SelectValue>{style === "pill" ? pillLabel : plainLabel}</SelectValue>
             </SelectTrigger>
             <SelectPopup align="end" alignItemWithTrigger={false}>
-              <SelectItem value="pill">{pillLabel}</SelectItem>
               <SelectItem value="subtle">{plainLabel}</SelectItem>
+              <SelectItem value="pill">{pillLabel}</SelectItem>
             </SelectPopup>
           </Select>
         </div>
