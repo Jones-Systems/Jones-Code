@@ -25,7 +25,6 @@ import * as EnvironmentAuth from "../../auth/EnvironmentAuth.ts";
 import { resolveCliAuthConfig } from "../../cli/config.ts";
 import * as ServerConfig from "../../config.ts";
 import { readLiveServerRuntimeState } from "../../serverRuntimeState.ts";
-import { readHostInstallDiagnostics } from "./diagnostics.ts";
 import { JONES_OPERATION_RECEIPTS_HEADER } from "./serverCapability.ts";
 
 export class InstallRecoveryError extends Schema.TaggedError<InstallRecoveryError>()(
@@ -261,12 +260,13 @@ export const runInstallInspect = Effect.fn("InstallRecovery.inspect")(function* 
   });
   const baseDir = config.baseDir;
   const stateDir = config.stateDir;
+  const loadDiagnostics = Effect.promise(() => import("./diagnostics.ts"));
   const fallback = (warning: string) =>
-    readHostInstallDiagnostics(input, {
-      baseDir,
-      stateDir,
-      warnings: [warning],
-    });
+    loadDiagnostics.pipe(
+      Effect.flatMap(({ readHostInstallDiagnostics }) =>
+        readHostInstallDiagnostics(input, { baseDir, stateDir, warnings: [warning] }),
+      ),
+    );
   if (flags.offline)
     return yield* fallback("Offline mode selected. Skipped the local server connection.");
   const noServer = () =>
@@ -298,6 +298,7 @@ export const runInstallInspect = Effect.fn("InstallRecovery.inspect")(function* 
             Effect.timeout("3 seconds"),
             Effect.orElseSucceed(() => null),
           );
+          const { readHostInstallDiagnostics } = yield* loadDiagnostics;
           return yield* readHostInstallDiagnostics(input, {
             baseDir,
             stateDir,

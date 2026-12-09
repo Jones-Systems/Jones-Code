@@ -23,7 +23,6 @@ import { Argument, Command, Flag } from "effect/cli";
 import { sendDesktopAppControlRequest } from "../../cli/app.ts";
 import { projectLocationFlags } from "../../cli/config.ts";
 import { resolveBaseDir } from "../../os-jank.ts";
-import { formatHostInstallDiagnostics } from "./diagnostics.ts";
 import {
   InstallRecoveryError,
   runHostRecovery,
@@ -67,18 +66,22 @@ const inspect = Command.make("inspect", {
 }).pipe(
   Command.withDescription("Read update diagnostics for this host or a linked device."),
   Command.withHandler((flags) =>
-    runInstallInspect(flags, {
-      ...Option.match(flags.device, { onNone: () => ({}), onSome: (device) => ({ device }) }),
-      ...Option.match(flags.operationId, {
-        onNone: () => ({}),
-        onSome: (operationId) => ({ operationId }),
-      }),
-      ...Option.match(flags.planId, { onNone: () => ({}), onSome: (planId) => ({ planId }) }),
-    }).pipe(
-      Effect.flatMap((report) =>
-        Console.log(flags.json ? JSON.stringify(report) : formatHostInstallDiagnostics(report)),
-      ),
-    ),
+    Effect.gen(function* () {
+      const report = yield* runInstallInspect(flags, {
+        ...Option.match(flags.device, { onNone: () => ({}), onSome: (device) => ({ device }) }),
+        ...Option.match(flags.operationId, {
+          onNone: () => ({}),
+          onSome: (operationId) => ({ operationId }),
+        }),
+        ...Option.match(flags.planId, { onNone: () => ({}), onSome: (planId) => ({ planId }) }),
+      });
+      if (flags.json) return yield* print(true, report);
+
+      const { formatHostInstallDiagnostics } = yield* Effect.promise(
+        () => import("./diagnostics.ts"),
+      );
+      yield* Console.log(formatHostInstallDiagnostics(report));
+    }),
   ),
 );
 
