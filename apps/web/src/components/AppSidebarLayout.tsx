@@ -1,3 +1,4 @@
+import { useSidebarWorkspaceInset } from "../jones/focusMode/mainWorkspaceInsets";
 import { useFocusSidebarLayout } from "../jones/focusMode/useFocusSidebarLayout";
 import { markHistoryShortcutNavigation } from "../jones/navigation/historyShortcutFocus";
 import { WindowedPopoutDock } from "../jones/popoutThreads/WindowedPopoutDock";
@@ -329,7 +330,14 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
   };
 }
 
-function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
+function SidebarControl({
+  showSidebar,
+  sidebarWidth,
+}: {
+  readonly showSidebar: boolean;
+  readonly sidebarWidth: number;
+}) {
+  useSidebarWorkspaceInset({ showSidebar, sidebarWidth });
   const gt = useGT();
   const router = useRouter();
   const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
@@ -545,7 +553,7 @@ export function AppSidebarLayout({
           </PanelFindScope>
           <WindowedPopoutDock sidebarWidth={showSidebar ? sidebarRenderedWidth : 0} />
           <BackgroundThreadAnnouncer />
-          <SidebarControl showSidebar={showSidebar} />
+          <SidebarControl showSidebar={showSidebar} sidebarWidth={sidebarRenderedWidth} />
           {isElectron ? <HistorySwipeNavigation /> : null}
         </SidebarProvider>
       </PanelAnimationSuppressionProvider>
