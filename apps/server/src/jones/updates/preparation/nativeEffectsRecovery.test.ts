@@ -31,7 +31,12 @@ import {
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const original = await importOriginal<typeof NodeFSP>();
-  return { ...original, lstat: vi.fn(original.lstat), rename: vi.fn(original.rename) };
+  return {
+    ...original,
+    lstat: vi.fn(original.lstat),
+    readdir: vi.fn(original.readdir),
+    rename: vi.fn(original.rename),
+  };
 });
 
 const jobId = "99999999-9999-4999-8999-999999999999";
@@ -1270,6 +1275,39 @@ describe("orphaned DMG attachment of the held payload", () => {
       expect(orphan.detached).toEqual(["/dev/disk12"]);
       expect(orphan.isAttached()).toBe(true);
       expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
+    }));
+
+  it("holds a resumed release if the job DMG reattaches unmounted after the final mount check", () =>
+    fixture(async (f) => {
+      const orphan = await withOrphan(f);
+      const inspected = await f.inspect();
+      const proof = String(inspected.proofSha256);
+      f.dependencies.checkpoint = async (phase) => {
+        if (phase === "proof-durable") throw new Error("simulated interruption");
+      };
+      await expect(f.apply(proof)).rejects.toThrow("simulated interruption");
+      const started = await NodeFSP.readFile(f.lifecycle);
+      const retained = await NodeFSP.readFile(inspected.proofPath);
+      let releasePrepared = false;
+      f.dependencies.checkpoint = async (phase) => {
+        if (phase === "release-prepared") releasePrepared = true;
+      };
+      const { readdir } = await vi.importActual<typeof NodeFSP>("node:fs/promises");
+      const readMount = vi.mocked(NodeFSP.readdir).mockImplementation(async (...args) => {
+        const entries = await readdir(...args);
+        if (releasePrepared && args[0] === f.input.mountPath) orphan.reattach();
+        return entries;
+      });
+      try {
+        await expect(f.apply(proof)).rejects.toThrow("Native preparation recovery is unproved.");
+      } finally {
+        readMount.mockRestore();
+      }
+      expect(orphan.detached).toEqual(["/dev/disk12"]);
+      expect(orphan.isAttached()).toBe(true);
+      expect(await NodeFSP.readdir(f.input.mountPath)).toEqual([]);
+      expect(await NodeFSP.readFile(f.lifecycle)).toEqual(started);
+      expect(await NodeFSP.readFile(inspected.proofPath)).toEqual(retained);
     }));
 
   it.each([

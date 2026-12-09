@@ -818,7 +818,12 @@ export async function recoverNativeEffects(
       await dependencies.checkpoint?.("release-prepared");
       if (saved !== undefined && (await inventory()).orphan !== undefined) return fail();
       await fresh();
-      if (saved === undefined) await verifyAttachment();
+      if (saved === undefined) {
+        await verifyAttachment();
+      } else if ((await attachments()).orphan !== undefined) {
+        // An unmounted reattachment leaves the mount directory empty.
+        return fail();
+      }
       await NodeFSP.rename(temporary, lifecyclePath);
       await syncLifecycle();
       await dependencies.checkpoint?.("release-durable");
