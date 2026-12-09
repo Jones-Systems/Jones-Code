@@ -1,3 +1,4 @@
+import { useInlineRightPanelWorkspaceInset } from "../../jones/focusMode/mainWorkspaceInsets";
 import { PanelFindScope } from "../../jones/panelFind/PanelFind";
 import {
   type CSSProperties,
@@ -96,6 +97,10 @@ function PreviewPanelShellFrame(
   const lastBlurred = useRef<EventTarget | null>(null);
   const pressedToggle = useRef<HTMLElement | null>(null);
   const { width, handlers, observeRow } = props.inlineSize;
+  // Keep fixed overlays (toasts and floating input requests) inside the main panel beside this one.
+  useInlineRightPanelWorkspaceInset(hostRef, {
+    enabled: isInline && !maximized,
+  });
   // Width animates only for an open or close. Any other width change disables
   // the transition in the same commit that changes the width, so the browser
   // never starts one; the next open or close re-enables it in its own commit,

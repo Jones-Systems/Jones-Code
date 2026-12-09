@@ -14,7 +14,15 @@
     },
     {
       "from": "apps/web/src/components/AppSidebarLayout.tsx",
+      "to": "apps/web/src/jones/focusMode/mainWorkspaceInsets.ts"
+    },
+    {
+      "from": "apps/web/src/components/AppSidebarLayout.tsx",
       "to": "apps/web/src/jones/focusMode/useFocusSidebarLayout.ts"
+    },
+    {
+      "from": "apps/web/src/components/preview/PreviewPanelShell.tsx",
+      "to": "apps/web/src/jones/focusMode/mainWorkspaceInsets.ts"
     },
     {
       "from": "apps/web/src/components/ChatView.tsx",
