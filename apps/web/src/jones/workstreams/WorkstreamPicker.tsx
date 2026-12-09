@@ -177,23 +177,25 @@ export function DraftWorkstreamPicker({
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
 
+  const runCreate = async (trimmed: string) => {
+    const result = await controller.create({ name: trimmed });
+    if (!result.ok) {
+      showPersonalFailure(result.failure);
+      return;
+    }
+    onSelect(result.value.id);
+    onClose();
+  };
+
   const createAndSelect = async () => {
     const trimmed = query.trim();
     if (!trimmed || pending.current || !canCreate) return;
     pending.current = true;
     setBusy(true);
-    try {
-      const result = await controller.create({ name: trimmed });
-      if (!result.ok) {
-        showPersonalFailure(result.failure);
-        return;
-      }
-      onSelect(result.value.id);
-      onClose();
-    } finally {
+    await runCreate(trimmed).finally(() => {
       pending.current = false;
       setBusy(false);
-    }
+    });
   };
 
   return (
