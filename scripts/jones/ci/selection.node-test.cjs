@@ -7,7 +7,16 @@ const { pathToFileURL } = require("node:url");
 const { test } = require("node:test");
 const { readWorkspace } = require("../../../.github/scripts/ci-changes.cjs");
 const { changedPaths, packageBatch, select } = require("./linux-changes.cjs");
-const { selectPackages } = require("./run-packages.cjs");
+const {
+  CONCURRENCY,
+  DEFAULT_WEIGHT,
+  compileCacheEnv,
+  linePrefixer,
+  orderByWeight,
+  readWeights,
+  runPool,
+  selectPackages,
+} = require("./run-packages.cjs");
 
 const packages = readWorkspace();
 const event = {
@@ -391,4 +400,207 @@ test("package execution accepts known selected names, and missing/malformed outp
   assert.deepEqual(selectPackages(JSON.stringify([available[0]]), available), [available[0]]);
   for (const input of [undefined, "", "broken", "null", '["--unsafe"]', '["t3"]'])
     assert.deepEqual(selectPackages(input, available), available);
+});
+
+test("package tests start longest first from the checked-in weights", () => {
+  const weights = readWeights();
+  const batch = packageBatch(packages);
+  const order = orderByWeight(batch, weights);
+  assert.deepEqual([...order].sort(), [...batch].sort());
+  assert.deepEqual(order.slice(0, 4), [
+    "@t3tools/oxlint-plugin-t3code",
+    "@t3tools/scripts",
+    "@t3tools/shared",
+    "t3code-relay",
+  ]);
+  for (const [index, name] of order.slice(1).entries())
+    assert.ok((weights[order[index]] ?? DEFAULT_WEIGHT) >= (weights[name] ?? DEFAULT_WEIGHT));
+  assert.deepEqual(orderByWeight(["b", "a", "new", "c"], { a: 5, b: 5, c: 40 }), [
+    "c",
+    "new",
+    "a",
+    "b",
+  ]);
+  assert.deepEqual(orderByWeight(["@t3tools/ssh"], weights), ["@t3tools/ssh"]);
+  const invalid = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "weights-")), "w.json");
+  fs.writeFileSync(invalid, JSON.stringify({ weights: { a: 0 } }));
+  assert.throws(() => readWeights(invalid), /Invalid test weight for a/);
+  fs.rmSync(path.dirname(invalid), { recursive: true });
+});
+
+test("the package pool runs at most four at once, in order, and settles every start", async () => {
+  assert.equal(CONCURRENCY, 4);
+  const names = Array.from({ length: 10 }, (_, index) => `p${index}`);
+  const started = [];
+  const pending = new Map();
+  let running = 0;
+  let peak = 0;
+  const done = runPool(names, CONCURRENCY, (name) => {
+    started.push(name);
+    peak = Math.max(peak, ++running);
+    return new Promise((resolve, reject) =>
+      pending.set(name, (code) => {
+        running--;
+        if (name === "p3") reject(new Error("spawn failed"));
+        else resolve({ code, signal: null });
+      }),
+    );
+  });
+  const settle = async (name, code = 0) => {
+    await new Promise(setImmediate);
+    pending.get(name)(code);
+  };
+  await new Promise(setImmediate);
+  assert.deepEqual(started, ["p0", "p1", "p2", "p3"]);
+  await settle("p2", 1);
+  await new Promise(setImmediate);
+  assert.deepEqual(started, ["p0", "p1", "p2", "p3", "p4"]);
+  for (const name of ["p0", "p1", "p3", "p4", "p5", "p6", "p7", "p8", "p9"]) await settle(name);
+  const results = await done;
+  assert.equal(peak, 4);
+  assert.deepEqual(started, names);
+  assert.deepEqual(
+    results.map((result) => result.name),
+    ["p2", "p0", "p1", "p3", "p4", "p5", "p6", "p7", "p8", "p9"],
+  );
+  assert.equal(results.find((result) => result.name === "p2").code, 1);
+  assert.match(results.find((result) => result.name === "p3").error.message, /spawn failed/);
+  assert.deepEqual(await runPool([], CONCURRENCY, () => assert.fail("no start")), []);
+});
+
+test("the package pool stops starting tasks after a signal and waits for running ones", async () => {
+  let stop = false;
+  const started = [];
+  const results = await runPool(
+    ["a", "b", "c"],
+    1,
+    async (name) => {
+      started.push(name);
+      stop = true;
+      return { code: 0, signal: null };
+    },
+    () => stop,
+  );
+  assert.deepEqual(started, ["a"]);
+  assert.deepEqual(results, [{ name: "a", code: 0, signal: null }]);
+});
+
+test("package tests share a run-scoped compile cache unless the caller chose one", () => {
+  let made = 0;
+  const make = () => `/scratch/cache-${++made}`;
+  const own = compileCacheEnv({ PATH: "/bin" }, make);
+  assert.deepEqual(own, {
+    env: { PATH: "/bin", NODE_COMPILE_CACHE: "/scratch/cache-1" },
+    directory: "/scratch/cache-1",
+  });
+  for (const env of [
+    { NODE_COMPILE_CACHE: "/caller/cache" },
+    { NODE_COMPILE_CACHE: "" },
+    { NODE_DISABLE_COMPILE_CACHE: "1" },
+  ]) {
+    const kept = compileCacheEnv(env, make);
+    assert.equal(kept.env, env);
+    assert.equal(kept.directory, null);
+  }
+  assert.equal(made, 1);
+});
+
+test("package output keeps its label except on GitHub workflow commands", () => {
+  const lines = [];
+  const out = linePrefixer("[pkg] ", (text) => lines.push(text));
+  out.push("first\n::error file=a.ts::bad\n##[group]x\npar");
+  out.push("tial\n");
+  out.push("tail");
+  out.end();
+  out.end();
+  assert.deepEqual(lines, [
+    "[pkg] first\n",
+    "::error file=a.ts::bad\n",
+    "##[group]x\n",
+    "[pkg] partial\n",
+    "[pkg] tail\n",
+  ]);
+});
+
+test("the package runner reports failures, forwards signals and removes its compile cache", async () => {
+  const { spawn } = require("node:child_process");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "run-packages-"));
+  const bin = path.join(root, "bin");
+  const tmp = path.join(root, "tmp");
+  const log = path.join(root, "log");
+  fs.mkdirSync(bin);
+  fs.mkdirSync(tmp);
+  // A stand-in for `vp run --filter <name> test`: records its start and cache,
+  // fails for contracts, and for ssh waits until it is signalled.
+  fs.writeFileSync(
+    path.join(bin, "vp"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+const name = process.argv[4];
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name, cache: process.env.NODE_COMPILE_CACHE }) + "\\n");
+console.log("running " + name);
+if (name === "@t3tools/contracts") process.exit(3);
+if (name === "@t3tools/ssh") {
+  process.on("SIGTERM", () => {
+    fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ name, signal: "SIGTERM" }) + "\\n");
+    process.exit(143);
+  });
+  setInterval(() => {}, 1000);
+}
+`,
+    { mode: 0o755 },
+  );
+  const run = (selected, onOutput) =>
+    new Promise((resolve) => {
+      const child = spawn(process.execPath, [path.join(__dirname, "run-packages.cjs")], {
+        env: {
+          PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+          TMPDIR: tmp,
+          TEST_PACKAGES: JSON.stringify(selected),
+        },
+      });
+      let output = "";
+      child.stdout.on("data", (chunk) => {
+        output += chunk;
+        onOutput?.(output, child);
+      });
+      child.stderr.on("data", (chunk) => (output += chunk));
+      child.on("close", (code, signal) => resolve({ code, signal, output }));
+    });
+  const entries = () =>
+    fs
+      .readFileSync(log, "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+  try {
+    const failed = await run(["@t3tools/provider-pi", "@t3tools/contracts", "@t3tools/marketing"]);
+    assert.equal(failed.code, 1);
+    assert.match(failed.output, /\[@t3tools\/contracts\] running @t3tools\/contracts/);
+    assert.match(failed.output, /@t3tools\/contracts {2}exit 3/);
+    assert.match(failed.output, /Failed package tests: @t3tools\/contracts\n/);
+    assert.match(
+      failed.output,
+      /longest first:\n@t3tools\/contracts @t3tools\/provider-pi @t3tools\/marketing\n/,
+    );
+    const started = entries();
+    assert.deepEqual(started.map((entry) => entry.name).sort(), [
+      "@t3tools/contracts",
+      "@t3tools/marketing",
+      "@t3tools/provider-pi",
+    ]);
+    assert.equal(new Set(started.map((entry) => entry.cache)).size, 1);
+    assert.equal(path.dirname(started[0].cache), tmp);
+    assert.deepEqual(fs.readdirSync(tmp), []);
+
+    fs.rmSync(log);
+    const stopped = await run(["@t3tools/ssh"], (output, child) => {
+      if (output.includes("running @t3tools/ssh")) child.kill("SIGTERM");
+    });
+    assert.equal(stopped.signal, "SIGTERM");
+    assert.deepEqual(entries().at(-1), { name: "@t3tools/ssh", signal: "SIGTERM" });
+    assert.deepEqual(fs.readdirSync(tmp), []);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

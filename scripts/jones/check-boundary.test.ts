@@ -670,6 +670,7 @@ describe("Jones boundary", () => {
         const server = NodePath.join(root, "apps/server");
         const selectedFiles = [...titleRecipes.map(([, file]) => file), parameterizedFile];
         // Runtime collection expands parameterized titles without executing test bodies.
+        // Collection runs no test bodies, so one shared module graph serves every file.
         const { stdout } = await NodeUtil.promisify(NodeChildProcess.execFile)(
           "vp",
           [
@@ -678,6 +679,7 @@ describe("Jones boundary", () => {
             ...selectedFiles.map((file) => NodePath.relative(server, NodePath.join(root, file))),
             "--maxWorkers=1",
             "--no-file-parallelism",
+            "--no-isolate",
             "--no-static-parse",
             "--json",
           ],
