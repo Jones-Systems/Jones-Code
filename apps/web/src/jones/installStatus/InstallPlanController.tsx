@@ -41,6 +41,8 @@ export function startInstallPlanController(
   let running = false;
   let dirty = false;
   let eventRevision = 0;
+  let lastSeenPlanId: string | undefined;
+  let lastSeenRevision: number | undefined;
   let observedThisPass = new Map<InstallStatusDevice["environmentId"], InstallStatusDevice>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const driver: InstallPlanDriver = {
@@ -82,6 +84,41 @@ export function startInstallPlanController(
       return result;
     },
     host: services.host,
+    preflight: async (id, input) => {
+      const result = await services.operation(id, { action: "recoveryPreflight", input });
+      if (!("binding" in result)) throw new Error("Recovery preflight is unavailable.");
+      return result;
+    },
+    autoInstallHeld: (id, stagedHandle) => {
+      const planId = store.get().native?.current?.planId;
+      const held = store.get().autoInstallHolds[id];
+      return planId !== undefined && held?.planId === planId && held.stagedHandle === stagedHandle;
+    },
+    onAutoInstallHold: (id, hold) => {
+      if (cancelled) return;
+      const planId = store.get().native?.current?.planId;
+      const current = store.get().autoInstallHolds;
+      if (hold === null || planId === undefined) {
+        if (current[id] === undefined) return;
+        const next = { ...current };
+        delete next[id];
+        store.update({ autoInstallHolds: next });
+        return;
+      }
+      const existing = current[id];
+      if (
+        existing?.planId === planId &&
+        existing.stagedHandle === hold.stagedHandle &&
+        existing.reason === hold.reason
+      )
+        return;
+      store.update({
+        autoInstallHolds: {
+          ...current,
+          [id]: { planId, stagedHandle: hold.stagedHandle, reason: hold.reason },
+        },
+      });
+    },
   };
   const wake = () => {
     if (cancelled) return;
@@ -141,17 +178,49 @@ export function startInstallPlanController(
         }
       });
   };
+  const checkPlanChange = () => {
+    if (cancelled) return;
+    const accepted = store.get().native;
+    const currentHolds = store.get().autoInstallHolds;
+    const holdEntries = Object.entries(currentHolds);
+    if (holdEntries.length > 0) {
+      const plan = accepted?.current;
+      const nextHolds: Record<
+        string,
+        { readonly planId: string; readonly stagedHandle: string; readonly reason: string }
+      > = {};
+      let pruned = false;
+      for (const [envId, entry] of holdEntries) {
+        if (entry === undefined) continue;
+        const device = plan?.devices.find((d) => d.environmentId === envId);
+        if (
+          plan !== null &&
+          plan !== undefined &&
+          entry.planId === plan.planId &&
+          device?.membership === "selected" &&
+          device.autoInstall === true
+        ) {
+          nextHolds[envId] = entry;
+        } else {
+          pruned = true;
+        }
+      }
+      if (pruned) store.update({ autoInstallHolds: nextHolds });
+    }
+    const planId = accepted?.current?.planId;
+    const revision = accepted?.current?.revision;
+    if (planId === lastSeenPlanId && revision === lastSeenRevision) return;
+    lastSeenPlanId = planId;
+    lastSeenRevision = revision;
+    if (running) dirty = true;
+    // A repeated read broadcast must not turn the bounded runner into a spin loop.
+    else wake();
+  };
+  const stopStore = store.subscribe(checkPlanChange);
   const stopPlan = services.bridge.onInstallPlan?.((native) => {
     if (!cancelled) {
-      const previous = store.get().native;
       if (!store.update({ native })) return;
-      const accepted = store.get().native;
-      const changed =
-        previous?.current?.planId !== accepted?.current?.planId ||
-        previous?.current?.revision !== accepted?.current?.revision;
-      if (running && changed) dirty = true;
-      // A repeated read broadcast must not turn the bounded runner into a spin loop.
-      if (!running && changed) wake();
+      checkPlanChange();
     }
   });
   const stopUpdate = services.bridge.onUpdateState((desktop) => {
@@ -167,6 +236,7 @@ export function startInstallPlanController(
     close: () => {
       cancelled = true;
       if (timer !== undefined) clearTimeout(timer);
+      stopStore();
       stopPlan?.();
       stopUpdate();
       unbind();

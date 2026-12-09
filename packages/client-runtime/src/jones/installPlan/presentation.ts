@@ -12,6 +12,7 @@ import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type { JonesUpdateObservation } from "../updates/jonesUpdates.ts";
 import { jonesTargetStatus } from "../updates/targetStatus.ts";
 import {
+  deviceHasPriorInstallForLatestDownload,
   deviceHasRecoveryDuty,
   deviceLedgerState,
   deviceSettled,
@@ -323,6 +324,16 @@ export function installPlanPresentation(
       phase === "staged" &&
       observed?.observation.freshness === "fresh" &&
       hostState?.stagedAlreadyRunning === true;
+    const autoInstall = device.autoInstall === true;
+    const autoInstallActive =
+      autoInstall &&
+      !closed &&
+      !device.abandoning &&
+      device.ended === undefined &&
+      device.verifiedElsewhere === undefined &&
+      !deviceHasPriorInstallForLatestDownload(device);
+    if (phase === "staged" && autoInstallActive && !alreadyRunning && !closed && nativeGate)
+      text = "Downloaded · auto-installing…";
     if (alreadyRunning) text = ALREADY_RUNNING_TEXT;
     if (launcherRejected) text = "Install request did not start";
     else if (latest?.step === "install" && ["failed", "interrupted"].includes(receipt?.phase ?? ""))
@@ -351,6 +362,8 @@ export function installPlanPresentation(
       sourceText: sourceHeadline ? undefined : sourceText,
       environmentId: device.environmentId,
       label: device.label,
+      autoInstall,
+      autoInstallActive,
       phase,
       copyKey: `device.${phase}`,
       text,

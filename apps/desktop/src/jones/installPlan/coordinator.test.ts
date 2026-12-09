@@ -4125,4 +4125,152 @@ describe("verified manual install reconciliation", () => {
     const read = await f.coordinator.request({ type: "read" });
     expect(read.state.current?.planId).toBe(plan.planId);
   });
+
+  it("supports per-device autoInstall on start/locked edit, allows non-explicit install once, and blocks auto-retry after failure", async () => {
+    const f = fixture();
+    f.setEvidence({ activeSource: source, activeTree: tree, committedTransactionId: "tx" });
+    const started = await f.coordinator.request({
+      type: "start",
+      origin: "update-button",
+      target,
+      select: [{ environmentId: remote, label: "Mini", route: "operations" }],
+    });
+    expect(started.state.view.autoInstall).toBe(1);
+    const plan = started.state.current!;
+    const download = await f.coordinator.request({
+      type: "claim",
+      planId: plan.planId,
+      environmentId: remote,
+      claimant: "window:a",
+      step: "download",
+      explicit: false,
+      action: { kind: "download-exact", targetSource: source },
+      expectedInstalledSource: old,
+    });
+    const downloadId = download.grant!.operationId;
+    const stagedHandle = "stage-auto";
+    const reported = await f.coordinator.request({
+      type: "report",
+      planId: plan.planId,
+      environmentId: remote,
+      operationId: downloadId,
+      evidence: {
+        kind: "receipt",
+        receipt: {
+          protocol: 1,
+          operationId: downloadId,
+          environmentId: remote,
+          expectedInstalledSource: old,
+          action: { kind: "download-exact", targetSource: source },
+          correlation: { planId: plan.planId, deviceKey: remote },
+          phase: "completed",
+          acceptedAt: timestamp,
+          updatedAt: timestamp,
+          staged: { stagedHandle, sourceSha: source, sourceTree: tree, artifactId: 1 },
+        },
+      },
+    });
+    const installAction = {
+      kind: "install" as const,
+      stagedHandle,
+      currentVersion: "old",
+      targetSource: source,
+    };
+    const installReview = {
+      reviewedAt: timestamp,
+      stagedHandle,
+      targetSource: source,
+      currentVersion: "old",
+      expectedInstalledSource: old,
+    };
+    // Without autoInstall, explicit: false install is refused.
+    const refusedWithoutAuto = await f.coordinator.request({
+      type: "claim",
+      planId: plan.planId,
+      environmentId: remote,
+      claimant: "window:a",
+      step: "install",
+      explicit: false,
+      action: installAction,
+      expectedInstalledSource: old,
+      review: installReview,
+    });
+    expect(refusedWithoutAuto.refused?.code).toBe("invalid-evidence");
+
+    // Enabling autoInstall via edit works even though the staged device is selection-locked.
+    const edited = await f.coordinator.request({
+      type: "edit",
+      planId: plan.planId,
+      expectedRevision: reported.state.current!.revision,
+      select: [],
+      deselect: [],
+      autoInstall: [{ environmentId: remote, autoInstall: true }],
+    });
+    expect(edited.refused).toBeUndefined();
+    expect(edited.state.current?.devices[0]?.autoInstall).toBe(true);
+
+    // With autoInstall enabled, explicit: false install is granted.
+    const autoClaim = await f.coordinator.request({
+      type: "claim",
+      planId: plan.planId,
+      environmentId: remote,
+      claimant: "window:a",
+      step: "install",
+      explicit: false,
+      action: installAction,
+      expectedInstalledSource: old,
+      review: installReview,
+    });
+    expect(autoClaim.refused).toBeUndefined();
+    expect(autoClaim.grant?.step).toBe("install");
+
+    // Report a failed install receipt -> a second explicit: false auto-install is refused.
+    await f.coordinator.request({
+      type: "report",
+      planId: plan.planId,
+      environmentId: remote,
+      operationId: autoClaim.grant!.operationId,
+      evidence: {
+        kind: "receipt",
+        receipt: {
+          protocol: 1,
+          operationId: autoClaim.grant!.operationId,
+          environmentId: remote,
+          expectedInstalledSource: old,
+          action: installAction,
+          correlation: { planId: plan.planId, deviceKey: remote },
+          phase: "failed",
+          acceptedAt: timestamp,
+          updatedAt: timestamp,
+        },
+      },
+    });
+    const autoRetry = await f.coordinator.request({
+      type: "claim",
+      planId: plan.planId,
+      environmentId: remote,
+      claimant: "window:a",
+      step: "install",
+      explicit: false,
+      action: installAction,
+      expectedInstalledSource: old,
+      review: installReview,
+    });
+    expect(autoRetry.refused?.code).toBe("outstanding-operation");
+
+    // Explicit manual retry still works.
+    const manualRetry = await f.coordinator.request({
+      type: "claim",
+      planId: plan.planId,
+      environmentId: remote,
+      claimant: "window:a",
+      step: "install",
+      explicit: true,
+      action: installAction,
+      expectedInstalledSource: old,
+      review: installReview,
+    });
+    expect(manualRetry.refused).toBeUndefined();
+    expect(manualRetry.grant?.step).toBe("install");
+  });
 });

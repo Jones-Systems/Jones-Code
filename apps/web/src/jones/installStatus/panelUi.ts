@@ -40,6 +40,19 @@ export interface InstallStatusSnapshot {
   readonly focusEnvironmentId: EnvironmentId | null;
   /** Automatic status refresh results by environment, written by the status poller. */
   readonly pollHealth: Readonly<Partial<Record<EnvironmentId, StatusPollHealth>>>;
+  /** Devices where auto-install paused and requires manual review for the current staged build. */
+  readonly autoInstallHolds: Readonly<
+    Partial<
+      Record<
+        EnvironmentId,
+        {
+          readonly planId: string;
+          readonly stagedHandle: string;
+          readonly reason: string;
+        }
+      >
+    >
+  >;
 }
 
 export function archivedPlanFrom(state: JonesInstallPlanState | null, planId: string) {
@@ -130,6 +143,7 @@ export function createInstallStatusStore() {
     error: null,
     focusEnvironmentId: null,
     pollHealth: {},
+    autoInstallHolds: {},
   };
   const listeners = new Set<() => void>();
   const collapsedByPlan = new Map<string, boolean>();
@@ -158,6 +172,7 @@ export function createInstallStatusStore() {
           previewSelection: [],
           previewTargetSource: null,
           error: null,
+          autoInstallHolds: {},
         });
       } else this.update({ historySelection, historyPlan: null });
       desk = key;

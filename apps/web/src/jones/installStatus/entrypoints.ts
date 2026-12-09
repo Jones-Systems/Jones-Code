@@ -56,6 +56,7 @@ import {
   requestInstallPlan,
   revisionFor,
   type InstallPlanBinding,
+  type InstallPlanServices,
 } from "./services";
 import { operationAdmissionMessage } from "./copy";
 
@@ -288,6 +289,10 @@ export async function routeLaptopInstall(
   review?: JonesReviewedInstall,
   dispatch?: NativeJonesDispatch,
   expected?: LaptopRouteTarget,
+  overrides?: {
+    readonly confirm?: InstallPlanServices["confirm"];
+    readonly chooseRecovery?: InstallPlanServices["chooseRecovery"];
+  },
 ) {
   let reviewed = review;
   if (reviewed === undefined) {
@@ -333,7 +338,7 @@ export async function routeLaptopInstall(
         throw new Error("Laptop installs use the native plan.");
       },
       confirm: async () => {
-        const confirmed = await binding.services.confirm(
+        const confirmed = await (overrides?.confirm ?? binding.services.confirm)(
           `Install update${(latest.downloadedVersion ?? latest.availableVersion) ? ` ${latest.downloadedVersion ?? latest.availableVersion}` : ""} and restart Jones Code?\n\nAny running tasks will be interrupted. Make sure you are ready before continuing.`,
         );
         latest = await binding.services.bridge.getUpdateState();
@@ -348,7 +353,7 @@ export async function routeLaptopInstall(
           throw new Error(result.refused?.message ?? "Recovery preflight is unavailable.");
         return result.preflight;
       },
-      chooseRecovery: binding.services.chooseRecovery,
+      chooseRecovery: overrides?.chooseRecovery ?? binding.services.chooseRecovery,
     };
     const result = await prepareReviewedInstall({
       environmentId,

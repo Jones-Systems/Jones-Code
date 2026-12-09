@@ -352,6 +352,10 @@ async function rollOutLaptop(world: World, labels: ReadonlyArray<string>) {
     () => rowStatus(world, "Laptop") === "Downloaded",
   );
   await click(world, "Install on Laptop");
+  await expect
+    .poll(() => world.screen.container.querySelector("[data-inline-confirm]"))
+    .not.toBeNull();
+  await click(world, "Confirm");
   await world.until(
     "the verified Laptop opens the rollout gate",
     () => plan(world)?.laptop.gate !== undefined && rowStatus(world, "Laptop") === "Updated",
@@ -370,6 +374,10 @@ const followersStaged = (world: World, labels: ReadonlyArray<string>) =>
 async function installFollower(world: World, label: string, recovery?: "Clone") {
   await click(world, `${label} update details`);
   await click(world, `Install on ${label}`);
+  await expect
+    .poll(() => world.screen.container.querySelector("[data-inline-confirm]"))
+    .not.toBeNull();
+  await click(world, "Confirm");
   // A follower that reports its recovery policy asks the reader to choose one.
   if (recovery !== undefined)
     await world.screen.getByRole("button", { name: recovery, exact: true }).click();
@@ -390,7 +398,7 @@ describe("Install status rehearsal over the L1 fleet", () => {
       expect(rowStatus(world, "Laptop")).toBe("Lagging behind");
       await rollOutLaptop(world, ["VPS", "Mini"]);
       expect(rowText(world, "Laptop")).toBe("Verified on this build");
-      expect(world.confirmations).toHaveLength(1);
+      expect(world.confirmations).toHaveLength(0);
       await followersStaged(world, ["VPS", "Mini"]);
       expect(rowText(world, "Mini")).toBe("Install when ready");
       await installFollower(world, "Mini");

@@ -1884,4 +1884,198 @@ describe("bounded install plan runner", () => {
       evidence: { kind: "directive" },
     });
   });
+
+  it("auto-installs a staged device when view.autoInstall and device.autoInstall are enabled, and holds on manual recovery", async () => {
+    const f = fixture(1, 1);
+    const installOpId = "55555555-5555-4555-8555-555555555555";
+    const stagedHandle = "stage-auto-1";
+    const downloadReceipt: JonesOperationReceipt = {
+      ...request,
+      protocol: 1,
+      phase: "completed",
+      acceptedAt: now,
+      updatedAt: now,
+      staged: { stagedHandle, sourceSha: source, sourceTree: tree, artifactId: 1 },
+    };
+    const basePlan = f.plan();
+    const withAutoInstall = (autoInstall: boolean): JonesInstallPlan => ({
+      ...basePlan,
+      devices: [
+        {
+          ...basePlan.devices[0]!,
+          ...(autoInstall ? { autoInstall: true } : {}),
+          operations: [
+            {
+              operationId: opId,
+              step: "download",
+              request: { kind: "operation-start", input: request },
+              lease: { claimant: "window:a", reservedAt: now, leaseUntil },
+              receipt: downloadReceipt,
+            },
+          ],
+        },
+      ],
+    });
+    const stagedUpdate = {
+      source: "jones-actions" as const,
+      channel: "jones-main" as const,
+      environmentId: env,
+      phase: "staged" as const,
+      currentVersion: "1.0.0",
+      stagedHandle,
+      installedSource: { repository: "Jones-Systems/Jones-Code" as const, sha: installed, tree },
+      provenance: {
+        repository: "Jones-Systems/Jones-Code" as const,
+        sourceSha: source,
+        sourceTree: tree,
+        workflow: "w",
+        runId: 1,
+        runAttempt: 1,
+        artifactId: 1,
+        artifactDigest: "1".repeat(64),
+        platform: "linux" as const,
+        architecture: "x64" as const,
+      },
+      capability: {
+        check: true,
+        download: true,
+        install: true,
+        exactSource: true,
+        operations: 1 as const,
+        boundAdmission: 1 as const,
+        recoveryPolicy: 1 as const,
+      },
+    };
+    f.setPlan(withAutoInstall(true));
+    f.observe.mockResolvedValue({
+      observation: { state: stagedUpdate, freshness: "fresh" },
+      canOperate: true,
+      fleetStatus: null,
+    });
+    const holds: Array<{ stagedHandle: string; reason: string } | null> = [];
+    const preflight = vi.fn().mockResolvedValueOnce({
+      protocol: 1 as const,
+      preflightId: installOpId,
+      measuredAt: now,
+      expiresAt: leaseUntil,
+      binding: {
+        environmentId: env,
+        stagedHandle,
+        currentVersion: "1.0.0",
+        expectedInstalledSource: installed,
+      },
+      firstInstall: false,
+      stateBytes: 100,
+      volumes: [],
+      clone: { status: "proved" as const },
+      policies: {
+        cloneOrCopy: { admissible: false, reason: "Low disk space." },
+        cloneRequired: { admissible: true },
+      },
+    });
+    f.desktop.mockImplementation(async (query): Promise<JonesInstallPlanResult> => {
+      const current = f.plan();
+      const baseState = {
+        ...f.state(),
+        current,
+        view: { ...f.state().view, autoInstall: 1 as const },
+      };
+      if (query.type === "claim" && query.step === "install") {
+        const input = {
+          operationId: installOpId,
+          environmentId: env,
+          expectedInstalledSource: query.expectedInstalledSource!,
+          action: query.action!,
+          correlation: { planId, deviceKey: env },
+          ...(query.boundAdmission === 1 ? { admission: { kind: "ordinary" as const } } : {}),
+        };
+        const reserved: JonesInstallPlanHostOperation = {
+          operationId: installOpId,
+          step: "install",
+          request: { kind: "operation-start", input },
+          lease: { claimant: query.claimant, reservedAt: now, leaseUntil },
+          ...(query.review === undefined ? {} : { review: query.review }),
+        };
+        const updatedPlan = {
+          ...current,
+          revision: current.revision + 1,
+          devices: [
+            { ...current.devices[0]!, operations: [...current.devices[0]!.operations, reserved] },
+          ],
+        };
+        f.setPlan(updatedPlan);
+        return {
+          state: { ...baseState, current: updatedPlan },
+          grant: {
+            planId,
+            environmentId: env,
+            operationId: installOpId,
+            step: "install",
+            request: reserved.request,
+            leaseUntil,
+          },
+        };
+      }
+      return { state: baseState };
+    });
+
+    // 1. Inadmissible clone-or-copy pauses auto-install and records hold without dispatching.
+    await advanceInstallPlan({
+      ...f.driver,
+      preflight,
+      onAutoInstallHold: (_id, hold) => holds.push(hold),
+    });
+    expect(f.operation).not.toHaveBeenCalled();
+    expect(holds).toEqual([{ stagedHandle, reason: "Low disk space." }]);
+
+    // 2. Admissible clone-or-copy proceeds with automatic install and reports receipt.
+    preflight.mockResolvedValueOnce({
+      protocol: 1 as const,
+      preflightId: installOpId,
+      measuredAt: now,
+      expiresAt: leaseUntil,
+      binding: {
+        environmentId: env,
+        stagedHandle,
+        currentVersion: "1.0.0",
+        expectedInstalledSource: installed,
+      },
+      firstInstall: false,
+      stateBytes: 100,
+      volumes: [],
+      clone: { status: "proved" as const },
+      policies: {
+        cloneOrCopy: { admissible: true },
+        cloneRequired: { admissible: true },
+      },
+    });
+    f.operation.mockImplementationOnce(async (_id, cmd) => {
+      if (cmd.action !== "operationStart") throw new Error("expected operationStart");
+      expect(await cmd.beforeSend?.()).toBe(true);
+      return {
+        ...cmd.input,
+        protocol: 1 as const,
+        phase: "accepted" as const,
+        acceptedAt: now,
+        updatedAt: now,
+      };
+    });
+    await advanceInstallPlan({
+      ...f.driver,
+      preflight,
+      onAutoInstallHold: (_id, hold) => holds.push(hold),
+    });
+    expect(f.operation).toHaveBeenCalledTimes(1);
+    expect(holds.at(-1)).toBeNull();
+    expect(
+      f.desktop.mock.calls.some(
+        ([q]) => q.type === "claim" && q.step === "install" && q.explicit === false,
+      ),
+    ).toBe(true);
+    expect(f.desktop.mock.calls.at(-1)?.[0]).toMatchObject({
+      type: "report",
+      operationId: installOpId,
+      evidence: { kind: "receipt" },
+    });
+  });
 });

@@ -1043,3 +1043,74 @@ it("offers Clone only with proof and capacity, and claims no backup for a first 
     ),
   ).toMatchObject({ clone: true, cloneOrCopy: false, stop: true });
 });
+
+it("marks a staged auto-install device as auto-installing until an install attempt is recorded", () => {
+  const host = EnvironmentId.make("mini");
+  const base = startPlan({
+    planId,
+    origin: "update-button",
+    target: {
+      repository: "Jones-Systems/Jones-Code",
+      sourceSha: source,
+      sourceTree: tree,
+      version: "new",
+    },
+    from: { version: "old" },
+    laptopEnvironmentId: env,
+    select: [{ environmentId: host, label: "Mini", route: "operations", autoInstall: true }],
+    now,
+  });
+  const stagedReceipt: JonesOperationReceipt = {
+    protocol: 1,
+    operationId: planId,
+    environmentId: host,
+    expectedInstalledSource: "9".repeat(40),
+    action: { kind: "download-exact", targetSource: source },
+    correlation: { planId, deviceKey: host },
+    phase: "completed",
+    acceptedAt: now,
+    updatedAt: now,
+    staged: { stagedHandle: "stage-1", sourceSha: source, sourceTree: tree, artifactId: 1 },
+  };
+  const state: JonesInstallPlanState = {
+    schema: 1,
+    current: {
+      ...base,
+      laptop: {
+        ...base.laptop,
+        gate: {
+          openedAt: now,
+          transactionId: "tx",
+          activeGeneration: "gen",
+          basis: "plan-install",
+          activeSource: source,
+          activeTree: tree,
+        },
+      },
+      devices: [
+        {
+          ...base.devices[0]!,
+          operations: [
+            {
+              operationId: planId,
+              step: "download",
+              lease: { claimant: "fixture", reservedAt: now, leaseUntil: now },
+              request: { kind: "operation-start", input: stagedReceipt },
+              receipt: stagedReceipt,
+            },
+          ],
+        },
+      ],
+    },
+    last: null,
+    laptop: { observedAt: now, activationBlocked: false },
+    view: { complete: false, autoInstall: 1 },
+  };
+  const presented = installPlanPresentation(state, { now: Date.parse(now) });
+  expect(presented.rows[0]).toMatchObject({
+    phase: "staged",
+    autoInstall: true,
+    autoInstallActive: true,
+    text: "Downloaded · auto-installing…",
+  });
+});

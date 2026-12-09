@@ -903,4 +903,121 @@ describe("install plan model", () => {
       ),
     ).toEqual({ kind: "claim-directive", enrollmentId: id, expectedDirectiveId: operationId });
   });
+
+  it("persists autoInstall on start/edit (including locked devices) and only auto-installs once per download", () => {
+    const base = opened();
+    const withStaged = {
+      ...base,
+      devices: [
+        {
+          ...base.devices[0]!,
+          operations: [
+            {
+              ...operation(),
+              receipt: {
+                ...receipt("completed"),
+                staged: {
+                  stagedHandle: "stage-1",
+                  sourceSha: source,
+                  sourceTree: tree,
+                  artifactId: 1,
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const stagedState = {
+      source: "jones-actions" as const,
+      channel: "jones-main" as const,
+      environmentId: env,
+      phase: "staged" as const,
+      currentVersion: "1.0.0",
+      stagedHandle: "stage-1",
+      installedSource: { repository: "Jones-Systems/Jones-Code" as const, sha: installed, tree },
+      provenance: {
+        repository: "Jones-Systems/Jones-Code" as const,
+        sourceSha: source,
+        sourceTree: tree,
+        workflow: "w",
+        runId: 1,
+        runAttempt: 1,
+        artifactId: 1,
+        artifactDigest: "1".repeat(64),
+        platform: "linux" as const,
+        architecture: "x64" as const,
+      },
+      capability: {
+        check: true,
+        download: true,
+        install: true,
+        exactSource: true,
+        operations: 1 as const,
+      },
+    };
+    const observation = { state: stagedState, freshness: "fresh" as const };
+    // Without autoInstall, runner waits for manual install.
+    expect(
+      nextRunnerStep(withStaged, withStaged.devices[0]!, observation, null, Date.parse(now)).kind,
+    ).toBe("wait");
+    // Locked (staged) device still allows toggling autoInstall via applyEdit.
+    const edited = applyEdit(
+      withStaged,
+      {
+        expectedRevision: withStaged.revision,
+        select: [],
+        deselect: [],
+        autoInstall: [{ environmentId: env, autoInstall: true }],
+      },
+      now,
+    );
+    expect(edited.refused).toBeUndefined();
+    expect(edited.plan.revision).toBe(withStaged.revision + 1);
+    expect(edited.plan.devices[0]?.autoInstall).toBe(true);
+    expect(
+      nextRunnerStep(edited.plan, edited.plan.devices[0]!, observation, null, Date.parse(now)),
+    ).toEqual({
+      kind: "claim-install",
+      stagedHandle: "stage-1",
+      currentVersion: "1.0.0",
+      expectedInstalledSource: installed,
+    });
+    // After a failed install attempt for this download, autoInstall does not loop.
+    const afterFailedInstall = {
+      ...edited.plan,
+      devices: [
+        {
+          ...edited.plan.devices[0]!,
+          operations: [
+            ...edited.plan.devices[0]!.operations,
+            {
+              ...operation(),
+              operationId: id,
+              step: "install" as const,
+              receipt: {
+                ...receipt("failed"),
+                operationId: id,
+                action: {
+                  kind: "install" as const,
+                  stagedHandle: "stage-1",
+                  currentVersion: "1.0.0",
+                  targetSource: source,
+                },
+              },
+            },
+          ],
+        },
+      ],
+    };
+    expect(
+      nextRunnerStep(
+        afterFailedInstall,
+        afterFailedInstall.devices[0]!,
+        observation,
+        null,
+        Date.parse(now),
+      ).kind,
+    ).toBe("wait");
+  });
 });

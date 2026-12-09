@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import {
   deviceHasRecoveryDuty,
   planHasLaptopRecoveryDuty,
@@ -17,6 +17,7 @@ import {
   readWritableTarget,
   requestInstallPlan,
   type InstallPlanBinding,
+  type InstallPlanServices,
 } from "./services";
 import { useInstallPlan } from "./useInstallPlan";
 
@@ -46,6 +47,7 @@ async function reviewAndClose(
   binding: InstallPlanBinding | undefined,
   displayed: JonesInstallPlan,
   proof: LaptopReview,
+  confirm?: InstallPlanServices["confirm"],
 ) {
   const planId = displayed.planId;
   const readStatus = binding?.services.readStatus;
@@ -126,7 +128,7 @@ async function reviewAndClose(
     (observation, index) => `${selected[index]!.label}: ${buildDescription(observation)}`,
   );
   if (
-    !(await services.confirm(
+    !(await (confirm ?? services.confirm)(
       [
         "Close this update plan after your manual install?",
         "",
@@ -172,10 +174,14 @@ export function ManualInstallClosure({
   store,
   plan,
   readOnly,
+  confirm,
+  children,
 }: {
   readonly store: InstallStatusStore;
   readonly plan: JonesInstallPlan;
   readonly readOnly: boolean;
+  readonly confirm?: InstallPlanServices["confirm"];
+  readonly children?: ReactNode;
 }) {
   const snapshot = useInstallPlan(store);
   const running = useRef(false);
@@ -208,34 +214,42 @@ export function ManualInstallClosure({
     return null;
   const proof = snapshot.native.view.manualClose;
   return (
-    <div className="flex min-h-7 items-center px-2 pb-1">
-      <Button
-        size="micro"
-        variant="ghost-muted"
-        disabled={checking}
-        onClick={() => {
-          if (running.current) return;
-          running.current = true;
-          setChecking(true);
-          store.update({ error: null });
-          const binding = installPlanServices();
-          void reviewAndClose(binding?.store === store ? binding : undefined, plan, proof)
-            .catch((error: unknown) =>
-              store.update({
-                error:
-                  error instanceof Error
-                    ? error.message
-                    : "Manual install status could not be verified.",
-              }),
+    <div className="space-y-1.5 px-2 pb-1">
+      <div className="flex min-h-7 items-center">
+        <Button
+          size="micro"
+          variant="ghost-muted"
+          disabled={checking}
+          onClick={() => {
+            if (running.current) return;
+            running.current = true;
+            setChecking(true);
+            store.update({ error: null });
+            const binding = installPlanServices();
+            void reviewAndClose(
+              binding?.store === store ? binding : undefined,
+              plan,
+              proof,
+              confirm,
             )
-            .finally(() => {
-              running.current = false;
-              setChecking(false);
-            });
-        }}
-      >
-        {checking ? "Checking installed versions…" : "I installed manually"}
-      </Button>
+              .catch((error: unknown) =>
+                store.update({
+                  error:
+                    error instanceof Error
+                      ? error.message
+                      : "Manual install status could not be verified.",
+                }),
+              )
+              .finally(() => {
+                running.current = false;
+                setChecking(false);
+              });
+          }}
+        >
+          {checking ? "Checking installed versions…" : "I installed manually"}
+        </Button>
+      </div>
+      {children}
     </div>
   );
 }

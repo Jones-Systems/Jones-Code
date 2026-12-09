@@ -16,6 +16,7 @@ import type { JonesUpdateProgress, JonesUpdateState } from "@t3tools/contracts/j
 import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import {
   applyEdit,
+  deviceHasPriorInstallForLatestDownload,
   deviceHasRecoveryDuty,
   isPlanComplete,
   planHasLaptopRecoveryDuty,
@@ -174,7 +175,7 @@ export function createScriptedInstallPlan(input: {
     current: null,
     last: null,
     laptop: { environmentId: FIXTURE_LAPTOP, observedAt: iso(), activationBlocked: false },
-    view: { complete: false },
+    view: { complete: false, autoInstall: 1 },
   };
   if (input.storageKey !== undefined) {
     const saved = sessionStorage.getItem(input.storageKey);
@@ -240,6 +241,7 @@ export function createScriptedInstallPlan(input: {
         ...native.view,
         complete: native.current !== null && isPlanComplete(native.current),
         boundAdmission: 1,
+        autoInstall: 1,
         ...(native.current === null ? {} : { cancelPlan: 1 }),
         ...(input.recoveryHistory ? { recoveryHistory: 1 } : {}),
       },
@@ -710,7 +712,20 @@ export function createScriptedInstallPlan(input: {
       return refuse("outstanding-operation", "An operation is outstanding.");
     if (request.action === undefined || request.expectedInstalledSource === undefined)
       return refuse("invalid-evidence", "A bound action is required.");
-    if (request.step === "install" && (!request.explicit || request.review === undefined))
+    if (
+      request.step === "install" &&
+      !request.explicit &&
+      device.autoInstall === true &&
+      deviceHasPriorInstallForLatestDownload(device)
+    )
+      return refuse(
+        "outstanding-operation",
+        "Another install requires an explicit retry after a proved terminal result.",
+      );
+    if (
+      request.step === "install" &&
+      ((!request.explicit && device.autoInstall !== true) || request.review === undefined)
+    )
       return refuse("invalid-evidence", "Every install needs review.");
     let admission: JonesOperationStartInput["admission"];
     if (request.boundAdmission === 1) {

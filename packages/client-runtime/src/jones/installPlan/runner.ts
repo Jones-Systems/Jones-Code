@@ -7,12 +7,15 @@ import type {
   JonesInstallPlanHostOperation,
   JonesInstallPlanRequest,
   JonesInstallPlanResult,
+  JonesInstallPlanReview,
   JonesInstallPlanTarget,
 } from "@t3tools/contracts/jones/installPlan";
 import type {
   JonesOperationReadResult,
   JonesOperationReceipt,
   JonesOperationStartInput,
+  JonesRecoveryPreflight,
+  JonesRecoveryPreflightInput,
 } from "@t3tools/contracts/jones/jonesOperations";
 import type { JonesUpdatePolicy } from "@t3tools/contracts/jones/jonesUpdates";
 import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
@@ -72,6 +75,15 @@ export interface InstallPlanDriver {
     environmentId: EnvironmentId,
     request: FleetHostRequest,
   ) => Promise<FleetHostStatus>;
+  readonly preflight?: (
+    environmentId: EnvironmentId,
+    input: JonesRecoveryPreflightInput,
+  ) => Promise<JonesRecoveryPreflight>;
+  readonly autoInstallHeld?: (environmentId: EnvironmentId, stagedHandle: string) => boolean;
+  readonly onAutoInstallHold?: (
+    environmentId: EnvironmentId,
+    hold: { readonly stagedHandle: string; readonly reason: string } | null,
+  ) => void;
 }
 
 /** One pass, bounded by the persisted 16-device limit. The caller owns wakeups and lifetime. */
@@ -263,6 +275,79 @@ export async function advanceInstallPlan(driver: InstallPlanDriver): Promise<voi
             (directive === undefined && original === undefined))
       )
         continue;
+      let autoInstallAction:
+        | Extract<JonesOperationStartInput["action"], { kind: "install" }>
+        | undefined;
+      let autoInstallReview: JonesInstallPlanReview | undefined;
+      if (step.kind === "claim-install") {
+        if (initial.state.view.autoInstall !== 1 || device.autoInstall !== true) continue;
+        let recovery: JonesInstallPlanReview["recovery"];
+        if (observation.state?.capability.recoveryPolicy === 1) {
+          if (driver.autoInstallHeld?.(device.environmentId, step.stagedHandle)) continue;
+          if (driver.preflight === undefined) {
+            driver.onAutoInstallHold?.(device.environmentId, {
+              stagedHandle: step.stagedHandle,
+              reason: "Recovery review is required before installing.",
+            });
+            continue;
+          }
+          const binding: JonesRecoveryPreflightInput = {
+            environmentId: device.environmentId,
+            stagedHandle: step.stagedHandle,
+            currentVersion: step.currentVersion,
+            expectedInstalledSource: step.expectedInstalledSource,
+          };
+          let measured: JonesRecoveryPreflight;
+          try {
+            measured = await driver.preflight(device.environmentId, binding);
+          } catch {
+            driver.onAutoInstallHold?.(device.environmentId, {
+              stagedHandle: step.stagedHandle,
+              reason: "Recovery check failed. Open this device to install manually.",
+            });
+            continue;
+          }
+          if (driver.cancelled() || !canMutate(authority(), undefined)) continue;
+          if (
+            measured.protocol !== 1 ||
+            measured.binding.environmentId !== binding.environmentId ||
+            measured.binding.stagedHandle !== binding.stagedHandle ||
+            measured.binding.currentVersion !== binding.currentVersion ||
+            measured.binding.expectedInstalledSource !== binding.expectedInstalledSource ||
+            !Number.isFinite(Date.parse(measured.expiresAt)) ||
+            Date.parse(measured.expiresAt) <= driver.now()
+          )
+            continue;
+          if (measured.firstInstall || !measured.policies.cloneOrCopy.admissible) {
+            driver.onAutoInstallHold?.(device.environmentId, {
+              stagedHandle: step.stagedHandle,
+              reason: measured.firstInstall
+                ? "First install requires manual review."
+                : (measured.policies.cloneOrCopy.reason ??
+                  measured.clone.reason ??
+                  "Not enough space for a full backup copy. Review manually."),
+            });
+            continue;
+          }
+          recovery = { policy: "clone-or-copy", preflightId: measured.preflightId };
+        }
+        driver.onAutoInstallHold?.(device.environmentId, null);
+        autoInstallReview = {
+          reviewedAt: new Date(driver.now()).toISOString(),
+          stagedHandle: step.stagedHandle,
+          targetSource: plan.target.sourceSha,
+          currentVersion: step.currentVersion,
+          expectedInstalledSource: step.expectedInstalledSource,
+          ...(recovery === undefined ? {} : { recovery }),
+        };
+        autoInstallAction = {
+          kind: "install",
+          stagedHandle: step.stagedHandle,
+          currentVersion: step.currentVersion,
+          targetSource: plan.target.sourceSha,
+          ...(recovery === undefined ? {} : { recovery }),
+        };
+      }
       const claim: JonesInstallPlanRequest = {
         type: "claim",
         planId: plan.planId,
@@ -286,19 +371,29 @@ export async function advanceInstallPlan(driver: InstallPlanDriver): Promise<voi
                     ? { boundAdmission: 1 }
                     : {}),
                 }
-              : step.operation.request.kind === "plan-directive"
+              : step.kind === "claim-install"
                 ? {
-                    step: "directive",
-                    operationId: step.operation.operationId,
-                    enrollmentId: step.operation.request.input.enrollmentId,
-                    expectedDirectiveId: step.operation.request.input.expectedDirectiveId,
+                    step: "install",
+                    action: autoInstallAction!,
+                    expectedInstalledSource: step.expectedInstalledSource,
+                    review: autoInstallReview!,
+                    ...(initial.state.view.boundAdmission === 1 && canTargetBound(authority())
+                      ? { boundAdmission: 1 }
+                      : {}),
                   }
-                : {
-                    step: "download",
-                    operationId: step.operation.operationId,
-                    action: step.operation.request.input.action,
-                    expectedInstalledSource: step.operation.request.input.expectedInstalledSource,
-                  }),
+                : step.operation.request.kind === "plan-directive"
+                  ? {
+                      step: "directive",
+                      operationId: step.operation.operationId,
+                      enrollmentId: step.operation.request.input.enrollmentId,
+                      expectedDirectiveId: step.operation.request.input.expectedDirectiveId,
+                    }
+                  : {
+                      step: "download",
+                      operationId: step.operation.operationId,
+                      action: step.operation.request.input.action,
+                      expectedInstalledSource: step.operation.request.input.expectedInstalledSource,
+                    }),
       };
       const claimed = await driver.desktop(claim);
       const grant = claimed.grant;
@@ -467,7 +562,8 @@ function matchesActiveReservation(
     operation.fence !== undefined
   )
     return false;
-  if (request.kind !== "plan-directive") return true;
+  if (request.kind !== "plan-directive")
+    return request.input.action.kind !== "install" || device.autoInstall === true;
   return (
     native.state.laptop.reopenToCheckInstall !== true &&
     gate.activeSource === plan.target.sourceSha &&
@@ -520,6 +616,14 @@ function matchesGrantRequest(
   )
     return false;
   if (request.kind === "operation-fence") return claim.step === "fence" && pending !== undefined;
+  if (claim.step === "install")
+    return (
+      claim.action?.kind === "install" &&
+      input.action.kind === "install" &&
+      input.expectedInstalledSource === claim.expectedInstalledSource &&
+      sameOperationBinding(input, { ...input, action: claim.action }) &&
+      (pending !== undefined || (claim.boundAdmission === 1) === (input.admission !== undefined))
+    );
   return (
     claim.step === "download" &&
     claim.action !== undefined &&
