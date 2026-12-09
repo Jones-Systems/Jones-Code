@@ -12,17 +12,22 @@ import {
 import { ComposerContextLabel } from "../../components/ComposerContextLabel";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { ComposerControl } from "../../components/chat/ComposerControl";
+import { useComposerMenuProps } from "../../components/chat/composerEventScope";
 import {
   Menu,
+  MenuItem,
   MenuPopup,
   MenuRadioGroup,
   MenuRadioItem,
+  MenuRadioItemIndicator,
+  MenuSeparator,
   MenuTrigger,
 } from "../../components/ui/menu";
 import { Separator } from "../../components/ui/separator";
 import { cn } from "../../lib/utils";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import { assignPersonalThread } from "../workstreams/personalThreadAssignmentMenu";
+import { DraftWorkstreamPicker, WorkstreamPicker } from "../workstreams/WorkstreamPicker";
 import { workstreamAssignDropHandlers } from "../workstreams/workstreamReferenceDrop";
 import {
   findWorkstreamNameIconProject,
@@ -50,14 +55,16 @@ export function NewThreadWorkstreamPicker({
   showContextDivider?: boolean;
 }) {
   const gt = useGT();
-  const { state } = usePersonalWorkstreams();
+  const { state, controller } = usePersonalWorkstreams();
   const environment = state.environments.find((entry) => entry.environmentId === environmentId);
   const canAssign = environment?.confirmed === true && environment.status === "ready";
   if (!canAssign && value === null) return null;
   return (
     <WorkstreamPickerPill
       state={state}
+      controller={controller}
       value={value}
+      radioValue={value ?? NO_WORKSTREAM}
       onChange={onChange}
       canAssign={canAssign}
       disabled={disabled}
@@ -103,7 +110,12 @@ export function ThreadWorkstreamPicker({
   return (
     <WorkstreamPickerPill
       state={state}
+      controller={controller}
+      thread={thread}
+      canOperate={canOperate}
       value={value}
+      radioValue={savedWorkstreamId ?? NO_WORKSTREAM}
+      removeSavedLabel={value === null && savedWorkstreamId !== null}
       onChange={onChange}
       canAssign={canAssign}
       disabled={!canAssign || isPending}
@@ -116,7 +128,12 @@ export function ThreadWorkstreamPicker({
 
 function WorkstreamPickerPill({
   state,
+  controller,
+  thread,
+  canOperate = true,
   value,
+  radioValue,
+  removeSavedLabel = false,
   onChange,
   canAssign,
   disabled,
@@ -125,7 +142,12 @@ function WorkstreamPickerPill({
   inlineStyle,
 }: {
   state: ReturnType<typeof usePersonalWorkstreams>["state"];
+  controller: ReturnType<typeof usePersonalWorkstreams>["controller"];
+  thread?: PersonalThreadRef;
+  canOperate?: boolean;
   value: string | null;
+  radioValue: string;
+  removeSavedLabel?: boolean;
   onChange: (value: string | null) => void;
   canAssign: boolean;
   disabled: boolean;
@@ -134,8 +156,10 @@ function WorkstreamPickerPill({
   inlineStyle?: ComposerWorkstreamStyle;
 }) {
   const gt = useGT();
+  const composerMenuProps = useComposerMenuProps();
   const nameIconProjects = useWorkstreamNameIconProjects();
   const [menuOpenedAt, setMenuOpenedAt] = useState(Date.now);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const options = canAssign
     ? availableComposerWorkstreams(openPersonalWorkstreams(state), menuOpenedAt)
     : [];
@@ -180,22 +204,39 @@ function WorkstreamPickerPill({
         )}
         <ComposerContextLabel>{label}</ComposerContextLabel>
       </MenuTrigger>
-      <MenuPopup align="start">
-        <MenuRadioGroup value={value ?? NO_WORKSTREAM} onValueChange={(id) => onChange(id || null)}>
-          <MenuRadioItem value={NO_WORKSTREAM} closeOnClick>
-            {gt`No Workstream`}
-          </MenuRadioItem>
+      <MenuPopup align="start" {...composerMenuProps}>
+        <MenuItem onClick={() => setPickerOpen(true)}>
+          <span aria-hidden className="w-3.5 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{gt`Search or create Workstream…`}</span>
+        </MenuItem>
+        <MenuRadioGroup value={radioValue} onValueChange={(id) => onChange(id || null)}>
           {options.map((workstream) => {
             const iconProject = findWorkstreamNameIconProject(nameIconProjects, workstream);
             return (
               <MenuRadioItem key={workstream.id} value={workstream.id} closeOnClick>
-                {iconProject ? (
-                  <ProjectFavicon project={iconProject} className="size-3.5 shrink-0" />
-                ) : null}
-                {workstream.name}
+                <span className="flex min-w-0 items-center gap-2">
+                  <span className="flex w-3.5 shrink-0 items-center justify-center">
+                    <MenuRadioItemIndicator />
+                  </span>
+                  {iconProject ? (
+                    <ProjectFavicon project={iconProject} className="size-4 shrink-0" />
+                  ) : null}
+                  <span className="min-w-0 flex-1 truncate">{workstream.name}</span>
+                </span>
               </MenuRadioItem>
             );
           })}
+          <MenuSeparator />
+          <MenuRadioItem value={NO_WORKSTREAM} closeOnClick>
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="flex w-3.5 shrink-0 items-center justify-center">
+                <MenuRadioItemIndicator />
+              </span>
+              <span className="min-w-0 flex-1 truncate">
+                {removeSavedLabel ? gt`Remove saved Workstream` : gt`Unassigned`}
+              </span>
+            </span>
+          </MenuRadioItem>
         </MenuRadioGroup>
       </MenuPopup>
     </Menu>
@@ -227,6 +268,26 @@ function WorkstreamPickerPill({
       >
         {menu}
       </div>
+      {pickerOpen ? (
+        thread ? (
+          <WorkstreamPicker
+            controller={controller}
+            nameIconProjects={nameIconProjects}
+            thread={thread}
+            canOperate={() => canOperate}
+            onClose={() => setPickerOpen(false)}
+          />
+        ) : (
+          <DraftWorkstreamPicker
+            controller={controller}
+            workstreams={options}
+            canCreate={state.canCreate}
+            nameIconProjects={nameIconProjects}
+            onSelect={onChange}
+            onClose={() => setPickerOpen(false)}
+          />
+        )
+      ) : null}
     </div>
   );
 }

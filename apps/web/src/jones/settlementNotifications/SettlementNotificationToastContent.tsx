@@ -1,3 +1,4 @@
+import { Toast } from "@base-ui/react/toast";
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -12,12 +13,13 @@ import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { ChevronDownIcon, ChevronUpIcon, FolderCodeIcon } from "lucide-react";
 import { useGT } from "gt-react";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { useThreadRouteRef } from "../../hooks/useThreadRouteTarget";
+import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { useProject, useThreadShell } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -56,16 +58,219 @@ const settlementProjectIdsAtom = Atom.family((key: string) => {
   });
 });
 
+const ICON_WIDTH_PX = 16;
+const ROW_GAP_PX = 6;
+const INLINE_WORKSTREAM_GAP_PX = 10;
+const WORKSTREAM_DOT_AND_GAP_PX = 12;
+const CHEVRON_WIDTH_PX = 18;
+const WORKSTREAM_MAX_WIDTH_DESKTOP_PX = 176;
+const WORKSTREAM_MAX_WIDTH_MOBILE_PX = 112;
+
+let cachedMeasureContext: CanvasRenderingContext2D | null | undefined;
+
+function getMeasureContext(): CanvasRenderingContext2D | null {
+  if (cachedMeasureContext !== undefined) return cachedMeasureContext;
+  if (typeof document === "undefined") {
+    cachedMeasureContext = null;
+    return null;
+  }
+  cachedMeasureContext = document.createElement("canvas").getContext("2d");
+  return cachedMeasureContext;
+}
+
+function measureTextWidthPx(text: string, font: string, fallbackCharWidthPx: number): number {
+  const ctx = getMeasureContext();
+  if (!ctx) return text.length * fallbackCharWidthPx;
+  ctx.font = font;
+  return ctx.measureText(text).width;
+}
+
+interface SingleRowMeasureMetrics {
+  readonly width: number;
+  readonly titleFont: string;
+  readonly workstreamFont: string;
+}
+
+function readRowMeasureMetrics(rowElement: HTMLElement): SingleRowMeasureMetrics {
+  const titleElement =
+    rowElement.querySelector<HTMLElement>('[data-slot="settlement-title"]') ?? rowElement;
+  const style = window.getComputedStyle(titleElement);
+  const titleFont =
+    style.font && style.font.length > 0
+      ? style.font
+      : `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const workstreamFont = `500 12px ${style.fontFamily || "sans-serif"}`;
+  return {
+    width: rowElement.clientWidth,
+    titleFont,
+    workstreamFont,
+  };
+}
+
+function doesWorkstreamFitInline({
+  metrics,
+  title,
+  workstreamName,
+  hasNotes,
+}: {
+  metrics: SingleRowMeasureMetrics | null;
+  title: string;
+  workstreamName: string;
+  hasNotes: boolean;
+}): boolean {
+  if (!metrics || metrics.width <= 0) return true;
+  const titleWidth = measureTextWidthPx(title, metrics.titleFont, 7.5);
+  const maxWorkstreamPx = window.matchMedia("(max-width: 639.98px)").matches
+    ? WORKSTREAM_MAX_WIDTH_MOBILE_PX
+    : WORKSTREAM_MAX_WIDTH_DESKTOP_PX;
+  const workstreamWidth = Math.min(
+    maxWorkstreamPx,
+    WORKSTREAM_DOT_AND_GAP_PX + measureTextWidthPx(workstreamName, metrics.workstreamFont, 6.5),
+  );
+  const requiredWidth =
+    ICON_WIDTH_PX +
+    ROW_GAP_PX +
+    titleWidth +
+    INLINE_WORKSTREAM_GAP_PX +
+    workstreamWidth +
+    (hasNotes ? ROW_GAP_PX + CHEVRON_WIDTH_PX : 0);
+  return requiredWidth <= metrics.width;
+}
+
+function WorkstreamFocusButton({
+  workstream,
+  className,
+  slot,
+}: {
+  workstream: PersonalWorkstreamView;
+  className?: string;
+  slot?: string;
+}) {
+  const gt = useGT();
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            data-slot={slot}
+            className={cn(
+              "flex max-w-44 shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground max-sm:max-w-28",
+              className,
+            )}
+            aria-label={gt`Focus workstream ${{ name: workstream.name }} in sidebar`}
+            onClick={(event) => {
+              event.stopPropagation();
+              requestWorkstreamSidebarFocus(workstream.id);
+            }}
+          />
+        }
+      >
+        <span
+          aria-hidden="true"
+          className="size-1.5 shrink-0 rounded-full bg-muted-foreground"
+          style={workstream.color ? { backgroundColor: workstream.color } : undefined}
+        />
+        <span className="truncate">{workstream.name}</span>
+      </TooltipTrigger>
+      <TooltipPopup>{gt`Focus workstream ${{ name: workstream.name }} in sidebar`}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+export function SingleSettlementToastBody({
+  entry,
+  onOpen,
+  collapsedIds,
+  onCollapsedChange,
+}: {
+  entry: SettlementEntry;
+  collapsedIds: ReadonlySet<string>;
+  onCollapsedChange: (ids: Set<string>) => void;
+  onOpen: (entry: SettlementEntry) => void;
+}) {
+  const { state } = usePersonalWorkstreams();
+  const workstreamId = state.assignmentsByThreadKey.get(
+    personalThreadKey({ environmentId: entry.environmentId, id: entry.threadId }),
+  )?.workstreamId;
+  const workstream = state.workstreams.find((item) => item.id === workstreamId);
+  const title = entry.title || "Untitled thread";
+  const hasNotes = Boolean(entry.projectRemaining?.length);
+  const [rowElement, setRowElement] = useState<HTMLDivElement | null>(null);
+  const [rowMetrics, setRowMetrics] = useState<SingleRowMeasureMetrics | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Observe rendered toast row width via observeResize so workstream placement reacts before paint.
+  useLayoutEffect(() => {
+    if (!rowElement) return;
+    return observeResize(rowElement, () => {
+      const next = readRowMeasureMetrics(rowElement);
+      setRowMetrics((current) =>
+        current &&
+        current.width === next.width &&
+        current.titleFont === next.titleFont &&
+        current.workstreamFont === next.workstreamFont
+          ? current
+          : next,
+      );
+    });
+  }, [rowElement]);
+
+  const promoteWorkstream =
+    workstream !== undefined &&
+    !doesWorkstreamFitInline({
+      metrics: rowMetrics,
+      title,
+      workstreamName: workstream.name,
+      hasNotes,
+    });
+
+  return (
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-0.5">
+      <div className="flex min-w-0 items-center gap-2 pr-6">
+        <Toast.Title
+          className="min-w-0 shrink-0 wrap-break-word font-medium"
+          data-slot="toast-title"
+        />
+        {promoteWorkstream && workstream ? (
+          <WorkstreamFocusButton
+            workstream={workstream}
+            className="ml-auto"
+            slot="settlement-header-workstream"
+          />
+        ) : null}
+      </div>
+      <Toast.Description
+        render={<div />}
+        className="min-w-0 select-text wrap-break-word text-muted-foreground"
+        data-slot="toast-description"
+      >
+        <SettlementNotificationToastContent
+          entries={[entry]}
+          collapsedIds={collapsedIds}
+          onCollapsedChange={onCollapsedChange}
+          onOpen={onOpen}
+          hideInlineWorkstream={promoteWorkstream}
+          singleRowRef={setRowElement}
+        />
+      </Toast.Description>
+    </div>
+  );
+}
+
 export function SettlementNotificationToastContent({
   entries,
   onOpen,
   collapsedIds,
   onCollapsedChange,
+  hideInlineWorkstream = false,
+  singleRowRef,
 }: {
   entries: readonly SettlementEntry[];
   collapsedIds: ReadonlySet<string>;
   onCollapsedChange: (ids: Set<string>) => void;
   onOpen: (entry: SettlementEntry) => void;
+  hideInlineWorkstream?: boolean;
+  singleRowRef?: (node: HTMLDivElement | null) => void;
 }) {
   const [collapsed, setCollapsed] = useState(() => new Set(collapsedIds));
   const projectIds = useAtomValue(
@@ -93,16 +298,17 @@ export function SettlementNotificationToastContent({
           "max-h-[min(30rem,calc(100dvh-var(--toast-header-offset)-10rem))] overflow-y-auto overscroll-contain",
       )}
     >
-      {entries.map((entry) => {
+      {entries.map((entry, index) => {
         const id = state.assignmentsByThreadKey.get(
           personalThreadKey({ environmentId: entry.environmentId, id: entry.threadId }),
         )?.workstreamId;
+        const workstream = state.workstreams.find((item) => item.id === id);
         return (
           <SettlementRow
             key={entry.id}
             entry={entry}
             fallbackProjectId={projectIds.get(entry.environmentId)?.[entry.threadId]?.projectId}
-            workstream={state.workstreams.find((workstream) => workstream.id === id)}
+            workstream={hideInlineWorkstream ? undefined : workstream}
             collapsed={collapsed.has(entry.id)}
             onToggle={() => toggle(entry.id)}
             onOpen={() => onOpen(entry)}
@@ -112,6 +318,7 @@ export function SettlementNotificationToastContent({
                 ? undefined
                 : () => onOpen(entry)
             }
+            rowRef={index === 0 ? singleRowRef : undefined}
           />
         );
       })}
@@ -127,6 +334,7 @@ function SettlementRow({
   onToggle,
   onOpen,
   onOpenFilePanel,
+  rowRef,
 }: {
   entry: SettlementEntry;
   fallbackProjectId: ProjectId | null | undefined;
@@ -135,6 +343,7 @@ function SettlementRow({
   onToggle: () => void;
   onOpen: () => void;
   onOpenFilePanel: (() => void) | undefined;
+  rowRef?: ((node: HTMLDivElement | null) => void) | undefined;
 }) {
   const gt = useGT();
   const threadRef = scopeThreadRef(entry.environmentId, entry.threadId);
@@ -166,7 +375,7 @@ function SettlementRow({
           : undefined
       }
     >
-      <div className="flex min-w-0 items-start gap-1.5">
+      <div ref={rowRef} className="flex min-w-0 items-start gap-1.5">
         <span
           aria-hidden="true"
           className="mt-0.5 inline-flex size-4 shrink-0"
@@ -180,6 +389,7 @@ function SettlementRow({
         </span>
         <button
           type="button"
+          data-slot="settlement-title"
           className="min-w-0 text-left wrap-anywhere underline underline-offset-2 hover:text-foreground"
           onClick={(event) => {
             event.stopPropagation();
@@ -189,31 +399,11 @@ function SettlementRow({
           {title}
         </button>
         {workstream ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  className="ml-auto flex max-w-44 shrink-0 items-center gap-1.5 pt-0.5 text-xs font-medium text-muted-foreground hover:text-foreground max-sm:max-w-28"
-                  aria-label={gt`Focus workstream ${{ name: workstream.name }} in sidebar`}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    requestWorkstreamSidebarFocus(workstream.id);
-                  }}
-                />
-              }
-            >
-              <span
-                aria-hidden="true"
-                className="size-1.5 shrink-0 rounded-full bg-muted-foreground"
-                style={workstream.color ? { backgroundColor: workstream.color } : undefined}
-              />
-              <span className="truncate">{workstream.name}</span>
-            </TooltipTrigger>
-            <TooltipPopup>
-              {gt`Focus workstream ${{ name: workstream.name }} in sidebar`}
-            </TooltipPopup>
-          </Tooltip>
+          <WorkstreamFocusButton
+            workstream={workstream}
+            className="ml-auto pt-0.5"
+            slot="settlement-row-workstream"
+          />
         ) : null}
         {hasNotes ? (
           <button

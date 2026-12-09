@@ -1091,4 +1091,85 @@ describe("persistent settlement notification", () => {
     expect(saved.entries.map((value: SettlementEntry) => value.threadId)).toEqual(["agent"]);
     expect(saved.acknowledged).toEqual([`${env}:agent:300`]);
   });
+
+  it("keeps short single-thread workstreams inline and promotes medium or long titles to the header row", async () => {
+    await using _fixture = await setupTest();
+    await page.viewport(1280, 800);
+    state.workstreams = [
+      {
+        id: "app-flow",
+        name: "App Flow Setup",
+        lifecycle: "active",
+        color: "#f43f5e",
+        orderKey: "a",
+        createdAt: workstreamTime,
+        updatedAt: workstreamTime,
+      },
+    ];
+    const shortEntry = { ...entry("short"), title: "Fix build error" };
+    const mediumEntry = { ...entry("medium"), title: "Mac Mini Install and Reset Status" };
+    const longEntry = {
+      ...entry("long"),
+      title: "Verify Mac Mini install status and reset stale daemon state after reboot",
+    };
+    for (const item of [shortEntry, mediumEntry, longEntry]) {
+      state.assignments.set(
+        personalThreadKey({ environmentId: item.environmentId, id: item.threadId }),
+        "app-flow",
+      );
+    }
+
+    // 1. Short title: workstream fits inline on the thread row (Option B).
+    storage.clear();
+    await publish([shortEntry]);
+    await render();
+    await expect
+      .poll(() => document.querySelector('[data-slot="settlement-row-workstream"]'))
+      .not.toBeNull();
+    expect(document.querySelector('[data-slot="settlement-header-workstream"]')).toBeNull();
+    const inlineWorkstream = button("Focus workstream App Flow Setup in sidebar");
+    const shortTitle = button("Fix build error");
+    expect(inlineWorkstream.getBoundingClientRect().left).toBeGreaterThan(
+      shortTitle.getBoundingClientRect().right,
+    );
+    expect(
+      Math.abs(
+        inlineWorkstream.getBoundingClientRect().top - shortTitle.getBoundingClientRect().top,
+      ),
+    ).toBeLessThan(6);
+
+    // 2. Medium title (screenshot case): promotes workstream to the "Thread settled" header row
+    //    so the thread title fits on one full-width line below (Option A).
+    await publish([mediumEntry], [shortEntry.id]);
+    await expect
+      .poll(() => document.querySelector('[data-slot="settlement-header-workstream"]'))
+      .not.toBeNull();
+    expect(document.querySelector('[data-slot="settlement-row-workstream"]')).toBeNull();
+    const headerTitle = toastTitles("Thread settled")[0]!;
+    const headerWorkstream = button("Focus workstream App Flow Setup in sidebar");
+    const mediumTitle = button("Mac Mini Install and Reset Status");
+    expect(headerWorkstream.getBoundingClientRect().left).toBeGreaterThan(
+      headerTitle.getBoundingClientRect().right,
+    );
+    expect(
+      Math.abs(
+        headerWorkstream.getBoundingClientRect().top - headerTitle.getBoundingClientRect().top,
+      ),
+    ).toBeLessThan(6);
+    const mediumLineHeight = Number.parseFloat(getComputedStyle(mediumTitle).lineHeight);
+    expect(mediumTitle.getBoundingClientRect().height).toBeLessThan(mediumLineHeight * 1.5);
+    await act(async () => headerWorkstream.click());
+    expect(state.focusWorkstream).toHaveBeenCalledExactlyOnceWith("app-flow");
+    expect(state.navigate).not.toHaveBeenCalled();
+
+    // 3. Long multi-line title: also promotes workstream to the header row (Option A).
+    await publish([longEntry], [mediumEntry.id]);
+    await expect
+      .poll(() => document.querySelector('[data-slot="settlement-header-workstream"]'))
+      .not.toBeNull();
+    expect(document.querySelector('[data-slot="settlement-row-workstream"]')).toBeNull();
+    const longTitle = button(longEntry.title);
+    const longLineHeight = Number.parseFloat(getComputedStyle(longTitle).lineHeight);
+    expect(longTitle.getBoundingClientRect().height).toBeGreaterThan(longLineHeight * 1.5);
+  });
 });
