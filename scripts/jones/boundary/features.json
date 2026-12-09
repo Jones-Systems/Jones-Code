@@ -4817,6 +4817,11 @@
       "id": "native-macos-runner-gate",
       "tests": ["scripts/jones/ci-native-gate/native-gate.test.ts"],
       "scope": "A Linux job reads the exact merge-base diff of a pull request before advisory native workflows start a scarce macOS runner. It skips macOS only when every matching path is a test the job does not run, a lockfile change outside the desktop install closure, or a shared thread-monitor input that the nightly run qualifies. Any uncertainty or failure selects macOS."
+    },
+    {
+      "id": "server-test-startup",
+      "tests": ["apps/server/src/jones/persistence/migrationTemplate.test.ts"],
+      "scope": "Server Vitest workers enable Node's compile cache, and later empty SQLite databases in a test process restore the first migrated schema and seed rows instead of rerunning migrations. Each process verifies its first restore against a full fingerprint of the migrated database and falls back to real migrations on any mismatch or restore failure; migration logs are replayed. Only the server test setup sets the flag, so production migrations are unchanged. The apps/server/vite.config.ts setup-file hook refreshes its resolution anchor hashes."
     }
   ]
 }

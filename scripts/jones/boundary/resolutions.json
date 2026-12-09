@@ -184,7 +184,7 @@
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "02389ef1dbdc7525d066cd684c71f79bd08899671cc265837e5892747d35cc2d"
+          "sha256": "7cffe350da4b8fc1cda6757be031a06bfdedab3916195367d946f6d696c41590"
         },
         {
           "path": "apps/server/src/binCli.ts",
@@ -220,7 +220,7 @@
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "02389ef1dbdc7525d066cd684c71f79bd08899671cc265837e5892747d35cc2d"
+          "sha256": "7cffe350da4b8fc1cda6757be031a06bfdedab3916195367d946f6d696c41590"
         },
         {
           "path": "apps/server/src/server.ts",
@@ -241,7 +241,7 @@
       "anchors": [
         {
           "path": "apps/server/vite.config.ts",
-          "sha256": "02389ef1dbdc7525d066cd684c71f79bd08899671cc265837e5892747d35cc2d"
+          "sha256": "7cffe350da4b8fc1cda6757be031a06bfdedab3916195367d946f6d696c41590"
         },
         {
           "path": "apps/server/scripts/cli.ts",

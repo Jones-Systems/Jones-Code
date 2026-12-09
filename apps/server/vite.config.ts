@@ -194,8 +194,11 @@ export default mergeConfig(
       fileParallelism: false,
       sequence: { sequencer: WeightedShardSequencer },
       setupFiles: [
+        // Before the other server setup files, so their imports use the cache too.
+        "./src/jones/serverTestStartup/compileCache.setup.ts",
         "./src/testUtils/gitConfig.setup.ts",
         "./src/testUtils/managedServiceEnv.setup.ts",
+        "./src/jones/serverTestStartup/migrationTemplate.setup.ts",
       ],
       hookTimeout: 120_000,
       testTimeout: 120_000,
