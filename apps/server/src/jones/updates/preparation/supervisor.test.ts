@@ -88,26 +88,34 @@ const stageJob = (home: PreparationHome, actions: ActionsFixture): PreparationJo
   host: fixtureHost,
 });
 
-it("gives a cancelled Darwin stage time to write its result after the full 60s detach override budget", async () => {
-  const fixture = await home();
-  const job = stageJob(fixture, await actionsFixture(fixture));
-  if (job.kind !== "stage") throw new Error("Expected a stage job.");
-  const env = { JONES_DMG_DETACH_TIMEOUT_MS: "60000" };
-  const cleanupMs = darwinCleanupTimeoutMs(resolveDarwinDetachTimeoutMs(env));
-  const budget = preparationCancellationBudget(
-    { ...job, host: { platform: "darwin", architecture: "arm64" } },
-    env,
-  );
-  expect(cleanupMs).toBe(135_000);
-  expect(budget.workerHardExitMs).toBeGreaterThan(cleanupMs);
-  expect(budget.supervisorGraceMs).toBeGreaterThan(budget.workerHardExitMs);
-  expect(
-    preparationCancellationBudget({ kind: "sweep", cacheRoot: fixture.cacheRoot }, env),
-  ).toEqual({
-    workerHardExitMs: 20_000,
-    supervisorGraceMs: 30_000,
-  });
-});
+it.each([
+  [undefined, 45_000, 75_000, 90_000],
+  ["60000", 135_000, 165_000, 180_000],
+] as const)(
+  "reserves scratch cleanup and result publication time after Darwin detach (%s)",
+  async (detachTimeout, cleanupMs, workerHardExitMs, supervisorGraceMs) => {
+    const fixture = await home();
+    const job = stageJob(fixture, await actionsFixture(fixture));
+    if (job.kind !== "stage") throw new Error("Expected a stage job.");
+    const env = { JONES_DMG_DETACH_TIMEOUT_MS: detachTimeout };
+    expect(darwinCleanupTimeoutMs(resolveDarwinDetachTimeoutMs(env))).toBe(cleanupMs);
+    const budget = preparationCancellationBudget(
+      { ...job, host: { platform: "darwin", architecture: "arm64" } },
+      env,
+    );
+    expect(budget).toEqual({ workerHardExitMs, supervisorGraceMs });
+    expect(preparationCancellationBudget(job, env)).toEqual({
+      workerHardExitMs: 20_000,
+      supervisorGraceMs: 30_000,
+    });
+    expect(
+      preparationCancellationBudget({ kind: "sweep", cacheRoot: fixture.cacheRoot }, env),
+    ).toEqual({
+      workerHardExitMs: 20_000,
+      supervisorGraceMs: 30_000,
+    });
+  },
+);
 
 async function hangingGh(actions: ActionsFixture): Promise<{ gh: number; worker: number }> {
   await vi.waitFor(
@@ -524,7 +532,7 @@ describe("real preparation worker", () => {
       timeout: 20_000,
     });
     await supervisor.sweep();
-    expect(exits[0]).toMatchObject({ pid: worker, stopped: "cancelled", reaped: true });
+    expect(exits[0]).toMatchObject({ pid: worker, stopped: "cancelled", reaped: true, code: 0 });
     expect(alive(worker)).toBe(false);
     expect(alive(gh)).toBe(false);
     expect(await jobsLeft(fixture)).toEqual([]);

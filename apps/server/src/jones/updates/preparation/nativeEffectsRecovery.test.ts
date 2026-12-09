@@ -24,6 +24,7 @@ import {
 import {
   inspectHeldPreparationCleanup,
   recoverNativeEffects,
+  runNativeEffectsRecoveryCommand,
   type NativeEffectsRecoveryDependencies,
   type NativeEffectsRecoveryRequest,
 } from "./nativeEffectsRecovery.ts";
@@ -805,6 +806,26 @@ it("holds a symlinked effects record even when the target has the expected bytes
     await expect(f.inspect()).rejects.toThrow();
   }));
 
+it("replaces an incomplete lifecycle temporary left by an interrupted apply", () =>
+  fixture(async (f) => {
+    const inspected = await f.inspect();
+    const proof = String(inspected.proofSha256);
+    const temporary = `${f.lifecycle}.recovery-${proof}.partial`;
+    f.dependencies.checkpoint = async (phase) => {
+      if (phase !== "proof-durable") return;
+      await NodeFSP.writeFile(temporary, '{"schema":1,', { flag: "wx", mode: 0o600 });
+      throw new Error("simulated interruption during lifecycle write");
+    };
+    await expect(f.apply(proof)).rejects.toThrow("simulated interruption");
+    const retainedProof = await NodeFSP.readFile(inspected.proofPath);
+    expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
+
+    delete f.dependencies.checkpoint;
+    expect((await f.apply(proof)).state).toBe("released");
+    expect(await NodeFSP.readFile(inspected.proofPath)).toEqual(retainedProof);
+    await expect(NodeFSP.lstat(temporary)).rejects.toMatchObject({ code: "ENOENT" });
+  }));
+
 it.each(["proof", "release temporary"] as const)(
   "syncs a retained %s after write-before-sync failure before releasing lifecycle",
   async (kind) =>
@@ -906,7 +927,15 @@ describe("orphaned DMG attachment of the held payload", () => {
       detached.push(device);
       if (options.survivesDetach !== true) attached = false;
     };
-    return { detached, effects, isAttached: () => attached, isUnmounted: () => unmounted };
+    return {
+      detached,
+      effects,
+      isAttached: () => attached,
+      isUnmounted: () => unmounted,
+      reattach: () => {
+        attached = true;
+      },
+    };
   }
 
   it("detaches only the journaled device without force, proves absence and releases", async () =>
@@ -940,6 +969,74 @@ describe("orphaned DMG attachment of the held payload", () => {
       expect((await f.apply(String(inspected.proofSha256))).state).toBe("released");
       expect(orphan.detached).toEqual(["/dev/disk12"]);
     }));
+
+  it.each([
+    ["absent", false, true],
+    ["attached", false, true],
+    ["mounted", false, false],
+    ["mounted", true, true],
+  ] as const)(
+    "applies %s cleanup through the maintenance CLI with opt-in %s",
+    (state, allowMountedDetach, released) =>
+      fixture(async (f) => {
+        const orphan =
+          state === "absent"
+            ? undefined
+            : await withOrphan(f, {
+                entities: [
+                  { "dev-entry": "/dev/disk12" },
+                  {
+                    "dev-entry": "/dev/disk12s1",
+                    ...(state === "mounted" ? { "mount-point": f.input.mountPath } : {}),
+                  },
+                ],
+              });
+        const inspected = await f.inspect();
+        expect(inspected.attachmentState).toBe(state);
+        const request = NodePath.join(f.base, "recovery-request.json");
+        await f.write(request, f.input);
+        const exitCode = process.exitCode;
+        const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+        try {
+          process.exitCode = 0;
+          await runNativeEffectsRecoveryCommand(
+            [
+              "apply",
+              "--request",
+              request,
+              "--expect-proof",
+              String(inspected.proofSha256),
+              ...(allowMountedDetach ? ["--allow-mounted-detach"] : []),
+            ],
+            f.dependencies,
+          );
+          expect(process.exitCode).toBe(released ? 0 : 2);
+          expect(JSON.parse(String(stdout.mock.lastCall?.[0]))).toMatchObject({
+            state: released ? "released" : "held",
+          });
+        } finally {
+          stdout.mockRestore();
+          process.exitCode = exitCode;
+        }
+        expect(
+          orphan?.effects.filter(([effect]) => effect === "unmount" || effect === "detach") ?? [],
+        ).toEqual(
+          !released || state === "absent"
+            ? []
+            : [
+                ...(state === "mounted" ? [["unmount", f.input.mountPath]] : []),
+                ["detach", "/dev/disk12"],
+              ],
+        );
+        expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe(
+          released ? "released" : "started",
+        );
+        if (!released)
+          await expect(NodeFSP.lstat(inspected.proofPath)).rejects.toMatchObject({
+            code: "ENOENT",
+          });
+      }),
+  );
 
   it.each(["attached", "mounted"] as const)(
     "inspects and recovers a disk image in the %s state with separate detach and proof budgets",
@@ -1090,7 +1187,7 @@ describe("orphaned DMG attachment of the held payload", () => {
       await expect(NodeFSP.lstat(inspected.proofPath)).rejects.toMatchObject({ code: "ENOENT" });
     }));
 
-  it("reinspects absence and reuses the exact durable detach proof after a failed lifecycle rename", () =>
+  it("resumes the exact durable detach proof after a failed rename and an unrelated DMG eject", () =>
     fixture(async (f) => {
       const orphan = await withOrphan(f, { journal: "/dev/disk12" });
       const inspected = await f.inspect();
@@ -1108,6 +1205,11 @@ describe("orphaned DMG attachment of the held payload", () => {
       expect(orphan.detached).toEqual(["/dev/disk12"]);
       expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
       const retained = await NodeFSP.readFile(inspected.proofPath, "utf8");
+      const plist = f.dependencies.plist!;
+      f.dependencies.plist = (command, args) =>
+        command.endsWith("hdiutil") && args[0] === "info"
+          ? Promise.resolve({ images: [] })
+          : plist(command, args);
       expect(await f.inspect()).toMatchObject({
         attachmentState: "absent",
         proofSha256: expected,
@@ -1118,7 +1220,7 @@ describe("orphaned DMG attachment of the held payload", () => {
       expect(orphan.detached).toEqual(["/dev/disk12"]);
     }));
 
-  it.each(["changed inventory", "tampered proof", "dirty mount"] as const)(
+  it.each(["reattached job DMG", "tampered proof", "dirty mount"] as const)(
     "refuses a partial release with %s",
     (reason) =>
       fixture(async (f) => {
@@ -1130,12 +1232,8 @@ describe("orphaned DMG attachment of the held payload", () => {
         };
         await expect(f.apply(expected)).rejects.toThrow("simulated interruption");
         delete f.dependencies.checkpoint;
-        if (reason === "changed inventory") {
-          const plist = f.dependencies.plist!;
-          f.dependencies.plist = (command, args) =>
-            command.endsWith("hdiutil") && args[0] === "info"
-              ? Promise.resolve({ images: [] })
-              : plist(command, args);
+        if (reason === "reattached job DMG") {
+          orphan.reattach();
         } else if (reason === "tampered proof") {
           const { proofSha256: _, ...evidence } = JSON.parse(
             await NodeFSP.readFile(inspected.proofPath, "utf8"),
@@ -1145,15 +1243,34 @@ describe("orphaned DMG attachment of the held payload", () => {
             ...evidence,
             proofSha256: hash(JSON.stringify(evidence)),
           });
-        } else {
+        } else if (reason === "dirty mount") {
           await NodeFSP.writeFile(NodePath.join(f.input.mountPath, ".unexpected"), "retained");
         }
         await expect(f.inspect()).rejects.toThrow();
         await expect(f.apply(expected)).rejects.toThrow();
+        if (reason === "reattached job DMG") expect(orphan.isAttached()).toBe(true);
         expect(orphan.detached).toEqual(["/dev/disk12"]);
         expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
       }),
   );
+
+  it("checks live inventory again just before resuming the lifecycle rename", () =>
+    fixture(async (f) => {
+      const orphan = await withOrphan(f);
+      const inspected = await f.inspect();
+      const proof = String(inspected.proofSha256);
+      f.dependencies.checkpoint = async (phase) => {
+        if (phase === "proof-durable") throw new Error("simulated interruption");
+      };
+      await expect(f.apply(proof)).rejects.toThrow("simulated interruption");
+      f.dependencies.checkpoint = async (phase) => {
+        if (phase === "release-prepared") orphan.reattach();
+      };
+      await expect(f.apply(proof)).rejects.toThrow("Native preparation recovery is unproved.");
+      expect(orphan.detached).toEqual(["/dev/disk12"]);
+      expect(orphan.isAttached()).toBe(true);
+      expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
+    }));
 
   it.each([
     [

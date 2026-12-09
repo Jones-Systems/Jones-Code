@@ -264,8 +264,10 @@ ELECTRON_RUN_AS_NODE=1 "$app/Contents/MacOS/$exe" "$app/Contents/Resources/app.a
   __jones-reconcile-preparation apply --request "$request" --expect-proof "$proof_sha256"
 ```
 
-Apply only the `proofSha256` that `inspect` reported as `eligible`. Then
-retry the download from the running server. The copied app releases only the
+Apply only the `proofSha256` that `inspect` reported as `eligible`. If inspection
+reports `"attachmentState":"mounted"`, append `--allow-mounted-detach` to the
+apply command to authorize unmounting and ejecting that disk image. Then retry
+the download from the running server. The copied app releases only the
 preparation hold. It does not install or activate the newer build.
 
 To end the rollout from the Laptop, use the plan ID, Laptop environment ID and
