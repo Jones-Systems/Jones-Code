@@ -599,6 +599,30 @@ it.each(["intent", "quiescent"])(
     }),
 );
 
+it.each(["runtime", "legacy"])("accepts an interrupted journal's %s rollback binding", (layout) =>
+  fixture(async (root, input) => {
+    const { directory, expected, intent, transactionId } = await interruptedFixture(
+      root,
+      "preparing",
+    );
+    const rollbackRoot = NodePath.join(root, "runtime", "jones-rollbacks");
+    const generation = NodePath.join(rollbackRoot, expected.generation);
+    await NodeFSP.mkdir(rollbackRoot, { mode: 0o700 });
+    await NodeFSP.mkdir(generation, { mode: 0o700 });
+    const previousBundle =
+      layout === "runtime"
+        ? NodePath.join(generation, NodePath.basename(expected.appPath))
+        : expected.appPath + ".jones-previous-" + expected.generation;
+    await NodeFSP.writeFile(
+      NodePath.join(directory, "journal.json"),
+      JSON.stringify({ intent, phase: "preparing", previousBundle }),
+    );
+    expect(refusal(input)).toMatchObject({ code: "transaction-settleable", transactionId });
+    await NodeFSP.mkdir(previousBundle);
+    expect(refusal(input)).toMatchObject({ code: "transaction-unsettled", transactionId });
+  }),
+);
+
 it("compares settlement manifests structurally instead of by JSON property order", async () =>
   fixture(async (root, input) => {
     const { directory, expected, intent, transactionId } = await interruptedFixture(
@@ -621,6 +645,8 @@ it.each([
   "pair",
   "pair-link",
   "swapped",
+  "rollback-root-link",
+  "rollback-generation-link",
   "manifest",
   "blocked",
   "trial",
@@ -648,6 +674,14 @@ it.each([
       );
     } else if (fault === "swapped") {
       await NodeFSP.mkdir(expected.appPath + ".jones-previous-" + expected.generation);
+    } else if (fault === "rollback-root-link" || fault === "rollback-generation-link") {
+      const rollbackRoot = NodePath.join(root, "runtime", "jones-rollbacks");
+      if (fault === "rollback-generation-link") await NodeFSP.mkdir(rollbackRoot, { mode: 0o700 });
+      const link =
+        fault === "rollback-root-link"
+          ? rollbackRoot
+          : NodePath.join(rollbackRoot, expected.generation);
+      await NodeFSP.symlink(NodePath.join(root, "missing-rollback-directory"), link);
     } else if (fault === "manifest") {
       await NodeFSP.writeFile(
         NodePath.join(root, "runtime", "jones-active-install.json"),

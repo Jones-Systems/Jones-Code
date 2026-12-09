@@ -327,7 +327,13 @@ function retainedReferences(root: string, phase: "resumed" | "rolled-back" = "re
       intent: intent(nativeTransaction),
       phase,
       incomingBundle: `/synthetic/Jones Code.app.jones-incoming-${nativeTransaction}`,
-      previousBundle: "/synthetic/Jones Code.app.jones-previous-bootstrap",
+      previousBundle: NodePath.join(
+        home,
+        "runtime",
+        "jones-rollbacks",
+        "bootstrap",
+        "Jones Code.app",
+      ),
       pairedState: NodePath.join(root, tx, "previous-pair"),
       recovery: { method: "copy", bytes: 64, startedAt: 1, completedAt: 2 },
       storage: {

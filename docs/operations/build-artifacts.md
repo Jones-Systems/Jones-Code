@@ -279,11 +279,15 @@ These facts hold for the DMG above and affect any install or update plan:
   its artifacts. It does not launch or install an app. Changed or ambiguous
   evidence remains held; never edit journal phases to clear the fence.
 
-- A successful activation keeps the replaced bundle beside the stable app as
-  `Jones Code.app.jones-previous-GENERATION`. Staging can also leave
-  `Jones Code.app.jones-incoming-TRANSACTION`, named with the update
-  transaction ID. These siblings are recovery material. Remove them only after confirming that no update transaction or
-  recovery hold still refers to them.
+- A successful activation keeps the replaced bundle at
+  `runtime/jones-rollbacks/GENERATION/Jones Code.app` under the Jones Code home.
+  The rollback store has a `.metadata_never_index` marker to keep its bundles
+  out of Spotlight results. Bundle swaps use atomic renames, so the runtime
+  and stable app must be on the same volume. Recovery and retention still
+  recognize the legacy `Jones Code.app.jones-previous-GENERATION` sibling.
+  Staging, a failed swap, or a rollback can leave a
+  `Jones Code.app.jones-incoming-TRANSACTION` sibling as recovery material.
+  Use the recovery and retention commands to check references before removing it.
 
 - To permanently retire selected backup SQLite files while preserving the live
   database, settings copies, `pair.json` bytes, receipts, journals and apps, use

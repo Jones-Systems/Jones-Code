@@ -85,14 +85,20 @@ def warm_chain():
     durable(manual / ids['a'] / 'receipt.json', dict(value, originalManifest=json.dumps(expected)))
     durable(manual / ids['a'] / 'previous-pair' / 'pair.json', {'expected': expected, 'stateScope': 'database-settings'})
     return active, first, second, pair, previous
-def unreferenced_warm():
+def unreferenced_warm(layout='legacy'):
     active, _, _, _, _ = warm_chain()
     identifier = '3' * 64
     prior = dict(active, generation='unreferenced', transactionId='bootstrap')
     directory = warm(identifier, prior)
     pair = directory / 'previous-pair'
     (pair / 'state.sqlite').write_text('unreferenced-state')
-    previous = pathlib.Path(active['appPath'] + '.jones-previous-unreferenced')
+    if layout == 'runtime':
+        rollback_root = manifest_path.parent / 'jones-rollbacks'
+        rollback_root.mkdir(mode=0o700)
+        (rollback_root / 'unreferenced').mkdir(mode=0o700)
+        previous = rollback_root / 'unreferenced' / pathlib.Path(active['appPath']).name
+    else:
+        previous = pathlib.Path(active['appPath'] + '.jones-previous-unreferenced')
     previous.mkdir(); (previous / 'binary').write_text('unreferenced-app')
     durable(directory / 'journal.json', dict(read(directory / 'journal.json'), previousBundle=str(previous)))
     acquire = globals()
@@ -306,20 +312,26 @@ assert ids['d'] in manual_plan['keep'] and manual_plan['candidates'] == []
   );
 }
 
-NodeTest.test(
-  "J6-COR-02: unreferenced warm retirement completes and reads back its durable receipt",
-  () =>
-    python(String.raw`
-active, identifier, pair, previous = unreferenced_warm()
+for (const layout of ["legacy", "runtime"]) {
+  NodeTest.test(
+    `J6-COR-02: unreferenced warm retirement completes for the ${layout} rollback path`,
+    () =>
+      python(String.raw`
+active, identifier, pair, previous = unreferenced_warm('${layout}')
+rollback_root = manifest_path.parent / 'jones-rollbacks'
+before_paths = {p.name for p in root.iterdir()}
 result = retirement_command('inspect-retirement', active, identifier)
 assert result['status'] == 'ready' and len(result['targets']) == 2, result
 result = retirement_command('retire-transaction', active, identifier, result['planSha256'])
 assert result['status'] == 'retired', result
 assert not (pair / 'state.sqlite').exists() and not previous.exists()
+if '${layout}' == 'runtime': assert rollback_root.is_dir() and not previous.parent.exists()
+else: assert {p.name for p in root.iterdir()} == before_paths - {previous.name}
 assert (pair / 'pair.json').exists()
 assert retirement_command('retire-transaction', active, identifier, result['planSha256'])['status'] == 'retired'
 `),
-);
+  );
+}
 
 for (const change of ["warm-record-identity", "manual-record", "between-targets"]) {
   NodeTest.test(`J6-COR-02: fresh cross-store generation refuses ${change} drift`, () =>
@@ -359,10 +371,14 @@ NodeTest.test(
     python(String.raw`
 live = root / 'userdata'; live.mkdir()
 database = live / 'state.sqlite'; database.write_text('advanced-state')
-stable, previous, incoming = root / 'active.app', root / 'previous.app', root / 'incoming.app'
+stable, incoming = root / 'Jones Code.app', root / 'incoming.app'
+expected = {'generation': ids['b'], 'databasePath': str(database), 'profile': str(root / 'profile'), 'appPath': str(stable)}
+rollback_root = manifest_path.parent / 'jones-rollbacks'
+rollback_root.mkdir(mode=0o700)
+previous = rollback_root / ids['b'] / stable.name
+previous.parent.mkdir(mode=0o700)
 stable.mkdir(); previous.mkdir()
 (stable / 'binary').write_text('new-app'); (previous / 'binary').write_text('previous-app')
-expected = {'generation': ids['b'], 'databasePath': str(database), 'profile': str(root / 'profile'), 'appPath': str(stable)}
 pair = manual / ids['a'] / 'previous-pair'
 (pair / 'state.sqlite').write_text('previous-state')
 durable(pair / 'pair.json', {'expected': expected, 'stateScope': 'database-settings', 'files': {'': True, '-wal': False, '-shm': False}, 'settings': {name: False for name in SETTINGS}})
@@ -378,6 +394,7 @@ restore_pair(expected, pair, manual / ids['a'] / 'advanced-state', {})
 restore_bundle(expected, incoming, previous)
 assert database.read_text() == 'previous-state'
 assert (stable / 'binary').read_text() == 'previous-app'
+assert not previous.parent.exists() and rollback_root.is_dir()
 assert (incoming / 'binary').read_text() == 'new-app'
 assert (manual / ids['a'] / 'advanced-state' / 'state.sqlite').read_text() == 'advanced-state'
 `),
@@ -1057,7 +1074,9 @@ def prior_of(name):
     index = chain.index(name)
     return chain[index - 1] if index else None
 def previous_of(name):
-    return pathlib.Path(str(app) + '.jones-previous-' + manifest_for(prior_of(name))['generation'])
+    generation = manifest_for(prior_of(name))['generation']
+    if name == 'w1': return pathlib.Path(str(app) + '.jones-previous-' + generation)
+    return manifest_path.parent / 'jones-rollbacks' / generation / app.name
 def make_bundle(path, size=1000):
     (path / 'Contents' / 'MacOS').mkdir(parents=True)
     (path / 'Contents' / 'MacOS' / 'Jones').write_bytes(b'x' * size)
@@ -1082,6 +1101,9 @@ def install(name, at):
             'originalManifest': json.dumps(expected), 'pairedState': str(directory / 'previous-pair'),
             'incomingBundle': str(app) + '.jones-incoming-' + W[name], 'previousBundle': str(previous_of(name))})
     stamp(name, at)
+    if name != 'w1':
+        previous_of(name).parent.parent.mkdir(mode=0o700, exist_ok=True)
+        previous_of(name).parent.mkdir(mode=0o700)
     make_bundle(previous_of(name))
 make_bundle(app)
 for index, name in enumerate(chain): install(name, (index + 1) * 10 ** 18)
@@ -1109,7 +1131,7 @@ async function lineagePython(body) {
 }
 
 NodeTest.test(
-  "R1: superseded lineage bundles retire with markers; the newest rollback pair stays",
+  "R1: superseded legacy and runtime bundles retire with markers; the newest rollback pair stays",
   () =>
     lineagePython(String.raw`
 retire_database('w2')
@@ -1134,6 +1156,7 @@ assert sorted(result['bundles']) == bundle_ids(plan) and result['transactions'] 
 assert result['reclaimedBundleBytes'] == 3003, result
 for name in ('w1', 'w2', 'w3'):
     assert not os.path.lexists(previous_of(name)), name
+    if name != 'w1': assert not previous_of(name).parent.exists(), name
     marker = read(manual / W[name] / MANUAL_BUNDLE_RETIREMENT)
     assert marker['effect'] == 'previous-bundle-retired' and marker['path'] == str(previous_of(name)), marker
     assert read(manifest_path.parent / 'jones-install-retention' / (W[name] + '.previous-bundle.json'))['status'] == 'removed'
@@ -1214,6 +1237,15 @@ os.link(previous_of('w2') / 'Contents' / 'MacOS' / 'Jones', root / 'hard-link')
 plan = install_retention_plan()
 assert bundle_ids(plan) == sorted([W['w1'], W['w3']]), plan['bundleCandidates']
 assert [value['reason'] for value in plan['preservedBundles']] == ['unknown-previous-bundle'], plan['preservedBundles']
+(root / 'hard-link').unlink()
+wrapper = previous_of('w2').parent
+outside = root / 'moved-wrapper'
+wrapper.rename(outside)
+wrapper.symlink_to(outside)
+plan = install_retention_plan()
+assert bundle_ids(plan) == sorted([W['w1'], W['w3']]), plan
+assert [value['reason'] for value in plan['preservedBundles']] == ['unknown-previous-bundle'], plan
+assert wrapper.is_symlink() and (outside / app.name / 'Contents' / 'MacOS' / 'Jones').is_file()
 `),
 );
 
@@ -1285,7 +1317,11 @@ NodeTest.test("R1: automatic bounded GC retires through the real helper, then is
       );
     };
     const gc = () => runBoundedInstallRetention({ manifestPath, helper: run });
-    const previous = (id) => NodePath.join(root, `Jones Code.app.jones-previous-${id}`);
+    const rollbackRoot = NodePath.join(root, "runtime", "jones-rollbacks");
+    const previous = (id) =>
+      id === "bootstrap"
+        ? NodePath.join(root, "Jones Code.app.jones-previous-bootstrap")
+        : NodePath.join(rollbackRoot, id, "Jones Code.app");
     const ids = ["1", "2", "3", "4"].map((digit) => digit.repeat(64));
     const exists = (path) =>
       NodeFSP.lstat(path).then(
@@ -1321,6 +1357,8 @@ NodeTest.test("R1: automatic bounded GC retires through the real helper, then is
     NodeAssert.strict.deepEqual(retired.pending, { receipts: 0, bundles: 0, databaseSnapshots: 0 });
     for (const id of ["bootstrap", ids[0], ids[1]])
       NodeAssert.strict.equal(await exists(previous(id)), false);
+    for (const id of ids.slice(0, 2))
+      NodeAssert.strict.equal(await exists(NodePath.join(rollbackRoot, id)), false);
     NodeAssert.strict.ok(await exists(previous(ids[2])), "the newest rollback app stays");
     NodeAssert.strict.ok(
       await exists(

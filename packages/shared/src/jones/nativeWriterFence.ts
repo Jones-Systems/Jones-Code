@@ -526,7 +526,8 @@ function isStartupSettleable(
     typeof active.appPath !== "string" ||
     !NodePath.isAbsolute(active.appPath) ||
     typeof active.generation !== "string" ||
-    !active.generation
+    !active.generation ||
+    /[^A-Za-z0-9_-]/.test(active.generation)
   )
     return false;
   const pair = NodePath.join(directory, "previous-pair");
@@ -546,12 +547,29 @@ function isStartupSettleable(
     ].some((name) => exists(NodePath.join(directory, name)))
   )
     return false;
-  const previous = active.appPath + ".jones-previous-" + active.generation;
+  const rollbackRoot = NodePath.join(root, "..", "..", "jones-rollbacks");
+  const rollbackGeneration = NodePath.join(rollbackRoot, active.generation);
+  for (const path of [rollbackRoot, rollbackGeneration]) {
+    if (!exists(path)) break;
+    const directoryInfo = NodeFS.lstatSync(path);
+    if (
+      !directoryInfo.isDirectory() ||
+      directoryInfo.uid !== process.getuid?.() ||
+      (directoryInfo.mode & 0o077) !== 0 ||
+      NodeFS.realpathSync(path) !== path
+    )
+      return false;
+  }
+  const previous = NodePath.join(rollbackGeneration, NodePath.basename(active.appPath));
+  const legacyPrevious = active.appPath + ".jones-previous-" + active.generation;
   const incoming = active.appPath + ".jones-incoming-" + transactionId;
   return (
     !exists(previous) &&
-    (journal !== undefined && "previousBundle" in journal ? journal.previousBundle : previous) ===
-      previous &&
+    !exists(legacyPrevious) &&
+    (journal === undefined ||
+      !("previousBundle" in journal) ||
+      journal.previousBundle === previous ||
+      journal.previousBundle === legacyPrevious) &&
     (journal !== undefined && "incomingBundle" in journal ? journal.incomingBundle : incoming) ===
       incoming &&
     !["candidateWriter", "trialReceipt", "recovery", "preSwapPreparationRecovery"].some(

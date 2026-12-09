@@ -138,7 +138,7 @@ with sqlite3.connect(database) as db:
     db.execute("INSERT INTO identity VALUES ('previous-state')")
 (home / 'settings.json').write_text('{"fixture":"previous-settings"}')
 (profile / 'opaque').write_text('same-host-profile')
-previous_app, candidate_app = root / 'previous.app', root / 'candidate.app'
+previous_app, candidate_app = root / 'Jones Code.app', root / 'candidate.app'
 signing_fault = fault == 'installed-signing-refused'
 bootstrap_digest_fault = fault in ('bootstrap-digest-unreadable', 'bootstrap-directory-unreadable')
 for app in (previous_app, candidate_app):
@@ -170,6 +170,8 @@ if signing_fault or bootstrap_digest_fault:
     expected['bundleIdentifier'] = PRODUCTION_BUNDLE_ID
 if bootstrap_digest_fault: expected.pop('appDigest')
 manifest_path = root / 'runtime' / 'jones-active-install.json'
+rollback_root = manifest_path.parent / 'jones-rollbacks'
+runtime_previous = rollback_root / expected['generation'] / previous_app.name
 seed_record(manifest_path, expected, True)
 transaction_id = 'e' * 64
 tx = root / 'runtime' / 'jones-updates' / 'transactions' / transaction_id
@@ -322,7 +324,7 @@ if fault in ('bundle-denied', 'bundle-second-rename-denied', 'rollback-first-ren
         source = pathlib.Path(source)
         if (fault == 'bundle-denied' and source == previous_app) or (fault == 'bundle-second-rename-denied' and '.jones-incoming-' in source.name):
             raise PermissionError('App Management denied bundle replacement')
-        if 'candidate-launch' in events and ((fault == 'rollback-first-rename-denied' and source == previous_app) or (fault == 'rollback-second-rename-denied' and '.jones-previous-' in source.name)):
+        if 'candidate-launch' in events and ((fault == 'rollback-first-rename-denied' and source == previous_app) or (fault == 'rollback-second-rename-denied' and source == runtime_previous)):
             raise PermissionError('App Management denied bundle rollback')
         return native_rename(source, target)
     os.rename = denied_rename
@@ -361,7 +363,7 @@ def synthetic_launch(active, descriptor=None):
     (home / 'settings.json').write_text('{"fixture":"candidate-settings"}')
     (profile / 'opaque').write_text('advanced-profile')
     if fault in ('retained-removed', 'retained-changed'):
-        retained = previous_app.with_name(previous_app.name + '.jones-previous-' + expected['generation'])
+        retained = runtime_previous
         if fault == 'retained-removed': shutil.rmtree(retained)
         else: (retained / 'Contents/MacOS/Jones').write_text('substituted-binary')
     if fault == 'untracked-launch': raise RuntimeError('Candidate identity was not captured.')
@@ -488,7 +490,13 @@ else:
         assert read(manifest_path)['sourceSha'] == staged['sourceSha']
         assert read(manifest_path)['appPath'] == expected['appPath']
         assert pathlib.Path(read(manifest_path)['executablePath']).read_text() == 'candidate-executable'
-        assert pathlib.Path(journal['previousBundle']).joinpath('Contents/MacOS/Jones').read_text() == 'previous-executable'
+        assert journal['previousBundle'] == str(runtime_previous)
+        assert runtime_previous.joinpath('Contents/MacOS/Jones').read_text() == 'previous-executable'
+        assert stat.S_IMODE(rollback_root.stat().st_mode) == stat.S_IMODE(runtime_previous.parent.stat().st_mode) == 0o700
+        marker = rollback_root / '.metadata_never_index'
+        assert marker.is_file() and not marker.is_symlink() and marker.read_bytes() == b''
+        assert not os.path.lexists(previous_app.with_name(previous_app.name + '.jones-previous-' + expected['generation']))
+        assert not os.path.lexists(journal['incomingBundle'])
         assert journal['recoveryReserves']
         assert all(not pathlib.Path(reserve['path']).exists() for reserve in journal['recoveryReserves']), 'Successful activation retained recovery reserves'
     if fault.startswith('missing-') or fault in ('legacy-receipt', 'gate-mismatch', 'gate-boolean', 'protocol-mismatch', 'tree-mismatch', 'version-mismatch', 'listener-mismatch', 'invalid-backend', 'dead-backend', 'changed-backend'):
@@ -508,6 +516,9 @@ else:
         assert (home / 'settings.json').read_text() == '{"fixture":"previous-settings"}'
         assert (profile / 'opaque').read_text() == ('advanced-profile' if 'candidate-launch' in events else 'same-host-profile')
         assert previous_app.joinpath('Contents/MacOS/Jones').read_text() == 'previous-executable'
+        assert not os.path.lexists(runtime_previous.parent)
+        if 'candidate-launch' in events:
+            assert pathlib.Path(journal['incomingBundle']).joinpath('Contents/MacOS/Jones').read_text() == 'candidate-executable'
         if 'preEffect' not in journal and fault not in ('snapshot-failed', 'snapshot-restart-refused', 'state-grew'):
             with sqlite3.connect(tx / 'advanced-state' / 'state.sqlite') as db:
                 assert db.execute('SELECT value FROM identity').fetchone()[0] == ('previous-state' if fault.startswith('bundle-') else 'advanced-state')
@@ -691,7 +702,7 @@ else:
     if manual_fault in failures or manual_fault in ('reserve-denied', 'low-space'):
         assert receipt['phase'] == 'held' and receipt['stoppedAt'] == 'preparing'
         assert not (directory / 'previous-pair' / 'pair.json').exists()
-        assert not list(root.glob('previous.app.jones-*'))
+        assert not list(root.glob('Jones Code.app.jones-*')) and not runtime_previous.exists()
         assert manifest_path.read_bytes() == original_manifest
         assert (previous_app / 'Contents/MacOS/Jones').read_text() == 'previous-executable'
         if manual_fault in failures:
@@ -729,6 +740,54 @@ print(json.dumps({'case': manual_fault, 'passed': True}))
 `;
 
 describe("Jones native helper", { concurrent: true }, () => {
+  it.each(["root-link", "wrapper-link", "marker-link", "shared-root", "cross-volume"])(
+    "refuses an unsafe rollback destination before staging for %s",
+    async (fault) => {
+      const f = await fixture();
+      try {
+        const definitions = jonesNativeHelperSource.split(
+          "\nparser = argparse.ArgumentParser()",
+        )[0];
+        const setup = activationScenario.split("\nevents = []")[0];
+        const scenario = String.raw`
+mode = sys.argv[3]
+outside = root / 'outside'
+outside.mkdir()
+sentinel = outside / 'untouched'
+sentinel.write_text('preserved')
+if mode == 'root-link': rollback_root.symlink_to(outside)
+else:
+    rollback_root.mkdir(mode=0o700)
+    if mode == 'wrapper-link': runtime_previous.parent.symlink_to(outside)
+    if mode == 'marker-link': (rollback_root / '.metadata_never_index').symlink_to(sentinel)
+    if mode == 'shared-root': rollback_root.chmod(0o770)
+if mode == 'cross-volume':
+    native_stat = pathlib.Path.stat
+    def app_volume(path, *args, **kwargs):
+        info = native_stat(path, *args, **kwargs)
+        if path != previous_app.parent: return info
+        fields = list(info); fields[2] += 1
+        return os.stat_result(fields)
+    pathlib.Path.stat = app_volume
+def forbidden(*args): raise AssertionError('An unsafe rollback destination reached staging')
+clone_tree = forbidden
+try: prepare_bundle(expected, staged, transaction_id)
+except RuntimeError as error:
+    if mode == 'cross-volume': assert 'same volume' in str(error)
+else: raise AssertionError('An unsafe rollback destination was accepted')
+assert list(outside.iterdir()) == [sentinel] and sentinel.read_text() == 'preserved'
+assert app_digest(previous_app) == expected['appDigest']
+`;
+        await runPython(`${definitions}\n${setup}\n${scenario}`, [f.directory, "success", fault], {
+          encoding: "utf8",
+          timeout: 10_000,
+        });
+      } finally {
+        await f.cleanup();
+      }
+    },
+  );
+
   it("seeds equivalent private records and restores real durability before activation", async () => {
     const f = await fixture();
     try {
@@ -1225,7 +1284,7 @@ bound = {'transactionId': transaction_id, 'journalSha256': digest(tx / 'journal.
 if mode in ('journal-hash', 'intent-hash'): bound['journalSha256' if mode == 'journal-hash' else 'intentSha256'] = '0' * 64
 if mode == 'unknown-transaction': bound['transactionId'] = '0' * 64
 if mode == 'unknown-path': bound['transactionId'] = '../' + transaction_id
-if mode == 'previous': previous.mkdir()
+if mode == 'previous': previous.mkdir(parents=True, mode=0o700)
 if mode == 'reserve-drift': reserve_path.write_bytes(bytes(8192))
 if mode == 'incoming': (incoming / 'Contents/MacOS/Jones').write_text('changed')
 if mode == 'old-app': (previous_app / 'Contents/MacOS/Jones').write_text('changed')
@@ -2011,7 +2070,7 @@ identifier = directory.name
 receipt_path, marker = directory / 'receipt.json', directory / 'aborted-before-swap.json'
 pair = directory / 'previous-pair'
 incoming = previous_app.with_name(previous_app.name + '.jones-incoming-' + identifier)
-retained = previous_app.with_name(previous_app.name + '.jones-previous-' + expected['generation'])
+retained = runtime_previous
 reserve = directory / 'recovery-reserve.bin'
 receipt = read(receipt_path)
 assert receipt['phase'] == 'held' and receipt['stoppedAt'] == 'paired'
@@ -2163,7 +2222,9 @@ else:
     if manual_fault == 'reserve-inode':
         reserve.rename(root / 'original-reserve')
         shutil.copy2(root / 'original-reserve', reserve)
-    if manual_fault == 'swapped-generation': retained.mkdir()
+    if manual_fault == 'swapped-generation':
+        retained.parent.mkdir(mode=0o700)
+        retained.mkdir()
     if manual_fault == 'live-database-unreadable': database.write_bytes(b'not a database')
     if manual_fault == 'writer-active': kernel_process_identity = lambda pid: captured
     if manual_fault == 'writer-inspection-failed':
@@ -2289,7 +2350,7 @@ identifier = directory.name
 receipt_path, marker = directory / 'receipt.json', directory / 'aborted-before-swap.json'
 reserve = directory / 'recovery-reserve.bin'
 stable = previous_app
-previous = stable.with_name(stable.name + '.jones-previous-' + expected['generation'])
+previous = runtime_previous
 incoming = stable.with_name(stable.name + '.jones-incoming-' + identifier)
 receipt = read(receipt_path)
 assert receipt['phase'] == 'held' and receipt['stoppedAt'] == 'preparing'
@@ -2456,6 +2517,7 @@ activation_lock.close()
   it.each([
     "cleanup-held",
     "launch-intent",
+    "legacy-bundle",
     "admission-unproved",
     "rollback-pair-missing",
     "rollback-bundle-changed",
@@ -2508,7 +2570,13 @@ receipt = read(receipt_path)
 if admitted: assert receipt['phase'] == 'held' and receipt['stoppedAt'] == 'launch-intent'
 else: assert receipt['phase'] == 'launched' and receipt['recoveryReserveCleanup'] == 'held'
 assert read(manifest_path) == receipt['nextActive'] and reserve.is_file()
-retained = previous_app.with_name(previous_app.name + '.jones-previous-' + expected['generation'])
+retained = runtime_previous
+if manual_fault == 'legacy-bundle':
+    retained = previous_app.with_name(previous_app.name + '.jones-previous-' + expected['generation'])
+    runtime_previous.rename(retained)
+    runtime_previous.parent.rmdir()
+    receipt['previousBundle'] = str(retained)
+    durable(receipt_path, receipt)
 def refused(action):
     try: action()
     except (RuntimeError, SelectionRefused, OSError): return
@@ -4954,6 +5022,11 @@ it.concurrent.each([
   "cold",
   "trial-descriptor",
   "unknown-record",
+  "runtime-bundle-binding",
+  "legacy-bundle-binding",
+  "runtime-previous",
+  "rollback-root-link",
+  "rollback-path-unreadable",
   "intent-mismatch",
   "journal-mismatch",
   "manifest-race",
@@ -4972,6 +5045,9 @@ import contextlib, io
 mode = sys.argv[3]
 phase = mode if mode in ('intent', 'preparing', 'quiescent', 'blocked', 'trial') else 'preparing'
 journal = {'intent': intent, 'phase': phase}
+legacy_previous = previous_app.with_name(previous_app.name + '.jones-previous-' + expected['generation'])
+if mode == 'runtime-bundle-binding': journal['previousBundle'] = str(runtime_previous)
+if mode == 'legacy-bundle-binding': journal['previousBundle'] = str(legacy_previous)
 if mode == 'cold': intent['kind'] = 'cold-first-transition'
 if mode == 'intent-mismatch': intent['transactionId'] = '0' * 64
 seed_record(tx / 'intent.json', intent)
@@ -4980,7 +5056,18 @@ if mode != 'intent-only':
     seed_record(tx / 'journal.json', journal, True)
 (tx / 'recovery-reserve.bin').write_text('retained-reserve')
 if mode == 'pair': seed_record(tx / 'previous-pair' / 'pair.json', {'unknown': True}, True)
-if mode == 'previous': previous_app.with_name(previous_app.name + '.jones-previous-' + expected['generation']).mkdir()
+if mode == 'previous': legacy_previous.mkdir()
+if mode == 'runtime-previous':
+    rollback_root.mkdir(mode=0o700)
+    runtime_previous.parent.mkdir(mode=0o700)
+    runtime_previous.mkdir()
+if mode == 'rollback-root-link': rollback_root.symlink_to(root / 'missing-rollback-root')
+if mode == 'rollback-path-unreadable':
+    native_lstat = pathlib.Path.lstat
+    def inaccessible(path):
+        if path == runtime_previous: raise PermissionError('Synthetic unreadable rollback slot')
+        return native_lstat(path)
+    pathlib.Path.lstat = inaccessible
 if mode == 'manifest': seed_record(manifest_path, dict(expected, generation='changed'))
 if mode == 'trial-descriptor': seed_record(tx / 'trial-descriptor.json', {'unknown': True}, True)
 if mode == 'unknown-record': (tx / 'unknown').write_text('retained')
@@ -5027,7 +5114,7 @@ finally:
 result = json.loads(output.getvalue())
 assert type(result['protocol']) is int and result['protocol'] == 1
 assert set(result) <= {'protocol', 'status', 'reason'}
-if mode in ('intent', 'preparing', 'quiescent', 'intent-only'):
+if mode in ('intent', 'preparing', 'quiescent', 'intent-only', 'runtime-bundle-binding', 'legacy-bundle-binding'):
     assert result == {'protocol': 1, 'status': 'settled'}, result
     terminal = read(tx / 'journal.json')
     assert terminal['phase'] == 'rolled-back' and terminal['intent'] == intent

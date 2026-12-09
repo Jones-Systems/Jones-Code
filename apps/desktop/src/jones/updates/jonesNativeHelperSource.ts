@@ -567,12 +567,87 @@ def native_authority_transition(expected, candidate, operation, guard=None):
         # infer that the old generation is safe to launch.
         raise RuntimeError('Native authority transition outcome is unknown; restore held.') from None
 
+def previous_bundle_paths(expected):
+    stable = pathlib.Path(expected['appPath'])
+    generation = expected['generation']
+    if not isinstance(generation, str) or not generation or any(not (c.isascii() and (c.isalnum() or c in '_-')) for c in generation):
+        raise RuntimeError('Unknown rollback generation; preserved.')
+    return (manifest_path.parent / 'jones-rollbacks' / generation / stable.name,
+            stable.with_name(stable.name + '.jones-previous-' + generation))
+
+def recorded_previous_bundle(expected, record):
+    current, legacy = previous_bundle_paths(expected)
+    path = record.get('previousBundle', str(current))
+    if path == str(current): return current
+    if path == str(legacy): return legacy
+    raise RuntimeError('Unknown previous bundle binding; preserved.')
+
+def private_rollback_directory(path):
+    identity = retention_identity(path)
+    if path.stat().st_mode & 0o077:
+        raise RuntimeError('Rollback directory is not private; preserved.')
+    return identity
+
+def rollback_path_exists(path):
+    try: path.lstat()
+    except FileNotFoundError: return False
+    return True
+
+def rollback_wrapper_identity(previous):
+    wrapper = previous.parent
+    root = wrapper.parent
+    if root != manifest_path.parent / 'jones-rollbacks' or not rollback_path_exists(root): return None
+    root_identity = private_rollback_directory(root)
+    if rollback_path_exists(wrapper):
+        identity = private_rollback_directory(wrapper)
+        if identity[0] != root_identity[0]:
+            raise RuntimeError('Rollback directory is on a different volume; preserved.')
+        return identity
+    return None
+
+def existing_previous_bundles(expected):
+    current, legacy = previous_bundle_paths(expected)
+    rollback_wrapper_identity(current)
+    return [path for path in (current, legacy) if rollback_path_exists(path)]
+
+def require_empty_rollback_slot(expected, previous):
+    if existing_previous_bundles(expected) or (rollback_path_exists(previous.parent) and any(previous.parent.iterdir())):
+        raise RuntimeError('An occupied bundle generation requires reconciliation; it was preserved.')
+
+def prepare_rollback_root(previous, stable):
+    root = previous.parent.parent
+    retention_identity(root.parent)
+    root.mkdir(mode=0o700, exist_ok=True)
+    device, _ = private_rollback_directory(root)
+    if device != stable.parent.stat().st_dev:
+        raise RuntimeError('The installed app and rollback store must be on the same volume.')
+    marker = root / '.metadata_never_index'
+    try: descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        info = marker.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1 or info.st_size != 0 or info.st_mode & 0o022:
+            raise RuntimeError('Rollback indexing marker is unknown; preserved.')
+    else:
+        try: os.fsync(descriptor)
+        finally: os.close(descriptor)
+    sync_parent(marker)
+    sync_parent(root)
+
+def remove_rollback_wrapper(previous, identity):
+    if identity is None: return
+    if rollback_wrapper_identity(previous) != identity:
+        raise RuntimeError('Rollback directory changed; preserved.')
+    previous.parent.rmdir()
+    sync_parent(previous.parent)
+
 def prepare_bundle(expected, staged, transaction_id):
     stable = pathlib.Path(expected['appPath'])
     incoming = stable.with_name(stable.name + '.jones-incoming-' + transaction_id)
-    previous = stable.with_name(stable.name + '.jones-previous-' + expected['generation'])
-    if incoming.exists() or incoming.is_symlink() or previous.exists() or previous.is_symlink():
+    previous, _ = previous_bundle_paths(expected)
+    if os.path.lexists(incoming):
         raise RuntimeError('An occupied bundle generation requires reconciliation; it was preserved.')
+    require_empty_rollback_slot(expected, previous)
+    prepare_rollback_root(previous, stable)
     clone_tree(staged['appPath'], incoming)
     if app_digest(incoming) != staged['appDigest']: raise RuntimeError('Staged app integrity changed during bundle preparation.')
     sync_tree(incoming)
@@ -582,15 +657,32 @@ def prepare_bundle(expected, staged, transaction_id):
 def swap_bundle(expected, incoming, previous):
     verify_signing_transition(expected, incoming)
     stable = pathlib.Path(expected['appPath'])
-    os.rename(stable, previous)
-    sync_parent(stable)
+    current, _ = previous_bundle_paths(expected)
+    if previous != current: raise RuntimeError('Unknown previous bundle binding; preserved.')
+    require_empty_rollback_slot(expected, previous)
+    prepare_rollback_root(previous, stable)
+    previous.parent.mkdir(mode=0o700, exist_ok=True)
+    wrapper_identity = rollback_wrapper_identity(previous)
     try:
+        sync_parent(previous.parent)
+        if rollback_wrapper_identity(previous) != wrapper_identity or rollback_path_exists(previous):
+            raise RuntimeError('Rollback directory changed; preserved.')
+        os.rename(stable, previous)
+    except Exception:
+        if not rollback_path_exists(previous): remove_rollback_wrapper(previous, wrapper_identity)
+        raise
+    try:
+        sync_parent(previous)
+        sync_parent(stable)
         os.rename(incoming, stable)
         sync_parent(stable)
     except Exception:
-        if not stable.exists() and previous.exists():
+        if not os.path.lexists(stable) and rollback_path_exists(previous):
+            if rollback_wrapper_identity(previous) != wrapper_identity:
+                raise RuntimeError('Rollback directory changed; preserved.')
             os.rename(previous, stable)
             sync_parent(stable)
+            remove_rollback_wrapper(previous, wrapper_identity)
         raise
 
 def verify_bundle_generation(app, expected_digest):
@@ -608,7 +700,9 @@ def installed_bundle_digest(expected, captured_digest=None):
 
 def prove_bundle_rollback(expected, rollback_digest, staged, incoming, previous):
     stable = pathlib.Path(expected['appPath'])
-    if not previous.exists() and not previous.is_symlink():
+    recorded_previous_bundle(expected, {'previousBundle': str(previous)})
+    rollback_wrapper_identity(previous)
+    if not rollback_path_exists(previous):
         verify_bundle_generation(stable, rollback_digest)
         verify_rollback_signature(expected, stable)
         return False
@@ -621,11 +715,14 @@ def prove_bundle_rollback(expected, rollback_digest, staged, incoming, previous)
 
 def restore_bundle(expected, incoming, previous):
     stable = pathlib.Path(expected['appPath'])
+    recorded_previous_bundle(expected, {'previousBundle': str(previous)})
+    wrapper_identity = rollback_wrapper_identity(previous)
     verify_rollback_signature(expected, previous)
     os.rename(stable, incoming)
     sync_parent(stable)
     os.rename(previous, stable)
     sync_parent(stable)
+    remove_rollback_wrapper(previous, wrapper_identity)
 
 def launch(active, descriptor=None):
     # LaunchServices makes Jones its own responsible process, as a Dock launch does.
@@ -893,8 +990,8 @@ def pre_swap_preparation_recovery(request, request_path, request_sha256, active,
         verify_app(staged, active)
         stable = pathlib.Path(active['appPath'])
         incoming = stable.with_name(stable.name + '.jones-incoming-' + tx.name)
-        previous = stable.with_name(stable.name + '.jones-previous-' + active['generation'])
-        if journal.get('incomingBundle') != str(incoming) or journal.get('previousBundle') != str(previous) or previous.exists() or previous.is_symlink() or incoming.is_symlink() or not incoming.is_dir(): raise SelectionRefused('activation-incomplete')
+        recorded_previous_bundle(active, journal)
+        if journal.get('incomingBundle') != str(incoming) or 'previousBundle' not in journal or existing_previous_bundles(active) or incoming.is_symlink() or not incoming.is_dir(): raise SelectionRefused('activation-incomplete')
         bundle_identity(active)
         incoming_binding = dict(staged, appPath=str(incoming), executablePath=str(incoming / pathlib.Path(staged['executablePath']).relative_to(staged['appPath'])))
         bundle_identity(incoming_binding, stable=False)
@@ -1355,12 +1452,9 @@ def retirement_context(active, transaction_id):
         prior = journal['intent']['expected']
         if any(prior.get(key) != active[key] for key in ('home', 'databasePath', 'profile', 'appPath', 'environmentId')):
             raise SelectionRefused('unknown-state')
-        generation = prior.get('generation')
-        if not isinstance(generation, str) or not generation or any(not (char.isascii() and (char.isalnum() or char in '_-')) for char in generation):
-            raise SelectionRefused('unknown-state')
         stable = pathlib.Path(prior['appPath'])
         derived = {'pairedState': other / 'previous-pair', 'incomingBundle': stable.with_name(stable.name + '.jones-incoming-' + other.name),
-                   'previousBundle': stable.with_name(stable.name + '.jones-previous-' + generation)}
+                   'previousBundle': recorded_previous_bundle(prior, journal)}
         if any(key in journal and journal[key] != str(path) for key, path in derived.items()):
             raise SelectionRefused('unknown-state')
         journals[other.name] = (journal, hashlib.sha256(raw).hexdigest(), derived)
@@ -1395,7 +1489,16 @@ def retirement_context(active, transaction_id):
         names = [database_name + suffix for suffix in ('', '-wal', '-shm')] + list(SETTINGS) + ['profile']
         if any(child.name not in names + [marker] + ([DATABASE_RETIREMENT_MARKER] if marker == 'pair.json' else []) for child in directory.iterdir()): raise SelectionRefused('unknown-payload')
         allowed.extend((directory / name, None) for name in names)
-    allowed.extend((derived[key], None) for key in ('incomingBundle', 'previousBundle') if key in journal)
+    if 'incomingBundle' in journal: allowed.append((derived['incomingBundle'], None))
+    if 'previousBundle' in journal:
+        previous = derived['previousBundle']
+        if rollback_wrapper_identity(previous) is not None:
+            if any(child != previous or child.is_symlink() or not child.is_dir() for child in previous.parent.iterdir()):
+                raise SelectionRefused('unknown-payload')
+            # The approved inventory binds the wrapper as well as the bundle.
+            allowed.append((previous.parent, None))
+        else:
+            allowed.append((previous, None))
     for reserve in journal.get('recoveryReserves', []):
         path = pathlib.Path(reserve['path'])
         if path not in (tx / 'recovery-reserve.bin', tx / 'recovery-journal-reserve.bin', pathlib.Path(prior['appPath']).parent / ('.jones-recovery-reserve-' + transaction_id)):
@@ -1615,12 +1718,12 @@ def pre_effect_unchanged(expected, tx, journal, captured_digest=None):
            ('trial-descriptor.json', 'trial-receipt.json', 'commit-grant.json', 'resume-dispatched.json', 'advanced-state', 'advanced-state-authority-guard.json')):
         return False
     stable = pathlib.Path(expected['appPath'])
-    previous = stable.with_name(stable.name + '.jones-previous-' + expected['generation'])
     incoming = stable.with_name(stable.name + '.jones-incoming-' + tx.name)
-    if previous.exists() or previous.is_symlink(): return False
-    if journal.get('previousBundle', str(previous)) != str(previous) or journal.get('incomingBundle', str(incoming)) != str(incoming): return False
+    if journal.get('incomingBundle', str(incoming)) != str(incoming): return False
     if any(key in journal for key in ('candidateWriter', 'trialReceipt', 'recovery', 'preSwapPreparationRecovery')): return False
     try:
+        recorded_previous_bundle(expected, journal)
+        if existing_previous_bundles(expected): return False
         installed_bundle_digest(expected, captured_digest)
     except Exception:
         return False
@@ -2111,10 +2214,9 @@ def warm_retention_inventory(retiring=None):
         if 'activation-request.json' in values and values['activation-request.json'] != intent:
             raise RuntimeError('Warm activation request changed; retention held.')
         stable = pathlib.Path(expected['appPath'])
-        for field, path in (('incomingBundle', stable.with_name(stable.name + '.jones-incoming-' + identifier)),
-                            ('previousBundle', stable.with_name(stable.name + '.jones-previous-' + expected['generation']))):
-            if field in journal and journal[field] != str(path):
-                raise RuntimeError('Warm recovery app binding changed; retention held.')
+        recorded_previous_bundle(expected, journal)
+        if 'incomingBundle' in journal and journal['incomingBundle'] != str(stable.with_name(stable.name + '.jones-incoming-' + identifier)):
+            raise RuntimeError('Warm recovery app binding changed; retention held.')
         for name, field in (('previous-pair/pair.json', 'expected'), ('advanced-state/retained.json', 'previous')):
             if name in values and values[name].get(field) != intent['expected']:
                 raise RuntimeError('Warm recovery pair changed; retention held.')
@@ -2698,26 +2800,39 @@ def install_retention_plan(in_progress=None, retiring=None):
     receipt_digests = {'manual-' + value['transactionId']: value['receiptSha256'] for value in snapshots}
     bundle_candidates, preserved = [], []
     for path_text, owners in sorted(claims.items()):
-        if not os.path.lexists(path_text): continue
         identifier = owners[0]
         try: expected = json.loads(records[identifier]['receipt'].get('originalManifest', 'null'))
         except ValueError: expected = None
-        reason, identity, inventory = None, None, None
+        path = pathlib.Path(path_text)
+        reason, identity, inventory, wrapper_identity = None, None, None, None
         if len(owners) != 1: reason = 'shared-previous-bundle'
-        elif (not isinstance(app_path, str) or not isinstance(expected, dict) or expected.get('appPath') != app_path or not isinstance(expected.get('generation'), str)
-              or path_text != str(pathlib.Path(app_path).with_name(pathlib.Path(app_path).name + '.jones-previous-' + expected['generation']))):
+        elif not isinstance(app_path, str) or not isinstance(expected, dict) or expected.get('appPath') != app_path:
             reason = 'unbound-previous-bundle'
-        elif any(retention_overlaps(path_text, value) for value in protected): reason = 'protected-previous-bundle'
         else:
             try:
-                identity = retention_identity(pathlib.Path(path_text))
-                inventory = retention_bundle_inventory(pathlib.Path(path_text), identity)
-            except (OSError, RuntimeError): reason = 'unknown-previous-bundle'
+                recorded_previous_bundle(expected, {'previousBundle': path_text})
+            except (KeyError, RuntimeError): reason = 'unbound-previous-bundle'
+        try:
+            if reason is None: wrapper_identity = rollback_wrapper_identity(path)
+            if not rollback_path_exists(path): continue
+            exclusion_path = str(path.parent) if wrapper_identity is not None else path_text
+            if reason is None and any(retention_overlaps(exclusion_path, value) for value in protected):
+                reason = 'protected-previous-bundle'
+            if reason is None:
+                if wrapper_identity is not None and {child.name for child in path.parent.iterdir()} != {path.name}:
+                    raise RuntimeError('Unexpected rollback directory contents; preserved.')
+                identity = retention_identity(path)
+                if wrapper_identity is not None and identity[0] != wrapper_identity[0]:
+                    raise RuntimeError('Rollback bundle is on a different volume; preserved.')
+                inventory = retention_bundle_inventory(path, identity)
+        except (OSError, RuntimeError): reason = 'unknown-previous-bundle'
         if reason is not None:
             preserved.append({'transactionId': identifier.removeprefix('manual-'), 'path': path_text, 'reason': reason})
             continue
-        bundle_candidates.append({'transactionId': identifier.removeprefix('manual-'), 'path': path_text, 'identity': identity,
-                                  'bytes': inventory['bytes'], 'entries': inventory['entries'], 'receiptSha256': receipt_digests[identifier]})
+        candidate = {'transactionId': identifier.removeprefix('manual-'), 'path': path_text, 'identity': identity,
+                     'bytes': inventory['bytes'], 'entries': inventory['entries'], 'receiptSha256': receipt_digests[identifier]}
+        if wrapper_identity is not None: candidate['wrapperIdentity'] = wrapper_identity
+        bundle_candidates.append(candidate)
     database_candidates = []
     for value in snapshots:
         identifier = 'manual-' + value['transactionId']
@@ -2732,7 +2847,7 @@ def install_retention_plan(in_progress=None, retiring=None):
     return {'protocol': 1, 'operation': 'install-retention', 'mode': mode,
             'execution': 'exact-plan-approval-required' if mode == 'retire' else 'proposal-only',
             'snapshot': snapshot, 'closureGeneration': retirement_digest(snapshot),
-            'keep': sorted(keep), 'candidates': retention_candidates(snapshots, keep, bundle_candidates),
+            'keep': sorted(keep), 'candidates': retention_candidates(snapshots, keep, bundle_candidates + preserved),
             'rollbackAnchor': anchor if anchor_at is not None else None,
             'bundleCandidates': bundle_candidates, 'preservedBundles': preserved, 'databaseCandidates': database_candidates,
             'externalBundles': 'superseded-manual-previous-bundles'}
@@ -2786,7 +2901,7 @@ def retention_after_bundle(plan, candidate, marker_sha):
     snapshot = dict(plan['snapshot'], records=records)
     bundles = [value for value in plan['bundleCandidates'] if value != candidate]
     return dict(plan, snapshot=snapshot, closureGeneration=retirement_digest(snapshot), bundleCandidates=bundles,
-                candidates=retention_candidates(records, plan['keep'], bundles))
+                candidates=retention_candidates(records, plan['keep'], bundles + plan['preservedBundles']))
 
 def apply_install_retention(plan):
     require_retention_exclusion()
@@ -2818,6 +2933,7 @@ def apply_install_retention(plan):
             if retention_bundle_inventory(path, candidate['identity']) != {'bytes': candidate['bytes'], 'entries': candidate['entries']}:
                 raise RuntimeError('Superseded bundle changed immediately before removal.')
             remove_retention_tree(path, candidate['identity'], links=True)
+            remove_rollback_wrapper(path, candidate.get('wrapperIdentity'))
             # The receipt stays as lineage; this marker records what was reclaimed.
             sidecar = directory / MANUAL_BUNDLE_RETIREMENT
             durable(sidecar, {'protocol': 1, 'operation': 'install-retention', 'effect': 'previous-bundle-retired',
@@ -3036,7 +3152,7 @@ def manual_live_unchanged(receipt, expected):
     manual_check(manifest_raw == receipt['originalManifest'].encode() and active == expected, 'manifest-changed')
     manual_check(not os.path.lexists(manifest_path.parent / 'jones-maintenance'), 'maintenance-pending')
     stable = pathlib.Path(expected['appPath'])
-    manual_check(not os.path.lexists(stable.with_name(stable.name + '.jones-previous-' + expected['generation'])), 'previous-bundle-present')
+    manual_check(not existing_previous_bundles(expected), 'previous-bundle-present')
     try:
         bundle_identity(expected)
         installed = app_digest(stable)
@@ -3277,8 +3393,10 @@ def manual_forward_proof(directory):
         current = True
     if current:
         manual_rollback_pair(directory, expected)
-        previous = stable.with_name(stable.name + '.jones-previous-' + expected['generation'])
         try:
+            available = existing_previous_bundles(expected)
+            manual_check(len(available) == 1, 'rollback-bundle-changed')
+            previous = recorded_previous_bundle(expected, receipt) if 'previousBundle' in receipt else available[0]
             bundle_identity(target)
             manual_check(app_digest(stable) == target['appDigest'], 'installed-app-changed')
             manual_check(previous.is_dir() and not previous.is_symlink() and app_digest(previous) == expected.get('appDigest'), 'rollback-bundle-changed')
@@ -3628,6 +3746,9 @@ def manual_install(plan_path, plan_sha256, apply=False, clone_required=False):
     try:
         storage = storage_preflight(expected, plan['candidate'], directory, clone_required)
         record('preparing', storage=storage)
+        previous, _ = previous_bundle_paths(expected)
+        require_empty_rollback_slot(expected, previous)
+        prepare_rollback_root(previous, pathlib.Path(expected['appPath']))
         if clone_required:
             reserves = reserve_recovery_capacity(expected, directory, storage)
             record('preparing', recoveryReserves=list(reserves))
