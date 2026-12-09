@@ -280,9 +280,7 @@ describe("History navigation buttons client preference", () => {
     expect(decodeWorkButtonClientPatch({ showHistoryNavigationButtons: false })).toEqual({
       showHistoryNavigationButtons: false,
     });
-    expect(() =>
-      decodeWorkButtonClientPatch({ showHistoryNavigationButtons: "false" }),
-    ).toThrow();
+    expect(() => decodeWorkButtonClientPatch({ showHistoryNavigationButtons: "false" })).toThrow();
   });
 
   it("persists hiding across hydration and restores visibility", async () => {

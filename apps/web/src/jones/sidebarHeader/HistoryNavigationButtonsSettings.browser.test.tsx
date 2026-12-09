@@ -1,4 +1,5 @@
 import { expect, it } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts";
 import { render } from "../../../test/render";
 import {
@@ -20,7 +21,9 @@ import "~/index.css";
 
 it("finds the appearance control, persists hiding, restores visibility, and updates the sidebar header", async () => {
   const stored = localStorage.getItem("t3code:client-settings:v1");
+  const previousViewport = { width: window.innerWidth, height: window.innerHeight };
   try {
+    await page.viewport(1280, 800);
     expect(searchSettings("Show back and forward buttons")[0]).toMatchObject({
       id: "show-history-navigation-buttons",
       to: "/settings/jones-code/appearance",
@@ -78,6 +81,7 @@ it("finds the appearance control, persists hiding, restores visibility, and upda
     await expect.element(second.getByRole("button", { name: "Go back" })).toBeInTheDocument();
     await expect.element(second.getByRole("button", { name: "Go forward" })).toBeInTheDocument();
   } finally {
+    await page.viewport(previousViewport.width, previousViewport.height);
     __resetClientSettingsPersistenceForTests();
     if (stored === null) localStorage.removeItem("t3code:client-settings:v1");
     else localStorage.setItem("t3code:client-settings:v1", stored);
