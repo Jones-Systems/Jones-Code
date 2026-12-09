@@ -28,6 +28,7 @@ import {
   workstreamReferenceDropHandlers,
   type WorkstreamReference,
 } from "../workstreams/workstreamReferenceDrop";
+import type { WorkstreamNameIconProject } from "../workstreams/WorkstreamNameIconPicker";
 import { ComposerLayoutActions } from "./ComposerLayout";
 import { ComposerWorkstreamStyleRow } from "./ComposerWorkstreamStyleRow";
 import {
@@ -40,6 +41,34 @@ vi.mock("../../state/workstreamsPersonal", () => ({
   usePersonalWorkstreams: () => ({ state: pickerState, controller: pickerController }),
   personalWorkstreamsController: {},
 }));
+
+let mockNameIconProjects: readonly WorkstreamNameIconProject[] = [];
+const mockFaviconUrls = new Map<string, string>();
+const mockFaviconAtoms = new Map<string, Atom.Atom<string | null>>();
+vi.mock("../../state/assets", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../state/assets")>();
+  return {
+    ...actual,
+    projectFaviconUrlAtom: (target: { readonly cwd: string }) => {
+      const url = mockFaviconUrls.get(target.cwd);
+      if (url === undefined) return actual.projectFaviconUrlAtom(target as never);
+      let atom = mockFaviconAtoms.get(url);
+      if (!atom) {
+        atom = Atom.make(url);
+        mockFaviconAtoms.set(url, atom);
+      }
+      return atom;
+    },
+  };
+});
+vi.mock("../workstreams/workstreamNameIconMenuImages", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../workstreams/workstreamNameIconMenuImages")>();
+  return {
+    ...actual,
+    useWorkstreamNameIconProjects: () => mockNameIconProjects,
+  };
+});
 
 const environmentId = EnvironmentId.make("picker-test-environment");
 const unconfirmedEnvironmentId = EnvironmentId.make("picker-unconfirmed-environment");
@@ -91,6 +120,10 @@ const pickerController = {
     ok: true,
     value: undefined,
   })),
+  create: vi.fn<PersonalWorkstreamsController["create"]>(async ({ name }) => ({
+    ok: true,
+    value: { ...workstream, id: `created:${name}`, name },
+  })),
 };
 
 function setAssignment(thread: PersonalThreadRef, workstreamId: string) {
@@ -107,8 +140,11 @@ function setAssignment(thread: PersonalThreadRef, workstreamId: string) {
 
 function resetPickerState() {
   pickerState = personalState;
+  mockNameIconProjects = [];
+  mockFaviconUrls.clear();
   pickerController.canAssign.mockClear().mockReturnValue(true);
   pickerController.assign.mockClear();
+  pickerController.create.mockClear();
 }
 
 function DraftPicker({
@@ -151,7 +187,7 @@ it("selects, persists, and clears an eligible Workstream on the current draft", 
     ).toBe("alpha");
 
     await page.getByRole("button", { name: "Workstream: Alpha" }).click();
-    await page.getByRole("menuitemradio", { name: "No Workstream" }).click();
+    await page.getByRole("menuitemradio", { name: "Unassigned" }).click();
     await expect
       .element(page.getByRole("button", { name: "Workstream for new thread" }))
       .toBeVisible();
@@ -549,7 +585,7 @@ it("selects, reassigns, and clears the persisted thread's Workstream", async () 
   for (const [from, to, id] of [
     ["Workstream for thread", "Alpha", "alpha"],
     ["Workstream: Alpha", "Paused", "paused"],
-    ["Workstream: Paused", "No Workstream", null],
+    ["Workstream: Paused", "Unassigned", null],
   ] as const) {
     await page.getByRole("button", { name: from }).click();
     await page.getByRole("menuitemradio", { name: to }).click();
@@ -886,4 +922,121 @@ it.each(["Files", "text/plain"])("passes %s through the entire inline hit-zone",
   expect(pickerController.assign).not.toHaveBeenCalled();
   expect(target.assignOver()).toBe(false);
   expect(target.referenceOver()).toBe(false);
+});
+
+it("renders the normal workstream menu structure with inline icons, checkmarks, and search/create", async () => {
+  using _pickerState = { [Symbol.dispose]: resetPickerState };
+  const imageDataUrl =
+    "data:image/svg+xml;base64," +
+    btoa(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="#2563eb"/></svg>',
+    );
+  const imageProjectKey = `${environmentId}:/workspace/t3`;
+  const monogramProjectKey = `${environmentId}:/workspace/fm`;
+  mockNameIconProjects = [
+    {
+      projectKey: imageProjectKey,
+      environmentId,
+      workspaceRoot: "/workspace/t3",
+      title: "Jones Code",
+      faviconPath: "/workspace/t3/favicon.svg",
+      projectIcon: null,
+      displayName: "Jones Code",
+    },
+    {
+      projectKey: monogramProjectKey,
+      environmentId,
+      workspaceRoot: "/workspace/fm",
+      title: "App Flow",
+      faviconPath: null,
+      projectIcon: { kind: "monogram", color: "amber", text: "FM" },
+      displayName: "App Flow",
+    },
+  ];
+  pickerState = {
+    ...personalState,
+    workstreams: [
+      {
+        ...workstream,
+        id: "t3",
+        name: "Install Flow Work",
+        nameIcon: { projectKey: imageProjectKey, updatedAt: timestamp },
+      },
+      {
+        ...workstream,
+        id: "fm",
+        name: "App Flow Setup",
+        nameIcon: { projectKey: monogramProjectKey, updatedAt: timestamp },
+      },
+      { ...workstream, id: "plain", name: "Long Running Work" },
+    ],
+  };
+
+  mockFaviconUrls.set("/workspace/t3", imageDataUrl);
+
+  const onChange = vi.fn();
+  await using _screen = await render(
+    <NewThreadWorkstreamPicker
+      environmentId={environmentId}
+      value={null}
+      onChange={onChange}
+      disabled={false}
+    />,
+    { router: false },
+  );
+
+  await page.getByRole("button", { name: "Workstream for new thread" }).click();
+
+  const popup = document.querySelector<HTMLElement>('[data-slot="menu-popup"]')!;
+  const items = [
+    ...popup.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]'),
+  ];
+  expect(items.map((el) => el.textContent?.trim())).toEqual([
+    "Search or create Workstream…",
+    "Install Flow Work",
+    "FMApp Flow Setup",
+    "Long Running Work",
+    "Unassigned",
+  ]);
+  expect(popup.querySelector('[data-slot="menu-separator"]')).not.toBeNull();
+
+  // Unassigned is checked and displays a checkmark indicator.
+  const unassigned = page.getByRole("menuitemradio", { name: "Unassigned" }).element();
+  expect(unassigned.getAttribute("aria-checked")).toBe("true");
+  expect(unassigned.querySelector('[data-slot="menu-radio-item-indicator"]')).not.toBeNull();
+
+  // Image favicon (<img>) sits horizontally inline beside the label with a positive gap (never stacked above).
+  const imageRow = page.getByRole("menuitemradio", { name: "Install Flow Work" }).element();
+  const img = imageRow.querySelector("img")!;
+  const imageLabel = [...imageRow.querySelectorAll("span")].find(
+    (span) => span.children.length === 0 && span.textContent === "Install Flow Work",
+  )!;
+  const imgRect = img.getBoundingClientRect();
+  const imageLabelRect = imageLabel.getBoundingClientRect();
+  expect(imageLabelRect.left).toBeGreaterThanOrEqual(imgRect.right + 6);
+  expect(
+    Math.abs((imgRect.top + imgRect.bottom) / 2 - (imageLabelRect.top + imageLabelRect.bottom) / 2),
+  ).toBeLessThan(4);
+
+  // Monogram favicon (FM) also sits inline with a positive gap before the label.
+  const monogramRow = page.getByRole("menuitemradio", { name: /App Flow Setup/ }).element();
+  const monogram = monogramRow.querySelector('[data-slot="project-monogram"]')!;
+  const monogramLabel = [...monogramRow.querySelectorAll("span")].find(
+    (span) => span.children.length === 0 && span.textContent === "App Flow Setup",
+  )!;
+  const monoRect = monogram.getBoundingClientRect();
+  const monoLabelRect = monogramLabel.getBoundingClientRect();
+  expect(monoLabelRect.left).toBeGreaterThanOrEqual(monoRect.right + 6);
+  expect(
+    Math.abs((monoRect.top + monoRect.bottom) / 2 - (monoLabelRect.top + monoLabelRect.bottom) / 2),
+  ).toBeLessThan(4);
+
+  // Clicking "Search or create Workstream…" opens the search/create dialog and lets drafts create & select one.
+  await page.getByRole("menuitem", { name: "Search or create Workstream…" }).click();
+  const searchInput = page.getByRole("textbox", { name: "Search Workstreams" });
+  await expect.element(searchInput).toBeVisible();
+  await searchInput.fill("Fresh Stream");
+  await page.getByRole("button", { name: "Create “Fresh Stream”" }).click();
+  expect(pickerController.create).toHaveBeenCalledExactlyOnceWith({ name: "Fresh Stream" });
+  expect(onChange).toHaveBeenCalledExactlyOnceWith("created:Fresh Stream");
 });
