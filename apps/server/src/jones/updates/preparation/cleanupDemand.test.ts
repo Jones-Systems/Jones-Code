@@ -70,6 +70,30 @@ it("leaves startup-only demand to maintenance but admits its retry before stagin
   expect(sweep).toHaveBeenCalledTimes(2);
 });
 
+it("rejects a synchronous sweep throw and clears the pending pass for a retry", async () => {
+  const failure = new Error("Synchronous sweep failure.");
+  const sweep = vi
+    .fn(async () => retained)
+    .mockImplementationOnce(() => {
+      throw failure;
+    });
+  const cleanup = preparationCleanupDemand(sweep);
+
+  const first = cleanup.flush();
+  expect(sweep).toHaveBeenCalledTimes(1);
+  expect(cleanup.flush()).toBe(first);
+  await expect(first).rejects.toBe(failure);
+
+  const retry = cleanup.flush();
+  expect(retry).not.toBe(first);
+  expect(sweep).toHaveBeenCalledTimes(2);
+  await retry;
+  const idle = cleanup.flush();
+  expect(idle).not.toBe(retry);
+  await idle;
+  expect(sweep).toHaveBeenCalledTimes(2);
+});
+
 it.each(["result", "throw"])("bounds failed %s retries until a new transition", async (failure) => {
   const sweep = vi.fn(async () => {
     if (failure === "throw") throw new Error("Synthetic sweep failure.");

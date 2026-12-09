@@ -26,7 +26,8 @@ export function preparationCleanupDemand(sweep: () => Promise<PreparationSweep>)
       }
     };
     // Invoke the scheduler synchronously, including when maintenance initiates the pass.
-    const pass = Promise.try(sweep)
+    const started = (async () => sweep())();
+    const pass = started
       .then(
         (result) => {
           if (result.failed > 0) retry();
