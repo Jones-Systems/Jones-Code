@@ -7,7 +7,10 @@ import { EnvironmentId } from "@t3tools/contracts";
 import type { JonesOperationStartInput } from "@t3tools/contracts/jones/jonesOperations";
 import { createFleetHostStore } from "../../fleetUpdates/store.ts";
 import { JonesUpdater } from "../JonesUpdater.ts";
-import { inspectHeldPreparationCleanup } from "../preparation/nativeEffectsRecovery.ts";
+import {
+  inspectHeldPreparationCleanup,
+  type HeldPreparationCleanup,
+} from "../preparation/nativeEffectsRecovery.ts";
 import { createOperationLedger } from "./ledger.ts";
 import { createTargetOperations } from "./operations.ts";
 
@@ -15,10 +18,13 @@ vi.mock("../preparation/nativeEffectsRecovery.ts", () => ({
   inspectHeldPreparationCleanup: vi.fn(),
 }));
 
-async function fixture(run: (f: Awaited<ReturnType<typeof make>>) => Promise<void>) {
+async function fixture(
+  run: (f: Awaited<ReturnType<typeof make>>) => Promise<void>,
+  attachmentState: HeldPreparationCleanup["attachmentState"] = "absent",
+) {
   const base = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "jones-cleanup-review-"));
   try {
-    await run(await make(base));
+    await run(await make(base, attachmentState));
   } finally {
     vi.mocked(inspectHeldPreparationCleanup).mockReset();
     vi.restoreAllMocks();
@@ -27,7 +33,7 @@ async function fixture(run: (f: Awaited<ReturnType<typeof make>>) => Promise<voi
   }
 }
 
-async function make(base: string) {
+async function make(base: string, attachmentState: HeldPreparationCleanup["attachmentState"]) {
   const input: JonesOperationStartInput = {
     operationId: "11111111-1111-4111-8111-111111111111",
     environmentId: EnvironmentId.make("synthetic-cleanup-target"),
@@ -80,7 +86,7 @@ async function make(base: string) {
   vi.mocked(inspectHeldPreparationCleanup).mockImplementation(async (key, receipt) => {
     expect(key).toBe(base);
     expect(receipt).toEqual(held);
-    return apply;
+    return { attachmentState, apply };
   });
   const operations = createTargetOperations({
     key: base,
@@ -105,6 +111,7 @@ async function make(base: string) {
     expect(result.cleanupInspection).toMatchObject({
       operationId: input.operationId,
       status: "eligible",
+      attachmentState,
     });
     const recoveryToken = result.cleanupInspection?.recoveryToken;
     expect(recoveryToken).toEqual(expect.any(String));
@@ -133,6 +140,17 @@ async function make(base: string) {
 }
 
 describe("server cleanup review ownership", () => {
+  it.each(["attached", "mounted"] as const)(
+    "reports an %s disk image without applying recovery",
+    async (attachmentState) =>
+      fixture(async (f) => {
+        await f.inspect();
+        expect(f.apply).not.toHaveBeenCalled();
+        expect(await f.ledger.read(f.held.operationId)).toEqual(f.held);
+        expect(f.updater.admissionHeld()).toBe(true);
+      }, attachmentState),
+  );
+
   it("supersedes A with B, applies B once despite a lost caller reply and concurrent duplicate, and reads back the same stopped receipt", async () =>
     fixture(async (f) => {
       const a = await f.inspect();

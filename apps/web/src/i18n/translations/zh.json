@@ -21220,6 +21220,7 @@
   "bf592212623a3203": "Check whether this old setup ever ran, or void it so a delayed copy can never apply later.",
   "59de293ba96d36bc": "The old setup is void. The device will never apply it.",
   "7cbba02bca75c639": "The host confirmed that a later setup replaced the old one.",
+  "81e39fd417f219c9": "Inspection found the leftover disk image from this attempt. Click Recover cleanup to eject it and release the hold.",
   "1d56747a8529b692": "Inspect cleanup",
   "251004e182c75ae1": "Recover cleanup",
   "0d9345d5d26c623e": ["Stop download on ", ["label"]],

@@ -80,6 +80,7 @@ async function setup(
     refuseFirstDownload?: boolean;
     refuseFirstInstall?: boolean;
     loseCleanupReply?: boolean;
+    cleanupAttachmentState?: "absent" | "attached" | "mounted";
     refuseCleanupReport?: boolean;
     declineManualClosure?: boolean;
     loseManualClosureReply?: boolean;
@@ -244,6 +245,9 @@ async function setup(
                       operationId: command.input.inspectCleanup,
                       status: "eligible" as const,
                       ...(options.loseCleanupReply ? { recoveryToken: fixtureRecoveryToken } : {}),
+                      ...(options.cleanupAttachmentState === undefined
+                        ? {}
+                        : { attachmentState: options.cleanupAttachmentState }),
                     },
                   }),
               receipts: result.receipts.map((entry) =>
@@ -1306,10 +1310,19 @@ describe("Install status receipt fixture", () => {
     expect(visibleDone(screen)).toHaveLength(1);
   });
 
-  it.each([false, true])(
-    "reads back the exact Mini recovery without retry (report refused: %s)",
-    async (refuseCleanupReport) => {
-      await using world = await setup({ loseCleanupReply: true, refuseCleanupReport });
+  it.each([
+    { attachmentState: "legacy", refuseCleanupReport: false },
+    { attachmentState: "absent", refuseCleanupReport: true },
+    { attachmentState: "attached", refuseCleanupReport: false },
+    { attachmentState: "mounted", refuseCleanupReport: false },
+  ] as const)(
+    "describes $attachmentState cleanup and reads back the exact Mini recovery without retry",
+    async ({ attachmentState, refuseCleanupReport }) => {
+      await using world = await setup({
+        loseCleanupReply: true,
+        refuseCleanupReport,
+        ...(attachmentState === "legacy" ? {} : { cleanupAttachmentState: attachmentState }),
+      });
       const { screen, fixture, controller, calls } = world;
       await click(screen, "Edit");
       await screen.getByRole("checkbox", { name: "Include Mini" }).click();
@@ -1330,7 +1343,9 @@ describe("Install status receipt fixture", () => {
       await expect
         .poll(() => screen.container.textContent)
         .toContain(
-          "Inspection confirmed the prior disk image is absent. The update remains on hold.",
+          attachmentState === "attached" || attachmentState === "mounted"
+            ? "Inspection found the leftover disk image from this attempt. Click Recover cleanup to eject it and release the hold."
+            : "Inspection confirmed the prior disk image is absent. The update remains on hold.",
         );
       expect(calls.slice(first).filter(({ action }) => action.startsWith("fixture-host-"))).toEqual(
         [

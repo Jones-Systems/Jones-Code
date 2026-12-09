@@ -10,6 +10,7 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers";
 import * as NodePerfHooks from "node:perf_hooks";
+import * as NodeProcess from "node:process";
 import type { JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
 import {
   bundleFileSystem,
@@ -29,7 +30,13 @@ export type DarwinStageRunner = (input: DarwinStageCommand) => Promise<DarwinSta
  * One `hdiutil detach`. DiskArbitration unmounts about 10.6s after an unresponsive approval client,
  * so a shorter bound kills the detach and orphans the unmounted image as a held `/dev/diskN`.
  */
-const DETACH_TIMEOUT_MS = 15_000;
+export function resolveDarwinDetachTimeoutMs(env = NodeProcess.env): number {
+  const raw = env.JONES_DMG_DETACH_TIMEOUT_MS;
+  if (raw === undefined || raw.length === 0 || /[^0-9]/.test(raw)) return 15_000;
+  const timeout = Number(raw);
+  if (timeout === 0) return 15_000;
+  return Math.min(60_000, Math.max(5_000, timeout));
+}
 /** One attachment inventory (`hdiutil info` and its plist conversion). It never waits on an unmount. */
 const INVENTORY_TIMEOUT_MS = 5_000;
 
@@ -48,7 +55,9 @@ export interface DarwinStageResult {
  * detach never starves the inventory that proves the result. The preparation worker's
  * `HARD_EXIT_MS` still ends an aborted job's cleanup earlier; native recovery proves that case.
  */
-const CLEANUP_TIMEOUT_MS = 3 * INVENTORY_TIMEOUT_MS + 2 * DETACH_TIMEOUT_MS;
+export function darwinCleanupTimeoutMs(detachTimeoutMs: number): number {
+  return 3 * INVENTORY_TIMEOUT_MS + 2 * detachTimeoutMs;
+}
 const INVENTORY_LIMIT = 2 * 1024 * 1024;
 export interface AttachmentImage {
   readonly path: string;
@@ -280,6 +289,8 @@ export async function extractQualifiedDarwinRuntime(input: {
     input.artifact.candidate.architecture !== "arm64"
   )
     return invalid("The headless native runtime requires a Darwin arm64 artifact.");
+  const detachTimeoutMs = resolveDarwinDetachTimeoutMs();
+  const cleanupTimeoutMs = darwinCleanupTimeoutMs(detachTimeoutMs);
   const mountOwner = await makePrivateTempDirectory(
     NodePath.join(input.baseDir, "runtime", ".jones-dmg-mount-"),
   );
@@ -382,10 +393,10 @@ export async function extractQualifiedDarwinRuntime(input: {
     if (orphan !== undefined) {
       // A dead worker can leave the verified image attached without a volume. Detach only that
       // device, without force, and require a fresh inventory to prove it is gone.
-      const deadline = NodePerfHooks.performance.now() + CLEANUP_TIMEOUT_MS;
+      const deadline = NodePerfHooks.performance.now() + cleanupTimeoutMs;
       await bounded(
         (signal) => run("/usr/bin/hdiutil", ["detach", orphan], signal),
-        DETACH_TIMEOUT_MS,
+        detachTimeoutMs,
         deadline,
         input.signal,
       ).catch(() => undefined);
@@ -499,7 +510,7 @@ export async function extractQualifiedDarwinRuntime(input: {
     stagingFailure = cause;
   }
   if (mountingAttempted) {
-    const deadline = NodePerfHooks.performance.now() + CLEANUP_TIMEOUT_MS;
+    const deadline = NodePerfHooks.performance.now() + cleanupTimeoutMs;
     const preexisting = new Set(
       before.flatMap((image) => image.entities.map((entity) => entity.device)),
     );
@@ -576,7 +587,7 @@ export async function extractQualifiedDarwinRuntime(input: {
           await bounded(
             (signal) =>
               run("/usr/bin/hdiutil", ["detach", device!, ...(force ? ["-force"] : [])], signal),
-            DETACH_TIMEOUT_MS,
+            detachTimeoutMs,
             deadline,
           );
         } catch (cause) {

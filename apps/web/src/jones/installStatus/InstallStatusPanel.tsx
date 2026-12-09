@@ -1750,7 +1750,10 @@ function InstallStatusPlan({
                                 : cleanup.recovery === "released-plan-unconfirmed"
                                   ? "The host released the cleanup hold. Check the update outcome to refresh this plan."
                                   : cleanup.inspection.status === "eligible"
-                                    ? "Inspection confirmed the prior disk image is absent. The update remains on hold."
+                                    ? cleanup.inspection.attachmentState === "attached" ||
+                                      cleanup.inspection.attachmentState === "mounted"
+                                      ? gt`Inspection found the leftover disk image from this attempt. Click Recover cleanup to eject it and release the hold.`
+                                      : "Inspection confirmed the prior disk image is absent. The update remains on hold."
                                     : "Inspection could not confirm cleanup. The update remains on hold."}
                           </p>
                         ) : null}

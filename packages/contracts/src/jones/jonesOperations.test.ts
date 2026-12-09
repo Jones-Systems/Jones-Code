@@ -262,6 +262,35 @@ describe("durable Jones operation contracts", () => {
     }
   });
 
+  it("round-trips cleanup attachment state and preserves compatibility with old readers", () => {
+    const fields = {
+      operationId: JonesOperationId,
+      status: Schema.Literals(["eligible", "unproved"]),
+      recoveryToken: Schema.optionalKey(JonesOperationId),
+    };
+    const oldReader = Schema.Struct({
+      receipts: JonesOperationReadResult.fields.receipts,
+      cleanupInspection: Schema.optionalKey(Schema.Struct(fields)),
+    });
+    const decodeOld = Schema.decodeUnknownSync(Schema.toCodecJson(oldReader));
+    const codec = Schema.toCodecJson(JonesOperationReadResult);
+    const decode = Schema.decodeUnknownSync(codec);
+    const encode = Schema.encodeUnknownSync(codec);
+    const old = {
+      receipts: [{ operationId, receipt }],
+      cleanupInspection: { operationId, status: "eligible", recoveryToken: stopId },
+    };
+    expect(decode(old)).toEqual(old);
+    for (const attachmentState of ["absent", "attached", "mounted"]) {
+      const modern = { ...old, cleanupInspection: { ...old.cleanupInspection, attachmentState } };
+      expect(decode(encode(modern))).toEqual(modern);
+      expect(decodeOld(encode(modern))).toEqual(old);
+    }
+    expect(() =>
+      decode({ ...old, cleanupInspection: { ...old.cleanupInspection, attachmentState: "other" } }),
+    ).toThrow();
+  });
+
   it("accepts new reason codes while enforcing code and message bounds", () => {
     const decode = Schema.decodeUnknownSync(JonesOperationCode);
     expect(decode("future-reason-9")).toBe("future-reason-9");

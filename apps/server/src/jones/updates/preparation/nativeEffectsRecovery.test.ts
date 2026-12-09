@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { jonesCandidateHandle, type JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
 import { withQualifiedRuntimeLock } from "../../cloud/qualifiedRuntime.ts";
 import { preparationLifecycle } from "./lifecycle.ts";
@@ -27,6 +27,11 @@ import {
   type NativeEffectsRecoveryDependencies,
   type NativeEffectsRecoveryRequest,
 } from "./nativeEffectsRecovery.ts";
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const original = await importOriginal<typeof NodeFSP>();
+  return { ...original, lstat: vi.fn(original.lstat) };
+});
 
 const jobId = "99999999-9999-4999-8999-999999999999";
 const worker = { pid: 54321, processGroup: 54321 };
@@ -261,7 +266,7 @@ it("derives read-only native proof only for the exact held operation", async () 
     expect(await inspect({ ...held, action: { ...held.action, artifactId: 5 } })).toBeUndefined();
     expect(commands).toEqual([]);
     const recover = await inspect(held);
-    expect(recover).toBeTypeOf("function");
+    expect(recover?.attachmentState).toBe("absent");
     expect(commands).toEqual([
       "hdiutil imageinfo",
       "hdiutil info",
@@ -277,7 +282,7 @@ it("derives read-only native proof only for the exact held operation", async () 
       NodeFSP.lstat(NodePath.join(f.base, "runtime", "jones-preparation-recovery")),
     ).rejects.toMatchObject({ code: "ENOENT" });
     expect(
-      await recover!(() => {
+      await recover!.apply(() => {
         throw new Error("Consent expired.");
       }),
     ).toBe(false);
@@ -285,7 +290,7 @@ it("derives read-only native proof only for the exact held operation", async () 
     f.dependencies.checkpoint = async (phase) => {
       if (phase === "release-durable") throw new Error("Lost release response.");
     };
-    expect(await recover!(() => {})).toBe(true);
+    expect(await recover!.apply(() => {})).toBe(true);
     expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("released");
     expect(await NodeFSP.readFile(f.effects)).toEqual(effects);
   }));
@@ -699,14 +704,14 @@ it("synthetic qualified cleanup inspects, guards consent, retains proof and admi
     const inspected = await f.inspect();
     expect(inspected.state).toBe("eligible");
     const recover = await inspectHeldPreparationCleanup(home.base, held, f.dependencies);
-    expect(recover).toBeTypeOf("function");
+    expect(recover?.attachmentState).toBe("absent");
     expect(
-      await recover!(() => {
+      await recover!.apply(() => {
         throw new Error("Consent no longer covers this operation.");
       }),
     ).toBe(false);
     expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
-    expect(await recover!(() => {})).toBe(true);
+    expect(await recover!.apply(() => {})).toBe(true);
     const proof = await NodeFSP.readFile(inspected.proofPath);
     expect(JSON.parse(proof.toString()).proofSha256).toBe(inspected.proofSha256);
     expect(await NodeFSP.readFile(f.effects)).toEqual(effects);
@@ -839,13 +844,15 @@ it.each(["proof", "release temporary"] as const)(
     }),
 );
 
-describe("orphaned unmounted DMG attachment of the held payload", () => {
+describe("orphaned DMG attachment of the held payload", () => {
   async function withOrphan(
     f: Awaited<ReturnType<typeof setup>>,
     options: {
       readonly journal?: string;
       readonly entities?: ReadonlyArray<Record<string, string>>;
       readonly survivesDetach?: boolean;
+      readonly imagePath?: string;
+      readonly duplicate?: boolean;
     } = {},
   ) {
     if (options.journal !== undefined)
@@ -863,18 +870,14 @@ describe("orphaned unmounted DMG attachment of the held payload", () => {
       const value = await plist(command, args);
       if (!command.endsWith("hdiutil") || args[0] !== "info" || !attached) return value;
       const listed = value as { images: unknown[] };
-      return {
-        images: [
-          ...listed.images,
-          {
-            "image-path": f.payload,
-            "system-entities": options.entities ?? [
-              { "dev-entry": "/dev/disk12" },
-              { "dev-entry": "/dev/disk12s1" },
-            ],
-          },
+      const image = {
+        "image-path": options.imagePath ?? f.payload,
+        "system-entities": options.entities ?? [
+          { "dev-entry": "/dev/disk12" },
+          { "dev-entry": "/dev/disk12s1" },
         ],
       };
+      return { images: [...listed.images, image, ...(options.duplicate ? [image] : [])] };
     };
     f.dependencies.detach = async (device) => {
       detached.push(device);
@@ -915,9 +918,83 @@ describe("orphaned unmounted DMG attachment of the held payload", () => {
       expect(orphan.detached).toEqual(["/dev/disk12"]);
     }));
 
+  it.each(["attached", "mounted"] as const)(
+    "inspects and recovers a disk image in the %s state with separate detach and proof budgets",
+    async (attachmentState) =>
+      fixture(async (f) => {
+        const mount = f.input.mountPath;
+        const mounted = attachmentState === "mounted";
+        const orphan = await withOrphan(f, {
+          journal: "/dev/disk12",
+          entities: [
+            { "dev-entry": "/dev/disk12" },
+            { "dev-entry": "/dev/disk12s1", ...(mounted ? { "mount-point": mount } : {}) },
+          ],
+        });
+        const { lstat: originalLstat } = await vi.importActual<typeof NodeFSP>("node:fs/promises");
+        const stat = vi.mocked(NodeFSP.lstat).mockImplementation(async (...args) => {
+          const facts = await originalLstat(...args);
+          return args[0] === mount && mounted && orphan.isAttached()
+            ? Object.assign(facts, {
+                dev: Number(facts.dev) + 1,
+                mode: 0o40755,
+                uid: Number(facts.uid) + 1,
+              })
+            : facts;
+        });
+        const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+        vi.stubEnv("JONES_DMG_DETACH_TIMEOUT_MS", "60000");
+        try {
+          const inspection = await inspectHeldPreparationCleanup(
+            f.base,
+            {
+              phase: "held",
+              code: "cleanup-unconfirmed",
+              jobId,
+              expectedInstalledSource: f.candidate.installedSource,
+              action: {
+                kind: "download",
+                sourceSha: f.candidate.source,
+                artifactId: f.candidate.artifactId,
+              },
+            },
+            f.dependencies,
+          );
+          expect(inspection?.attachmentState).toBe(attachmentState);
+          expect(orphan.detached).toEqual([]);
+          const detach = f.dependencies.detach!;
+          f.dependencies.detach = async (device, timeoutMs) => {
+            expect(timeoutMs).toBe(60_000);
+            clock.mockReturnValue(84_000);
+            await detach(device, timeoutMs);
+          };
+          const plist = f.dependencies.plist!;
+          f.dependencies.plist = (command, args, remaining) => {
+            if (args[0] === "imageinfo") clock.mockReturnValue(24_000);
+            expect(remaining?.()).toBe(orphan.isAttached() ? 1000 : 25_000);
+            return plist(command, args);
+          };
+          expect(await inspection!.apply(() => {})).toBe(true);
+          expect(orphan.detached).toEqual(["/dev/disk12"]);
+          const proof = JSON.parse(
+            await NodeFSP.readFile(
+              NodePath.join(f.base, "runtime", "jones-preparation-recovery", `${jobId}.json`),
+              "utf8",
+            ),
+          );
+          expect(proof.orphanedAttachment.mountedAt).toBe(mounted ? mount : undefined);
+          expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("released");
+        } finally {
+          stat.mockRestore();
+          clock.mockRestore();
+          vi.unstubAllEnvs();
+        }
+      }),
+  );
+
   it.each([
     [
-      "a mounted volume",
+      "a mount under /Volumes",
       {
         entities: [
           { "dev-entry": "/dev/disk12" },
@@ -926,6 +1003,7 @@ describe("orphaned unmounted DMG attachment of the held payload", () => {
       },
     ],
     ["a different journaled device", { journal: "/dev/disk13" }],
+    ["a second attachment", { duplicate: true }],
     [
       "two whole devices",
       { entities: [{ "dev-entry": "/dev/disk12" }, { "dev-entry": "/dev/disk14" }] },
@@ -943,6 +1021,38 @@ describe("orphaned unmounted DMG attachment of the held payload", () => {
     }),
   );
 
+  it.each(["child", "prefix", "second mounted entity"] as const)(
+    "stays held for a %s matching the private mount path",
+    async (kind) =>
+      fixture(async (f) => {
+        const mount = f.input.mountPath;
+        const orphan = await withOrphan(f, {
+          entities: [
+            { "dev-entry": "/dev/disk12" },
+            {
+              "dev-entry": "/dev/disk12s1",
+              "mount-point":
+                kind === "child" ? `${mount}/child` : kind === "prefix" ? `${mount}-other` : mount,
+            },
+            ...(kind === "second mounted entity"
+              ? [{ "dev-entry": "/dev/disk12s2", "mount-point": mount }]
+              : []),
+          ],
+        });
+        await expect(f.inspect()).rejects.toThrow();
+        expect(orphan.detached).toEqual([]);
+      }),
+  );
+
+  it("does not reclaim a payload attached through a different path with the same inode", async () =>
+    fixture(async (f) => {
+      const alias = NodePath.join(f.base, "alias.dmg");
+      await NodeFSP.link(f.payload, alias);
+      const orphan = await withOrphan(f, { imagePath: alias });
+      await expect(f.inspect()).rejects.toThrow();
+      expect(orphan.detached).toEqual([]);
+    }));
+
   it("stays held when the device survives an ordinary detach", async () =>
     fixture(async (f) => {
       const orphan = await withOrphan(f, { survivesDetach: true });
@@ -951,5 +1061,20 @@ describe("orphaned unmounted DMG attachment of the held payload", () => {
       expect(orphan.detached).toEqual(["/dev/disk12"]);
       expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
       await expect(NodeFSP.lstat(inspected.proofPath)).rejects.toMatchObject({ code: "ENOENT" });
+    }));
+
+  it("keeps the hold without writing proof when another image changes during detach", async () =>
+    fixture(async (f) => {
+      const orphan = await withOrphan(f);
+      const inspected = await f.inspect();
+      const plist = f.dependencies.plist!;
+      f.dependencies.plist = (command, args) =>
+        args[0] === "info" && command.endsWith("hdiutil") && !orphan.isAttached()
+          ? Promise.resolve({ images: [] })
+          : plist(command, args);
+      await expect(f.apply(String(inspected.proofSha256))).rejects.toThrow();
+      expect(orphan.detached).toEqual(["/dev/disk12"]);
+      await expect(NodeFSP.lstat(inspected.proofPath)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(JSON.parse(await NodeFSP.readFile(f.lifecycle, "utf8")).state).toBe("started");
     }));
 });

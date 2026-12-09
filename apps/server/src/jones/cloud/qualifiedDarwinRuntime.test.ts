@@ -7,8 +7,10 @@ import * as NodePath from "node:path";
 import type { JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
 import { vi } from "vite-plus/test";
 import {
+  darwinCleanupTimeoutMs,
   extractQualifiedDarwinRuntime,
   readQualifiedAsarMetadata,
+  resolveDarwinDetachTimeoutMs,
   type DarwinStageCommand,
   type DarwinStageRunner,
 } from "./qualifiedDarwinRuntime.ts";
@@ -25,6 +27,26 @@ vi.mock(import("node:timers"), async (importOriginal) => ({
     return globalThis.clearTimeout;
   },
 }));
+
+it.each([
+  [undefined, 15_000, 45_000],
+  ["25000", 25_000, 65_000],
+  ["1000", 5_000, 25_000],
+  ["120000", 60_000, 135_000],
+  ["9".repeat(400), 60_000, 135_000],
+  ["", 15_000, 45_000],
+  ["abc", 15_000, 45_000],
+  ["-5000", 15_000, 45_000],
+  ["15000.5", 15_000, 45_000],
+  ["25000\n", 15_000, 45_000],
+  ["0", 15_000, 45_000],
+])("resolves detach and cleanup budgets for %j", (value, detach, cleanup) => {
+  const timeout = resolveDarwinDetachTimeoutMs(
+    value === undefined ? {} : { JONES_DMG_DETACH_TIMEOUT_MS: value },
+  );
+  assert.strictEqual(timeout, detach);
+  assert.strictEqual(darwinCleanupTimeoutMs(timeout), cleanup);
+});
 
 const version = "0.0.44-preview.20261002.100.1";
 const source = "a".repeat(40);
@@ -396,14 +418,16 @@ it("retains the exact mount and both staging and cleanup failures when forced de
 });
 
 it.each([
-  [false, false],
-  [true, false],
-  [false, true],
-  [true, true],
+  [false, false, undefined, 15_000],
+  [true, false, undefined, 15_000],
+  [false, true, undefined, 15_000],
+  [true, true, undefined, 15_000],
+  [true, true, "120000", 60_000],
 ])(
-  "bounds each detach attempt at 15s after a forced deadline (timeout=%s, no job signal=%s)",
-  async (forceTimesOut, omitSignal) => {
+  "bounds detach attempts (forced timeout=%s, no job signal=%s, override=%s)",
+  async (forceTimesOut, omitSignal, override, detachTimeoutMs) => {
     await fixture(async (root) => {
+      vi.stubEnv("JONES_DMG_DETACH_TIMEOUT_MS", override);
       vi.useFakeTimers();
       try {
         const ordinaryStarted = Promise.withResolvers<void>();
@@ -427,7 +451,7 @@ it.each([
         );
         await ordinaryStarted.promise;
         // The bound sits above DiskArbitration's ~10.6s approval timeout, so nothing ends early.
-        await vi.advanceTimersByTimeAsync(14_999);
+        await vi.advanceTimersByTimeAsync(detachTimeoutMs - 1);
         assert.equal(detached.length, 1);
         assert.isFalse(detached[0]!.signal!.aborted);
         await vi.advanceTimersByTimeAsync(1);
@@ -435,7 +459,7 @@ it.each([
         assert.isTrue(detached[0]!.signal!.aborted);
         assert.isFalse(detached[1]!.signal!.aborted);
         if (forceTimesOut) {
-          await vi.advanceTimersByTimeAsync(14_999);
+          await vi.advanceTimersByTimeAsync(detachTimeoutMs - 1);
           assert.isFalse(detached[1]!.signal!.aborted);
           await vi.advanceTimersByTimeAsync(1);
         }
@@ -457,6 +481,7 @@ it.each([
         assert.equal(vi.getTimerCount(), 0);
       } finally {
         vi.useRealTimers();
+        vi.unstubAllEnvs();
       }
     });
   },

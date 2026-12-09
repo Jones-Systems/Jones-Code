@@ -191,6 +191,7 @@ export const JonesOperationReadResult = Schema.Struct({
       operationId: JonesOperationId,
       status: Schema.Literals(["eligible", "unproved"]),
       recoveryToken: Schema.optionalKey(JonesOperationId),
+      attachmentState: Schema.optionalKey(Schema.Literals(["absent", "attached", "mounted"])),
     }),
   ),
   receipts: Schema.Array(
@@ -198,6 +199,9 @@ export const JonesOperationReadResult = Schema.Struct({
   ).check(Schema.isMaxLength(32)),
 });
 export type JonesOperationReadResult = typeof JonesOperationReadResult.Type;
+
+/** Allows 25s of inventory on either side of the maximum 60s native detach. */
+export const JONES_RECOVER_CLEANUP_TIMEOUT_MS = 120_000;
 
 export const JonesAbandonStageInput = Schema.Struct({
   environmentId: EnvironmentId,

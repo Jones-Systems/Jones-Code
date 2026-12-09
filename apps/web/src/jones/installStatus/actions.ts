@@ -1,7 +1,10 @@
 import { msg } from "gt-react";
 import { m } from "../../i18n/messages";
 import type { EnvironmentId } from "@t3tools/contracts";
-import type { JonesOperationReceipt } from "@t3tools/contracts/jones/jonesOperations";
+import type {
+  JonesOperationReadResult,
+  JonesOperationReceipt,
+} from "@t3tools/contracts/jones/jonesOperations";
 import {
   isJonesOperationNotSentError,
   JonesOperationNotSentError,
@@ -601,10 +604,10 @@ export async function checkOrphanedPlanCommand(
   }
 }
 
-export type CleanupInspection = {
-  readonly status: "eligible" | "unproved";
-  readonly recoveryToken?: string;
-};
+export type CleanupInspection = Omit<
+  NonNullable<JonesOperationReadResult["cleanupInspection"]>,
+  "operationId"
+>;
 
 type CleanupTarget = PanelOperationTarget & { readonly jobId: string };
 
