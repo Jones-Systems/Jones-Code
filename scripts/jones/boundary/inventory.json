@@ -2154,6 +2154,8 @@
     "apps/web/src/jones/shellDestination/useShellDestination.ts": "jones-owned",
     "apps/web/src/jones/sidebarHeader/CompactSidebarHeader.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/sidebarHeader/CompactSidebarHeader.tsx": "jones-owned",
+    "apps/web/src/jones/sidebarHeader/HistoryNavigationButtonsSettings.browser.test.tsx": "jones-owned",
+    "apps/web/src/jones/sidebarHeader/HistoryNavigationButtonsSettings.tsx": "jones-owned",
     "apps/web/src/jones/sidebarHeader/SidebarHeader.browser.test.tsx": "jones-owned",
     "apps/web/src/jones/sidebarHeader/compactSidebarHeader.css": "jones-owned",
     "apps/web/src/jones/subagents/accountDisplayName.test.ts": "jones-owned",

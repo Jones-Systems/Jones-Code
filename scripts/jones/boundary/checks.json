@@ -3436,10 +3436,11 @@
       "id": "compact-sidebar-header",
       "tests": [
         "apps/web/src/jones/sidebarHeader/CompactSidebarHeader.browser.test.tsx",
+        "apps/web/src/jones/sidebarHeader/HistoryNavigationButtonsSettings.browser.test.tsx",
         "apps/web/src/jones/sidebarHeader/SidebarHeader.browser.test.tsx"
       ],
       "commands": [
-        "vp run --filter @t3tools/web test src/jones/sidebarHeader/SidebarHeader.browser.test.tsx src/jones/sidebarHeader/CompactSidebarHeader.browser.test.tsx",
+        "vp run --filter @t3tools/web test src/jones/sidebarHeader/SidebarHeader.browser.test.tsx src/jones/sidebarHeader/CompactSidebarHeader.browser.test.tsx src/jones/sidebarHeader/HistoryNavigationButtonsSettings.browser.test.tsx",
         "vp run --filter @t3tools/web typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]

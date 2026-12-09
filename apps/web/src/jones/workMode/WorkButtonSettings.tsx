@@ -1,9 +1,10 @@
+import type { ReactNode } from "react";
 import { SettingsRow, SettingsSection } from "../../components/settings/settingsLayout";
 import { useSearchableSetting } from "../../components/settings/settingsSearch";
 import { Switch } from "../../components/ui/switch";
 import { persistClientSettingsPatch, useClientSettings } from "../../hooks/useSettings";
 
-export function WorkButtonSettings() {
+export function WorkButtonSettings({ children }: { children?: ReactNode } = {}) {
   const searchableSetting = useSearchableSetting();
   const visible = useClientSettings((settings) => settings.showWorkButton);
   return (
@@ -21,6 +22,7 @@ export function WorkButtonSettings() {
           />
         }
       />
+      {children}
     </SettingsSection>
   );
 }

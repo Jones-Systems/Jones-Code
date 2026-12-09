@@ -273,3 +273,30 @@ describe("Work button client preference", () => {
     expect(server.workModeEnabled).toBe(true);
   });
 });
+
+describe("History navigation buttons client preference", () => {
+  it("defaults old settings to visible and decodes partial visibility patches", () => {
+    expect(decodeWorkButtonClientSettings({}).showHistoryNavigationButtons).toBe(true);
+    expect(decodeWorkButtonClientPatch({ showHistoryNavigationButtons: false })).toEqual({
+      showHistoryNavigationButtons: false,
+    });
+    expect(() =>
+      decodeWorkButtonClientPatch({ showHistoryNavigationButtons: "false" }),
+    ).toThrow();
+  });
+
+  it("persists hiding across hydration and restores visibility", async () => {
+    await persistClientSettingsPatch({ showHistoryNavigationButtons: false });
+    const saved = persistenceMocks.setClientSettings.mock.lastCall![0];
+    expect(saved.showHistoryNavigationButtons).toBe(false);
+    __resetClientSettingsPersistenceForTests();
+    persistenceMocks.getClientSettings.mockResolvedValue(saved);
+    await ensureClientSettingsHydrated();
+    expect(getClientSettings().showHistoryNavigationButtons).toBe(false);
+    await persistClientSettingsPatch({ showHistoryNavigationButtons: true });
+    expect(persistenceMocks.setClientSettings.mock.lastCall![0]).toEqual({
+      ...saved,
+      showHistoryNavigationButtons: true,
+    });
+  });
+});

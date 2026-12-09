@@ -2253,9 +2253,10 @@
       "id": "compact-sidebar-header",
       "tests": [
         "apps/web/src/jones/sidebarHeader/CompactSidebarHeader.browser.test.tsx",
+        "apps/web/src/jones/sidebarHeader/HistoryNavigationButtonsSettings.browser.test.tsx",
         "apps/web/src/jones/sidebarHeader/SidebarHeader.browser.test.tsx"
       ],
-      "scope": "Actual available-width fitting removes Code first, continuously scales status and adjacent spacing from original down to 25%, then removes J3 only if needed. The selected filter count has a stronger background without an underline; controls remain in one accessible row."
+      "scope": "Actual available-width fitting removes Code first, continuously scales status and adjacent spacing from original down to 25%, then removes J3 only if needed. The selected filter count has a stronger background without an underline; controls remain in one accessible row. Desktop back and forward sidebar header buttons can be hidden via the showHistoryNavigationButtons client setting in Appearance settings without disabling keyboard shortcuts or gestures."
     },
     {
       "id": "thread-read-dwell",
