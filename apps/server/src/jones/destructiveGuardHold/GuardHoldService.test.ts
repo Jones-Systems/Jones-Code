@@ -98,7 +98,7 @@ const run = <A, E>(
   body: (
     deps: Effect.Success<typeof fixture>,
     service: GuardHoldService["Service"],
-  ) => Effect.Effect<A, E, never>,
+  ) => Effect.Effect<A, E, SqlClient.SqlClient>,
 ) =>
   Effect.gen(function* () {
     const deps = yield* fixture;
@@ -487,6 +487,29 @@ describe("GuardHoldService expiry", () => {
         );
         const byThread = yield* service.list({ threadId: otherThreadId });
         assert.lengthOf(byThread, 0);
+      }),
+    ),
+  );
+
+  it.effect("does not write when listing holds with nothing expired or undelivered", () =>
+    run((_, service) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const totalChanges = sql<{ readonly changes: number }>`
+          SELECT total_changes() AS changes
+        `.pipe(Effect.map((rows) => rows[0]?.changes ?? -1));
+        const before = yield* totalChanges;
+        assert.deepStrictEqual(yield* service.list({}), []);
+        assert.strictEqual(yield* totalChanges, before);
+
+        yield* service.create({
+          threadId,
+          proposal: proposal({ clientRequestId: "live", ttlSeconds: 3600 }),
+          origin,
+        });
+        const afterCreate = yield* totalChanges;
+        assert.lengthOf(yield* service.list({}), 1);
+        assert.strictEqual(yield* totalChanges, afterCreate);
       }),
     ),
   );
