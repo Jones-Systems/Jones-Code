@@ -253,11 +253,17 @@ async function detachImage(device: string, timeoutMs: number): Promise<void> {
   await command("/usr/bin/hdiutil", ["detach", device], undefined, timeoutMs);
 }
 
+async function unmountImage(mountPath: string, timeoutMs: number): Promise<void> {
+  await command("/usr/bin/hdiutil", ["unmount", mountPath], undefined, timeoutMs);
+}
+
 export interface NativeEffectsRecoveryDependencies {
   readonly platform?: string;
   readonly architecture?: string;
   readonly absent?: (pid: number) => boolean;
   readonly plist?: typeof plist;
+  /** Ordinary unmount of the exact retained mount path. */
+  readonly unmount?: typeof unmountImage;
   /** Ordinary (never forced) detach of one exact whole device. */
   readonly detach?: (device: string, timeoutMs: number) => Promise<void>;
   readonly validateArtifact?: typeof validateJonesStagedArtifact;
@@ -427,6 +433,7 @@ export async function recoverNativeEffects(
         outcome?.ok !== false ||
         outcome.error.name !== "QualifiedRuntimeBlockedError" ||
         outcome.error.reason !== "busy" ||
+        NATIVE_EFFECTS_PRODUCER_CONTRACT.heldMountPath(outcome.error.message) !== input.mountPath ||
         native.schema !== 1 ||
         native.jobId !== input.jobId ||
         native.pid !== input.worker.pid ||
@@ -521,13 +528,51 @@ export async function recoverNativeEffects(
       )
         return fail();
       const virtualBytes = size["Total Bytes"];
-      const inventory = async () => {
+      const ownedAttachment = (devices: unknown[], mountedAt: unknown) => {
+        const wholeDevice = /^\/dev\/disk[0-9]+$/;
+        if (
+          !devices.every(
+            (device): device is string =>
+              typeof device === "string" && /^\/dev\/disk[0-9]+(?:s[0-9]+)*$/.test(device),
+          ) ||
+          new Set(devices).size !== devices.length ||
+          (mountedAt !== undefined &&
+            (mountedAt !== input.mountPath || mountedAt.startsWith("/Volumes/")))
+        )
+          return fail();
+        const whole = devices.filter((device) => wholeDevice.test(device));
+        const device = whole[0];
+        if (
+          device === undefined ||
+          whole.length !== 1 ||
+          devices.some((entity) => entity !== device && !entity.startsWith(`${device}s`)) ||
+          (journaledDevice !== undefined && journaledDevice !== device)
+        )
+          return fail();
+        return {
+          device,
+          entities: [...devices].sort(),
+          ...(mountedAt === undefined ? {} : { mountedAt }),
+        };
+      };
+      const requireDisjointDevice = (
+        { device }: ReturnType<typeof ownedAttachment>,
+        images: ReadonlyArray<{ readonly entities: ReadonlyArray<{ readonly device: string }> }>,
+      ) => {
+        if (
+          images.some((image) =>
+            image.entities.some(
+              (entity) => entity.device === device || entity.device.startsWith(`${device}s`),
+            ),
+          )
+        )
+          return fail();
+      };
+      const attachments = async () => {
         const raw = record(await nativePlist("/usr/bin/hdiutil", ["info", "-plist"]));
         if (!Array.isArray(raw.images) || raw.images.length > 1024) return fail();
         const images = [];
-        let orphan:
-          | { readonly device: string; readonly entities: string[]; readonly mountedAt?: string }
-          | undefined;
+        let orphan: ReturnType<typeof ownedAttachment> | undefined;
         let entitiesCount = 0;
         for (const item of raw.images) {
           const attached = record(item);
@@ -547,41 +592,20 @@ export async function recoverNativeEffects(
             attachedStat.dev === payloadStat.dev && attachedStat.ino === payloadStat.ino;
           if (path === payload || realPath === payload || sameInode) {
             if (path !== payload || realPath !== payload || !sameInode) return fail();
-            let mountedAt: string | undefined;
+            if (orphan !== undefined) return fail();
+            let mountedAt: unknown;
             const devices = entities.map((entry) => {
               const entity = record(entry);
-              const device = entity["dev-entry"];
               const mount = entity["mount-point"];
-              if (typeof device !== "string" || !/^\/dev\/disk[0-9]+(?:s[0-9]+)*$/.test(device))
-                return fail();
               if (mount !== undefined) {
-                if (
-                  mount !== input.mountPath ||
-                  mount.startsWith("/Volumes/") ||
-                  mountedAt !== undefined
-                )
-                  return fail();
+                if (mountedAt !== undefined) return fail();
                 mountedAt = mount;
               }
-              return device;
+              return entity["dev-entry"];
             });
-            const whole = devices.filter((device) => /^\/dev\/disk[0-9]+$/.test(device));
-            if (
-              orphan !== undefined ||
-              whole.length !== 1 ||
-              new Set(devices).size !== devices.length ||
-              devices.some((device) => device !== whole[0] && !device.startsWith(`${whole[0]}s`)) ||
-              (journaledDevice !== undefined && whole[0] !== journaledDevice)
-            )
-              return fail();
-            orphan = {
-              device: whole[0]!,
-              entities: devices.sort(),
-              ...(mountedAt === undefined ? {} : { mountedAt }),
-            };
+            orphan = ownedAttachment(devices, mountedAt);
             continue;
           }
-          const roots = new Set<string>();
           const projected = entities.map((entry) => {
             const entity = record(entry);
             const device = entity["dev-entry"];
@@ -596,9 +620,24 @@ export async function recoverNativeEffects(
                   mount.startsWith(`${mountOwner}/`)))
             )
               return fail();
-            roots.add(device.replace(/s[0-9].*$/, ""));
             return { device, ...(mount === undefined ? {} : { mount }) };
           });
+          images.push({
+            path,
+            identity: [attachedStat.dev, attachedStat.ino],
+            entities: projected.sort((a, b) => a.device.localeCompare(b.device)),
+          });
+        }
+        if (orphan !== undefined) requireDisjointDevice(orphan, images);
+        return { images: images.sort((a, b) => a.path.localeCompare(b.path)), orphan };
+      };
+      const inventory = async () => {
+        const { images, orphan } = await attachments();
+        const qualified = [];
+        for (const image of images) {
+          const roots = new Set(
+            image.entities.map(({ device }) => device.replace(/s[0-9].*$/, "")),
+          );
           const capacities = [];
           for (const device of [...roots].sort()) {
             const disk = record(
@@ -615,33 +654,24 @@ export async function recoverNativeEffects(
               return fail();
             capacities.push({ device, bytes: disk.TotalSize });
           }
-          images.push({
-            path,
-            identity: [attachedStat.dev, attachedStat.ino],
-            entities: projected.sort((a, b) => a.device.localeCompare(b.device)),
-            capacities,
-          });
+          qualified.push({ ...image, capacities });
         }
-        const owned = orphan;
-        if (
-          owned !== undefined &&
-          images.some((image) =>
-            image.entities.some(
-              ({ device }) => device === owned.device || device.startsWith(`${owned.device}s`),
-            ),
-          )
-        )
-          return fail();
-        return {
-          images: images.sort((a, b) => a.path.localeCompare(b.path)),
-          ...(owned === undefined ? {} : { orphan: owned }),
-        };
+        return { images: qualified, orphan };
       };
       const firstObservation = await inventory();
       const second = await inventory();
       if (JSON.stringify(firstObservation) !== JSON.stringify(second)) return fail();
       const first = firstObservation.images;
       const orphan = firstObservation.orphan;
+      const otherAttachments = JSON.stringify(first.map(({ capacities: _, ...image }) => image));
+      const verifyAttachment = async (expected?: typeof orphan) => {
+        const current = await attachments();
+        if (
+          JSON.stringify(current.images) !== otherAttachments ||
+          JSON.stringify(current.orphan) !== JSON.stringify(expected)
+        )
+          return fail();
+      };
       await validate(stage, job.job.candidate);
       const snapshots = [
         [requestFile, request],
@@ -672,9 +702,28 @@ export async function recoverNativeEffects(
           input.mountPath,
           mounted ? { mountedOver: owner.dev } : "private",
         );
-        if (!mounted && mount.dev !== owner.dev) return fail();
+        if (
+          !mounted &&
+          (mount.dev !== owner.dev || (await NodeFSP.readdir(input.mountPath)).length !== 0)
+        )
+          return fail();
       };
       await fresh(orphan?.mountedAt !== undefined);
+      const retained = await read(proofPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      let provedOrphan = orphan;
+      if (retained !== undefined) {
+        if (orphan !== undefined) return fail();
+        // Keep the historical attachment in the proof while reporting the current absence.
+        const saved = record(retained.value);
+        if (saved.orphanedAttachment !== undefined) {
+          const historical = record(saved.orphanedAttachment);
+          if (!Array.isArray(historical.entities)) return fail();
+          provedOrphan = ownedAttachment(historical.entities, historical.mountedAt);
+          requireDisjointDevice(provedOrphan, first);
+        }
+      }
       const released = { ...launch, state: "released" };
       const releasedBytes = `${JSON.stringify(released)}\n`;
       const evidence = {
@@ -707,21 +756,42 @@ export async function recoverNativeEffects(
         releasedSha256: digest(releasedBytes),
         disposition: "native-effects-disjoint",
         // Apply detaches this exact whole device before it writes the proof.
-        ...(orphan === undefined ? {} : { orphanedAttachment: orphan }),
+        ...(provedOrphan === undefined ? {} : { orphanedAttachment: provedOrphan }),
       };
       const proofSha256 = digest(JSON.stringify(evidence));
-      if (mode === "inspect")
-        return { schema: 1, state: "eligible", proofSha256, proofPath, evidence };
+      const proof = { ...evidence, proofSha256 };
+      if (retained !== undefined && retained.sha256 !== digest(`${JSON.stringify(proof)}\n`))
+        return fail();
+      if (mode === "inspect") {
+        const attachmentState =
+          orphan === undefined ? "absent" : orphan.mountedAt === undefined ? "attached" : "mounted";
+        return {
+          schema: 1,
+          state: "eligible",
+          proofSha256,
+          proofPath,
+          evidence,
+          attachmentState,
+        } as const;
+      }
       if (expectedProof !== proofSha256) return fail();
       if (orphan !== undefined) {
         const { resolveDarwinDetachTimeoutMs } =
           await import("../../cloud/qualifiedDarwinRuntime.ts");
         await fresh(orphan.mountedAt !== undefined);
-        if (JSON.stringify(await inventory()) !== JSON.stringify(firstObservation)) return fail();
+        await verifyAttachment(orphan);
         dependencies.beforeApply?.();
+        const timeoutMs = resolveDarwinDetachTimeoutMs();
+        const { mountedAt, ...unmounted } = orphan;
+        if (mountedAt !== undefined) {
+          await (dependencies.unmount ?? unmountImage)(mountedAt, timeoutMs);
+          await fresh();
+          // Check for an exact unmounted attachment immediately before ejecting.
+          await verifyAttachment(unmounted);
+        }
         const detach = dependencies.detach ?? detachImage;
         // An exit status never proves absence; a fresh inventory must.
-        await detach(orphan.device, resolveDarwinDetachTimeoutMs()).catch(() => undefined);
+        await detach(orphan.device, timeoutMs).catch(() => undefined);
         const after = await inventory();
         if (after.orphan !== undefined || JSON.stringify(after.images) !== JSON.stringify(first))
           return fail();
@@ -734,7 +804,7 @@ export async function recoverNativeEffects(
       await syncDirectory(runtime);
       const syncFile: NonNullable<NativeEffectsRecoveryDependencies["syncFile"]> =
         dependencies.syncFile ?? ((_file, descriptor) => descriptor.sync());
-      await createProof(proofPath, { ...evidence, proofSha256 }, syncFile);
+      await createProof(proofPath, proof, syncFile);
       await dependencies.checkpoint?.("proof-durable");
       await fresh();
       const temporary = `${lifecyclePath}.recovery-${proofSha256}.partial`;
@@ -742,6 +812,7 @@ export async function recoverNativeEffects(
       await fresh();
       await dependencies.checkpoint?.("release-prepared");
       await fresh();
+      await verifyAttachment();
       await NodeFSP.rename(temporary, lifecyclePath);
       await syncLifecycle();
       await dependencies.checkpoint?.("release-durable");
@@ -781,18 +852,21 @@ export async function inspectHeldPreparationCleanup(
       const ms = Math.floor(deadline - performance.now());
       return ms > 0 ? ms : fail();
     };
+    const withEffectBudget =
+      (effect: typeof detachImage) => async (target: string, timeoutMs: number) => {
+        remaining();
+        try {
+          await effect(target, timeoutMs);
+        } finally {
+          // Checking native state after a command gets a fresh inventory budget.
+          deadline = performance.now() + INVENTORY_BUDGET_MS;
+        }
+      };
     return {
       ...dependencies,
       plist: (executable, args) => (dependencies.plist ?? plist)(executable, args, remaining),
-      detach: async (device, timeoutMs) => {
-        remaining();
-        try {
-          await (dependencies.detach ?? detachImage)(device, timeoutMs);
-        } finally {
-          // Post-detach proof gets its own bounded inventory budget.
-          deadline = performance.now() + INVENTORY_BUDGET_MS;
-        }
-      },
+      unmount: withEffectBudget(dependencies.unmount ?? unmountImage),
+      detach: withEffectBudget(dependencies.detach ?? detachImage),
       beforeApply: () => void remaining(),
     };
   };
@@ -866,14 +940,11 @@ export async function inspectHeldPreparationCleanup(
     inspection.beforeApply?.();
     if (
       proof.state !== "eligible" ||
-      proof.evidence === undefined ||
+      proof.attachmentState === undefined ||
       typeof proof.proofSha256 !== "string"
     )
       return undefined;
     const expectedProof = proof.proofSha256;
-    const orphan = proof.evidence.orphanedAttachment;
-    const attachmentState =
-      orphan === undefined ? "absent" : orphan.mountedAt === undefined ? "attached" : "mounted";
     const apply = async (authorize: () => void) => {
       const application = bounded();
       try {
@@ -896,7 +967,7 @@ export async function inspectHeldPreparationCleanup(
         return outcome?.state === "released";
       }
     };
-    return { attachmentState, apply };
+    return { attachmentState: proof.attachmentState, apply };
   } catch {
     return undefined;
   }

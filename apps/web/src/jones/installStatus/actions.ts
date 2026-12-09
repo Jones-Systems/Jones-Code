@@ -681,10 +681,11 @@ export async function inspectPanelCleanup(
 export async function recoverPanelCleanup(
   target: CleanupTarget,
   reviewed: JonesOperationReceipt,
-  recoveryToken: string,
+  inspection: CleanupInspection,
   binding = installPlanServices(),
 ): Promise<"released" | "released-plan-unconfirmed" | "unproved" | "cancelled"> {
-  if (binding === undefined) return "unproved";
+  const { recoveryToken, attachmentState } = inspection;
+  if (binding === undefined || recoveryToken === undefined) return "unproved";
   const { services } = binding;
   const { planId, environmentId, operationId, jobId } = target;
   const held = await readHeldCleanup(binding, target);
@@ -695,12 +696,16 @@ export async function recoverPanelCleanup(
     !validateReceipt(reviewed, held.receipt)
   )
     return "unproved";
-  if (
-    !(await services.confirm(
-      `Release the cleanup hold on ${held.label} for operation ${operationId}? The host will verify the disk image is absent before releasing the hold. This action releases cleanup only.`,
-    ))
-  )
-    return "cancelled";
+  const device = held.label;
+  const confirmation =
+    attachmentState === "mounted"
+      ? m(
+          msg`Unmount and eject the disk image at its private staging path on ${{ device }} and release the cleanup hold for operation ${{ operationId }}?`,
+        )
+      : m(
+          msg`Release the cleanup hold on ${{ device }} for operation ${{ operationId }}? The host may eject an unmounted disk image before releasing the hold.`,
+        );
+  if (!(await services.confirm(confirmation))) return "cancelled";
   const fresh = await readHeldCleanup(binding, target);
   if (
     fresh === undefined ||
@@ -717,7 +722,14 @@ export async function recoverPanelCleanup(
   const response = await services
     .operation(environmentId, {
       action: "recoverCleanup",
-      input: { environmentId, operationId, jobId, recoveryToken, confirmed: true },
+      input: {
+        environmentId,
+        operationId,
+        jobId,
+        recoveryToken,
+        confirmed: true,
+        ...(attachmentState === "mounted" ? { confirmedAttachmentState: "mounted" } : {}),
+      },
     })
     .catch(() => undefined);
   let receipt =

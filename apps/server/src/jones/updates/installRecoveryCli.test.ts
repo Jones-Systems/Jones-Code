@@ -129,6 +129,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
             auth?: string | undefined;
             body: unknown;
           }> = [];
+          let mounted = false;
           const server = NodeHttp.createServer(async (request, response) => {
             const chunks: Buffer[] = [];
             for await (const chunk of request) chunks.push(chunk);
@@ -140,7 +141,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
               result = {
                 receipts: [{ operationId, receipt }],
                 ...(body.inspectCleanup
-                  ? { cleanupInspection: { operationId, status: "eligible", recoveryToken } }
+                  ? {
+                      cleanupInspection: {
+                        operationId,
+                        status: "eligible",
+                        recoveryToken,
+                        ...(mounted ? { attachmentState: "mounted" } : {}),
+                      },
+                    }
                   : {}),
               };
             } else if (request.url?.endsWith("/recover-cleanup")) {
@@ -187,7 +195,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
               run(baseDir, "recover-cleanup", ...target, "--job-id", stopId, "--confirm"),
             ))._tag,
           ).toBe("Failure");
+          mounted = true;
+          expect(
+            (yield* Effect.exit(
+              run(baseDir, "recover-cleanup", ...target, "--job-id", jobId, "--confirm"),
+            ))._tag,
+          ).toBe("Failure");
           expect(calls.some((call) => call.url?.endsWith("/recover-cleanup"))).toBe(false);
+          mounted = false;
           yield* run(baseDir, "recover-cleanup", ...target, "--job-id", jobId, "--confirm");
           yield* run(baseDir, "stop", ...target, "--stop-id", stopId, "--confirm");
           expect(calls.every((call) => call.auth === "Bearer fixture-bearer")).toBe(true);
@@ -196,7 +211,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer, 
           ).toEqual([
             { environmentId, operationIds: [operationId] },
             { environmentId, operationIds: [operationId], refreshInstallOutcome: operationId },
-            ...Array.from({ length: 3 }, () => ({
+            ...Array.from({ length: 4 }, () => ({
               environmentId,
               operationIds: [operationId],
               inspectCleanup: operationId,

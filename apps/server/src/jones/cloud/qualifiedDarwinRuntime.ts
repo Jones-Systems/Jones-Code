@@ -52,8 +52,8 @@ export interface DarwinStageResult {
 /**
  * Cleanup observes the attachment, detaches it, observes, force-detaches it, and observes once
  * more. Sizing it to the sum of those bounds lets every step reach its own bound, so one slow
- * detach never starves the inventory that proves the result. The preparation worker's
- * `HARD_EXIT_MS` still ends an aborted job's cleanup earlier; native recovery proves that case.
+ * detach never starves the inventory that proves the result. The worker and supervisor leave
+ * additional time for publishing the result before their cancellation backstops.
  */
 export function darwinCleanupTimeoutMs(detachTimeoutMs: number): number {
   return 3 * INVENTORY_TIMEOUT_MS + 2 * detachTimeoutMs;

@@ -200,8 +200,8 @@ export const JonesOperationReadResult = Schema.Struct({
 });
 export type JonesOperationReadResult = typeof JonesOperationReadResult.Type;
 
-/** Allows 25s of inventory on either side of the maximum 60s native detach. */
-export const JONES_RECOVER_CLEANUP_TIMEOUT_MS = 120_000;
+/** Allows 60s each for unmount and detach, plus three 25s inventory windows and response time. */
+export const JONES_RECOVER_CLEANUP_TIMEOUT_MS = 210_000;
 
 export const JonesAbandonStageInput = Schema.Struct({
   environmentId: EnvironmentId,
@@ -224,6 +224,7 @@ export const JonesRecoverCleanupInput = Schema.Struct({
   jobId: JonesOperationId,
   recoveryToken: JonesOperationId,
   confirmed: Schema.Literal(true),
+  confirmedAttachmentState: Schema.optionalKey(Schema.Literal("mounted")),
 });
 export type JonesRecoverCleanupInput = typeof JonesRecoverCleanupInput.Type;
 

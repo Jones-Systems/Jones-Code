@@ -192,7 +192,15 @@ export const runHostRecovery = Effect.fn("InstallRecovery.runHost")(function* (
         return {
           receipt,
           ...(inspected
-            ? { cleanup: { operationId, status: inspection?.status ?? "unproved" } }
+            ? {
+                cleanup: {
+                  operationId,
+                  status: inspection?.status ?? "unproved",
+                  ...(inspection?.attachmentState === undefined
+                    ? {}
+                    : { attachmentState: inspection.attachmentState }),
+                },
+              }
             : {}),
         };
       }
@@ -205,6 +213,12 @@ export const runHostRecovery = Effect.fn("InstallRecovery.runHost")(function* (
         return yield* new InstallRecoveryError({
           detail:
             "The requested job did not pass a fresh cleanup inspection. Read the operation again before retrying.",
+        });
+      }
+      if (inspection.attachmentState === "mounted") {
+        return yield* new InstallRecoveryError({
+          detail:
+            "The disk image is still mounted. Use Recover cleanup in the update panel to review and confirm the unmount.",
         });
       }
       const result = yield* client.recoverCleanup({

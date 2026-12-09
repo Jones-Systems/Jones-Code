@@ -10,6 +10,11 @@ import {
   withQualifiedRuntimeLock,
 } from "../../cloud/qualifiedRuntime.ts";
 import {
+  darwinCleanupTimeoutMs,
+  resolveDarwinDetachTimeoutMs,
+} from "../../cloud/qualifiedDarwinRuntime.ts";
+import { preparationCancellationBudget } from "./cancellationBudget.ts";
+import {
   PREPARATION_LOCK,
   preparationJobLock,
   preparationJobsDirectory,
@@ -82,6 +87,28 @@ const stageJob = (home: PreparationHome, actions: ActionsFixture): PreparationJo
   activeVersion: BASELINE,
   host: fixtureHost,
 });
+
+it("gives a cancelled Darwin stage time to write its result after the full 60s detach override budget", async () => {
+  const fixture = await home();
+  const job = stageJob(fixture, await actionsFixture(fixture));
+  if (job.kind !== "stage") throw new Error("Expected a stage job.");
+  const env = { JONES_DMG_DETACH_TIMEOUT_MS: "60000" };
+  const cleanupMs = darwinCleanupTimeoutMs(resolveDarwinDetachTimeoutMs(env));
+  const budget = preparationCancellationBudget(
+    { ...job, host: { platform: "darwin", architecture: "arm64" } },
+    env,
+  );
+  expect(cleanupMs).toBe(135_000);
+  expect(budget.workerHardExitMs).toBeGreaterThan(cleanupMs);
+  expect(budget.supervisorGraceMs).toBeGreaterThan(budget.workerHardExitMs);
+  expect(
+    preparationCancellationBudget({ kind: "sweep", cacheRoot: fixture.cacheRoot }, env),
+  ).toEqual({
+    workerHardExitMs: 20_000,
+    supervisorGraceMs: 30_000,
+  });
+});
+
 async function hangingGh(actions: ActionsFixture): Promise<{ gh: number; worker: number }> {
   await vi.waitFor(
     async () => expect(await NodeFSP.readFile(actions.pids, "utf8").catch(() => "")).toMatch(/\n/),

@@ -134,6 +134,7 @@ export function createTargetOperations(options: {
       readonly token: string;
       readonly expires: number;
       readonly receipt: JonesOperationReceipt;
+      readonly attachmentState: HeldPreparationCleanup["attachmentState"];
       readonly apply: HeldPreparationCleanup["apply"];
     }
   >();
@@ -855,6 +856,7 @@ export function createTargetOperations(options: {
         token,
         expires: now + 120_000,
         receipt,
+        attachmentState: inspection.attachmentState,
         apply: inspection.apply,
       });
       return {
@@ -927,6 +929,7 @@ export function createTargetOperations(options: {
           review === undefined ||
           review.token !== recoveryToken ||
           review.expires <= performance.now() ||
+          (review.attachmentState === "mounted" && input.confirmedAttachmentState !== "mounted") ||
           review.receipt.environmentId !== environmentId ||
           review.receipt.jobId !== jobId
         )

@@ -15,6 +15,7 @@ import {
   readTerminalRelease,
 } from "./lifecycle.ts";
 import { preparationCleanupDemand } from "./cleanupDemand.ts";
+import { preparationCancellationBudget } from "./cancellationBudget.ts";
 import {
   readQualifiedRuntimeReceipt,
   type QualifiedDigestOptions,
@@ -423,6 +424,12 @@ export function makePreparationSupervisor(options: {
     { jobId, signal, onReserved, onPhase }: Parameters<PreparationSupervisor["start"]>[1],
     observed: { exit?: PreparationWorkerExit; spawning?: boolean; release?: string },
   ): Promise<PreparationOutcomeFor<J["kind"]>> => {
+    const env = { ...(options.env ?? process.env) };
+    const { supervisorGraceMs } = preparationCancellationBudget(job, env);
+    const workerLimits =
+      job.kind === "stage" && job.host.platform === "darwin"
+        ? { ...limits, graceMs: Math.max(limits.graceMs, supervisorGraceMs) }
+        : limits;
     const baseDir = await NodeFSP.realpath(options.baseDir);
     if (job.kind === "stage" && (await unreleasedJobs()).length > 0)
       throw new PreparationWorkerError("unreaped");
@@ -477,8 +484,8 @@ export function makePreparationSupervisor(options: {
           jobId,
           jobDir,
           kind: job.kind,
-          env: options.env ?? process.env,
-          limits,
+          env,
+          limits: workerLimits,
           onSpawned: (pid) => {
             identitySaved = launch.started({ pid, processGroup: pid });
             void identitySaved.catch(() => undefined);

@@ -151,6 +151,31 @@ describe("server cleanup review ownership", () => {
       }, attachmentState),
   );
 
+  it.each(["absent", "attached", "mounted"] as const)(
+    "requires explicit mount consent only when the reviewed image is %s",
+    (attachmentState) =>
+      fixture(async (f) => {
+        const legacyInput = await f.inspect();
+        const legacy = await f.operations.recoverCleanup(legacyInput);
+        if (attachmentState === "mounted") {
+          expect(legacy).toEqual({ recoveredCleanup: null });
+          expect(f.apply).not.toHaveBeenCalled();
+          expect(await f.ledger.read(f.held.operationId)).toEqual(f.held);
+          expect(f.updater.admissionHeld()).toBe(true);
+          expect(
+            await f.operations.recoverCleanup({
+              ...legacyInput,
+              confirmedAttachmentState: "mounted",
+            }),
+          ).toMatchObject({ recoveredCleanup: { code: "cleanup-recovered" } });
+        } else {
+          expect(legacy).toMatchObject({ recoveredCleanup: { code: "cleanup-recovered" } });
+        }
+        expect(f.apply).toHaveBeenCalledTimes(1);
+        expect(f.updater.admissionHeld()).toBe(false);
+      }, attachmentState),
+  );
+
   it("supersedes A with B, applies B once despite a lost caller reply and concurrent duplicate, and reads back the same stopped receipt", async () =>
     fixture(async (f) => {
       const a = await f.inspect();

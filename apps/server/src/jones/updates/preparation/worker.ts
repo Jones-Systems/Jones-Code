@@ -29,10 +29,9 @@ import {
 import { reserveStageStorage } from "../../cloud/stageStorage.ts";
 import { sweepPreparationLeftovers } from "./sweep.ts";
 import { preparationLifecycle } from "./lifecycle.ts";
+import { preparationCancellationBudget } from "./cancellationBudget.ts";
 
 const HEARTBEAT_MS = 2_000;
-/** Below the supervisor's grace, so a worker that cannot unwind still ends its own group first. */
-const HARD_EXIT_MS = 20_000;
 
 class PreparationAborted extends Error {
   readonly reason: "cancelled" | "parent-exited" | "deadline";
@@ -177,6 +176,7 @@ async function runPreparationWorker(jobDir: string): Promise<number> {
     request = undefined;
   }
   if (request === undefined) return 65;
+  const { workerHardExitMs } = preparationCancellationBudget(request.job, process.env);
   const processGroup = request.processGroup;
   const emit = eventWriter(process.stdout);
   const controller = new AbortController();
@@ -196,7 +196,7 @@ async function runPreparationWorker(jobDir: string): Promise<number> {
     const hardExit = setTimeout(() => {
       if (processGroup) signalGroup("SIGKILL");
       process.exit(75);
-    }, HARD_EXIT_MS);
+    }, workerHardExitMs);
     timers.push(hardExit);
   };
   process.on("SIGTERM", () => abort("cancelled"));
