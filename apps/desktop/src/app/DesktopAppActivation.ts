@@ -366,7 +366,13 @@ export const make = Effect.gen(function* () {
             ...(desktopEnvironment.platform === "darwin" && userId !== undefined
               ? {
                   installPlan: (request: JonesInstallPlanCliRequest) =>
-                    runPromise(dispatchInstallPlanCli(request, updater.installPlan)),
+                    runPromise(
+                      dispatchInstallPlanCli(
+                        request,
+                        updater.installPlan,
+                        updater.inspectInstallPlan,
+                      ),
+                    ),
                 }
               : {}),
             cancel: (requestId) => broker.cancel(requestId),

@@ -18,6 +18,9 @@
     "apps/mobile/src/jones/updates/JonesUpdateControls.test.tsx",
     "apps/mobile/src/jones/updates/actionJournal.test.ts",
     "apps/mobile/src/jones/updates/actionJournal.ts",
+    "apps/server/src/jones/updates/diagnostics.test.ts",
+    "apps/server/src/jones/updates/diagnostics.ts",
+    "apps/server/src/jones/updates/diagnosticsEvidence.ts",
     "apps/server/src/jones/updates/installDoctorCli.test.ts",
     "apps/server/src/jones/updates/installDoctorCli.ts",
     "apps/server/src/jones/updates/installDoctorFindings.test.ts",
@@ -83,6 +86,8 @@
     "apps/web/src/jones/installStatus/webReviewAuthority.ts",
     "apps/web/src/jones/updates/fixtures/install-preview-plan.ts",
     "apps/web/src/jones/updates/productionReview.browser.test.tsx",
+    "packages/client-runtime/src/jones/installPlan/diagnosticReport.test.ts",
+    "packages/client-runtime/src/jones/installPlan/diagnosticReport.ts",
     "packages/client-runtime/src/jones/installPlan/index.ts",
     "packages/client-runtime/src/jones/installPlan/model.test.ts",
     "packages/client-runtime/src/jones/installPlan/model.ts",
@@ -116,6 +121,22 @@
   "hookPaths": ["apps/desktop/src/app/DesktopAppActivation.ts", "apps/server/src/cli/app.ts"],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/toolkits/environment/handlers.ts",
+      "to": "apps/server/src/jones/updates/diagnostics.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/environment/handlers.test.ts",
+      "to": "apps/server/src/jones/updates/diagnostics.ts"
+    },
+    {
+      "from": "apps/server/src/server.ts",
+      "to": "apps/server/src/jones/updates/diagnostics.ts"
+    },
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/jonesUpdateDiagnostics.ts"
+    },
     {
       "from": "apps/desktop/src/app/DesktopAppActivation.ts",
       "to": "apps/desktop/src/jones/installPlan/cliControl.ts"

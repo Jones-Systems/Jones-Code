@@ -6,10 +6,12 @@ import {
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { requireEnvironmentScope } from "../../auth/http.ts";
+import { failEnvironmentInternal, requireEnvironmentScope } from "../../auth/http.ts";
+import { InstallDiagnostics } from "./diagnostics.ts";
 import { JonesUpdates } from "./service.ts";
 import * as SourceRelation from "./sourceRelation.ts";
 import { stampProgressReportedAt } from "./progress.ts";
@@ -26,7 +28,25 @@ export const jonesUpdatesHttpApiLayer = HttpApiBuilder.group(
     Effect.gen(function* () {
       const updates = yield* JonesUpdates;
       const sourceRelation = yield* SourceRelation.JonesSourceRelation;
+      const diagnostics = yield* Effect.serviceOption(InstallDiagnostics);
       return handlers
+        .handle("diagnostics", ({ query: { includePlan, ...query } }) =>
+          Effect.gen(function* () {
+            yield* requireEnvironmentScope(AuthOrchestrationReadScope);
+            yield* noStore;
+            if (Option.isNone(diagnostics)) return yield* failEnvironmentInternal("internal_error");
+            return yield* diagnostics.value.read(
+              {
+                ...query,
+                ...(includePlan === undefined ? {} : { includePlan: includePlan === "true" }),
+              },
+              {
+                fenced: false,
+                limits: { runtimeMode: "approval-required", interactionMode: "default" },
+              },
+            );
+          }),
+        )
         .handle("operationStart", ({ payload }) =>
           Effect.gen(function* () {
             yield* requireEnvironmentScope(AuthOrchestrationOperateScope);

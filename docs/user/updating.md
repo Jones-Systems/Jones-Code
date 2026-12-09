@@ -34,6 +34,11 @@ does. When an earlier plan still holds a
 machine, its **Review … in Recovery history** link opens that plan with the
 machine's details showing.
 
+Choose **Copy status** to share a diagnostic report from the current view. The
+sidebar header copies the overview or the device you have open. A device report
+includes its steps, retained receipts and the attempt selected in Recovery
+history. Paste the report into a conversation with your agent.
+
 A machine's details show its **Setup**, **Download** and **Install** stages.
 In the narrow panel, the stage chips switch between them; the full page lists
 every stage that started. Setup shows when the request was sent and when it
@@ -201,9 +206,22 @@ Use **Edit** to include other machines.
 ### Inspect or recover from the command line
 
 Use a Jones Code CLI that lists `jones updates` in its help. Run it as the
-account running Jones Code on the machine that owns the state. On the Laptop,
-keep an updated desktop app running and read the current and last rollout
-plans, including refreshed native evidence.
+account running Jones Code on the machine that owns the state. Use `inspect`
+for a read-only report with progress, retained receipts, preparation diagnostics
+and, on macOS, the Desktop plan view.
+
+```sh
+t3 jones updates inspect
+t3 jones updates inspect --device Mini --operation-id "$operation_id" --json
+```
+
+Use `--plan-id` to focus an earlier rollout or `--offline` to skip the server
+connection and read local evidence. A linked device can be selected by label
+or exact environment ID. Agents can call `t3_install_status` with `device` to
+keep the local plan view or `environmentId` to read the linked host directly.
+
+On the Laptop, the `plan status` command reads the current and last rollout
+plans with refreshed native evidence from the running desktop app.
 
 ```sh
 t3 jones updates plan status --json

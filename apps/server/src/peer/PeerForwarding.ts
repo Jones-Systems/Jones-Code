@@ -1,4 +1,4 @@
-import { DISPATCHER_SLOT_VERSION } from "@t3tools/contracts";
+import { DISPATCHER_SLOT_VERSION, INSTALL_STATUS_TOOL } from "@t3tools/contracts";
 import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
 import {
   type EnvironmentId,
@@ -274,7 +274,7 @@ const make = Effect.gen(function* () {
         Context.get(tool.annotations, Tool.Readonly),
         options?.expectedGeneration,
         options?.handoffFingerprintInput,
-        options?.recordLinkMetadata,
+        tool.name === INSTALL_STATUS_TOOL ? false : options?.recordLinkMetadata,
       );
     const requireDispatcher =
       tool.name === "t3_dispatcher_get" || tool.name === "t3_dispatcher_rotate"

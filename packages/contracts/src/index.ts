@@ -113,6 +113,7 @@ export * from "./jones/workQueueMetadata.ts";
 export * from "./jones/deviceMedia.ts";
 
 export * from "./jones/jonesUpdates.ts";
+export * from "./jones/jonesUpdateDiagnostics.ts";
 export * from "./jones/runtimeStop.ts";
 export * from "./jones/providerConversationReselection.ts";
 

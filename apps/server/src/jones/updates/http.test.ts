@@ -36,6 +36,8 @@ import * as Launcher from "../../cloud/serviceLauncherClient.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../../cloud/serviceProtocol.ts";
 import * as Startup from "../../serverRuntimeStartup.ts";
 import * as DesktopReceiver from "../../resourceTelemetry/DesktopTelemetryReceiver.ts";
+import { InstallDiagnostics } from "./diagnostics.ts";
+import { JonesDiagnosticUpdateState, projectInstallDiagnostics } from "@t3tools/contracts";
 import { jonesUpdatesHttpApiLayer } from "./http.ts";
 import * as JonesUpdates from "./service.ts";
 import { unsupportedTargetOperations } from "./operations/operations.ts";
@@ -1206,8 +1208,27 @@ function fixture(
       }),
     ),
   );
+  const diagnostics = Layer.succeed(InstallDiagnostics, {
+    read: (input) =>
+      Effect.sync(() => {
+        calls.push({ action: "diagnostics", input });
+        return {
+          schema: 1 as const,
+          capturedAt: "2026-12-08T12:00:00Z",
+          source: "live" as const,
+          warnings: [],
+          host: { platform: "linux", architecture: "arm64" },
+          fleet: null,
+          updateState: projectInstallDiagnostics(JonesDiagnosticUpdateState, state) ?? null,
+          operations: [],
+          preparationJobs: [],
+        };
+      }),
+  });
   const routes = HttpApiBuilder.layer(JonesUpdatesTestApi).pipe(
-    Layer.provide(jonesUpdatesHttpApiLayer.pipe(Layer.provide(Layer.mergeAll(service, relation)))),
+    Layer.provide(
+      jonesUpdatesHttpApiLayer.pipe(Layer.provide(Layer.mergeAll(service, relation, diagnostics))),
+    ),
     Layer.provide(auth),
     Layer.provide(HttpServer.layerServices),
   );
@@ -1215,6 +1236,47 @@ function fixture(
 }
 
 describe("qualified update HTTP authority and decoding", () => {
+  test("serves no-store install diagnostics with orchestration:read and validates filters", async () => {
+    const id = "10000000-0000-4000-8000-000000000001";
+    const url = "http://fixture/api/jones-updates/diagnostics";
+    const denied = fixture([AuthOrchestrationOperateScope]);
+    const allowed = fixture([AuthOrchestrationReadScope], { message: "Bearer fixture-secret" });
+    try {
+      expect((await denied.handler(new Request(url))).status).toBe(403);
+      expect(denied.calls).toEqual([]);
+      expect((await allowed.handler(new Request(`${url}?operationId=bad`))).status).toBe(400);
+      const response = await allowed.handler(
+        new Request(
+          `${url}?device=Mini&peerEnvironmentId=mini&operationId=${id}&planId=${id}&includePlan=false`,
+        ),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(allowed.calls).toEqual([
+        {
+          action: "diagnostics",
+          input: {
+            device: "Mini",
+            peerEnvironmentId: "mini",
+            operationId: id,
+            planId: id,
+            includePlan: false,
+          },
+        },
+      ]);
+      const body = await response.text();
+      expect(JSON.parse(body)).toMatchObject({
+        schema: 1,
+        source: "live",
+        updateState: { phase: "staged", message: "[redacted]" },
+      });
+      expect(body).not.toMatch(/stagedHandle|fixture-secret/);
+    } finally {
+      await allowed.dispose();
+      await denied.dispose();
+    }
+  });
+
   test("requires operate scope for empty-body quit preparation and returns no-store", async () => {
     for (const scopes of [[], ["orchestration:read"], ["orchestration:operate"]] as const) {
       const app = fixture(scopes);

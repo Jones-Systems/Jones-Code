@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off - Durable native plan CAS storage, outside rollback-restored profile data.
 // The desktop coordinator and the headless `t3 jones install closeout` share this journal.
 import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Schema from "effect/Schema";
 import {
@@ -194,14 +195,29 @@ export async function readInstallPlanDocument(options: {
   readonly home: string;
   readonly profile: string | undefined;
 }): Promise<PlanDocumentReading> {
-  const file = NodePath.join(
-    installPlanJournalDirectory(options.home, options.profile),
-    "plan.json",
-  );
+  const directory = installPlanJournalDirectory(options.home, options.profile);
   let value: unknown;
   try {
-    value = await readDocument(file);
-  } catch {
+    for (const path of [
+      NodePath.join(options.home, "runtime"),
+      NodePath.dirname(directory),
+      directory,
+    ]) {
+      const stat = await NodeFSP.lstat(path);
+      if (
+        !stat.isDirectory() ||
+        (stat.mode & 0o022) !== 0 ||
+        (typeof process.getuid === "function" && stat.uid !== process.getuid())
+      ) {
+        return {
+          kind: "unreadable",
+          message: "The plan journal directory is not owner-controlled.",
+        };
+      }
+    }
+    value = await readDocument(NodePath.join(directory, "plan.json"));
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return { kind: "absent" };
     return { kind: "unreadable", message: "The plan journal is unreadable or not private." };
   }
   if (value === null) return { kind: "absent" };

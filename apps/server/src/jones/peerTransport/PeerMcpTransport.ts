@@ -193,6 +193,7 @@ const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({
 const readEnvelope = Effect.fn("PeerMcpTransport.readEnvelope")(function* (
   response: { readonly headers: Readonly<Record<string, string>>; readonly text: string },
   id: number,
+  tool?: string,
 ) {
   const text = response.text;
   const raw = yield* Effect.try({
@@ -241,6 +242,14 @@ const readEnvelope = Effect.fn("PeerMcpTransport.readEnvelope")(function* (
   }
   if (envelope.error !== undefined) {
     const refused = decodeFailure(envelope.error.data);
+    if (
+      refused._tag === "None" &&
+      tool !== undefined &&
+      envelope.error.code === -32602 &&
+      envelope.error.message === `Tool '${tool}' not found`
+    ) {
+      return yield* peerRefusal({ code: "invalid_request", message: `Unknown tool: ${tool}` });
+    }
     return yield* refused._tag === "Some"
       ? peerRefusal(refused.value)
       : new OrchestratorMcpFailure({
@@ -584,7 +593,7 @@ export const make = Effect.gen(function* () {
             code: "orchestration_error",
             message: `The linked environment answered HTTP ${response.status}.`,
           });
-        const envelope = yield* readEnvelope(response, id);
+        const envelope = yield* readEnvelope(response, id, input.tool);
         const result = yield* decodeToolResult(envelope.result).pipe(Effect.mapError(malformed));
         const text = result.content
           .filter((part) => part.type === "text")

@@ -1321,6 +1321,35 @@ describe("closed plan recovery", () => {
       }),
   );
 
+  effectIt.effect(
+    "routes diagnostics through a snapshot without running the reconciling plan read",
+    () =>
+      Effect.gen(function* () {
+        const f = fixture();
+        const current = yield* Effect.promise(() => f.start());
+        const state = f.states.at(-1)!;
+        const request = {
+          version: 1,
+          requestId: id(123),
+          type: "jones-install-plan",
+          action: { type: "inspect-status", planId: current.planId },
+        } as const;
+        const reconcile = () => Effect.die("Diagnostics must use the independent snapshot.");
+        const report = yield* dispatchInstallPlanCli(request, reconcile, (planId) => {
+          expect(planId).toBe(current.planId);
+          return Effect.succeed({ state });
+        });
+        expect(report).toMatchObject({
+          ok: true,
+          result: { state: { current: { planId: current.planId } } },
+        });
+        expect(yield* dispatchInstallPlanCli(request, reconcile)).toMatchObject({
+          ok: false,
+          code: "unsupported",
+        });
+      }),
+  );
+
   it.each(["cancel", "Done"] as const)(
     "preserves the exact launcher receipt and Laptop proof when closing by %s",
     async (closure) => {

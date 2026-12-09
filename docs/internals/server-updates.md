@@ -358,6 +358,24 @@ staging, supersession, handoff and unknown results do not settle a plan. Dismiss
 it retains a read-only last result and the dispositions that prevent legacy work
 from restarting the target.
 
+### Read-only diagnostics
+
+Install Status copies the rendered plan view with schema-1 JSON. Keep a focused
+Recovery history attempt and its cleanup inspection distinct from the latest
+stage summary. Host diagnostics use the same allowlisted receipt and plan
+projections through `updates inspect`, the diagnostics HTTP route and
+`t3_install_status`. Treat free text as untrusted. Staged handles, recovery
+tokens, credentials, signed URLs and raw request or review bodies stay outside
+the projection.
+
+Desktop diagnostics use a snapshot request that skips rollout reconciliation.
+Older servers supply basic update state over HTTP and fleet evidence from
+disk. Read persisted files without taking writer locks. A preparation PID probe
+reports process presence at capture time. Cleanup and release continue to use
+their existing proof and authorization paths. A linked read is bound to the
+exact active link and stays within one hop. Retained evidence carries an
+explicit fallback source when live or Desktop state is unavailable.
+
 ## Off-process preparation
 
 Download, archive and tree hashes, extraction and candidate validation run in a

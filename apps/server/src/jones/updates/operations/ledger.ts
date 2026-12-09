@@ -147,6 +147,8 @@ export function createOperationLedger(baseDir: string) {
     });
   return {
     read: (id: string) => locked(() => load(id)),
+    // Atomic receipt replacement permits diagnostics to observe without a writer lock.
+    readRetained: load,
     readMany,
     accept: (input: JonesOperationStartInput) => create(input),
     refuse: (input: JonesOperationStartInput, code: string, message: string) =>
