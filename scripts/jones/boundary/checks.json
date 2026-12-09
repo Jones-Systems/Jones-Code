@@ -7396,6 +7396,16 @@
         "vp run --filter @t3tools/scripts typecheck",
         "node scripts/jones/check-boundary.ts --strict"
       ]
+    },
+    {
+      "id": "jones-server-test-startup",
+      "tests": ["apps/server/src/jones/persistence/migrationTemplate.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/jones/persistence/migrationTemplate.test.ts apps/server/src/jones/persistence/Migrations.test.ts",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict",
+        "vp lint apps/server/src/jones/persistence/migrationTemplate.ts apps/server/src/jones/persistence/migrationTemplate.test.ts apps/server/src/jones/serverTestStartup/compileCache.setup.ts apps/server/src/jones/serverTestStartup/migrationTemplate.setup.ts apps/server/src/persistence/Sqlite.ts"
+      ]
     }
   ]
 }
