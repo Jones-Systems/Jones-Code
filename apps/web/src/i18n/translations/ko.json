@@ -22918,5 +22918,12 @@
     "; double-click within ",
     ["_gt_5"],
     " ms to hide working threads; triple-click for pinned only."
-  ]
+  ],
+  "e1f81ff492c9b203": "Automatically install provider updates",
+  "c586dfe268a83dc1": "Install supported provider updates in the background. Requires provider update checks.",
+  "5019342129ba7978": "All selected connected environments must support automatic provider updates.",
+  "c29c79c8a913febe": "Reset automatic provider updates to default",
+  "9def7596012f97f5": "background silent automatic provider cli installs",
+  "979e3c48fde3b789": "Installing provider updates",
+  "362e502be3b015bd": "queued"
 }

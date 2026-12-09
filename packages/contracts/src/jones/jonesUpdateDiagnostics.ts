@@ -361,12 +361,12 @@ export type JonesInstallDiagnosticsReport = typeof JonesInstallDiagnosticsReport
 export function safeInstallDiagnosticText(value: string): string {
   const text = value.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ");
   if (
-    /(?:\b(?:authorization|proxy-authorization|bearer|basic authentication|oauth|cookie|recovery[-_ ]?token|staged[-_ ]?handle|(?:access|refresh|id)[-_ ]?token|client[-_ ]?secret|password|credential|api[-_ ]?key|signature)\s*[:=]|\bBearer\s+\S|\b(?:gh[pousr]_|github_pat_|sk-|eyJ[A-Za-z0-9_-]+\.)[A-Za-z0-9_-]+|\b(?:https?|file|s3):\/\/)/iu.test(
+    /(?:\b(?:(?:proxy[-_ ]?)?authorization|bearer|basic authentication|oauth(?:[-_ ]?token)?|cookie|(?:recovery|access|refresh|id|session|bearer)[-_ ]?token|staged[-_ ]?handle|client[-_ ]?secret|password|credential|api[-_ ]?key|signature)["']?\s*[:=]|\bBearer\s+\S|\b(?:gh[pousr]_|github_pat_|sk-|eyJ[A-Za-z0-9_-]+\.)[A-Za-z0-9_-]+|\b(?:https?|file|s3):\/\/)/iu.test(
       text,
     )
   )
     return "[redacted]";
-  if (/(?:^|[\s"'(])(?:~?\/(?!dev\/disk\d+(?:$|[\s"')]))|[A-Z]:\\)/iu.test(text))
+  if (/(?:^|[\s"'(=:,[])(?!\/dev\/disk\d+(?:$|[\s"')\]},;:]))(?:~?\/|[A-Z]:\\)/iu.test(text))
     return "[host path omitted]";
   return text;
 }

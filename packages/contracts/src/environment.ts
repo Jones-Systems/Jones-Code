@@ -240,6 +240,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadActiveReorder: Schema.optionalKey(Schema.Boolean),
   threadActiveReorderExpectedPosition: Schema.optionalKey(Schema.Boolean),
   workMode: Schema.optionalKey(Schema.Boolean),
+  providerAutoUpdate: Schema.optionalKey(Schema.Boolean),
   threadAutoSettleOptOut: Schema.optionalKey(Schema.Boolean),
   threadProjectFromScratch: Schema.optionalKey(Schema.Boolean),
   threadTitleRegeneration: Schema.optionalKey(Schema.Boolean),

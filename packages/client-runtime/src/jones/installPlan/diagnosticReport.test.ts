@@ -279,4 +279,29 @@ describe("Install Status diagnostics", () => {
       /artifact-secret|fixture-secret/,
     );
   });
+
+  it.each([
+    ['{"recoveryToken":"opaque-value"}', "[redacted]"],
+    ['{"access_token":"opaque-value"}', "[redacted]"],
+    ['{"oauth_token":"opaque-value"}', "[redacted]"],
+    ['{"clientSecret":"opaque-value"}', "[redacted]"],
+    ['{"stagedHandle":"opaque-value"}', "[redacted]"],
+    ["'sessionToken' = 'opaque-value'", "[redacted]"],
+    ["mount=/Users/mjones/private", "[host path omitted]"],
+    ["path:/tmp/stage", "[host path omitted]"],
+    ["dirs=none,/var/folders/private", "[host path omitted]"],
+    ["dirs=[/tmp/stage]", "[host path omitted]"],
+    ["dir=C:\\private", "[host path omitted]"],
+    ["device=/dev/disk4s1", "[host path omitted]"],
+    ["/dev/disk4", "/dev/disk4"],
+    ["device=/dev/disk4", "device=/dev/disk4"],
+    ['{"device":"/dev/disk4"}', '{"device":"/dev/disk4"}'],
+    ["devices=[/dev/disk4,/dev/disk5]", "devices=[/dev/disk4,/dev/disk5]"],
+  ])("sanitizes diagnostic detail %s", (detail, expected) => {
+    const report = buildInstallStatusDiagnosticReport({
+      ...input,
+      devices: [{ ...miniRow, detail }],
+    });
+    expect(report).toMatchObject({ devices: [{ detail: expected }] });
+  });
 });

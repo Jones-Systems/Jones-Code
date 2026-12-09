@@ -152,6 +152,25 @@ async function fixture() {
 }
 
 describe("retained install diagnostics", () => {
+  it.effect.each([
+    { message: '{"recoveryToken":"opaque-value"}', expected: "[redacted]" },
+    { message: '{"access_token":"opaque-value"}', expected: "[redacted]" },
+    { message: "mount=/Users/mjones/private", expected: "[host path omitted]" },
+    { message: "path:/tmp/stage", expected: "[host path omitted]" },
+    { message: "/dev/disk4", expected: "/dev/disk4" },
+    { message: "device=/dev/disk4", expected: "device=/dev/disk4" },
+    { message: '{"device":"/dev/disk4"}', expected: '{"device":"/dev/disk4"}' },
+  ])("sanitizes host update message $message", ({ message, expected }) =>
+    Effect.gen(function* () {
+      const { baseDir } = yield* Effect.promise(fixture);
+      const report = yield* readHostInstallDiagnostics(
+        { includePlan: false },
+        { baseDir, updateState: { ...state, message } },
+      );
+      expect(report.updateState?.message).toBe(expected);
+    }),
+  );
+
   it.effect(
     "reads a live hold and projects selected preparation evidence without private bodies or handles",
     () =>

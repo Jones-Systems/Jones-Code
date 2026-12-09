@@ -223,7 +223,7 @@ describe("ProviderUpdateEnvironmentRows", () => {
       const updates = useProviderUpdates();
       if (lost === "connection") testState.disconnected = true;
       else testState.permittedEnvironmentIds.clear();
-      const runs = await updates.updateAll({ quiet: true });
+      const runs = await updates.updateAll();
       expect(testState.updateProvider).not.toHaveBeenCalled();
       expect(runs).toHaveLength(1);
       expect(getProviderUpdateRunOutcome(runs[0]!)).toMatchObject({ status: "failed" });
@@ -279,7 +279,7 @@ describe("ProviderUpdateEnvironmentRows", () => {
     });
     hooks.beginRender();
     const updates = useProviderUpdates();
-    const runs = await updates.updateAll({ quiet: true });
+    const runs = await updates.updateAll();
     await flushPromises();
 
     expect(

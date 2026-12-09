@@ -252,6 +252,8 @@ export const ServerProviderUpdateStatus = Schema.Literals([
 export type ServerProviderUpdateStatus = typeof ServerProviderUpdateStatus.Type;
 
 export const ServerProviderUpdateState = Schema.Struct({
+  // Sibling accounts share the same opaque ID for one installation attempt.
+  updateId: Schema.optionalKey(Schema.String),
   status: ServerProviderUpdateStatus,
   startedAt: Schema.NullOr(IsoDateTime),
   finishedAt: Schema.NullOr(IsoDateTime),

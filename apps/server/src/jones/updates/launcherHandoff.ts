@@ -94,6 +94,11 @@ export const startLauncherHandoff = Effect.fn("LauncherHandoff.start")(function*
   yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
   const quiet = readHostWork.pipe(
     Effect.provideService(SqlClient.SqlClient, sql.value),
+    Effect.flatMap((work) =>
+      fence.value.activeProviderUpdateCount.pipe(
+        Effect.map((activeProviderUpdates) => ({ ...work, activeProviderUpdates })),
+      ),
+    ),
     Effect.map(
       (work) =>
         sawTerminalSnapshot &&

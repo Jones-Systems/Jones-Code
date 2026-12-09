@@ -2,12 +2,14 @@ import type { BackgroundPolicySnapshot } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { BackgroundPolicy } from "../../background/BackgroundPolicy.ts";
 import { TerminalManager } from "../../terminal/Manager.ts";
 import type { HostWorkSnapshot } from "../updates/followerPolicy.ts";
 import { readHostWork } from "../updates/hostWork.ts";
+import { UpdateAdmissionFence } from "../updates/UpdateAdmissionFence.ts";
 
 /** What an automatic activation waits on. Each read is current when it is made. */
 export interface FleetQuietSignals {
@@ -26,6 +28,10 @@ export const makeFleetQuietSignals = Effect.gen(function* () {
   const background = yield* BackgroundPolicy;
   const terminals = yield* TerminalManager;
   const sql = yield* SqlClient.SqlClient;
+  const fence = yield* Effect.serviceOption(UpdateAdmissionFence);
+  const providerUpdates = Option.isSome(fence)
+    ? fence.value.activeProviderUpdateCount
+    : Effect.succeed(0);
   let lastInput = yield* Clock.currentTimeMillis;
   const note = (snapshot: BackgroundPolicySnapshot) => {
     for (const lease of snapshot.leases)
@@ -71,6 +77,11 @@ export const makeFleetQuietSignals = Effect.gen(function* () {
     runningTerminals: Effect.sync(() => [...running.values()].filter(Boolean).length),
     work: readHostWork.pipe(
       Effect.provideService(SqlClient.SqlClient, sql),
+      Effect.flatMap((work) =>
+        providerUpdates.pipe(
+          Effect.map((activeProviderUpdates) => ({ ...work, activeProviderUpdates })),
+        ),
+      ),
       Effect.orElseSucceed(() => "unavailable" as const),
     ),
   } satisfies FleetQuietSignals;

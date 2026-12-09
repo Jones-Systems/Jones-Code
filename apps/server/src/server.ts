@@ -29,6 +29,7 @@ import * as DeviceDirectGrants from "./jones/device/DeviceDirectGrants.ts";
 import * as JonesHttp from "./jones/http/registration.ts";
 import * as JonesUpdates from "./jones/updates/service.ts";
 import * as InstallDiagnostics from "./jones/updates/diagnostics.ts";
+import * as ProviderAutoUpdater from "./jones/provider/providerAutoUpdater.ts";
 import { jonesUpdatesHttpApiLayer } from "./jones/updates/http.ts";
 import * as JonesSourceRelation from "./jones/updates/sourceRelation.ts";
 import * as UpdateAdmissionFence from "./jones/updates/UpdateAdmissionFence.ts";
@@ -1194,6 +1195,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(PreviewAutomationBroker.layer),
     Layer.provide(FleetUpdates.layer.pipe(Layer.provide(JonesSourceRelation.layer))),
     Layer.provide(layerJonesUpdates),
+    Layer.provide(ProviderAutoUpdater.layer.pipe(Layer.provide(layerServerSettings))),
     Layer.provide(Layer.merge(layerServerSelfUpdate, ProviderMaintenanceRunner.layer)),
     Layer.provide(layerCommandReadiness),
     Layer.provide(ServerHttp.layerBrowserApiCors),
