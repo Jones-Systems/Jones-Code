@@ -6,6 +6,10 @@ import type {
   JonesInstallPlanHostOperation,
   JonesInstallPlanSelection,
 } from "@t3tools/contracts/jones/installPlan";
+import type {
+  JonesRecoveryPolicy,
+  JonesRecoveryPreflight,
+} from "@t3tools/contracts/jones/jonesOperations";
 import {
   ArrowLeftIcon,
   ChevronDownIcon,
@@ -114,7 +118,30 @@ interface EditDraft {
   readonly planId: string;
   readonly revision: number;
   readonly selected: ReadonlySet<EnvironmentId>;
+  readonly autoInstall: ReadonlySet<EnvironmentId>;
 }
+
+type InlineConfirmScope = "laptop" | "plan" | "manual-closure" | EnvironmentId;
+
+interface PendingInlineConfirm {
+  readonly scope: InlineConfirmScope;
+  readonly message: string;
+  readonly resolve: (confirmed: boolean) => void;
+}
+
+interface PendingInlineRecovery {
+  readonly scope: "laptop" | EnvironmentId;
+  readonly preflight: JonesRecoveryPreflight;
+  readonly resolve: (policy: JonesRecoveryPolicy | null) => void;
+}
+
+const AUTO_INSTALL_FINISHED_PHASES = new Set([
+  "done",
+  "updated-elsewhere",
+  "ended",
+  "removed",
+  "installing",
+]);
 
 export type InstallStatusLayout = "sidebar" | "page";
 
@@ -316,14 +343,83 @@ function InstallStatusPlan({
     readonly inspection: CleanupInspection;
     readonly recovery?: "released" | "released-plan-unconfirmed" | "unproved";
   } | null>(null);
+  const [inlineConfirm, setInlineConfirm] = useState<PendingInlineConfirm | null>(null);
+  const inlineConfirmRef = useRef<PendingInlineConfirm | null>(null);
+  const [inlineRecovery, setInlineRecovery] = useState<PendingInlineRecovery | null>(null);
+  const inlineRecoveryRef = useRef<PendingInlineRecovery | null>(null);
+  const dismissInlineConfirm = (confirmed = false) => {
+    const active = inlineConfirmRef.current;
+    if (active === null) return;
+    inlineConfirmRef.current = null;
+    setInlineConfirm(null);
+    active.resolve(confirmed);
+  };
+  const dismissInlineRecovery = (policy: JonesRecoveryPolicy | null = null) => {
+    const active = inlineRecoveryRef.current;
+    if (active === null) return;
+    inlineRecoveryRef.current = null;
+    setInlineRecovery(null);
+    active.resolve(policy);
+  };
+  const cancelInlineInteractions = () => {
+    dismissInlineConfirm(false);
+    dismissInlineRecovery(null);
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resolve pending inline confirmations if the panel unmounts or switches plans.
+  useEffect(
+    () => () => {
+      const pendingConfirm = inlineConfirmRef.current;
+      if (pendingConfirm !== null) {
+        inlineConfirmRef.current = null;
+        pendingConfirm.resolve(false);
+      }
+      const pendingRecovery = inlineRecoveryRef.current;
+      if (pendingRecovery !== null) {
+        inlineRecoveryRef.current = null;
+        pendingRecovery.resolve(null);
+      }
+    },
+    [inlineConfirmRef, inlineRecoveryRef],
+  );
+  const requestInlineConfirm = (scope: InlineConfirmScope) => (message: string) =>
+    new Promise<boolean>((resolve) => {
+      cancelInlineInteractions();
+      const next: PendingInlineConfirm = { scope, message, resolve };
+      inlineConfirmRef.current = next;
+      setInlineConfirm(next);
+    });
+  const requestInlineRecovery =
+    (scope: "laptop" | EnvironmentId) =>
+    async (preflight: JonesRecoveryPreflight): Promise<JonesRecoveryPolicy | null> => {
+      if (!preflight.firstInstall && preflight.policies.cloneOrCopy.admissible)
+        return "clone-or-copy";
+      return new Promise<JonesRecoveryPolicy | null>((resolve) => {
+        cancelInlineInteractions();
+        const next: PendingInlineRecovery = { scope, preflight, resolve };
+        inlineRecoveryRef.current = next;
+        setInlineRecovery(next);
+      });
+    };
+  const interactionOverridesFor = (scope: "laptop" | EnvironmentId) => ({
+    confirm: requestInlineConfirm(scope),
+    chooseRecovery: requestInlineRecovery(scope),
+  });
   const descriptionId = useId();
   if (view.plan === null || snapshot.native === null) return null;
   const plan = view.plan;
   const native = snapshot.native;
+  const supportsAutoInstall = native.view.autoInstall === 1;
   const editing = draft !== null && draft.planId === plan.planId && !view.readOnly;
   const selected = editing
     ? draft!.selected
     : new Set(plan.devices.filter((d) => d.membership === "selected").map((d) => d.environmentId));
+  const autoInstallSet = editing
+    ? draft!.autoInstall
+    : new Set(
+        plan.devices
+          .filter((d) => d.membership === "selected" && d.autoInstall === true)
+          .map((d) => d.environmentId),
+      );
   const complete = view.headerDoneVisible && !editing;
   const laptopId = plan.laptop.environmentId;
   const devices = new Map(
@@ -498,18 +594,92 @@ function InstallStatusPlan({
   };
   const action = (environmentId: EnvironmentId | "laptop", value: PanelAction) =>
     void perform(`${environmentId}:${value}`, () =>
-      performPanelAction(environmentId, value, targetFor(environmentId), binding),
+      performPanelAction(
+        environmentId,
+        value,
+        targetFor(environmentId),
+        binding,
+        interactionOverridesFor(environmentId),
+      ),
     );
   const stop = (kind: "laptop" | "device", environmentId: EnvironmentId, operationId: string) =>
     void perform(`${kind === "laptop" ? "laptop" : environmentId}:stop`, () =>
       stopPanelDownload({ ...planTarget, kind, environmentId, operationId }, binding),
     );
+  const canConfigureAutoInstall = (choice: Choice, isIncluded: boolean) => {
+    if (!supportsAutoInstall || !isIncluded || choice.recoveryHeld) return false;
+    if (choice.member?.abandoning === true) return false;
+    if (choice.row !== undefined && AUTO_INSTALL_FINISHED_PHASES.has(choice.row.phase))
+      return false;
+    if (choice.row?.targetBuildRunning === true) return false;
+    return true;
+  };
+  const autoInstallHoldFor = (choice: Choice) => {
+    const hold = snapshot.autoInstallHolds[choice.environmentId];
+    const stagedHandle = choice.device?.observation.state?.stagedHandle;
+    return hold !== undefined &&
+      hold.planId === plan.planId &&
+      stagedHandle !== undefined &&
+      hold.stagedHandle === stagedHandle &&
+      choice.member?.autoInstall === true &&
+      choice.row?.phase === "staged"
+      ? hold
+      : undefined;
+  };
+  const setAutoInstallFor = (key: string, targets: readonly EnvironmentId[], enabled: boolean) =>
+    void perform(key, async () => {
+      if (!supportsAutoInstall || targets.length === 0) return;
+      if (binding === undefined) throw new Error("Install status is not connected.");
+      const targetSet = new Set(targets);
+      if (view.preview) {
+        const read = await requestInstallPlan({ type: "read" }, binding);
+        requireWritablePlan(binding, read);
+        const desktopTarget = targetForDesktop(store.get().desktop);
+        if (
+          read.state.current !== null ||
+          desktopTarget === undefined ||
+          desktopTarget.sourceSha !== plan.target.sourceSha ||
+          desktopTarget.sourceTree !== plan.target.sourceTree ||
+          read.state.laptop.environmentId !== laptopId
+        )
+          throw new Error("The available update changed. Review the devices again.");
+        const nextSelection: JonesInstallPlanSelection[] = store
+          .get()
+          .previewSelection.map((entry) => {
+            if (!targetSet.has(entry.environmentId)) return entry;
+            if (enabled) return { ...entry, autoInstall: true };
+            const { autoInstall: _removed, ...rest } = entry;
+            return rest;
+          });
+        store.update({ previewSelection: nextSelection });
+        return;
+      }
+      await readWritableTarget(binding, planTarget);
+      const result = await requestInstallPlan(
+        {
+          type: "edit",
+          planId: plan.planId,
+          expectedRevision: plan.revision,
+          select: [],
+          deselect: [],
+          autoInstall: targets.map((environmentId) => ({ environmentId, autoInstall: enabled })),
+        },
+        binding,
+      );
+      const issue = nativePlanIssue(result);
+      if (issue !== undefined) throw new Error(issue);
+    });
   const editDone = () =>
     void perform("edit", async () => {
       if (!editing) return;
-      const select: JonesInstallPlanSelection[] = choices.flatMap((c) =>
-        selected.has(c.environmentId) && c.selection !== undefined ? [c.selection] : [],
-      );
+      const select: JonesInstallPlanSelection[] = choices.flatMap((c) => {
+        if (!selected.has(c.environmentId) || c.selection === undefined) return [];
+        const enableAuto =
+          supportsAutoInstall &&
+          canConfigureAutoInstall(c, true) &&
+          autoInstallSet.has(c.environmentId);
+        return [enableAuto ? { ...c.selection, autoInstall: true } : c.selection];
+      });
       if (view.preview) {
         if (binding === undefined) throw new Error("Install status is not connected.");
         const read = await requestInstallPlan({ type: "read" }, binding);
@@ -527,6 +697,16 @@ function InstallStatusPlan({
       } else {
         if (binding === undefined) throw new Error("Install status is not connected.");
         await readWritableTarget(binding, { ...planTarget, expectedRevision: draft!.revision });
+        const autoInstallUpdates = supportsAutoInstall
+          ? choices.flatMap((c) => {
+              if (!canConfigureAutoInstall(c, selected.has(c.environmentId))) return [];
+              const nextAuto = autoInstallSet.has(c.environmentId);
+              const previousAuto = c.member?.autoInstall === true;
+              return nextAuto !== previousAuto
+                ? [{ environmentId: c.environmentId, autoInstall: nextAuto }]
+                : [];
+            })
+          : [];
         const result = await requestInstallPlan(
           {
             type: "edit",
@@ -536,6 +716,7 @@ function InstallStatusPlan({
             deselect: plan.devices
               .filter((d) => d.membership === "selected" && !selected.has(d.environmentId))
               .map((d) => d.environmentId),
+            ...(autoInstallUpdates.length === 0 ? {} : { autoInstall: autoInstallUpdates }),
           },
           binding,
         );
@@ -555,6 +736,7 @@ function InstallStatusPlan({
       setDraft(null);
     });
   const collapse = () => {
+    cancelInlineInteractions();
     setDraft(null);
     setDetail(null);
     store.collapse(!snapshot.collapsed);
@@ -843,7 +1025,7 @@ function InstallStatusPlan({
       const selection = store.historySelection();
       await readWritableTarget(binding, planTarget);
       if (
-        !(await binding.services.confirm(
+        !(await requestInlineConfirm("plan")(
           "Stop scheduling this plan? Already-issued work may finish. You can check its outcomes and recovery in Install status.",
         ))
       )
@@ -894,12 +1076,19 @@ function InstallStatusPlan({
             binding,
           );
     });
-  const startEdit = () =>
+  const startEdit = () => {
+    cancelInlineInteractions();
     setDraft({
       planId: plan.planId,
       revision: plan.revision,
       selected: new Set(selected),
+      autoInstall: new Set(
+        plan.devices
+          .filter((d) => d.membership === "selected" && d.autoInstall === true)
+          .map((d) => d.environmentId),
+      ),
     });
+  };
   const doneButton = (
     <Button
       variant={page ? "default" : "ghost"}
@@ -911,10 +1100,42 @@ function InstallStatusPlan({
       <T>Done</T>
     </Button>
   );
+  const selectDetail = (next: EnvironmentId | "laptop" | null) => {
+    cancelInlineInteractions();
+    setDetail(next);
+  };
   const returnToOverview = () => {
+    cancelInlineInteractions();
     setDetail(null);
     allDevicesButton.current?.focus();
   };
+  const renderInlineConfirm = (scope: InlineConfirmScope, size: "micro" | "xs" | "sm") =>
+    inlineConfirm?.scope === scope ? (
+      <InlineConfirmationBox
+        message={inlineConfirm.message}
+        size={size}
+        onConfirm={() => dismissInlineConfirm(true)}
+        onCancel={() => dismissInlineConfirm(false)}
+      />
+    ) : null;
+  const renderInlineRecovery = (scope: "laptop" | EnvironmentId, size: "micro" | "xs" | "sm") =>
+    inlineRecovery?.scope === scope ? (
+      <InlineRecoveryBox
+        preflight={inlineRecovery.preflight}
+        size={size}
+        onChoose={(policy) => dismissInlineRecovery(policy)}
+      />
+    ) : null;
+  const autoInstallableChoices = choices.filter((choice) =>
+    canConfigureAutoInstall(choice, selected.has(choice.environmentId)),
+  );
+  const autoInstallEnabledCount = autoInstallableChoices.filter((choice) =>
+    autoInstallSet.has(choice.environmentId),
+  ).length;
+  const autoInstallAllChecked =
+    autoInstallableChoices.length > 0 && autoInstallEnabledCount === autoInstallableChoices.length;
+  const autoInstallIndeterminate =
+    autoInstallEnabledCount > 0 && autoInstallEnabledCount < autoInstallableChoices.length;
   /** Laptop's download, install and stop for the open plan, at the row's or the card's size. */
   const laptopPlanActions = (size: "micro" | "xs" | "sm") =>
     view.readOnly || editing
@@ -977,6 +1198,10 @@ function InstallStatusPlan({
         // Escape inside a portaled popup closes only that popup.
         if (!event.currentTarget.contains(event.target as Node)) return;
         if (event.key === "Escape") {
+          if (inlineConfirmRef.current !== null || inlineRecoveryRef.current !== null) {
+            cancelInlineInteractions();
+            return;
+          }
           setDraft(null);
           if (!overview) returnToOverview();
         }
@@ -1102,6 +1327,7 @@ function InstallStatusPlan({
               size="icon-micro"
               aria-label="Hide Install status"
               onClick={() => {
+                cancelInlineInteractions();
                 setDraft(null);
                 setDetail(null);
                 store.update({ open: false });
@@ -1149,13 +1375,13 @@ function InstallStatusPlan({
                 accessibleLabel="All devices"
                 selected={overview}
                 page={page}
-                onClick={() => setDetail(null)}
+                onClick={() => selectDetail(null)}
               />
               <DeviceViewButton
                 label="Laptop"
                 selected={focusedDevice === "laptop"}
                 page={page}
-                onClick={() => setDetail("laptop")}
+                onClick={() => selectDetail("laptop")}
               />
               {choices.map(({ environmentId, label, fullLabel }) => (
                 <DeviceViewButton
@@ -1164,7 +1390,7 @@ function InstallStatusPlan({
                   title={fullLabel}
                   selected={focusedDevice === environmentId}
                   page={page}
-                  onClick={() => setDetail(environmentId)}
+                  onClick={() => selectDetail(environmentId)}
                 />
               ))}
             </nav>
@@ -1186,8 +1412,16 @@ function InstallStatusPlan({
               displayedPlan={plan.planId}
             />
           ) : null}
+          {page ? renderInlineConfirm("plan", actionSize) : null}
           {!editing && !view.preview ? (
-            <ManualInstallClosure store={store} plan={plan} readOnly={view.readOnly} />
+            <ManualInstallClosure
+              store={store}
+              plan={plan}
+              readOnly={view.readOnly}
+              confirm={requestInlineConfirm("manual-closure")}
+            >
+              {renderInlineConfirm("manual-closure", page ? "sm" : "micro")}
+            </ManualInstallClosure>
           ) : null}
           {overview ? (
             <div className={page ? CARD_CLASS : undefined} data-device-card="Laptop">
@@ -1195,7 +1429,7 @@ function InstallStatusPlan({
                 type="button"
                 className={rowClass}
                 disabled={editing}
-                onClick={() => setDetail("laptop")}
+                onClick={() => selectDetail("laptop")}
                 aria-expanded={false}
                 aria-label="Laptop update details"
               >
@@ -1217,6 +1451,12 @@ function InstallStatusPlan({
               </button>
               {laptopPlanActions("micro").length > 0 ? (
                 <div className="flex flex-wrap gap-1 px-2 pb-2">{laptopPlanActions("micro")}</div>
+              ) : null}
+              {inlineConfirm?.scope === "laptop" || inlineRecovery?.scope === "laptop" ? (
+                <div className="px-2 pb-2">
+                  {renderInlineConfirm("laptop", page ? "sm" : "micro")}
+                  {renderInlineRecovery("laptop", page ? "sm" : "micro")}
+                </div>
               ) : null}
             </div>
           ) : focusedDevice === "laptop" ? (
@@ -1324,6 +1564,7 @@ function InstallStatusPlan({
                               laptopEnvironmentId: laptopId,
                             },
                             binding,
+                            interactionOverridesFor("laptop"),
                           ),
                         );
                       }}
@@ -1367,6 +1608,8 @@ function InstallStatusPlan({
                     </Button>
                   ) : null}
                 </DetailActions>
+                {renderInlineConfirm("laptop", actionSize)}
+                {renderInlineRecovery("laptop", actionSize)}
               </div>
             </div>
           ) : null}
@@ -1417,16 +1660,20 @@ function InstallStatusPlan({
                       <Button
                         variant="ghost-muted"
                         size="micro"
-                        onClick={() =>
+                        onClick={() => {
+                          const nextSelected = new Set(
+                            choices
+                              .filter((c) => c.locked && selected.has(c.environmentId))
+                              .map((c) => c.environmentId),
+                          );
                           setDraft({
                             ...draft!,
-                            selected: new Set(
-                              choices
-                                .filter((c) => c.locked && selected.has(c.environmentId))
-                                .map((c) => c.environmentId),
+                            selected: nextSelected,
+                            autoInstall: new Set(
+                              [...draft!.autoInstall].filter((id) => nextSelected.has(id)),
                             ),
-                          })
-                        }
+                          });
+                        }}
                       >
                         None
                       </Button>
@@ -1454,6 +1701,55 @@ function InstallStatusPlan({
                   )}
                 </span>
               ) : null}
+            </div>
+          ) : null}
+          {overview &&
+          !view.readOnly &&
+          supportsAutoInstall &&
+          autoInstallableChoices.length > 0 ? (
+            <div
+              data-install-auto-bar=""
+              className={cn(
+                "flex min-h-7 items-center gap-2 px-2 pb-1 text-muted-foreground",
+                page ? "text-xs" : "text-2xs",
+              )}
+            >
+              <label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground">
+                <Checkbox
+                  aria-label={
+                    editing
+                      ? gt`Auto-install all included devices`
+                      : gt`Auto-install all when downloaded`
+                  }
+                  checked={autoInstallAllChecked}
+                  indeterminate={autoInstallIndeterminate}
+                  disabled={pending.has("edit") || pending.has("auto-install-all")}
+                  onCheckedChange={(checked) => {
+                    const enable = checked === true;
+                    const targets = autoInstallableChoices.map((c) => c.environmentId);
+                    if (editing) {
+                      const next = new Set(draft!.autoInstall);
+                      for (const id of targets) {
+                        if (enable) next.add(id);
+                        else next.delete(id);
+                      }
+                      setDraft({ ...draft!, autoInstall: next });
+                    } else {
+                      void setAutoInstallFor("auto-install-all", targets, enable);
+                    }
+                  }}
+                />
+                <span>
+                  {autoInstallIndeterminate ? (
+                    <T>
+                      Auto-install when downloaded (<Var>{autoInstallEnabledCount}</Var> of{" "}
+                      <Var>{autoInstallableChoices.length}</Var>)
+                    </T>
+                  ) : (
+                    <T>Auto-install when downloaded</T>
+                  )}
+                </span>
+              </label>
             </div>
           ) : null}
           <ul
@@ -1587,9 +1883,13 @@ function InstallStatusPlan({
                     className={open ? undefined : "ml-2"}
                     onCheckedChange={(checked) => {
                       const next = new Set(selected);
+                      const nextAuto = new Set(draft!.autoInstall);
                       if (checked) next.add(environmentId);
-                      else next.delete(environmentId);
-                      setDraft({ ...draft!, selected: next });
+                      else {
+                        next.delete(environmentId);
+                        nextAuto.delete(environmentId);
+                      }
+                      setDraft({ ...draft!, selected: next, autoInstall: nextAuto });
                     }}
                   />
                 </UnavailableAction>
@@ -1653,6 +1953,10 @@ function InstallStatusPlan({
                     {choice.reason}
                   </p>
                 ) : null;
+              const autoInstallAllowed =
+                !view.readOnly && canConfigureAutoInstall(choice, included);
+              const autoInstallChecked = autoInstallSet.has(environmentId);
+              const autoInstallHold = autoInstallHoldFor(choice);
               const checkLabel = pending.has(`${environmentId}:check`)
                 ? "Checking…"
                 : setupUnconfirmed
@@ -1806,6 +2110,14 @@ function InstallStatusPlan({
                         ) : receipt?.stop?.result === "not-stoppable-phase" ? (
                           <p>This phase cannot be stopped. Read the operation outcome.</p>
                         ) : null}
+                        {autoInstallHold !== undefined ? (
+                          <p data-auto-install-hold="">
+                            <T>
+                              Auto-install paused: <Var>{autoInstallHold.reason}</Var> Click Install
+                              to review manually.
+                            </T>
+                          </p>
+                        ) : null}
                         {recoveryJump === null ? null : <p>{recoveryJump}</p>}
                         {editReason}
                         {recoveryReason !== undefined && resumeArchived ? (
@@ -1843,6 +2155,27 @@ function InstallStatusPlan({
                           </p>
                         ) : null}
                       </DetailCallout>
+                      {!editing && autoInstallAllowed ? (
+                        <div className="pt-0.5" data-device-auto-install={environmentId}>
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-foreground">
+                            <Checkbox
+                              aria-label={gt`Auto-install ${{ label }}`}
+                              checked={autoInstallChecked}
+                              disabled={pending.has(`${environmentId}:auto-install`)}
+                              onCheckedChange={(checked) =>
+                                void setAutoInstallFor(
+                                  `${environmentId}:auto-install`,
+                                  [environmentId],
+                                  checked === true,
+                                )
+                              }
+                            />
+                            <span>
+                              <T>Auto-install when downloaded</T>
+                            </span>
+                          </label>
+                        </div>
+                      ) : null}
                       {!view.readOnly || view.archived || view.deskReadOnly ? (
                         <DetailActions>
                           {page ? null : copyDetailButton}
@@ -1904,6 +2237,7 @@ function InstallStatusPlan({
                                       attemptCleanup.receipt,
                                       cleanup.inspection,
                                       binding,
+                                      interactionOverridesFor(environmentId),
                                     );
                                     if (recovery !== "cancelled") {
                                       setCleanupInspection({
@@ -2037,7 +2371,11 @@ function InstallStatusPlan({
                                 }
                                 onClick={() =>
                                   void perform(`${environmentId}:abandon`, () =>
-                                    abandonDevice(abandonTarget, binding),
+                                    abandonDevice(
+                                      abandonTarget,
+                                      binding,
+                                      interactionOverridesFor(environmentId),
+                                    ),
                                   )
                                 }
                               >
@@ -2085,6 +2423,8 @@ function InstallStatusPlan({
                       ) : page ? null : (
                         <DetailActions>{copyDetailButton}</DetailActions>
                       )}
+                      {renderInlineConfirm(environmentId, actionSize)}
+                      {renderInlineRecovery(environmentId, actionSize)}
                       <RecoveryHelp
                         page={page}
                         setupCheck={setupUnconfirmed}
@@ -2129,7 +2469,7 @@ function InstallStatusPlan({
                         data-held={(focusedAttempt ? attemptHeld : held) || undefined}
                         onClick={() => {
                           if (editing) setDraft(null);
-                          setDetail(environmentId);
+                          selectDetail(environmentId);
                         }}
                       >
                         <span className="flex w-full min-w-0 items-center gap-2">
@@ -2185,14 +2525,51 @@ function InstallStatusPlan({
                   {!editing && row?.sourceText && shownSummary.tone !== "success" ? (
                     <p className="px-3 pb-1 text-2xs text-muted-foreground">{row.sourceText}</p>
                   ) : null}
+                  {editing && autoInstallAllowed ? (
+                    <label className="flex cursor-pointer items-center gap-1.5 px-2 pb-1.5 pl-8 text-2xs text-muted-foreground hover:text-foreground">
+                      <Checkbox
+                        aria-label={gt`Auto-install ${{ label }}`}
+                        checked={autoInstallChecked}
+                        disabled={pending.has("edit")}
+                        onCheckedChange={(checked) => {
+                          const next = new Set(draft!.autoInstall);
+                          if (checked) next.add(environmentId);
+                          else next.delete(environmentId);
+                          setDraft({ ...draft!, autoInstall: next });
+                        }}
+                      />
+                      <span>
+                        <T>Auto-install when downloaded</T>
+                      </span>
+                    </label>
+                  ) : null}
+                  {!editing && autoInstallHold !== undefined ? (
+                    <p
+                      className="px-3 pb-1 text-2xs text-warning"
+                      data-auto-install-hold={environmentId}
+                    >
+                      <T>Auto-install paused · manual review needed</T>
+                    </p>
+                  ) : !editing &&
+                    autoInstallAllowed &&
+                    autoInstallChecked &&
+                    row?.phase !== "staged" ? (
+                    <p
+                      className="px-3 pb-1 text-2xs text-muted-foreground"
+                      data-auto-install-indicator={environmentId}
+                    >
+                      <T>Auto-installs when downloaded</T>
+                    </p>
+                  ) : null}
                   {editReason}
                 </li>
               );
             })}
           </ul>
           {canCancelPlan && !page && (overview || focusedDevice === "laptop") ? (
-            <div className="border-t border-dashed border-sidebar-border px-2 py-1">
+            <div className="space-y-1.5 border-t border-dashed border-sidebar-border px-2 py-1">
               {cancelButton}
+              {renderInlineConfirm("plan", "micro")}
             </div>
           ) : null}
           {snapshot.error || snapshot.native.readOnly || snapshot.nativeRefusal ? (
@@ -2765,5 +3142,129 @@ function ViewTab({
       <TooltipTrigger render={tab} />
       <TooltipPopup>{title}</TooltipPopup>
     </Tooltip>
+  );
+}
+
+/** Inline confirmation rendered inside the active Install status card or footer. */
+function InlineConfirmationBox({
+  message,
+  size,
+  onConfirm,
+  onCancel,
+}: {
+  readonly message: string;
+  readonly size: "micro" | "xs" | "sm";
+  readonly onConfirm: () => void;
+  readonly onCancel: () => void;
+}) {
+  const gt = useGT();
+  const boxRef = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Move focus into the inline confirmation so keyboard Escape and Tab stay inside the panel.
+  useEffect(() => {
+    boxRef.current?.focus();
+  }, []);
+  return (
+    <div
+      ref={boxRef}
+      tabIndex={-1}
+      role="alertdialog"
+      aria-label={gt`Confirm action`}
+      data-inline-confirm=""
+      className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-2.5 text-foreground outline-none"
+    >
+      <p className="whitespace-pre-line text-xs leading-relaxed">{message}</p>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button size={size} variant="default" onClick={onConfirm}>
+          <T>Confirm</T>
+        </Button>
+        <Button size={size} variant="outline" onClick={onCancel}>
+          <T>Cancel</T>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Inline recovery policy prompt rendered inside the active Install status card. */
+function InlineRecoveryBox({
+  preflight,
+  size,
+  onChoose,
+}: {
+  readonly preflight: JonesRecoveryPreflight;
+  readonly size: "micro" | "xs" | "sm";
+  readonly onChoose: (policy: JonesRecoveryPolicy | null) => void;
+}) {
+  const gt = useGT();
+  const boxRef = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Move focus into the inline recovery prompt so keyboard Escape and Tab stay inside the panel.
+  useEffect(() => {
+    boxRef.current?.focus();
+  }, []);
+  const clone = preflight.clone.status === "proved" && preflight.policies.cloneRequired.admissible;
+  const first = preflight.firstInstall === true;
+  const policy = preflight.policies.cloneOrCopy.admissible
+    ? ("clone-or-copy" as const)
+    : clone
+      ? ("clone-required" as const)
+      : null;
+  return (
+    <div
+      ref={boxRef}
+      tabIndex={-1}
+      role="alertdialog"
+      aria-label={gt`Recovery review`}
+      data-inline-recovery=""
+      className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-2.5 text-foreground outline-none"
+    >
+      <p className="text-xs font-semibold">
+        {first ? (
+          <T>First install</T>
+        ) : clone ? (
+          <T>Not enough space for a full backup copy</T>
+        ) : (
+          <T>Installation cannot continue</T>
+        )}
+      </p>
+      <p className="text-xs text-muted-foreground">
+        {first ? (
+          <T>There is no existing data to back up.</T>
+        ) : clone ? (
+          <T>
+            A clone was proved for this target. Clone the database, WAL, SHM and required settings,
+            or stop this installation. A failed clone never falls back to copying.
+          </T>
+        ) : (
+          (preflight.policies.cloneOrCopy.reason ??
+          preflight.clone.reason ??
+          gt`Recovery could not be proved for this target.`)
+        )}
+      </p>
+      <div className="space-y-0.5 text-2xs text-muted-foreground">
+        {preflight.volumes.map((volume) => (
+          <p key={volume.role}>
+            <T>
+              <Var>{volume.role}</Var>: <Var>{volume.availableBytes.toLocaleString()}</Var> bytes
+              available · copy needs <Var>{volume.copyRequiredBytes.toLocaleString()}</Var> bytes ·
+              clone needs <Var>{volume.cloneRequiredBytes.toLocaleString()}</Var> bytes
+            </T>
+          </p>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button size={size} variant="outline" onClick={() => onChoose(null)}>
+          <T>Stop</T>
+        </Button>
+        {first && policy !== null ? (
+          <Button size={size} variant="default" onClick={() => onChoose(policy)}>
+            <T>Continue</T>
+          </Button>
+        ) : clone ? (
+          <Button size={size} variant="default" onClick={() => onChoose("clone-required")}>
+            <T>Clone</T>
+          </Button>
+        ) : null}
+      </div>
+    </div>
   );
 }

@@ -22,7 +22,7 @@ import type {
   FleetPlanDirectiveInput,
 } from "@t3tools/contracts/jones/fleet-updates";
 import * as Schema from "effect/Schema";
-import type { JonesUpdateObservation } from "../updates/jonesUpdates.ts";
+import { jonesInstallRefusal, type JonesUpdateObservation } from "../updates/jonesUpdates.ts";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 
 const terminal = new Set<JonesOperationReceipt["phase"]>([
@@ -463,9 +463,10 @@ export function startPlan(input: {
     target: input.target,
     from: input.from,
     laptop: { environmentId: input.laptopEnvironmentId, operations: [] },
-    devices: input.select.map((selection) => ({
+    devices: input.select.map(({ autoInstall, ...selection }) => ({
       ...selection,
       membership: "selected",
+      ...(autoInstall === true ? { autoInstall: true } : {}),
       addedAt: input.now,
       operations: [],
     })),
@@ -474,6 +475,26 @@ export function startPlan(input: {
 
 export function deviceActiveOperations(device: JonesInstallPlanDevice) {
   return device.operations.slice(device.archivedOperationCount ?? 0);
+}
+
+/** True when a non-fenced install was already attempted after the latest download. */
+export function deviceHasPriorInstallForLatestDownload(device: JonesInstallPlanDevice): boolean {
+  const operations = deviceActiveOperations(device);
+  const lastDownloadIndex = operations.findLastIndex((op) => op.step === "download");
+  if (lastDownloadIndex < 0) return false;
+  return operations
+    .slice(lastDownloadIndex + 1)
+    .some((op) => op.step === "install" && op.receipt?.phase !== "fenced");
+}
+
+function withDeviceAutoInstall(
+  device: JonesInstallPlanDevice,
+  autoInstall: boolean,
+): JonesInstallPlanDevice {
+  if (autoInstall) return device.autoInstall === true ? device : { ...device, autoInstall: true };
+  if (device.autoInstall === undefined) return device;
+  const { autoInstall: _removed, ...rest } = device;
+  return rest;
 }
 
 export function deviceStagedReceipt(operations: readonly JonesInstallPlanHostOperation[]) {
@@ -517,6 +538,10 @@ export function applyEdit(
     readonly expectedRevision: number;
     readonly select: readonly JonesInstallPlanSelection[];
     readonly deselect: readonly EnvironmentId[];
+    readonly autoInstall?: readonly {
+      readonly environmentId: EnvironmentId;
+      readonly autoInstall: boolean;
+    }[];
   },
   now: string,
 ): {
@@ -530,6 +555,13 @@ export function applyEdit(
     plan.supersededAt !== undefined
   )
     return { plan, applied: [], refused: "stale-revision" };
+  const autoInstallEntries = edit.autoInstall ?? [];
+  if (
+    autoInstallEntries.length > 16 ||
+    new Set(autoInstallEntries.map((entry) => entry.environmentId)).size !==
+      autoInstallEntries.length
+  )
+    return { plan, applied: [], refused: "bounds" };
   const ids = new Set([...edit.select.map((s) => s.environmentId), ...edit.deselect]);
   if (
     ids.size > 16 ||
@@ -541,6 +573,7 @@ export function applyEdit(
     return { plan, applied: [], refused: "bounds" };
   const devices = [...plan.devices];
   const applied: NonNullable<JonesInstallPlanResult["applied"]>[number][] = [];
+  let autoInstallChanged = false;
   for (const id of ids) {
     const index = devices.findIndex((d) => d.environmentId === id);
     const old = devices[index];
@@ -556,14 +589,30 @@ export function applyEdit(
         result: selection === undefined ? "locked-started" : "unchanged",
       });
     } else if (selection !== undefined) {
-      if (old?.membership === "selected") applied.push({ environmentId: id, result: "unchanged" });
-      else {
+      if (old?.membership === "selected") {
+        if (selection.autoInstall !== undefined) {
+          const updated = withDeviceAutoInstall(old, selection.autoInstall);
+          if (updated !== old) {
+            devices[index] = updated;
+            autoInstallChanged = true;
+          }
+        }
+        applied.push({ environmentId: id, result: "unchanged" });
+      } else {
+        const { autoInstall, ...selectionFields } = selection;
         const next: JonesInstallPlanDevice =
           old === undefined
-            ? { ...selection, membership: "selected", addedAt: now, operations: [] }
-            : {
-                ...selection,
+            ? {
+                ...selectionFields,
                 membership: "selected",
+                ...(autoInstall === true ? { autoInstall: true } : {}),
+                addedAt: now,
+                operations: [],
+              }
+            : {
+                ...selectionFields,
+                membership: "selected",
+                ...(autoInstall === true ? { autoInstall: true } : {}),
                 addedAt: now,
                 operations: old.operations,
                 ...(old.archivedOperationCount === undefined
@@ -575,11 +624,30 @@ export function applyEdit(
         applied.push({ environmentId: id, result: "added" });
       }
     } else if (old?.membership === "selected") {
-      devices[index] = { ...old, membership: "removed", removedAt: now };
+      const { autoInstall: _cleared, ...removedBase } = old;
+      devices[index] = { ...removedBase, membership: "removed", removedAt: now };
       applied.push({ environmentId: id, result: "removed" });
     } else applied.push({ environmentId: id, result: "unchanged" });
   }
-  const changed = applied.some((a) => a.result === "added" || a.result === "removed");
+  for (const entry of autoInstallEntries) {
+    const index = devices.findIndex((d) => d.environmentId === entry.environmentId);
+    const current = devices[index];
+    if (
+      current === undefined ||
+      current.membership !== "selected" ||
+      current.abandoning === true ||
+      current.ended !== undefined ||
+      current.verifiedElsewhere !== undefined
+    )
+      continue;
+    const updated = withDeviceAutoInstall(current, entry.autoInstall);
+    if (updated !== current) {
+      devices[index] = updated;
+      autoInstallChanged = true;
+    }
+  }
+  const changed =
+    autoInstallChanged || applied.some((a) => a.result === "added" || a.result === "removed");
   return { plan: changed ? { ...plan, devices, revision: plan.revision + 1 } : plan, applied };
 }
 
@@ -879,6 +947,12 @@ export type InstallPlanRunnerStep =
       readonly kind: "claim-download";
       readonly action: JonesOperationAction;
       readonly expectedInstalledSource: string;
+    }
+  | {
+      readonly kind: "claim-install";
+      readonly stagedHandle: string;
+      readonly currentVersion: string;
+      readonly expectedInstalledSource: string;
     };
 
 export function supportsOperationReceiptReads(capability: JonesUpdateState["capability"]): boolean {
@@ -960,8 +1034,53 @@ export function nextRunnerStep(
   if (!selectable.selectable || enrollment !== "match" || selectable.route !== device.route)
     return wait(selectable.selectable ? "The selected host route changed." : selectable.reason);
   const lastDownload = operations.findLast((o) => o.step === "download");
-  if (lastDownload !== undefined && lastDownload.receipt?.phase !== "fenced")
+  if (
+    lastDownload === undefined &&
+    operations.some((o) => o.step === "install" && o.receipt?.phase !== "fenced")
+  )
+    return wait("Install already attempted; another attempt needs an explicit action.");
+  if (lastDownload !== undefined && lastDownload.receipt?.phase !== "fenced") {
+    const staged =
+      lastDownload.receipt?.phase === "completed" &&
+      lastDownload.receipt.stageRetiredAt === undefined
+        ? lastDownload.receipt.staged
+        : undefined;
+    if (
+      device.autoInstall === true &&
+      staged !== undefined &&
+      !deviceHasPriorInstallForLatestDownload(device) &&
+      staged.sourceSha === plan.target.sourceSha &&
+      staged.sourceTree === plan.target.sourceTree &&
+      state.stagedHandle === staged.stagedHandle &&
+      state.stagedAlreadyRunning !== true &&
+      state.currentVersion !== undefined &&
+      state.installedSource !== undefined &&
+      state.provenance?.sourceSha === plan.target.sourceSha &&
+      state.provenance.sourceTree === plan.target.sourceTree &&
+      state.capability.install &&
+      jonesInstallRefusal(
+        {
+          environmentId: device.environmentId,
+          stagedHandle: state.stagedHandle,
+          currentVersion: state.currentVersion,
+        },
+        observation,
+      ) === undefined
+    ) {
+      if (
+        device.route === "follower-operations" &&
+        !operations.some((o) => o.step === "directive" && o.directive?.kind === "applied")
+      )
+        return wait("Apply the manual-review directive first.");
+      return {
+        kind: "claim-install",
+        stagedHandle: state.stagedHandle,
+        currentVersion: state.currentVersion,
+        expectedInstalledSource: state.installedSource.sha,
+      };
+    }
     return wait("Download already attempted; another attempt needs an explicit action.");
+  }
   if (
     device.route === "follower-operations" &&
     state.installedSource?.sha !== plan.target.sourceSha &&

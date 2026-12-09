@@ -781,3 +781,31 @@ it("confirms a cancellation only for the recorded revision", () => {
     confirmsInstallPlanCancellation(response({ ...closed, cancelledFromRevision: 1 }), action),
   ).toBe(true);
 });
+
+it("negotiates optional auto-install preferences across selections, devices, edits and views", () => {
+  const decodeRequest = Schema.decodeUnknownSync(JonesInstallPlanRequest);
+  const decodeState = Schema.decodeUnknownSync(JonesInstallPlanState);
+  const startReq = {
+    type: "start" as const,
+    origin: "update-button" as const,
+    target,
+    select: [{ ...select, autoInstall: true }],
+  };
+  expect(decodeRequest(startReq)).toEqual(startReq);
+  const editReq = {
+    type: "edit" as const,
+    planId,
+    expectedRevision: 1,
+    select: [],
+    deselect: [],
+    autoInstall: [{ environmentId, autoInstall: true }],
+  };
+  expect(decodeRequest(editReq)).toEqual(editReq);
+  const advertised = {
+    ...state,
+    current: { ...plan, devices: [{ ...device, autoInstall: true }] },
+    view: { ...state.view, autoInstall: 1 as const },
+  };
+  expect(decodeState(advertised)).toEqual(advertised);
+  expect(() => decodeState({ ...state, view: { ...state.view, autoInstall: 2 } })).toThrow();
+});

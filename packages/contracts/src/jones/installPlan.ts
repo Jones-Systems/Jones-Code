@@ -56,6 +56,7 @@ export const JonesInstallPlanSelection = Schema.Struct({
   label: Bounded(64),
   route: JonesInstallPlanRoute,
   enrollmentId: Schema.optionalKey(FleetOperationId),
+  autoInstall: Schema.optionalKey(Schema.Boolean),
 });
 export type JonesInstallPlanSelection = typeof JonesInstallPlanSelection.Type;
 
@@ -160,6 +161,7 @@ export const JonesInstallPlanDevice = Schema.Struct({
   route: JonesInstallPlanRoute,
   enrollmentId: Schema.optionalKey(FleetOperationId),
   membership: Schema.Literals(["selected", "removed"]),
+  autoInstall: Schema.optionalKey(Schema.Boolean),
   addedAt: Schema.String,
   removedAt: Schema.optionalKey(Schema.String),
   operations: Schema.Array(JonesInstallPlanHostOperation).check(Schema.isMaxLength(16)),
@@ -431,6 +433,7 @@ export const JonesInstallPlanState = Schema.Struct({
     orphanRecovery: Schema.optionalKey(Schema.Literal(1)),
     boundAdmission: Schema.optionalKey(Schema.Literal(1)),
     matchRunningLaptop: Schema.optionalKey(Schema.Literal(1)),
+    autoInstall: Schema.optionalKey(Schema.Literal(1)),
     manualClose: Schema.optionalKey(
       Schema.Struct({
         laptop: RunningBuild,
@@ -500,6 +503,14 @@ export const JonesInstallPlanRequest = Schema.Union([
     expectedRevision: Schema.Number,
     select: Schema.Array(JonesInstallPlanSelection).check(Schema.isMaxLength(16)),
     deselect: Schema.Array(EnvironmentId).check(Schema.isMaxLength(16)),
+    autoInstall: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          environmentId: EnvironmentId,
+          autoInstall: Schema.Boolean,
+        }),
+      ).check(Schema.isMaxLength(16)),
+    ),
   }),
   Schema.Struct({
     type: Schema.Literal("laptop"),

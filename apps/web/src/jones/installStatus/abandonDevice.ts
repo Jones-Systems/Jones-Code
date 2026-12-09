@@ -28,6 +28,7 @@ import {
   readTargetPlan,
   requestInstallPlan,
   requireWritablePlan,
+  type InstallPlanServices,
   type PlanTarget,
 } from "./services";
 
@@ -88,7 +89,11 @@ function sameAppliedDirective(left: FleetPlanDirective | undefined, right: Fleet
   );
 }
 
-export async function abandonDevice(target: AbandonTarget, binding = installPlanServices()) {
+export async function abandonDevice(
+  target: AbandonTarget,
+  binding = installPlanServices(),
+  overrides?: { readonly confirm?: InstallPlanServices["confirm"] },
+) {
   if (binding === undefined) throw new Error("Install status is not connected.");
   const { services } = binding;
   const { environmentId, planId, archived, attempt } = target;
@@ -138,7 +143,7 @@ export async function abandonDevice(target: AbandonTarget, binding = installPlan
   };
   const first = await readExact("review");
   if (
-    !(await services.confirm(
+    !(await (overrides?.confirm ?? services.confirm)(
       target.resume
         ? `Resume abandonment of the recorded update on ${first.device.label}?`
         : `Abandon this update on ${first.device.label}? This discards the staged selection created by this attempt and restores a follower's previous update policy. Installed builds and operation history are kept.`,

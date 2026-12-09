@@ -33,6 +33,7 @@ import {
   hasUnconfirmedLauncherOutcome,
   canFenceExpiredOperation,
   isProvisionalUnsupportedReceipt,
+  deviceHasPriorInstallForLatestDownload,
   deviceHasRecoveryDuty,
   planHasLaptopRecoveryDuty,
   deviceActiveOperations,
@@ -428,6 +429,7 @@ export function createInstallPlanCoordinator(options: {
               orphanRecovery: 1 as const,
               boundAdmission: 1 as const,
               matchRunningLaptop: 1 as const,
+              autoInstall: 1 as const,
             }
           : {}),
         ...(manualClose === undefined ? {} : { manualClose }),
@@ -1688,12 +1690,15 @@ export function createInstallPlanCoordinator(options: {
             "The plan changed. Refresh the exact operation before trying again.",
           );
         else if (req.type === "edit") {
+          const autoInstallIds = req.autoInstall?.map((entry) => entry.environmentId) ?? [];
           if (
             req.select.some(
               (s) =>
                 s.environmentId === plan!.laptop.environmentId ||
                 (s.route === "follower-operations" && s.enrollmentId === undefined),
-            )
+            ) ||
+            autoInstallIds.some((id) => id === plan!.laptop.environmentId) ||
+            new Set(autoInstallIds).size !== autoInstallIds.length
           )
             refuse("not-selectable", "The selected device route is invalid.");
           else {
@@ -2482,7 +2487,17 @@ export function createInstallPlanCoordinator(options: {
                 );
               else if (
                 req.step === "install" &&
-                (!req.explicit ||
+                !req.explicit &&
+                device.autoInstall === true &&
+                deviceHasPriorInstallForLatestDownload(device)
+              )
+                refuse(
+                  "outstanding-operation",
+                  "Another install requires an explicit retry after a proved terminal result.",
+                );
+              else if (
+                req.step === "install" &&
+                ((!req.explicit && device.autoInstall !== true) ||
                   req.review === undefined ||
                   action.kind !== "install" ||
                   downloaded?.receipt?.phase !== "completed" ||
