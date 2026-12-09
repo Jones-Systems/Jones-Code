@@ -302,7 +302,7 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "show-history-navigation-buttons",
-    title: "Show back and forward buttons",
+    title: msg("Show back and forward buttons"),
     to: "/settings/jones-code/appearance",
     searchTerms: [
       "sidebar header appearance visibility hide back forward history navigation arrows buttons",
