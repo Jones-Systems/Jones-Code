@@ -698,7 +698,7 @@
     {
       "id": "html-preview-navigation",
       "tests": ["apps/server/src/htmlRender/HtmlRender.test.ts"],
-      "scope": "The sandboxed server browser gate checks that the requested HTML still renders while local HTTP and UDP access stays blocked. Navigation cancellation and deadline diagnostics are a shared-file edit because they depend on the existing CDP request and capture lifecycle."
+      "scope": "The sandboxed server browser gate checks that the requested HTML still renders while local HTTP and UDP access stays blocked. Pre-denying browser context permissions, target-crash propagation, navigation cancellation, and deadline diagnostics are a shared-file edit because they depend on the existing CDP request and capture lifecycle."
     },
     {
       "id": "word-ci-trace",
