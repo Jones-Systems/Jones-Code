@@ -207,6 +207,7 @@ interface PageEvents {
   readonly mainFrameId: string;
   body: Uint8Array | undefined;
   committed: Deferred.Deferred<void, BrowserFailure> | undefined;
+  crashed: BrowserFailure | undefined;
   readonly consoleMessages: Array<ConsoleMessage>;
   omittedConsoleMessages: number;
 }
@@ -291,7 +292,11 @@ const launchBrowser = Effect.fnUntraced(function* (
 
   const pending = new Map<
     number,
-    { readonly method: string; readonly reply: Deferred.Deferred<unknown, BrowserFailure> }
+    {
+      readonly method: string;
+      readonly sessionId: string | undefined;
+      readonly reply: Deferred.Deferred<unknown, BrowserFailure>;
+    }
   >();
   const pages = new Map<string, PageEvents>();
   let disconnected: BrowserFailure | undefined;
@@ -335,6 +340,22 @@ const launchBrowser = Effect.fnUntraced(function* (
     const sessionId = message?.sessionId;
     const page = sessionId === undefined ? undefined : pages.get(sessionId);
     if (sessionId === undefined || !page || !message?.method) return yield* Effect.void;
+    if (message.method === "Inspector.targetCrashed") {
+      const error = new HtmlRenderBrowserError({
+        reason: "the preview page crashed",
+        output: stderrTail,
+      });
+      page.crashed = error;
+      if (page.committed) yield* Deferred.fail(page.committed, error);
+      const waiters: Array<Deferred.Deferred<unknown, BrowserFailure>> = [];
+      for (const [id, waiter] of pending) {
+        if (waiter.sessionId !== sessionId) continue;
+        pending.delete(id);
+        waiters.push(waiter.reply);
+      }
+      yield* Effect.forEach(waiters, (reply) => Deferred.fail(reply, error), { discard: true });
+      return;
+    }
     if (message.method === "Page.frameNavigated") {
       const frame = Option.getOrUndefined(decodeFrameNavigated(message.params))?.frame;
       if (
@@ -453,9 +474,11 @@ const launchBrowser = Effect.fnUntraced(function* (
     phase = method,
   ) {
     if (disconnected) return yield* disconnected;
+    const crashed = sessionId === undefined ? undefined : pages.get(sessionId)?.crashed;
+    if (crashed) return yield* crashed;
     const id = ++nextId;
     const reply = yield* Deferred.make<unknown, BrowserFailure>();
-    pending.set(id, { method, reply });
+    pending.set(id, { method, sessionId, reply });
     const message = encodeCdpCommand({ id, method, params, ...(sessionId ? { sessionId } : {}) });
     return yield* Queue.offer(outgoing, new TextEncoder().encode(`${message}\0`)).pipe(
       Effect.andThen(Deferred.await(reply)),
@@ -478,6 +501,10 @@ const launchBrowser = Effect.fnUntraced(function* (
     {},
     Schema.Struct({ browserContextId: Schema.String }),
   );
+  // Pre-deny all permissions on the isolated context so early local-network subresource
+  // requests return DENIED directly instead of calling RequestPermissionFromCurrentDocument
+  // while the main RenderFrameHost is still kPendingCommit (which triggers Chromium bad_message 262).
+  yield* send("Browser.grantPermissions", { permissions: [], browserContextId }, Ignored);
 
   const openPage = Effect.fnUntraced(function* (width: number, appearance: ThemeAppearance) {
     const { targetId } = yield* send(
@@ -495,6 +522,7 @@ const launchBrowser = Effect.fnUntraced(function* (
       mainFrameId: targetId,
       body: undefined,
       committed: undefined,
+      crashed: undefined,
       consoleMessages: [],
       omittedConsoleMessages: 0,
     };
