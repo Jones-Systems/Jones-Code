@@ -9,13 +9,18 @@ const { assertBackendPinState } = await import(
 );
 export { assertBackendPinState };
 
-function shelfRow(page, threadId, pinned) {
+const UNASSIGNED_THREAD_LIST =
+  'section[data-native-workstream="null"] > ul[data-personal-thread-list]';
+
+export function shelfRowSelector(threadId, pinned) {
   const row = `li[data-thread-item$=":${threadId}"]`;
-  return page.locator(
-    pinned
-      ? `[data-testid="sidebar-pinned-header"] ~ ${row}:has(~ [data-testid="sidebar-pinned-divider"])`
-      : `[data-testid="sidebar-pinned-divider"] ~ ${row}`,
-  );
+  return pinned
+    ? `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:has(~ li[data-personal-pinned-divider]) ${row}`
+    : `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:not(:has(~ li[data-personal-pinned-divider])) ${row}`;
+}
+
+function shelfRow(page, threadId, pinned) {
+  return page.locator(shelfRowSelector(threadId, pinned));
 }
 
 async function assertSidebarPinState(ctx, fixture, pinned) {
@@ -167,7 +172,7 @@ export default async function sidebarPinRestart(ctx, { skipPinGesture = false } 
   await ctx.step("Rename the pinned target through Sidebar UI", async () => {
     await shelfRow(ctx.page, fixture.threadId, true)
       .getByRole("button", { name: fixture.title })
-      .locator("span[aria-hidden]")
+      .locator("span[data-jones-thread-title]")
       .filter({ hasText: fixture.title })
       .dblclick();
     const input = ctx.page.getByRole("textbox", { name: "Thread title", exact: true });

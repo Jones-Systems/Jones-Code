@@ -29,6 +29,9 @@ export function canonical(value) {
   return JSON.stringify(ordered(value));
 }
 
+const UNASSIGNED_THREAD_LIST =
+  'section[data-native-workstream="null"] > ul[data-personal-thread-list]';
+
 export function rowSelector(environmentId, threadId, pinned) {
   if (
     ![environmentId, threadId].every((id) => typeof id === "string" && /^[a-zA-Z0-9-]+$/.test(id))
@@ -37,8 +40,8 @@ export function rowSelector(environmentId, threadId, pinned) {
   const row = `li[data-thread-item="${environmentId}:${threadId}"]`;
   if (pinned === undefined) return row;
   return pinned
-    ? `[data-testid="sidebar-pinned-header"] ~ ${row}:has(~ [data-testid="sidebar-pinned-divider"])`
-    : `[data-testid="sidebar-pinned-divider"] ~ ${row}`;
+    ? `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:has(~ li[data-personal-pinned-divider]) ${row}`
+    : `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:not(:has(~ li[data-personal-pinned-divider])) ${row}`;
 }
 
 export function environmentRowSelector(environmentId) {
@@ -409,7 +412,7 @@ export default async function twoServersOneClient(ctx) {
     await take(() =>
       row(env, id)
         .getByText(value, { exact: true })
-        .and(row(env, id).locator("span[aria-hidden]"))
+        .and(row(env, id).locator("span[data-jones-thread-title]"))
         .waitFor({ state: "visible", timeout }),
     );
   };

@@ -8,12 +8,15 @@ const { assertBackendPinState } = await import(
 );
 export { assertBackendPinState };
 
+const UNASSIGNED_THREAD_LIST =
+  'section[data-native-workstream="null"] > ul[data-personal-thread-list]';
+
 function shelfRow(page, threadId, pinned) {
   const row = `li[data-thread-item$=":${threadId}"]`;
   return page.locator(
     pinned
-      ? `[data-testid="sidebar-pinned-header"] ~ ${row}:has(~ [data-testid="sidebar-pinned-divider"])`
-      : `[data-testid="sidebar-pinned-divider"] ~ ${row}`,
+      ? `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:has(~ li[data-personal-pinned-divider]) ${row}`
+      : `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:not(:has(~ li[data-personal-pinned-divider])) ${row}`,
   );
 }
 

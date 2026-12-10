@@ -67,18 +67,26 @@ export function metadataBytes(snapshot, fixture) {
   );
 }
 
+const UNASSIGNED_THREAD_LIST =
+  'section[data-native-workstream="null"] > ul[data-personal-thread-list]';
+
+export function targetRowSelector(threadId, pinned) {
+  const row = `li[data-thread-item$=":${threadId}"]`;
+  return pinned
+    ? `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:has(~ li[data-personal-pinned-divider]) ${row}`
+    : `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:not(:has(~ li[data-personal-pinned-divider])) ${row}`;
+}
+
 function targetRow(ctx, fixture, pinned) {
-  const row = `li[data-thread-item$=":${fixture.threadId}"]`;
-  return ctx.page.locator(
-    pinned
-      ? `[data-testid="sidebar-pinned-header"] ~ ${row}:has(~ [data-testid="sidebar-pinned-divider"])`
-      : `[data-testid="sidebar-pinned-divider"] ~ ${row}`,
-  );
+  return ctx.page.locator(targetRowSelector(fixture.threadId, pinned));
 }
 
 async function assertNativeProjection(ctx, fixture, title, pinned) {
   const row = targetRow(ctx, fixture, pinned);
-  await row.getByText(title, { exact: true }).and(row.locator("span[aria-hidden]")).waitFor();
+  await row
+    .getByText(title, { exact: true })
+    .and(row.locator("span[data-jones-thread-title]"))
+    .waitFor();
   ctx.assert(
     (await row.count()) === 1 && (await targetRow(ctx, fixture, !pinned).count()) === 0,
     "Electron A displays one target in the expected shelf",
@@ -93,7 +101,7 @@ async function assertNativeProjection(ctx, fixture, title, pinned) {
 async function renameThroughUI(ctx, fixture, before, after) {
   await targetRow(ctx, fixture, true)
     .getByRole("button", { name: before })
-    .locator("span[aria-hidden]")
+    .locator("span[data-jones-thread-title]")
     .filter({ hasText: before })
     .dblclick();
   const input = ctx.page.getByRole("textbox", { name: "Thread title", exact: true });
