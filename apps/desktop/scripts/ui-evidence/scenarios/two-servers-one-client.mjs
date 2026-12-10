@@ -390,16 +390,19 @@ export default async function twoServersOneClient(ctx) {
   };
   const uiPin = async (env, id, pinned, writable = true) => {
     const selected = row(env, id, pinned);
+    const unpinButton = selected.getByRole("button", { name: "Unpin thread", exact: true });
     await take(() => selected.waitFor({ state: "visible", timeout: 10000 }));
+    if (pinned && writable) {
+      // Cached rows can paint after reconnect before server.getConfig delivers threadPinning capability.
+      await take(() => unpinButton.waitFor({ state: "visible", timeout: 10000 }));
+    }
     requireThat(
       (await take(() => selected.count())) === 1 &&
         (await take(() => row(env, id, !pinned).count())) === 0,
       "row-identity-not-environment-scoped",
     );
     requireThat(
-      (await take(() =>
-        selected.getByRole("button", { name: "Unpin thread", exact: true }).count(),
-      )) === (pinned && writable ? 1 : 0),
+      (await take(() => unpinButton.count())) === (pinned && writable ? 1 : 0),
       "ui-pin-mismatch",
     );
     requireThat(

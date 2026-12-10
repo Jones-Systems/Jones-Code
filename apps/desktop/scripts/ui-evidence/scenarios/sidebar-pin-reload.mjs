@@ -23,8 +23,13 @@ function shelfRow(page, threadId, pinned) {
 async function assertSidebarPinState(ctx, fixture, pinned) {
   const target = shelfRow(ctx.page, fixture.threadId, pinned);
   const control = shelfRow(ctx.page, fixture.controlThreadId, false);
+  const unpinButton = target.getByRole("button", { name: "Unpin thread", exact: true });
   await target.waitFor({ state: "visible", timeout: 15000 });
   await control.waitFor({ state: "visible", timeout: 15000 });
+  if (pinned) {
+    // Cached rows can paint after reload before server.getConfig delivers threadPinning capability.
+    await unpinButton.waitFor({ state: "visible", timeout: 15000 });
+  }
   ctx.assert(
     (await target.count()) === 1 && (await target.isVisible()),
     pinned ? "Target occupies the pinned shelf" : "Target appears below the pinned shelf",
@@ -39,8 +44,7 @@ async function assertSidebarPinState(ctx, fixture, pinned) {
     "Neither thread has a duplicate or unexpected shelf placement",
   );
   ctx.assert(
-    (await target.getByRole("button", { name: "Unpin thread", exact: true }).count()) ===
-      (pinned ? 1 : 0),
+    (await unpinButton.count()) === (pinned ? 1 : 0),
     "Target pin control matches shelf placement",
   );
 }

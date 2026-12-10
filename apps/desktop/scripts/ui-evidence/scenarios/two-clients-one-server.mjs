@@ -83,17 +83,21 @@ function targetRow(ctx, fixture, pinned) {
 
 async function assertNativeProjection(ctx, fixture, title, pinned) {
   const row = targetRow(ctx, fixture, pinned);
+  const unpinButton = row.getByRole("button", { name: "Unpin thread", exact: true });
   await row
     .getByText(title, { exact: true })
     .and(row.locator("span[data-jones-thread-title]"))
     .waitFor();
+  if (pinned) {
+    // Cached rows can paint after reload before server.getConfig delivers threadPinning capability.
+    await unpinButton.waitFor({ state: "visible", timeout: 15000 });
+  }
   ctx.assert(
     (await row.count()) === 1 && (await targetRow(ctx, fixture, !pinned).count()) === 0,
     "Electron A displays one target in the expected shelf",
   );
   ctx.assert(
-    (await row.getByRole("button", { name: "Unpin thread", exact: true }).count()) ===
-      (pinned ? 1 : 0),
+    (await unpinButton.count()) === (pinned ? 1 : 0),
     "Electron A pin control matches authoritative state",
   );
 }
