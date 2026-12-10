@@ -51,7 +51,7 @@ export default async function sidebarRename(ctx) {
     await ctx.page
       .getByRole("button", { name: initialTitle })
       .first()
-      .locator("span[aria-hidden]")
+      .locator("span[data-jones-thread-title]")
       .filter({ hasText: initialTitle })
       .dblclick();
     const input = ctx.page.getByRole("textbox", { name: "Thread title", exact: true });

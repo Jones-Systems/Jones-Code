@@ -231,6 +231,14 @@ NodeTest.test(
   "identical native IDs have disjoint exact environment selectors on both shelves",
   () => {
     NodeAssert.equal(rowSelector("env-b", "t"), 'li[data-thread-item="env-b:t"]');
+    NodeAssert.equal(
+      rowSelector("env-b", "t", true),
+      'section[data-native-workstream="null"] > ul[data-personal-thread-list] > li[data-personal-thread]:has(~ li[data-personal-pinned-divider]) li[data-thread-item="env-b:t"]',
+    );
+    NodeAssert.equal(
+      rowSelector("env-b", "t", false),
+      'section[data-native-workstream="null"] > ul[data-personal-thread-list] > li[data-personal-thread]:not(:has(~ li[data-personal-pinned-divider])) li[data-thread-item="env-b:t"]',
+    );
     for (const pinned of [true, false, undefined]) {
       NodeAssert.notEqual(rowSelector("env-a", "t", pinned), rowSelector("env-b", "t", pinned));
       NodeAssert.equal(rowSelector("env-b", "t", pinned).includes('$="'), false);

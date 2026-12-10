@@ -67,25 +67,37 @@ export function metadataBytes(snapshot, fixture) {
   );
 }
 
+const UNASSIGNED_THREAD_LIST =
+  'section[data-native-workstream="null"] > ul[data-personal-thread-list]';
+
+export function targetRowSelector(threadId, pinned) {
+  const row = `li[data-thread-item$=":${threadId}"]`;
+  return pinned
+    ? `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:has(~ li[data-personal-pinned-divider]) ${row}`
+    : `${UNASSIGNED_THREAD_LIST} > li[data-personal-thread]:not(:has(~ li[data-personal-pinned-divider])) ${row}`;
+}
+
 function targetRow(ctx, fixture, pinned) {
-  const row = `li[data-thread-item$=":${fixture.threadId}"]`;
-  return ctx.page.locator(
-    pinned
-      ? `[data-testid="sidebar-pinned-header"] ~ ${row}:has(~ [data-testid="sidebar-pinned-divider"])`
-      : `[data-testid="sidebar-pinned-divider"] ~ ${row}`,
-  );
+  return ctx.page.locator(targetRowSelector(fixture.threadId, pinned));
 }
 
 async function assertNativeProjection(ctx, fixture, title, pinned) {
   const row = targetRow(ctx, fixture, pinned);
-  await row.getByText(title, { exact: true }).and(row.locator("span[aria-hidden]")).waitFor();
+  const unpinButton = row.getByRole("button", { name: "Unpin thread", exact: true });
+  await row
+    .getByText(title, { exact: true })
+    .and(row.locator("span[data-jones-thread-title]"))
+    .waitFor();
+  if (pinned) {
+    // Cached rows can paint after reload before server.getConfig delivers threadPinning capability.
+    await unpinButton.waitFor({ state: "visible", timeout: 15000 });
+  }
   ctx.assert(
     (await row.count()) === 1 && (await targetRow(ctx, fixture, !pinned).count()) === 0,
     "Electron A displays one target in the expected shelf",
   );
   ctx.assert(
-    (await row.getByRole("button", { name: "Unpin thread", exact: true }).count()) ===
-      (pinned ? 1 : 0),
+    (await unpinButton.count()) === (pinned ? 1 : 0),
     "Electron A pin control matches authoritative state",
   );
 }
@@ -93,7 +105,7 @@ async function assertNativeProjection(ctx, fixture, title, pinned) {
 async function renameThroughUI(ctx, fixture, before, after) {
   await targetRow(ctx, fixture, true)
     .getByRole("button", { name: before })
-    .locator("span[aria-hidden]")
+    .locator("span[data-jones-thread-title]")
     .filter({ hasText: before })
     .dblclick();
   const input = ctx.page.getByRole("textbox", { name: "Thread title", exact: true });

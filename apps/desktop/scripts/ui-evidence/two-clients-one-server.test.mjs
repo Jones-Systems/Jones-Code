@@ -12,6 +12,7 @@ import {
 import twoClientsOneServer, {
   assertProjection,
   metadataBytes,
+  targetRowSelector,
 } from "./scenarios/two-clients-one-server.mjs";
 import { loadScenario } from "./scenario-api.mjs";
 import { stageRun } from "./sandbox.mjs";
@@ -100,12 +101,16 @@ NodeTest.test(
     const observations = [];
     let projectTitle;
     const locator = (selector) => ({
-      count: async () => (selector.includes(":has(") ? 0 : 1),
+      count: async () =>
+        selector.includes(":has(~ li[data-personal-pinned-divider])") &&
+        !selector.includes(":not(:has(")
+          ? 0
+          : 1,
       locator: (selector) => ({ selector }),
       getByText: (title, options) => ({
         and: (visibleTitle) => ({
           waitFor: async () => {
-            NodeAssert.equal(visibleTitle.selector, "span[aria-hidden]");
+            NodeAssert.equal(visibleTitle.selector, "span[data-jones-thread-title]");
             NodeAssert.equal(options.exact, true);
             NodeAssert.equal(title, threads[0].title);
             observations.push("exact rendered title");
@@ -164,6 +169,14 @@ NodeTest.test(
       message: "Reached pairing after selecting the rendered target",
     });
     NodeAssert.deepEqual(observations, ["exact rendered title", "selected target row"]);
+    NodeAssert.equal(
+      targetRowSelector("target", true),
+      'section[data-native-workstream="null"] > ul[data-personal-thread-list] > li[data-personal-thread]:has(~ li[data-personal-pinned-divider]) li[data-thread-item$=":target"]',
+    );
+    NodeAssert.equal(
+      targetRowSelector("target", false),
+      'section[data-native-workstream="null"] > ul[data-personal-thread-list] > li[data-personal-thread]:not(:has(~ li[data-personal-pinned-divider])) li[data-thread-item$=":target"]',
+    );
   },
 );
 
