@@ -2582,9 +2582,10 @@
         "apps/server/src/peer/PeerLinks.test.ts",
         "apps/server/src/peer/RemoteDelegation.test.ts",
         "apps/server/src/jones/peerTransport/RequestContextSender.test.ts",
-        "apps/server/src/jones/peerTransport/LinkedRequestContextTransport.test.ts"
+        "apps/server/src/jones/peerTransport/LinkedRequestContextTransport.test.ts",
+        "apps/server/src/jones/peerTransport/PeerMcpTransport.prop.test.ts"
       ],
-      "scope": "Jones-owned peer MCP transport preserves the imported client interface through a thin construction hook. Covers no mutation replay after 404, generation-safe session eviction, redirect refusal, JSON-RPC/SSE validation, structured results and typed failures. Jones tests are colocated with the extracted transport. A cancellable deadline covers headers and complete body consumption without replaying uncertain calls. Authenticated linked origin is separate from local caller authority and preserves bounded literal identifiers; forwarding negotiates receiver incoming-message policy before sends. Receiver authentication and central dispatch remain small shared hooks. Concurrent cold callers share bounded service-scoped initialization while retaining independent cancellation. Link secret identity fences initialization, dispatch, publication and both successful and failed outcome reports; obsolete links cannot overwrite or evict successors. Descriptor reads coalesce only while in flight. New Jones tests use the existing link, SQL, authentication and actual MCP HTTP/session harnesses to cover relinking, lifecycle cleanup and independent per-call limits/origins. The existing PeerLinks test-support exception is retained; no mutation replay or schema change. Screened forwarding enriches optional sender context through a Jones helper and fits the additive header within an aggregate UTF-8 budget. Existing strict origin bytes, initialization and no-replay behavior remain covered, including a real paired OAuth link."
+      "scope": "Jones-owned peer MCP transport preserves the imported client interface through a thin construction hook. Covers no mutation replay after 404, generation-safe session eviction, redirect refusal, JSON-RPC/SSE validation, structured results and typed failures. Jones tests are colocated with the extracted transport. A cancellable deadline covers headers and complete body consumption without replaying uncertain calls. Authenticated linked origin is separate from local caller authority and preserves bounded literal identifiers; forwarding negotiates receiver incoming-message policy before sends. Receiver authentication and central dispatch remain small shared hooks. Concurrent cold callers share bounded service-scoped initialization while retaining independent cancellation. Link secret identity fences initialization, dispatch, publication and both successful and failed outcome reports; obsolete links cannot overwrite or evict successors. Descriptor reads coalesce only while in flight. New Jones tests use the existing link, SQL, authentication and actual MCP HTTP/session harnesses to cover relinking, lifecycle cleanup and independent per-call limits/origins. The existing PeerLinks test-support exception is retained; no mutation replay or schema change. Screened forwarding enriches optional sender context through a Jones helper and fits the additive header within an aggregate UTF-8 budget. Existing strict origin bytes, initialization and no-replay behavior remain covered, including a real paired OAuth link. Seeded property tests cover envelope decoding totality, SSE framing, failure classification, honest delivery disposition and the context header budget."
     },
     {
       "id": "peer-persistence",
@@ -4633,9 +4634,10 @@
     },
     {
       "id": "host-start-admission",
-      "scope": "Shared destination-owned host start admission broker, live standard/fast/custom spawn modes, batch cooldown, macOS swap hold, reserved control/owner lanes, per-environment MCP/RPC controls, and Settings UI.",
+      "scope": "Shared destination-owned host start admission broker, live standard/fast/custom spawn modes, batch cooldown, macOS swap hold, reserved control/owner lanes, per-environment MCP/RPC controls, and Settings UI. Seeded property tests cover vm_stat parsing, swap-rate arithmetic, policy bounds and a stateful reference model of lanes, cooldown, idempotency, cancellation and liveness.",
       "tests": [
         "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.test.ts",
+        "apps/server/src/jones/hostAdmission/HostStartAdmissionBroker.prop.test.ts",
         "apps/server/src/jones/hostAdmission/tools.test.ts",
         "packages/contracts/src/jones/hostStartAdmission.test.ts"
       ]
