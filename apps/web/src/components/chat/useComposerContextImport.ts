@@ -17,9 +17,7 @@ import {
   type ComposerImageAttachment,
   type DraftId,
   composerFileDedupKey,
-  composerFileMatchesReattachMarker,
   composerFileNeedsReattach,
-  terminalContextDedupKey,
   useComposerDraftStore,
   terminalContextDedupKey,
 } from "../../composerDraftStore";
@@ -110,12 +108,12 @@ export function useComposerContextImport(input: {
   readonly pendingUserInputs: ReadonlyArray<PendingUserInput>;
   readonly composerContextRecords: ComposerDraftContextRecords;
   readonly composerImages: ReadonlyArray<ComposerImageAttachment>;
-  readonly pendingThreadImportsRef: RefObject<Map<string, number>>;
   readonly addComposerFilesToDraft: (
     files: ComposerFileAttachment[],
     options?: { readonly allowDuplicates?: boolean },
   ) => {
-    readonly committedIds: ReadonlyArray<string>;
+    readonly addedIds: string[];
+    readonly committedIds: string[];
   };
   readonly removedQueuedAttachments?: ReadonlyArray<QueuedAttachmentContextBinding> | undefined;
   readonly onRestoreQueuedAttachment?: ((attachment: ChatAttachment) => void) | undefined;
@@ -326,17 +324,6 @@ export function useComposerContextImport(input: {
             : occurrence.source,
         ),
       );
-      return;
-    }
-    const replacesFileMarker =
-      record.kind === "file" &&
-      getComposerDraft(attachmentDraftTarget)?.files.some(
-        (candidate) =>
-          composerFileNeedsReattach(candidate) &&
-          composerFileMatchesReattachMarker(candidate, metadata),
-      );
-    if (!replacesFileMarker && countReservedAttachments() >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
-      fail(m(msg("The attachment limit has been reached.")));
       return;
     }
     questionPreparation?.release();

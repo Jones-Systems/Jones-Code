@@ -628,8 +628,6 @@ function NativeThreadRelationshipsPanel(props: {
     active.filter(({ edge }) => edge.status === "running").length +
     reopened.size;
 
-  // A linked environment's agent may have delegated this thread from there.
-  const delegatedFrom = currentThread?.delegatedFrom;
   const hasProjectionSubagents = partitionProjectionSubagents(projection).eligible.length > 0;
 
   const lineageVisible =
@@ -641,7 +639,6 @@ function NativeThreadRelationshipsPanel(props: {
       remoteActive.length > 0 ||
       remotePrevious.length > 0 ||
       hasProjectionSubagents ||
-      delegatedFrom !== undefined ||
       // Disconnect lives in this heading, so a thread with only side chats still shows it.
       (canDetach && sideChats.length > 0));
   const sideChatsVisible = props.showSideChats && sideChats.length > 0;

@@ -1324,6 +1324,17 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             };
           }),
         ),
+      openRemoteFile: (ref, href) => {
+        const target = parseRemoteFileHref(href);
+        if (!target) return;
+        const id =
+          `remote-file:${JSON.stringify([target.environmentId, target.absolutePath])}` as const;
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) =>
+            upsertSurface(current, { id, kind: "remote-file", href, target }),
+          ),
+        );
+      },
       keepFile: (ref, requestedPath) =>
         set((state) => {
           const threadKey = scopedThreadKey(rightPanelHostRef(ref));

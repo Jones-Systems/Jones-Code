@@ -1,6 +1,16 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ORCHESTRATION_V2_WS_METHODS, ThreadId, WS_METHODS } from "@t3tools/contracts";
+import {
+  ORCHESTRATION_V2_WS_METHODS,
+  RunId,
+  ThreadId,
+  T3_PROJECT_FILE_NAME,
+  WS_METHODS,
+  type HostStatusSnapshot,
+  type ProjectReadFileInput,
+  IssueTrackerKind,
+  EnvironmentId,
+} from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
   compileResolvedKeybindingsConfig,
@@ -16,15 +26,26 @@ import { AppRoot } from "~/AppRoot";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
-import { DraftId, readComposerDraftPrompt, useComposerDraftStore } from "~/composerDraftStore";
+import {
+  DraftId,
+  composerTargetKey,
+  readComposerDraftPrompt,
+  useComposerDraftStore,
+} from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { primaryServerKeybindingsAtom } from "~/state/server";
+import { environmentThreadDetails } from "~/state/threads";
+import { cancelPreparingComposerImages } from "./chat/preparingComposerImages";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import {
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
+  assistantItem,
+  deferFakeSends,
   dispatchedCommands,
   installFakeEnvironment,
   refreshFakeShell,
@@ -35,7 +56,30 @@ import {
   hasPendingAssetUrl,
   answerAssetUrls,
 } from "../../test/fakeEnvironment";
-import { act, render, stubGlobal } from "../../test/render";
+import { act, render, fakeTimers, stubGlobal } from "../../test/render";
+import type { IssueRef, ThreadIssueLink, IssueDetail } from "@t3tools/contracts";
+// Sidebar chrome positions its width probe with these utilities; unstyled, it covers the composer.
+import "~/index.css";
+import stylesheet from "~/index.css?inline";
+import { useRightPanelStore } from "~/rightPanelStore";
+import { environmentContextRecord } from "~/lib/composerContextRecords";
+import { usePromptStashStore } from "~/promptStashStore";
+import { useDiffPanelStore } from "~/diffPanelStore";
+import { selectThreadDiffPanelSelection } from "~/diffPanelStore";
+import { startWorkspaceFocus } from "~/lib/workspaceFocus";
+
+async function chatViewport(width = 1400, height = 900) {
+  const previous = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(width, height);
+  return { [Symbol.asyncDispose]: () => page.viewport(previous.width, previous.height) };
+}
+
+const rightPanelKeybindings = mergeWithDefaultKeybindings(
+  compileResolvedKeybindingsConfig([
+    { key: "ctrl+shift+y", command: "rightPanel.new", when: "rightPanelOpen && !terminalFocus" },
+    { key: "ctrl+shift+y", command: "rightPanel.toggle", when: "!rightPanelOpen" },
+  ]),
+);
 
 const PNG = Uint8Array.from(
   atob(
@@ -947,6 +991,200 @@ it("Enter on an empty prompt resumes an interrupted thread", async () => {
   );
 });
 
+it("opening a thread or returning to the window on a touch tablet does not focus the composer", async () => {
+  await using _viewport = await chatViewport(1194, 834);
+  const realMatchMedia = window.matchMedia.bind(window);
+  using _touch = vi
+    .spyOn(window, "matchMedia")
+    .mockImplementation((query) => realMatchMedia(query === "(pointer: coarse)" ? "all" : query));
+  const first = threadWithHistory("thread-29469-a", 1);
+  const second = threadWithHistory("thread-29469-b", 1);
+  using _environment = installFakeEnvironment([first, second]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const composer = page.getByTestId("composer-editor");
+  await expect.element(page.getByText(`Answer 0 for ${first.id}.`)).toBeVisible();
+
+  // Fake frames hold the next thread entry's focus frame until the test advances it.
+  using _timers = fakeTimers();
+  await act(() =>
+    router.navigate({
+      to: "/$environmentId/$threadId",
+      params: { environmentId: ENVIRONMENT_ID, threadId: second.id },
+    }),
+  );
+  await expect.element(page.getByText(`Answer 0 for ${second.id}.`)).toBeVisible();
+  vi.advanceTimersToNextFrame();
+  // Focusing the editor raises the on-screen keyboard, which shrinks the page on iPadOS.
+  expect(document.activeElement).not.toBe(composer.element());
+
+  // ChatView waits two frames after window focus before refocusing the composer.
+  window.dispatchEvent(new FocusEvent("focus"));
+  vi.advanceTimersToNextFrame();
+  vi.advanceTimersToNextFrame();
+  expect(document.activeElement).not.toBe(composer.element());
+});
+
+it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel", async () => {
+  await using _viewport = await chatViewport(1280, 800);
+  const thread = threadWithHistory("thread-panel-shortcut", 1);
+  using _environment = installFakeEnvironment([thread], {
+    keybindings: rightPanelKeybindings,
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const composer = page.getByTestId("composer-editor");
+  const toggle = page.getByRole("button", { name: "Toggle right panel", exact: true });
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  await expect
+    .poll(() =>
+      appAtomRegistry
+        .get(primaryServerKeybindingsAtom)
+        .some(({ command, shortcut }) => command === "rightPanel.new" && shortcut.key === "y"),
+    )
+    .toBe(true);
+  await composer.click();
+  const pressShortcut = () => userEvent.keyboard("{Control>}{Shift>}y{/Shift}{/Control}");
+  await pressShortcut();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: /^Files/ }).click();
+  await composer.click();
+  await pressShortcut();
+  await expect.element(page.getByRole("menuitem", { name: /Files/ })).toBeVisible();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
+});
+
+it("compresses host readings before they reach the chat toolbar", async () => {
+  const wideViewportWidth = 1920;
+  await using _viewport = await chatViewport(wideViewportWidth, 900);
+  const thread = {
+    ...threadWithHistory("host-status-clearance", 1),
+    title: "Review host status while resizing the conversation header",
+  };
+  using _environment = installFakeEnvironment([thread], { keybindings: rightPanelKeybindings });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  const environmentFetch = globalThis.fetch;
+  using _hostStatus = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
+    if (url.origin !== window.location.origin || url.pathname !== "/api/host-status") {
+      return environmentFetch(input, init);
+    }
+    return Response.json({
+      hosts: (["vps", "test", "mini", "home"] as const).map((id) => ({
+        id,
+        status: "available",
+        cpuUsagePercent: 38,
+        logicalCpuCount: 8,
+        occupiedMemoryBytes: 18 * 1024 ** 3,
+        availableMemoryBytes: 46 * 1024 ** 3,
+        totalMemoryBytes: 64 * 1024 ** 3,
+        swapIoBytesPerSecond: Math.round(2.4 * 1024 ** 2),
+        sampledAt: new Date().toISOString(),
+      })),
+    } satisfies HostStatusSnapshot);
+  });
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  const readings = page.getByRole("group", { name: "Host status" });
+  const laptop = readings.getByRole("img", { name: /^Laptop: CPU 38%/ });
+  const rightPanel = page.getByRole("button", { name: "Toggle right panel", exact: true });
+  await expect.element(laptop).toHaveTextContent("Laptop · 38% · 2.4 MB/s");
+  const toolbar = rightPanel.element().closest("[data-workspace-titlebar-controls]")!;
+  const readingsRight = () => readings.element().getBoundingClientRect().right;
+  const clearance = () => toolbar.getBoundingClientRect().left - readingsRight();
+  await expect.poll(clearance).toBeGreaterThanOrEqual(7.5);
+
+  const pillRow = () => laptop.element().parentElement!.getBoundingClientRect();
+  const wideRow = pillRow();
+  const toolbarInset = window.innerWidth - toolbar.getBoundingClientRect().left;
+  await page.viewport(Math.floor(wideRow.right + toolbarInset - 24), 900);
+  await expect.poll(() => pillRow().width).toBeLessThan(wideRow.width);
+  await expect.poll(clearance).toBeGreaterThanOrEqual(7.5);
+  expect(pillRow().right).toBeLessThanOrEqual(readingsRight() + 0.5);
+  expect(readings.element().querySelectorAll('[role="img"]')).toHaveLength(4);
+
+  await page.viewport(wideViewportWidth, 900);
+  await expect.poll(() => pillRow().width).toBe(wideRow.width);
+  await expect.element(laptop).toHaveTextContent("Laptop · 38% · 2.4 MB/s");
+});
+
+it("selecting a side-chat tab focuses that side chat's composer", async () => {
+  await using _viewport = await chatViewport();
+  const parent = threadWithHistory("focus-parent", 1);
+  // The shell loaded by the file's first test stays; a family read serves side chats added later.
+  const sideChat = (name: string) => ({
+    ...threadWithHistory(name, 1),
+    sideChatOf: parent.id,
+    olderSettled: true as const,
+  });
+  const side = sideChat("focus-side");
+  const otherSide = sideChat("focus-other-side");
+  using _environment = installFakeEnvironment([parent, side, otherSide]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const parentRef = scopeThreadRef(ENVIRONMENT_ID, parent.id);
+  useRightPanelStore.getState().openThread(parentRef, otherSide.id);
+  useRightPanelStore.getState().openThread(parentRef, side.id);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${parent.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  using _focus = { [Symbol.dispose]: startWorkspaceFocus(router) };
+  const mainEditor = screen.getByRole("textbox", { name: `Message ${parent.title}`, exact: true });
+  const sideEditor = screen.getByRole("textbox", { name: `Message ${side.title}`, exact: true });
+  await expect.element(sideEditor).toBeVisible();
+  await userEvent.click(mainEditor);
+  await userEvent.keyboard("main draft");
+
+  await userEvent.click(screen.getByRole("button", { name: otherSide.title, exact: true }));
+  const otherEditor = screen.getByRole("textbox", {
+    name: `Message ${otherSide.title}`,
+    exact: true,
+  });
+  await expect.element(otherEditor).toHaveFocus();
+  await userEvent.keyboard("other draft");
+  await expect.element(otherEditor).toHaveTextContent("other draft");
+
+  await userEvent.click(screen.getByRole("button", { name: side.title, exact: true }));
+  await expect.element(sideEditor).toHaveFocus();
+  await expect.element(mainEditor).toHaveTextContent("main draft");
+});
+
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {
   await using _viewport = await chatViewport();
   const thread = threadWithHistory("side-attachments", 1);
@@ -1062,6 +1300,56 @@ it("/side sends the draft's attachments and context, and keeps them when it does
       "/side what is this?",
     ]),
   );
+});
+
+it("the alternate steer shortcut sends the first queued message from an empty composer", async () => {
+  await using _viewport = await chatViewport();
+  const history = threadWithHistory("steer-first-queued", 3);
+  const [active, first, second] = history.runs;
+  const thread = {
+    ...history,
+    runs: [
+      { ...active!, status: "starting" as const, startedAt: null, completedAt: null },
+      ...[first!, second!].map((run) => ({
+        ...run,
+        status: "queued" as const,
+        startedAt: null,
+        completedAt: null,
+      })),
+    ],
+    items: history.items.filter((item) => item.type === "user_message"),
+  };
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    followUpBehavior: "queue",
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect
+    .element(page.getByRole("button", { name: "Steer", exact: true }).first())
+    .toBeEnabled();
+  await page.getByTestId("composer-editor").click();
+  await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
+
+  await vi.waitFor(() => {
+    expect(
+      dispatchedCommands().filter((command) => command.type === "queued-message.promote-to-steer"),
+    ).toEqual([
+      expect.objectContaining({
+        threadId: thread.id,
+        queuedRunId: first!.id,
+        targetRunId: active!.id,
+      }),
+    ]);
+  });
 });
 
 it("shows and accepts a suggested prompt on touch-only iPad and collapsed phone composers", async () => {

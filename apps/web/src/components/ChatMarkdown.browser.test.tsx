@@ -1,10 +1,12 @@
 import { DEFAULT_READ_ALOUD_SETTINGS, EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { searchableMessageSegments } from "@t3tools/shared/threadFindText";
+import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
 import { splitMarkdown } from "@t3tools/shared/markdownChunks";
 import { readAloudText } from "@t3tools/shared/read-aloud";
 import { AsyncResult } from "effect/reactivity";
 import { type ReactElement } from "react";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { userEvent, page } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
 import "../index.css";
@@ -195,6 +197,7 @@ import {
   chatMarkdownClipboardPayload,
   serializeRenderedMarkdownFragment,
 } from "../markdown-clipboard";
+import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
 import { readAloudController } from "../speech/readAloud";
 import {
   jumpReadAloudOnClick,
@@ -541,6 +544,40 @@ it("loads a host image through the page's own route when there is no environment
   expect(new Set(hostImageUrl.mock.calls.map(([path]) => path))).toEqual(
     new Set(["/work/my shot.png"]),
   );
+});
+
+it("reuses finished blocks and does not replay a streaming reply's fade when it remounts", async () => {
+  using _fixture = setup();
+  const isFading = (element: Element) =>
+    element.getAnimations().some((animation) => animation instanceof CSSTransition);
+  const message = (
+    <ChatMarkdown
+      cwd="/tmp/project"
+      text={"Finished block\n\nStill growing"}
+      isStreaming
+      streamingId="remounted-reply"
+    />
+  );
+  {
+    await using first = await render(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={"Finished block\n\n"}
+        isStreaming
+        streamingId="remounted-reply"
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(isFading(first.getByText("Finished block").element())).toBe(true),
+    );
+    await first.rerender(message);
+    await vi.waitFor(() => expect(isFading(first.getByText("Still growing").element())).toBe(true));
+  }
+  await using screen = await render(message);
+  await expect
+    .element(screen.getByText("Still growing"))
+    .toHaveStyle({ opacity: "1", transitionDuration: "0s" });
+  expect(parsedSources.filter((source) => source.includes("Finished block"))).toHaveLength(1);
 });
 
 it("treats a thread link on the app's own origin as a thread, not a web page", async () => {
@@ -1753,6 +1790,425 @@ describe("ChatMarkdown Windows file links", () => {
       expect(fileHrefs(container)).toEqual([]);
     }
   });
+});
+
+describe("ChatMarkdown skill chips", () => {
+  it("updates digit-leading skill labels when discovered skills change", async () => {
+    using _fixture = setup();
+    const text = "Use $2spec with a $20k budget.";
+    await using screen = await render(<ChatMarkdown cwd="/tmp/project" text={text} />);
+    const { container, rerender } = screen;
+    expect(container.textContent).not.toContain("2Spec");
+
+    await rerender(
+      <ChatMarkdown
+        cwd="/tmp/project"
+        text={text}
+        skills={[
+          { name: "2spec", displayName: "2Spec", path: "/synthetic/2spec/SKILL.md", enabled: true },
+          {
+            name: "20k",
+            displayName: "MoneySkill",
+            path: "/synthetic/20k/SKILL.md",
+            enabled: true,
+          },
+        ]}
+      />,
+    );
+    expect(container.textContent).toContain("2Spec");
+    expect(container.textContent).toContain("$20k budget");
+    expect(container.textContent).not.toContain("MoneySkill");
+
+    await rerender(<ChatMarkdown cwd="/tmp/project" text={text} skills={[]} />);
+    expect(container.textContent).not.toContain("2Spec");
+  });
+});
+
+describe("ChatMarkdown file citations", () => {
+  it.each([true, false])(
+    "renders Codex file citations as file chips with parseRawHtml=%s",
+    async (parseRawHtml) => {
+      using _fixture = setup();
+      await using screen = await renderText(
+        'Created :codex-file-citation{path="/tmp/project/outputs/report.xlsx" purpose="output"}.',
+        { lineBreaks: !parseRawHtml, parseRawHtml },
+      );
+      const { container } = screen;
+      expect(container.textContent).not.toContain("codex-file-citation");
+      expect(fileOptions(container)).toEqual(["File options for report.xlsx"]);
+    },
+  );
+
+  it("leaves an unfinished streaming citation visible until it is complete", async () => {
+    using _fixture = setup();
+    const incomplete = 'Created :codex-file-citation{path="/tmp/project/outputs/report.xlsx"';
+    await using screen = await renderText(incomplete, { isStreaming: true });
+    const { container } = screen;
+    expect(container.textContent).toContain(incomplete);
+    expect(fileOptions(container)).toEqual([]);
+
+    await screen.rerender(<ChatMarkdown cwd="/tmp/project" text={incomplete + "}"} isStreaming />);
+    expect(fileOptions(container)).toEqual(["File options for report.xlsx"]);
+  });
+
+  it.each([
+    ':codex-file-citation{purpose="output"}',
+    ':codex-file-citation-extra{path="/tmp/project/outputs/report.xlsx"}',
+    'Example: \\:codex-file-citation{path="/tmp/project/outputs/report.xlsx"}',
+  ])("leaves %s literal", async (text) => {
+    using _fixture = setup();
+    await using screen = await renderText(text);
+    const { container } = screen;
+    expect(container.textContent).toContain(text.replace("\\", ""));
+    expect(fileOptions(container)).toEqual([]);
+  });
+
+  it("preserves Codex file citation examples inside code", async () => {
+    using _fixture = setup();
+    const directive = ':codex-file-citation{path="/tmp/project/outputs/report.xlsx"}';
+    await using screen = await renderText(
+      `Example: \`${directive}\`\n\n\`\`\`text\n${directive}\n\`\`\``,
+    );
+    const { container } = screen;
+    expect(container.textContent?.match(/:codex-file-citation/g)).toHaveLength(2);
+    expect(fileOptions(container)).toEqual([]);
+  });
+
+  it("does not create a nested link for citations inside link text", async () => {
+    using _fixture = setup();
+    const directive = ':codex-file-citation{path="/tmp/project/outputs/report.xlsx"}';
+    await using screen = await renderText(`[See ${directive}](https://example.com)`);
+    const { container } = screen;
+    expect(container.textContent).toContain("codex-file-citation");
+    expect(fileOptions(container)).toEqual([]);
+  });
+
+  it("renders file citations created by over-indented list recovery", async () => {
+    using _fixture = setup();
+    await using screen = await renderText(
+      '-       Created :codex-file-citation{path="/tmp/project/outputs/report.xlsx"}',
+    );
+    const { container } = screen;
+    expect(container.querySelector("pre")).toBeNull();
+    expect(container.querySelector("li")?.textContent).toContain("Created ");
+    expect(fileOptions(container)).toEqual(["File options for report.xlsx"]);
+  });
+
+  it("disambiguates Codex citations with the same basename", async () => {
+    using _fixture = setup();
+    await using screen = await renderText(
+      'Changed :codex-file-citation{path="/tmp/project/src/index.ts"} and :codex-file-citation{path="/tmp/project/test/index.ts"}.',
+    );
+    const { container } = screen;
+    expect(container.textContent).toContain("index.ts · project/src");
+    expect(container.textContent).toContain("index.ts · project/test");
+  });
+
+  it("preserves rejected citations created by over-indented list recovery", async () => {
+    using _fixture = setup();
+    await using malformedScreen = await renderText(
+      'Leading text before list.\n\n-       Bad :codex-file-citation{purpose="output"}',
+    );
+    const { container: malformed } = malformedScreen;
+    expect(malformed.querySelector("li")?.textContent).toBe(
+      'Bad :codex-file-citation{purpose="output"}',
+    );
+    await using nestedLinkScreen = await renderText(
+      'Leading text before list.\n\n-       [Bad :codex-file-citation{path="/tmp/project/report.xlsx"}](https://example.com)',
+    );
+    const { container: nestedLink } = nestedLinkScreen;
+    expect(nestedLink.textContent).toContain(
+      'Bad :codex-file-citation{path="/tmp/project/report.xlsx"}',
+    );
+  });
+});
+
+describe("ChatMarkdown Codex follow-up suggestions", () => {
+  it.each([true, false])("renders the label with parseRawHtml=%s", async (parseRawHtml) => {
+    using _fixture = setup();
+    await using screen = await renderText(
+      'Done.\n\n- :codex-followup[Prepare print version]{prompt="Prepare the document for printing."}',
+      { lineBreaks: !parseRawHtml, parseRawHtml },
+    );
+    const { container } = screen;
+    expect(container.textContent).toContain("Prepare print version");
+    expect(container.textContent).not.toContain("codex-followup");
+    expect(container.textContent).not.toContain("Prepare the document for printing.");
+  });
+
+  it("keeps the label of a malformed follow-up created by over-indented list recovery", async () => {
+    using _fixture = setup();
+    await using screen = await renderText("-       Next :codex-followup[Prepare print version]");
+    const { container } = screen;
+    expect(container.querySelector("li")?.textContent).toBe(
+      "Next :codex-followup[Prepare print version]",
+    );
+  });
+});
+
+const ARTIFACT_TEMPLATE_DIRECTIVE =
+  '::artifact-template{skill_name="artifact-template-hello-world" skill_directory="/Users/test/.codex/skills/artifact-template-hello-world" display_name="Hello World" artifact_kind="document"}';
+
+describe("ChatMarkdown artifact-template cards", () => {
+  it.each([true, false])(
+    "offers the Codex template from its card with parseRawHtml=%s",
+    async (parseRawHtml) => {
+      using _fixture = setup();
+      const onUseArtifactTemplate = vi.fn();
+      await using screen = await renderText(ARTIFACT_TEMPLATE_DIRECTIVE, {
+        parseRawHtml,
+        onUseArtifactTemplate,
+      });
+      const { container } = screen;
+      expect(container.textContent).not.toContain("::artifact-template");
+      expect(container.textContent).toContain("Hello World");
+      expect(container.textContent).toContain("Document template");
+      expect(container.querySelector("p div")).toBeNull();
+      const use = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Use template",
+      )!;
+      await act(async () => use.click());
+      expect(onUseArtifactTemplate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          skillName: "artifact-template-hello-world",
+          displayName: "Hello World",
+        }),
+      );
+    },
+  );
+
+  it("renders a passive card outside a composer-backed timeline", async () => {
+    using _fixture = setup();
+    await using screen = await renderText(ARTIFACT_TEMPLATE_DIRECTIVE);
+    const { container } = screen;
+    expect(container.textContent).toContain("Hello World");
+    expect(container.textContent).not.toContain("Use template");
+  });
+
+  it.each([
+    '::artifact-template{skill_name="artifact-template-hello-world" display_name="Hello World" artifact_kind="document"}',
+    ARTIFACT_TEMPLATE_DIRECTIVE.slice(0, -1),
+    `\\${ARTIFACT_TEMPLATE_DIRECTIVE}`,
+    ARTIFACT_TEMPLATE_DIRECTIVE.replace("::artifact-template", "::artifact-template-extra"),
+  ])("leaves %s literal", async (text) => {
+    using _fixture = setup();
+    await using screen = await renderText(text);
+    const { container } = screen;
+    expect(container.textContent).toContain("::artifact-template");
+    expect(container.textContent).not.toContain("Document template");
+  });
+
+  it("preserves artifact-template examples inside code", async () => {
+    using _fixture = setup();
+    await using screen = await renderText(
+      `\`${ARTIFACT_TEMPLATE_DIRECTIVE}\`\n\n\`\`\`text\n${ARTIFACT_TEMPLATE_DIRECTIVE}\n\`\`\``,
+    );
+    const { container } = screen;
+    expect(container.textContent?.match(/::artifact-template/g)).toHaveLength(2);
+    expect(container.textContent).not.toContain("Document template");
+  });
+});
+
+describe("ChatMarkdown in-page links", () => {
+  it.each([true, false])(
+    "scrolls a table-of-contents link to its heading without touching the URL (parseRawHtml=%s)",
+    async (parseRawHtml) => {
+      using _fixture = setup();
+      const scrollIntoView = vi
+        .spyOn(HTMLElement.prototype, "scrollIntoView")
+        .mockImplementation(() => {});
+      const href = window.location.href;
+      await using screen = await renderText(
+        "- [Operating model](#1-operating-model)\n- [Missing](#nowhere)\n\n## 1. Operating model\n\n## 1. Operating model",
+        { parseRawHtml },
+      );
+      const { container } = screen;
+      const headings = [...container.querySelectorAll("h2")];
+      expect(headings.map((heading) => heading.id)).toEqual([
+        "user-content-1-operating-model",
+        "user-content-1-operating-model-1",
+      ]);
+      const [tocLink, missingLink] = [...container.querySelectorAll("a")];
+      await act(async () => tocLink!.click());
+      expect(scrollIntoView.mock.contexts).toEqual([headings[0]]);
+      await act(async () => missingLink!.click());
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(window.location.href).toBe(href);
+    },
+  );
+});
+
+describe("ChatMarkdown thread find", () => {
+  function FindProbe(props: {
+    container: HTMLElement;
+    query: string;
+    activeOccurrence?: number;
+    children: ReactElement;
+  }) {
+    useThreadFindHighlights({
+      container: props.container,
+      query: props.query,
+      activeRowId: "row",
+      activeOccurrence: props.activeOccurrence ?? 0,
+      onActiveRange: () => {},
+    });
+    return (
+      <div data-timeline-row-id="row">
+        <div data-thread-find-text>
+          <MarkdownFindContext value={props.query !== ""}>{props.children}</MarkdownFindContext>
+        </div>
+      </div>
+    );
+  }
+  const activeHighlights = () =>
+    [...(CSS.highlights.get("t3-thread-find-active") ?? [])].map((range) =>
+      (range as Range).toString(),
+    );
+
+  it("opens a disclosure only when find selects a match inside it", async () => {
+    using _fixture = setup();
+    const container = document.createElement("div");
+    await using screen = await render(null, { container });
+    const markdown = (
+      <ChatMarkdown
+        cwd={undefined}
+        text={[
+          "Visible needle.",
+          "<details><summary>Unrelated</summary><p>nothing here</p></details>",
+          "<details><summary>Outer</summary><details><summary>Inner</summary><p>needle</p></details></details>",
+        ].join("\n\n")}
+      />
+    );
+    const show = (query: string, activeOccurrence: number) =>
+      act(() =>
+        screen.rerender(
+          <FindProbe container={container} query={query} activeOccurrence={activeOccurrence}>
+            {markdown}
+          </FindProbe>,
+        ),
+      );
+    const openStates = () =>
+      [...container.querySelectorAll<HTMLElement>("[data-markdown-details-open]")].map(
+        (node) => node.dataset.markdownDetailsOpen,
+      );
+
+    await show("", 0);
+    expect(container.textContent).not.toContain("nothing here");
+    await show("needle", 0);
+    await vi.waitFor(() => {
+      expect(openStates()).toEqual(["false", "false", "false"]);
+      expect(container.textContent).toContain("nothing here");
+      expect(activeHighlights()).toEqual(["needle"]);
+      expect(CSS.highlights.get("t3-thread-find")?.size ?? 0).toBe(0);
+    });
+
+    await show("needle", 1);
+    await vi.waitFor(() => {
+      expect(openStates()).toEqual(["false", "true", "true"]);
+      expect(CSS.highlights.get("t3-thread-find-active")?.size).toBe(1);
+    });
+  });
+
+  it("keeps Mermaid diagrams rendered until find selects a match in their source", async () => {
+    using _fixture = setup();
+    const container = document.createElement("div");
+    await using screen = await render(null, { container });
+    const diagram = "```mermaid\ngraph TD; Alpha-->Beta\n```";
+    const show = (query: string) =>
+      act(() =>
+        screen.rerender(
+          <FindProbe container={container} query={query}>
+            <ChatMarkdown cwd={undefined} text={`Needle first.\n\n${diagram}\n\n${diagram}`} />
+          </FindProbe>,
+        ),
+      );
+    const diagrams = () => container.querySelectorAll('svg[aria-label="Diagram"]').length;
+
+    await show("Needle");
+    await vi.waitFor(() => expect(diagrams()).toBe(2));
+    await show("Alpha");
+    await vi.waitFor(() => expect(diagrams()).toBe(1));
+    await vi.waitFor(() => expect(activeHighlights()).toEqual(["Alpha"]));
+  });
+
+  it.each([
+    {
+      text: "```mermaid\ngraph TD; SearchSourceAlpha-->B\n```",
+      query: "SearchSourceAlpha",
+      count: 1,
+    },
+    {
+      text: "★ Insight ─────\nfirst line\nsecond line",
+      query: "first line second",
+      count: 0,
+      lineBreaks: true,
+    },
+    { text: '```ts title="src/needle.ts"\nconst a = 1;\n```', query: "needle", count: 0 },
+    { text: "```weirdlang\nconst a = 1;\n```", query: "weirdlang", count: 0 },
+    { text: "Use $test-t3-app now", query: "T3 App Testing", count: 1 },
+    { text: "`/tmp/file.ts:42`", query: "file.ts · L42", count: 1, user: true, lineBreaks: true },
+    { text: "> [!NOTE]\n> Searchable alert", query: "Searchable alert", count: 1 },
+    {
+      text: "<details><summary>Folded</summary><p>Hidden needle</p></details>",
+      query: "Hidden needle",
+      count: 1,
+    },
+    { text: ARTIFACT_TEMPLATE_DIRECTIVE, query: "Hello World", count: 1, withTemplate: true },
+    {
+      text: ARTIFACT_TEMPLATE_DIRECTIVE,
+      query: "Document template",
+      count: 1,
+      withTemplate: true,
+    },
+    { text: ARTIFACT_TEMPLATE_DIRECTIVE, query: "World Document", count: 0, withTemplate: true },
+    { text: ARTIFACT_TEMPLATE_DIRECTIVE, query: "Use template", count: 0, withTemplate: true },
+  ])(
+    "highlights the indexed occurrences of $query in $text",
+    async ({ text, query, count, lineBreaks, user, withTemplate }) => {
+      using _fixture = setup();
+      const skills = [
+        {
+          name: "test-t3-app",
+          displayName: "T3 App Testing",
+          path: "/synthetic/test-t3-app/SKILL.md",
+          enabled: true,
+        },
+      ];
+      const container = document.createElement("div");
+      await using screen = await render(null, { container });
+      await act(() =>
+        screen.rerender(
+          <FindProbe container={container} query={query}>
+            <ChatMarkdown
+              text={text}
+              cwd={undefined}
+              skills={skills}
+              lineBreaks={lineBreaks ?? false}
+              parseRawHtml={!user}
+              onUseArtifactTemplate={withTemplate ? () => undefined : undefined}
+            />
+          </FindProbe>,
+        ),
+      );
+      // Lazy blocks such as Mermaid can swap their source text after rendering,
+      // emptying a range for a moment, so wait for the highlights to settle.
+      await vi.waitFor(() => {
+        const ranges = [...CSS.highlights.values()].flatMap((value) => [...value]);
+        expect(ranges.map((range) => (range as Range).toString())).toEqual(
+          Array.from({ length: count }, () => query),
+        );
+      });
+      const segments =
+        searchableMessageSegments(
+          { role: user ? "user" : "assistant", text, streaming: false },
+          undefined,
+          skills,
+        ) ?? [];
+      expect(
+        segments.reduce((sum, segment) => sum + countThreadSearchOccurrences(segment, query), 0),
+      ).toBe(count);
+    },
+  );
 });
 
 describe("ChatMarkdown copy of file link labels", () => {

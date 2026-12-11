@@ -965,7 +965,8 @@ export default function ChatView(props: ChatViewProps) {
     const clearWorkspaceFileDrag = () => setIsWorkspaceFileDragActive(false);
     return listenForWorkspaceFileDragEnd(clearWorkspaceFileDrag);
   }, [isWorkspaceFileDragActive]);
-  const prefersPlanSidebarSheet = useRightPanelSheetLayout();
+  // A docked pop-out column takes width from the workspace, so the sheet breakpoint counts it.
+  const prefersPlanSidebarSheet = usePopoutAwareSheetPreference(useRightPanelSheetLayout());
   const isMobileViewport = useMediaQuery("max-sm");
   // Focusing the composer without a tap raises the on-screen keyboard on touch devices.
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
@@ -2092,10 +2093,23 @@ export default function ChatView(props: ChatViewProps) {
   };
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const backgroundThread = use(BackgroundThreadContext);
+  // A thread dragged from a sidebar onto the transcript opens here (main chat) or swaps in (pop-out).
+  const { attach: attachThreadPaneDrop, props: threadPaneDropProps } = useThreadPaneDrop({
+    threadRef: routeThreadRef,
+    embedded,
+    background: backgroundThread,
+    draft: draftId !== null,
+  });
+  // Tells the Focus Mode shell where the inline right panel is, so its gutter can host the panel.
+  useReportFocusRightPanel({
+    enabled:
+      !embedded && !backgroundThread && activeThreadRef !== null && !shouldUsePlanSidebarSheet,
+    occupied: rightPanelPresent && rightPanelOpen && !rightPanelMaximized,
+    maximized: rightPanelPresent && rightPanelMaximized,
+  });
+  const composerEnvironmentConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const scriptKeybindings = composerEnvironmentConfig?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
   const ownerDocument = useOwnerWindow().document;
-  const scriptKeybindings =
-    useAtomValue(serverEnvironment.configValueAtom(environmentId))?.keybindings ??
-    DEFAULT_RESOLVED_KEYBINDINGS;
   const openInEnvironmentId = activeThread?.environmentId ?? environmentId;
   const availableEditors =
     useAtomValue(serverEnvironment.configValueAtom(openInEnvironmentId))?.availableEditors ?? [];
@@ -4165,11 +4179,6 @@ export default function ChatView(props: ChatViewProps) {
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
               activeThreadTitle={activeThread.title}
-              activeThreadLinkOrigin={
-                activeThreadShell?.linkOrigin == null
-                  ? null
-                  : (delegatedFromEnvironment?.label ?? activeThreadShell.linkOrigin.label)
-              }
               activeProject={activeProject ?? null}
               parentThreadLink={headerParentThreadLink}
               onOpenThread={onOpenRelatedThreadStable}

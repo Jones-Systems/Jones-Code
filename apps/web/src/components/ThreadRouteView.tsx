@@ -180,6 +180,10 @@ export function ThreadRouteView({
     draftThreadExists: draftThread !== null || pendingThreadExists,
     environmentUnreachable,
   });
+  const missingDispatcher = useDispatcherHostForThread(
+    renderState === "missing" ? serverThreadRef : null,
+  );
+  const keepMissingDispatcher = missingDispatcher.host !== undefined || missingDispatcher.pending;
   const loadFailure = useThreadLoadFailure(
     unlistedThreadRef,
     renderState,
@@ -195,11 +199,19 @@ export function ThreadRouteView({
       const { clearPendingFileDropsForThread } = useSidebarPendingFileDropStore.getState();
       clearPendingFileDropsForThread(target.threadRef);
       // A navigation under way, such as archive opening the project's draft, is not replaced.
-      if (!background && !navigating) {
+      if (!background && !navigating && !keepMissingDispatcher) {
         void navigate({ to: "/", replace: true });
       }
     }
-  }, [background, bootstrapComplete, navigate, navigating, renderState, target]);
+  }, [
+    background,
+    bootstrapComplete,
+    keepMissingDispatcher,
+    navigate,
+    navigating,
+    renderState,
+    target,
+  ]);
 
   let view: React.ReactNode = null;
   let redirect: React.ReactNode = null;
@@ -264,6 +276,8 @@ export function ThreadRouteView({
   } else if (offShellBlocked) {
     // Before the shell bootstraps, a listed visible thread can still look off-shell.
     if (bootstrapComplete && unlistedThread !== null) redirect = <Navigate to="/" replace />;
+  } else if (renderState === "missing" && missingDispatcher.host) {
+    view = <DispatcherFailureRecoveryBanner threadRef={target.threadRef} />;
   } else if (poppedOut) {
     view = <PoppedOutThreadState threadRef={target.threadRef} />;
   } else if (renderState === "ready" || (renderState === "loading" && serverThreadShell !== null)) {

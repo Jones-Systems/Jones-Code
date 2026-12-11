@@ -113,7 +113,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 import { createPortal, flushSync } from "react-dom";
 import {
   clampCollapsedComposerCursor,
@@ -207,6 +206,7 @@ import {
   ComposerSpeechControls,
   ComposerSpeechNotice,
 } from "./ComposerSpeechButton";
+import { ComposerSuperwhisperButton } from "../../jones/superwhisper/ComposerSuperwhisperButton";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { shortcutLabelForCommand, type ShortcutMatchContext } from "../../keybindings";
 import {
@@ -4673,14 +4673,63 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       data-chat-composer-form="true"
       {...threadContextDropTargetProps()}
     >
+      {shortcutControlsHost
+        ? createPortal(
+            <ComposerShortcutRails
+              bandRef={shortcutBandRef}
+              visible={shortcutRails.visible}
+              height={shortcutRails.height}
+              accounts={
+                <ProviderInstanceShortcuts
+                  instanceEntries={providerInstanceEntries}
+                  settings={settings}
+                  modelOptionsByInstance={modelOptionsByInstance}
+                  rememberedSelections={composerDraft.modelSelectionByProvider}
+                  activeInstanceId={selectedInstanceId}
+                  model={selectedModelForPickerWithCustomFallback}
+                  lockedProvider={lockedProvider}
+                  lockedContinuationGroupKey={lockedContinuationGroupKey ?? null}
+                  lockedInstanceId={
+                    activeThread?.runtime?.providerInstanceId ??
+                    activeThreadModelSelection?.instanceId ??
+                    null
+                  }
+                  disabled={isSendBusy}
+                  visible={shortcutRails.visible}
+                  groupRef={accountShortcutGroupRef}
+                  getModelDisabledReason={getModelDisabledReason}
+                  onSelect={onProviderModelSelect}
+                />
+              }
+              effort={
+                selectedModel !== "" ? (
+                  <ReasoningEffortShortcuts
+                    {...providerTraitsPickerInput}
+                    {...effectiveTraitsOptions}
+                    onProviderModelSelect={onProviderModelSelect}
+                    getModelDisabledReason={getModelDisabledReason}
+                    groupRef={effortShortcutGroupRef}
+                    visible={shortcutRails.visible}
+                  />
+                ) : null
+              }
+            />,
+            shortcutControlsHost,
+          )
+        : null}
       {dictationPill === null ? null : dictationPillHost ? (
         createPortal(dictationPill, dictationPillHost)
       ) : (
         // Zero height, so the composer and its banners keep their place under the floating meter.
         <div className="relative">{dictationPill}</div>
       )}
-      <ComposerBanner.Dock>
-        <ComposerBanner.Column>
+      <ComposerBanner.Dock className="not-has-data-[composer-banner-surface=attached]:has-data-[composer-independent-notices]:flex">
+        <ComposerBanner.Column
+          {...attachedCardViewport}
+          role="region"
+          aria-label="Conversation notices and questions"
+        >
+          {props.independentNotices}
           <ComposerBannerStack items={shelfItems} />
           <ReadAloudBar />
           {showComposerTopDrawer ? (
@@ -4979,7 +5028,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       buildContextClipboardFragment={buildContextClipboardFragmentStable}
                       importContextFragment={importContextFragmentStable}
                       skills={selectedProviderSkills}
-                      className={cn(showMobilePendingAnswerActions && "max-sm:pb-12")}
+                      className={cn(
+                        composerLayoutPromptClassName,
+                        showMobilePendingAnswerActions && "max-sm:pb-12",
+                      )}
+                      placeholderClassName={composerLayoutPlaceholderClassName}
                       onChange={onPromptChangeStable}
                       onCommandKeyDown={onComposerCommandKeyStable}
                       onPageScrollKeyDown={onPageScrollKeyDown}
@@ -5081,8 +5134,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             // A model download reports in this footer, and its failure opens the setup dialog from it.
             speechDownload === null &&
             !speechInput.setup.open ? null : (
-              <div
-                data-chat-composer-footer="true"
+              <ComposerLayoutActions
                 className={cn(
                   pendingUserInputs.length > 0 && "pt-2",
                   showMobilePendingAnswerActions &&
@@ -5090,7 +5142,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     "hidden sm:flex",
                 )}
               >
-                {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
+                {composerAttachButton ? (
+                  <div className="me-1.5 flex shrink-0 items-center">{composerAttachButton}</div>
+                ) : null}
+                {props.composerLeadingControl}
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-transition-actions="true"
@@ -5146,6 +5201,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                         {speechControls}
                       </span>
                     )}
+                    {/* Superwhisper stays its own button beside the send pill's built-in voice control. */}
+                    <ComposerSuperwhisperButton
+                      target={
+                        typeof composerDraftTarget === "string"
+                          ? { kind: "draft", draftId: composerDraftTarget, environmentId }
+                          : { kind: "thread", ...composerDraftTarget }
+                      }
+                      compact={isComposerPrimaryActionsCompact}
+                      disabled={!canOperateThread || isEditingQueuedMessage}
+                    />
                     <VoiceInputSetup
                       environmentId={speechInput.transcriptionEnvironmentId}
                       open={speechInput.setup.open}

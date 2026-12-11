@@ -23,7 +23,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { useAtomValue } from "@effect/atom-react";
 import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
 import {
   handleHighlightedPinKeyDown,
@@ -220,6 +219,10 @@ const RunContextSelector = memo(function RunContextSelector({
   onAddToMachine,
 }: RunContextSelectorProps) {
   const m = useMessages();
+  const gt = useGT();
+  const conversationAvailable =
+    useAtomValue(environmentServerConfigsAtom).get(environmentId)?.environment.capabilities
+      .conversationWorkspace === true;
   const [menuOpen, setMenuOpen] = useState(false);
   const setEnvironmentPinned = useSetEnvironmentPinned();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -438,8 +441,14 @@ const RunContextSelector = memo(function RunContextSelector({
                         closeOnClick
                       >
                         <span className="flex w-full min-w-0 items-center gap-1.5">
-                          <EnvironmentMachineIcon kind={env.machine} className="size-3 shrink-0" />
-                          <span className="min-w-0 flex-1 truncate">{env.label}</span>
+                          <EnvironmentMachineIcon
+                            kind={env.machine}
+                            label={env.label}
+                            className="size-3 shrink-0"
+                          />
+                          <span className="min-w-0 flex-1 truncate">
+                            {env.displayLabel ?? env.label}
+                          </span>
                           <ProjectPinButton
                             name={env.label}
                             pinned={env.pinned === true}

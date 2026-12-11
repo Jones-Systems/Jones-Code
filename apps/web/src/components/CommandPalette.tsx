@@ -824,16 +824,11 @@ function OpenCommandPaletteDialog(props: {
         };
       });
 
-    options.sort((left, right) => {
-      const leftPinned = left.pinned === true;
-      const rightPinned = right.pinned === true;
-      if (leftPinned !== rightPinned) {
-        return leftPinned ? -1 : 1;
-      }
-      return compareAddProjectEnvironmentBaseOrder(left, right);
-    });
-
-    return options;
+    // Pinned machines lead; the user's environment order ranks each group.
+    const pinnedRank = (option: AddProjectEnvironmentOption) => (option.pinned === true ? 0 : 1);
+    return sortEnvironmentOptions(options, environmentOrder).toSorted(
+      (left, right) => pinnedRank(left) - pinnedRank(right),
+    );
   })();
   const defaultAddProjectEnvironmentId =
     addProjectEnvironmentOptions
