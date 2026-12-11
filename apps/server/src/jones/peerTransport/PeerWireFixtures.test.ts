@@ -163,6 +163,39 @@ describe.skipIf(capturing)("pinned peer MCP wire fixtures", () => {
       ).toHaveLength(1);
   });
 
+  it("pins calls the receiver refused before dispatch as invalid_request on a healthy link", () => {
+    const refusedCall = (fixture: string, tool: string) => {
+      const refused = callsOf(loadFixture(`${fixture}${FIXTURE_EXTENSION}`)).filter(
+        ({ call, outcome }) => call.tool === tool && outcome?.failure !== undefined,
+      );
+      expect(refused, `${fixture}: one refused ${tool} call`).toHaveLength(1);
+      const { exchanges, outcome } = refused[0]!;
+      const reply = exchanges.at(-1)!.response;
+      // The live receiver answered, and no handler ran there.
+      expect(reply.source).toBe("receiver");
+      expect(reply.handler).toBeUndefined();
+      const error = (reply.body as { error?: { code: number; message: string } }).error!;
+      expect(error.code).toBe(-32602);
+      expect(outcome!.failure).toMatchObject({ code: "invalid_request", transport: false });
+      expect(outcome!.link).toBe("ok");
+      return { error, failure: outcome!.failure! };
+    };
+
+    // delegate_task acts as its calling thread, which a linked caller does not have. The receiver
+    // hides it from calls as well as from listing, so the call fails closed before any handler.
+    const delegated = refusedCall("delegate-task", "delegate_task");
+    expect(delegated.error.message).toBe("Tool 'delegate_task' not found");
+    expect(delegated.failure.message).toBe("Unknown tool: delegate_task");
+
+    // Arguments the receiver's parameter schema rejects never reach a handler either. The caller
+    // keeps the receiver's words, which name what it rejected.
+    const mixed = refusedCall("remote-admission-observe-ack", "t3_remote_admission_observe");
+    expect(mixed.error.message).toMatch(
+      /^Invalid parameters for tool 't3_remote_admission_observe': /,
+    );
+    expect(mixed.failure.message).toBe(mixed.error.message);
+  });
+
   it.each(fixtureNames)("%s is canonical sorted-key NDJSON", (name) => {
     const fixture = loadFixture(name);
     expect(callsOf(fixture).length).toBeGreaterThan(0);
