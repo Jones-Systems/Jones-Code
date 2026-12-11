@@ -681,6 +681,7 @@ describe("PeerMcpTransport.call (properties)", () => {
                       redirect: 302,
                       otherStatus: 400,
                       serverError: 500,
+                      otherInvalidParams: "Invalid method parameters",
                     },
                     id,
                   ),
