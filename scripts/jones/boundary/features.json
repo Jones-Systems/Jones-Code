@@ -2238,6 +2238,15 @@
       "scope": "Read-only exact thread attention with optional independent capability, global snapshot cursor, separate UI status/pill/unseen completion, own request identity and live child request propagation. Web and desktop status decisions and shared client shell presentation use the same pure projector. Proposed plans do not produce attention pills; unseen completion and explicit requests retain precedence. The existing upstream Sidebar.logic integration assertion is updated to prove the shared projector no longer infers a request from a settled plan turn. No transcript bodies, request details, thread cursor, send authority, database mutation or corpus capability changes. In-memory synthetic HTTP tests cover authentication, read scope and exact target isolation. Cross-host compatibility keeps attention semantics shared with the client shell and supplies canonical thread membership keys to the existing sidebar/filter harnesses."
     },
     {
+      "id": "thread-wait",
+      "tests": [
+        "packages/contracts/src/jones/threadWait.test.ts",
+        "apps/server/src/jones/threadWait/projectThreadWait.test.ts",
+        "apps/server/src/jones/threadWait/obligationSources.test.ts"
+      ],
+      "scope": "Dark typed contract and pure projection for why a thread is not advancing by itself. packages/contracts/src/jones/threadWait.ts defines the t3.thread-wait/v1 state: one primary wait, who can end it, a bounded summary, uncapped counts, at most 20 obligations listed most actionable first, the next armed wake, one action and per-kind coverage. apps/server/src/jones/threadWait holds descriptor maps keyed by the closed obligation-kind, recovery-code and wait unions, the pure projectThreadWait function and the ObligationSource registry reader. Owner input leads recovery, both lead every calm wait, an active run hides only calm waits, and a usage-limit pause without an armed resume time is recovery RC-07 instead of a calm pause. Nothing advertises the capability, reads live state or calls the projection yet. The only shared edit is the barrel export in packages/contracts/src/index.ts."
+    },
+    {
       "id": "question-answer-field",
       "tests": [
         "apps/mobile/src/jones/questionAnswer/requestSelection.test.ts",
