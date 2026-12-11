@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Real Knip subprocesses inspect disposable source fixtures only.
+// oxlint-disable effecttsgo/node-builtin-import -- Real Knip subprocesses inspect disposable source fixtures only.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";

@@ -613,5 +613,8 @@
   "packages/source-control-gitlab/src/server/GitLabSourceControlProvider.git.test.ts",
   "packages/source-control-gitlab/src/server/GitLabSourceControlProvider.test.ts",
   "packages/source-control-tanstack-source/src/server/tanStackSourceMediaFetch.test.ts",
-  "packages/tailscale/src/tailscale.test.ts"
+  "packages/tailscale/src/tailscale.test.ts",
+  "scripts/jones/direct-producers/finite-production.test.ts",
+  "scripts/jones/signing/sign.test.ts",
+  "scripts/jones/updates/recover-qualified-stage.test.ts"
 ]

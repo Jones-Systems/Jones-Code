@@ -73,6 +73,9 @@ const UNDECLARED_PATH_READS = [
   ],
   // Desktop update tests import the native update fixtures.
   [/^scripts\/jones\/updates\//, ["@t3tools/desktop"]],
+  // The root Vite config, which the server and scripts test configs load, imports
+  // the lint plugin's legacy mock allowlist.
+  [/^oxlint-plugin-t3code\/legacy-mock-soup-allowlist\.json$/, ["t3", "@t3tools/scripts"]],
   // apps/web/scripts imports the local typecheck capacity helpers and the Mac
   // admission check they use.
   [/^scripts\/jones\/(tsrs\/|worktree-setup\/local-mac-admission\.ts$)/, ["@t3tools/web"]],

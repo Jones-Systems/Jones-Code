@@ -1,6 +1,6 @@
 // oxlint-disable effecttsgo/node-builtin-import -- hashes inputs with node:crypto and sizes the budget with node:os.
 // Runs CI's fast checks for this branch's changes: format of the
-// changed files, knip, generated GraphQL operations, i18n catalogs, lint and type check of the
+// changed files, knip, generated GraphQL operations, i18n catalogs, lint, type check and TSRS typecheck of the
 // affected packages and their dependents, the test files beside the changed files, and
 // the cross-file checks those miss (agent context budget, React Compiler
 // coverage of the changed client files).
@@ -294,16 +294,7 @@ export const comparisonBase = Effect.fn("checkChanged.comparisonBase")(function*
 
 // CI's lint and knip also read Astro components' frontmatter.
 const CODE = /\.(?:[cm]?[jt]sx?|astro)$/;
-const TEST = /\.(?:test|spec|story)\.[cm]?[jt]sx?$/;
-// CI runs the .github/scripts tests with `node --test`; vitest passes a failing node:test file.
-const NODE_TEST = /^\.github[/\\]scripts[/\\]/;
-export const splitTests = (tests: Iterable<string>) => {
-  const all = [...new Set([...tests].map((file) => file.replaceAll("\\", "/")))];
-  return {
-    vitestTests: all.filter((file) => !NODE_TEST.test(file)),
-    nodeTests: all.filter((file) => NODE_TEST.test(file)),
-  };
-};
+const TEST = TEST_FILE;
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // A flag wins over its environment variable; either must be a positive integer.
@@ -630,6 +621,8 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
           ...affectedDirs,
           ...code.filter((file) => !affectedDirs.some((dir) => file.startsWith(`${dir}/`))),
         ];
+  const filters = (names: ReadonlyArray<string>) => names.flatMap((name) => ["--filter", name]);
+  const typecheckWorkers = Math.min(concurrency, affected.length);
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
 
   const steps: Array<Step<never>> = [
@@ -659,8 +652,25 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),
     ),
     ...(runI18n ? [command("i18n", ["run", "i18n:check"])] : []),
-    ...(affected.includes("@t3tools/marketing")
-      ? [command("astro check", ["run", "--filter", "@t3tools/marketing", "typecheck"])]
+    // Jones keeps the verified Effect TSRS typecheck beside `check`; CI runs both. The affected
+    // packages' `typecheck` tasks include marketing's `astro check`.
+    ...(affected.length > 0
+      ? [
+          {
+            // The TSRS typecheck writes nothing another package reads, so dependency order
+            // only made dependents wait: --parallel cut a contracts change from 13 s to 9 s.
+            ...command(`typecheck (${affected.length} packages)`, [
+              "run",
+              "--cache",
+              "--parallel",
+              "--concurrency-limit",
+              String(typecheckWorkers),
+              ...filters(affected),
+              "typecheck",
+            ]),
+            weight: typecheckWorkers,
+          },
+        ]
       : []),
     // From the repo root, the root vite.config.ts hands each file to its package's config.
     ...(vitestTests.length > 0

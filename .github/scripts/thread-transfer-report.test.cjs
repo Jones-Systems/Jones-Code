@@ -491,6 +491,80 @@ test("renders wire transfer and client wire sections and handles jitter, regress
   assert.match(partialFailure, /Partial CI result.*missing thread transfer, wire benchmark/);
 });
 
+test("resolves a fallback PR with a redacted head repo and exact main baseline", async () => {
+  const outputs = {};
+  const listWorkflowRunArtifacts = () => {};
+  const listWorkflowRuns = async () => ({
+    data: { workflow_runs: [{ id: 1, head_sha: "base-sha" }] },
+  });
+  const listPullRequestsAssociatedWithCommit = () => {};
+  const github = {
+    paginate: async (method, input) => {
+      if (method === listPullRequestsAssociatedWithCommit) {
+        return [
+          {
+            number: 5350,
+            state: "open",
+            head: { sha: "head-sha", ref: "feature-branch", repo: null },
+          },
+        ];
+      }
+      if (method === listWorkflowRunArtifacts) {
+        return [
+          {
+            name: "thread-transfer-results",
+            expired: false,
+            runId: input.run_id,
+          },
+        ];
+      }
+      throw new Error("unexpected pagination call");
+    },
+    rest: {
+      actions: { listWorkflowRunArtifacts, listWorkflowRuns },
+      pulls: {
+        get: async () => ({
+          data: {
+            head: { sha: "head-sha" },
+            base: { sha: "base-sha", ref: "main" },
+          },
+        }),
+      },
+      repos: { listPullRequestsAssociatedWithCommit },
+    },
+  };
+  await resolve({
+    github,
+    context: {
+      repo: { owner: "pingdotgg", repo: "t3code" },
+      payload: {
+        workflow_run: {
+          id: 2,
+          event: "pull_request",
+          workflow_id: 3,
+          head_sha: "head-sha",
+          head_branch: "feature-branch",
+          head_repository: { full_name: "pingdotgg/t3code" },
+          conclusion: "success",
+          pull_requests: [],
+        },
+      },
+    },
+    core: {
+      info: () => {},
+      setOutput: (key, value) => {
+        outputs[key] = value;
+      },
+    },
+  });
+
+  assert.equal(outputs.publish, "true");
+  assert.equal(outputs.pull_number, "5350");
+  assert.equal(outputs.pr_artifact, "true");
+  assert.equal(outputs.baseline_run_id, "1");
+  assert.equal(outputs.baseline_matches_base, "true");
+});
+
 test("resolves wire and client wire artifacts without selecting unused server baselines on client-only runs", async () => {
   const outputs = {};
   const listWorkflowRunArtifacts = () => {};

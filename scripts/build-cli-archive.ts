@@ -83,6 +83,15 @@ export class CliArchiveLinuxArm64PageError extends Schema.TaggedError<CliArchive
   }
 }
 
+export class CliArchiveProductionSigningError extends Schema.TaggedError<CliArchiveProductionSigningError>()(
+  "CliArchiveProductionSigningError",
+  { contentDir: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Production signing failed for ${this.contentDir}.`;
+  }
+}
+
 export class CliArchiveCommandFailedError extends Schema.TaggedError<CliArchiveCommandFailedError>()(
   "CliArchiveCommandFailedError",
   { command: Schema.String, exitCode: Schema.Int },
@@ -686,6 +695,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   if (input.platform === "linux") {
     yield* bundleLinuxLibatomic({ repoRoot, contentDir, executablePath });
   }
+  // TEMPORARY one-time Node fix. Remove when fixed: https://github.com/nodejs/node/issues/67048
   if (input.platform === "linux" && input.arch === "arm64") {
     const bytes = yield* fs.readFile(executablePath);
     yield* Effect.try({
@@ -698,15 +708,17 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   }
   let productionSeal: CliPayloadSeal | undefined;
   if (production) {
-    productionSeal = yield* Effect.try(() =>
-      signProductionCli(
-        {
-          contentDir,
-          entitlements: path.join(repoRoot, "apps/server/resources/cli-entitlements.plist"),
-        },
-        process.env,
-      ),
-    );
+    productionSeal = yield* Effect.try({
+      try: () =>
+        signProductionCli(
+          {
+            contentDir,
+            entitlements: path.join(repoRoot, "apps/server/resources/cli-entitlements.plist"),
+          },
+          process.env,
+        ),
+      catch: (cause) => new CliArchiveProductionSigningError({ contentDir, cause }),
+    });
   } else if (input.platform === "mac") {
     yield* signMacArchiveContents({
       repoRoot,

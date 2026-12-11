@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off globalDate:off - CI runs this picker from a sparse checkout without installing dependencies.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch, effecttsgo/global-date -- CI runs this picker from a sparse checkout without installing dependencies.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeZlib from "node:zlib";
@@ -115,6 +115,7 @@ export type Selection =
     };
 
 /** A pinned source that cannot be used. The run must fail rather than switch weights. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Plain Node CLI error matched with instanceof; this module has no Effect failure channel.
 export class SelectionRefusal extends Error {
   constructor(message: string) {
     super(message);

@@ -3,7 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { createPackageWithOptions, extractFile } from "@electron/asar";
+import { createPackageWithOptions, extractFile, statFile } from "@electron/asar";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
@@ -895,7 +895,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           path.join(sourceDirectory, "package.json"),
           JSON.stringify({ version, ...metadata }),
         );
-        yield* Effect.tryPromise(() => createPackageWithOptions(sourceDirectory, packagedAsar, {}));
+        // A fixture packaging failure is a test defect, not a domain error.
+        yield* Effect.promise(() => createPackageWithOptions(sourceDirectory, packagedAsar, {}));
         const input = { packagedAsar, source, version };
         yield* verifyJonesPackagedMacResources(input);
         assert.deepStrictEqual(JSON.parse(extractFile(packagedAsar, "package.json").toString()), {

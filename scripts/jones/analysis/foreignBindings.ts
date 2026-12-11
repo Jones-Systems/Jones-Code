@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Read-only analyzer boundary; no application modules or processes execute.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only analyzer boundary; no application modules or processes execute.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

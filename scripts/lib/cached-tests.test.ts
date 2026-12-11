@@ -15,6 +15,22 @@ import {
 } from "./cached-tests.ts";
 
 describe("cachedTestTasks", () => {
+  it("passes the checkout scratch to cached tasks and keys their results on it", () => {
+    // Cached tasks run in a clean environment; an undeclared variable never reaches Vitest.
+    expect(cachedTestEnv).toContain("JONES_CHECKOUT_TEST_SCRATCH");
+    const tasks = cachedTestTasks(
+      JSON.stringify({
+        run: "r",
+        files: ["src/a.test.ts", "src/fresh.test.ts"],
+        groupSize: 1,
+        uncached: ["src/fresh.test.ts"],
+      }),
+    );
+    const cached = tasks[cachedTestTaskName(["src/a.test.ts"])]!.cache;
+    expect(cached === false ? [] : cached.env).toContain("JONES_CHECKOUT_TEST_SCRATCH");
+    expect(tasks[cachedTestTaskName(["src/fresh.test.ts"])]!.cache).toBe(false);
+  });
+
   it("reuses individual results across unrelated directories, invalidates filesystem inputs, and never caches failures", async () => {
     const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cached-tests-"));
     const root = NodePath.resolve(import.meta.dirname, "../..");
@@ -67,7 +83,7 @@ describe("cachedTestTasks", () => {
       );
       await NodeFSP.writeFile(
         NodePath.join(pkg, "vite.config.ts"),
-        'export default {test:{include:["*.test.ts"]}};',
+        `import {cachedTestInclude} from ${JSON.stringify(NodeURL.pathToFileURL(NodePath.join(root, "scripts/lib/cached-tests.ts")).href)}; export default {test:{include:(await cachedTestInclude()) ?? ["**/*.test.ts"]}};`,
       );
       await NodeFSP.symlink(
         NodePath.join(root, "node_modules/vite-plus"),
@@ -87,8 +103,8 @@ describe("cachedTestTasks", () => {
         NodePath.join(pkg, "b.test.ts"),
         'import {test,expect} from "vite-plus/test"; test("independent",()=>expect(1).toBe(1));',
       );
-      await NodeFSP.writeFile(NodePath.join(directory, "fixture.txt"), "hello");
-      await NodeFSP.mkdir(NodePath.join(directory, "other"));
+      await NodeFSP.writeFile(NodePath.join(pkg, "fixture.txt"), "hello");
+      await NodeFSP.mkdir(NodePath.join(pkg, "other"));
       expect(await run()).toBe(0);
       const report = NodePath.join(pkg, cachedTestReportPath(cachedTestTaskName([a])));
       const originalReport = await NodeFSP.readFile(report, "utf8");
@@ -96,10 +112,11 @@ describe("cachedTestTasks", () => {
       await NodeFSP.unlink(report);
       expect(await run()).toBe(0);
       expect(await summary()).toBe(2);
-      await NodeFSP.writeFile(NodePath.join(directory, "other/unrelated.ts"), "export {};");
+      expect(await NodeFSP.readFile(report, "utf8")).toBe(originalReport);
+      await NodeFSP.writeFile(NodePath.join(pkg, "other/unrelated.ts"), "export {};");
       expect(await run()).toBe(0);
       expect(await summary()).toBe(2);
-      expect(await run(["b.test.ts"])).toBe(0);
+      expect(await run([b])).toBe(0);
       expect(await summary()).toBe(1);
       expect(await run()).toBe(0);
       expect(await summary()).toBe(2);

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Build-only signing adapter; native credentials never enter application services.
+// oxlint-disable effecttsgo/node-builtin-import -- Build-only signing adapter; native credentials never enter application services.
 import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 
