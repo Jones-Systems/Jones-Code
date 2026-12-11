@@ -31,9 +31,9 @@ never saw those requests.
 
 ## Provenance
 
-Captured on 2026-12-11 from `main` at `c022065cf3` by the capture mode of
-`PeerWireFixtures.test.ts`, using the scenarios in
-`PeerWireScenarios.testkit.ts`:
+Captured on 2026-12-11 from `7d011fe6ba` (`main` at `a83f409c50` with the
+peer parameter-refusal fix) by the capture mode of `PeerWireFixtures.test.ts`,
+using the scenarios in `PeerWireScenarios.testkit.ts`:
 
 - The caller is the real `PeerMcpClient.layer` (`PeerMcpTransport`). It sends
   real HTTP through Effect's fetch client.
@@ -44,7 +44,10 @@ Captured on 2026-12-11 from `main` at `c022065cf3` by the capture mode of
   `ProjectToolkit`, the remote admission protocol toolkit and
   `ProviderUsageLimitsToolkit`.
 - Handlers are scripted. `delegate_task` keeps its real thread-only
-  declaration, so a linked caller meets the real refusal.
+  declaration, so a linked caller meets the real call-time refusal.
+
+The first capture, from `main` at `c022065cf3`, differed only in the outcome of
+`remote-admission-observe-ack` call 2.
 
 ## Sanitization
 
@@ -96,11 +99,15 @@ To add an exchange set, add its scenario and its name in `REQUIRED_FIXTURES`.
 
 - `delegate_task` never crosses a link. A delegation with
   `target.environmentId` is sent as `t3_thread_launch` with `delegatedFrom`.
-  A linked caller that calls `delegate_task` gets JSON-RPC `-32602`
-  `Tool 'delegate_task' not found`, because the tool is hidden from outside
-  clients for calls as well as for listing.
-- Arguments rejected by the receiver's schema come back as JSON-RPC `-32602`
-  `Invalid parameters for tool …`. The caller reports this as an unrecognized
-  RPC error with an uncertain outcome, and reports the link as failed, even
-  though the receiver answered and the handler never ran
-  (`remote-admission-observe-ack`, call 2).
+  `delegate_task` acts as its calling thread, which a linked caller does not
+  have. The receiver hides it from such callers for calls as well as for
+  listing, so a direct call gets JSON-RPC `-32602`
+  `Tool 'delegate_task' not found` before any handler runs. This is the
+  intended fail-closed boundary. The caller reports it as `invalid_request`
+  `Unknown tool: delegate_task` and keeps the link healthy.
+- Arguments rejected by the receiver's parameter schema come back as JSON-RPC
+  `-32602` `Invalid parameters for tool '<tool>': …`, also before any handler
+  runs. The caller reports this as `invalid_request` with the receiver's
+  message, and keeps the link healthy (`remote-admission-observe-ack`,
+  call 2). Any other untyped RPC error stays uncertain and marks the link
+  failed.

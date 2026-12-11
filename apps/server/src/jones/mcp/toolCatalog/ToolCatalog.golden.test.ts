@@ -4,11 +4,13 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { McpProviderSessions } from "@t3tools/provider-core/server/McpProviderSessions";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import { McpSchema, McpServer } from "effect/ai";
 
 import { AssetSigner } from "../../../assets/AssetSigner.ts";
@@ -22,6 +24,7 @@ import { GitManager } from "../../../git/GitManager.ts";
 import { GitWorkflowService } from "../../../git/GitWorkflowService.ts";
 import { IssueService } from "../../../issue/IssueService.ts";
 import * as McpHttpServer from "../../../mcp/McpHttpServer.ts";
+import * as McpInvocationContext from "../../../mcp/McpInvocationContext.ts";
 import { PreviewAutomationBroker } from "../../../mcp/PreviewAutomationBroker.ts";
 import * as ToolFailures from "../../../mcp/ToolFailures.ts";
 import { McpSignIn } from "../../../mcpApps/McpSignIn.ts";
@@ -360,6 +363,91 @@ describe.skipIf(writing)("MCP tool catalog golden", () => {
       expect(renderManifest(actual)).toBe(
         NodeFS.readFileSync(new URL(MANIFEST, directory), "utf8"),
       );
+    }).pipe(Effect.provide(layerCatalog)),
+  );
+});
+
+const outsideCaller = (linked: boolean): McpInvocationContext.McpInvocationScope => ({
+  environmentId: EnvironmentId.make("tool-catalog-environment"),
+  capabilities: new Set(["orchestration"]),
+  issuedAt: 0,
+  requestNamespace: "client:outside-session",
+  thread: undefined,
+  client: { sessionId: "outside-session", label: "Outside client", access: "full-access", linked },
+});
+const threadCaller: McpInvocationContext.McpInvocationScope = {
+  ...outsideCaller(false),
+  requestNamespace: "thread:thread-1",
+  thread: {
+    threadId: ThreadId.make("thread-1"),
+    providerSessionId: "provider-session-1",
+    providerInstanceId: ProviderInstanceId.make("codex"),
+  },
+  client: undefined,
+};
+const mcpClient = McpSchema.McpServerClient.of({
+  clientId: 1,
+  protocolVersion: "2025-06-18",
+  clientCapabilities: {},
+  clientInfo: { name: "tool-catalog-contract", version: "1" },
+  initializePayload: {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "tool-catalog-contract", version: "1" },
+  },
+  getClient: Effect.die("Calls here never reach a client RPC handle."),
+});
+const isInvalidParams = Schema.is(McpSchema.InvalidParams);
+
+/** One tools/call with no arguments, as `scope` would make it. */
+const callAs = (
+  server: McpServer.McpServer["Service"],
+  scope: McpInvocationContext.McpInvocationScope,
+  name: string,
+) =>
+  server
+    .callTool({ name, arguments: {} })
+    .pipe(
+      Effect.flip,
+      Effect.provideService(McpSchema.McpServerClient, mcpClient),
+      Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+    );
+
+/**
+ * A tool that acts as its calling thread is the boundary that keeps another environment's link,
+ * or any other outside client, from acting as a thread here. `/mcp` hides it from calls as well as
+ * from listing, so such a call fails closed before any handler, `delegate_task` included.
+ */
+describe.skipIf(writing)("thread-bound tools refuse outside callers", () => {
+  it.effect(
+    "answers an outside or linked caller's call as an unknown tool, before any handler",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const threadBound = server.tools
+          .filter(
+            ({ annotations }) =>
+              Context.getOrUndefined(annotations, McpSchema.EnabledWhen) ===
+              McpInvocationContext.hiddenFromOutsideClients,
+          )
+          .map(({ tool }) => tool.name);
+        expect(threadBound).toContain("delegate_task");
+        for (const linked of [false, true])
+          for (const name of threadBound) {
+            const error = yield* callAs(server, outsideCaller(linked), name);
+            expect(isInvalidParams(error), `${name} (linked: ${linked})`).toBe(true);
+            expect(error.message, `${name} (linked: ${linked})`).toBe(`Tool '${name}' not found`);
+          }
+      }).pipe(Effect.provide(layerCatalog)),
+  );
+
+  it.effect("dispatches the same delegate_task call from a thread, so the caller decides", () =>
+    Effect.gen(function* () {
+      const server = yield* McpServer.McpServer;
+      // A thread passes the gate. Its call goes on into this harness's unimplemented services,
+      // so the refusal above comes from who called, not from a missing tool.
+      const error = yield* callAs(server, threadCaller, "delegate_task");
+      expect(error.message).not.toBe("Tool 'delegate_task' not found");
     }).pipe(Effect.provide(layerCatalog)),
   );
 });
