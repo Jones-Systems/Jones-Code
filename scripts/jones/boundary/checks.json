@@ -3442,6 +3442,24 @@
       ]
     },
     {
+      "id": "jones-progress-tripwire",
+      "tests": [
+        "packages/contracts/src/jones/progressTripwire.test.ts",
+        "apps/server/src/jones/progressTripwire/evaluateTripwires.test.ts",
+        "apps/server/src/jones/progressTripwire/repeatedEffectGate.test.ts",
+        "apps/server/src/jones/progressTripwire/tripwireEpisodes.test.ts",
+        "apps/server/src/jones/progressTripwire/progressTripwire.simulations.test.ts",
+        "apps/server/src/jones/progressTripwire/progressTripwire.properties.test.ts"
+      ],
+      "commands": [
+        "vp test run packages/contracts/src/jones/progressTripwire.test.ts apps/server/src/jones/progressTripwire/evaluateTripwires.test.ts apps/server/src/jones/progressTripwire/repeatedEffectGate.test.ts apps/server/src/jones/progressTripwire/tripwireEpisodes.test.ts apps/server/src/jones/progressTripwire/progressTripwire.simulations.test.ts apps/server/src/jones/progressTripwire/progressTripwire.properties.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/contracts typecheck",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict",
+        "vp lint packages/contracts/src/jones/progressTripwire.ts packages/contracts/src/jones/progressTripwire.test.ts apps/server/src/jones/progressTripwire/evaluateTripwires.ts apps/server/src/jones/progressTripwire/evaluateTripwires.test.ts apps/server/src/jones/progressTripwire/repeatedEffectGate.ts apps/server/src/jones/progressTripwire/repeatedEffectGate.test.ts apps/server/src/jones/progressTripwire/tripwireEpisodes.ts apps/server/src/jones/progressTripwire/tripwireEpisodes.test.ts apps/server/src/jones/progressTripwire/progressTripwire.testkit.ts apps/server/src/jones/progressTripwire/progressTripwire.simulations.test.ts apps/server/src/jones/progressTripwire/progressTripwire.properties.test.ts"
+      ]
+    },
+    {
       "id": "jones-question-answer-field",
       "tests": [
         "apps/mobile/src/jones/questionAnswer/requestSelection.test.ts",

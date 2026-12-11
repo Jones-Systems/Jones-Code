@@ -159,3 +159,4 @@ export * from "./jones/attentionInbox.ts";
 export * from "./jones/attentionInboxRpc.ts";
 
 export * from "./jones/threadWait.ts";
+export * from "./jones/progressTripwire.ts";
