@@ -348,7 +348,9 @@ const mergeProviderModels = (
       return model;
     }
     const capabilities =
-      !hasModelCapabilities(model) && hasModelCapabilities(previousModel)
+      !hasModelCapabilities(model) &&
+      hasModelCapabilities(previousModel) &&
+      !hasAuthoritativeEmptyModelOptions(provider, model)
         ? previousModel.capabilities
         : retainSelectDefaults(model.capabilities, previousModel.capabilities);
     const retainDefault = preserveDefault && previousModel.isDefault === true;

@@ -2677,12 +2677,12 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         yield* Deferred.await(done).pipe(Effect.timeout("2 seconds"), Effect.ignore);
         if (state.active !== turn) return;
         if (turn.steers.size > 0 || goalHoldsTurn(state)) {
-          turn.heldEnd = terminal;
+          turn.heldEnd = { ...terminal, evidenceKind };
           return;
         }
         window = windowOf(turn.input.runtimePolicy.cwd, turn.input.modelSelection.model);
       }
-      const promptDropped = terminal.status === "interrupted" && turn.unsent;
+      const promptDropped = terminal.status !== "completed" && turn.unsent;
       state.active = undefined;
       for (const inboxID of turn.steers.keys()) state.strandedSteers.add(inboxID);
       for (const entry of pending.values()) {
@@ -2743,7 +2743,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         terminal.status,
         terminal.status === "failed" ? terminal.failure : undefined,
       );
-      yield* emitProviderTurn(turn, {
+      const finalizedTurn: OrchestrationV2ProviderTurn = {
         ...turn.providerTurn,
         status: terminal.status,
         completedAt,
@@ -2752,7 +2752,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         ...(lastStep === undefined
           ? {}
           : { tokenUsage: stepTokenUsage(lastStep, window, completedAt) }),
-      });
+      };
+      yield* emitProviderTurn(turn, finalizedTurn);
       // Subagent turns are runless; their calls own settlement.
       if (state.subagent !== undefined) {
         const call = state.subagent.call;

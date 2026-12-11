@@ -11,7 +11,6 @@ import {
   MCP_TOOL_EXPOSURE_HEADER,
   type McpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
-import * as Deferred from "effect/Deferred";
 import {
   boundActiveMcpCall,
   isReplyTo,

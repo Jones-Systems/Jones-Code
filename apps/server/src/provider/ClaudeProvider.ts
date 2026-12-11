@@ -250,6 +250,7 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
   readonly cwd: string | undefined;
   readonly managedMcpConfig: boolean;
   readonly spawnVia: LaunchedChild.Spawn | "launcher-thread" | undefined;
+  readonly autoRouting?: boolean;
   readonly settingsFile?: string | undefined;
 }): ClaudeQueryOptions {
   const { spawnVia } = input;
@@ -264,7 +265,10 @@ export function buildClaudeCapabilitiesProbeQueryOptions(input: {
     abortController: input.abortController,
     settingSources: input.autoRouting ? [] : [...CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES],
     // Keep settings for slash-command discovery, but disable hooks so health checks do not run SessionStart repeatedly.
-    settings: input.settingsFile ?? CLAUDE_CAPABILITIES_PROBE_SETTINGS,
+    settings: input.settingsFile ?? {
+      ...CLAUDE_CAPABILITIES_PROBE_SETTINGS,
+      ...(input.autoRouting ? { env: { CLAUDE_CODE_PLUGIN_DIRS: "" } } : {}),
+    },
     allowedTools: [],
     ...(input.autoRouting ? { tools: [], plugins: [] } : {}),
     // Exclude filesystem MCP servers; omit strict mode when managed-mcp.json already excludes them and forbids the flag.
@@ -498,6 +502,24 @@ class ClaudeCapabilitiesProbeSdkError extends Schema.TaggedError<ClaudeCapabilit
   }
 }
 
+export const readClaudeQueryUsage = Effect.fn("ClaudeProvider.readClaudeQueryUsage")(function* (
+  query: Pick<ClaudeQuery, "usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET">,
+) {
+  // get_usage is a control request. Skip the transcript scan and cap the wait
+  // separately from startup, including when an older CLI rejects the control.
+  const usage = yield* Effect.tryPromise({
+    try: () =>
+      query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+    catch: (cause) => new ClaudeCapabilitiesProbeSdkError({ operation: "usage", cause }),
+  }).pipe(
+    Effect.timeout(DEFAULT_TIMEOUT_MS),
+    Effect.orElseSucceed(() => undefined),
+  );
+  return usage
+    ? { rate_limits_available: usage.rate_limits_available, rate_limits: usage.rate_limits }
+    : undefined;
+});
+
 const CLAUDE_LAUNCH_ARG_AUTH_ENV = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
@@ -554,26 +576,34 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
 ) {
   const includeUsage = includeStatus !== false;
   const includeSettings = includeStatus === true;
-  // @effect-diagnostics-next-line abortControllerInEffect:off - SDK accepts a controller and its gateway grace can outlive this probe.
+  // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- SDK accepts a controller and its gateway grace can outlive this probe.
   const abort = new AbortController();
   const abortProbe = Effect.sync(() => {
     if (!abort.signal.aborted) abort.abort();
   });
   return yield* Effect.gen(function* () {
     const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, environment);
+    const managedMcpConfig = yield* hasClaudeManagedMcpConfig();
+    if (autoRouting && managedMcpConfig) {
+      return yield* new ClaudeCapabilitiesProbeSdkError({
+        operation: "managedMcp",
+        cause: "Managed MCP cannot be suppressed by this probe.",
+      });
+    }
     const launchAuthEnv = yield* readClaudeLaunchArgAuthEnv(claudeSettings);
     const executablePath = yield* resolveClaudeSdkExecutablePath(
       claudeSettings.binaryPath,
       claudeEnvironment,
     );
     // Workspace and usage-only probes discard models; the machine probe refreshes the shared cache.
-    const graceMs = includeSettings
-      ? claudeGatewayDiscoveryGraceMs({
-          ...claudeEnvironment,
-          ...(yield* readClaudeSettingsEnv(claudeSettings, cwd, claudeEnvironment)),
-          ...launchAuthEnv,
-        })
-      : 0;
+    const graceMs =
+      includeSettings && !autoRouting
+        ? claudeGatewayDiscoveryGraceMs({
+            ...claudeEnvironment,
+            ...(yield* readClaudeSettingsEnv(claudeSettings, cwd, claudeEnvironment)),
+            ...launchAuthEnv,
+          })
+        : 0;
     // A private file keeps launch credentials off argv and at --settings precedence, as in chat.
     let settingsFile: string | undefined;
     if (Object.keys(launchAuthEnv).length > 0) {
@@ -587,7 +617,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
         settingsFile,
         yield* encodeClaudeProbeSettingsFile({
           ...CLAUDE_CAPABILITIES_PROBE_SETTINGS,
-          env: launchAuthEnv,
+          env: autoRouting ? { ...launchAuthEnv, CLAUDE_CODE_PLUGIN_DIRS: "" } : launchAuthEnv,
         }),
         { mode: 0o600 },
       );
@@ -613,6 +643,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
             cwd,
             managedMcpConfig,
             spawnVia,
+            autoRouting,
             settingsFile,
           }),
         });
@@ -643,27 +674,27 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
           ],
           { concurrency: "unbounded" },
         );
-        const usage =
-          usageResult && Result.isSuccess(usageResult)
-            ? {
-                rate_limits_available: usageResult.success.rate_limits_available,
-                rate_limits: usageResult.success.rate_limits,
-              }
-            : undefined;
+        if (autoRouting && (!settingsResult || Result.isFailure(settingsResult))) {
+          return yield* new ClaudeCapabilitiesProbeSdkError({
+            operation: "settings",
+            cause: "Effective settings were unavailable from the strict probe.",
+          });
+        }
         const settings =
           settingsResult && Result.isSuccess(settingsResult) ? settingsResult.success : undefined;
         const effortCapSources = parseClaudeEffortCapSources(settings);
+        const settingsForRouting = autoRouting
+          ? decodeRoutingProbeSettings(settings).pipe(
+              Option.map(({ effective, sources }) => [
+                effective,
+                ...(sources ?? []).map((source) => source.settings),
+              ]),
+              Option.getOrUndefined,
+            )
+          : undefined;
         // Without the CLI's merged settings, the launch endpoint still outranks user files and env.
         const settingsBaseUrl = settings ? claudeEffectiveBaseUrl(settings) : launchBaseUrl;
-        const account = init.account as
-          | {
-              readonly email?: string;
-              readonly subscriptionType?: string;
-              readonly tokenSource?: string;
-              readonly apiKeySource?: string;
-              readonly apiProvider?: string;
-            }
-          | undefined;
+        const account = init.account;
         return {
           email: account?.email,
           organization: account?.organization,
@@ -675,6 +706,7 @@ const probeClaudeCapabilities = Effect.fn("ClaudeProvider.probeCapabilities")(fu
           ...(init.models?.length ? { models: init.models } : {}),
           ...(usage ? { usage, usageCheckedAt } : {}),
           ...(effortCapSources ? { effortCapSources } : {}),
+          ...(settingsForRouting ? { settingsForRouting } : {}),
           ...(settingsBaseUrl === undefined ? {} : { settingsBaseUrl }),
         } satisfies ClaudeCapabilitiesProbe;
       }).pipe(

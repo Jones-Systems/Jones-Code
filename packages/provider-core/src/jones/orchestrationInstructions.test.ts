@@ -23,7 +23,12 @@ it("composes the Jones instruction owner with compatible upstream routing", () =
   assert.equal(T3_CODE_BROWSER_TOOL_INSTRUCTIONS, JONES_CODE_BROWSER_TOOL_INSTRUCTIONS);
   const injected = t3AcpPromptWithInstructions({
     prompt: "Inspect the linked checkout.",
-    state: { interactionMode: "default", hasT3Mcp: true, hasDeviceTools: false },
+    state: {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: true,
+    },
   });
   for (const text of [
     "Ordinary coding tasks need no T3 tools",
@@ -150,7 +155,12 @@ it("carries handoff provenance and requires receiver acceptance before taking ow
 it("retains Jones identity and whole upstream-sized instruction segments", () => {
   const injected = t3AcpPromptWithInstructions({
     prompt: "Inspect the repository.",
-    state: { interactionMode: "default", hasT3Mcp: true, hasDeviceTools: false },
+    state: {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: true,
+    },
   });
   assert.include(injected, "Jones Code interaction mode: Default");
   assert.include(injected, "Jones Code collaborative browser");
@@ -165,6 +175,7 @@ it("reinjects ACP guidance only when mode or tool availability changes", () => {
     interactionMode: "default",
     hasT3Mcp: true,
     hasDeviceTools: false,
+    hasBrowserTools: true,
   } as const;
 
   assert.equal(
@@ -181,7 +192,12 @@ it("reinjects ACP guidance only when mode or tool availability changes", () => {
   );
   const withoutMcp = t3AcpPromptWithInstructions({
     prompt,
-    state: { interactionMode: "default", hasT3Mcp: false, hasDeviceTools: false },
+    state: {
+      interactionMode: "default",
+      hasT3Mcp: false,
+      hasDeviceTools: false,
+      hasBrowserTools: true,
+    },
   });
   assert.include(withoutMcp, "Jones Code interaction mode: Default");
   assert.notInclude(withoutMcp, "Jones Code collaborative browser");

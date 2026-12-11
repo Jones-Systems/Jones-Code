@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The probe creates a synchronous opaque observation ID without changing its service requirements.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The probe creates a synchronous opaque observation ID without changing its service requirements.
 import * as NodeCrypto from "node:crypto";
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import { pipe } from "effect/Function";
@@ -880,6 +880,7 @@ const probeCodexAppServerProvider = Effect.fn("probeCodexAppServerProvider")(fun
   readonly cwd: string;
   readonly environment?: NodeJS.ProcessEnv;
   readonly skipNativeUsage?: boolean;
+  readonly routingCwd?: string;
   readonly startupWorkScope: Scope.Scope;
 }) {
   const spawnedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
@@ -1040,15 +1041,20 @@ export const probeCodexAutoRouting = Effect.fn("probeCodexAutoRouting")(function
     CODEX_AUTH_PROBE_TIMEOUT_MS,
     resolveProviderProbeTimeoutMs("codex", CODEX_AUTH_PROBE_TIMEOUT_MS, environment),
   );
-  const result = yield* probeCodexAppServerProvider({
-    probeTimeoutMs,
-    binaryPath: settings.binaryPath,
-    homePath: input.homeLayout?.effectiveHomePath ?? settings.homePath,
-    launchArgs,
-    trailingArgs,
-    cwd: process.cwd(),
-    routingCwd: cwd,
-    environment: providerProbeEnvironment(environment),
+  const result = yield* Effect.gen(function* () {
+    // A routed workspace probe stops Codex with its own scope instead of awaiting startup work.
+    const startupWorkScope = yield* Scope.Scope;
+    return yield* probeCodexAppServerProvider({
+      probeTimeoutMs,
+      binaryPath: settings.binaryPath,
+      homePath: input.homeLayout?.effectiveHomePath ?? settings.homePath,
+      launchArgs,
+      trailingArgs,
+      cwd: process.cwd(),
+      routingCwd: cwd,
+      environment: providerProbeEnvironment(environment),
+      startupWorkScope,
+    });
   }).pipe(
     Effect.timeoutOption(probeTimeoutMs),
     Effect.scoped,

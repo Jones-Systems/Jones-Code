@@ -1333,10 +1333,11 @@ const withConfiguredNpmVersionLookup = Effect.fn("withConfiguredNpmVersionLookup
   if (!packageName || capabilities.latestVersion !== undefined) {
     return capabilities;
   }
-  const env = {
-    ...stripAppImageRuntimeEnv(yield* HostProcess.Environment),
-    ...capabilities.update?.env,
-  };
+  const hostEnv = stripAppImageRuntimeEnv(yield* HostProcess.Environment);
+  const configuredEnv = { ...hostEnv, ...capabilities.update?.env };
+  // Native binaries may be selected by absolute path with an empty PATH. The
+  // registry helper still belongs to this server's package-manager environment.
+  const env = { ...configuredEnv, PATH: configuredEnv.PATH || hostEnv.PATH };
   const npmPath = yield* resolveCommandPath("npm", { env });
   if (!npmPath) return capabilities;
   const services = yield* Effect.context<ProviderMaintenanceResolverServices>();

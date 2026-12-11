@@ -72,6 +72,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         models: [],
         setup,
         runtimePaths,
+        supportsRemoteRequestEvaluation: true,
         slashCommands: draft.slashCommands.filter((command) => command.name !== "feedback"),
       }),
     ),
@@ -340,6 +341,8 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     snapshot,
     orchestrationAdapter,
     textGeneration,
+    generatePromptOnlyText: (value) =>
+      protect("generatePromptOnlyText", toolFree.generatePromptOnlyText(value)),
     investigatesCheckout: true,
     auth: runtime.auth.controller,
     snapshotForCwd: (cwd: string) =>

@@ -53,7 +53,7 @@ const host = ProviderHost.ProviderHost.of({
 const layer = Layer.mergeAll(
   NodeServices.layer,
   NodeCrypto.layer,
-  IdAllocator.layer,
+  IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
   McpProviderSessions.layer,
   Layer.succeed(ProviderHost.ProviderHost, host),
 );
@@ -122,6 +122,7 @@ describe("ACP adapter origin composition", () => {
                       callbacks[ordinal - 1] = handler;
                     }),
                   initialize: () => Effect.succeed(startResult.initializeResult),
+                  newSession: unused,
                   start: () =>
                     ordinal === 2 && failCandidate
                       ? Effect.fail(
