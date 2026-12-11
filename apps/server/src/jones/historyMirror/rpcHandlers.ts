@@ -6,6 +6,7 @@ import {
   type SetHistoryMirrorSubscriptionInput,
 } from "@t3tools/contracts/jones/historyMirror";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -13,6 +14,17 @@ import { makeHistoryMirrorControl } from "./controlStore.ts";
 import { HistoryMirror } from "./HistoryMirror.ts";
 
 const unavailable = () => new HistoryMirrorError({ reason: "unavailable" });
+
+/**
+ * The server's mirror, read where the /ws route layer is built, for each socket's RPC layer.
+ * Socket handlers run in the HTTP server's context, which lacks services provided only to route
+ * layers, so the per-socket `serviceOption` below would otherwise always find none.
+ */
+export const historyMirrorSocketLayer = Effect.serviceOption(HistoryMirror).pipe(
+  Effect.map((mirror) =>
+    Option.isSome(mirror) ? Layer.succeed(HistoryMirror, mirror.value) : Layer.empty,
+  ),
+);
 
 // Reduced server fixtures can use the same RPC group without the history mirror layer.
 export const historyMirrorRpcHandlers = Effect.gen(function* () {
