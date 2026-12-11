@@ -190,6 +190,25 @@ const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({
     "The linked environment has Linked environments turned off. Turn it on in its Settings → Labs.",
 });
 
+/** JSON-RPC invalid params: how Effect's MCP server refuses a tools/call before any handler. */
+const INVALID_PARAMS = -32602;
+
+/**
+ * The peer's words for a call Effect's MCP server refused before any handler ran: a tool it
+ * does not offer this caller, or arguments its parameter schema rejected. Any other untyped
+ * RPC error, including other `-32602` text a handler can raise, stays uncertain.
+ */
+const refusedBeforeDispatch = (
+  error: { readonly code: number; readonly message: string },
+  tool: string,
+) => {
+  if (error.code !== INVALID_PARAMS) return undefined;
+  if (error.message === `Tool '${tool}' not found`) return `Unknown tool: ${tool}`;
+  return error.message.startsWith(`Invalid parameters for tool '${tool}': `)
+    ? error.message
+    : undefined;
+};
+
 /** Decodes the one JSON-RPC response for `id`; exported for its property tests. */
 export const readEnvelope = Effect.fn("PeerMcpTransport.readEnvelope")(function* (
   response: { readonly headers: Readonly<Record<string, string>>; readonly text: string },
@@ -243,13 +262,12 @@ export const readEnvelope = Effect.fn("PeerMcpTransport.readEnvelope")(function*
   }
   if (envelope.error !== undefined) {
     const refused = decodeFailure(envelope.error.data);
-    if (
-      refused._tag === "None" &&
-      tool !== undefined &&
-      envelope.error.code === -32602 &&
-      envelope.error.message === `Tool '${tool}' not found`
-    ) {
-      return yield* peerRefusal({ code: "invalid_request", message: `Unknown tool: ${tool}` });
+    const notDispatched =
+      refused._tag === "None" && tool !== undefined
+        ? refusedBeforeDispatch(envelope.error, tool)
+        : undefined;
+    if (notDispatched !== undefined) {
+      return yield* peerRefusal({ code: "invalid_request", message: notDispatched });
     }
     return yield* refused._tag === "Some"
       ? peerRefusal(refused.value)
