@@ -1,11 +1,10 @@
-import * as OpenCodeCreationPolicy from "./jones/OpenCodeCreationPolicy.ts";
-import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Exercise HTTP authentication with the real SDK.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Exercise HTTP authentication with the real SDK.
 import * as NodeHttp from "node:http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
 import { assert, describe, it } from "@effect/vitest";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import type { OpencodeClient, ToolPart } from "@opencode-ai/sdk/v2";
 import { toolOutputImages } from "@t3tools/shared/toolOutput";
@@ -115,6 +114,10 @@ function asyncEventStream() {
 }
 
 const OPENCODE_TEST_SETTINGS = Schema.decodeSync(OpenCodeSettings)({});
+
+const layerSession = Layer.merge(IdAllocator.layer, McpProviderSessions.layer).pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 function runtimePolicy(
   runtimeMode: ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"],
@@ -555,7 +558,7 @@ describe("OpenCodeAdapterV2", () => {
         assert.equal(Object.hasOwn(payload, "variant"), false);
       }
       if (kind === "unset") assert.equal(inventoryCalls, 0);
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect.each([
@@ -600,7 +603,28 @@ describe("OpenCodeAdapterV2", () => {
       const terminal = events.findLast((event) => event.type === "turn.terminal");
       assert.strictEqual(session?.providerSession.lastError, sample.expected);
       assert.strictEqual(terminal?.failure?.message, sample.expected);
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("keeps the first line's indentation of a multi-line prompt", () =>
+    Effect.gen(function* () {
+      const fragment = '    if ready:\n        print("go")';
+      const sent: unknown[] = [];
+      const harness = yield* makeOpenCodeRuntimeHarness("prompt-indentation", "root", {
+        event: { subscribe: async () => ({ stream: asyncEventStream().stream }) },
+        session: {
+          create: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+          promptAsync: async (input: { parts: unknown }) => {
+            sent.push(input.parts);
+            return { data: true };
+          },
+          abort: async () => ({ data: true }),
+          children: async () => ({ data: [] }),
+        },
+      });
+      yield* harness.startTurn(`\n${fragment}\n`);
+      assert.deepEqual(sent, [[{ type: "text", text: fragment }]]);
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("classifies APIError 429 as a usage limit", () =>
@@ -642,7 +666,7 @@ describe("OpenCodeAdapterV2", () => {
       );
       assert.equal(terminal?.status, "failed");
       assert.equal(terminal?.failure?.class, "usage_limit");
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("applies a changed runtime policy to the session on resume and turn start", () =>
@@ -696,7 +720,7 @@ describe("OpenCodeAdapterV2", () => {
       assert.deepStrictEqual(updates.slice(1), [
         { sessionID: "root", permission: openCodePermissionRules(fullAccess) },
       ]);
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("prompts a session bound to the thread's cwd after a worktree handoff", () =>
@@ -756,7 +780,7 @@ describe("OpenCodeAdapterV2", () => {
 
       assert.equal(prompted.length, 1);
       assert.equal(directories.get(prompted[0]!), harness.policy.cwd);
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("resumes a child written before the marker within a raised policy", () =>
@@ -844,7 +868,7 @@ describe("OpenCodeAdapterV2", () => {
       });
       assert.equal(permissionAction(nativePermissions.get(child)!, "bash"), "ask");
       assert.equal(permissionAction(nativePermissions.get(child)!, "task"), "deny");
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("applies a changed runtime policy to existing subagent sessions", () =>
@@ -956,7 +980,7 @@ describe("OpenCodeAdapterV2", () => {
       assert.equal(permissionAction(nativePermissions.get(child)!, "bash"), "ask");
       assert.equal(permissionAction(nativePermissions.get(child)!, "task"), "deny");
       assert.equal(skillAction(nativePermissions.get(child)!, "grill-me"), "deny");
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("adds the user's MCP servers only to an OpenCode server T3 started", () =>
@@ -994,7 +1018,7 @@ describe("OpenCodeAdapterV2", () => {
       assert.deepEqual(yield* register("user-mcp-owned", true), ["t3-code", "reports"]);
       // Another thread in the same directory would reach a server added to a shared one.
       assert.deepEqual(yield* register("user-mcp-external", false), []);
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect.each(["completed", "failed", "unavailable"] as const)(
@@ -1142,7 +1166,7 @@ describe("OpenCodeAdapterV2", () => {
           assert.equal(completed?.providerTurn.tokenUsage?.usedTokens, 22);
           assert.equal(completed?.providerTurn.tokenUsage?.maxTokens, 200_000);
         }
-      }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+      }).pipe(Effect.provide(layerSession)),
   );
 
   // OpenCode 1.18.18 reports a context overflow as session.error, then auto-compacts and continues.
@@ -1245,7 +1269,7 @@ describe("OpenCodeAdapterV2", () => {
             event.turnItem.text === "Post-compaction step",
         ),
       );
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("preserves native multi-select and custom-answer flags through a live reply", () =>
@@ -1320,7 +1344,7 @@ describe("OpenCodeAdapterV2", () => {
         answers: { "question-0-drinks": ["Tea", "Water"] },
       });
       assert.deepInclude(delivered, { answers: [["Tea", "Water"]] });
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect(
@@ -1569,7 +1593,7 @@ describe("OpenCodeAdapterV2", () => {
         const assistant = items.filter((item) => item.type === "assistant_message");
         assert.equal(assistant.at(-1)?.text, "Tool results received");
         assert.equal(assistant.at(-1)?.status, "completed");
-      }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+      }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect.each([
@@ -2737,7 +2761,7 @@ describe("OpenCodeAdapterV2", () => {
         );
         const dispatched = yield* offer.dispatchIfCurrent(Effect.succeed("run"));
         assert.isTrue(Option.isNone(dispatched), "an ended or taken wake must not start a run");
-      }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+      }).pipe(Effect.provide(layerSession)),
   );
 
   // OpenCode 1.18.32 background tasks complete at launch; children stay busy after root settlement.
@@ -2900,7 +2924,7 @@ describe("OpenCodeAdapterV2", () => {
         ),
         ["subagent running", "subagent running", "root turn completed", `subagent ${outcome}`],
       );
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   // After a restart the adapter no longer holds the child, so its earlier turns come from OpenCode.
@@ -3017,10 +3041,7 @@ describe("OpenCodeAdapterV2", () => {
         turns.map((turn) => turn.ordinal),
         restarted ? [2] : [1, 2],
       );
-    }).pipe(
-      Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer)),
-      Effect.scoped,
-    ),
+    }).pipe(Effect.provide(layerSession), Effect.scoped),
   );
 
   it.effect("projects OpenCode read output and search titles from native tool calls", () =>
@@ -3147,7 +3168,7 @@ describe("OpenCodeAdapterV2", () => {
       );
       assert.ok(emptyWebSearch?.type === "web_search");
       assert.equal(emptyWebSearch.results, undefined);
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("presents OpenCode MCP calls without treating remote tools as local edits", () =>
@@ -3315,7 +3336,7 @@ describe("OpenCodeAdapterV2", () => {
       assert.equal(items[3]?.toolName, "ambiguous_server_edit_document");
       assert.isUndefined(items[3]?.toolSource);
       assert.equal(statusReads, 1);
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("admits a native command on its user receipt before generation completes", () =>
@@ -3400,7 +3421,7 @@ describe("OpenCodeAdapterV2", () => {
       yield* Fiber.join(start);
       assert.equal(promptCalls, 0);
       release.resolve();
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("keeps an admitted native command running when its HTTP request times out", () =>
@@ -3477,7 +3498,7 @@ describe("OpenCodeAdapterV2", () => {
         "completed",
         "a command admitted by its user receipt must not fail when its HTTP request times out",
       );
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("compacts with the native summarize API and emits a completed compaction", () =>
@@ -3532,7 +3553,7 @@ describe("OpenCodeAdapterV2", () => {
       assert.isTrue(
         events.some((event) => event.type === "turn.terminal" && event.status === "completed"),
       );
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("ends a turn on the provider thread it started on", () =>
@@ -3569,7 +3590,7 @@ describe("OpenCodeAdapterV2", () => {
         Stream.runHead,
       );
       assert.equal(Option.getOrUndefined(terminal)?.providerThreadId, forkedRow.id);
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("does not restore messages beyond OpenCode's persisted revert boundary", () =>
@@ -3654,7 +3675,7 @@ describe("OpenCodeAdapterV2", () => {
         ["user-kept", "assistant-kept"],
       );
       assert.equal(snapshot.providerThread.nativeConversationHeadRef?.nativeId, "user-kept");
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("steers with the turn's agent, reasoning variant and system instructions", () =>
@@ -3705,7 +3726,7 @@ describe("OpenCodeAdapterV2", () => {
         { agent: steer?.agent, variant: steer?.variant, system: steer?.system },
         { agent: start?.agent, variant: start?.variant, system: start?.system },
       );
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("keeps a newly admitted prompt alive across stale idle and delayed busy evidence", () =>
@@ -4024,7 +4045,7 @@ describe("OpenCodeAdapterV2", () => {
       );
       const interrupted = yield* tracked.awaitLatestTurn((turn) => turn.completedAt !== null);
       assert.equal(interrupted.status, "interrupted");
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect.each([
@@ -4153,10 +4174,7 @@ describe("OpenCodeAdapterV2", () => {
 
       const settled = yield* harness.awaitLatestTurn((turn) => turn.completedAt !== null);
       assert.equal(settled.status, "completed");
-    }).pipe(
-      Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer)),
-      Effect.scoped,
-    ),
+    }).pipe(Effect.provide(layerSession), Effect.scoped),
   );
 
   it.effect.each(["preparing", "submitted"])("stops a pending prompt (%s)", (stage) =>
@@ -4345,7 +4363,7 @@ describe("OpenCodeAdapterV2", () => {
             (event.type === "provider_session.updated" && event.providerSession.status === "error"),
         ),
       );
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect.each(["text", "reasoning"] as const)(
@@ -4373,91 +4391,24 @@ describe("OpenCodeAdapterV2", () => {
               promptAsync: async () => ({ data: true }),
             },
           },
-        );
-        const events = yield* harness.runtime.events.pipe(Stream.runCollect, Effect.forkScoped);
-        yield* harness.startTurn();
-        yield* Effect.promise(() =>
-          nativeEvents.push({
-            type: "message.part.updated",
-            properties: {
-              part: {
-                id: "part-buffered-exit",
-                sessionID: nativeSessionId,
-                messageID: "message-buffered-exit",
-                type: kind,
-                text: "Answer preserved",
-                time: { start: DateTime.toEpochMillis(harness.now) },
-              },
-            },
-          }),
-        );
-        yield* Effect.promise(() =>
-          nativeEvents.push({
-            type: "message.part.delta",
-            properties: {
-              sessionID: nativeSessionId,
-              messageID: "message-buffered-exit",
-              partID: "part-buffered-exit",
-              field: "text",
-              delta: " across provider exit.",
-            },
-          }),
-        );
-        nativeEvents.close();
-        const received = Array.from(yield* Fiber.join(events));
-        const itemType = kind === "text" ? "assistant_message" : "reasoning";
-        const items = received.flatMap((event) =>
-          event.type === "turn_item.updated" && event.turnItem.type === itemType
-            ? [event.turnItem]
-            : [],
-        );
-        const first = items[0]!;
-        const last = items.at(-1)!;
-        assert.equal(first.status, "running");
-        assert.equal(last.status, "completed");
-        if (last.type !== "assistant_message" && last.type !== "reasoning") {
-          return assert.fail("Expected buffered text or reasoning item");
-        }
-        assert.equal(last.text, "Answer preserved across provider exit.");
-        assert.isFalse(last.streaming);
-        assert.equal(last.id, first.id);
-        assert.equal(last.providerTurnId, first.providerTurnId);
-        assert.equal(last.runId, harness.runId);
-        assert.lengthOf(
-          items.filter((item) => item.status === "completed"),
-          1,
-        );
-        const completionIndex = received.findIndex(
-          (event) => event.type === "turn_item.updated" && event.turnItem === last,
-        );
-        const terminalIndex = received.findIndex((event) => event.type === "turn.terminal");
-        assert.isTrue(completionIndex < terminalIndex);
-        const terminal = received[terminalIndex];
-        assert.equal(terminal?.type === "turn.terminal" ? terminal.status : undefined, "failed");
-        assert.equal(
-          terminal?.type === "turn.terminal" ? terminal.evidenceKind : undefined,
-          "local_failure",
-        );
-        if (terminal?.type === "turn.terminal") {
-          assert.equal(terminal.providerTurn?.id, last.providerTurnId);
-          assert.equal(terminal.providerTurn?.status, "failed");
-          assert.isNotNull(terminal.providerTurn?.completedAt);
-        }
-        if (kind === "text") {
-          const message = received.findLast((event) => event.type === "message.updated");
-          assert.equal(
-            message?.type === "message.updated" ? message.message.text : undefined,
-            last.text,
-          );
-          assert.equal(
-            message?.type === "message.updated" ? message.message.streaming : undefined,
-            false,
-          );
-        }
-      }).pipe(
-        Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer)),
-        Effect.scoped,
-      ),
+        },
+        mcp: { add: async () => ({ data: true }) },
+      });
+      yield* harness.startTurn();
+      const turn = yield* harness.awaitLatestTurn();
+      const interrupt = yield* harness.runtime
+        .interruptTurn({ providerThread: harness.providerThread, providerTurnId: turn.id })
+        .pipe(Effect.flip, Effect.forkScoped);
+      yield* Effect.promise(() => abortCalled.promise);
+      yield* TestClock.adjust("10 seconds");
+
+      const error = yield* Fiber.join(interrupt);
+      assert.strictEqual(error._tag, "ProviderAdapterInterruptTimeoutError");
+      assert.deepInclude(error, {
+        providerThreadId: harness.providerThread.id,
+        providerTurnId: turn.id,
+      });
+    }).pipe(Effect.provide(layerSession), Effect.scoped),
   );
 
   it.effect("fails an active turn when the OpenCode event stream ends cleanly", () =>
@@ -4497,7 +4448,7 @@ describe("OpenCodeAdapterV2", () => {
       assert.equal(terminal?.failure?.class, "transport_error");
       assert.equal(terminal?.threadDisposition, "broken");
       assert.equal((yield* Effect.exit(harness.startTurn()))._tag, "Failure");
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it("releases admission when an assistant completes under a provider-assigned message id", () => {
@@ -4551,7 +4502,7 @@ describe("OpenCodeAdapterV2", () => {
       assert.include(serialized, '"protocol":"opencode-sdk.sse"');
       assert.include(serialized, '"method":"session.prompt"');
       assert.include(serialized, '"fieldCount":2');
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
   );
 
   it.effect("adopts the handed-over provider thread identity on session create", () =>
@@ -4649,11 +4600,8 @@ describe("OpenCodeAdapterV2", () => {
     }).pipe(
       Effect.scoped,
       Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
+        Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, TestProviderHost.layer()).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
       ),
     ),
@@ -4946,7 +4894,7 @@ it.effect.each([false, true])(
         assert.equal(result.messages.length, 0);
         assert.deepEqual(calls, ["fork", "permissions"]);
       }
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(Effect.provide(layerSession)),
 );
 
 it.live.each([true, false])("opens an authenticated OpenCode session (external=%s)", (external) =>
@@ -5060,12 +5008,11 @@ it.live.each([true, false])("opens an authenticated OpenCode session (external=%
     assert.equal(managedStarts, external ? 0 : 1);
   }).pipe(
     Effect.scoped,
-    Effect.provide([
-      NodeServices.layer,
-      TestProviderHost.layer().pipe(Layer.provide(NodeServices.layer)),
-      IdAllocator.layer,
-      McpProviderSessions.layer,
-    ]),
+    Effect.provide(
+      Layer.mergeAll(TestProviderHost.layer(), IdAllocator.layer, McpProviderSessions.layer).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
   ),
 );
 it.effect(

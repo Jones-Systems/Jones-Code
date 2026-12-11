@@ -17,8 +17,9 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./cloud/serviceProtocol.ts";
 import * as ServerConfig from "./config.ts";
-import { resolveServerParallelismProfile } from "./jones/serverParallelism/config.ts";
+import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as Keybindings from "./keybindings.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -48,46 +49,103 @@ import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 it.effect("parks automatic pull until activation without delaying command readiness", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const activation = yield* Deferred.make<void>();
-      const prepared = yield* Deferred.make<void>();
-      const commitTrial = yield* Deferred.make<void>();
-      const statusCalled = yield* Deferred.make<string>();
-      const statusInterrupted = yield* Deferred.make<void>();
-      const cwd = "/auto-pull-project";
-      const updatedAt = "2026-01-01T00:00:00.000Z";
-      const snapshot = {
-        projects: [
-          {
-            id: ProjectId.make("auto-pull-project"),
-            title: "Auto pull project",
-            workspaceRoot: cwd,
-            repositoryIdentity: null,
-            defaultModelSelection: null,
-            scripts: [],
-            createdAt: updatedAt,
-            updatedAt,
-            deletedAt: null,
-          },
-        ],
-        updatedAt,
-      };
-      const recovery = {
-        terminalizedRuns: 0,
-        stoppedSessions: 0,
-        closedRequests: 0,
-        retiredEffects: 0,
-        requeuedEffects: 0,
-      };
-      const importSummary = { importedThreadCount: 0, importedMessageCount: 0 };
-      const sql = yield* SqlClient.SqlClient;
-      const dependencies: Layer.Layer<
-        Layer.Services<ReturnType<typeof ServerRuntimeStartup.layerWithOptions>>
-      > = Layer.mergeAll(
-        Layer.mock(ThreadMetadataReads.ThreadMetadataReads)({
-          count: Effect.succeed(0),
-          list: () => Effect.succeed({ snapshotSequence: 0, threads: [] }),
+  Effect.gen(function* () {
+    const activation = yield* Deferred.make<void>();
+    const prepared = yield* Deferred.make<void>();
+    const commitTrial = yield* Deferred.make<void>();
+    const statusCalled = yield* Deferred.make<string>();
+    const statusInterrupted = yield* Deferred.make<void>();
+    const cwd = "/auto-pull-project";
+    const updatedAt = "2026-01-01T00:00:00.000Z";
+    const snapshot = {
+      projects: [
+        {
+          id: ProjectId.make("auto-pull-project"),
+          title: "Auto pull project",
+          workspaceRoot: cwd,
+          repositoryIdentity: null,
+          defaultModelSelection: null,
+          scripts: [],
+          createdAt: updatedAt,
+          updatedAt,
+          deletedAt: null,
+        },
+      ],
+      updatedAt,
+    };
+    const recovery = {
+      terminalizedRuns: 0,
+      stoppedSessions: 0,
+      closedRequests: 0,
+      retiredEffects: 0,
+      requeuedEffects: 0,
+    };
+    const importSummary = { importedThreadCount: 0, importedMessageCount: 0 };
+    const dependencies: Layer.Layer<
+      Layer.Services<ReturnType<typeof ServerRuntimeStartup.layerWithOptions>>
+    > = Layer.mergeAll(
+      Layer.mock(ServerConfig.ServerConfig)({
+        ...(yield* ServerConfig.deriveServerPaths(cwd, undefined).pipe(Effect.provide(Path.layer))),
+        baseDir: cwd,
+        logLevel: "Error",
+        traceMinLevel: "Info",
+        traceTimingEnabled: false,
+        traceBatchWindowMs: 200,
+        traceMaxBytes: 1024,
+        traceMaxFiles: 1,
+        otlpTracesUrl: undefined,
+        otlpMetricsUrl: undefined,
+        otlpLogsUrl: undefined,
+        otlpTracesExport: DEFAULT_SIGNAL_EXPORT,
+        otlpMetricsExport: DEFAULT_SIGNAL_EXPORT,
+        otlpLogsExport: DEFAULT_SIGNAL_EXPORT,
+        otelEnvironment: OtelEnvironment.none,
+        staticDir: undefined,
+        devAllowedOrigins: [],
+        desktopBootstrapToken: undefined,
+        logWebSocketEvents: false,
+        tailscaleServeEnabled: false,
+        tailscaleServePort: 443,
+        mode: "desktop",
+        cwd,
+        host: "localhost",
+        port: 3773,
+        devUrl: undefined,
+        noBrowser: true,
+        startupPresentation: "browser",
+        autoBootstrapProjectFromCwd: false,
+      }),
+      Layer.mock(Keybindings.Keybindings)({ start: Effect.void }),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
+        pendingThreadCount: Effect.succeed(0),
+        reconcileShells: Effect.succeed(importSummary),
+        importPendingTranscripts: Effect.succeed(importSummary),
+      }),
+      Layer.mock(ProviderRuntimeRecovery.ProviderRuntimeRecoveryService)({
+        recover: Effect.succeed(recovery),
+        prepareForShutdown: Effect.void,
+        reconcile: () => Effect.succeed(recovery),
+      }),
+      Layer.mock(Orchestrator.OrchestratorV2)({ recoverDelegatedTasks: Effect.void }),
+      Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ shutdown: Effect.void }),
+      Layer.mock(AgentAwarenessRelay.AgentAwarenessRelay)({ start: () => Effect.void }),
+      Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({ runOnce: () => Effect.never }),
+      Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({
+        publish: (event) => Effect.succeed({ ...event, sequence: 1 }),
+      }),
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
+      Layer.mock(ServerSettings.ServerSettingsService)({
+        start: Effect.void,
+        getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true }),
+      }),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getDescriptor: Effect.succeed({
+          environmentId: EnvironmentId.make("auto-pull-environment"),
+          label: "Test environment",
+          platform: { os: "darwin", arch: "arm64" },
+          serverVersion: "0.0.0-test",
+          capabilities: { repositoryIdentity: true },
         }),
         Layer.mock(ServerConfig.ServerConfig)({
           ...(yield* ServerConfig.deriveServerPaths(cwd, undefined).pipe(
@@ -226,10 +284,27 @@ it.effect("parks automatic pull until activation without delaying command readin
           startup.awaitCommandReady.pipe(
             Effect.andThen(Effect.die("Command readiness completed before trial preparation.")),
           ),
-        );
-        expect(yield* Deferred.isDone(activation)).toBe(false);
-        expect(yield* Deferred.isDone(statusCalled)).toBe(false);
-        expect(yield* Deferred.isDone(prepared)).toBe(true);
+      }),
+      Layer.mock(GitVcsDriver.GitVcsDriver)({
+        statusDetailsRemote: (root) =>
+          Deferred.succeed(statusCalled, root).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => Deferred.succeed(statusInterrupted, undefined)),
+          ),
+      }),
+      Layer.mock(GitWorkflowService.GitWorkflowService)({}),
+      Layer.mock(AnalyticsService.AnalyticsService)({ record: () => Effect.succeed(true) }),
+      // No provider logins or Connect link, so startup records no owners.
+      FileSystem.layerNoop({}),
+      Layer.mock(ServerSecretStore.ServerSecretStore)({ get: () => Effect.succeedNone }),
+      NodeCrypto.layer,
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(HttpServer.HttpServer)({
+        address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 3773),
+      }),
+      Path.layer,
+    );
 
         yield* Deferred.succeed(commitTrial, undefined);
         yield* Deferred.await(activation);
