@@ -81,6 +81,58 @@ test("package selection follows imported dependency and test-only edges", () => 
   assert.ok(JSON.parse(rust.test_packages).includes("@t3tools/scripts"));
 });
 
+// Each path below was a real miss found by linux-changes.diff.node-test.mjs:
+// a suite imports it without a package.json dependency, so the upstream
+// selector skipped that suite when only this path changed.
+test("undeclared cross-workspace imports select their importing suites (DIFF-3 regressions)", () => {
+  const full = select(null, packages);
+  // Every workspace vite.config imports the first; the root Vite config,
+  // which apps/server/vite.config.ts extends, imports the second.
+  for (const file of ["scripts/jones/tsrs/task-cache.ts", "infra/task-cache/src/remoteCache.ts"])
+    assert.deepEqual(select([file], packages), full, file);
+  const cases = [
+    // apps/server/integration/jones-e2e/installRehearsal/laptop.ts
+    ["apps/desktop/src/jones/installPlan/coordinator.ts", ["test_server"]],
+    // apps/server/src/ws.test.ts
+    ["packages/client-runtime/src/state/shellReducer.ts", ["test_server"]],
+    // apps/web/src/jones/installStatus/fleetRehearsalCommand.ts
+    ["apps/server/src/jones/updates/installCloseoutCli.ts", ["test_web", "@t3tools/evals"]],
+    ["apps/server/integration/jones-e2e/installRehearsal/seams.ts", ["test_web"]],
+    // apps/desktop/src/jones/updates/jonesNativeHelperSource.test.ts
+    ["apps/server/src/environment/nativeStoreAuthorityPersistence.ts", ["test_desktop"]],
+    // evals/workflow-authoring/grade.ts and evals/voice-cleanup/opencode.ts
+    ["apps/server/src/workflows/Workflows.ts", ["@t3tools/evals"]],
+    ["packages/provider-testing/src/TestProviderHost.ts", ["@t3tools/evals"]],
+    // apps/mobile/app.config.test.ts
+    ["apps/web/public/.well-known/assetlinks.json", ["test_mobile"]],
+    // apps/desktop/src/jones/updates/jonesColdBackendCustody.testFixtures.ts
+    ["scripts/jones/updates/native-fixture-support.mjs", ["test_desktop", "test_server"]],
+    // apps/server/vite.config.ts
+    ["scripts/jones/serverParallelism/seaAssets.ts", ["test_server"]],
+    // apps/server/src/jones/importedHistory/ApplicationBirth.test.ts
+    ["scripts/jones/performance/migration-restore-worker.mjs", ["test_server"]],
+    // apps/web/scripts/warm-dep-cache.ts
+    ["scripts/jones/worktree-setup/local-mac-admission.ts", ["test_web"]],
+  ];
+  for (const [file, suites] of cases) {
+    const selected = select([file], packages);
+    for (const suite of suites) {
+      const hit = suite.startsWith("test_")
+        ? selected[suite]
+        : JSON.parse(selected.test_packages).includes(suite);
+      assert.equal(hit, true, `${file}: ${suite}`);
+    }
+  }
+  // The reads stay narrow: unrelated paths keep their upstream selection.
+  const web = select(["apps/web/src/main.tsx"], packages);
+  assert.equal(web.test_mobile, false);
+  assert.equal(web.test_server, false);
+  const boundary = select(["scripts/jones/boundary/inventory.json"], packages);
+  assert.equal(boundary.test_server, false);
+  assert.equal(boundary.test_desktop, false);
+  assert.equal(boundary.test_web, false);
+});
+
 test("the split and package batch partition every previously enrolled workspace test", () => {
   const batch = packageBatch(packages);
   const split = [

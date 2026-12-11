@@ -4570,12 +4570,14 @@
       "tests": [
         "scripts/jones/ci/selection.node-test.cjs",
         "scripts/jones/ci/check-results.node-test.cjs",
-        "scripts/jones/ci/local-selection.node-test.cjs"
+        "scripts/jones/ci/local-selection.node-test.cjs",
+        "scripts/jones/ci/linux-changes.diff.node-test.mjs"
       ],
       "commands": [
         "node --test --test-concurrency=1 scripts/jones/ci/selection.node-test.cjs scripts/jones/ci/check-results.node-test.cjs",
         "node scripts/jones/check-boundary.ts --strict --json",
-        "node --test --test-concurrency=1 scripts/jones/ci/local-selection.node-test.cjs"
+        "node --test --test-concurrency=1 scripts/jones/ci/local-selection.node-test.cjs",
+        "node --test --test-concurrency=1 scripts/jones/ci/linux-changes.diff.node-test.mjs"
       ]
     },
     {
