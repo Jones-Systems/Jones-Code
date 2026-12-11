@@ -36,6 +36,7 @@ import { GuardHoldDelivery } from "./GuardHoldDelivery.ts";
 import { planResolution } from "./resolution.ts";
 import { guardResultMessageText } from "./resultMessage.ts";
 import * as Store from "./store.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 
 export interface GuardHoldCreateInput {
   readonly threadId: ThreadId;
@@ -365,6 +366,7 @@ export const layer = Layer.effect(
   GuardHoldService,
   Effect.gen(function* () {
     const { service, sweepInterval } = yield* make();
+    yield* bootWorkerStarted("destructive-guard-sweep");
     yield* service.sweep.pipe(
       Effect.catch((error) => Effect.logWarning("destructive guard sweep failed", { error })),
       Effect.repeat(Schedule.spaced(sweepInterval)),

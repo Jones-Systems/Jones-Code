@@ -12,6 +12,7 @@ import * as RemoteAdmissionIntake from "./RemoteAdmissionIntake.ts";
 import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
 import * as ServerConfig from "../../config.ts";
 import * as RequestManagement from "./RequestManagement.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 
 const admissionLayer = Layer.unwrap(
   Effect.gen(function* () {
@@ -51,7 +52,8 @@ const admissionLayer = Layer.unwrap(
 );
 export const servicesLayer = RemoteAdmissionIntake.layer.pipe(Layer.provideMerge(admissionLayer));
 export const resumeLayer = Layer.effectDiscard(
-  RemoteAdmissionIntake.RemoteAdmissionIntake.pipe(
+  bootWorkerStarted("remote-admission-resume").pipe(
+    Effect.andThen(RemoteAdmissionIntake.RemoteAdmissionIntake),
     Effect.flatMap((intake) => intake.resumeApproved()),
   ),
 );

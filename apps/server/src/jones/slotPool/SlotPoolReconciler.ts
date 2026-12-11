@@ -6,6 +6,7 @@ import * as Stream from "effect/Stream";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { forkParked } from "../../serverActivation.ts";
 import * as SlotPoolService from "./SlotPoolService.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 
 export class SlotPoolReconciler extends Context.Service<
   SlotPoolReconciler,
@@ -20,6 +21,7 @@ const make = Effect.gen(function* () {
 
   const start: SlotPoolReconciler["Service"]["start"] = Effect.fn("SlotPoolReconciler.start")(
     function* () {
+      yield* bootWorkerStarted("slot-pool-reconciler");
       yield* forkParked(
         Effect.gen(function* () {
           yield* pools

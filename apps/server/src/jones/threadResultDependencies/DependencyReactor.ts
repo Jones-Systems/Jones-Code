@@ -33,6 +33,7 @@ import { ThreadRequestObserveTool } from "./tools.ts";
 import { DependencyWakeCommit } from "./DependencyCommit.ts";
 import { notification } from "./Wake.ts";
 import { ADMISSION_HELD_NOTICE_MS, heldNotice } from "./HeldNotice.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 
 // Local pacing for every follower, subscriber and retention retry: 1s, 2s, 4s ... capped at 60s.
 // This never replaces PeerMonitor's shared per-peer delay; it only bounds how fast this module
@@ -234,6 +235,7 @@ const make = Effect.gen(function* () {
     }
   });
   const start = Effect.fn("DependencyReactor.start")(function* () {
+    yield* bootWorkerStarted("thread-result-dependencies");
     const scope = yield* Effect.scope;
     // A completed acquisition fences publication even if stream execution starts later.
     // Failure propagates before any subscriber/follower is admitted; it is not readiness.

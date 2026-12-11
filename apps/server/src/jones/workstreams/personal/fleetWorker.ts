@@ -19,6 +19,7 @@ import type {
   WorkstreamFleetMember,
 } from "./fleetStore.ts";
 import { PersonalWorkstreams } from "./service.ts";
+import { bootWorkerStarted } from "../../composition/BootWorkers.ts";
 
 export class WorkstreamFleetWorker extends Context.Service<
   WorkstreamFleetWorker,
@@ -288,6 +289,7 @@ const layer = Layer.effect(WorkstreamFleetWorker, make);
 export const workerLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     const worker = yield* WorkstreamFleetWorker;
+    yield* bootWorkerStarted("workstream-fleet");
     yield* worker.reconcile.pipe(
       Effect.catch((error) =>
         Effect.logWarning("Workstream fleet reconciliation failed", { code: error.code }),

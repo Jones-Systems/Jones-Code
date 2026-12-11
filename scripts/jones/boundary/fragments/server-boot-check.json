@@ -1,0 +1,14 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "server-boot-check",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/composition/BootWorkers.ts",
+    "apps/server/src/jones/composition/BootWorkers.test.ts",
+    "apps/server/src/jones/composition/bootWorkers.testkit.ts",
+    "apps/server/src/jones/composition/boot-manifest.json",
+    "apps/server/src/jones/composition/serverBoot.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": []
+}

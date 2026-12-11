@@ -4824,6 +4824,14 @@
       "id": "server-test-startup",
       "tests": ["apps/server/src/jones/persistence/migrationTemplate.test.ts"],
       "scope": "Server Vitest workers enable Node's compile cache, and later empty SQLite databases in a test process restore the first migrated schema and seed rows instead of rerunning migrations. Each process verifies its first restore against a full fingerprint of the migrated database and falls back to real migrations on any mismatch or restore failure; migration logs are replayed. Only the server test setup sets the flag, so production migrations are unchanged. The apps/server/vite.config.ts setup-file hook refreshes its resolution anchor hashes."
+    },
+    {
+      "id": "server-boot-check",
+      "tests": [
+        "apps/server/src/jones/composition/BootWorkers.test.ts",
+        "apps/server/src/jones/composition/serverBoot.test.ts"
+      ],
+      "scope": "Jones boot workers (layers whose only output is a started background effect, or a service variant that adds a loop) declare an ID in BootWorkers.ts and record it where they start through a context reference that is a no-op in production. The boot test builds the real server.ts composition root with fakes only at its edges (temporary home and state, loopback listener, no provider CLIs, loopback-only fetch, unspawned compute children) and requires every declared worker to start. A static inventory requires one start site per ID, a mark on every Jones Layer.effectDiscard worker, and a checked-in sorted boot-manifest.json. server.ts exports its composed layer as serverLayer; runServer launches the same layer, and the server-compile-cache resolution anchor hash is refreshed."
     }
   ]
 }
