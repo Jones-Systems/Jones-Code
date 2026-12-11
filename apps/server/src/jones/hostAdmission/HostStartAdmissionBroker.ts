@@ -125,7 +125,8 @@ export function computeMacosSwapRateMiBPerSec(
   const deltaIn = current.swapins - previous.swapins;
   const deltaOut = current.swapouts - previous.swapouts;
   if (deltaIn < 0 || deltaOut < 0) return null;
-  const bytesPerSecond = ((deltaIn + deltaOut) * current.pageSizeBytes) / (elapsedMs / 1000);
+  // Scale before dividing: `elapsedMs / 1000` underflows to 0 for a subnormal interval.
+  const bytesPerSecond = ((deltaIn + deltaOut) * current.pageSizeBytes * 1000) / elapsedMs;
   const mibPerSec = bytesPerSecond / 1024 ** 2;
   return Number.isFinite(mibPerSec) && mibPerSec >= 0 ? mibPerSec : null;
 }

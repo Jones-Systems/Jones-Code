@@ -190,7 +190,8 @@ const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({
     "The linked environment has Linked environments turned off. Turn it on in its Settings → Labs.",
 });
 
-const readEnvelope = Effect.fn("PeerMcpTransport.readEnvelope")(function* (
+/** Decodes the one JSON-RPC response for `id`; exported for its property tests. */
+export const readEnvelope = Effect.fn("PeerMcpTransport.readEnvelope")(function* (
   response: { readonly headers: Readonly<Record<string, string>>; readonly text: string },
   id: number,
   tool?: string,
