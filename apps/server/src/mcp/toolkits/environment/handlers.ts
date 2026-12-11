@@ -250,6 +250,21 @@ const requireProject = Effect.fn("EnvironmentToolkit.requireProject")(function* 
 const GB = 1e9;
 const gigabytes = (bytes: number) => Math.round((bytes / GB) * 10) / 10;
 
+const knownBytes = (bytes: number | null | undefined): bytes is number =>
+  bytes !== null && bytes !== undefined && Number.isFinite(bytes) && bytes >= 0;
+
+/**
+ * Jones: the size of the volume `diskFreeGb` reads, and the share of it free (0 to 100). Both
+ * come from the same `statfs` reading, and each is null rather than guessed when it is unknown.
+ */
+function diskCapacity(free: number | null | undefined, total: number | null | undefined) {
+  if (!knownBytes(total) || total === 0) return { diskTotalGb: null, diskFreePercent: null };
+  return {
+    diskTotalGb: gigabytes(total),
+    diskFreePercent: knownBytes(free) ? Math.round(Math.min(1, free / total) * 1000) / 10 : null,
+  };
+}
+
 const machine = Effect.gen(function* () {
   const hostResources = yield* HostResources.HostResources;
   const [snapshot, pressure] = yield* Effect.all([hostResources.read, hostResources.readPressure], {
@@ -271,6 +286,7 @@ const machine = Effect.gen(function* () {
       snapshot.diskFreeBytes === undefined || snapshot.diskFreeBytes === null
         ? null
         : gigabytes(snapshot.diskFreeBytes),
+    ...diskCapacity(snapshot.diskFreeBytes, snapshot.diskTotalBytes),
   };
 });
 

@@ -151,7 +151,8 @@ export const makeOriginLookup = (
     const closedLocally =
       (!intent.launchStarted &&
         (rejected || intent.status === "stopped" || intent.status === "denied")) ||
-      (intent.status === "denied" &&
+      // A cancel that lands first settles the same exact denial as stopped.
+      ((intent.status === "denied" || intent.status === "stopped") &&
         intent.admission?.firstExactHold === true &&
         (intent.admission.status === "denied" || intent.admission.status === "cancelled"));
     const closedUnboundLaunch = child === undefined && intent.status === "stopped";

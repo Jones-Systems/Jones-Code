@@ -7526,6 +7526,16 @@
         "node scripts/jones/check-boundary.ts --strict",
         "vp lint apps/server/src/jones/testing/PinnedFixtures.testkit.ts apps/server/src/jones/peerTransport/PeerWire.testkit.ts apps/server/src/jones/peerTransport/PeerWireScenarios.testkit.ts apps/server/src/jones/peerTransport/PeerWireFixtures.test.ts apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts"
       ]
+    },
+    {
+      "id": "jones-deterministic-simulation",
+      "tests": ["apps/server/src/jones/simulation/launchIntentSim.dst.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/jones/simulation/launchIntentSim.dst.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict",
+        "vp lint apps/server/src/jones/simulation/"
+      ]
     }
   ]
 }
