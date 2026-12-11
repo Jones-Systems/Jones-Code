@@ -1456,6 +1456,76 @@ it.effect("lookup resolves a lost launch receipt without changing either side", 
   }).pipe(Effect.provide(layer)),
 );
 
+// Found by the launch-intent simulation (seed 344): the receiver is never fenced on this path,
+// so only the saved exact denial can prove that nothing ran there.
+it.effect(
+  "lookup reports no effect when a cancel lands while the exact held denial is in flight",
+  () =>
+    Effect.gen(function* () {
+      const fixture = yield* makeFixture;
+      fixture.held(true);
+      const scope: McpThreadInvocationScope = {
+        ...envelope.scope,
+        capabilities: new Set(["orchestration"]),
+        client: undefined,
+        issuedAt: 0,
+      };
+      const exactEnvelope: Store.IntentEnvelope = {
+        ...envelope,
+        launch: {
+          ...envelope.launch,
+          delegatedFrom: {
+            environmentId: scope.environmentId,
+            threadId: scope.thread.threadId,
+            title: "Parent",
+          },
+        },
+      };
+      const { lifecycle, close } = yield* fixture.create();
+      yield* lifecycle.submit(commandId, {}, exactEnvelope);
+      assert.equal((yield* fixture.store.get(commandId))?.admission?.firstExactHold, true);
+      // The owner denies the hold. The poll that will report it waits on the wire.
+      fixture.denied();
+      fixture.blockLaunch();
+      yield* TestClock.adjust("1 second");
+      assert.equal(fixture.getCounts().launches, 2);
+      yield* lifecycle.cancelPending(fixture.getTask(), cancelId, "Owner cancelled");
+      yield* Deferred.succeed(fixture.launchRelease, undefined);
+      yield* TestClock.adjust("1 hour");
+
+      assert.deepInclude(yield* fixture.store.get(commandId), {
+        status: "stopped",
+        launchStarted: true,
+        admission: {
+          id: "held-1",
+          bindingDigest: "a".repeat(64),
+          status: "denied",
+          firstExactHold: true,
+        },
+      });
+      assert.equal(fixture.getObservations(), 0);
+      const counts = fixture.getCounts();
+      assert.deepEqual(
+        yield* lifecycle.lookup(scope, {
+          clientRequestId: "exact-key",
+          environmentId: envelope.environmentId,
+        }),
+        {
+          outcome: "known_no_effect",
+          localTask: {
+            taskId: derive.delegatedTaskNode({ commandId }),
+            terminalStatus: "cancelled",
+          },
+          receiverThreadId: null,
+          receiverRunId: null,
+          stopDuty: "none",
+        },
+      );
+      assert.deepEqual(fixture.getCounts(), counts);
+      yield* close;
+    }).pipe(Effect.provide(layer)),
+);
+
 it.effect("lookup verifies the derived task through the reservation write gap", () =>
   Effect.gen(function* () {
     const fixture = yield* makeFixture;
