@@ -87,8 +87,12 @@ export function isReportedUsagePercent(value: unknown): value is number {
 }
 
 // Unreported usage (NaN, infinite or negative) is unreadable, not headroom: NaN passes every threshold.
+// A window that has not started reports no reset; with nothing used it is fully readable.
 function isReadableWindow(window: AllowanceWindow, now: number): boolean {
-  return hasCurrentReset(window, now) && isReportedUsagePercent(window.usedPercent);
+  return (
+    isReportedUsagePercent(window.usedPercent) &&
+    (hasCurrentReset(window, now) || (window.resetsAt === null && window.usedPercent === 0))
+  );
 }
 
 export function blockingReset(resets: ReadonlyArray<number | null>): number | null {

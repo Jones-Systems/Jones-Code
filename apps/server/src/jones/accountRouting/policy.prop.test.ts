@@ -297,8 +297,9 @@ describe("account routing policy properties", () => {
       expect(allowance.session).toBe(session);
       expect(allowance.weekly).toBe(input.weekly);
       for (const window of [session!, ...input.weekly]) {
-        expect(window.resetsAt).not.toBeNull();
-        expect(window.resetsAt!).toBeGreaterThan(now);
+        // Only a window that has not started may lack a reset, and then nothing is used.
+        if (window.resetsAt === null) expect(window.usedPercent).toBe(0);
+        else expect(window.resetsAt).toBeGreaterThan(now);
         expect(Number.isFinite(window.usedPercent)).toBe(true);
         expect(window.usedPercent).toBeGreaterThanOrEqual(0);
       }
@@ -355,5 +356,37 @@ describe("account routing policy regressions", () => {
         }),
       ).toEqual({ status: "unknown" });
     }
+  });
+
+  it("claudeAllowance reads an unstarted window, with no reset and nothing used, as eligible", () => {
+    // Codex-V3 routing vectors RV-0276 and RV-0277 found that an idle account read as unknown,
+    // so it started only through the unknown fallback or lost to a partly used account.
+    const unstarted = (durationMs: number): AllowanceWindow => ({
+      usedPercent: 0,
+      resetsAt: null,
+      durationMs,
+    });
+    const started = (usedPercent: number, resetIn: number, durationMs: number) => ({
+      usedPercent,
+      resetsAt: now + resetIn,
+      durationMs,
+    });
+    const allowance = (session: AllowanceWindow, weekly: AllowanceWindow) =>
+      claudeAllowance({ session, weekly: [weekly], hasOverallWeek: true, now });
+    expect(allowance(unstarted(5 * hour), started(20, 3 * hour, week)).status).toBe("eligible");
+    expect(allowance(started(20, 3 * hour, 5 * hour), unstarted(week)).status).toBe("eligible");
+    // Any usage without a current reset stays unreadable.
+    expect(
+      allowance({ ...unstarted(5 * hour), usedPercent: 0.01 }, started(20, 3 * hour, week)),
+    ).toEqual({ status: "unknown" });
+    const partlyUsed = {
+      instanceId: ProviderInstanceId.make("a-partly-used"),
+      allowance: allowance(started(60, 3 * hour, 5 * hour), started(50, 5 * day, week)),
+    };
+    const idle = {
+      instanceId: ProviderInstanceId.make("b-idle"),
+      allowance: allowance(unstarted(5 * hour), started(10, 5 * day, week)),
+    };
+    expect(chooseAccount({}, [partlyUsed, idle], now)).toEqual({ instanceId: idle.instanceId });
   });
 });
