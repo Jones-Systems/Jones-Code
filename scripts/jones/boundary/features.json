@@ -4664,6 +4664,11 @@
       ]
     },
     {
+      "id": "launch-admission-shadow",
+      "scope": "Dark launch-admission shadow module that nothing calls at runtime: a bounded ring of validated 1 Hz host telemetry samples, a pure and total verdict evaluator that fails closed on missing, malformed, stale or future-dated evidence, forbids tests and heavy builds on the laptop, and reads CPU, memory-pressure, swap and available-RAM ceilings from tables that must stay monotone, and a comparison row that pairs a shadow verdict with a manual baseline reading. Conformance vectors cover every band edge, the staleness cutoff and each malformed reading; seeded property tests cover monotonicity, fail-closed totality, ring capacity against a reference model and policy validation.",
+      "tests": ["apps/server/src/jones/launchAdmission/launchAdmission.test.ts"]
+    },
+    {
       "id": "task-list-roster",
       "scope": "Read-only side-effect-free task_list MCP roster tool with running-agent-aligned summary counts and explicit unknown liveness and lastEvidenceAt surfacing for missing or unverified local and remote delegated task runs.",
       "tests": [

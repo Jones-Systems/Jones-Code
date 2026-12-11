@@ -7166,6 +7166,16 @@
       ]
     },
     {
+      "id": "jones-launch-admission-shadow",
+      "tests": ["apps/server/src/jones/launchAdmission/launchAdmission.test.ts"],
+      "commands": [
+        "vp test run apps/server/src/jones/launchAdmission/launchAdmission.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict",
+        "vp lint apps/server/src/jones/launchAdmission/launchAdmission.ts apps/server/src/jones/launchAdmission/launchAdmission.test.ts apps/server/src/jones/launchAdmission/policy.ts apps/server/src/jones/launchAdmission/sampleRing.ts apps/server/src/jones/launchAdmission/untrusted.ts"
+      ]
+    },
+    {
       "id": "jones-task-list-roster",
       "tests": [
         "packages/contracts/src/jones/taskRoster.test.ts",
