@@ -1,0 +1,13 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "settlement-journal",
+  "jonesOwnedPaths": ["apps/server/src/jones/settlementJournal/"],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "packages/contracts/src/index.ts",
+      "to": "packages/contracts/src/jones/settlementJournal.ts"
+    }
+  ]
+}
