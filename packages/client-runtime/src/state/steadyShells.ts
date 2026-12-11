@@ -5,6 +5,7 @@ import type {
   ServerConfig,
   ThreadId,
 } from "@t3tools/contracts";
+import { pendingSubagentRequestsByThread } from "@t3tools/shared/jones/threadAttention";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
@@ -13,7 +14,7 @@ import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connectio
 import { shellRuntime, threadRuntimeIsActive } from "./models.ts";
 import { sameData } from "./sameData.ts";
 import type { EnvironmentShellState, EnvironmentShellStatus } from "./shell.ts";
-import { pendingSubagentRequestsByThread, sameQuietThread } from "./threadShell.ts";
+import { sameQuietThread } from "./threadShell.ts";
 
 /**
  * How long fresh rows wait for environments that are still catching up. Each environment gets

@@ -2791,9 +2791,10 @@ describe("streamed feed updates", () => {
       prefixActivityReads = tailActivityReads = 0;
       const freshRows = render(observedFreshFeed);
       const freshPresentationReads = { prefix: prefixActivityReads, tail: tailActivityReads };
-      expect(cachedPresentationReads.prefix).toBe(0);
+      // Failed-run detection scans each activity group once (#49837); prefix presentation stays cached.
+      expect(cachedPresentationReads.prefix).toBeLessThanOrEqual(prefixRows / 3);
       expect(cachedPresentationReads.tail).toBeGreaterThan(0);
-      expect(freshPresentationReads.prefix).toBeGreaterThan(0);
+      expect(freshPresentationReads.prefix).toBeGreaterThan(cachedPresentationReads.prefix);
       expect(cachedPresentationReads.tail).toBeLessThan(
         freshPresentationReads.prefix + freshPresentationReads.tail,
       );

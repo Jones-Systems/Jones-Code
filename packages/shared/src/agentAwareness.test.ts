@@ -10,7 +10,12 @@ import type {
 import { ProjectId, ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
-import { projectThreadAwarenessV2, subagentUserWait } from "./agentAwareness.ts";
+import {
+  dispatcherDegradationAlertId,
+  dispatcherDegradationFromSlot,
+  projectThreadAwarenessV2,
+  subagentUserWait,
+} from "./agentAwareness.ts";
 
 const NOW = "2026-05-22T12:00:00.000Z";
 

@@ -22,6 +22,7 @@ import {
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
   type OrchestrationV2GetThreadProjectionInput,
+  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type PlanId,
   type ProjectId,
   type ProjectIconOverride,
@@ -62,6 +63,9 @@ import {
   requestInSession,
 } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
+import { freezePreparedTurnRequest } from "./jonesPreparedTurn.ts";
+import { translatableMessage, type MarkedText } from "../errors/translatable.ts";
+import { msg } from "gt-i18n";
 import { findRevertCheckpoint } from "../state/threadCheckpoints.ts";
 
 interface CommandMetadata {
@@ -898,17 +902,6 @@ export const setThreadInteractionMode = Effect.fn("EnvironmentCommands.setThread
   },
 );
 
-export const setThreadToolOverrides = Effect.fn("EnvironmentCommands.setThreadToolOverrides")(
-  function* (input: SetThreadToolOverridesInput) {
-    return yield* dispatch({
-      type: "thread.tool-overrides.set",
-      commandId: yield* allocateCommandId(input),
-      threadId: input.threadId,
-      toolOverrides: input.toolOverrides,
-    });
-  },
-);
-
 export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(function* (
   input: SetThreadGroupInput,
 ) {
@@ -921,8 +914,6 @@ export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(fu
   });
 });
 
-// Servers without native resume dispatch command.text verbatim; newer ones clear
-// it when manualContinuationOfRunId is set.
 const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
 
 const accountAutoRoutingUnavailableMessage = () =>
@@ -964,12 +955,29 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
     input.message.attachments,
     attachments,
   );
-  const resend = input.resendAfterSocketLoss ?? true;
-  const maxResends = input.resendUntilAnswered ? Infinity : undefined;
-  const bootstrap = input.bootstrap?.createThread;
+  const conversation = input.bootstrap?.conversation;
   const existingThread = input.bootstrap?.existingThread;
-  const prepareWorktree = input.bootstrap?.prepareWorktree;
-  if (bootstrap !== undefined || prepareWorktree !== undefined) {
+  let prepareWorktree = input.bootstrap?.prepareWorktree;
+  if (
+    prepareWorktree !== undefined &&
+    prepareWorktree.baseBranch === undefined &&
+    prepareWorktree.baseFreshness === undefined &&
+    input.serverResolvesWorktreeBase !== true
+  ) {
+    const result = yield* request(WS_METHODS.vcsListRefs, {
+      cwd: prepareWorktree.projectCwd,
+      limit: 100,
+    });
+    const baseBranch = result.isRepo ? resolveDefaultWorktreeBaseBranch(result.refs) : null;
+    if (baseBranch === null) {
+      return yield* new OrchestrationDispatchCommandError({
+        message:
+          "Unable to select a base branch for the new worktree. Choose a base ref and retry.",
+      });
+    }
+    prepareWorktree = { ...prepareWorktree, baseBranch };
+  }
+  if (bootstrap !== undefined || prepareWorktree !== undefined || conversation !== undefined) {
     const thread =
       bootstrap ??
       (existingThread !== undefined && input.modelSelection !== undefined
@@ -986,26 +994,52 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
               type: "worktree" as const,
               ...(prepareWorktree.baseBranch === undefined
                 ? {}
-                : { branch: bootstrap.branch }),
-            };
-    const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
-      commandId,
-      creationSource: input.creationSource ?? "web",
-      threadId: input.threadId,
-      ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
-      projectId: thread.projectId,
-      title: input.titleSeed ?? thread.title,
-      generateTitle: input.titleSeed !== undefined,
-      modelSelection: input.modelSelection ?? thread.modelSelection,
-      runtimeMode: input.runtimeMode,
-      interactionMode: input.interactionMode,
-      workspaceStrategy,
-      ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
-      initialMessage: {
-        messageId: input.message.messageId,
-        text: input.message.text,
-        ...(context ? { context } : {}),
-        attachments,
+                : { baseRef: prepareWorktree.baseBranch }),
+              ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
+              ...(prepareWorktree.baseFreshness === undefined
+                ? {}
+                : { baseFreshness: prepareWorktree.baseFreshness }),
+              ...(prepareWorktree.startFromOrigin === undefined
+                ? {}
+                : { startFromOrigin: prepareWorktree.startFromOrigin }),
+              ...(prepareWorktree.repositories === undefined
+                ? {}
+                : { repositories: prepareWorktree.repositories }),
+            }
+          : bootstrap?.worktreePath
+            ? {
+                type: "existing_worktree" as const,
+                worktreePath: bootstrap.worktreePath,
+                ...(bootstrap.branch === null ? {} : { branch: bootstrap.branch }),
+              }
+            : {
+                type: "root" as const,
+                ...(bootstrap?.branch === null || bootstrap?.branch === undefined
+                  ? {}
+                  : { branch: bootstrap.branch }),
+              };
+    return freezePreparedTurnRequest({
+      method: ORCHESTRATION_V2_WS_METHODS.launchThread,
+      payload: {
+        commandId,
+        creationSource: input.creationSource ?? "web",
+        threadId: input.threadId,
+        ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
+        projectId: thread.projectId,
+        title: input.titleSeed ?? thread.title,
+        generateTitle: input.titleSeed !== undefined,
+        modelSelection: input.modelSelection ?? thread.modelSelection,
+        ...(input.accountRouting === undefined ? {} : { accountRouting: input.accountRouting }),
+        runtimeMode: input.runtimeMode,
+        interactionMode: input.interactionMode,
+        workspaceStrategy,
+        ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
+        initialMessage: {
+          messageId: input.message.messageId,
+          text: input.message.text,
+          ...(context ? { context } : {}),
+          attachments,
+        },
       },
     });
   }

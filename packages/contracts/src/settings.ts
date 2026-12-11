@@ -1,3 +1,20 @@
+import { DeviceDisplayName } from "./jones/devicePresentation.ts";
+import {
+  storageCleanupReportFields,
+  WorkspaceRetirementOutcome,
+} from "./jones/workspaceRetirement.ts";
+import {
+  threadActivitySettingsFields,
+  threadActivitySettingsPatchFields,
+} from "./jones/threadActivitySettings.ts";
+import { AgentDecisionSnapshotAccessEnabled } from "./jones/decisionSnapshotAccess.ts";
+import { AutoUpdateProviders } from "./jones/providerAutoUpdate.ts";
+import { WorkModeEnabled } from "./jones/workMode.ts";
+import { SettingsFileProblem, settingsFileProblemMessage } from "./jones/settingsHealth.ts";
+import {
+  WorkstreamAutoRouteEnabled,
+  WorkstreamAutoRouteExcludedIds,
+} from "./jones/workstreamAutoRoute.ts";
 import { ReadAloudPreference, ReadAloudSettings } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
@@ -1645,7 +1662,15 @@ export const ServerSettings = Schema.Struct({
    * groups and refuses agent edits; threads keep their group.
    */
   threadGroupsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /** Beta: durable workflows from the workflows folder of the T3 home. Off runs none of them. */
+  /**
+   * Jones: links to the user's other machines, both ways. Off refuses new links, calls over links
+   * and tasks on another machine; tasks already running there finish. Upstream dropped this beta
+   * switch (links always on unless managed policy `limits.linkedEnvironments` is `false`); Jones
+   * keeps it so its gated endpoints still honor a stored `false`.
+   */
+  // Jones hosts already link and delegate across machines, so the beta starts on here.
+  linkedEnvironmentsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /** Durable workflows are disabled until an authorized client enables the feature. */
   workflowsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   workflowSkippedRunsKept: WorkflowSkippedRunsKept.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT)),
@@ -2383,6 +2408,7 @@ export const ServerSettingsPatch = Schema.Struct({
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
+  linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),

@@ -172,7 +172,11 @@ describe("ConnectionCatalogDocument", () => {
       BEARER_CREDENTIAL,
     );
     expect(changedAuth.directDpopCredentials).toBeUndefined();
-    expect(removeConnectionFromCatalog(upgraded, directId)).toEqual(first);
+    // Removal also leaves a tombstone so a later relay listing does not restore the environment.
+    expect(removeConnectionFromCatalog(upgraded, directId)).toEqual({
+      ...first,
+      removedEnvironmentIds: [directId],
+    });
   });
 
   it.effect("persists explicit GitHub trust and forgets it when a connection is removed", () =>

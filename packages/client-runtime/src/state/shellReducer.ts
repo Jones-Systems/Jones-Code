@@ -4,6 +4,7 @@ import type {
   OrchestrationV2ShellStreamItem,
   OrchestrationV2ThreadShell,
   OrchestrationV2ThreadShellPatch,
+  ThreadId,
 } from "@t3tools/contracts";
 import {
   applyThreadRefresh,

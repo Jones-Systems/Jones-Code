@@ -1376,7 +1376,8 @@ describe("client tunnel lifetime", () => {
       Effect.gen(function* () {
         const killed: number[] = [];
         const remoteCommands: ReadonlyArray<string>[] = [];
-        let stalePort: string | undefined;
+        // The tunnel stops answering until a replacement tunnel starts.
+        let staleTunnel = false;
         let port = 41773;
         const target = { alias: "fixture", hostname: "fixture", username: null, port: null };
         const spawner = ChildProcessSpawner.make((command) =>
@@ -1384,6 +1385,7 @@ describe("client tunnel lifetime", () => {
             const args = commandArgs(command);
             if (args.includes("-N")) {
               const localPort = Number(args[args.indexOf("-L") + 1]?.split(":")[0]);
+              staleTunnel = false;
               return makeRunningProcess(() => killed.push(localPort));
             }
             if (args.includes("sh")) {
@@ -1397,7 +1399,7 @@ describe("client tunnel lifetime", () => {
           Effect.succeed(
             HttpClientResponse.fromWeb(
               request,
-              new Response("", { status: new URL(request.url).port === stalePort ? 503 : 200 }),
+              new Response("", { status: staleTunnel ? 503 : 200 }),
             ),
           ),
         );
@@ -1431,11 +1433,12 @@ describe("client tunnel lifetime", () => {
           } else if (action === "disconnect") {
             yield* first.disconnectEnvironment(target);
           } else {
-            stalePort = new URL(firstConnection.httpBaseUrl).port;
+            staleTunnel = true;
             const reconnect = yield* Effect.forkChild(first.ensureEnvironment(target));
             yield* TestClock.adjust(Duration.seconds(60));
             const replacement = yield* Fiber.join(reconnect);
-            assert.notEqual(replacement.httpBaseUrl, firstConnection.httpBaseUrl);
+            // The replacement tunnel keeps its local port, so saved URLs stay valid.
+            assert.equal(replacement.httpBaseUrl, firstConnection.httpBaseUrl);
           }
           assert.deepEqual(killed, [41773]);
           assert.deepEqual(yield* second.ensureEnvironment(target), secondConnection);

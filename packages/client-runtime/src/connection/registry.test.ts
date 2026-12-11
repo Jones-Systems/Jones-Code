@@ -76,6 +76,7 @@ import {
   wakeBackedOffDiscoveredEnvironments,
   watchDiscoveredCompatibility,
 } from "./layer.ts";
+import { orchestrationProtocolCompatibilityError } from "./compatibility.ts";
 import * as RelayEnvironmentDiscovery from "../relay/discovery.ts";
 import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
 import { v2ShellSnapshot } from "../state/orchestrationV2TestFixtures.ts";
@@ -230,6 +231,7 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
   const storedDisabled = yield* Ref.make<ReadonlySet<EnvironmentId>>(
     new Set(options?.initialDisabled ?? []),
   );
+  const storedCompatibilityHints = yield* Ref.make(options?.initialCompatibilityHints ?? []);
   const storedRemoved = yield* Ref.make<ReadonlySet<EnvironmentId>>(new Set());
   const storedPinned = yield* Ref.make<ReadonlySet<EnvironmentId>>(
     new Set(options?.initialPinned ?? []),
@@ -237,6 +239,7 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
   const targetStore = Persistence.ConnectionTargetStore.of({
     list: Ref.get(storedTargets),
     listDisabled: Ref.get(storedDisabled).pipe(Effect.map((ids) => [...ids])),
+    listCompatibilityHints: options?.hintRead ?? Ref.get(storedCompatibilityHints),
     listRemoved: Ref.get(storedRemoved).pipe(Effect.map((ids) => [...ids])),
     listPinned: Ref.get(storedPinned).pipe(Effect.map((ids) => [...ids])),
   });
@@ -276,9 +279,21 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
           Ref.update(storedTargets, (current) => replaceRoutes(current, environmentId, routes)),
         ),
       ),
+    reorderEnvironments: (ids) =>
+      Effect.gen(function* () {
+        yield* options?.beforeReorderEnvironments ?? Effect.void;
+        const rank = (id: EnvironmentId) => (ids.includes(id) ? ids.indexOf(id) : ids.length);
+        const targets = yield* Ref.updateAndGet(storedTargets, (current) =>
+          current.toSorted((left, right) => rank(left.environmentId) - rank(right.environmentId)),
+        );
+        return [...new Set(targets.map((target) => target.environmentId))];
+      }),
     remove: (environmentId, removeOptions) =>
       Effect.gen(function* () {
         yield* options?.beforeRegistrationRemove?.(environmentId) ?? Effect.void;
+        yield* Ref.update(storedCompatibilityHints, (hints) =>
+          hints.filter((hint) => hint.environmentId !== environmentId),
+        );
         yield* Ref.update(storedRemoved, (current) => new Set(current).add(environmentId));
         const removed = (yield* Ref.get(storedTargets)).filter(
           (target) => target.environmentId === environmentId,
@@ -569,6 +584,7 @@ const makeHarness = Effect.fn("TestEnvironmentRegistry.makeHarness")(function* (
     storedCredentials,
     storedRemoteTokens,
     storedDisabled,
+    storedCompatibilityHints,
     storedPinned,
     disconnectedSshTargets,
     networkStatus,
@@ -2472,6 +2488,60 @@ describe("EnvironmentRegistry routes", () => {
         expect(
           (yield* SubscriptionRef.get(registry.entries)).get(LAN_TARGET.environmentId)?.target,
         ).toEqual(LAN_TARGET);
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("publishes the saved environment order without replacing entries or routes", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness(
+        [LAN_TARGET, RELAY_TARGET, SECOND_RELAY_TARGET],
+        [LAN_PROFILE],
+        [[LAN_TARGET.connectionId, BEARER_CREDENTIAL]],
+      );
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        const original = yield* SubscriptionRef.get(registry.entries);
+        yield* registry.reorderEnvironments([SECOND_RELAY_TARGET.environmentId]);
+        expect(yield* Ref.get(harness.storedTargets)).toEqual([
+          SECOND_RELAY_TARGET,
+          LAN_TARGET,
+          RELAY_TARGET,
+        ]);
+        const reordered = yield* SubscriptionRef.get(registry.entries);
+        expect([...reordered.keys()]).toEqual([
+          SECOND_RELAY_TARGET.environmentId,
+          LAN_TARGET.environmentId,
+        ]);
+        expect(reordered.get(LAN_TARGET.environmentId)).toBe(
+          original.get(LAN_TARGET.environmentId),
+        );
+      }).pipe(Effect.provide(harness.layer), Effect.scoped);
+    }),
+  );
+
+  it.effect("keeps the live environment order if persisting the reorder fails", () =>
+    Effect.gen(function* () {
+      const failure = new Persistence.ConnectionPersistenceError({
+        operation: "reorder-environments",
+        message: "Synthetic write failure.",
+      });
+      const harness = yield* makeHarness(
+        [LAN_TARGET, SECOND_RELAY_TARGET],
+        [LAN_PROFILE],
+        [[LAN_TARGET.connectionId, BEARER_CREDENTIAL]],
+        { beforeReorderEnvironments: Effect.fail(failure) },
+      );
+      yield* Effect.gen(function* () {
+        const registry = yield* EnvironmentRegistry.EnvironmentRegistry;
+        const original = yield* SubscriptionRef.get(registry.entries);
+        expect(
+          yield* registry
+            .reorderEnvironments([SECOND_RELAY_TARGET.environmentId])
+            .pipe(Effect.flip),
+        ).toBe(failure);
+        expect(yield* SubscriptionRef.get(registry.entries)).toBe(original);
+        expect(yield* Ref.get(harness.storedTargets)).toEqual([LAN_TARGET, SECOND_RELAY_TARGET]);
       }).pipe(Effect.provide(harness.layer), Effect.scoped);
     }),
   );

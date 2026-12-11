@@ -4,6 +4,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ShellStreamItem,
+  type ServerConfig,
   type OrchestrationV2ThreadShell,
   ThreadId,
   type ThreadPullRequestLink,
@@ -2144,9 +2145,11 @@ describe("environment shell cold start", () => {
         const wrongConfig = yield* Deferred.make<never>();
         const wrong = yield* makeOpeningHarness(Deferred.await(wrongConfig) as never);
         const wrongSub = yield* Queue.take(wrong.subscriptions);
+        // The opening socket subscribes before its config arrives, so it also offers thread refresh.
         expect(wrongSub.input).toEqual({
           ...FAMILY_FLAGS,
           ...SHELL_WIRE_FLAGS,
+          acceptThreadRefresh: true,
           requestCompletionMarker: true,
         });
         yield* Queue.offerAll(wrongSub.events, [
@@ -2209,6 +2212,7 @@ describe("environment shell cold start", () => {
         expect(firstSub.input).toEqual({
           ...FAMILY_FLAGS,
           ...SHELL_WIRE_FLAGS,
+          acceptThreadRefresh: true,
           requestCompletionMarker: true,
         });
         yield* Queue.offerAll(firstSub.events, [

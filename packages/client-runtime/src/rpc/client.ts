@@ -238,17 +238,39 @@ const authorizeRequest = Effect.fn("EnvironmentRpc.authorize")(function* (
 });
 
 export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes: routineSpan })(
-  function* <TTag extends EnvironmentUnaryRpcTag>(
+  function* <TTag extends EnvironmentUnaryRpcTag, E = never, R = never>(
     session: RpcSession,
     tag: TTag,
     input: EnvironmentRpcInput<TTag>,
+    options?: {
+      readonly validateSession: (session: RpcSession) => Effect.Effect<void, E, R>;
+    },
+    // "current" fences the request: a session replaced before issue fails closed. "captured" is only
+    // for a request whose capability was already read on this exact session; it runs on that session.
+    sessionBinding: "current" | "captured" = "current",
   ) {
     const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
     yield* Effect.annotateCurrentSpan({
       "environment.id": supervisor.target.environmentId,
       "rpc.method": tag,
     });
+    const isCurrentSession = () =>
+      sessionBinding === "captured" ||
+      Option.getOrNull(SubscriptionRef.getUnsafe(supervisor.session)) === session;
+    const staleSessionError = () =>
+      new EnvironmentRpcUnavailableError({
+        environmentId: supervisor.target.environmentId,
+        message: `${supervisor.target.label} connection changed before the request was issued.`,
+      });
+    const requireCurrentSession = Effect.suspend(() =>
+      isCurrentSession() ? Effect.void : Effect.fail(staleSessionError()),
+    );
+    if (options !== undefined) {
+      yield* options.validateSession(session);
+      yield* requireCurrentSession;
+    }
     yield* authorizeRequest(tag, input);
+    yield* requireCurrentSession;
     const observer = yield* EnvironmentRpcRequestObserver;
     const method = session.client[tag] as (
       input: EnvironmentRpcInput<TTag>,
@@ -258,7 +280,14 @@ export const requestInSession = Effect.fn("EnvironmentRpc.request", { attributes
       environmentLabel: supervisor.target.label,
       method: tag,
     });
-    return yield* method(input).pipe(Effect.ensuring(completeObservation));
+    return yield* Effect.suspend<
+      EnvironmentRpcSuccess<TTag>,
+      EnvironmentRpcFailure<TTag> | EnvironmentRpcUnavailableError,
+      never
+    >(() => {
+      if (!isCurrentSession()) return Effect.fail(staleSessionError());
+      return method(input);
+    }).pipe(Effect.ensuring(completeObservation));
   },
 );
 

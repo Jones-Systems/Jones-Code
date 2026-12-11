@@ -538,7 +538,9 @@ export function createPullRequestRouter(options?: PullRequestRouterOptions) {
         return yield* attempt.pipe(
           Effect.catchIf(
             (error) =>
-              (reads.has(tag) || rejectedBeforeDispatch(error)) && index + 1 < candidates.length,
+              !isRateLimited(error) &&
+              (reads.has(tag) || rejectedBeforeDispatch(error)) &&
+              index + 1 < candidates.length,
             () => visit(index + 1),
           ),
         );
@@ -589,11 +591,12 @@ export function createPullRequestRouter(options?: PullRequestRouterOptions) {
           )
         : routed
     ).pipe(
-      Effect.catch((error) =>
-        input.allowStale !== false &&
-        (tag === WS_METHODS.pullRequestsSummary || tag === WS_METHODS.pullRequestsDetail)
-          ? observeOrigin(request(tag, input))
-          : Effect.fail(error),
+      Effect.catchIf(
+        (error) =>
+          !isRateLimited(error) &&
+          input.allowStale !== false &&
+          (tag === WS_METHODS.pullRequestsSummary || tag === WS_METHODS.pullRequestsDetail),
+        () => observeOrigin(request(tag, input)),
       ),
     );
   });

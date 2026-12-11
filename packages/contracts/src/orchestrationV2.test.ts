@@ -4,10 +4,11 @@ import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
 import {
-  EnvironmentId,
   MessageId,
   NodeId,
   PlanId,
+  ProviderInstanceId,
+  ProviderDriverKind,
   RunAttemptId,
   TrimmedNonEmptyString,
   TurnItemId,

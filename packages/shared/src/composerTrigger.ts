@@ -1,3 +1,4 @@
+import { oneSpaceThreadQuery } from "./jones/composerThreadQuery.ts";
 import { parseMarkdownFileLink, SCRIPT_PUNCTUATION } from "./markdownLinks.ts";
 import { trimMessageText } from "./model.ts";
 
@@ -191,7 +192,11 @@ export function detectComposerTrigger(
   if (pullRequestTrigger) return pullRequestTrigger;
   const skillTrigger = detectComposerSkillTrigger(token, tokenStart, cursor);
   if (skillTrigger !== undefined) return skillTrigger;
-  return detectComposerPathTrigger(token, tokenStart, cursor);
+  const pathTrigger = detectComposerPathTrigger(token, tokenStart, cursor);
+  if (pathTrigger) return pathTrigger;
+  // Jones: `@name with one space` keeps the thread picker open past a single space.
+  const threadQuery = oneSpaceThreadQuery(text, cursor, wsCheck);
+  return threadQuery ? { kind: "path", ...threadQuery } : null;
 }
 
 export function replaceTextRange(

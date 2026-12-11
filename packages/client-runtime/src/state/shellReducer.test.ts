@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
   OrchestrationV2ShellHttpSnapshot,
+  type OrchestrationV2ShellSnapshot,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -240,6 +241,18 @@ describe("applyShellStreamEvents", () => {
     expect(applyShellStreamEvents(seed, [remove(3, a), update(4, b)])).toBe(seed);
     expect(applyShellStreamEvents(seed, [])).toBe(seed);
   });
+  it("does not advance the cursor for an unknown future event", () => {
+    const events = [
+      { kind: "future.event", sequence: 99 } as never,
+      update(1, { ...a, title: "Changed" }),
+    ];
+    expect(applyShellStreamEvents(v2ShellSnapshot, events)).toEqual(
+      events.reduce<OrchestrationV2ShellSnapshot>(
+        (snapshot, event) => applyShellStreamEvent(snapshot, event),
+        v2ShellSnapshot,
+      ),
+    );
+  });
 
   it("handles cursor heartbeats and sparse thread.patched deltas preserving untouched fields", () => {
     const later = DateTime.makeUnsafe(DateTime.toEpochMillis(v2Now) + 5_000);
@@ -301,7 +314,10 @@ describe("applyShellStreamEvents", () => {
       },
     ];
     const batched = applyShellStreamEvents(seed, mixed);
-    const sequential = mixed.reduce(applyShellStreamEvent, seed);
+    const sequential = mixed.reduce<OrchestrationV2ShellSnapshot>(
+      (current, event) => applyShellStreamEvent(current, event),
+      seed,
+    );
     expect(batched).toEqual(sequential);
     expect(batched.snapshotSequence).toBe(9);
     expect(batched.threads).toHaveLength(1);

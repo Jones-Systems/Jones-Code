@@ -1,3 +1,12 @@
+import { ThreadAttention } from "./jones/threadAttention.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
+import { MessageId } from "./baseSchemas.ts";
+import { CommandId } from "./baseSchemas.ts";
+import {
+  ProviderQueueInventory,
+  ProviderQueueRefreshResult,
+  OrchestrationCommandObservation,
+} from "./providerQueue.ts";
 import {
   SpeechSynthesisProvider,
   SpeechSynthesisRequest,
@@ -799,6 +808,7 @@ export const EnvironmentOrchestrationShellSnapshotQuery = Schema.Struct({
 });
 
 export const EnvironmentOrchestrationThreadBoundedSnapshotQuery = Schema.Struct({
+  threadMoveEvents: Schema.optionalKey(Schema.String),
   /** "1" defers completed work items behind Worked-for anchors. */
   deferWork: Schema.optionalKey(Schema.String),
   /** "1" (with deferWork="1") also defers folded completed turn replies, older settled subagent items, and checkpoints. */

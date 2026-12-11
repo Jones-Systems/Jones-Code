@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./dispatcherFailoverOrder": {
+      "types": "./src/dispatcherFailoverOrder.ts",
+      "import": "./src/dispatcherFailoverOrder.ts"
+    },
     "./read-aloud": "./src/readAloud.ts",
     "./formatBytes": {
       "types": "./src/formatBytes.ts",
@@ -862,7 +866,9 @@
     }
   },
   "scripts": {
-    "test": "vp test run --config ../../vite.config.ts --dir ."
+    "typecheck": "vp run tsrs:typecheck",
+    "test": "vp test run --config ../../vite.config.ts --dir .",
+    "typecheck:native": "node ../../scripts/jones/tsrs/typecheck.ts --noEmit"
   },
   "dependencies": {
     "@noble/curves": "catalog:",

@@ -1204,6 +1204,25 @@ export const SystemSettingsPaneSchema = Schema.Literals(["full-disk-access"]);
 export type SystemSettingsPane = typeof SystemSettingsPaneSchema.Type;
 
 export interface DesktopBridge {
+  getPreviewAutomationRuntimeIdentity?: () => Promise<PreviewAutomationRuntimeIdentity>;
+  getConnectionCatalogSnapshot?: () => Promise<string | null>;
+  listConnectionCompatibilityHints?: () => Promise<
+    ReadonlyArray<{
+      readonly environmentId: EnvironmentId;
+      readonly routeBinding: string;
+      readonly kind: "outdated-update";
+    }>
+  >;
+  setConnectionCompatibilityHint?: (input: {
+    readonly environmentId: EnvironmentId;
+    readonly routeBinding: string;
+    readonly kind: "outdated-update" | null;
+  }) => Promise<boolean>;
+
+  threadMonitor?: DesktopThreadMonitorMainBridge;
+  previewCompanion?: DesktopCompanionBridge;
+  superwhisper?: DesktopSuperwhisperBridge;
+  jarvisStatus?: DesktopJarvisStatusBridge;
   isCustomFrontend?: () => boolean;
   restoreBundledFrontend?: () => Promise<void>;
   chooseCustomFrontend?: () => Promise<void>;

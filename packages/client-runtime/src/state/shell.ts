@@ -54,6 +54,7 @@ import * as ShellSnapshotLoader from "./shellSnapshotHttp.ts";
 import type { DeferredShellSnapshot } from "./shellPullRequests.ts";
 import {
   applyShellStreamEventsWithStatus,
+  applyShellStreamEvent,
   type ShellStreamEvent,
   mergeShellSnapshotProjects,
   reuseUnchangedThreadShells,
@@ -559,73 +560,103 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     allowThroughSequence = false,
   ) {
     const fromHttp = pendingLinkIds !== undefined;
-    const disconnected = initial.status === "empty" || initial.status === "cached";
-    let waiting = yield* Ref.get(awaitingCompletion);
-    let next = initial;
-    let receivedAuthoritativeSnapshot = false;
-    let snapshotRequired = false;
-    let deltas: Array<ShellStreamEvent> = [];
-    const receivedAtMs = yield* Clock.currentTimeMillis;
-    const flushDeltas = () => {
-      if (deltas.length > 0 && Option.isSome(next.snapshot)) {
-        const applied = applyShellStreamEventsWithStatus(next.snapshot.value, deltas);
-        if (applied.missingPatchTarget) {
-          snapshotRequired = true;
-          deltas = [];
-          return;
+    const now = yield* Clock.currentTimeMillis;
+    const outcome = yield* SubscriptionRef.modify(state, (initial) => {
+      if (!canCommit()) {
+        return [
+          { receivedAuthoritativeSnapshot: false, snapshotRequired: false },
+          initial,
+        ] as const;
+      }
+      const session = readSession();
+      let waiting = Ref.getUnsafe(awaitingCompletion);
+      const observeLiveTime = (updatedAt: DateTime.Utc | undefined) => {
+        // Replayed rows can predate a backward host clock correction.
+        if (updatedAt !== undefined && !waiting && !fromHttp) {
+          observeServerTime(environmentId, DateTime.toEpochMillis(updatedAt), now);
         }
-        const appliedSequence = applied.snapshot.snapshotSequence;
-        let sequence = next.snapshot.value.snapshotSequence;
-        let removedAt: Map<ThreadId, number> | undefined;
-        for (const delta of deltas) {
-          if (delta.sequence <= sequence || delta.sequence > appliedSequence) continue;
-          switch (delta.kind) {
-            case "thread.removed":
-              removedAt ??= new Map(next.removedAt);
-              removedAt.set(delta.threadId, delta.sequence);
+      };
+      let snapshotRequired = false;
+      let changed: OrchestrationV2ShellSnapshot | undefined;
+      let nextOrigin = Ref.getUnsafe(origin);
+      // No socket has confirmed an HTTP snapshot, so it never makes the shell live.
+      const disconnected = initial.status === "empty" || initial.status === "cached";
+      let next = initial;
+      let receivedAuthoritativeSnapshot = false;
+      for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+        const item = items[itemIndex]!;
+        if (item.kind === "snapshot-required") {
+          // Items the marker follows would land on rows that are about to reload.
+          snapshotRequired = true;
+          break;
+        }
+        if (
+          refreshedAt.size === 0 &&
+          Option.isSome(next.snapshot) &&
+          item.kind !== "snapshot" &&
+          item.kind !== "synchronized" &&
+          item.kind !== "thread.refreshed" &&
+          item.kind !== "thread.omitted"
+        ) {
+          const batch: ShellStreamEvent[] = [];
+          while (itemIndex < items.length) {
+            const delta = items[itemIndex]!;
+            if (
+              delta.kind === "snapshot" ||
+              delta.kind === "snapshot-required" ||
+              delta.kind === "synchronized" ||
+              delta.kind === "thread.refreshed" ||
+              delta.kind === "thread.omitted"
+            )
               break;
             batch.push(delta);
-            if (
-              delta.sequence > sequence &&
-              (delta.kind === "thread.removed" ||
-                delta.kind === "thread.updated" ||
-                delta.kind === "project.updated" ||
-                delta.kind === "project.removed")
-            ) {
-              if (delta.kind === "thread.updated") observeLiveThreadTime(delta.thread);
-              if (
-                delta.kind === "thread.removed" ||
-                (delta.kind === "thread.updated" && delta.location === "archive")
-              ) {
-                removals ??= new Map(next.removedAt);
-                removals.set(
-                  delta.kind === "thread.removed" ? delta.threadId : delta.thread.id,
-                  delta.sequence,
-                );
-              }
-              break;
-            case "thread.patched":
-              if (!waiting && delta.patch.updatedAt !== undefined) {
-                observeServerTime(
-                  environmentId,
-                  DateTime.toEpochMillis(delta.patch.updatedAt),
-                  receivedAtMs,
-                );
-              }
-              break;
-            case "cursor":
-            case "project.updated":
-            case "project.removed":
-              break;
-            default:
-              continue;
+            itemIndex++;
           }
           // Deltas that precede `snapshot-required` are discarded with the rows they describe.
           const discarded = items[itemIndex]?.kind === "snapshot-required";
           itemIndex--;
           if (discarded) continue;
+          const applied = applyShellStreamEventsWithStatus(next.snapshot.value, batch);
+          if (applied.missingPatchTarget) {
+            // A patch for a row this client lacks cannot apply; reload instead.
+            snapshotRequired = true;
+            break;
+          }
+          const appliedSequence = applied.snapshot.snapshotSequence;
+          let sequence = next.snapshot.value.snapshotSequence;
+          let removals: Map<ThreadId, number> | undefined;
+          for (const delta of batch) {
+            if (delta.sequence <= sequence || delta.sequence > appliedSequence) continue;
+            switch (delta.kind) {
+              case "thread.updated":
+                observeLiveTime(delta.thread.updatedAt);
+                if (delta.location === "archive") {
+                  removals ??= new Map(next.removedAt);
+                  removals.set(delta.thread.id, delta.sequence);
+                }
+                break;
+              case "thread.patched":
+                observeLiveTime(delta.patch.updatedAt);
+                if (delta.location === "archive") {
+                  removals ??= new Map(next.removedAt);
+                  removals.set(delta.threadId, delta.sequence);
+                }
+                break;
+              case "thread.removed":
+                removals ??= new Map(next.removedAt);
+                removals.set(delta.threadId, delta.sequence);
+                break;
+              case "cursor":
+              case "project.updated":
+              case "project.removed":
+                break;
+              default:
+                continue;
+            }
+            sequence = delta.sequence;
+          }
           next = Object.assign({}, next, {
-            snapshot: Option.some(applyShellStreamEvents(next.snapshot.value, batch)),
+            snapshot: Option.some(applied.snapshot),
             removedAt: removals ?? next.removedAt,
             status:
               fromHttp && disconnected ? "cached" : waiting || fromHttp ? "synchronizing" : "live",
@@ -664,11 +695,39 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         }
         const authoritative =
           item.kind === "snapshot" && item.resolvedRepositoryIdentityRoots === undefined;
+        const previousSnapshot = Option.getOrNull(next.snapshot);
+        if (
+          item.kind === "thread.patched" &&
+          item.location === "active" &&
+          previousSnapshot !== null &&
+          item.sequence > previousSnapshot.snapshotSequence &&
+          !isThreadReplayBehindRefresh(item, refreshedAt) &&
+          !previousSnapshot.threads.some((thread) => thread.id === item.threadId)
+        ) {
+          // A patch for a row this client lacks cannot apply; reload instead.
+          snapshotRequired = true;
+          break;
+        }
         const nextSnapshot =
           item.kind === "snapshot"
             ? mergeShellSnapshotProjects(
-                Option.getOrNull(next.snapshot),
-                item.snapshot,
+                previousSnapshot,
+                // Socket rows carry their links. Rows still waiting for deferred HTTP links are
+                // replaced, so a late fill cannot reach them.
+                authoritative && !fromHttp
+                  ? reuseUnchangedThreadShells(
+                      previousSnapshot === null || pendingLinkRows.size === 0
+                        ? previousSnapshot
+                        : {
+                            ...previousSnapshot,
+                            threads: previousSnapshot.threads.filter(
+                              (thread) => !pendingLinkRows.has(thread),
+                            ),
+                          },
+                      item.snapshot,
+                      false,
+                    )
+                  : item.snapshot,
                 item.resolvedRepositoryIdentityRoots === undefined
                   ? undefined
                   : { resolvedRepositoryIdentityRoots: item.resolvedRepositoryIdentityRoots },
@@ -685,8 +744,9 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         const advancesCursor =
           item.kind !== "snapshot" &&
           Option.exists(next.snapshot, (snapshot) => item.sequence > snapshot.snapshotSequence);
-        if (item.kind === "thread.updated" && advancesCursor && !replayBehindRefresh) {
-          observeLiveThreadTime(item.thread);
+        if (advancesCursor && !replayBehindRefresh) {
+          if (item.kind === "thread.updated") observeLiveTime(item.thread.updatedAt);
+          if (item.kind === "thread.patched") observeLiveTime(item.patch.updatedAt);
         }
         const omission =
           item.kind !== "snapshot" && Option.isSome(next.snapshot)
@@ -695,11 +755,12 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         const removal =
           omission ??
           ((item.kind === "thread.removed" ||
-            (item.kind === "thread.updated" && item.location === "archive")) &&
+            ((item.kind === "thread.updated" || item.kind === "thread.patched") &&
+              item.location === "archive")) &&
           !replayBehindRefresh &&
           advancesCursor
             ? {
-                threadId: item.kind === "thread.removed" ? item.threadId : item.thread.id,
+                threadId: item.kind === "thread.updated" ? item.thread.id : item.threadId,
                 sequence: item.sequence,
               }
             : null);
@@ -729,9 +790,17 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
             (bootstrap && nextSnapshot.snapshotSequence === previousSequence));
         next = {
           ...next,
-          removedAt: removedAt ?? next.removedAt,
-          snapshot: Option.some(applied.snapshot),
-          status: waiting ? "synchronizing" : "live",
+          ...(rewound
+            ? {
+                commandHistory: {
+                  ...next.commandHistory,
+                  rewind: { generation, session, bootstrap },
+                },
+              }
+            : {}),
+          snapshot: Option.some(nextSnapshot),
+          status:
+            fromHttp && disconnected ? "cached" : waiting || fromHttp ? "synchronizing" : "live",
           error: Option.none(),
           generation,
           removedAt: authoritative
@@ -757,136 +826,25 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
                 next.snapshot.value.threads.filter((thread) => pendingLinkIds.has(thread.id)),
               );
       }
-      // Snapshots can reset the cursor; completion markers change the sync status.
-      flushDeltas();
-      if (snapshotRequired) {
-        break;
+      if (next.snapshot !== initial.snapshot && Option.isSome(next.snapshot)) {
+        changed = next.snapshot.value;
       }
-      if (item.kind === "synchronized") {
-        if (Option.isSome(next.snapshot)) {
-          const wasWaiting = waiting;
-          waiting = false;
-          const currentSnapshot = next.snapshot.value;
-          const snapshot =
-            wasWaiting &&
-            allowThroughSequence &&
-            !receivedAuthoritativeSnapshot &&
-            item.throughSequence !== undefined &&
-            item.throughSequence > currentSnapshot.snapshotSequence
-              ? { ...currentSnapshot, snapshotSequence: item.throughSequence }
-              : currentSnapshot;
-          next = {
-            ...next,
-            snapshot: snapshot === currentSnapshot ? next.snapshot : Option.some(snapshot),
-            status: "live",
-            error: Option.none(),
-            // A cache resume that caught up is as current as a snapshot for generation readers.
-            generation: next.generation === 0 ? ++lastShellGeneration : next.generation,
-            ...(session !== undefined && session !== next.commandHistory?.synchronizedSession
-              ? { commandHistory: { ...next.commandHistory, synchronizedSession: session } }
-              : {}),
-          };
-        } else {
-          // A completion marker with no snapshot would leave status stuck in synchronizing.
-          snapshotRequired = true;
-        }
-        continue;
+      // This callback runs after the state semaphore wait. Commit metadata and nonblocking
+      // queue offers before publication, with no yield where a flush or cancellation can intervene.
+      MutableRef.set(awaitingCompletion.ref, waiting);
+      MutableRef.set(origin.ref, nextOrigin);
+      if (Option.isSome(next.snapshot)) {
+        MutableRef.set(
+          latestLive.ref,
+          Option.some({ snapshot: next.snapshot.value, origin: nextOrigin }),
+        );
       }
-      const authoritative = item.resolvedRepositoryIdentityRoots === undefined;
-      const previousSnapshot = Option.getOrNull(next.snapshot);
-      // Socket rows carry their links. Rows still waiting for deferred HTTP links are replaced,
-      // so a late fill cannot reach them.
-      const snapshot =
-        authoritative && !fromHttp
-          ? reuseUnchangedThreadShells(
-              previousSnapshot === null || pendingLinkRows.size === 0
-                ? previousSnapshot
-                : {
-                    ...previousSnapshot,
-                    threads: previousSnapshot.threads.filter(
-                      (thread) => !pendingLinkRows.has(thread),
-                    ),
-                  },
-              item.snapshot,
-              false,
-            )
-          : item.snapshot;
-      const nextSnapshot = mergeShellSnapshotProjects(
-        previousSnapshot,
-        snapshot,
-        item.resolvedRepositoryIdentityRoots === undefined
-          ? undefined
-          : { resolvedRepositoryIdentityRoots: item.resolvedRepositoryIdentityRoots },
-      );
-      if (authoritative) receivedAuthoritativeSnapshot = true;
-      const generation = authoritative ? ++lastShellGeneration : next.generation;
-      // An early HTTP load may publish before a socket claims it. In that case the
-      // synchronization marker identifies the replacement session once it catches up.
-      const bootstrap =
-        (fromHttp && session === undefined) ||
-        ((waiting || fromHttp) && session !== next.commandHistory?.synchronizedSession);
-      const previousSequence = Option.getOrUndefined(next.snapshot)?.snapshotSequence;
-      // A refresh at the held cursor on the synchronized socket may predate its pending receipts.
-      const rewound =
-        authoritative &&
-        previousSequence !== undefined &&
-        (nextSnapshot.snapshotSequence < previousSequence ||
-          (bootstrap && nextSnapshot.snapshotSequence === previousSequence));
-      next = {
-        ...next,
-        ...(rewound
-          ? {
-              commandHistory: {
-                ...next.commandHistory,
-                rewind: {
-                  generation,
-                  session,
-                  bootstrap,
-                },
-              },
-            }
-          : {}),
-        snapshot: Option.some(nextSnapshot),
-        status:
-          fromHttp && disconnected ? "cached" : waiting || fromHttp ? "synchronizing" : "live",
-        error: Option.none(),
-        generation,
-        removedAt: authoritative ? EMPTY_REMOVALS : next.removedAt,
-      };
-    }
-    flushDeltas();
-    yield* Ref.set(awaitingCompletion, waiting);
-    let nextOrigin = yield* Ref.get(origin);
-    if (snapshotRequired) {
-      // The rows stay on screen but reload before the next resume; the cache keeps the old
-      // origin until that reload saves, which costs at most one more refusal.
-      yield* replaceActiveSubscription(null);
-      nextOrigin = undefined;
-      yield* Ref.set(origin, nextOrigin);
-      yield* Queue.offer(reloadRequests, undefined);
-    } else if (receivedAuthoritativeSnapshot) {
-      nextOrigin =
-        identity === null ? undefined : { ...identity, snapshotAt: yield* Clock.currentTimeMillis };
-      yield* Ref.set(origin, nextOrigin);
-    }
-    if (next === initial) return receivedAuthoritativeSnapshot;
-    if (pendingLinkIds !== undefined && Option.isSome(next.snapshot)) {
-      pendingLinkRows =
-        pendingLinkIds.size === 0
-          ? new Set()
-          : new Set(next.snapshot.value.threads.filter((thread) => pendingLinkIds.has(thread.id)));
-    }
-    if (Option.isSome(next.snapshot)) {
-      yield* Ref.set(
-        latestLive,
-        Option.some({ snapshot: next.snapshot.value, origin: nextOrigin }),
-      );
-    }
-    yield* SubscriptionRef.set(state, next);
-    if (next.snapshot !== initial.snapshot && Option.isSome(next.snapshot)) {
-      yield* Queue.offer(persistence, next.snapshot.value);
-    }
-    return receivedAuthoritativeSnapshot;
+      if (snapshotRequired) Queue.offerUnsafe(reloadRequests, undefined);
+      if (changed !== undefined) Queue.offerUnsafe(persistence, changed);
+      return [{ receivedAuthoritativeSnapshot, snapshotRequired }, next] as const;
+    });
+    if (outcome.snapshotRequired) yield* replaceActiveSubscription(null);
+    return outcome.receivedAuthoritativeSnapshot;
   });
 
   const applyItems = Effect.fn("EnvironmentShellState.applyItems")(function* (

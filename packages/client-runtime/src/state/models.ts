@@ -1,7 +1,13 @@
 import {
   backgroundWorkHoldsCompletion,
-  backgroundWorkNeedsUserAction,
-} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+  shellAttentionInput,
+  shellRuntime,
+  type ThreadRunSummary,
+  type ThreadRuntimeSummary,
+} from "@t3tools/shared/jones/threadAttention";
+export type { ThreadRunSummary, ThreadRuntimeSummary } from "@t3tools/shared/jones/threadAttention";
+// Jones: run and attention summaries live in @t3tools/shared; upstream callers import them here.
+export { shellRuntime } from "@t3tools/shared/jones/threadAttention";
 import { isThreadPullRequestDismissed, threadPullRequestsOf } from "../threadPullRequests.ts";
 import type {
   ThreadLinkedPullRequest,
@@ -231,35 +237,6 @@ export function delegatedChildIsWorking(thread: OrchestrationV2ThreadShell): boo
   return threadRuntimeIsActive(shellRuntime(thread)) && thread.blockedOnThreadWait !== true;
 }
 
-// Only work the agent waits on holds it: commands and monitors it left running
-// unmarked, such as a dev server, present the run's own status. The
-// server suppresses the roster while an interruptible activity run exists, so a
-// remaining roster is stronger than checkpoint-oriented waiting.
-export function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeSummary | null {
-  const parkAtIdle =
-    backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? []) &&
-    thread.status !== "failed";
-  if (thread.latestRunId === null && !parkAtIdle) {
-    return null;
-  }
-  const status = parkAtIdle ? "idle" : (thread.activityRunStatus ?? thread.status);
-  return {
-    status,
-    activeRunId: thread.activeRunId,
-    activityStartedAt:
-      thread.activityRunStartedAt === undefined
-        ? undefined
-        : nullableIso(thread.activityRunStartedAt),
-    providerInstanceId: thread.providerInstanceId,
-    providerName: null,
-    lastError: thread.lastError ?? null,
-    lastErrorClass: thread.lastErrorClass ?? null,
-    lastErrorCode: thread.lastErrorCode ?? null,
-    usageLimitResetAt: thread.usageLimitResetAt ?? null,
-    updatedAt: iso(thread.updatedAt),
-  };
-}
-
 export function scopeProject(
   environmentId: EnvironmentId,
   project: OrchestrationProjectShell,
@@ -275,24 +252,7 @@ export function presentThreadShell(
   pendingSubagentRequest: PendingSubagentRequest | null = null,
 ): EnvironmentThreadShell {
   const updatedAt = iso(thread.updatedAt);
-  const latestRun =
-    thread.latestRunId === null
-      ? null
-      : ({
-          runId: thread.latestRunId,
-          status: thread.status === "idle" ? "completed" : thread.status,
-          requestedAt: nullableIso(thread.latestRunRequestedAt ?? null),
-          startedAt: nullableIso(thread.latestRunStartedAt ?? null),
-          completedAt:
-            thread.latestRunCompletedAt === undefined
-              ? thread.status === "idle" || terminalRunStatus(thread.status)
-                ? updatedAt
-                : null
-              : nullableIso(thread.latestRunCompletedAt),
-          assistantMessageId: null,
-        } satisfies ThreadRunSummary);
-  const runtime = shellRuntime(thread);
-  const waitsOnUserAction = backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []);
+  const attention = shellAttentionInput(thread, pendingSubagentRequest);
   // The newest of an open question and every marked wait, so a snooze outlasts unrelated runs
   // and any fresh ask wakes it. ISO stamps from the projection, so the newest sorts last.
   const pendingUserInputAt = (thread.pendingBackgroundTasks ?? []).reduce<string | null>(
@@ -344,13 +304,9 @@ export function presentThreadShell(
     ...(thread.latestUserAuthoredMessageAt === undefined
       ? {}
       : { latestUserAuthoredMessageAt: nullableIso(thread.latestUserAuthoredMessageAt) }),
-    hasPendingApprovals:
-      thread.pendingRuntimeRequest !== null &&
-      thread.pendingRuntimeRequest.kind !== "user_input" &&
-      thread.pendingRuntimeRequest.kind !== "auth_refresh",
-    // Async questions count too, so a thread with any open question leaves Working. So does a
-    // wait on work only the user can finish; that has no card, and its own end wakes the agent.
-    hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input" || waitsOnUserAction,
+    hasPendingApprovals: attention.hasPendingApprovals,
+    // Includes a wait on work only the user can finish; see `shellAttentionInput`.
+    hasPendingUserInput: attention.hasPendingUserInput,
     pendingUserInputAt,
     pendingSubagentRequest,
     pendingGuestMessageCount: thread.pendingGuestMessageCount ?? 0,
