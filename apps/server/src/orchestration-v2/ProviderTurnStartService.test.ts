@@ -23,6 +23,7 @@ import * as ControlAdmission from "../jones/orchestration/ControlAdmission.ts";
 import { registerPreSessionFailureTests } from "../jones/workspaceRecreation/PreSessionFailure.testkit.ts";
 import { bindRecreatedCheckout } from "../jones/workspaceRecreation/BindingCommit.ts";
 import { git as nativeGit } from "../jones/workspaceRetirement/Filesystem.ts";
+import { worktreeProjectFolder } from "../jones/git/worktreeFolders.ts";
 import {
   acquireNativeFixture,
   releaseNativeFixture,
@@ -613,7 +614,10 @@ effectIt.effect.each(["project/removed", conversationCheckoutName])(
         cause: { cause: "simulated inherited-background projection failure" },
       });
       const { thread, runs, runtimeRequests } = harness.projection();
-      const recoveryParent = worktree === conversationCheckoutName ? `${managed}/repo` : parent;
+      // Handoff successors move into the project's folder: its name plus a digest of its root.
+      const projectFolder = worktreeProjectFolder(f.repo, yield* Path.Path);
+      const recoveryParent =
+        worktree === conversationCheckoutName ? `${managed}/${projectFolder}` : parent;
       expect(thread.worktreePath).toContain(`${recoveryParent}/recovered-`);
       expect(
         (yield* nativeFixtureOperation(() =>

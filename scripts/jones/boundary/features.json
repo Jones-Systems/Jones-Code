@@ -3000,6 +3000,19 @@
       "scope": "The Git driver owns bounded in-memory evidence keyed by physical Git common directory, effective remote URL configuration and coverage. The existing status writer observes captured configured refspecs, and the worktree-base writer observes its selected branch. Driver hooks run Git with the captured physical admin directory and pinned effective remote URL, and return the branch SHA from the fetch's own result. The server-only read methods bind a fresh identity for one or multiple coverage reads. Jones tests cover alias swaps, retargeting, refspec changes, failures, timeouts, eviction and completion order with synthetic Git fixtures."
     },
     {
+      "id": "worktree-project-folders",
+      "tests": [
+        "apps/server/src/jones/git/worktreeFolders.test.ts",
+        "apps/server/src/jones/nativeCreation/NativeBootstrapDispatch.test.ts"
+      ],
+      "scope": "Generated worktrees for one project share a folder named after the project and a digest of its resolved root, so projects whose folders share a name stay apart. The Git driver, native bootstrap and conversation-layout recovery use the same name, and native bootstrap also adds a branch digest so branches differing only by slash and dash stay apart. Worktrees created under the earlier bare-name folders keep their recorded paths and stay managed. Jones tests cover folder naming and live temporary Git repositories."
+    },
+    {
+      "id": "full-clone-guard",
+      "tests": ["apps/server/src/jones/git/fullClone.test.ts"],
+      "scope": "Project clones stay full. The source-control clone and project-root recovery clone refuse partial-clone filters, partial-clone settings passed as Git configuration and shallow-clone options before Git runs, including abbreviated long options. A read-only check reports whether an existing repository is shallow or a partial clone. Jones tests cover the refused forms, the production argument vectors and temporary Git repositories."
+    },
+    {
       "id": "repo-freshness",
       "tests": [
         "apps/server/src/jones/git/RepoFreshness.test.ts",

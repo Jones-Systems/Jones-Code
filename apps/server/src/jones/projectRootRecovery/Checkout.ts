@@ -3,6 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { exists, git } from "../workspaceRetirement/Filesystem.ts";
+import { partialCloneRefusal } from "../git/fullClone.ts";
 
 /** What a registered project root was while it existed: enough to put it back. */
 export interface RootFacts {
@@ -267,6 +268,9 @@ function cloneEnv(): NodeJS.ProcessEnv {
 }
 
 function runClone(parent: string, args: readonly string[]) {
+  // Full clones only: refuse partial or shallow clone options before Git runs.
+  const refusal = partialCloneRefusal(args);
+  if (refusal !== null) return Promise.reject(new Error(refusal));
   return new Promise<void>((resolve, reject) =>
     NodeChildProcess.execFile(
       "git",

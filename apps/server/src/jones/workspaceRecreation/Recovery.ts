@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 import * as GitWorkflow from "../../git/GitWorkflowService.ts";
 import { git, sha256 } from "../workspaceRetirement/Filesystem.ts";
+import { worktreeProjectFolder } from "../git/worktreeFolders.ts";
 import { RecreationHold, releaseMissingBranchRegistration } from "./Native.ts";
 
 export function needsOwnerChoice(cause: unknown): boolean {
@@ -144,7 +145,7 @@ export const make = Effect.gen(function* () {
     const target = path.join(
       input.classifyManagedWorktreePath === undefined
         ? parent
-        : path.join(parent, path.basename(path.resolve(cwd))),
+        : path.join(parent, worktreeProjectFolder(cwd, path)),
       `recovered-${suffix}`,
     );
     if (

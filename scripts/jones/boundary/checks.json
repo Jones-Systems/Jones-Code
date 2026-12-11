@@ -4534,6 +4534,35 @@
       ]
     },
     {
+      "id": "jones-worktree-project-folders",
+      "tests": [
+        "apps/server/src/jones/git/worktreeFolders.test.ts",
+        "apps/server/src/jones/nativeCreation/NativeBootstrapDispatch.test.ts",
+        "apps/server/src/vcs/GitVcsDriverCore.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/git/worktreeFolders.test.ts apps/server/src/jones/nativeCreation/NativeBootstrapDispatch.test.ts apps/server/src/jones/workspaceRecreation/Recovery.test.ts",
+        "vp test run apps/server/src/vcs/GitVcsDriverCore.test.ts -t 'worktree'",
+        "vp lint apps/server/src/jones/git/worktreeFolders.ts apps/server/src/jones/git/worktreeFolders.test.ts apps/server/src/jones/nativeCreation/NativeBootstrapDispatch.ts apps/server/src/jones/workspaceRecreation/Recovery.ts apps/server/src/vcs/GitVcsDriverCore.ts",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
+      "id": "jones-full-clone-guard",
+      "tests": [
+        "apps/server/src/jones/git/fullClone.test.ts",
+        "apps/server/src/jones/projectRootRecovery/Checkout.test.ts",
+        "apps/server/src/sourceControl/SourceControlRepositoryService.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/git/fullClone.test.ts apps/server/src/jones/projectRootRecovery/Checkout.test.ts apps/server/src/sourceControl/SourceControlRepositoryService.test.ts",
+        "vp lint apps/server/src/jones/git/fullClone.ts apps/server/src/jones/git/fullClone.test.ts apps/server/src/jones/projectRootRecovery/Checkout.ts apps/server/src/sourceControl/SourceControlRepositoryService.ts",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "jones-vcs-cache-efficiency",
       "tests": ["apps/server/src/vcs/VcsStatusBroadcaster.test.ts"],
       "commands": [
