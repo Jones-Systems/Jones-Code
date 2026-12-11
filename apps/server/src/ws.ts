@@ -1,5 +1,8 @@
 import { dispatcherRpcHandlers } from "./jones/dispatcher/ws.ts";
-import { historyMirrorRpcHandlers } from "./jones/historyMirror/rpcHandlers.ts";
+import {
+  historyMirrorRpcHandlers,
+  historyMirrorSocketLayer,
+} from "./jones/historyMirror/rpcHandlers.ts";
 import { attentionInboxRpcHandlers } from "./jones/attentionInbox/ws.ts";
 import * as PersonalWorkstreams from "./jones/workstreams/personal/service.ts";
 import { WorkstreamFleetWorker } from "./jones/workstreams/personal/fleetWorker.ts";
@@ -4439,6 +4442,7 @@ export const layer = Layer.unwrap(
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const workstreamFleet = yield* WorkstreamFleetWorker;
     const sql = yield* SqlClient.SqlClient;
+    const historyMirror = yield* historyMirrorSocketLayer;
     // Server-lifetime instances: every socket shares one shell cache and queue compatibility owner.
     const shellMaterialization = yield* ShellMaterialization.ShellMaterialization;
     const queueCompatibility = yield* QueueCompatibility.QueueCompatibility;
@@ -4570,6 +4574,7 @@ export const layer = Layer.unwrap(
                 Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay),
                 Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing),
                 Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff),
+                historyMirror,
               ]),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(

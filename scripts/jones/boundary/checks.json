@@ -264,6 +264,7 @@
       "tests": [
         "apps/server/src/jones/historyMirror/HistoryMirror.integration.test.ts",
         "apps/server/src/jones/historyMirror/replica.test.ts",
+        "apps/server/src/jones/historyMirror/wsWiring.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
