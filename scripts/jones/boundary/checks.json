@@ -1068,6 +1068,14 @@
       "commands": ["node --test scripts/jones/ci/pr-cache-capacity.node-test.mjs"]
     },
     {
+      "id": "jones-empty-test-runs-fail",
+      "tests": ["scripts/jones/ci/no-pass-with-no-tests.node-test.mjs"],
+      "commands": [
+        "node --test --test-concurrency=1 scripts/jones/ci/no-pass-with-no-tests.node-test.mjs",
+        "node scripts/jones/check-boundary.ts --strict"
+      ]
+    },
+    {
       "id": "linked-readonly-inspection",
       "tests": [
         "apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts",

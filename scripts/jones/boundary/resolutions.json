@@ -150,7 +150,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "e27665b658cf29632e82cef20e7e8d0e4c12c72b4097e6e860f4159bcede8b88"
+          "sha256": "136d80ecc23458e57f3f22e8e3d957b9870e3aaac0ee6ab055798b433f73cbac"
         },
         {
           "path": "scripts/package.json",
@@ -402,7 +402,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "e27665b658cf29632e82cef20e7e8d0e4c12c72b4097e6e860f4159bcede8b88"
+          "sha256": "136d80ecc23458e57f3f22e8e3d957b9870e3aaac0ee6ab055798b433f73cbac"
         }
       ],
       "targets": []
@@ -439,7 +439,7 @@
       "anchors": [
         {
           "path": "apps/web/package.json",
-          "sha256": "e27665b658cf29632e82cef20e7e8d0e4c12c72b4097e6e860f4159bcede8b88"
+          "sha256": "136d80ecc23458e57f3f22e8e3d957b9870e3aaac0ee6ab055798b433f73cbac"
         }
       ],
       "targets": []
