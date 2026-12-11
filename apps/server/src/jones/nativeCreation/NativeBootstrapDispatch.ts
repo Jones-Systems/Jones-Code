@@ -19,6 +19,7 @@ import * as Provider from "./NativeCreationProviderExecution.ts";
 import * as Stage from "./NativeCreationStageDispatch.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { decodeNativeBootstrapSubmission } from "./NativeCreationPreparation.ts";
+import { worktreeBranchFolder, worktreeProjectFolder } from "../git/worktreeFolders.ts";
 
 export type NativeBootstrapDispatchResult = NativeBootstrapDispatchResultV2;
 const denied = (code: Authority.NativeCreationAuthorityError["code"], message: string) =>
@@ -28,6 +29,21 @@ const compiledDecodeEffect1 = Schema.decodeEffect(CommandId);
 const compiledDecodeEffect2 = Schema.decodeEffect(ThreadId);
 const compiledDecodeEffect3 = Schema.decodeEffect(MessageId);
 const compiledIs4 = Schema.is(Authority.NativeCreationAuthorityError);
+
+/**
+ * Where native bootstrap creates one project's checkout for a new branch: the project's folder
+ * shared with ordinary worktrees, then a per-branch folder. A bare folder and branch name let
+ * `/a/app` and `/b/app`, or `feature/x` and `feature-x`, claim the same path.
+ */
+export const nativeBootstrapWorktreePath = (
+  input: { readonly worktreesDir: string; readonly projectCwd: string; readonly branch: string },
+  path: Path.Path,
+) =>
+  path.join(
+    input.worktreesDir,
+    worktreeProjectFolder(input.projectCwd, path),
+    worktreeBranchFolder(input.projectCwd, input.branch, path),
+  );
 
 export const dispatchNativeBootstrap = Effect.fn("dispatchNativeBootstrap")(
   function* (
@@ -93,10 +109,13 @@ export const dispatchNativeBootstrap = Effect.fn("dispatchNativeBootstrap")(
     const resources = Object.freeze({
       projectCwd: preparation.binding.project_cwd,
       branch,
-      worktreePath: path.join(
-        server.worktreesDir,
-        path.basename(preparation.binding.project_cwd),
-        branch.replaceAll("/", "-"),
+      worktreePath: nativeBootstrapWorktreePath(
+        {
+          worktreesDir: server.worktreesDir,
+          projectCwd: preparation.binding.project_cwd,
+          branch,
+        },
+        path,
       ),
     });
     const authorization = { actorSessionId: principal.sessionId, preparation, guard, resources };

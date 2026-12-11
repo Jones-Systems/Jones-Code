@@ -5575,9 +5575,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
           { cwd, path: null, refName: initialBranch, newRefName: "feature/custom-dir" },
           { worktreesDirectory },
         );
+        // Jones: the project folder is the project's name plus a digest of its root.
+        const projectFolder = pathService.dirname(created.worktree.path);
+        assert.equal(pathService.dirname(projectFolder), worktreesDirectory);
         assert.equal(
-          pathService.dirname(created.worktree.path),
-          pathService.join(worktreesDirectory, pathService.basename(cwd)),
+          pathService.basename(projectFolder).replace(/-[0-9a-f]{8}$/, ""),
+          pathService.basename(cwd),
         );
         assert.match(
           pathService.basename(created.worktree.path),

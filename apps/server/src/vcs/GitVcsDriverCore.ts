@@ -98,6 +98,7 @@ import {
   updateRepoFreshnessCheckout,
 } from "../jones/git/repoFreshnessCheckout.ts";
 import { fetchRepoDefault, type RepoFreshnessRemote } from "../jones/git/repoFreshnessGit.ts";
+import { worktreeProjectFolder } from "../jones/git/worktreeFolders.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
 const CHECKPOINT_REFS_PREFIX_SLASH = `${CHECKPOINT_REFS_PREFIX}/`;
@@ -7880,8 +7881,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       });
     }
     const targetBranch = input.newRefName ?? input.refName;
-    // Resolve sub/.. before taking the basename.
-    const repoName = path.basename(path.resolve(input.cwd));
+    // Jones: the project's name plus a digest of its root, so same-named projects stay apart.
+    const repoName = worktreeProjectFolder(input.cwd, path);
     // Git interprets a relative destination from its repository cwd. Later
     // checkout, custody, and cleanup operations need that same physical path.
     let worktreePath = input.path == null ? undefined : path.resolve(input.cwd, input.path);
