@@ -5,6 +5,7 @@ import {
   EventId,
   type IsoDateTime,
   NodeId,
+  type OrchestrationV2DomainEvent,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
@@ -14,14 +15,20 @@ import {
   slotPoolClientRequestId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as HostStartAdmissionBroker from "../hostAdmission/HostStartAdmissionBroker.ts";
+import { unusedCorePorts } from "../testing/UnusedCorePorts.testkit.ts";
 import { allowsServerSlotPoolRefill, slotPoolLaunchCommandId } from "./refillAuthorization.ts";
 import {
   type SlotInspectionOutcome,
@@ -31,6 +38,7 @@ import {
   SlotPoolNotifier,
   type SlotPoolWakeEvent,
 } from "./SlotPoolPorts.ts";
+import * as SlotPoolReconciler from "./SlotPoolReconciler.ts";
 import * as SlotPoolService from "./SlotPoolService.ts";
 import * as SlotPoolStore from "./SlotPoolStore.ts";
 
@@ -161,6 +169,193 @@ const makeBrokerLayer = (opts: HostStartAdmissionBroker.HostStartAdmissionBroker
   HostStartAdmissionBroker.layerWithOptions(opts).pipe(
     Layer.provide(Layer.mock(ProcessRunner.ProcessRunner)({})),
   );
+
+// Starts the real reconciler over one durable LIVE slot whose leaf completes while startup recovery
+// inspects it. The fake event source behaves like EventSink: an acquired stream receives every
+// event published after acquisition, and `streamDomainEvents` acquires only once it is consumed.
+const runReconcilerStartup = (options: {
+  readonly poolState: "active" | "draining";
+  // What recovery's inspection reports for the slot. The leaf's completion event is published
+  // during that inspection in both cases.
+  readonly inspection: "live" | "terminal";
+}) =>
+  Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+    const domainEvents = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+    const acquired = yield* Deferred.make<void>();
+    const leafCompleted = yield* Deferred.make<void>();
+    const consumed = yield* Deferred.make<void>();
+    const launches: Array<SlotLaunchRequest> = [];
+    const wakes: Array<SlotPoolWakeEvent> = [];
+    const poolId = "racing" as SlotPoolId;
+    const taskId = NodeId.make("task-racing-0");
+    const childThreadId = ThreadId.make("child-racing-0");
+    const childRunId = RunId.make("run-racing-0");
+    const barrierId = EventId.make("evt-barrier");
+    const occurredAt = DateTime.makeUnsafe(FIXED_EPOCH_MS);
+
+    const acquireDomainEvents = PubSub.subscribe(domainEvents).pipe(
+      Effect.provideService(Scope.Scope, scope),
+      Effect.tap(() => Deferred.succeed(acquired, undefined)),
+      Effect.map((subscription) =>
+        Stream.fromSubscription(subscription).pipe(
+          // Ending at the barrier tells the test that every earlier event has been handled.
+          Stream.takeUntil((event) => event.id === barrierId),
+          Stream.ensuring(Deferred.succeed(consumed, undefined)),
+        ),
+      ),
+    );
+    const leafCompletion: OrchestrationV2DomainEvent = {
+      id: EventId.make("evt-leaf-completed"),
+      type: "subagent.updated",
+      threadId: PARENT_THREAD_ID,
+      driver: PROVIDER_DRIVER,
+      providerInstanceId: PROVIDER_INSTANCE_ID,
+      occurredAt,
+      payload: {
+        id: taskId,
+        threadId: PARENT_THREAD_ID,
+        runId: PARENT_RUN_ID,
+        parentNodeId: PARENT_NODE_ID,
+        origin: "app_owned",
+        childThreadId,
+        status: "completed",
+        result: "Leaf finished.",
+        startedAt: occurredAt,
+        completedAt: occurredAt,
+        updatedAt: occurredAt,
+      } as never,
+    };
+    // The pool ignores this event; it only marks the end of the test's input.
+    const barrier: OrchestrationV2DomainEvent = {
+      id: barrierId,
+      type: "thread.unarchived",
+      threadId: OTHER_THREAD_ID,
+      occurredAt,
+      payload: { id: OTHER_THREAD_ID } as never,
+    };
+
+    const layer = SlotPoolReconciler.layer.pipe(
+      Layer.provideMerge(SlotPoolService.layer),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          ...unusedCorePorts(),
+          acquireDomainEvents,
+          streamDomainEvents: Stream.unwrap(acquireDomainEvents),
+        }),
+      ),
+      Layer.provide(
+        Layer.succeed(
+          SlotPoolLauncher,
+          SlotPoolLauncher.of({
+            preparePoolCreation: () => Effect.die("unused"),
+            resolveAdmissionTarget: ({ clientRequestId }) => ({
+              skipLocalBroker: false,
+              key: clientRequestId,
+              threadId: PARENT_THREAD_ID,
+            }),
+            launchSlot: (request) =>
+              Effect.sync(() => {
+                launches.push(request);
+                return {
+                  kind: "accepted",
+                  taskId: NodeId.make(`task-racing-g${request.generation}`),
+                  childThreadId: ThreadId.make(`child-racing-g${request.generation}`),
+                  childRunId: RunId.make(`run-racing-g${request.generation}`),
+                  liveness: "active",
+                  lastEvidenceAt: FIXED_ISO,
+                };
+              }),
+            inspectSlot: () =>
+              PubSub.publish(domainEvents, leafCompletion).pipe(
+                Effect.andThen(Deferred.succeed(leafCompleted, undefined)),
+                Effect.as<SlotInspectionOutcome>(
+                  options.inspection === "live"
+                    ? {
+                        kind: "live",
+                        taskId,
+                        childThreadId,
+                        childRunId,
+                        liveness: "active",
+                        lastEvidenceAt: FIXED_ISO,
+                      }
+                    : {
+                        kind: "terminal",
+                        taskId,
+                        childThreadId,
+                        childRunId,
+                        status: "completed",
+                        error: null,
+                        lastEvidenceAt: FIXED_ISO,
+                      },
+                ),
+              ),
+          }),
+        ),
+      ),
+      Layer.provide(
+        Layer.succeed(
+          SlotPoolNotifier,
+          SlotPoolNotifier.of({
+            wakeParent: (event) =>
+              Effect.sync(() => {
+                wakes.push(event);
+              }),
+          }),
+        ),
+      ),
+      Layer.provideMerge(SlotPoolStore.layer),
+      Layer.provide(Sqlite.layerMemory),
+    );
+
+    return yield* Effect.gen(function* () {
+      const store = yield* SlotPoolStore.SlotPoolStore;
+      yield* store.createPool({
+        poolId,
+        parentThreadId: PARENT_THREAD_ID,
+        parentRunId: PARENT_RUN_ID,
+        parentNodeId: PARENT_NODE_ID,
+        parentProviderInstanceId: PROVIDER_INSTANCE_ID,
+        parentProviderSessionId: "session-1",
+        parentEnvironmentId: ENVIRONMENT_ID,
+        createClientRequestId: "racing-1",
+        targetN: 1,
+        ceilingC: 1,
+        maxUnknown: 1,
+        circuitBreakerThreshold: 3,
+        storedTemplate: { template: { task: "Race recovery" } },
+        now: FIXED_ISO,
+      });
+      const claimed = yield* store.claimEmptySlot({ poolId, slotIndex: 0, now: FIXED_ISO });
+      yield* store.applySlotTransition({
+        poolId,
+        slotIndex: 0,
+        expectedGeneration: claimed!.generation,
+        nextSlotState: "LIVE",
+        taskId,
+        childThreadId,
+        childRunId,
+        lastEvidenceAt: FIXED_ISO,
+        now: FIXED_ISO,
+      });
+      if (options.poolState === "draining") {
+        yield* store.updatePool({ poolId, state: "draining", now: FIXED_ISO });
+      }
+
+      const reconciler = yield* SlotPoolReconciler.SlotPoolReconciler;
+      yield* reconciler.start();
+      // Publish the barrier only after the completion and after some stream holds a cursor, so the
+      // stream reaches it whichever order startup used.
+      yield* Deferred.await(leafCompleted);
+      yield* Deferred.await(acquired);
+      yield* PubSub.publish(domainEvents, barrier);
+      yield* Deferred.await(consumed);
+
+      const pools = yield* SlotPoolService.SlotPoolService;
+      const status = yield* pools.getPoolStatus(makeCallerScope(), { poolId });
+      return { status, launches, wakes };
+    }).pipe(Effect.provide(layer));
+  });
 
 describe("Server-Side Slot Pool", () => {
   it.effect(
@@ -714,6 +909,57 @@ describe("Server-Side Slot Pool", () => {
         expect(recoveredLaunches[0]?.clientRequestId).toBe("pool:durable:slot:0:gen:2");
       }).pipe(Effect.provide(combined));
     },
+  );
+
+  // Recovery saw the leaf live; it completed before the reconciler's event stream was consumed.
+  it.effect("refills once when a leaf completes after startup inspection", () =>
+    Effect.gen(function* () {
+      const { status, launches, wakes } = yield* runReconcilerStartup({
+        poolState: "active",
+        inspection: "live",
+      });
+      expect(status.counts.completed).toBe(1);
+      expect(status.recentEvents.filter((event) => event.kind === "completed")).toHaveLength(1);
+      expect(status.slots[0]?.state).toBe("LIVE");
+      expect(status.slots[0]?.generation).toBe(2);
+      expect(launches.map((launch) => launch.clientRequestId)).toEqual([
+        "pool:racing:slot:0:gen:2",
+      ]);
+      expect(wakes).toEqual([]);
+    }),
+  );
+
+  it.effect("drains once when a draining pool's last leaf completes after startup inspection", () =>
+    Effect.gen(function* () {
+      const { status, launches, wakes } = yield* runReconcilerStartup({
+        poolState: "draining",
+        inspection: "live",
+      });
+      expect(status.state).toBe("drained");
+      expect(status.counts.completed).toBe(1);
+      expect(status.recentEvents.filter((event) => event.kind === "completed")).toHaveLength(1);
+      expect(status.slots[0]?.state).toBe("EMPTY");
+      expect(launches).toEqual([]);
+      expect(wakes.map((wake) => wake.kind)).toEqual(["pool_drained"]);
+    }),
+  );
+
+  // The stream replays a completion that recovery already applied; the replay must change nothing.
+  it.effect("applies a completion seen by both startup inspection and the stream once", () =>
+    Effect.gen(function* () {
+      const { status, launches, wakes } = yield* runReconcilerStartup({
+        poolState: "active",
+        inspection: "terminal",
+      });
+      expect(status.counts.completed).toBe(1);
+      expect(status.recentEvents.filter((event) => event.kind === "completed")).toHaveLength(1);
+      expect(status.slots[0]?.state).toBe("LIVE");
+      expect(status.slots[0]?.generation).toBe(2);
+      expect(launches.map((launch) => launch.clientRequestId)).toEqual([
+        "pool:racing:slot:0:gen:2",
+      ]);
+      expect(wakes).toEqual([]);
+    }),
   );
 
   it("authorizes server slot-pool refills after parent run settlement but rejects archived/non-server commands", () => {
