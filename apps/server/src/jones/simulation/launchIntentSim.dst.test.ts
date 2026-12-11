@@ -111,7 +111,10 @@ const EXERCISED = [...COUNTED, "delayedReplies", "outOfOrderReplies", ...Object.
  */
 describe("launch-intent deterministic simulation (W12 DST-3)", () => {
   it("G2: the simulation core stays within 700 lines", () => {
-    const core = NodeFS.readdirSync(SIMULATION).filter((name) => /(?<!\.test)\.ts$/.test(name));
+    // Other simulations share this directory and count their own cores.
+    const core = NodeFS.readdirSync(SIMULATION).filter((name) =>
+      /^launchIntentSim\.(?!.*\.test\.ts$).*\.ts$/.test(name),
+    );
     const lines = core.map(
       (name) =>
         NodeFS.readFileSync(NodePath.join(SIMULATION, name), "utf8").trimEnd().split("\n").length,

@@ -7545,9 +7545,13 @@
     },
     {
       "id": "jones-deterministic-simulation",
-      "tests": ["apps/server/src/jones/simulation/launchIntentSim.dst.test.ts"],
+      "tests": [
+        "apps/server/src/jones/simulation/launchIntentSim.dst.test.ts",
+        "apps/server/src/jones/simulation/wakeSettleSim.dst.test.ts"
+      ],
       "commands": [
         "vp test run apps/server/src/jones/simulation/launchIntentSim.dst.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/jones/simulation/wakeSettleSim.dst.test.ts --maxWorkers=1 --no-file-parallelism",
         "vp run --filter t3 typecheck",
         "node scripts/jones/check-boundary.ts --strict",
         "vp lint apps/server/src/jones/simulation/"
