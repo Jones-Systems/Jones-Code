@@ -4840,6 +4840,14 @@
         "apps/server/src/jones/composition/serverBoot.test.ts"
       ],
       "scope": "Jones boot workers (layers whose only output is a started background effect, or a service variant that adds a loop) declare an ID in BootWorkers.ts and record it where they start through a context reference that is a no-op in production. The boot test builds the real server.ts composition root with fakes only at its edges (temporary home and state, loopback listener, no provider CLIs, loopback-only fetch, unspawned compute children) and requires every declared worker to start. A static inventory requires one start site per ID, a mark on every Jones Layer.effectDiscard worker, and a checked-in sorted boot-manifest.json. server.ts exports its composed layer as serverLayer; runServer launches the same layer, and the server-compile-cache resolution anchor hash is refreshed."
+    },
+    {
+      "id": "pinned-mcp-goldens",
+      "tests": [
+        "apps/server/src/jones/peerTransport/PeerWireFixtures.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts"
+      ],
+      "scope": "Checked-in goldens pin two agent-facing MCP contracts, each with a SHA256SUMS manifest, a PROVENANCE.md and a manual-only regeneration mode that refuses to run under CI. Peer wire fixtures under peerTransport/fixtures/wire record compact sorted-key NDJSON exchanges between the real PeerMcpTransport and the real McpHttpServer transport with scripted handlers: initialize, t3_thread_send (success, retry, stale conflict, indeterminate transport errors), receipt lookup, delegated launch, remote admission observe and acknowledge, provider usage limits, and older or newer peer protocols. The test verifies the manifest (including tampered, unlisted and missing fixtures), replays every fixture through the caller, and re-sends every receiver-sourced request to a live receiver. The MCP tool catalog golden lists every tool McpHttpServer.layer registers, with the SHA-256 of its advertised input schema and its EnabledWhen predicate, and the test requires exact equality and that its registrations mirror McpHttpServer.layer. No production code changes."
     }
   ]
 }
