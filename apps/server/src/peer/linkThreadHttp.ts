@@ -25,7 +25,7 @@ import { legacyThreadMoveItem } from "../orchestration-v2/WireProjection.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { subscribeOrchestrationV2Thread } from "../ws.ts";
 
-/** How soon an open stream ends after its link is revoked here or the beta is turned off. */
+/** How soon an open stream ends after its link is revoked here. */
 const ACCESS_RECHECK_INTERVAL = Duration.seconds(30);
 const NO_STORE = { "cache-control": "no-store" };
 
@@ -40,24 +40,22 @@ const refusal = (status: number, error: string) =>
   HttpServerResponse.jsonUnsafe({ error }, { status, headers: NO_STORE });
 
 /**
- * Admits a peer link's session, as `/mcp` does: no browser origin, the link's own bearer, and the
- * Linked environments beta on here. Every access level may read, as each reads through `/mcp`.
+ * Admits a peer link's session, as `/mcp` does: no browser origin, the link's own bearer, and no
+ * managed policy turning links off here. Every access level may read, as each reads through `/mcp`.
  */
 const admitLink = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (request.headers.origin !== undefined) return refusal(403, "origin_not_allowed");
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const settings = yield* ServerSettings.ServerSettingsService;
-  const linksEnabled = settings.getSettings.pipe(
-    Effect.map((current) => current.linkedEnvironmentsEnabled),
-    Effect.orElseSucceed(() => false),
-  );
   // Verifying renews the link's session, as each `/mcp` call does.
   const verify = auth.authenticateMcpClient(request).pipe(Effect.option);
   const client = yield* verify;
   if (client._tag === "None") return refusal(401, "unauthorized");
   if (!client.value.peerLink) return refusal(403, "not_a_link_session");
-  if (!(yield* linksEnabled)) return refusal(403, "linked_environments_off");
+  if (settings.managedPolicy?.limits?.linkedEnvironments === false) {
+    return refusal(403, "linked_environments_off");
+  }
   const params = new URLSearchParams(request.url.split("?", 2)[1] ?? "");
   const threadId = params.get("thread");
   if (!threadId) return refusal(400, "invalid_request");
@@ -71,11 +69,11 @@ const admitLink = Effect.gen(function* () {
     threadId: shell.value.id,
     params,
     linkExpiresAt: client.value.linkExpiresAt,
-    /** Completes once the link's session or the beta no longer admits it. */
-    revoked: Effect.all([verify, linksEnabled]).pipe(
+    /** Completes once the link's session no longer admits it. */
+    revoked: verify.pipe(
       Effect.repeat({
         schedule: Schedule.spaced(ACCESS_RECHECK_INTERVAL),
-        until: ([current, enabled]) => current._tag === "None" || !enabled,
+        until: (current) => current._tag === "None",
       }),
     ),
   };
@@ -103,7 +101,9 @@ const streamRoute = HttpRouter.add(
     const items = yield* subscribeOrchestrationV2Thread({
       threadId: admitted.threadId,
       acceptBoundedSnapshot: true,
-      acceptThreadMoveEvents: admitted.params.get("threadMoveEvents") === "1",
+      ...(admitted.params.get("compactTurnItems") === "1" ? { acceptCompactTurnItems: true } : {}),
+      ...(admitted.params.get("dedupeBodies") === "1" ? { acceptDedupedBodies: true } : {}),
+      ...(admitted.params.get("compactIds") === "1" ? { acceptCompactIds: true } : {}),
     }).pipe(Effect.option);
     if (items._tag === "None") return refusal(500, "thread_read_failed");
     return withLinkExpiry(
@@ -129,15 +129,9 @@ const historyRoute = HttpRouter.add(
     const cursor = admitted.params.get("cursor");
     if (!cursor) return refusal(400, "invalid_request");
     const threads = yield* ThreadManagement.ThreadManagementService;
+    const compactIds = admitted.params.get("compactIds") === "1";
     const body = yield* threads.getThreadHistoryPage(admitted.threadId, cursor).pipe(
-      Effect.map((page) =>
-        admitted.params.get("threadMoveEvents") === "1"
-          ? page
-          : {
-              ...page,
-              items: page.items.map((row) => ({ ...row, item: legacyThreadMoveItem(row.item) })),
-            },
-      ),
+      Effect.map((page) => (compactIds ? { ...page, idTable: true as const } : page)),
       Effect.flatMap(encodeHistoryPage),
       Effect.option,
     );

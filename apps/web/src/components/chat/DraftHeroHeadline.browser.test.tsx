@@ -90,6 +90,7 @@ it("starting without a project moves focus to the newly mounted No project trigg
     expect(trigger?.textContent).toBe("No project");
     expect(document.activeElement).toBe(trigger);
   });
+  await expect.element(page.getByRole("combobox", { name: "No project" })).toHaveFocus();
 });
 
 const ALPHA = ProjectId.make("project-alpha");
