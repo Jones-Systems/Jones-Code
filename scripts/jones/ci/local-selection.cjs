@@ -1,7 +1,12 @@
 // Jones-owned local view of the Linux CI selection. scripts/check-changed.ts
 // calls these helpers so `vp run check:changed` selects what CI's `select()`
 // selects, and names the jobs it cannot run itself.
-const { SPLIT_PACKAGES, requiresFullQualification, select } = require("./linux-changes.cjs");
+const {
+  SPLIT_PACKAGES,
+  requiresFullQualification,
+  select,
+  selectionInputs,
+} = require("./linux-changes.cjs");
 
 const { globToRegExp } = require("./test-inventory.cjs");
 const { entries } = require("./standalone-tests.json");
@@ -45,8 +50,8 @@ function ciNotes(files, packages) {
     .map((job) => SPLIT_JOB_NAMES[job] ?? job);
   if (requiresFullQualification(files)) {
     notes.push(
-      "  CI runs every job: this change touches scripts/jones/ci/, server-shard-weights/ " +
-        "or the test progress reporter",
+      "  CI runs every job: this change touches scripts/jones/ci/, server-shard-weights/, " +
+        "the test progress reporter or a shared Vite task-cache helper",
     );
   } else if (split.length > 0) {
     notes.push(`  Split CI jobs: ${split.join(", ")}`);
@@ -54,4 +59,4 @@ function ciNotes(files, packages) {
   return notes;
 }
 
-module.exports = { TEST_FILE, ciNotes, requiresFullQualification, splitTests };
+module.exports = { TEST_FILE, ciNotes, requiresFullQualification, selectionInputs, splitTests };

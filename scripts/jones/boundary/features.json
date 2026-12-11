@@ -32,6 +32,7 @@
         "apps/server/src/jones/accountRouting/claudeEvidence.test.ts",
         "apps/server/src/jones/accountRouting/policy.test.ts",
         "apps/server/src/jones/accountRouting/policy.prop.test.ts",
+        "apps/server/src/jones/accountRouting/policy.diff.test.ts",
         "apps/server/src/jones/accountRouting/selectAutoAccount.test.ts",
         "apps/server/src/orchestration-v2/Adapters/AntigravityAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
@@ -195,6 +196,7 @@
       "id": "history-mirror",
       "tests": [
         "apps/server/src/jones/historyMirror/HistoryMirror.integration.test.ts",
+        "apps/server/src/jones/historyMirror/historyMirror.prop.test.ts",
         "apps/server/src/jones/historyMirror/replica.test.ts",
         "apps/server/src/jones/historyMirror/wsWiring.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
@@ -434,6 +436,7 @@
     {
       "id": "accepted-terminal-recovery",
       "tests": [
+        "apps/server/src/jones/orchestration/AcceptedTerminalRecovery.prop.test.ts",
         "apps/server/src/jones/orchestration/AcceptedTerminalRecovery.test.ts",
         "apps/server/src/jones/persistence/EventLogPruning.test.ts",
         "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
@@ -917,6 +920,7 @@
       "id": "thread-stall-recovery",
       "tests": [
         "apps/server/src/jones/orchestration/HistoricalTerminalHistory.test.ts",
+        "apps/server/src/jones/orchestration/ControlAdmission.prop.test.ts",
         "apps/server/src/jones/orchestration/ControlAdmission.test.ts",
         "apps/server/src/jones/orchestration/LateSteer.test.ts",
         "apps/server/src/jones/orchestration/RestartPreparation.test.ts",
@@ -2234,6 +2238,24 @@
       "scope": "Read-only exact thread attention with optional independent capability, global snapshot cursor, separate UI status/pill/unseen completion, own request identity and live child request propagation. Web and desktop status decisions and shared client shell presentation use the same pure projector. Proposed plans do not produce attention pills; unseen completion and explicit requests retain precedence. The existing upstream Sidebar.logic integration assertion is updated to prove the shared projector no longer infers a request from a settled plan turn. No transcript bodies, request details, thread cursor, send authority, database mutation or corpus capability changes. In-memory synthetic HTTP tests cover authentication, read scope and exact target isolation. Cross-host compatibility keeps attention semantics shared with the client shell and supplies canonical thread membership keys to the existing sidebar/filter harnesses."
     },
     {
+      "id": "thread-wait",
+      "tests": [
+        "packages/contracts/src/jones/threadWait.test.ts",
+        "apps/server/src/jones/threadWait/projectThreadWait.test.ts",
+        "apps/server/src/jones/threadWait/obligationSources.test.ts"
+      ],
+      "scope": "Dark typed contract and pure projection for why a thread is not advancing by itself. packages/contracts/src/jones/threadWait.ts defines the t3.thread-wait/v1 state: one primary wait, who can end it, a bounded summary, uncapped counts, at most 20 obligations listed most actionable first, the next armed wake, one action and per-kind coverage. apps/server/src/jones/threadWait holds descriptor maps keyed by the closed obligation-kind, recovery-code and wait unions, the pure projectThreadWait function and the ObligationSource registry reader. Owner input leads recovery, both lead every calm wait, an active run hides only calm waits, and a usage-limit pause without an armed resume time is recovery RC-07 instead of a calm pause. Nothing advertises the capability, reads live state or calls the projection yet. The only shared edit is the barrel export in packages/contracts/src/index.ts."
+    },
+    {
+      "id": "liveness",
+      "tests": [
+        "apps/server/src/jones/liveness/ReactorRegistry.test.ts",
+        "apps/server/src/jones/liveness/LivenessHealthSnapshot.test.ts",
+        "apps/server/src/jones/liveness/liveness.prop.test.ts"
+      ],
+      "scope": "Dark, report-only reactor liveness. apps/server/src/jones/liveness/ReactorRegistry.ts registers each long-running reactor by id with the obligation kinds it serves, its mode, beat interval and restart policy, and forks its loop through an injectable seam that defaults to forkParked. A duplicate or invalid registration fails closed and starts nothing. Beats update in-memory Ref state only, never SQLite. A reactor is stale with server-internal recovery code RC-16 once more than three beat intervals pass without a sign of life, or when the clock or its recorded times cannot be trusted. Supervised reactors restart in place with backoff doubling from 1 s to a 60 s cap; a process reactor whose loop ends reports failed with RC-16 and is not restarted. assertBooted checks that every reactor an obligation source requires was registered and started, and later sweeps keep checking it; a missing one is an RC-16 finding whose kinds are unknown. LivenessHealthSnapshot.ts builds a deterministic snapshot that is health check stale, never healthy, when the sweep is missing, older than 30 s or timed after the read, and adds kinds liveness cannot vouch for to thread-wait coverage. The t3.thread-wait/v1 RecoveryCode union is unchanged. Nothing in server.ts registers, beats, sweeps or reads it yet."
+    },
+    {
       "id": "question-answer-field",
       "tests": [
         "apps/mobile/src/jones/questionAnswer/requestSelection.test.ts",
@@ -3032,9 +3054,10 @@
       "tests": [
         "scripts/jones/ci/selection.node-test.cjs",
         "scripts/jones/ci/check-results.node-test.cjs",
-        "scripts/jones/ci/local-selection.node-test.cjs"
+        "scripts/jones/ci/local-selection.node-test.cjs",
+        "scripts/jones/ci/linux-changes.diff.node-test.mjs"
       ],
-      "scope": "Consumes the unchanged upstream dependency classifier with conservative full runs for non-PR, stack, unreadable or unknown changes. Required Check accepts a skipped job only after successful explicit selection. Linux package suites are disjoint, standalone checks remain unconditional, and native enrollment keeps its independent gate. The six web shards share the complete web test command and bound work per Chromium process."
+      "scope": "Consumes the unchanged upstream dependency classifier with conservative full runs for non-PR, stack, unreadable, empty or unknown changes. Jones-owned undeclared cross-workspace reads extend the dependency walk, and a differential test checks every tracked file against the static import graph so a suite that imports a changed file is never selected out. Required Check accepts a skipped job only after successful explicit selection. Linux package suites are disjoint, standalone checks remain unconditional, and native enrollment keeps its independent gate. The six web shards share the complete web test command and bound work per Chromium process."
     },
     {
       "id": "native-electron-workflows",
@@ -3387,6 +3410,7 @@
         "apps/desktop/src/jones/threadMonitor/transport.test.ts",
         "apps/server/src/jones/orchestration/QueuedSteerBatch.integration.test.ts",
         "apps/server/src/jones/threadMonitor/GuardedSettle.integration.test.ts",
+        "apps/server/src/jones/threadMonitor/guardedSettle.prop.test.ts",
         "apps/server/src/jones/threadMonitor/guardedSettle.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/ShellStream.test.ts",
@@ -3807,6 +3831,7 @@
         "apps/server/src/jones/providerRetirement/providerRecoveryPublication.test.ts",
         "apps/server/src/jones/providerRetirement/providerRecoveryRetirement.test.ts",
         "apps/server/src/jones/providerRetirement/writerAbsence.test.ts",
+        "apps/server/src/jones/orchestration/ControlAdmission.prop.test.ts",
         "apps/server/src/jones/orchestration/ControlAdmission.test.ts",
         "apps/server/src/jones/orchestration/RestartPreparation.test.ts",
         "apps/server/src/jones/runtime/RuntimeStop.test.ts"
@@ -4648,6 +4673,11 @@
       ]
     },
     {
+      "id": "launch-admission-shadow",
+      "scope": "Dark launch-admission shadow module that nothing calls at runtime: a bounded ring of validated 1 Hz host telemetry samples, a pure and total verdict evaluator that fails closed on missing, malformed, stale or future-dated evidence, forbids tests and heavy builds on the laptop, and reads CPU, memory-pressure, swap and available-RAM ceilings from tables that must stay monotone, and a comparison row that pairs a shadow verdict with a manual baseline reading. Conformance vectors cover every band edge, the staleness cutoff and each malformed reading; seeded property tests cover monotonicity, fail-closed totality, ring capacity against a reference model and policy validation.",
+      "tests": ["apps/server/src/jones/launchAdmission/launchAdmission.test.ts"]
+    },
+    {
       "id": "task-list-roster",
       "scope": "Read-only side-effect-free task_list MCP roster tool with running-agent-aligned summary counts and explicit unknown liveness and lastEvidenceAt surfacing for missing or unverified local and remote delegated task runs.",
       "tests": [
@@ -4839,6 +4869,14 @@
         "apps/server/src/jones/composition/serverBoot.test.ts"
       ],
       "scope": "Jones boot workers (layers whose only output is a started background effect, or a service variant that adds a loop) declare an ID in BootWorkers.ts and record it where they start through a context reference that is a no-op in production. The boot test builds the real server.ts composition root with fakes only at its edges (temporary home and state, loopback listener, no provider CLIs, loopback-only fetch, unspawned compute children) and requires every declared worker to start. A static inventory requires one start site per ID, a mark on every Jones Layer.effectDiscard worker, and a checked-in sorted boot-manifest.json. server.ts exports its composed layer as serverLayer; runServer launches the same layer, and the server-compile-cache resolution anchor hash is refreshed."
+    },
+    {
+      "id": "pinned-mcp-goldens",
+      "tests": [
+        "apps/server/src/jones/peerTransport/PeerWireFixtures.test.ts",
+        "apps/server/src/jones/mcp/toolCatalog/ToolCatalog.golden.test.ts"
+      ],
+      "scope": "Checked-in goldens pin two agent-facing MCP contracts, each with a SHA256SUMS manifest, a PROVENANCE.md and a manual-only regeneration mode that refuses to run under CI. Peer wire fixtures under peerTransport/fixtures/wire record compact sorted-key NDJSON exchanges between the real PeerMcpTransport and the real McpHttpServer transport with scripted handlers: initialize, t3_thread_send (success, retry, stale conflict, indeterminate transport errors), receipt lookup, delegated launch, remote admission observe and acknowledge, provider usage limits, and older or newer peer protocols. The test verifies the manifest (including tampered, unlisted and missing fixtures), replays every fixture through the caller, and re-sends every receiver-sourced request to a live receiver. The MCP tool catalog golden lists every tool McpHttpServer.layer registers, with the SHA-256 of its advertised input schema and its EnabledWhen predicate, and the test requires exact equality and that its registrations mirror McpHttpServer.layer. No production code changes."
     },
     {
       "id": "deterministic-simulation",

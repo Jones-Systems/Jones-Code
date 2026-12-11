@@ -15,6 +15,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
+import { readNewestOrRetry, refusesBeforePosition } from "../../peer/PeerForwarding.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
 import { LINKED_MESSAGE_ORIGIN_HEADER, type LinkedMessageOrigin } from "./LinkedMessageOrigin.ts";
@@ -995,6 +996,114 @@ it.effect("clears an earlier failure after a refused call, then after a success"
           ++calls === 1
             ? answer(body.id, { content: content(heldAdmission), isError: true })
             : answer(body.id, { content: [], structuredContent: { count: 1 } }),
+        { linkLayer: recordingLinks(outcomes) },
+      ),
+    ),
+  );
+});
+
+// Effect's MCP server words a parameter-schema rejection this way, before the tool's handler runs.
+const schemaRefusal = `Invalid parameters for tool '${input.tool}': Expected either clientRequestId or both attemptId and observationKey, never mixed selectors`;
+
+it.effect("reports a peer's parameter-schema refusal as invalid_request on a healthy link", () => {
+  const outcomes: Array<{ generation: string; error: string | null }> = [];
+  let calls = 0;
+  return Effect.gen(function* () {
+    const client = yield* PeerMcpClient.PeerMcpClient;
+    const failure = yield* client.call(input).pipe(Effect.flip);
+    // Nothing ran there, so the refusal is definite and keeps the peer's own words.
+    expect(failure).toMatchObject({ code: "invalid_request", message: schemaRefusal });
+    expect(calls).toBe(1);
+    // The peer answered, so the link is healthy and only this call failed.
+    expect(outcomes).toEqual([{ generation: "generation-1", error: null }]);
+  }).pipe(
+    Effect.provide(
+      fixture(
+        ({ id }) => {
+          calls++;
+          return Response.json({
+            jsonrpc: "2.0",
+            id,
+            error: { code: -32602, message: schemaRefusal },
+          });
+        },
+        { linkLayer: recordingLinks(outcomes) },
+      ),
+    ),
+  );
+});
+
+it.effect.each([
+  // A handler that asked for client input had already started.
+  "Client input is not supported by this MCP protocol",
+  // A rejection of another tool's parameters does not describe this call.
+  "Invalid parameters for tool 'other_tool': Expected string",
+  `Invalid parameters for tool '${input.tool}'`,
+])("keeps any other -32602 refusal uncertain and the link failing: %s", (message) => {
+  const outcomes: Array<{ generation: string; error: string | null }> = [];
+  let calls = 0;
+  return Effect.gen(function* () {
+    const client = yield* PeerMcpClient.PeerMcpClient;
+    const failure = yield* client.call(input).pipe(Effect.flip);
+    expect(failure.code).toBe("orchestration_error");
+    expect(failure.message).toBe(
+      "The linked environment reported an unrecognized RPC error. The call was not replayed; its outcome remains uncertain.",
+    );
+    expect(calls).toBe(1);
+    expect(outcomes).toEqual([{ generation: "generation-1", error: failure.message }]);
+  }).pipe(
+    Effect.provide(
+      fixture(
+        ({ id }) => {
+          calls++;
+          return Response.json({ jsonrpc: "2.0", id, error: { code: -32602, message } });
+        },
+        { linkLayer: recordingLinks(outcomes) },
+      ),
+    ),
+  );
+});
+
+it.effect("lets an older peer's beforePosition refusal fall back to its newest page", () => {
+  const sent: Array<unknown> = [];
+  const outcomes: Array<{ generation: string; error: string | null }> = [];
+  return Effect.gen(function* () {
+    const client = yield* PeerMcpClient.PeerMcpClient;
+    const read = (args: unknown) =>
+      client.call({
+        ...input,
+        tool: "t3_thread_read",
+        arguments: args as Record<string, unknown>,
+      });
+    const refused = yield* read({ limit: 5, beforePosition: 9 }).pipe(Effect.flip);
+    expect(refusesBeforePosition(refused)).toBe(true);
+    const page = yield* readNewestOrRetry(read, { limit: 5, beforePosition: 9 }, { limit: 5 });
+    expect(page).toEqual({ count: 7 });
+    expect(sent).toEqual([
+      { limit: 5, beforePosition: 9 },
+      { limit: 5, beforePosition: 9 },
+      { limit: 5 },
+    ]);
+    expect(outcomes.map(({ error }) => error)).toEqual([null, null, null]);
+  }).pipe(
+    Effect.provide(
+      fixture(
+        (body) => {
+          const { params } = body as unknown as {
+            params: { arguments: Record<string, unknown> };
+          };
+          sent.push(params.arguments);
+          return "beforePosition" in params.arguments
+            ? Response.json({
+                jsonrpc: "2.0",
+                id: body.id,
+                error: {
+                  code: -32602,
+                  message: `Invalid parameters for tool 't3_thread_read': Unknown argument "beforePosition". Accepted arguments: limit, view.`,
+                },
+              })
+            : answer(body.id, { content: [], structuredContent: { count: 7 } });
+        },
         { linkLayer: recordingLinks(outcomes) },
       ),
     ),
