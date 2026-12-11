@@ -1,3 +1,4 @@
+import * as NetService from "@t3tools/shared/Net";
 import { assert, describe, it } from "@effect/vitest";
 import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "@t3tools/shared/jones/shutdownBudget";
 import * as Deferred from "effect/Deferred";
@@ -35,6 +36,11 @@ import * as Fiber from "effect/Fiber";
 // The recovery worker has its own tests; it must never receive these synthetic PIDs.
 vi.mock("./DesktopBackendRecoveryProcess.ts", () => ({
   make: () => ({ track: () => Promise.resolve(undefined) }),
+}));
+
+// These backends use synthetic PIDs; never spawn the native recovery worker against them.
+vi.mock("./DesktopBackendRecoveryProcess.ts", () => ({
+  make: () => ({ track: async () => undefined }),
 }));
 
 // Models the spawner's release for a backend that ignores SIGTERM, without OS signals.
@@ -193,6 +199,7 @@ function layerPool(
           updateCancellations: Stream.empty,
         }),
         DesktopBrowserHost.layer,
+        Layer.mock(NetService.NetService, {}),
         Layer.succeed(DesktopBackendConfiguration.DesktopBackendConfiguration, {
           resolvePrimary:
             options.resolvePrimary ??
@@ -210,6 +217,7 @@ function layerPool(
           pickFolder: () => Effect.die("unexpected folder picker"),
           pickFiles: () => Effect.die("unexpected file picker"),
           showMessageBox: () => Effect.die("unexpected message box"),
+          showMessageBoxSync: () => Effect.die("unexpected message box"),
           showErrorBox: () => Effect.void,
         } satisfies ElectronDialog.ElectronDialog["Service"]),
         ElectronApp.layer,
@@ -228,6 +236,8 @@ function layerPool(
           dispatchSnapShotEvent: () => Effect.void,
           dispatchSuperwhisperEvent: () => Effect.void,
           zoomMain: () => Effect.die("unexpected zoom"),
+          allowThreadPopout: () => Effect.void,
+          revealThreadPopout: () => Effect.void,
           runMainContentsCommand:
             options.onMainContentsCommand ?? (() => Effect.die("unexpected main contents command")),
           syncAppearance: Effect.void,

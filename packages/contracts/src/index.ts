@@ -1,9 +1,5 @@
 export * from "./baseSchemas.ts";
-export * from "./jones/taskContinuation.ts";
-export * from "./jones/delegatedTaskNativeSession.ts";
-export * from "./jones/delegatedTaskLiveness.ts";
-export * from "./jones/taskRoster.ts";
-export * from "./jones/slotPool.ts";
+export * from "./canonicalDigest.ts";
 export * from "./assistantCitations.ts";
 export * from "./composerContext.ts";
 export * from "./composerContextClipboard.ts";
@@ -124,41 +120,4 @@ export * from "./secretReference.ts";
 export * from "./settingsSecretValue.ts";
 export * from "./clientRpcPermissions.ts";
 
-export * from "./jones/queuedSteerBatch.ts";
-
-export * from "./jones/threadGoal.ts";
-export * from "./jones/goalContinuity.ts";
-export * from "./jones/documentSections.ts";
-export * from "./jones/clientLaunch.ts";
-
-export * from "./jones/remoteAdmission.ts";
-
-export * from "./jones/remoteAdmissionHttp.ts";
-export * from "./jones/remoteAdmissionReview.ts";
-export * from "./jones/fallback.ts";
-
-export * from "./jones/threadSelfConfiguration.ts";
-export * from "./jones/remoteTaskObservation.ts";
-
-export * from "./jones/linkedThreadsCapability.ts";
-export * from "./jones/linkedThreads.ts";
-
-export * from "./jones/desktopThreadMonitor.ts";
-export * from "./jones/guardedThreadSettlement.ts";
-
-export * from "./jones/threadResultDependency.ts";
-
-export * from "./jones/workspaceRetirement.ts";
-export * from "./jones/storageCleanupReport.ts";
-export * from "./jones/accountRouting.ts";
-export * from "./jones/superwhisper.ts";
-export * from "./jones/jarvisStatus.ts";
-export * from "./jones/dispatcher.ts";
-export * from "./jones/ingressProvenance.ts";
-export * from "./jones/destructiveGuardHold.ts";
-export * from "./jones/attentionInbox.ts";
-export * from "./jones/attentionInboxRpc.ts";
-
-export * from "./jones/threadWait.ts";
-export * from "./jones/progressTripwire.ts";
-export * from "./jones/settlementJournal.ts";
+export * from "./readAloud.ts";

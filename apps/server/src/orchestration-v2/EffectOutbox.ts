@@ -145,6 +145,9 @@ export interface EffectOutboxV2Shape {
   readonly hasUnsettledCheckpointCapture: (
     threadId: ThreadId,
   ) => Effect.Effect<boolean, EffectOutboxError>;
+  readonly listUnsettledSteerEffectIds: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
   readonly listByCommandId: (
     commandId: CommandId,
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
@@ -159,6 +162,7 @@ export interface EffectOutboxV2Shape {
   ) => Effect.Effect<ReadonlyArray<OrchestrationEffectV2>, EffectOutboxError>;
   readonly cancelUnsettled: (input: {
     readonly threadId: ThreadId;
+    readonly threadIds?: ReadonlyArray<ThreadId>;
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
     readonly keepEffectIds?: ReadonlyArray<string>;
@@ -564,41 +568,25 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             ),
           ),
       ),
-      awaitCompletion: (effectIds) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            if (effectIds.length === 0) return;
-            const ids = Array.from(new Set(effectIds));
-            const subscription = yield* PubSub.subscribe(completionChanges);
-            while (true) {
-              const rows =
-                yield* sql<EffectRow>`SELECT * FROM orchestration_v2_effect_outbox WHERE effect_id IN ${sql.in(ids)}`;
-              const effects = yield* decodeRows("await-completion", rows);
-              if (effects.length !== ids.length)
-                return yield* new EffectOutboxError({
-                  operation: "await-completion",
-                  cause: "An exact cleanup effect is missing; its completion is unknown.",
-                });
-              const failed = effects.find(
-                (effect) => effect.status === "failed" || effect.status === "cancelled",
-              );
-              if (failed !== undefined)
-                return yield* new EffectOutboxError({
-                  operation: "await-completion",
-                  effectId: failed.id,
-                  cause: failed.lastError ?? `Cleanup ${failed.status}.`,
-                });
-              if (effects.every((effect) => effect.status === "succeeded")) return;
-              yield* PubSub.take(subscription);
-            }
-          }),
-        ).pipe(
-          Effect.mapError((cause) =>
-            isEffectOutboxError(cause)
-              ? cause
-              : new EffectOutboxError({ operation: "await-completion", cause }),
+      listUnsettledSteerEffectIds: Effect.fn("EffectOutbox.listUnsettledSteerEffectIds")(
+        (threadId) =>
+          sql<{ readonly effect_id: string }>`
+            SELECT effect_id
+            FROM orchestration_v2_effect_outbox
+            WHERE thread_id = ${threadId}
+              AND status IN ('pending', 'running')
+              AND effect_type = 'provider-turn.steer'
+            ORDER BY created_at ASC, effect_id ASC
+          `,
+        (effect) =>
+          effect.pipe(
+            NodeSqliteClient.readOnly,
+            Effect.map((rows) => rows.map(({ effect_id }) => effect_id)),
+            Effect.mapError(
+              (cause) => new EffectOutboxError({ operation: "list-unsettled-steers", cause }),
+            ),
           ),
-        ),
+      ),
       awaitAvailable: Queue.take(available),
       notifyAvailable,
       listByCommandId: (commandId) =>
@@ -669,17 +657,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
         ),
       cancelUnsettled: Effect.fn("EffectOutbox.cancelUnsettled")(
-        function* ({
-          threadId,
-          effectTypes,
-          reason,
-          keepEffectIds,
-          runIds,
-          restartAttemptIds,
-          preserveSteerBatchRestorations,
-        }) {
-          if (effectTypes.length === 0 || (runIds?.length === 0 && !restartAttemptIds?.length))
-            return [];
+        function* ({ threadId, threadIds, effectTypes, reason }) {
+          const targetThreadIds = Array.from(new Set(threadIds ?? [threadId]));
+          if (effectTypes.length === 0 || targetThreadIds.length === 0) return [];
           const now = DateTime.formatIso(yield* DateTime.now);
           const rows = yield* guardedRows(
             sql`orchestration_v2_effect_outbox.thread_id`,
@@ -691,7 +671,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               completed_at = ${now},
               updated_at = ${now},
               last_error = ${reason}
-            WHERE thread_id = ${threadId}
+            WHERE thread_id IN ${sql.in(targetThreadIds)}
               AND status IN ('pending', 'running')
               AND effect_type IN ${sql.in(effectTypes)}
               AND (

@@ -229,106 +229,34 @@ describe("mobile context clipboard imports", () => {
     expect(mocks.download).not.toHaveBeenCalled();
   });
 
-  // regression: #18322 don't send or paste attached threads a machine can't read
-  it("reports foreign threads and failed files together while keeping the rest of a paste", async () => {
-    mocks.download.mockRejectedValueOnce(new Error("source disconnected"));
-    const result = await importComposerContextClipboard(
-      mixedClipboard,
-      0,
-      new AbortController().signal,
-      0,
-      EnvironmentId.make("destination"),
-    );
-    expect(result).not.toBeNull();
-    expect(result!.context.records).toEqual([
-      { ...localThread, contextId: expect.any(String) },
-      { ...terminal, contextId: expect.any(String) },
-    ]);
-    expect(result!.attachments).toEqual([]);
-    expect(result!.failures).toEqual([image.name]);
-    expect(result!.skippedThreads).toEqual([foreignThread.title]);
-    const references = collectComposerContextReferences(result!.text);
-    expect(references.map((reference) => reference.label)).toEqual(
-      mixedRecords.map((record) => record.label),
-    );
-    expect(
-      references
-        .filter(
-          (reference) =>
-            !result!.context.records.some((record) => record.contextId === reference.contextId),
-        )
-        .map((reference) => reference.label),
-    ).toEqual([foreignThread.label, image.label]);
-    expect(result!.text).toMatch(/^Compare these findings: .* before changing anything\.$/);
-  });
-
-  it("keeps a thread from a machine the destination links to", async () => {
-    const result = await importComposerContextClipboard(
-      mixedClipboard,
-      0,
-      new AbortController().signal,
-      0,
-      EnvironmentId.make("destination"),
-      new Map([[foreignThread.environmentId, "Source"]]),
-    );
-    expect(result!.skippedThreads).toEqual([]);
-    expect(result!.context.records.filter((record) => record.kind === "thread")).toEqual([
-      { ...foreignThread, contextId: expect.any(String) },
-      { ...localThread, contextId: expect.any(String) },
-    ]);
-  });
-
-  it("attaches recent source context when the destination has no link back", async () => {
-    const excerpt = {
-      status: "captured" as const,
-      capturedAt: "2026-10-21T00:00:00.000Z",
-      sourceSnapshotSequence: 12,
-      earlierHistory: "omitted" as const,
-      text: "Synthetic source history",
+  it("reuses a photo the destination draft already holds and copies a same-sized other photo", async () => {
+    const other = {
+      ...image,
+      contextId: ComposerContextId.make("other-image"),
+      attachmentId: "other",
     };
-    mocks.sourceConnected = true;
-    mocks.capture.mockImplementationOnce(async (record) => ({ ...record, excerpt }));
-    try {
-      const result = await importComposerContextClipboard(
-        mixedClipboard,
-        0,
-        new AbortController().signal,
-        0,
-        localThread.environmentId,
-      );
-      expect(mocks.capture).toHaveBeenCalledWith({
-        ...foreignThread,
-        contextId: expect.any(String),
-      });
-      expect(result?.skippedThreads).toEqual([]);
-      expect(result?.context.records[0]).toEqual({
-        ...foreignThread,
-        contextId: expect.any(String),
-        excerpt,
-      });
-    } finally {
-      mocks.sourceConnected = false;
-    }
-  });
-
-  it("preserves both machines' thread references when pasting without a destination", async () => {
+    const records = [image, other];
     const result = await importComposerContextClipboard(
-      mixedClipboard,
-      0,
+      {
+        text: records.map(formatComposerContextReference).join(" "),
+        fragment: encodeComposerContextFragment({
+          version: 1,
+          source: { environmentId: EnvironmentId.make("destination") },
+          records,
+        })!,
+        html: "",
+      },
+      1,
       new AbortController().signal,
+      0,
+      EnvironmentId.make("destination"),
+      new Map(),
+      new Set([image.attachmentId]),
     );
-    expect(result).not.toBeNull();
-    expect(result!.context.records).toEqual([
-      { ...foreignThread, contextId: expect.any(String) },
-      { ...localThread, contextId: expect.any(String) },
-      { ...terminal, contextId: expect.any(String) },
-      { ...image, contextId: expect.any(String), attachmentId: result!.attachments[0]!.id },
-    ]);
-    expect(result!.attachments).toHaveLength(1);
-    expect(result!.failures).toEqual([]);
     expect(
-      collectComposerContextReferences(result!.text).map((reference) => reference.contextId),
-    ).toEqual(result!.context.records.map((record) => record.contextId));
+      result!.context.records.map((record) => "attachmentId" in record && record.attachmentId),
+    ).toEqual([image.attachmentId, result!.attachments[0]!.id]);
+    expect(result!.attachments).toHaveLength(1);
   });
 
   it("pastes a thread link as a chip only where the destination's agent reads its machine", async () => {
