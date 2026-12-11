@@ -55,12 +55,7 @@ import {
   type ScheduledTaskUpsertInput,
   ThreadMetadataMcpUpdateResult,
 } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
-import * as Duration from "effect/Duration";
-import * as Queue from "effect/Queue";
-import * as TestClock from "effect/testing/TestClock";
-import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
+import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -609,6 +604,8 @@ const layerUnusedScheduledTaskStub = Layer.succeed(
   ScheduledTaskService.ScheduledTaskService,
   ScheduledTaskService.ScheduledTaskService.of({
     list: () => Effect.succeed({ tasks: [] }),
+    find: () => Effect.succeed(null),
+    findSettled: () => Effect.succeed(null),
     subscribeList: () => Stream.succeed({ tasks: [] }),
     upsert: () => Effect.die("ScheduledTaskService.upsert is unused in this test"),
     setModelSelection: () =>
@@ -702,6 +699,13 @@ describe("orchestrator MCP toolkit", () => {
           runtimePolicyOverride: { cwd },
         },
         CodexOrchestratorReplayHarness,
+        // The transcript ends before the parent's wake, so wakes are dropped.
+        {
+          continuationRequests: Layer.succeed(
+            ProviderContinuationRequests.ProviderContinuationRequests,
+            { offer: () => Effect.void, take: Effect.never },
+          ),
+        },
       );
       // SQL spans carry no bound parameters, so this records which thread each tool read.
       const threadRecordReads: Array<{
@@ -975,12 +979,18 @@ describe("orchestrator MCP toolkit", () => {
           ),
         ).toBe(true);
 
+        const recordReadCountBefore = threadRecordReads.length;
         const pendingStatusCall = yield* invoke("task_status", {
           taskId: delegated.taskId,
         });
         const pendingStatus = yield* decodeDelegateTaskResult(
           pendingStatusCall.structuredContent,
         ).pipe(Effect.orDie);
+        expect(
+          threadRecordReads
+            .slice(recordReadCountBefore)
+            .some(({ fields }) => fields.includes("turnItems")),
+        ).toBe(false);
         expect(pendingStatus).toMatchObject({
           childRunId: delegated.childRunId,
           status: "completed",
@@ -1187,10 +1197,10 @@ describe("orchestrator MCP toolkit", () => {
         expect(
           messageReads.filter((query) => query.includes("$.notification.source.kind")),
         ).toHaveLength(1);
-        // The orchestrator's restart-continuation guard still reads its own records.
+        // The earlier delegated run is not this run's work, so no thread-wide pending read runs.
         expect(
           messageReads.filter((query) => !query.includes("$.notification.source.kind")),
-        ).toHaveLength(1);
+        ).toHaveLength(0);
         const parentlessRead = yield* invoke(
           "t3_thread_read",
           {

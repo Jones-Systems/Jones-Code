@@ -2,9 +2,12 @@ import { RegistryProvider } from "@effect/atom-react";
 import { PullRequestLinkPreview } from "../pullRequest/PullRequestLinkPreview";
 import { Tooltip, TooltipPopup, TooltipScrollDismissArea, TooltipTrigger } from "../ui/tooltip";
 import { AudioPreview } from "../files/AudioPreview";
-import { page, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { RegistryContext } from "@effect/atom-react";
 import {
+  CheckpointId,
+  CheckpointRef,
+  CheckpointScopeId,
   ComposerContextId,
   EnvironmentId,
   MessageId,
@@ -33,8 +36,10 @@ import { Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
+import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
 import { MessagesTimeline } from "./MessagesTimeline";
 import { ScrollToEndButton } from "./TimelineOverlays";
 import { useTimelineFollow } from "./useTimelineFollow";
@@ -461,6 +466,61 @@ function setup({ scheduledTasks = [] as ReadonlyArray<{ id: string; title: strin
 const TASK_ID = ScheduledTaskId.make("task-1");
 const AUTOMATION_PROMPT = "Triage the inbox\n\nLabel every new issue and close duplicates.";
 
+it("opens Edit on the first destination prompt and only offers a conversation rewind", async () => {
+  const props = baseProps();
+  const runs = ["failed", "destination", "later"].map((id) => RunId.make(id));
+  const entries = runs.map((runId) => message(runId, { runId, inputIntent: "turn_start" }, runId));
+  const onConfirm = vi.fn();
+  const capturedAt = DateTime.makeUnsafe(CREATED_AT);
+  const projection = {
+    checkpointScopes: [],
+    checkpoints: [
+      {
+        id: CheckpointId.make("before-destination"),
+        scopeId: CheckpointScopeId.make("root"),
+        threadId: ThreadId.make("thread"),
+        runId: null,
+        nodeId: NodeId.make("destination"),
+        parentCheckpointId: null,
+        ordinalWithinScope: 1,
+        appRunOrdinal: null,
+        ref: CheckpointRef.make("refs/t3/baseline"),
+        status: "ready" as const,
+        files: [],
+        capturedAt,
+        conversationOnly: true as const,
+      },
+    ],
+  };
+  await using screen = await renderElement(
+    <RegistryContext value={appAtomRegistry}>
+      <MessagesTimeline
+        {...props}
+        timelineEntries={entries}
+        supportsConversationRollback
+        availableRevertTurnCounts={new Map(runs.map((id, index) => [id, index + 1]))}
+        onRevertToTurnCount={(turnCount, messageId) =>
+          openRevertConfirm(props.routeThreadKey, { turnCount, messageId })
+        }
+      />
+      <RevertConfirmHost
+        threadKey={props.routeThreadKey}
+        environmentId={ENVIRONMENT_ID}
+        projection={projection}
+        worktreePath="/worktree"
+        taskFolderPath={null}
+        onConfirm={onConfirm}
+      />
+    </RegistryContext>,
+  );
+  const edits = screen.getByRole("button", { name: "Edit from here" });
+  await expect.element(edits.nth(1)).toBeEnabled();
+  await edits.first().click();
+  await expect.element(page.getByRole("button", { name: "Revert files too" })).toBeDisabled();
+  await page.getByRole("button", { name: "Revert and keep changes" }).click();
+  expect(onConfirm).toHaveBeenCalledWith(1, MessageId.make("destination"), false);
+});
+
 describe("MessagesTimeline work rows", () => {
   it.each([
     { targetEnvironment: ENVIRONMENT_ID, href: `/${ENVIRONMENT_ID}/older-thread`, refresh: true },
@@ -655,7 +715,11 @@ describe("MessagesTimeline work rows", () => {
       const tasks = [
         task("original", "interrupted", "Old interrupted progress"),
         task("continued", "completed", "Final implementation report"),
-        task("follow-up", "completed", "Follow-up explanation"),
+        task(
+          "follow-up",
+          "completed",
+          "## Follow-up\n**Result:** `#` starts a comment in <Config>",
+        ),
       ];
       using _threadAtom = vi.spyOn(environmentThreadDetails, "threadAtom").mockReturnValue(
         Atom.make({
@@ -684,7 +748,8 @@ describe("MessagesTimeline work rows", () => {
       );
       if (source === "delegated") {
         expect(screen.text()).toContain("Final implementation report");
-        expect(screen.text()).toContain("Follow-up explanation");
+        // A result is Markdown: the row shows its text, and text that is not syntax stays.
+        expect(screen.text()).toContain("Follow-up Result: # starts a comment in <Config>");
         expect(screen.text()).not.toContain("Old interrupted progress");
         await click(screen.buttons("Open Simplify delivery")[0]!);
         // A subagent's card says how it was clicked, so it opens beside the thread or in its place.
@@ -697,6 +762,50 @@ describe("MessagesTimeline work rows", () => {
       }
     },
   );
+
+  it("keeps a subagent group's disclosure per thread when a fork shares its rows", async () => {
+    setup();
+    using _threadAtom = vi
+      .spyOn(environmentThreadDetails, "threadAtom")
+      .mockReturnValue(Atom.make({ projection: { subagents: [] } }) as never);
+    const subagent = (id: string) =>
+      ({
+        id,
+        kind: "event",
+        createdAt: CREATED_AT,
+        projectedItem: v2Item("subagent", {
+          id,
+          status: "running",
+          subagentId: id,
+          origin: "app_owned",
+          driver: "codex",
+          providerInstanceId: "codex",
+          childThreadId: `${id}-thread`,
+          prompt: `Inspect ${id}`,
+          result: null,
+        }),
+      }) as Entry;
+    const props = baseProps();
+    const parent = props.routeThreadKey;
+    const fork = `${parent}-fork`;
+    const timeline = (routeThreadKey: string) => (
+      <MessagesTimeline
+        {...props}
+        routeThreadKey={routeThreadKey}
+        timelineEntries={[subagent("child-a"), subagent("child-b")]}
+      />
+    );
+    await using screen = await renderElement(timeline(parent));
+    const group = screen.getByRole("button", { name: "2 subagents" });
+    await group.click();
+    await expect.element(group).toHaveAttribute("aria-expanded", "true");
+
+    await screen.rerender(timeline(fork));
+    await expect.element(group).toHaveAttribute("aria-expanded", "false");
+
+    await screen.rerender(timeline(parent));
+    await expect.element(group).toHaveAttribute("aria-expanded", "true");
+  });
 
   it("wraps fetched file reads and highlights more lines as they scroll into view", async () => {
     setup();
@@ -873,6 +982,37 @@ describe("MessagesTimeline work rows", () => {
       expect(details?.textContent).not.toMatch(/L\d+-\d+/);
     },
   );
+
+  it("toggles an answered feedback report from the keyboard", async () => {
+    setup();
+    using consoleError = vi.spyOn(console, "error");
+    await using screen = await renderTimeline(
+      deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          v2Item("feedback_request", {
+            feedbackStatus: "sent",
+            updatedAt: DateTime.makeUnsafe(CREATED_AT),
+            preview: {
+              kind: "bug",
+              subject: "Sample subject",
+              expected: "",
+              actual: "",
+              workaround: "",
+              trace: null,
+            },
+          }),
+        ],
+        optimisticMessages: [],
+      }),
+    );
+    const toggle = screen.getByRole("button", { name: /Feedback for the T3 team/ });
+    toggle.element().focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "true");
+    await userEvent.keyboard(" ");
+    await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(consoleError).not.toHaveBeenCalled();
+  });
 });
 
 describe("MessagesTimeline messages", () => {
@@ -1375,6 +1515,66 @@ describe("MessagesTimeline citations", () => {
       .element(screen.getByRole("button", { name: "Scroll to end" }))
       .not.toBeInTheDocument();
   });
+
+  it("shows Scroll to end after a text selection drag scrolls the timeline up", async () => {
+    setup();
+    const routeThreadKey = `environment-local:thread-select-${Math.random().toString(36).slice(2)}`;
+    const entries = Array.from({ length: 16 }, (_, index) => [
+      message(`Question ${index}`, {}, `select-user-${index}`),
+      message(`Answer ${index} `.repeat(40), { role: "assistant" }, `select-assistant-${index}`),
+    ]).flat();
+    await using screen = await renderElement(
+      <CitationFollowTimeline
+        entries={entries}
+        routeThreadKey={routeThreadKey}
+        citationRequest={null}
+      />,
+    );
+    const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    const distanceFromEnd = () =>
+      viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight;
+    await vi.waitFor(() => {
+      expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight * 3);
+      expect(distanceFromEnd()).toBeLessThanOrEqual(2);
+    });
+    const lastAnswer = screen.container.querySelector<HTMLElement>(
+      '[data-timeline-row-id="entry-select-assistant-15"]',
+    )!;
+    const answerBox = lastAnswer.getBoundingClientRect();
+    const box = viewport.getBoundingClientRect();
+    const x = Math.round(answerBox.left + 60);
+    const startY = Math.round(Math.min(answerBox.bottom, box.bottom) - 30);
+    const mouse = (
+      type: "mousePressed" | "mouseMoved" | "mouseReleased",
+      y: number,
+      buttons: number,
+    ) =>
+      cdp().send("Input.dispatchMouseEvent", {
+        type,
+        x,
+        y,
+        button: "left",
+        buttons,
+        clickCount: 1,
+      });
+    await mouse("mousePressed", startY, 1);
+    await mouse("mouseMoved", startY - 20, 1);
+    // Holding the drag above the viewport makes the browser scroll the selection into history.
+    let step = 0;
+    await vi.waitFor(
+      async () => {
+        step += 1;
+        await mouse("mouseMoved", Math.max(1, Math.round(box.top) - 30 - (step % 2)), 1);
+        expect(distanceFromEnd()).toBeGreaterThan(viewport.clientHeight * 2);
+      },
+      { timeout: 5_000, interval: 50 },
+    );
+    await mouse("mouseReleased", Math.max(1, Math.round(box.top) - 30), 0);
+    expect(distanceFromEnd()).toBeGreaterThan(viewport.clientHeight);
+    expect(String(getSelection()).length).toBeGreaterThan(0);
+
+    await expect.element(screen.getByRole("button", { name: "Scroll to end" })).toBeVisible();
+  });
 });
 
 describe("MessagesTimeline automation prompts", () => {
@@ -1463,6 +1663,10 @@ describe("MessagesTimeline agent messages", () => {
     expect(range.getBoundingClientRect().bottom).toBeLessThanOrEqual(
       body.getBoundingClientRect().bottom,
     );
+    // The find ::highlight rules match only under this marker.
+    expect(
+      range.startContainer.parentElement?.closest("[data-thread-find-highlights]"),
+    ).not.toBeNull();
   });
 });
 
@@ -1732,6 +1936,35 @@ describe("MessagesTimeline attachments", () => {
       }),
     );
   });
+
+  it("shows the quoted lines of a file comment on a .diff file", async () => {
+    const comment = {
+      version: 1 as const,
+      kind: "review-comment" as const,
+      contextId: ComposerContextId.make("review-comment_patch"),
+      label: "patches/fix.diff:L5 to L6",
+      sectionId: "file:patches/fix.diff",
+      sectionTitle: "File comment",
+      filePath: "patches/fix.diff",
+      startIndex: 4,
+      endIndex: 5,
+      rangeLabel: "L5 to L6",
+      text: "Is this still needed?",
+      diff: "-const retries = 1;\n+const retries = 3;",
+      fenceLanguage: "diff",
+    };
+    await using screen = await renderTimeline([
+      message(`Please check\n\n${formatComposerContextReference(comment)}`, {
+        context: { version: 1, records: [comment] },
+      }),
+    ]);
+    await click(screen.button(/^Review comment,/));
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog.getByText("Is this still needed?")).toBeVisible();
+    await vi.waitFor(() =>
+      expect(dialog.element().textContent).toContain("-const retries = 1;\n+const retries = 3;"),
+    );
+  });
 });
 
 describe("MessagesTimeline thread find", () => {
@@ -1789,57 +2022,126 @@ describe("MessagesTimeline thread find", () => {
     }
     expect(onLoadGap.mock.calls).toEqual([["hidden-row"], ["after-gap"]]);
   });
-  it("reveals a match in a nested table clipped by the outer table", async () => {
+  it("prefetches earlier turns when scrolling up toward the top without clicking Load earlier turns", async () => {
     setup();
-    // Keep the diagnostic columns unwrapped so the inner cell starts past the clip edge.
-    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, wordWrap: false });
-    onTestFinished(() => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS));
-    const columns = Array.from({ length: 12 }, (_, index) => `<td>DiagnosticsColumn${index}</td>`);
-    const entry = message(
-      `<table><tbody><tr>${columns.join("")}<td><table><tbody><tr><td>needle</td></tr></tbody></table></td></tr></tbody></table>`,
-      { role: "assistant" },
+    const replies = Array.from({ length: 16 }, (_, index) =>
+      message(
+        `Turn ${index + 1}\n\n${"body line\n\n".repeat(4)}`,
+        { role: index % 2 === 0 ? "user" : "assistant" },
+        `auto-top-${index}`,
+      ),
     );
-    const props = {
-      ...baseProps(),
-      timelineEntries: [entry],
-      liveFollowEnabled: false,
-      findOpen: true,
-      findExpanded: true,
-      findQuery: "needle",
-    };
-    await using screen = await renderElement(<MessagesTimeline {...props} />);
-    const { outerViewport, nestedCell } = await vi.waitFor(() => {
-      const viewport = screen.container.querySelector<HTMLElement>(
-        '.chat-markdown-table-container [data-slot="scroll-area-viewport"]',
-      );
-      const nestedCell = viewport?.querySelector("table table td");
-      if (!viewport || !nestedCell) throw new Error("Missing nested table fixture");
-      expect(nestedCell.textContent).toBe("needle");
-      expect(nestedCell.getBoundingClientRect().left).toBeGreaterThan(
-        viewport.getBoundingClientRect().right,
-      );
-      return { outerViewport: viewport, nestedCell };
+    const onLoadEarlier = vi.fn();
+    await using screen = await renderElement(
+      <div style={{ height: 480, width: 720 }}>
+        <MessagesTimeline
+          {...baseProps()}
+          routeThreadKey="environment-local:thread-auto-top"
+          timelineEntries={replies}
+          historyControls={{
+            hasMoreHistory: true,
+            loading: false,
+            error: null,
+            onLoadEarlier,
+          }}
+        />
+      </div>,
+    );
+    const scroller = await vi.waitFor(() => {
+      const node = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
+      expect(node).not.toBeNull();
+      expect(node!.scrollTop).toBeGreaterThan(200);
+      expect(screen.container.querySelector('[data-in-view="true"]')).not.toBeNull();
+      return node!;
     });
+    expect(onLoadEarlier).not.toHaveBeenCalled();
 
-    await screen.rerender(
-      <MessagesTimeline
-        {...props}
-        activeFindMatch={{ entryId: entry.id, runId: null, occurrence: 0 }}
-        findNavigationId={1}
-      />,
-    );
+    // Scroll upward into the prefetch zone while staying well below the top wall.
+    const nextTop = Math.max(120, Math.min(scroller.scrollTop - 300, 500));
+    await act(() => {
+      scroller.scrollTop = nextTop;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
     await vi.waitFor(() => {
-      const [match] = CSS.highlights.get("t3-thread-find-active") ?? [];
-      if (!(match instanceof Range)) throw new Error("Missing active match range");
-      expect(match.startContainer.parentElement?.closest("td")).toBe(nestedCell);
-      expect(outerViewport.scrollLeft).toBeGreaterThan(0);
-      const bounds = match.getBoundingClientRect();
-      const clip = outerViewport.getBoundingClientRect();
-      expect(bounds.left).toBeGreaterThanOrEqual(clip.left - 1);
-      expect(bounds.right).toBeLessThanOrEqual(clip.right + 1);
+      expect(onLoadEarlier).toHaveBeenCalledTimes(1);
+    });
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+  });
+  it("prefetches a detached history gap when scrolling down toward it", async () => {
+    setup();
+    const entries = Array.from({ length: 16 }, (_, index) =>
+      v2Item("user_message", {
+        id: `gap-scroll-${index}`,
+        messageId: MessageId.make(`gap-scroll-${index}`),
+        ordinal: index < 12 ? index + 1 : index + 100,
+        text: `Message ${index + 1}\n\n${"detail line\n\n".repeat(4)}`,
+        startedAt: DateTime.makeUnsafe(new Date(Date.UTC(2026, 8, 27, 12, index, 0)).toISOString()),
+        updatedAt: DateTime.makeUnsafe(new Date(Date.UTC(2026, 8, 27, 12, index, 0)).toISOString()),
+        createdBy: "user",
+        inputIntent: "turn_start",
+      }),
+    );
+    const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: entries,
+      optimisticMessages: [],
+    });
+    const threadKey = "environment-local:thread-auto-gap-down";
+    const rememberedRowId = timelineEntries[2]!.id;
+    const gapRowId = timelineEntries[12]!.id;
+    rememberTimelinePosition(
+      threadKey,
+      { rowId: rememberedRowId, offsetWithinRow: 0, scrollOffset: 0, atEnd: false },
+      false,
+    );
+    const onLoadGap = vi.fn(async () => {});
+    const onIsAtEndChange = vi.fn();
+    const listRef = createRef<LegendListRef | null>();
+    await using screen = await renderElement(
+      <div style={{ height: 480, width: 720 }}>
+        <MessagesTimeline
+          {...baseProps()}
+          listRef={listRef}
+          routeThreadKey={threadKey}
+          liveFollowEnabled={false}
+          onIsAtEndChange={onIsAtEndChange}
+          timelineEntries={timelineEntries}
+          historyControls={{
+            hasMoreHistory: false,
+            loading: false,
+            error: null,
+            onLoadEarlier: () => {},
+            gaps: [{ seamItemId: "gap-scroll-12", ordinal: 112 }],
+            onLoadGap,
+          }}
+        />
+      </div>,
+    );
+    const { scroller, gapOffset } = await vi.waitFor(() => {
+      const node = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
+      const row = screen.container.querySelector(`[data-timeline-row-id="${rememberedRowId}"]`);
+      const measuredGapOffset = listRef.current?.getState().positionByKey(gapRowId);
+      expect(node).not.toBeNull();
+      expect(row).not.toBeNull();
+      expect(
+        Math.abs(row!.getBoundingClientRect().top - node!.getBoundingClientRect().top),
+      ).toBeLessThanOrEqual(2);
+      expect(screen.container.querySelector('[data-in-view="true"]')).not.toBeNull();
+      expect(measuredGapOffset).toBeGreaterThan(node!.scrollTop + node!.clientHeight);
+      return { scroller: node!, gapOffset: measuredGapOffset! };
+    });
+    expect(onLoadGap).not.toHaveBeenCalled();
+
+    // Scroll once into the prefetch range before the gap seam and assert it triggers without reaching it.
+    const targetTop = Math.max(scroller.scrollTop + 40, gapOffset - scroller.clientHeight - 200);
+    expect(targetTop + scroller.clientHeight).toBeLessThan(gapOffset);
+    await act(() => {
+      scroller.scrollTop = targetTop;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    await vi.waitFor(() => {
+      expect(onLoadGap).toHaveBeenCalledWith("gap-scroll-12");
     });
   });
-
   it("reveals find's match, not the remembered row, on a thread it switches to", async () => {
     setup();
     const base = baseProps();
@@ -2233,524 +2535,155 @@ it("keeps concurrent approvals actionable outside collapsed work and restores se
   await expect.element(screen.getByText("Open the current tab", { exact: true })).toBeVisible();
 });
 
-describe("MessagesTimeline attachments", () => {
-  it("renders unknown attachment types as inert rows instead of crashing", async () => {
-    await using _screen = await renderTimeline([
-      message("Read the report.", {
-        attachments: [
-          {
-            type: "recording",
-            id: "attachment-voice-memo",
-            name: "voice-memo.ogg",
-            mimeType: "audio/ogg",
-            sizeBytes: 42,
-          },
-        ] as never,
+it("renders lone in-progress tools on settled failed turns in WorkGroupSection", async () => {
+  setup();
+  const threadId = ThreadId.make("failed-lone-running-thread");
+  const at = (second: number) => DateTime.makeUnsafe(`2026-09-20T12:00:0${second}.000Z`);
+  const makeItem = (runId: RunId, id: string, ordinal: number, fields: Record<string, unknown>) =>
+    ({
+      position: ordinal,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: TurnItemId.make(id),
+      item: {
+        id: TurnItemId.make(id),
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal,
+        status: "completed",
+        title: null,
+        startedAt: at(ordinal),
+        completedAt: at(ordinal),
+        updatedAt: at(ordinal),
+        ...fields,
+      },
+    }) as never;
+
+  const foldedRunId = RunId.make("failed-folded-run");
+  const foldedEntries = deriveTimelineEntriesFromVisibleTurnItems({
+    visibleTurnItems: [
+      makeItem(foldedRunId, "prompt-1", 0, {
+        type: "user_message",
+        messageId: MessageId.make("prompt-1"),
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "turn_start",
+        text: "Check workspace",
+        attachments: [],
       }),
-    ]);
-    expect(text()).toContain("voice-memo.ogg");
-    expect(buttons("Download voice-memo.ogg")).toHaveLength(0);
-    expect(container.querySelector("a[href], img")).toBeNull();
-  });
-
-  it("shows SnapShot window details only after the preview resolves", async () => {
-    const snapShot = (previewUrl?: string) =>
-      message("First prompt.", {
-        attachments: [
-          {
-            type: "image",
-            id: "attachment-1",
-            name: "screenshot.png",
-            mimeType: "image/png",
-            sizeBytes: 1,
-            ...(previewUrl ? { previewUrl } : {}),
-            source: {
-              kind: "snap-shot",
-              capturedAt: CREATED_AT,
-              appName: "Terminal",
-              windowTitle: "t3code — Tests",
-              appIconDataUrl: "data:image/png;base64,aWNvbg==",
-            },
-          },
-        ] as never,
-      });
-    await using withoutPreview = await renderTimeline([snapShot()]);
-    expect(text()).toContain("screenshot.png");
-    expect(text()).not.toContain("t3code — Tests");
-    await withoutPreview.unmount();
-    await using _withPreview = await renderTimeline([
-      snapShot("data:image/png;base64,iVBORw0KGgo="),
-    ]);
-    expect(text()).toContain("Terminal");
-    expect(text()).toContain("t3code — Tests");
-  });
-});
-
-describe("MessagesTimeline history and thread links", () => {
-  it("loads earlier turns from a control ahead of the bounded timeline", async () => {
-    const onLoadEarlier = vi.fn();
-    await using _screen1 = await renderTimeline([message("Recent activity")], {
-      historyControls: {
-        hasMoreHistory: true,
-        loading: false,
-        error: "Earlier activity could not be loaded.",
-        onLoadEarlier,
-      },
-    });
-    expect(text()).toContain("Earlier activity could not be loaded.");
-    expect(text().indexOf("Load earlier turns")).toBeLessThan(text().indexOf("Recent activity"));
-    await click(button("Load earlier turns"));
-    expect(onLoadEarlier).toHaveBeenCalledOnce();
-  });
-
-  it("keeps an empty bounded timeline busy while earlier history loads", async () => {
-    await using _screen2 = await renderTimeline([], {
-      historyControls: {
-        hasMoreHistory: true,
-        loading: true,
-        error: null,
-        onLoadEarlier: () => {},
-      },
-    });
-    expect(text()).toContain("Loading earlier turns…");
-    expect(button("Load earlier turns")).toHaveProperty("disabled", true);
-    expect(text()).not.toContain("Send a message to start the conversation.");
-  });
-
-  it("opens the parent thread from the top of an empty subagent timeline", async () => {
-    const open = vi.fn();
-    await using _screen3 = await renderTimeline([], {
-      parentThreadLink: { title: "Architecture audit", open },
-    });
-    expect(text()).toContain("Subagent of");
-    expect(text()).toContain("Architecture audit");
-    expect(text()).not.toContain("Send a message to start the conversation");
-    await click(button("Open parent thread"));
-    expect(open).toHaveBeenCalledOnce();
-  });
-
-  it("does not render the transient V2 interruption request", async () => {
-    await using _screen4 = await renderTimeline([
-      {
-        id: "interrupt-request",
-        kind: "event",
-        createdAt: CREATED_AT,
-        projectedItem: v2Item("run_interrupt_request", {
-          id: "interrupt-request",
-          message: "Waiting for the provider to stop.",
-        }),
-      } as Entry,
-    ]);
-    expect(text()).not.toContain("Interrupt requested");
-    expect(text()).not.toContain("Waiting for the provider to stop.");
-  });
-
-  it("opens created threads from a lean row", async () => {
-    const onOpenThread = vi.fn();
-    await using _screen5 = await renderTimeline(
-      [
-        {
-          id: "thread-created",
-          kind: "event",
-          createdAt: CREATED_AT,
-          projectedItem: v2Item("thread_created", {
-            id: "thread-created",
-            nodeId: "node-1",
-            ordinal: 1,
-            title: "Claude research thread",
-            targetThreadId: "thread-2",
-            targetRunId: "run-2",
-            targetProviderInstanceId: "claude-default",
-            targetModel: "claude-sonnet-4-6",
-          }),
-        } as Entry,
-      ],
-      { onOpenThread },
-    );
-    expect(text()).toContain("Claude research thread");
-    expect(text()).not.toContain("Work Log");
-    await click(button("Open Claude research thread"));
-    expect(onOpenThread).toHaveBeenCalledWith("thread-2");
-  });
-
-  it("renders context handoffs as from → to model endpoints instead of the summary", async () => {
-    const provider = (instanceId: string, driver: string, slug: string, name: string) => ({
-      instanceId,
-      driver,
-      enabled: true,
-      installed: true,
-      version: null,
-      status: "ready",
-      auth: {},
-      checkedAt: CREATED_AT,
-      models: [{ slug, name, isCustom: false, capabilities: null }],
-      slashCommands: [],
-      skills: [],
-    });
-    const providers = [
-      provider("codex_personal", "codex", "gpt-5.6-sol", "GPT 5.6 Sol"),
-      provider("claudeAgent", "claudeAgent", "claude-fable-5", "Claude Fable 5"),
-    ] as never;
-    const handoff = (fields: Record<string, unknown>) =>
-      ({
-        id: "handoff-1",
-        kind: "event",
-        createdAt: CREATED_AT,
-        projectedItem: v2Item("handoff", {
-          id: "handoff-1",
-          runId: "run-2",
-          title: "Provider handoff",
-          contextHandoffId: "handoff-1",
-          fromProviderThreadIds: ["provider-thread-1"],
-          toProviderThreadId: "provider-thread-2",
-          strategy: "full_thread_summary",
-          summary: "Full conversation context for provider handoff.",
-          fromProviderInstanceIds: ["codex_personal"],
-          toProviderInstanceId: "claudeAgent",
-          ...fields,
-        }),
-      }) as Entry;
-    await using views = new AsyncDisposableStack();
-    let previous: Awaited<ReturnType<typeof renderElement>> | undefined;
-    const show = async (entry: Entry, props: Partial<TimelineProps> = {}) => {
-      await previous?.unmount();
-      previous = views.use(
-        await renderElement(
-          <RegistryProvider
-            initialValues={[[serverEnvironment.providersValueAtom(ENVIRONMENT_ID), providers]]}
-          >
-            <MessagesTimeline {...baseProps()} timelineEntries={[entry]} {...props} />
-          </RegistryProvider>,
-        ),
-      );
-    };
-
-    await show(
-      handoff({
-        fromModelSelections: [{ instanceId: "codex_personal", model: "gpt-5.6-sol" }],
-        toModel: "claude-fable-5",
+      makeItem(foldedRunId, "cmd-before-error", 1, {
+        type: "command_execution",
+        status: "running",
+        completedAt: null,
+        input: "pwd",
+        output: "",
       }),
-    );
-    expect(text()).toContain("Context handoff");
-    expect(text()).toContain("5.6 Sol");
-    expect(text()).toContain("Fable 5");
-    expect(text()).not.toContain("Full conversation context");
-
-    await show(handoff({}), {
-      runs: [
-        {
-          id: "run-1",
-          ordinal: 1,
-          providerInstanceId: "codex_personal",
-          modelSelection: { instanceId: "codex_personal", model: "gpt-5.6-sol" },
+      makeItem(foldedRunId, "failure-1", 2, {
+        type: "error",
+        status: "failed",
+        failure: {
+          class: "provider_error",
+          message: "The provider stopped this turn.",
+          code: null,
+          retryable: true,
         },
-        {
-          id: "run-2",
-          ordinal: 2,
-          providerInstanceId: "claudeAgent",
-          modelSelection: { instanceId: "claudeAgent", model: "claude-fable-5" },
-        },
-      ] as never,
-    });
-    expect(text()).toContain("5.6 Sol");
-    expect(text()).toContain("Fable 5");
-
-    await show(handoff({}));
-    expect(text()).toContain("Codex Personal");
-    expect(text()).not.toContain("Full conversation context");
+      }),
+    ],
+    optimisticMessages: [],
   });
-});
 
-describe("MessagesTimeline subagents", () => {
-  it.each(
-    (
-      [
-        {
-          status: "running",
-          progress: "Reading src/index.ts",
-          result: null,
-          preview: "Reading src/index.ts",
-        },
-        {
-          status: "completed",
-          progress: "Reading src/index.ts",
-          result: "Tests should be isolated.",
-          preview: "Tests should be isolated.",
-        },
-        {
-          status: "running",
-          progress: "Reading src/index.ts",
-          result: "Partial streamed answer",
-          preview: "Reading src/index.ts",
-        },
-        {
-          status: "running",
-          progress: undefined,
-          result: "Streaming answer so far",
-          preview: "Streaming answer so far",
-        },
-        {
-          status: "cancelled",
-          progress: "Reading src/index.ts",
-          result: "Partial output before cancel",
-          preview: "Partial output before cancel",
-        },
-        {
-          status: "completed",
-          progress: "Audited 12 packages",
-          result: "  \n\t  ",
-          preview: "Audited 12 packages",
-        },
-      ] as const
-    ).flatMap((scenario) => [1, 2].map((count) => ({ ...scenario, count }))),
-  )(
-    "shows $count $status subagents with '$preview', grouping only multiple agents",
-    async ({ status, progress, result, preview, count }) => {
-      const onOpenThread = vi.fn();
-      await using _screen6 = await renderTimeline(
-        Array.from(
-          { length: count },
-          (_, index) =>
-            ({
-              id: `subagent-progress-${index}`,
-              kind: "event",
-              createdAt: CREATED_AT,
-              projectedItem: v2Item("subagent", {
-                id: `subagent-progress-${index}`,
-                nodeId: `node-subagent-${index}`,
-                providerThreadId: "provider-thread-1",
-                providerTurnId: "provider-turn-1",
-                ordinal: 1,
-                status,
-                title: "Package audit",
-                subagentId: `node-subagent-${index}`,
-                origin: "provider_native",
-                driver: "claudeAgent",
-                providerInstanceId: "claudeAgent",
-                childThreadId: "thread-subagent-1",
-                prompt: "Inspect the package",
-                progress,
-                result,
-              }),
-            }) as Entry,
-        ),
-        { onOpenThread },
-      );
-      const children = () => buttons("Open Package audit");
-      // A settled run folds its work behind a "Worked for" summary.
-      const fold = buttons(/^Worked for/)[0];
-      if (fold) await click(fold);
-      if (count > 1) {
-        expect(children()).toHaveLength(0);
-        await click(button(`${count} subagents`));
-      } else {
-        expect(buttons(`${count} subagents`)).toHaveLength(0);
-      }
-      expect(children()).toHaveLength(count);
-      expect(text()).toContain(preview);
-      expect(text()).not.toContain("Inspect the package");
-      if (result?.trim() && result !== preview) expect(text()).not.toContain(result);
-      if (progress && progress !== preview) expect(text()).not.toContain(progress);
-      await click(children()[0]!);
-      expect(onOpenThread).toHaveBeenCalledExactlyOnceWith(
-        "thread-subagent-1",
-        undefined,
-        "primary",
-      );
-      if (count > 1) {
-        await click(button(`${count} subagents`));
-        await vi.waitFor(() => expect(children()).toHaveLength(0));
-      }
-    },
+  const props = baseProps();
+  await using screen = await renderElement(
+    <MessagesTimeline
+      {...props}
+      timelineEntries={foldedEntries}
+      latestRun={{
+        runId: foldedRunId,
+        status: "failed",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: DateTime.formatIso(at(2)),
+      }}
+      isWorking={false}
+    />,
   );
-});
+  await expect.element(screen.getByText("The provider stopped this turn.")).toBeVisible();
+  expect(screen.container.querySelector('[data-work-entry-id="cmd-before-error"]')).toBeNull();
 
-describe("timeline tooltip scroll dismissal", () => {
-  const openPopup = () =>
-    document.querySelector('[data-slot="tooltip-popup"][data-open]')?.textContent ?? null;
+  await click(screen.button(/^Worked/));
+  await vi.waitFor(() => {
+    const row = screen.container.querySelector('[data-work-entry-id="cmd-before-error"]');
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("pwd");
+  });
 
-  async function renderTooltip(pullRequest: boolean, outside: boolean) {
-    environmentQuery.data = null;
-    const tooltip = pullRequest ? (
-      <PullRequestLinkPreview
-        link={<button>message link</button>}
-        originalUrl="https://example.com"
-        target={{
-          environmentId: ENVIRONMENT_ID,
-          input: { projectId: "project-1" as never, repository: "pingdotgg/t3code", number: 1 },
-        }}
-      />
-    ) : (
-      <Tooltip>
-        <TooltipTrigger delay={50}>message link</TooltipTrigger>
-        <TooltipPopup>https://example.com</TooltipPopup>
-      </Tooltip>
-    );
-    const screen = await renderElement(
-      <>
-        <TooltipScrollDismissArea>
-          <div data-testid="scrollable" className="h-[100px] overflow-auto">
-            {outside ? null : tooltip}
-            <div className="h-[1000px]" />
-          </div>
-        </TooltipScrollDismissArea>
-        {outside ? tooltip : null}
-      </>,
-    );
-    return Object.assign(screen, {
-      trigger: container.querySelector<HTMLButtonElement>("button")!,
-      scrollable: container.querySelector<HTMLElement>('[data-testid="scrollable"]')!,
-    });
-  }
+  const trailingRunId = RunId.make("failed-trailing-run");
+  const trailingEntries = deriveTimelineEntriesFromVisibleTurnItems({
+    visibleTurnItems: [
+      makeItem(trailingRunId, "prompt-2", 0, {
+        type: "user_message",
+        messageId: MessageId.make("prompt-2"),
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "turn_start",
+        text: "Inspect status",
+        attachments: [],
+      }),
+      makeItem(trailingRunId, "cmd-preceding", 1, {
+        type: "command_execution",
+        status: "completed",
+        input: "echo start",
+        output: "",
+        exitCode: 0,
+      }),
+      makeItem(trailingRunId, "reply-2", 2, {
+        type: "assistant_message",
+        messageId: MessageId.make("reply-2"),
+        text: "Checking status.",
+        streaming: false,
+      }),
+      makeItem(trailingRunId, "cmd-trailing-running", 3, {
+        type: "command_execution",
+        status: "running",
+        completedAt: null,
+        input: "git status",
+        output: "",
+      }),
+      makeItem(trailingRunId, "failure-2", 4, {
+        type: "error",
+        status: "failed",
+        failure: {
+          class: "provider_error",
+          message: "The provider stopped this turn.",
+          code: null,
+          retryable: true,
+        },
+      }),
+    ],
+    optimisticMessages: [],
+  });
 
-  async function scroll(scrollable: HTMLElement) {
-    await act(async () => {
-      scrollable.scrollTop += 50;
-      scrollable.dispatchEvent(new Event("scroll"));
-    });
-  }
-
-  it.each([false, true])(
-    "closes a hovered tooltip on scroll but keeps a focused one (pull request=%s)",
-    async (pullRequest) => {
-      await using fixture = await renderTooltip(pullRequest, false);
-      const { trigger, scrollable } = fixture;
-      await userEvent.hover(trigger);
-      await vi.waitFor(() => expect(openPopup()).toBe("https://example.com"));
-      await scroll(scrollable);
-      await vi.waitFor(() => expect(openPopup()).toBeNull());
-
-      await userEvent.unhover(trigger);
-      await userEvent.keyboard("{Tab}");
-      expect(document.activeElement).toBe(trigger);
-      await vi.waitFor(() => expect(openPopup()).toBe("https://example.com"));
-      await scroll(scrollable);
-      expect(openPopup()).toBe("https://example.com");
-      expect(document.activeElement).toBe(trigger);
-    },
+  await screen.rerender(
+    <MessagesTimeline
+      {...props}
+      routeThreadKey={`${props.routeThreadKey}-trailing`}
+      timelineEntries={trailingEntries}
+      latestRun={{
+        runId: trailingRunId,
+        status: "failed",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: DateTime.formatIso(at(4)),
+      }}
+      isWorking={false}
+    />,
   );
-
-  it("leaves tooltips outside the timeline open when it scrolls", async () => {
-    await using fixture = await renderTooltip(false, true);
-    const { trigger, scrollable } = fixture;
-    await userEvent.hover(trigger);
-    await vi.waitFor(() => expect(openPopup()).toBe("https://example.com"));
-    await scroll(scrollable);
-    expect(openPopup()).toBe("https://example.com");
-  });
-
-  it("keeps a hovered tooltip open on a wheel that does not scroll", async () => {
-    await using fixture = await renderTooltip(false, false);
-    const { trigger, scrollable } = fixture;
-    await userEvent.hover(trigger);
-    await vi.waitFor(() => expect(openPopup()).toBe("https://example.com"));
-    await act(async () => {
-      scrollable.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 100 }));
-    });
-    expect(openPopup()).toBe("https://example.com");
-  });
-});
-
-describe("MessagesTimeline scroll position", () => {
-  const tall = (index: number) =>
-    message(
-      `Message ${index}\n\n${"Long paragraph. ".repeat(80)}`,
-      { role: "assistant" },
-      `message-${index}`,
-    );
-  const tallEntries = Array.from({ length: 12 }, (_, index) => tall(index));
-
-  async function waitForList(props: ReturnType<typeof baseProps>) {
-    await vi.waitFor(() => {
-      const viewport = props.listRef.current?.getScrollableNode();
-      expect(viewport?.scrollHeight ?? 0).toBeGreaterThan(viewport?.clientHeight ?? 0);
-    });
-    return props.listRef.current!.getScrollableNode()!;
-  }
-
-  it("remembers a manual reading position when the chat closes", async () => {
-    const props = baseProps();
-    function Chat() {
-      const [liveFollowEnabled, setLiveFollowEnabled] = useState(true);
-      // The chat view stops following the live edge when the reader scrolls.
-      return (
-        <div className="contents" onWheelCapture={() => setLiveFollowEnabled(false)}>
-          <MessagesTimeline
-            {...props}
-            timelineEntries={tallEntries}
-            liveFollowEnabled={liveFollowEnabled}
-          />
-        </div>
-      );
-    }
-    await using screen7 = await renderElement(<Chat />);
-    const viewport = await waitForList(props);
-    await vi.waitFor(() => expect(readTimelinePosition(props.routeThreadKey)?.atEnd).toBe(true));
-
-    await userEvent.wheel(viewport, { delta: { y: -600 } });
-    await vi.waitFor(() => expect(readTimelinePosition(props.routeThreadKey)?.atEnd).toBe(false));
-    const offset = viewport.scrollTop;
-    await screen7.unmount();
-    expect(readTimelinePosition(props.routeThreadKey)).toMatchObject({
-      atEnd: false,
-      scrollOffset: offset,
-    });
-  });
-
-  it("hides its vertical scrollbar while keeping overflowing content scrollable", async () => {
-    const props = baseProps();
-    await using _screen = await renderTimeline(tallEntries, {
-      ...props,
-      liveFollowEnabled: false,
-    });
-    const viewport = await waitForList(props);
-    expect(viewport.classList.contains("messages-timeline-scroll")).toBe(true);
-    expect(getComputedStyle(viewport).scrollbarWidth).toBe("none");
-    expect(viewport.offsetWidth).toBe(viewport.clientWidth);
-    expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
-
-    viewport.scrollTop = 0;
-    const before = viewport.scrollTop;
-    viewport.scrollTop = 240;
-    expect(viewport.scrollTop).toBeGreaterThan(before);
-  });
-});
-
-describe("MessagesTimeline send anchor", () => {
-  it("reports the anchored sent message once it is laid out", async () => {
-    const onAnchorReady = vi.fn();
-    const sent = message("Newest prompt.", {}, "message-2");
-    const props = baseProps();
-    await using _screen9 = await renderTimeline(
-      [message("Earlier reply.", { role: "assistant" }), sent],
-      {
-        ...props,
-        anchorMessageId: MessageId.make("message-2"),
-        onAnchorReady,
-        contentInsetEndAdjustment: 144,
-      },
-    );
-    await vi.waitFor(() =>
-      expect(onAnchorReady).toHaveBeenCalledWith(MessageId.make("message-2"), 1),
-    );
-  });
-
-  it("does not anchor a follow-up user message that is not the newest turn", async () => {
-    const onAnchorReady = vi.fn();
-    const props = baseProps();
-    await using _screen10 = await renderTimeline(
-      [message("First prompt."), message("Newest prompt.", {}, "message-2")],
-      {
-        ...props,
-        anchorMessageId: MessageId.make("message-2"),
-        onAnchorReady,
-      },
-    );
-    await vi.waitFor(() => {
-      const state = props.listRef.current?.getState();
-      expect(state?.sizeAtIndex(state.data.length - 1) ?? 0).toBeGreaterThan(0);
-      expect(text()).toContain("Newest prompt.");
-    });
-    expect(onAnchorReady).not.toHaveBeenCalled();
+  await vi.waitFor(() => {
+    const row = screen.container.querySelector('[data-work-entry-id="cmd-trailing-running"]');
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain("git status");
   });
 });

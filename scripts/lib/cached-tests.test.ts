@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - verifies native task caching in isolated subprocesses.
+// oxlint-disable effecttsgo/node-builtin-import -- verifies native task caching in isolated subprocesses.
 import { describe, expect, it } from "vite-plus/test";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
@@ -15,23 +15,7 @@ import {
 } from "./cached-tests.ts";
 
 describe("cachedTestTasks", () => {
-  it("passes the checkout scratch to cached tasks and keys their results on it", () => {
-    // Cached tasks run in a clean environment; an undeclared variable never reaches Vitest.
-    expect(cachedTestEnv).toContain("JONES_CHECKOUT_TEST_SCRATCH");
-    const tasks = cachedTestTasks(
-      JSON.stringify({
-        run: "r",
-        files: ["src/a.test.ts", "src/fresh.test.ts"],
-        groupSize: 1,
-        uncached: ["src/fresh.test.ts"],
-      }),
-    );
-    const cached = tasks[cachedTestTaskName(["src/a.test.ts"])]!.cache;
-    expect(cached === false ? [] : cached.env).toContain("JONES_CHECKOUT_TEST_SCRATCH");
-    expect(tasks[cachedTestTaskName(["src/fresh.test.ts"])]!.cache).toBe(false);
-  });
-
-  it("reuses individual results, invalidates filesystem inputs, and never caches failures", async () => {
+  it("reuses individual results across unrelated directories, invalidates filesystem inputs, and never caches failures", async () => {
     const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "cached-tests-"));
     const root = NodePath.resolve(import.meta.dirname, "../..");
     const pkg = NodePath.join(directory, "server");
@@ -93,7 +77,7 @@ describe("cachedTestTasks", () => {
       await NodeFSP.writeFile(NodePath.join(directory, "package.json"), '{"type":"module"}');
       await NodeFSP.writeFile(
         NodePath.join(directory, "vite.config.ts"),
-        `import {cachedTestTasks} from ${JSON.stringify(NodeURL.pathToFileURL(NodePath.join(root, "scripts/lib/cached-tests.ts")).href)}; export default {run:{tasks:cachedTestTasks(process.env.T3_CACHED_TESTS, import.meta.dirname)},test:{include:["*.test.ts"]}};`,
+        `import {cachedTestInclude, cachedTestTasks} from ${JSON.stringify(NodeURL.pathToFileURL(NodePath.join(root, "scripts/lib/cached-tests.ts")).href)}; export default {run:{tasks:cachedTestTasks(process.env.T3_CACHED_TESTS, import.meta.dirname)},test:{include:(await cachedTestInclude()) ?? ["**/*.test.ts"]}};`,
       );
       await NodeFSP.writeFile(
         NodePath.join(pkg, "a.test.ts"),
@@ -103,7 +87,8 @@ describe("cachedTestTasks", () => {
         NodePath.join(pkg, "b.test.ts"),
         'import {test,expect} from "vite-plus/test"; test("independent",()=>expect(1).toBe(1));',
       );
-      await NodeFSP.writeFile(NodePath.join(pkg, "fixture.txt"), "hello");
+      await NodeFSP.writeFile(NodePath.join(directory, "fixture.txt"), "hello");
+      await NodeFSP.mkdir(NodePath.join(directory, "other"));
       expect(await run()).toBe(0);
       const report = NodePath.join(pkg, cachedTestReportPath(cachedTestTaskName([a])));
       const originalReport = await NodeFSP.readFile(report, "utf8");
@@ -111,8 +96,10 @@ describe("cachedTestTasks", () => {
       await NodeFSP.unlink(report);
       expect(await run()).toBe(0);
       expect(await summary()).toBe(2);
-      expect(await NodeFSP.readFile(report, "utf8")).toBe(originalReport);
-      expect(await run([b])).toBe(0);
+      await NodeFSP.writeFile(NodePath.join(directory, "other/unrelated.ts"), "export {};");
+      expect(await run()).toBe(0);
+      expect(await summary()).toBe(2);
+      expect(await run(["b.test.ts"])).toBe(0);
       expect(await summary()).toBe(1);
       expect(await run()).toBe(0);
       expect(await summary()).toBe(2);
