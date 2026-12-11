@@ -1,6 +1,6 @@
 {
   "name": "@t3tools/contracts",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "private": true,
   "files": [
     "dist"
@@ -149,9 +149,7 @@
     }
   },
   "scripts": {
-    "typecheck": "vp run tsrs:typecheck",
-    "test": "vp test run --config ../../vite.config.ts --dir .",
-    "typecheck:native": "node ../../scripts/jones/tsrs/typecheck.ts --noEmit"
+    "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {
     "effect": "catalog:"

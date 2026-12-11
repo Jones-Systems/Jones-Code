@@ -6,8 +6,8 @@ import {
   ProviderInstanceId,
   ProjectId,
   ScheduledTaskId,
-  ScheduledTask,
-  ScheduledTaskUpsertInput,
+  ThreadId,
+  type ScheduledTask,
 } from "@t3tools/contracts";
 import {
   changeDraftProject,
@@ -354,5 +354,13 @@ describe("scheduled fresh project allocation inheritance", () => {
       workspace: "existing_worktree",
       checkoutPath: "",
     });
+    const bound = editDraft({
+      ...rootTask,
+      threadId: ThreadId.make("thread-bound"),
+      threadMode: "continue",
+    });
+    const moved = changeDraftProject(bound, other);
+    expect(moved.threadId).toBeNull();
+    expect(changeDraftProject(moved, rootTask.projectId).threadId).toBe("thread-bound");
   });
 });

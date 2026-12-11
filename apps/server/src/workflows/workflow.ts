@@ -360,11 +360,15 @@ const stepAs = <A, I, X, E>(
     const resultCodec = Schema.toCodecJson(options.returns);
     const encodeResult = Schema.encodeEffect(resultCodec);
     // Made per try, so a retry numbers its signals from the start again and counts as an attempt.
-    const execute = admitActivity(
-      run,
-      Effect.andThen(
-        run.store.stepStarted(run.runId, name, "step"),
-        Effect.suspend(() => Effect.provideContext(code, run.forStep(name))),
+    // A step that dies is a failed try like any other, so `retry` runs it again.
+    const execute = Effect.andThen(
+      run.store.stepStarted(run.runId, name, "step"),
+      Effect.suspend(() => Effect.provideContext(code, run.forStep(name))),
+    ).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasDies(cause) && !Cause.hasInterrupts(cause)
+          ? Effect.fail(Cause.squash(cause) as E)
+          : Effect.failCause(cause as Cause.Cause<E>),
       ),
     );
     return journalActivity(
@@ -1067,6 +1071,15 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
     "concurrency",
     "onEnd",
   ]);
+  // Checked here, as a codec that is missing fails the whole engine, not just this file.
+  if (!Schema.isSchema(options.payload)) {
+    throw new Error(
+      `workflow("${name}") needs a \`payload\` schema, as in { payload: Schema.Struct({}) }.`,
+    );
+  }
+  if (options.returns !== undefined && !Schema.isSchema(options.returns)) {
+    throw new Error(`workflow("${name}")'s \`returns\` must be a schema.`);
+  }
   if (options.concurrency !== undefined) {
     checkLimit(`workflow("${name}")'s concurrency`, options.concurrency);
   }
@@ -1145,13 +1158,12 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
           }),
         ),
       });
-      const { input, body } = yield* admission.hold(
-        Effect.map(Effect.orDie(decodePayload(payload.input)), (value) => {
-          const input = value as never;
-          return { input, body: definition.body(input, { id: runId }) };
-        }),
-      );
-      const onEnd = definition.onEnd;
+      const currentRun = yield* store.run(runId);
+      if (currentRun === undefined || currentRun.status === "cancelled") {
+        return { outcome: "stopped" as const, value: null };
+      }
+      const input = (yield* Effect.orDie(decodePayload(payload.input))) as never;
+      const body = definition.body(input, { id: runId });
       const outcome = yield* (
         definition.concurrency === undefined
           ? body

@@ -1,19 +1,22 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
-import { ProviderInstanceId, ScheduledTaskUpsertInput } from "@t3tools/contracts";
+import { ScheduledTaskUpsertInput } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { afterEach, vi } from "vite-plus/test";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -171,376 +174,123 @@ it.effect("runs a one-time schedule once and rejects past times", () =>
   ),
 );
 
-const ONCE = { type: "once", runAt: "2026-11-01T08:00:00Z" } as const;
-/** A next run that only the simulated concurrent write produces. */
-const MOVED = "2030-01-01T00:00:00.000Z";
-
-const onceInput = {
-  ...input,
-  commandId: "once-race",
-  schedule: { type: "once", runAt: "2026-11-01T08:00:00Z" },
-};
-
-it.effect.each([
-  { change: "a run completes", saved: ONCE, edited: ONCE, pause: false, expected: MOVED },
-  {
-    change: "a run completes during a padded-time edit",
-    saved: { type: "fixed_time", timeOfDay: "9:00" },
-    edited: { type: "fixed_time", timeOfDay: "09:00" },
-    pause: false,
-    expected: MOVED,
-  },
-  {
-    change: "another client pauses the task",
-    saved: ONCE,
-    edited: ONCE,
-    pause: true,
-    expected: "2026-11-01T08:00:00.000Z",
-  },
-] as const)(
-  "a title save keeps the stored next run only while nothing else changed: $change",
-  ({ saved, edited, pause, expected }) =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
-      // The project check runs between the save's read and write, so it stands in for
-      // a concurrent write in that gap.
-      const writeMidSave = Layer.unwrap(
-        Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          return Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-            namedProjectsRoot: "/projects",
-            isScratchProject: () =>
-              sql`UPDATE scheduled_tasks SET next_run_at = ${MOVED}, enabled = ${pause ? 0 : 1}`.pipe(
-                Effect.as(false),
-                Effect.orDie,
-              ),
-          });
-        }),
-      );
-      const layer = ScheduledTaskService.layer.pipe(
-        Layer.provide(Layer.merge(dependencies, writeMidSave)),
-      );
-      yield* Effect.gen(function* () {
-        const service = yield* ScheduledTaskService.ScheduledTaskService;
-        const worktree = { type: "worktree", baseRef: "main" };
-        yield* service.upsert(
-          yield* decodeInput({
-            ...onceInput,
-            schedule: saved,
-            workspaceStrategy: { type: "root" },
-          }),
-        );
-        const renamed = yield* service.upsert(
-          yield* decodeInput({
-            ...onceInput,
-            schedule: edited,
-            workspaceStrategy: worktree,
-            title: "Renamed",
-          }),
-        );
-        expect(renamed.task.enabled).toBe(true);
-        expect(renamed.task.nextRunAt).toBe(expected);
-      }).pipe(Effect.provide(layer));
-    }).pipe(
-      Effect.provideService(ServerActivation, Effect.never),
-      Effect.provide(SqlitePersistence.layerMemory),
-    ),
-);
-
-it.effect("a concurrent title-only edit keeps the newer saved launch selection", () =>
+it.effect("starts a timed run only after its gate script exits 0", () =>
   Effect.gen(function* () {
-    const editRead = yield* Deferred.make<void>();
-    const finishEdit = yield* Deferred.make<void>();
-    const checkProject = vi
-      .fn()
-      .mockReturnValueOnce(Effect.succeed(false))
-      .mockReturnValue(
-        Deferred.succeed(editRead, undefined).pipe(
-          Effect.andThen(Deferred.await(finishEdit)),
-          Effect.as(false),
-        ),
-      );
-    const layer = ScheduledTaskService.layer.pipe(
+    yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));
+    const gateExit = yield* Ref.make(1);
+    const gateCwds = yield* Queue.unbounded<string | undefined>();
+    const launched = yield* Deferred.make<void>();
+    const gatedLayer = ScheduledTaskService.layer.pipe(
       Layer.provide(
-        Layer.merge(
+        Layer.mergeAll(
           dependencies,
-          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-            namedProjectsRoot: "/projects",
-            isScratchProject: checkProject,
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+            launch: () =>
+              Deferred.succeed(launched, undefined).pipe(Effect.andThen(Effect.die("synthetic"))),
+          }),
+          Layer.mock(ProcessRunner.ProcessRunner)({
+            run: ({ cwd }) =>
+              Queue.offer(gateCwds, cwd).pipe(
+                Effect.andThen(Ref.get(gateExit)),
+                Effect.map((code) => ({ code, timedOut: false }) as never),
+              ),
           }),
         ),
       ),
     );
     yield* Effect.gen(function* () {
       const service = yield* ScheduledTaskService.ScheduledTaskService;
-      const decoded = yield* decodeInput({
-        ...input,
-        threadMode: "new_thread",
-        workspaceStrategy: { type: "worktree", baseRef: "main" },
-        schedule: { type: "interval", everyMs: 60_000 },
-      });
-      const { task } = yield* service.upsert(decoded);
-      const rename = yield* service
-        .upsert({
-          ...decoded,
-          id: task.id,
-          title: "Renamed",
-          requireExisting: true,
-        })
-        .pipe(Effect.forkChild);
+      const { task } = yield* service.upsert(
+        yield* decodeInput({
+          ...input,
+          gateScript: "test -f ready",
+          workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo" },
+          schedule: { type: "interval", everyMs: 60_000 },
+        }),
+      );
+      const skipped = yield* Effect.forkChild(
+        service.subscribeList().pipe(
+          Stream.filter(({ tasks }) => tasks[0]?.nextRunAt !== task.nextRunAt),
+          Stream.runHead,
+        ),
+      );
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust("66 seconds");
+      expect(yield* Queue.take(gateCwds)).toBe("/repo");
+      yield* Fiber.join(skipped);
+      expect(yield* Deferred.isDone(launched)).toBe(false);
+      expect((yield* service.list()).tasks[0]?.lastRunStatus).toBe("never");
 
-      // The workspace check runs after the edit reads the row and before it writes.
-      yield* Deferred.await(editRead);
-      const selection = {
-        instanceId: ProviderInstanceId.make("claudeAgent"),
-        model: "claude-sonnet-5-5",
-        options: [{ id: "effort", value: "max" }],
-      };
-      const saved = yield* service.setModelSelection(task, selection);
-      expect(saved.updatedAt).toBe(task.updatedAt);
-      yield* Deferred.succeed(finishEdit, undefined);
-
-      const { task: renamed } = yield* Fiber.join(rename);
-      expect(renamed.title).toBe("Renamed");
-      expect(renamed.modelSelection).toEqual(selection);
-      expect((yield* service.list()).tasks).toEqual([renamed]);
-    }).pipe(Effect.provide(layer));
-  }).pipe(
-    Effect.provideService(ServerActivation, Effect.never),
-    Effect.provide(SqlitePersistence.layerMemory),
-  ),
+      yield* Ref.set(gateExit, 0);
+      yield* TestClock.adjust("60 seconds");
+      yield* Deferred.await(launched);
+    }).pipe(Effect.provide(gatedLayer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("honors the model intent of an editor opened before a newer save", () =>
-  Effect.gen(function* () {
-    const service = yield* ScheduledTaskService.ScheduledTaskService;
-    const formOpenedWith = yield* decodeInput({
-      ...input,
-      threadMode: "new_thread",
-      schedule: { type: "interval", everyMs: 60_000 },
-    });
-    const { task } = yield* service.upsert(formOpenedWith);
-    const newerSelection = {
-      instanceId: ProviderInstanceId.make("claudeAgent"),
-      model: "claude-sonnet-5-5",
-      options: [{ id: "effort", value: "max" }],
-    };
-    yield* service.setModelSelection(task, newerSelection);
-    const edit = {
-      ...formOpenedWith,
-      id: task.id,
-      requireExisting: true,
-      title: "Renamed",
-      modelSelection: {
-        ...formOpenedWith.modelSelection,
-        options: [{ id: "fastMode", value: false }],
-      },
-    };
-    const { task: renamed } = yield* service.upsert(
-      yield* decodeInput({ ...edit, modelSelectionChanged: false }),
-    );
-    expect(renamed.title).toBe(edit.title);
-    expect(renamed.modelSelection).toEqual(newerSelection);
-    expect((yield* service.list()).tasks).toEqual([renamed]);
-
-    const { task: changed } = yield* service.upsert(
-      yield* decodeInput({ ...edit, modelSelectionChanged: true }),
-    );
-    expect(changed.modelSelection).toEqual(edit.modelSelection);
-    expect((yield* service.list()).tasks).toEqual([changed]);
-  }).pipe(
-    Effect.provide(serviceLayer),
-    Effect.provideService(ServerActivation, Effect.never),
-    Effect.provide(SqlitePersistence.layerMemory),
-  ),
-);
-
-it.effect("a legacy edit preserves the requested order of repeated model options", () =>
-  Effect.gen(function* () {
-    const service = yield* ScheduledTaskService.ScheduledTaskService;
-    const options = [
-      { id: "effort", value: "low" },
-      { id: "effort", value: "high" },
-    ];
-    const inputWithOptions = yield* decodeInput({
-      ...input,
-      modelSelection: { ...input.modelSelection, options },
-      schedule: { type: "interval", everyMs: 60_000 },
-    });
-    const { task } = yield* service.upsert(inputWithOptions);
-    const modelSelection = { ...task.modelSelection, options: options.toReversed() };
-    const { task: changed } = yield* service.upsert({
-      ...inputWithOptions,
-      id: task.id,
-      requireExisting: true,
-      modelSelection,
-    });
-    expect(changed.modelSelection).toEqual(modelSelection);
-  }).pipe(
-    Effect.provide(serviceLayer),
-    Effect.provideService(ServerActivation, Effect.never),
-    Effect.provide(SqlitePersistence.layerMemory),
-  ),
-);
-
-it.effect("keeps a one-time run after a restart interrupts an earlier manual run", () =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(Date.parse("2026-11-01T07:59:00.000Z"));
-    const sql = yield* SqlClient.SqlClient;
-    const created = yield* Effect.gen(function* () {
-      const service = yield* ScheduledTaskService.ScheduledTaskService;
-      return yield* service.upsert(yield* decodeInput(onceInput));
-    }).pipe(Effect.provide(serviceLayer));
-    yield* sql`UPDATE scheduled_tasks SET last_run_status = 'running', last_run_at = '2026-11-01T07:59:00.000Z'`;
-
-    yield* TestClock.setTime(Date.parse("2026-11-01T08:05:00.000Z"));
-    yield* Effect.gen(function* () {
-      const service = yield* ScheduledTaskService.ScheduledTaskService;
-      const [task] = (yield* service.list()).tasks;
-      expect(task?.id).toBe(created.task.id);
-      expect(task?.lastRunStatus).toBe("failed");
-      expect(task?.nextRunAt).toBe("2026-11-01T08:00:00.000Z");
-    }).pipe(Effect.provide(serviceLayer));
-  }).pipe(
-    Effect.provideService(ServerActivation, Effect.never),
-    Effect.provide(SqlitePersistence.layerMemory),
-  ),
-);
-
-it.effect("reports the stored task when the row was replaced during the run", () =>
-  Effect.gen(function* () {
-    yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
-    // The launch stands in for a delete and same-id recreate while the run is out.
-    const replaceRowDuringLaunch = Layer.unwrap(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        return Layer.mock(ThreadLaunchService.ThreadLaunchService)({
-          launch: () =>
-            sql`UPDATE scheduled_tasks SET last_run_status = 'never', last_run_at = NULL, run_count = 0`.pipe(
-              Effect.orDie,
-              Effect.andThen(Effect.die("synthetic dispatch failure")),
-            ),
-        });
-      }),
-    );
-    const layer = ScheduledTaskService.layer.pipe(
-      Layer.provide(Layer.merge(dependencies, replaceRowDuringLaunch)),
-    );
-    yield* Effect.gen(function* () {
-      const service = yield* ScheduledTaskService.ScheduledTaskService;
-      const created = yield* service.upsert(yield* decodeInput(onceInput));
-      const ran = yield* service.runNow({ id: created.task.id });
-      expect(ran.task.runCount).toBe(0);
-      expect(ran.task.lastRunStatus).toBe("never");
-    }).pipe(Effect.provide(layer));
-  }).pipe(
-    Effect.provideService(ServerActivation, Effect.never),
-    Effect.provide(SqlitePersistence.layerMemory),
-  ),
-);
-
-it.effect(
-  "changes a saved launch model without changing the schedule or recreating a stale task",
-  () =>
+it.effect.each([
+  { worktreePath: "/worktree", expected: "/worktree" },
+  { worktreePath: null, expected: "/project" },
+  { worktreePath: "/cleaned-up", expected: "/project" },
+])(
+  "checks a bound thread's gate script in $expected when its worktree is $worktreePath",
+  ({ worktreePath, expected }) =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse("2026-11-18T14:00:00Z"));
-      const service = yield* ScheduledTaskService.ScheduledTaskService;
-      const decoded = yield* decodeInput({
-        ...input,
-        threadMode: "new_thread",
-        schedule: { type: "interval", everyMs: 604_800_000 },
-      });
-      const { task } = yield* service.upsert(decoded);
-      const selection = {
-        ...task.modelSelection,
-        model: "gpt-6.2-sol",
-        options: [
-          { id: "reasoningEffort", value: "xhigh" },
-          { id: "serviceTier", value: "default" },
-        ],
-      };
-      yield* TestClock.adjust("1 second");
-      const saved = yield* service.setModelSelection(task, selection);
-      expect(saved).toEqual({ ...task, modelSelection: selection, updatedAt: saved.updatedAt });
-      expect((yield* service.list()).tasks).toEqual([saved]);
-      yield* service.setModelSelection(task, task.modelSelection).pipe(Effect.flip);
-      expect((yield* service.list()).tasks).toEqual([saved]);
-
-      yield* service.delete({ id: task.id });
-      yield* service.setModelSelection(saved, task.modelSelection).pipe(Effect.flip);
-      expect((yield* service.list()).tasks).toEqual([]);
-    }).pipe(
-      Effect.provide(serviceLayer),
-      Effect.provideService(ServerActivation, Effect.never),
-      Effect.provide(SqlitePersistence.layerMemory),
-    ),
-);
-
-it.effect.each(["current", "legacy"] as const)(
-  "a timer launches the saved Claude selection after a stale edit to a %s row",
-  (rowFormat) =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(Date.parse("2026-11-18T14:00:00Z"));
-      const sql = yield* SqlClient.SqlClient;
-      const launches = yield* Ref.make<ThreadLaunchService.ThreadLaunchInput[]>([]);
-      const tick = yield* Ref.make(Effect.void);
-      const layer = ScheduledTaskService.layer.pipe(
+      yield* TestClock.setTime(Date.parse("2026-11-01T08:00:00.000Z"));
+      const gateCwds = yield* Queue.unbounded<string | undefined>();
+      const gatedLayer = ScheduledTaskService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
             dependencies,
-            Layer.succeed(Scheduler.Scheduler, {
-              register: <E, R>(name: string, run: Effect.Effect<void, E, R>) =>
-                name === "scheduled-tasks"
-                  ? Effect.context<R>().pipe(
-                      Effect.flatMap((context) =>
-                        Ref.set(tick, run.pipe(Effect.provideContext(context), Effect.orDie)),
-                      ),
-                    )
-                  : Effect.void,
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: () =>
+                Effect.succeed({
+                  projectId: input.projectId,
+                  worktreePath,
+                  deletedAt: null,
+                  archivedAt: null,
+                } as never),
+              getThreadRecords: () => Effect.succeed({ runs: [], messages: [] } as never),
             }),
-            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
-              launch: (request) =>
-                Ref.update(launches, (all) => [...all, request]).pipe(
-                  Effect.andThen(Effect.die("synthetic dispatch failure")),
-                ),
+            Layer.mock(ProcessRunner.ProcessRunner)({
+              run: ({ cwd }) =>
+                cwd === "/cleaned-up"
+                  ? Effect.fail(
+                      new ProcessRunner.ProcessSpawnError({
+                        command: "/bin/sh",
+                        argumentCount: 2,
+                        cwd,
+                        cause: "ENOENT",
+                      }),
+                    )
+                  : Queue.offer(gateCwds, cwd).pipe(
+                      Effect.as({ code: 1, timedOut: false } as never),
+                    ),
             }),
           ),
         ),
       );
       yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO projection_projects ${sql.insert({
+          project_id: input.projectId,
+          title: "Project",
+          workspace_root: "/project",
+          scripts_json: "[]",
+          created_at: "2026-11-01T08:00:00.000Z",
+          updated_at: "2026-11-01T08:00:00.000Z",
+        })}`;
         const service = yield* ScheduledTaskService.ScheduledTaskService;
-        const { task } = yield* service.upsert(
+        yield* service.upsert(
           yield* decodeInput({
             ...input,
-            createdBy: "agent",
-            creationSource: "mcp",
+            threadId: "thread-gated",
+            gateScript: "test -f ready",
             schedule: { type: "interval", everyMs: 60_000 },
           }),
         );
-        if (rowFormat === "legacy") {
-          yield* sql`UPDATE scheduled_tasks
-            SET model_selection_json = ${JSON.stringify({ provider: "codex", model: "gpt-5.4" })}
-            WHERE task_id = ${task.id}`;
-        }
-        const selection = {
-          instanceId: ProviderInstanceId.make("claudeAgent"),
-          model: "claude-sonnet-5-5",
-          options: [{ id: "effort", value: "max" }],
-        };
-        const saved = yield* service.setModelSelection(task, selection);
-        expect(saved.updatedAt).toBe(task.updatedAt);
-        expect(saved.nextRunAt).toBe(task.nextRunAt);
-        const staleEdit = yield* Effect.exit(service.setModelSelection(task, task.modelSelection));
-
-        yield* TestClock.adjust("1 minute");
-        yield* scanAndSettle(Ref.get(tick).pipe(Effect.flatten));
-        expect((yield* Ref.get(launches)).map((request) => request.modelSelection)).toEqual([
-          selection,
-        ]);
-        expect(Exit.isFailure(staleEdit)).toBe(true);
-      }).pipe(Effect.provide(layer));
-    }).pipe(
-      Effect.provideService(ServerActivation, Effect.never),
-      Effect.provide(SqlitePersistence.layerMemory),
-    ),
+        yield* TestClock.adjust("66 seconds");
+        expect(yield* Queue.take(gateCwds)).toBe(expected);
+      }).pipe(Effect.provide(gatedLayer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

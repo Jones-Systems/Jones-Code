@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Connection, type DuplexTransport } from "@muse-code/sdk";
 import {
@@ -430,14 +431,8 @@ export function layer(input: {
     }),
   ).pipe(
     Layer.provide(
-      Layer.mergeAll(
-        // Production's ProviderHostLive binds Jones identity; replay must send the same prompt.
-        Layer.effect(
-          ProviderHost.ProviderHost,
-          Effect.map(ProviderHost.ProviderHost, (host) => ({ ...host, appIdentity: APP_IDENTITY })),
-        ).pipe(Layer.provide(TestProviderHost.layer()), Layer.provide(NodeServices.layer)),
-        NodeServices.layer,
-        IdAllocator.layer,
+      Layer.mergeAll(TestProviderHost.layer(), IdAllocator.layer).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     ),
   );

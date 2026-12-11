@@ -62,7 +62,6 @@ jobs:
       pull-requests: read
       actions: read
     outputs:
-      typecheck: ${{ steps.detect.outputs.typecheck }}
       build: ${{ steps.detect.outputs.build }}
       test_packages: ${{ steps.detect.outputs.test_packages }}
       test_web: ${{ steps.detect.outputs.test_web }}
@@ -130,38 +129,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/jones/ci/linux-changes.cjs
 
-      # Picks the server shard weights once for the whole run, so every shard
-      # splits the same file list the same way. Cache-eligible PRs prefer the
-      # original main push completed by PR creation. Otherwise this uses the
-      # newest usable main weights, then the checked-in map. Manual pins still
-      # require their source. Choosing here rather than in a separate job lets
-      # the server shards start as soon as this job finishes.
-      - name: Setup Vite+
-        if: steps.detect.outputs.test_server != 'false'
-        uses: voidzero-dev/setup-vp@v1
-        with:
-          node-version: 26.13.1
-          cache: false
-          run-install: false
-
-      - name: Select server shard weights
-        id: weights
-        if: steps.detect.outputs.test_server != 'false'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INPUT_SERVER_SHARDS: ${{ inputs.server_shards }}
-          INPUT_WEIGHTS_SOURCE_RUN_ID: ${{ inputs.weights_source_run_id }}
-          PR_WEIGHTS_CREATED_AT: >-
-            ${{ github.repository == 'Jones-Systems/Jones-Code' &&
-                github.event_name == 'pull_request' &&
-                vars.JONES_SERVER_RESULT_CACHE == 'on' &&
-                steps.detect.outputs.server_cache_eligible == 'true' &&
-                github.event.pull_request.created_at || '' }}
-        run: node scripts/jones/server-shard-weights/select.ts
-
-  # Lint, typecheck, and the desktop build each get a runner so they run side by
-  # side instead of one after another. The `Check` job at the end of this file
-  # passes only when every other job does.
+  # Lint and the desktop build each get a runner so they run side by side.
+  # Lint always runs: it formats every file, docs included, and type checks
+  # the whole workspace. The `Check` job at the end of this file passes only
+  # when every other job passes or was skipped by `changes`.
   lint:
     name: Lint
     runs-on: ubuntu-24.04
@@ -303,29 +274,24 @@ jobs:
       - name: Check generated Expo GraphQL operations
         run: vp run --filter t3 generate --check
 
+      - name: Check generated Linear GraphQL operations
+        run: vp run --filter @t3tools/issue-tracker-linear generate --check
+
+      - name: Check i18n catalogs
+        run: vp run i18n:check
+
+      # Format, lint and type errors in one pass, with the Effect diagnostics.
       - name: Check
-        run: vp check
+        run: vpr check
 
-      - name: Capture formatting repair patch
-        if: failure()
-        run: |
-          vp fmt
-          git diff --binary > "${{ runner.temp }}/formatting-repair.patch"
-
-      - name: Upload formatting repair patch
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: formatting-repair
-          path: ${{ runner.temp }}/formatting-repair.patch
-          if-no-files-found: ignore
-          retention-days: 7
-
-  typecheck:
-    needs: linux_changes
-    if: ${{ !cancelled() && needs.linux_changes.outputs.typecheck != 'false' }}
-    name: Typecheck
-    runs-on: ubuntu-24.04
+  build:
+    permissions:
+      contents: read
+      id-token: write
+    name: Build
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -339,39 +305,23 @@ jobs:
             /*
             !/.repos/
         run: |
-          set -euo pipefail
-          # Bootstrap is copied into checkout steps because repository source is not available yet.
-          # anonymous-checkout.node-test.mjs binds every copy to this exact script.
-          test "$GITHUB_REPOSITORY" = Jones-Systems/Jones-Code
-          [[ "$JONES_CHECKOUT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
-          case "$JONES_CHECKOUT_DEPTH" in 0|1|2) ;; *) exit 2 ;; esac
-          case "$JONES_CHECKOUT_CONE" in true|false) ;; *) exit 2 ;; esac
-          test ! -L "$GITHUB_WORKSPACE"
-          test "$(pwd -P)" = "$GITHUB_WORKSPACE"
-          shopt -s nullglob dotglob
-          checkout_entries=("$GITHUB_WORKSPACE"/*)
-          test "${#checkout_entries[@]}" -eq 0
-          unset GIT_CONFIG_PARAMETERS GIT_CONFIG GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE
-          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0
-          export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false
-          git init .
-          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
-          if test "$JONES_CHECKOUT_CONE" = true; then
-            git sparse-checkout init --cone
-            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --cone --stdin
-          else
-            git sparse-checkout init --no-cone
-            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --no-cone --stdin
-          fi
-          if test "$JONES_CHECKOUT_DEPTH" = 0; then
-            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --tags origin '+refs/heads/*:refs/remotes/origin/*' "$JONES_CHECKOUT_SHA"
-          else
-            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --no-tags --depth="$JONES_CHECKOUT_DEPTH" origin "$JONES_CHECKOUT_SHA"
-          fi
-          git checkout --detach "$JONES_CHECKOUT_SHA"
-          test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
-
-      - *pnpm_lockfile_verification
+          # Fetch only the indexes these main and universe packages need. The full set is ~42 MB,
+          # which a slow mirror can stretch past the wait below.
+          sudo sed -i -e 's|http://|https://|g' -e 's/^Components: .*/Components: main universe/' \
+            /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
+          (
+            set +e
+            update() {
+              sudo apt-get update -o Acquire::Languages=none \
+                -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+                -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+            }
+            # A mirror host mid-sync can serve an index that does not match its InRelease
+            # ("Mirror sync in progress?"). A later try usually reaches a synced host.
+            { update || { sleep 10 && update; } || { sleep 10 && update; }; } &&
+              sudo apt-get install -y libsecret-1-dev pkg-config xvfb
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
@@ -391,19 +341,101 @@ jobs:
       - name: Ensure Electron runtime is installed
         run: vp run --filter @t3tools/desktop ensure:electron
 
-      - name: Typecheck
-        id: typecheck
-        run: vpr typecheck
+      - name: Finish installing browser secret helper build libraries
+        id: apt
+        if: ${{ !cancelled() && needs.changes.outputs.build != 'false' }}
+        timeout-minutes: 5
+        run: |
+          # Give up before the step timeout so a stuck install still prints its log.
+          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 280s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
 
-      - name: Report typecheck task details
-        if: ${{ failure() && steps.typecheck.outcome == 'failure' }}
-        run: vp run --last-details
+      - name: Build desktop pipeline
+        id: build
+        if: ${{ !cancelled() && steps.electron.outcome == 'success' && steps.apt.outcome == 'success' && needs.changes.outputs.build != 'false' }}
+        run: vp run build:desktop
 
-  build:
-    needs: linux_changes
-    if: ${{ !cancelled() && needs.linux_changes.outputs.build != 'false' }}
-    name: Build
-    runs-on: ubuntu-24.04
+      - name: Verify preload bundle output
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node apps/desktop/scripts/verify-preload-bundle.mjs
+
+      # Release-only otherwise; build-exe rejects imports a single-executable cannot resolve.
+      - name: Build CLI single-executable
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          node apps/server/scripts/cli.ts build-exe
+          apps/server/dist-exe/t3 --version
+
+      # The release launch check, run unpackaged against the same old-state fixture, for
+      # startup and sidebar changes. Packaging and signing stay release-only.
+      - name: Open the seeded thread in the built desktop app
+        id: desktop_launch
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.changes.outputs.desktop_launch != 'false' }}
+        timeout-minutes: 4
+        run: |
+          electron=$(node -p "require('./apps/desktop/node_modules/electron')")
+          xvfb-run -a node scripts/smoke-desktop-app.ts --executable "$electron" --app apps/desktop \
+            --artifacts-dir "$RUNNER_TEMP/desktop-launch-check"
+
+      - name: Upload desktop launch check
+        if: ${{ failure() && steps.desktop_launch.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-launch-check
+          path: ${{ runner.temp }}/desktop-launch-check
+          if-no-files-found: ignore
+
+      # Browser tests run source modules; this boots the production chunk graph. The
+      # desktop build above already produced apps/web/dist, and the client waits about
+      # 15s for a session that never comes, so this runs here instead of in Test Web,
+      # which gates the whole run. Chromium comes from the cache Test Web shares.
+      - name: Resolve Playwright version
+        id: playwright_version
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.changes.outputs.test_web != 'false' }}
+        run: echo "version=$(node -p "require('./apps/web/node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Chromium
+        id: chromium_cache
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.changes.outputs.test_web != 'false' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
+
+      - name: Install Chromium for the built web client boot check
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.changes.outputs.test_web != 'false' && steps.chromium_cache.outputs.cache-hit != 'true' }}
+        run: node apps/web/node_modules/playwright/cli.js install --only-shell chromium
+
+      - name: Install missing Chromium system dependencies
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.changes.outputs.test_web != 'false' }}
+        run: |
+          browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f -print -quit)
+          test -n "$browser"
+          if ldd "$browser" | grep '=> not found'; then
+            node apps/web/node_modules/playwright/cli.js install-deps chromium
+          fi
+
+      - name: Boot the built web client
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && needs.changes.outputs.test_web != 'false' }}
+        timeout-minutes: 3
+        run: node apps/web/scripts/verify-built-boot.ts
+
+  # Everything except `t3` (apps/server) and the web app, which has its own job
+  # below. `--parallel` drops the package dependency ordering that `vp run`
+  # applies by default: these `test` tasks declare no `dependsOn` and resolve
+  # workspace deps from source, so ordering only bought us idle runners between
+  # dependency layers. The concurrency limit stays at the default 4 so peak load
+  # per runner is unchanged.
+  test:
+    permissions:
+      contents: read
+      id-token: write
+    name: Test
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.test != 'false' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -417,39 +449,23 @@ jobs:
             /*
             !/.repos/
         run: |
-          set -euo pipefail
-          # Bootstrap is copied into checkout steps because repository source is not available yet.
-          # anonymous-checkout.node-test.mjs binds every copy to this exact script.
-          test "$GITHUB_REPOSITORY" = Jones-Systems/Jones-Code
-          [[ "$JONES_CHECKOUT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
-          case "$JONES_CHECKOUT_DEPTH" in 0|1|2) ;; *) exit 2 ;; esac
-          case "$JONES_CHECKOUT_CONE" in true|false) ;; *) exit 2 ;; esac
-          test ! -L "$GITHUB_WORKSPACE"
-          test "$(pwd -P)" = "$GITHUB_WORKSPACE"
-          shopt -s nullglob dotglob
-          checkout_entries=("$GITHUB_WORKSPACE"/*)
-          test "${#checkout_entries[@]}" -eq 0
-          unset GIT_CONFIG_PARAMETERS GIT_CONFIG GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE
-          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0
-          export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false
-          git init .
-          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
-          if test "$JONES_CHECKOUT_CONE" = true; then
-            git sparse-checkout init --cone
-            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --cone --stdin
-          else
-            git sparse-checkout init --no-cone
-            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --no-cone --stdin
-          fi
-          if test "$JONES_CHECKOUT_DEPTH" = 0; then
-            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --tags origin '+refs/heads/*:refs/remotes/origin/*' "$JONES_CHECKOUT_SHA"
-          else
-            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --no-tags --depth="$JONES_CHECKOUT_DEPTH" origin "$JONES_CHECKOUT_SHA"
-          fi
-          git checkout --detach "$JONES_CHECKOUT_SHA"
-          test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
-
-      - *pnpm_lockfile_verification
+          # Fetch only the indexes these main and universe packages need. The full set is ~42 MB,
+          # which a slow mirror can stretch past the wait below.
+          sudo sed -i -e 's|http://|https://|g' -e 's/^Components: .*/Components: main universe/' \
+            /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
+          (
+            set +e
+            update() {
+              sudo apt-get update -o Acquire::Languages=none \
+                -o Acquire::IndexTargets::deb::DEP-11::DefaultEnabled=false \
+                -o Acquire::IndexTargets::deb::CNF::DefaultEnabled=false
+            }
+            # A mirror host mid-sync can serve an index that does not match its InRelease
+            # ("Mirror sync in progress?"). A later try usually reaches a synced host.
+            { update || { sleep 10 && update; } || { sleep 10 && update; }; } &&
+              sudo apt-get install -y libsecret-1-dev pkg-config
+            echo "$?" > "$RUNNER_TEMP/apt-status"
+          ) > "$RUNNER_TEMP/apt.log" 2>&1 < /dev/null &
 
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@v1
@@ -557,50 +573,72 @@ jobs:
       - name: Test preview artifact validation
         run: python3 -B .github/scripts/stage-preview-bundle.test.py
 
-      - name: Test nightly release checks
-        run: node --test .github/scripts/check-nightly-release.test.cjs
+      - name: Test release checks
+        run: node --test .github/scripts/asc-next-build-number.test.mjs .github/scripts/check-nightly-release.test.cjs .github/scripts/thread-transfer-report.test.cjs .github/scripts/vercel-deployment-output.test.cjs .github/scripts/workflow-credentials.test.cjs
 
       - name: Test Vercel deployment output for enabled workflows
         run: |
-          if test -f .github/workflows/release.yml && test -f .github/workflows/web-preview.yml; then
-            node --test .github/scripts/vercel-deployment-output.test.cjs
-          else
-            echo "Vercel deployment integration: not applicable while Jones release and preview workflows are disabled."
+          # Give up before the step timeout so a stuck install still prints its log.
+          for _ in $(seq 280); do test -s "$RUNNER_TEMP/apt-status" && break; sleep 1; done
+          cat "$RUNNER_TEMP/apt.log"
+          test -s "$RUNNER_TEMP/apt-status" || { echo "::error::apt did not finish in 280s"; exit 1; }
+          exit "$(cat "$RUNNER_TEMP/apt-status")"
+
+      # `changes` lists the affected packages, or nothing when all of them are.
+      - name: Test
+        env:
+          TEST_PACKAGES: ${{ needs.changes.outputs.test_packages }}
+          T3CODE_CLIENT_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-client-wire-benchmark.md
+          T3CODE_CLIENT_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/client-wire-benchmark.json
+        run: |
+          set -o pipefail
+          filters=(--filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web')
+          if [[ -n "$TEST_PACKAGES" ]]; then
+            filters=()
+            for package in $TEST_PACKAGES; do filters+=(--filter "$package"); done
           fi
 
-      - name: Test CI contracts and Chromium setup
-        run: node --test --test-concurrency=1 scripts/jones/ci/*.node-test.*
-
-      # Install-free twins of the vitest suites that share their testkits, plus
-      # the .github/scripts tests no other step names. standalone-tests.json
-      # records every standalone test and the step that runs it.
-      - name: Test standalone Node suites
+      - name: Detect client wire benchmark report
+        id: client_wire_benchmark
+        if: always()
         run: |
-          node --test --test-concurrency=1 \
-            apps/server/src/jones/workspaceRetirement/*.node-test.mjs \
-            apps/server/src/jones/workspaceRecreation/*.node-test.mjs \
-            apps/server/src/jones/conversationWorkspace/*.node-test.mjs \
-            apps/web/src/jones/storageCleanupResults/*.node-test.mjs \
-            scripts/jones/updates/cold-darwin-native-fixture.node-test.mjs \
-            .github/scripts/asc-next-build-number.test.mjs \
-            .github/scripts/thread-transfer-report.test.cjs
+          if test -f "${{ runner.temp }}/client-wire-benchmark.json"; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
 
-      - name: Test physical-host transport routing
-        run: python3 -B apps/server/integration/jones-e2e/physicalHost.transport.test.py
+      - name: Publish client wire benchmark report
+        if: always() && steps.client_wire_benchmark.outputs.present == 'true'
+        run: |
+          if test -f "${{ runner.temp }}/t3code-client-wire-benchmark.md"; then
+            tee -a "$GITHUB_STEP_SUMMARY" < "${{ runner.temp }}/t3code-client-wire-benchmark.md"
+          else
+            echo "Client wire benchmark report was not produced." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
-      - name: Test process placement build custody
-        run: node --test native/process-placement/build.test.mjs
+      - name: Upload client wire benchmark result
+        if: always() && steps.client_wire_benchmark.outputs.present == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: client-wire-benchmark-results
+          path: ${{ runner.temp }}/client-wire-benchmark.json
+          if-no-files-found: ignore
+          retention-days: 30
 
-      - name: Test affected packages
-        env:
-          TEST_PACKAGES: ${{ needs.linux_changes.outputs.test_packages }}
-        run: node scripts/jones/ci/run-packages.cjs
-
-  test_desktop:
-    needs: linux_changes
-    if: ${{ !cancelled() && needs.linux_changes.outputs.test_desktop != 'false' }}
-    name: Test Desktop
-    runs-on: ubuntu-24.04
+  # The web suite is the largest outside the server. In the shared Test job it
+  # started last and ran alone for about 40s after everything else finished.
+  # Browser tests are bound by the Vite server transforming modules for each
+  # file, not by Chromium, so a second runner (and Vite server) halves the job
+  # that gated every run. release.yml mirrors this test, test_web, and test_server split.
+  test_web:
+    permissions:
+      contents: read
+      id-token: write
+    name: Test Web ${{ matrix.shard }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.test_web != 'false' }}
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 10
     env:
       TEST_COMMAND: vp run --filter @t3tools/desktop test --reporter=default --reporter=github-actions --reporter=json --outputFile.json="$RUNNER_TEMP/test-results.json"
@@ -1146,38 +1184,15 @@ jobs:
         env:
           T3CODE_TRANSFER_BUDGET_REPORT_PATH: ${{ runner.temp }}/t3code-transfer-budget.md
           T3CODE_TRANSFER_BUDGET_RESULT_PATH: ${{ runner.temp }}/thread-transfer-result.json
-          JONES_SERVER_SHARD_TIMINGS_PATH: ${{ runner.temp }}/server-timings.ndjson
-          JONES_RESULT_CACHE_READY: >-
-            ${{ steps.result_restore.outcome == 'success' &&
-                (steps.result_restore.outputs.cache-matched-key != '' ||
-                 steps.result_budget.outputs.allow_save == 'true') }}
-          JONES_RESULT_CACHE_RESTORED_KEY: ${{ steps.result_restore.outputs.cache-matched-key }}
-          # Private parent for the checkout-ownership SQLite and filesystem cases,
-          # which skip without it. Those cases reject scratch under /tmp.
-          JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
-        run: |
-          # pipefail keeps the test command's exit status through the filter.
-          set -o pipefail
-          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH"
-          # The runner's trace writer can crash on surrogate pairs in test output
-          # (upstream d51bc58f5e0). Escape non-ASCII in the log only; the JSON
-          # report and the timings files are written directly by the test run.
-          run_shard() {
-            if [[ "$JONES_RESULT_CACHE_READY" == true ]]; then
-              echo "TEST_COMMAND=node scripts/jones/ci/server-result-cache.mjs run-rollout --shard ${{ matrix.shard }}/${{ strategy.job-total }}" >> "$GITHUB_ENV"
-              env -u JONES_SERVER_SHARD_TIMINGS_PATH VITE_CACHE_PATH="$JONES_RESULT_CACHE_PATH" VP_REMOTE_CACHE=off \
-                node scripts/jones/ci/server-result-cache.mjs run-rollout
-            else
-              echo "Running the server shard fresh."
-              ${{ env.TEST_COMMAND }}
-            fi
-          }
-          run_shard 2>&1 | python3 -u -c '
-          import sys
-          sys.stdin.reconfigure(errors="backslashreplace")
-          for line in sys.stdin:
-              sys.stdout.write(line.encode("ascii", "backslashreplace").decode("ascii"))
-          '
+          T3CODE_TRANSFER_BUDGET_SCENARIOS_PATH: ${{ runner.temp }}/thread-transfer-scenarios.json
+          T3CODE_WIRE_BENCHMARK_REPORT_PATH: ${{ runner.temp }}/t3code-wire-benchmark.md
+          T3CODE_WIRE_BENCHMARK_RESULT_PATH: ${{ runner.temp }}/wire-transfer-benchmark.json
+        # One process per file spends ~2s starting before its tests run; one file per vCPU overlaps that.
+        run: >-
+          vp run test:cached -- --shard ${{ matrix.shard }}/${{ strategy.job-total }} --concurrency 4
+          --uncached apps/server/integration/transferBudgetV2.integration.test.ts
+          --uncached apps/server/integration/wireTransferBenchmark.integration.test.ts
+          --verify-hits 1 apps/server
 
       - name: Save validated server results
         if: >-
@@ -1242,245 +1257,33 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-  # The required test matrix remains the fresh control. This opt-in pilot
-  # saves one cold result archive and restores it on a separate runner.
-  server_cache_cold:
-    name: Server Result Cache (cold pilot)
-    needs: linux_changes
-    if: >-
-      ${{ !cancelled() && needs.linux_changes.result == 'success' &&
-          needs.linux_changes.outputs.server_weights_mode != '' &&
-          (inputs.server_cache_pilot == true ||
-            (needs.linux_changes.outputs.server_cache_pilot == 'true' &&
-              (vars.JONES_SERVER_RESULT_CACHE != 'on' ||
-               needs.linux_changes.outputs.server_cache_eligible != 'true'))) }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      JONES_RESULT_CACHE_PHASE: cold
-      JONES_RESULT_CACHE_SHARDS: ${{ needs.linux_changes.outputs.server_shard_count }}
-      VP_REMOTE_CACHE: "off"
-    steps: &server_cache_steps
-      - *server_checkout
-      - *pnpm_lockfile_verification
-      - *server_setup_vp
-      - *server_playwright_version
-      - *server_chromium_cache
-      - *server_install_chromium
-      - *server_verify_chromium
-      - *server_load_weights
-
-      - name: Select the shard containing the transfer budget test
-        id: select
+      - name: Detect wire transfer benchmark report
+        id: wire_benchmark
+        if: always()
         run: |
-          set -euo pipefail
-          work="$(mktemp -d "$RUNNER_TEMP/server-result-cache.XXXXXXXX")"
-          echo "JONES_RESULT_CACHE_DIR=$work" >> "$GITHUB_ENV"
-          # The Actions cache version includes the archive path.
-          cache="$RUNNER_TEMP/jones-server-result-cache"
-          mkdir "$cache"
-          echo "VITE_CACHE_PATH=$cache" >> "$GITHUB_ENV"
-          JONES_RESULT_CACHE_DIR="$work" node scripts/jones/ci/server-result-cache.mjs select
-
-      - name: Download the cold result receipt
-        if: env.JONES_RESULT_CACHE_PHASE == 'warm'
-        uses: actions/download-artifact@v8
-        with:
-          name: server-result-cache-cold-a${{ github.run_attempt }}
-          path: ${{ env.JONES_RESULT_CACHE_DIR }}/cold
-
-      - name: Start the measurement
-        run: echo "JONES_RESULT_CACHE_STARTED_MS=$(date +%s%3N)" >> "$GITHUB_ENV"
-
-      - name: Restore candidate task results
-        if: env.JONES_RESULT_CACHE_PHASE == 'warm'
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ env.VITE_CACHE_PATH }}
-          key: ${{ steps.select.outputs.key }}
-          fail-on-cache-miss: true
-
-      - name: Run server test tasks serially
-        timeout-minutes: 20
-        env:
-          # Same private parent as the fresh shard, so every case can be compared.
-          JONES_CHECKOUT_TEST_SCRATCH: ${{ runner.temp }}/jones-checkout-scratch
-        run: |
-          set -o pipefail
-          mkdir -m 0700 -- "$JONES_CHECKOUT_TEST_SCRATCH"
-          node scripts/jones/ci/server-result-cache.mjs "$JONES_RESULT_CACHE_PHASE" 2>&1 | python3 -u -c '
-          import sys
-          sys.stdin.reconfigure(errors="backslashreplace")
-          for line in sys.stdin:
-              sys.stdout.write(line.encode("ascii", "backslashreplace").decode("ascii"))
-          '
-
-      - name: Save successful cold task results
-        if: env.JONES_RESULT_CACHE_PHASE == 'cold'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ env.VITE_CACHE_PATH }}
-          key: ${{ steps.select.outputs.key }}
-
-      - name: Download the fresh case report
-        if: env.JONES_RESULT_CACHE_PHASE == 'warm'
-        uses: actions/download-artifact@v8
-        with:
-          name: test-cases-test_server-a${{ github.run_attempt }}-s${{ steps.select.outputs.index }}
-          path: ${{ env.JONES_RESULT_CACHE_DIR }}/control
-
-      - name: Download the fresh shard timings
-        if: env.JONES_RESULT_CACHE_PHASE == 'warm'
-        uses: actions/download-artifact@v8
-        with:
-          name: server-timings-a${{ github.run_attempt }}-s${{ steps.select.outputs.shard }}-of-${{ env.JONES_RESULT_CACHE_SHARDS }}
-          path: ${{ env.JONES_RESULT_CACHE_DIR }}/control
-
-      - name: Compare with the fresh control
-        if: env.JONES_RESULT_CACHE_PHASE == 'warm'
-        run: node scripts/jones/ci/server-result-cache.mjs compare
-
-      - name: Upload cache experiment evidence
-        if: always() && env.JONES_RESULT_CACHE_DIR != ''
-        uses: actions/upload-artifact@v7
-        with:
-          name: server-result-cache-${{ env.JONES_RESULT_CACHE_PHASE }}-a${{ github.run_attempt }}
-          path: |
-            ${{ env.JONES_RESULT_CACHE_DIR }}/pilot.json
-            ${{ env.JONES_RESULT_CACHE_DIR }}/comparison.json
-            ${{ env.JONES_RESULT_CACHE_DIR }}/transfer.json
-            ${{ env.JONES_RESULT_CACHE_DIR }}/transfer.md
-          if-no-files-found: warn
-          retention-days: 7
-
-      - name: Remove the experiment's runner directory
-        if: always() && env.JONES_RESULT_CACHE_DIR != ''
-        run: |
-          case "$JONES_RESULT_CACHE_DIR" in
-            "$RUNNER_TEMP"/server-result-cache.????????) rm -rf -- "$JONES_RESULT_CACHE_DIR" ;;
-            *) exit 1 ;;
-          esac
-          if [[ "${VITE_CACHE_PATH:-}" == "$RUNNER_TEMP/jones-server-result-cache" ]]; then
-            rm -rf -- "$VITE_CACHE_PATH"
-          fi
-
-  server_cache_warm:
-    name: Server Result Cache (warm pilot)
-    needs: [linux_changes, server_cache_cold, test_server]
-    if: ${{ !cancelled() && needs.server_cache_cold.result == 'success' && needs.test_server.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      JONES_RESULT_CACHE_PHASE: warm
-      JONES_RESULT_CACHE_SHARDS: ${{ needs.linux_changes.outputs.server_shard_count }}
-      VP_REMOTE_CACHE: "off"
-    steps: *server_cache_steps
-
-  transfer-report:
-    name: Transfer report artifact
-    needs: [linux_changes, test_server]
-    if: ${{ !cancelled() && needs.linux_changes.outputs.test_server != 'false' && needs.test_server.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Require transfer measurements
-        uses: actions/download-artifact@v8
-        with:
-          name: thread-transfer-results
-          path: ${{ runner.temp }}/thread-transfer
-
-  # Combines the server shards' timings into one weights file for later runs to
-  # use. A run whose server tests did not all pass, or a rerun of only some
-  # shards, is not a measurement. Passing shards whose timings fail validation
-  # fail this job.
-  server_timings:
-    name: Server Timings
-    needs: [linux_changes, test_server]
-    if: ${{ !cancelled() && needs.linux_changes.outputs.test_server != 'false' && needs.linux_changes.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        shell: bash
-        env:
-          GITHUB_REPOSITORY: Jones-Systems/Jones-Code
-          JONES_CHECKOUT_SHA: ${{ github.sha }}
-          JONES_CHECKOUT_DEPTH: "1"
-          JONES_CHECKOUT_CONE: "false"
-          JONES_CHECKOUT_SPARSE: |
-            /package.json
-            /scripts/jones/server-shard-weights/
-        run: |
-          set -euo pipefail
-          # Bootstrap is copied into checkout steps because repository source is not available yet.
-          # anonymous-checkout.node-test.mjs binds every copy to this exact script.
-          test "$GITHUB_REPOSITORY" = Jones-Systems/Jones-Code
-          [[ "$JONES_CHECKOUT_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
-          case "$JONES_CHECKOUT_DEPTH" in 0|1|2) ;; *) exit 2 ;; esac
-          case "$JONES_CHECKOUT_CONE" in true|false) ;; *) exit 2 ;; esac
-          test ! -L "$GITHUB_WORKSPACE"
-          test "$(pwd -P)" = "$GITHUB_WORKSPACE"
-          shopt -s nullglob dotglob
-          checkout_entries=("$GITHUB_WORKSPACE"/*)
-          test "${#checkout_entries[@]}" -eq 0
-          unset GIT_CONFIG_PARAMETERS GIT_CONFIG GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_REPLACE_REF_BASE GIT_SHALLOW_FILE
-          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_COUNT=0
-          export GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_ASKPASS=/bin/false SSH_ASKPASS=/bin/false
-          git init .
-          git remote add origin https://github.com/Jones-Systems/Jones-Code.git
-          if test "$JONES_CHECKOUT_CONE" = true; then
-            git sparse-checkout init --cone
-            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --cone --stdin
+          if test -f "${{ runner.temp }}/wire-transfer-benchmark.json"; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
           else
-            git sparse-checkout init --no-cone
-            printf '%s\n' "$JONES_CHECKOUT_SPARSE" | git sparse-checkout set --no-cone --stdin
+            echo "present=false" >> "$GITHUB_OUTPUT"
           fi
-          if test "$JONES_CHECKOUT_DEPTH" = 0; then
-            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --tags origin '+refs/heads/*:refs/remotes/origin/*' "$JONES_CHECKOUT_SHA"
+
+      - name: Publish wire transfer benchmark report
+        if: always() && steps.wire_benchmark.outputs.present == 'true'
+        run: |
+          if test -f "${{ runner.temp }}/t3code-wire-benchmark.md"; then
+            tee -a "$GITHUB_STEP_SUMMARY" < "${{ runner.temp }}/t3code-wire-benchmark.md"
           else
-            git -c protocol.version=2 -c credential.helper= -c core.askPass=/bin/false fetch --no-tags --depth="$JONES_CHECKOUT_DEPTH" origin "$JONES_CHECKOUT_SHA"
+            echo "Wire transfer benchmark report was not produced." >> "$GITHUB_STEP_SUMMARY"
           fi
-          git checkout --detach "$JONES_CHECKOUT_SHA"
-          test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+      - name: Upload wire transfer benchmark result
+        if: always() && steps.wire_benchmark.outputs.present == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          node-version: 26.13.1
-          cache: false
-          run-install: false
-
-      # The combine step decides whether every shard arrived, so a failed
-      # download leaves that judgement to it.
-      - name: Download server shard timings
-        if: needs.test_server.result == 'success'
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          pattern: server-timings-a${{ github.run_attempt }}-s*-of-${{ needs.linux_changes.outputs.server_shard_count }}
-          path: ${{ runner.temp }}/server-timings
-
-      - name: Combine server shard timings
-        id: combine
-        env:
-          TEST_SERVER_RESULT: ${{ needs.test_server.result }}
-          SHARD_COUNT: ${{ needs.linux_changes.outputs.server_shard_count }}
-          WEIGHTS_MODE: ${{ needs.linux_changes.outputs.server_weights_mode }}
-          WEIGHTS_DIGEST: ${{ needs.linux_changes.outputs.server_weights_digest }}
-          WEIGHTS_SOURCE_RUN_ID: ${{ needs.linux_changes.outputs.server_weights_source_run_id }}
-          CAPTURES_DIR: ${{ runner.temp }}/server-timings
-          WEIGHTS_OUT: ${{ runner.temp }}/server-shard-weights.json
-        run: node scripts/jones/server-shard-weights/aggregate-cli.ts
-
-      # Main pushes are the only runs later runs read weights from.
-      - name: Upload server shard weights
-        if: steps.combine.outputs.eligible == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: server-shard-weights-a${{ github.run_attempt }}
-          path: ${{ runner.temp }}/server-shard-weights.json
-          if-no-files-found: error
-          retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 30 || 7 }}
+          name: wire-transfer-benchmark-results
+          path: ${{ runner.temp }}/wire-transfer-benchmark.json
+          if-no-files-found: ignore
+          retention-days: 30
 
   # Split out of Check and Test: both paid ~7-9s to install a Rust toolchain
   # for checks that take under 3s, on the critical path of every PR.
@@ -2100,4 +1903,40 @@ jobs:
       - name: Require every job to pass
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: node scripts/jones/ci/check-results.cjs
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          # A job may skip only when `changes` said every gate it represents was
+          # not needed. Gates are keyed by job name, except merged Build and the
+          # macOS lint.
+          echo "$RESULTS" | jq -e '.changes.outputs as $gates
+            | {build: ["build", "desktop_launch"], mobile_native_static_analysis: ["mobile_native"]} as $renamed
+            | all(to_entries[];
+                .value.result == "success"
+                or (.value.result == "skipped"
+                  and (($renamed[.key] // [.key]) | all(.[]; $gates[.] == "false"))))' > /dev/null
+
+      # thread-transfer-report.yml reads these artifacts after CI, so a run whose
+      # server tests ran must have produced them.
+      - name: Require transfer measurements
+        if: needs.test_server.result == 'success' && needs.changes.outputs.test_server != 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: thread-transfer-results
+          path: ${{ runner.temp }}/thread-transfer
+
+      - name: Require wire benchmark measurements
+        if: needs.test_server.result == 'success' && needs.changes.outputs.test_server != 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wire-transfer-benchmark-results
+          path: ${{ runner.temp }}/wire-transfer-benchmark
+
+      - name: Require client wire measurements
+        if: >-
+          needs.test.result == 'success' &&
+          needs.changes.outputs.test != 'false' &&
+          (needs.changes.outputs.test_packages == '' || contains(needs.changes.outputs.test_packages, '@t3tools/client-runtime'))
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: client-wire-benchmark-results
+          path: ${{ runner.temp }}/client-wire-benchmark
