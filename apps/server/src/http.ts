@@ -83,6 +83,7 @@ import {
 } from "./httpCors.ts";
 import { matchesConditionalHeaders, matchesIfNoneMatch, weakFileEtag } from "./httpConditional.ts";
 import { allowLongUpload } from "./httpResponseErrorGuard.ts";
+import { browserApiCorsMethodGroup } from "./jones/httpCors.ts";
 import { requestUrl } from "./requestUrl.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
@@ -513,16 +514,11 @@ export const layerBrowserApiCors = Layer.unwrap(
           })
         : undefined,
     });
-    const devCors = devOrigin
-      ? HttpMiddleware.cors({
-          allowedOrigins: [devOrigin, ...DESKTOP_RENDERER_ORIGINS, ...config.devAllowedOrigins],
-          credentials: true,
-          allowedMethods: browserApiCorsAllowedMethods,
-          allowedHeaders: browserApiCorsAllowedHeaders,
-          exposedHeaders: browserApiCorsExposedHeaders,
-          maxAge: 600,
-        })
-      : undefined;
+    const cors = {
+      default: corsFor(browserApiCorsAllowedMethods),
+      put: corsFor([...browserApiCorsAllowedMethods, "PUT"]),
+      webhook: corsFor([...browserApiCorsAllowedMethods, "PUT", "PATCH"]),
+    };
     return HttpRouter.middleware(
       (httpEffect) =>
         Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {

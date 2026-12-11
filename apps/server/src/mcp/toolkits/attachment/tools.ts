@@ -36,7 +36,10 @@ const AttachmentUploadTool = Tool.make("t3_attachment_prepare_upload", {
   ...shared,
   description:
     "Get an upload URL. POST the file's exact bytes to `uploadUrl` (else this server's `relativeUrl`), then send via `t3_thread_send_attachments` with the returned `attachmentId`.",
-  parameters: Schema.Struct({ upload: AgentAttachmentCreateUploadUrlInput }),
+  parameters: Schema.Struct({
+    upload: AgentAttachmentCreateUploadUrlInput,
+    forwardedSend: Schema.optionalKey(ThreadAttachmentForwardingUpload),
+  }),
   success: Schema.Struct({
     ...AttachmentCreateUploadUrlResult.fields,
     uploadUrl: Schema.optionalKey(Schema.String),

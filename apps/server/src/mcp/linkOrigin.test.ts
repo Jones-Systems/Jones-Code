@@ -412,6 +412,8 @@ it.layer(Layer.provideMerge(layerTools, layerOrchestration))("work a link starts
       for (const [name, args] of [
         ["t3_thread_send", { message: "From the laptop." }],
         ["t3_thread_interrupt", {}],
+        // Force stop can kill the thread's agent process: a link is fenced from it as well.
+        ["t3_thread_force_stop", { runId: "run:any" }],
       ] as const) {
         const result = yield* call(laptop, name, {
           ...args,

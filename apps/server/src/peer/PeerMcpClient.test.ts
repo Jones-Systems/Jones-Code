@@ -254,38 +254,6 @@ it.effect(
                   : index === 3
                     ? { "mcp-session-id": "renewed" }
                     : {},
-            },
-          ),
-        );
-      }),
-    );
-    const box = descriptorOf("environment-box", "Box");
-    const context = yield* Layer.build(
-      PeerMcpClient.layer.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            Layer.succeed(HttpClient.HttpClient, http),
-            layerHere,
-            Layer.mock(PeerLinks.PeerLinks)({
-              resolve: () =>
-                Effect.succeed({
-                  link: {
-                    environmentId: box.environmentId,
-                    label: box.label,
-                    urls: ["https://peer.example"],
-                    access: "auto",
-                    linkedAt: DateTime.makeUnsafe(0),
-                    expiresAt: DateTime.makeUnsafe(1),
-                    lastReachedAt: null,
-                    lastError: null,
-                  },
-                  url: "https://peer.example",
-                  token: "fixture",
-                  capabilities: box.capabilities,
-                }),
-              recordOutcome: (_, outcome) => Effect.sync(() => outcomes.push(outcome.error)),
-              recordExpiry: (_, expiresAt) =>
-                Effect.sync(() => expiries.push(DateTime.formatIso(expiresAt))),
             }),
           );
         }),

@@ -91,12 +91,23 @@ const makeIssuer = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
   const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
+  // Jones keeps the Linked environments setting gate alongside the managed-policy limit.
+  const enabled = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.linkedEnvironmentsEnabled),
+    Effect.orElseSucceed(() => false),
+  );
 
   const issue: PeerClientPairingIssuer["Service"]["issue"] = Effect.fn(
     "PeerClientPairingIssuer.issue",
   )(function* (caller, request) {
     if (disabled !== undefined) {
       return yield* new PeerClientPairingRefused({ reason: "disabled", message: disabled });
+    }
+    if (!(yield* enabled)) {
+      return yield* new PeerClientPairingRefused({
+        reason: "disabled",
+        message: PeerLinks.LINKED_ENVIRONMENTS_OFF,
+      });
     }
     // A full-access link's agents already run as this machine's user and could run
     // `t3 auth pairing create` themselves, so minting here adds no power. Any lower link would
@@ -176,6 +187,12 @@ const make = Effect.gen(function* () {
   ) {
     if (links.disabled !== undefined) {
       return yield* new PeerLinkError({ reason: "disabled", message: links.disabled });
+    }
+    if (!(yield* links.enabled)) {
+      return yield* new PeerLinkError({
+        reason: "disabled",
+        message: PeerLinks.LINKED_ENVIRONMENTS_OFF,
+      });
     }
     const generation = yield* links.currentGeneration(input.environmentId);
     const stored = yield* links.get(input.environmentId);

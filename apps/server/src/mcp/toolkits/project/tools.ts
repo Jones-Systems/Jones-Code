@@ -158,7 +158,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ),
     title: TrimmedNonEmptyString,
     generateTitle: Schema.optional(Schema.Boolean),
-    modelSelection: Schema.optional(OrchestratorMcpModelSelection),
+    modelSelection: Schema.optional(RoutingLaunchSelection),
+    accountRouting: Schema.optional(
+      AccountRouting.annotate({
+        description: "Route a fresh local launch within the requested Codex or Claude family.",
+      }),
+    ),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     workspaceStrategy: Schema.optional(

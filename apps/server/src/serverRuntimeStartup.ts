@@ -319,9 +319,10 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
     if (bootstrapped === undefined) return {} satisfies AutoBootstrapWelcomeTargets;
     const { project } = bootstrapped;
     bootstrapProjectCreated = bootstrapped.created;
-    const existingThread = (yield* threads.listActiveShellIndex()).find(
-      (thread) => thread.projectId === project.id && isListedThreadLineage(thread.lineage),
-    );
+    const existingThread = (yield* metadata.list({
+      projectId: project.id,
+      location: "active",
+    })).threads.find((thread) => isListedThreadLineage(thread.lineage));
     if (existingThread === undefined) {
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const settings = yield* serverSettings.getSettings;

@@ -1,4 +1,5 @@
 // Relay JSON-RPC verbatim; schema decoding would reject foreign payloads.
+// @effect-diagnostics preferSchemaOverJson:off
 // oxlint-disable effecttsgo/global-json-in-effect
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";

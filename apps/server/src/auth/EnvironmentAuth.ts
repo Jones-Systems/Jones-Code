@@ -1209,10 +1209,12 @@ export const make = Effect.gen(function* () {
                 input?.proofKeyThumbprint !== undefined &&
                 grant.method === "one-time-token" &&
                 grant.subject === PAIRING_LINK_SUBJECT;
+              // A renewable session spends its proof inside the atomic pairing exchange,
+              // after the grant is resolved and before the session is issued.
               if (renewable && input?.consumeProof !== undefined) {
                 yield* input.consumeProof;
               }
-              const issue = sessions
+              return yield* sessions
                 .issue({
                   method: input?.proofKeyThumbprint ? "dpop-access-token" : "bearer-access-token",
                   subject: grant.subject,

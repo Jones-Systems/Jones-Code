@@ -1,5 +1,18 @@
-// oxlint-disable effecttsgo/node-builtin-import -- a directory junction needs no privilege on Windows.
-import * as NodeFSP from "node:fs/promises";
+import { makeClientLaunchHarness } from "../../../jones/mcp/clientLaunch/ClientLaunch.testkit.ts";
+import { clientLaunchIds } from "../../../jones/mcp/clientLaunch/ClientLaunchIdentity.ts";
+import {
+  encodeLinkedMessageOrigin,
+  withLinkedMessageOrigin,
+} from "../../../jones/peerTransport/LinkedMessageOrigin.ts";
+import { ClaudeProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
+import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as Deferred from "effect/Deferred";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as CommandReceipts from "../../../orchestration-v2/CommandReceiptStore.ts";
+import * as EventSink from "../../../orchestration-v2/EventSink.ts";
+import * as SupersededTerminalTrace from "../../../jones/orchestration/SupersededTerminalTrace.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import { expect, it } from "@effect/vitest";
 import {
@@ -13,6 +26,7 @@ import {
   OrchestratorMcpThreadImportInput,
   type ModelSelection,
   type ProjectScript,
+  type Project as ProjectRecord,
   type RuntimeMode,
   GitCommandError,
 } from "@t3tools/contracts";
@@ -509,74 +523,11 @@ const clientLaunchHarness = Effect.fn("test.clientLaunchHarness")(function* (inp
       isScratchProject: () => Effect.succeed(false),
       folderForThread: () => Effect.succeedNone,
     }),
-    ServerSettings.layerTest({
-      fallbackModelSelection: input.fallbackModel ?? null,
-      ...(input.defaultAutoPull === undefined ? {} : { defaultAutoPull: input.defaultAutoPull }),
-      ...(input.defaultRuntimeMode === undefined
-        ? {}
-        : { defaultRuntimeMode: input.defaultRuntimeMode }),
-      ...(input.newWorktreesStartFromOrigin === undefined
-        ? {}
-        : { newWorktreesStartFromOrigin: input.newWorktreesStartFromOrigin }),
-      ...(input.defaultThreadEnvMode === undefined
-        ? {}
-        : { defaultThreadEnvMode: input.defaultThreadEnvMode }),
-      ...(input.overrideModel === undefined
-        ? {}
-        : {
-            projectSettingsFolded: true,
-            projectSettingsOverrides: {
-              [projectId]: {
-                defaultModelSelection: input.overrideModel,
-                ...(input.overrideScripts === undefined
-                  ? {}
-                  : { defaultProjectScripts: input.overrideScripts }),
-              },
-            },
-          }),
-    }),
-    Layer.succeed(McpInvocationContext.McpInvocationContext, {
-      environmentId: EnvironmentId.make("environment"),
-      requestNamespace: "client:session-1",
-      thread:
-        input.callerThread === undefined
-          ? undefined
-          : {
-              threadId: input.callerThread.id,
-              providerSessionId: "provider-session-caller",
-              providerInstanceId: input.callerThread.modelSelection.instanceId,
-            },
-      client:
-        input.callerThread === undefined
-          ? {
-              sessionId: "session-1",
-              label: "Claude Code",
-              access: input.runtimeModeCeiling,
-              ...(input.linked ? { linked: true } : {}),
-              hostedAppUrl: input.hostedAppUrl,
-            }
-          : undefined,
-      issuedAt: 0,
-      capabilities: new Set(["orchestration" as const]),
-    }),
-    Layer.mock(ThreadManagement.ThreadManagementService)({
-      // A thread exists once a launch started it.
-      getThreadShell: (threadId) => {
-        if (threadId === input.callerThread?.id) return Effect.succeed(input.callerThread);
-        const launch = input.launched.find((candidate) => candidate.threadId === threadId);
-        return Effect.succeed(
-          launch === undefined
-            ? null
-            : ({
-                id: launch.threadId,
-                projectId: launch.projectId,
-                modelSelection: launch.modelSelection,
-                deletedAt: null,
-              } as unknown as OrchestrationV2ThreadShell),
-        );
-      },
-    }),
-    Layer.mock(ThreadLaunch.ThreadLaunchService)({
+  });
+  const recordingLaunch = Layer.effect(
+    ThreadLaunch.ThreadLaunchService,
+    Effect.map(ThreadLaunch.ThreadLaunchService, (launches) => ({
+      ...launches,
       checkWorktreeBase: input.checkWorktreeBase ?? (() => Effect.void),
       launch: (launch: ThreadLaunch.ThreadLaunchInput) =>
         Effect.gen(function* () {
@@ -2239,9 +2190,452 @@ it.effect("an agent cannot delete the built-in scratch project, even with force"
   }),
 );
 
+it.effect(
+  "a linked launch retried with the same clientRequestId retains its origin and modes",
+  () =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, dependencies } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "auto",
+        linked: true,
+        narrowedTo: { runtimeMode: "approval-required", interactionMode: "plan" },
+        launched,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const launch = (clientRequestId: string | undefined) =>
+        toolkit
+          .handle("t3_thread_launch", {
+            title: "Fix",
+            projectId,
+            message: "Fix the bug",
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("source-environment"),
+              threadId: ThreadId.make("source-parent"),
+              title: "Parent task",
+            },
+            ...(clientRequestId === undefined ? {} : { clientRequestId }),
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+
+      yield* launch("fix-1");
+      yield* launch("fix-1");
+      yield* launch("fix-2");
+      yield* launch(undefined);
+      yield* launch(undefined);
+      const ids = launched.map((input) => [input.commandId, input.threadId]);
+      // The same key sends the same command and thread ids, which the launch
+      // service replays instead of starting a second thread.
+      expect(ids[0]).toEqual(ids[1]);
+      expect(ids[0]).toEqual([
+        "mcp:launch:13323d3d71845a7f2c293a894f39437ca1b337408c1927ee33499e96d5a002a8",
+        "mcp:launch:13323d3d71845a7f2c293a894f39437ca1b337408c1927ee33499e96d5a002a8",
+      ]);
+      expect(ids[2]).toEqual([
+        "mcp:launch:cd0220b9ca42aaa97fde52795c9105489747f3786347088272dc8b23e173456d",
+        "mcp:launch:cd0220b9ca42aaa97fde52795c9105489747f3786347088272dc8b23e173456d",
+      ]);
+      expect(ids[2]).not.toEqual(ids[0]);
+      // Without a key every launch is new.
+      expect(ids[3]).not.toEqual(ids[4]);
+      for (const input of launched) {
+        expect(input.threadId).toBe(input.commandId);
+        expect(input.initialMessage?.messageId).toBe(input.commandId);
+        expect(input.linkOrigin).toEqual({
+          sessionId: "session-1",
+          label: "Claude Code",
+          access: "auto",
+        });
+        expect(input.delegatedFrom).toEqual({
+          environmentId: "source-environment",
+          threadId: "source-parent",
+          title: "Parent task",
+        });
+        expect(input.runtimeMode).toBe("approval-required");
+        expect(input.interactionMode).toBe("plan");
+      }
+    }),
+);
+
+it.effect(
+  "derives linked keyed-launch ids as upstream's fixed-length hash, pinned by golden vectors",
+  () =>
+    Effect.gen(function* () {
+      // Vectors computed outside this code: sha256 of the JSON pair [namespace, key].
+      const vectors = [
+        [
+          "client:session-1",
+          "fix-1",
+          "mcp:launch:13323d3d71845a7f2c293a894f39437ca1b337408c1927ee33499e96d5a002a8",
+        ],
+        [
+          "client:session-1",
+          "fix-2",
+          "mcp:launch:cd0220b9ca42aaa97fde52795c9105489747f3786347088272dc8b23e173456d",
+        ],
+        [
+          "fwd:0123abcd",
+          "key with space/é",
+          "mcp:launch:a04b39bdceb432506effe49944eeef206dec806c6af11bcbec5e824666eec89f",
+        ],
+      ] as const;
+      for (const [namespace, key, expected] of vectors) {
+        expect(yield* ProjectHandlers.linkedLaunchCommandId(namespace, key)).toBe(expected);
+      }
+      // The caller stays apart from the key.
+      expect(yield* ProjectHandlers.linkedLaunchCommandId("a:b", "c")).not.toBe(
+        yield* ProjectHandlers.linkedLaunchCommandId("a", "b:c"),
+      );
+      // The earlier derivation, kept only to recognise a retry, is the percent-encoded form.
+      expect(ProjectHandlers.legacyLinkedLaunchCommandId("client:session-1", "fix-1")).toBe(
+        "mcp:launch:client%3Asession-1:fix-1",
+      );
+    }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect("attributes workflow lineage only to a matching direct linked workflow launch", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, dependencies, projection } = yield* clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      linked: true,
+      launched,
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const scope = yield* McpInvocationContext.McpInvocationContext.pipe(
+      Effect.provide(dependencies),
+    );
+    const workflowRun = {
+      environmentId: EnvironmentId.make("source-environment"),
+      runId: "workflow-run",
+      workflow: "fix",
+      step: "write",
+    };
+    const origin = {
+      schemaVersion: "t3.linked-message-origin/v1",
+      environmentId: workflowRun.environmentId,
+    } as const;
+    const direct = withLinkedMessageOrigin(scope, encodeLinkedMessageOrigin(origin))!;
+    const launch = (
+      invocation: McpInvocationContext.McpInvocationScope,
+      clientRequestId: string,
+      attribution = workflowRun,
+    ) =>
+      toolkit
+        .handle("t3_thread_launch", {
+          title: "Fix",
+          projectId,
+          message: "Fix the bug",
+          clientRequestId,
+          workflowRun: attribution,
+        })
+        .pipe(
+          Stream.unwrap,
+          Stream.runCollect,
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provide(dependencies),
+        );
+    yield* launch(direct, `workflow:${"1".repeat(64)}`);
+    yield* launch(scope, `workflow:${"2".repeat(64)}`);
+    yield* launch(direct, `workflow:${"3".repeat(64)}`, {
+      ...workflowRun,
+      environmentId: EnvironmentId.make("different-environment"),
+    });
+    const forwardedThread = withLinkedMessageOrigin(
+      scope,
+      encodeLinkedMessageOrigin({ ...origin, thread: { threadId: "source-thread" } }),
+    )!;
+    yield* launch(forwardedThread, `workflow:${"4".repeat(64)}`);
+    yield* launch(direct, `fwd:${"5".repeat(64)}`);
+    const localClaim = withLinkedMessageOrigin(
+      scope,
+      encodeLinkedMessageOrigin({ ...origin, environmentId: scope.environmentId }),
+    )!;
+    yield* launch(localClaim, `workflow:${"6".repeat(64)}`, {
+      ...workflowRun,
+      environmentId: scope.environmentId,
+    });
+    yield* launch(
+      {
+        ...direct,
+        requestNamespace: "client:other-session",
+        client: { ...direct.client!, sessionId: "other-session" },
+      },
+      `workflow:${"7".repeat(64)}`,
+    );
+
+    expect(launched).toHaveLength(7);
+    expect(launched[0]?.workflowRun).toEqual(workflowRun);
+    expect(launched.slice(1).every((input) => input.workflowRun === undefined)).toBe(true);
+    for (const input of launched.slice(0, 6)) expect(input.linkOrigin?.sessionId).toBe("session-1");
+    expect(launched[6]?.linkOrigin?.sessionId).toBe("other-session");
+    const accepted = yield* projection(launched[0]!.threadId!);
+    const ordinary = yield* projection(launched[1]!.threadId!);
+    expect(accepted.thread.workflowRun).toEqual(workflowRun);
+    expect(accepted.thread.lineage.workflowStep).toBe(true);
+    expect(ordinary.thread.workflowRun).toBeUndefined();
+    expect(ordinary.thread.lineage.workflowStep).toBeUndefined();
+  }),
+);
+
+it.effect("a linked keyed launch gets a short id with no percent-encoded separators", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, dependencies } = yield* clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      linked: true,
+      launched,
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    yield* toolkit
+      .handle("t3_thread_launch", {
+        title: "Fix",
+        projectId,
+        message: "Fix the bug",
+        clientRequestId: `fwd:${"ab".repeat(32)}`,
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(launched).toHaveLength(1);
+    expect(launched[0]?.commandId).toMatch(/^mcp:launch:[0-9a-f]{64}$/);
+    expect(launched[0]?.commandId).not.toContain("%");
+    expect(launched[0]?.commandId.length).toBeLessThan(80);
+    expect(launched[0]?.threadId).toBe(launched[0]?.commandId);
+  }),
+);
+
+it.effect(
+  "a linked keyed launch accepted under the earlier id is replayed under it, not duplicated",
+  () =>
+    Effect.gen(function* () {
+      const legacyId = ProjectHandlers.legacyLinkedLaunchCommandId("client:session-1", "fix-1");
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, dependencies } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "auto",
+        linked: true,
+        acceptedCommandIds: new Set([legacyId]),
+        launched,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      const launch = (clientRequestId: string) =>
+        toolkit
+          .handle("t3_thread_launch", {
+            title: "Fix",
+            projectId,
+            message: "Fix the bug",
+            clientRequestId,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      // The retried key was accepted before the upgrade: the same ids reach the launch service.
+      yield* launch("fix-1");
+      expect(launched[0]?.commandId).toBe(legacyId);
+      expect(launched[0]?.threadId).toBe(legacyId);
+      expect(launched[0]?.initialMessage?.messageId).toBe(legacyId);
+      // A key with no earlier acceptance takes the hashed id.
+      yield* launch("fix-2");
+      expect(launched[1]?.commandId).toBe(
+        "mcp:launch:cd0220b9ca42aaa97fde52795c9105489747f3786347088272dc8b23e173456d",
+      );
+    }),
+);
+
+it.effect.each([true, false])(
+  "a linked keyed launch with an older refusal selects an existing accepted hash only (%s)",
+  (accepted) =>
+    Effect.gen(function* () {
+      const namespace = "client:session-1";
+      const clientRequestId = "fix-existing-key";
+      const hashed = yield* ProjectHandlers.linkedLaunchCommandId(namespace, clientRequestId).pipe(
+        Effect.provide(NodeCrypto.layer),
+      );
+      const legacy = ProjectHandlers.legacyLinkedLaunchCommandId(namespace, clientRequestId);
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, dependencies } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "auto",
+        linked: true,
+        rejectedCommandIds: new Set([legacy]),
+        acceptedCommandIds: new Set(accepted ? [hashed] : []),
+        launched,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      yield* toolkit
+        .handle("t3_thread_launch", {
+          title: "Fix",
+          projectId,
+          message: "Fix the bug",
+          clientRequestId,
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(launched[0]?.commandId).toBe(accepted ? hashed : legacy);
+    }),
+);
+
+it.effect("a linked keyed launch stops when the earlier-id receipt cannot be read", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, dependencies } = yield* clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      linked: true,
+      receiptReadFails: true,
+      launched,
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    const result = yield* toolkit
+      .handle("t3_thread_launch", {
+        title: "Fix",
+        projectId,
+        message: "Fix the bug",
+        clientRequestId: "fix-1",
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    // Guessing an id could create a second thread, so nothing launches.
+    expect(result.at(-1)?.result).toMatchObject({ code: "orchestration_error" });
+    expect(launched).toHaveLength(0);
+  }),
+);
+
+it.effect("a delegated linked launch preserves inherited modes over project defaults", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId, dependencies } = yield* clientLaunchHarness({
+      runtimeModeCeiling: "full-access",
+      defaultRuntimeMode: "approval-required",
+      linked: true,
+      narrowedTo: { runtimeMode: "auto", interactionMode: "default" },
+      launched,
+    });
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+    yield* toolkit
+      .handle("t3_thread_launch", {
+        title: "Inherited delegated task",
+        projectId,
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("source-environment"),
+          threadId: ThreadId.make("source-parent"),
+          title: "Parent task",
+        },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(launched).toHaveLength(1);
+    expect(launched[0]?.runtimeMode).toBe("auto");
+    expect(launched[0]?.interactionMode).toBe("default");
+    expect(launched[0]?.linkOrigin?.access).toBe("full-access");
+  }),
+);
+
+it.effect.each(["without delegation", "without source modes"] as const)(
+  "a linked launch %s keeps its project mode default",
+  (scenario) =>
+    Effect.gen(function* () {
+      const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+      const { projectId, dependencies } = yield* clientLaunchHarness({
+        runtimeModeCeiling: "full-access",
+        defaultRuntimeMode: "approval-required",
+        linked: true,
+        ...(scenario === "without delegation"
+          ? { narrowedTo: { runtimeMode: "auto" as const, interactionMode: "default" as const } }
+          : {}),
+        launched,
+      });
+      const toolkit = yield* ProjectToolkit.pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+            Layer.provide(dependencies),
+          ),
+        ),
+      );
+      yield* toolkit
+        .handle("t3_thread_launch", {
+          title: "Ordinary linked launch",
+          projectId,
+          ...(scenario === "without source modes"
+            ? {
+                delegatedFrom: {
+                  environmentId: EnvironmentId.make("source-environment"),
+                  threadId: ThreadId.make("source-parent"),
+                  title: "Parent task",
+                },
+              }
+            : {}),
+        })
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+      expect(launched).toHaveLength(1);
+      expect(launched[0]?.runtimeMode).toBe("approval-required");
+    }),
+);
+
+it.effect("an update the project refuses tells the agent why", () =>
+  Effect.gen(function* () {
+    const harness = yield* clientLaunchHarness({ runtimeModeCeiling: "full-access", launched: [] });
+    const detail = "Project monograms must contain at most two characters.";
+    const dependencies = Layer.merge(
+      harness.dependencies,
+      Layer.mock(Project.ProjectService)({
+        update: (input) =>
+          Effect.fail(new Project.ProjectInvalidError({ projectId: input.projectId, detail })),
+      }),
+    );
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(Layer.provide(dependencies)),
+      ),
+    );
+
+    const refused = yield* toolkit
+      .handle("t3_project_update", {
+        projectId: harness.projectId,
+        projectIcon: { kind: "monogram", text: "ABC", color: "blue" },
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+
+    expect(refused.at(-1)?.result).toMatchObject({ code: "invalid_request", message: detail });
+
+    // A project started from its title has no folder yet for tracked folders to be checked against.
+    const dropped = yield* toolkit
+      .handle("t3_project_create", {
+        title: "Wrapper",
+        trackedFolders: [{ path: "/repos/api", name: "api" }],
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(dropped.at(-1)?.result).toMatchObject({ code: "invalid_request" });
+  }),
+);
+
 it.effect("a project read reports the automatic pull that Settings applies", () =>
   Effect.gen(function* () {
-    const harness = clientLaunchHarness({
+    const harness = yield* clientLaunchHarness({
       runtimeModeCeiling: "full-access",
       defaultAutoPull: true,
       launched: [],
