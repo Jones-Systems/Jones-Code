@@ -9,6 +9,7 @@ import * as Scheduler from "../../scheduling/Scheduler.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { type QueueHold, RESTART_CONTINUATION_MESSAGE_PREFIX } from "./QueueHold.ts";
 import { makeQueueHoldStore } from "./QueueHoldStore.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 
 /** Hours a held automatic message waits before the sweep cancels it. */
 const HELD_QUEUE_EXPIRY_HOURS_ENV = "T3CODE_HELD_QUEUE_EXPIRY_HOURS";
@@ -185,6 +186,7 @@ export const sweepHeldQueue = Effect.fn("HeldQueueExpiry.sweep")(function* (opti
  */
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
+    yield* bootWorkerStarted("held-queue-expiry");
     const scheduler = yield* Scheduler.Scheduler;
     const expiryMs = heldQueueExpiryMs(process.env[HELD_QUEUE_EXPIRY_HOURS_ENV]);
     let lastSweepMs: number | undefined;

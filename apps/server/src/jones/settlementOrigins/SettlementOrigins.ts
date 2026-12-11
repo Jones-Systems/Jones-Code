@@ -19,6 +19,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { forkParked } from "../../serverActivation.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 
 export class SettlementOriginsReadError extends Schema.TaggedError<SettlementOriginsReadError>()(
   "SettlementOriginsReadError",
@@ -247,6 +248,7 @@ export const makeRetention = Effect.gen(function* () {
  */
 export const retentionLayer = Layer.effectDiscard(
   Effect.gen(function* () {
+    yield* bootWorkerStarted("settlement-origin-retention");
     const retention = yield* makeRetention;
     yield* forkParked(
       retention.pruneExpired.pipe(

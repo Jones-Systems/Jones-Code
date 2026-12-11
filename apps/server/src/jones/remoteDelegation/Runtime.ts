@@ -59,6 +59,7 @@ import { refuseUnsolicitedSupervision } from "../mcp/delegatedTaskSupervision/De
 import type { RemoteDelegation } from "../../peer/RemoteDelegation.ts";
 import * as FollowerSupervision from "./FollowerSupervision.ts";
 import { FollowRetrySchedule } from "./retrySchedule.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 const FOLLOW_WAIT_MS = 50_000;
 /** Scan cadence and minimum age for periodic follow-up recovery. */
 const UNCERTAIN_SEND_RECONCILE_MS = 2 * 60_000;
@@ -1213,7 +1214,7 @@ export const make = Effect.gen(function* () {
           ),
         ).pipe(Effect.forkIn(followers, { startImmediately: true }));
       }).pipe(Effect.provideService(FollowRetrySchedule, followRetrySchedule)),
-    );
+    ).pipe(Effect.tap(() => bootWorkerStarted("remote-delegation-follower")));
 
   const unboundWaitReason: RemoteDelegation["Service"]["unboundWaitReason"] = Effect.fn(
     "RemoteDelegation.unboundWaitReason",

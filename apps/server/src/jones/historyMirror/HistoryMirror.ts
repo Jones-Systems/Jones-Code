@@ -56,6 +56,7 @@ import { inventoryDigest } from "./sourceExport.ts";
 import { Replica, ReplicaCorruptError, replicaPath } from "./replica.ts";
 import * as Signals from "./signals.ts";
 import { decodeKey, mirrorKeyName, readerTicketName, verifyTicket } from "./tickets.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 
 export type MirrorOperation =
   | { readonly type: "list"; readonly input: HistoryMirrorListQuery }
@@ -1011,5 +1012,8 @@ export const layer = Layer.effect(HistoryMirror, make);
 
 /** Runs the workers for the server's lifetime. */
 export const workerLayer = Layer.effectDiscard(
-  HistoryMirror.pipe(Effect.flatMap((mirror) => Effect.forkScoped(mirror.run))),
+  HistoryMirror.pipe(
+    Effect.tap(() => bootWorkerStarted("history-mirror")),
+    Effect.flatMap((mirror) => Effect.forkScoped(mirror.run)),
+  ),
 );

@@ -15,6 +15,7 @@ import {
 import { forkParked } from "../../serverActivation.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { isUpdateAdmissionRefusal, UpdateAdmissionFence } from "../updates/UpdateAdmissionFence.ts";
+import { bootWorkerStarted } from "../composition/BootWorkers.ts";
 
 function eligibleLatest(provider: ServerProvider): string | undefined {
   const advisory = provider.versionAdvisory;
@@ -31,6 +32,7 @@ function eligibleLatest(provider: ServerProvider): string | undefined {
 
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
+    yield* bootWorkerStarted("provider-auto-updater");
     const policy = yield* ManagedPolicy;
     if (managedUpdateRefusal(policy.document) !== undefined) return;
     const registry = yield* ProviderRegistry;
