@@ -145,6 +145,7 @@ import {
   RuntimeRequestId,
   NodeId,
   type ProjectId,
+  ProviderUserInputAnswers,
   ThreadId,
 } from "@t3tools/contracts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
@@ -539,10 +540,11 @@ export interface EventSinkV2Shape {
     readonly acceptedAt: DateTime.Utc;
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
-    readonly cancelUnsettledEffects?: Omit<
-      Parameters<EffectOutbox.EffectOutboxV2Shape["cancelUnsettled"]>[0],
-      "threadId"
-    >;
+    readonly cancelUnsettledEffects?: {
+      readonly threadIds?: ReadonlyArray<ThreadId>;
+      readonly effectTypes: ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
+      readonly reason: string;
+    };
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
     readonly wakeDeliveryStillCurrent?: Effect.Effect<boolean, EventSinkWriteError>;
@@ -959,239 +961,51 @@ const layerBase: Layer.Layer<
         });
       });
 
-    const guardReleasedRequests = Effect.fnUntraced(function* (
-      events: ReadonlyArray<OrchestrationV2DomainEvent>,
-      sessionId: ProviderSessionId,
-    ) {
-      const staleRequests = new Set<RuntimeRequestId>();
-      const staleNodes = new Set<NodeId>();
-      for (const event of events) {
-        if (
-          event.type !== "runtime-request.updated" ||
-          event.payload.responseCapability.type !== "not_resumable"
-        )
-          continue;
-        const current = yield* projectionStore.getRuntimeRequest(event.threadId, event.payload.id);
-        if (
-          current?.status !== "pending" ||
-          current.responseCapability.type !== "live" ||
-          current.responseCapability.providerSessionId !== sessionId ||
-          current.providerTurnId !== event.payload.providerTurnId ||
-          current.nodeId !== event.payload.nodeId
-        ) {
-          staleRequests.add(event.payload.id);
-          staleNodes.add(event.payload.nodeId);
-        }
-      }
-      return events.filter((event) => {
-        if (event.type === "runtime-request.updated") return !staleRequests.has(event.payload.id);
-        if (event.type === "node.updated") return !staleNodes.has(event.payload.id);
-        return (
-          event.type !== "turn-item.updated" ||
-          (event.payload.type !== "approval_request" &&
-            event.payload.type !== "user_input_request") ||
-          !staleRequests.has(event.payload.requestId)
-        );
-      });
-    });
-
-    const guardRuntimeIdentity = Effect.fn("EventSink.guardRuntimeIdentity")(function* (
-      input: Pick<
-        Parameters<EventSinkV2Shape["write"]>[0],
-        | "events"
-        | "historicalTerminal"
-        | "keepCursorBackgroundRoster"
-        | "runtimeEvidence"
-        | "runtimeIdentityObservation"
-        | "runtimeIdentityBoundary"
-        | "runtimeIdentityRequest"
-        | "runtimeIdentityPreviousRequest"
-      > & {
-        readonly effects?: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
-        readonly settleRunOnLostRuntimeEvidence?: boolean;
-      },
-    ) {
-      if (input.historicalTerminal !== undefined) {
-        if (
-          input.runtimeIdentityBoundary !== undefined ||
-          input.runtimeIdentityObservation !== undefined ||
-          input.runtimeIdentityRequest !== undefined ||
-          input.runtimeIdentityPreviousRequest !== undefined ||
-          (input.effects?.length ?? 0) > 0
-        )
-          return null;
-        const historical = yield* historicalTerminals.select(input.historicalTerminal);
-        if (HistoricalTerminalHistory.isHistoricalTerminalRejection(historical)) {
-          yield* SupersededTerminalTrace.recordTerminalRejection(
-            supersededTerminalTrace,
-            input.historicalTerminal.event,
-            historical.reason,
-          );
-          return null;
-        }
-        if (historical !== "ordinary") {
-          yield* taskStops.recordHistoricalTerminal(historical, input.historicalTerminal.event);
-          return [historical];
-        }
-      }
-      const capture = input.runtimeEvidence;
-      const update = input.events.find((event) => event.type === "provider-thread.updated");
-      if (input.runtimeIdentityBoundary !== undefined) {
-        if (update?.type !== "provider-thread.updated") return null;
-        const records = yield* projectionStore.getThreadRecords(update.threadId, [
-          "providerThreads",
-        ]);
-        const current =
-          records.providerThreads.find((thread) => thread.id === update.payload.id) ?? null;
-        const expectedIdentity = input.runtimeIdentityBoundary.expectedProviderThreadIdentity;
-        if (
-          expectedIdentity !== undefined &&
-          (expectedIdentity.id !== update.payload.id ||
-            expectedIdentity.appThreadId !== update.threadId ||
-            current === null ||
-            current.id !== expectedIdentity.id ||
-            current.appThreadId !== expectedIdentity.appThreadId ||
-            current.driver !== expectedIdentity.driver ||
-            current.providerInstanceId !== expectedIdentity.providerInstanceId ||
-            current.providerSessionId !== expectedIdentity.providerSessionId ||
-            (current.nativeThreadRef === null || expectedIdentity.nativeThreadRef === null
-              ? current.nativeThreadRef !== expectedIdentity.nativeThreadRef
-              : !Schema.toEquivalence(OrchestrationV2ProviderRef)(
-                  current.nativeThreadRef,
-                  expectedIdentity.nativeThreadRef,
-                )))
-        )
-          return null;
-        if (
-          (input.runtimeIdentityBoundary.expectedActiveProviderThreadId !== undefined &&
-            (input.runtimeIdentityBoundary.expectedActiveProviderThreadId !== update.payload.id ||
-              records.thread.activeProviderThreadId !==
-                input.runtimeIdentityBoundary.expectedActiveProviderThreadId)) ||
-          (capture !== undefined &&
-            RuntimeEvidenceGuard.runtimeEvidenceMismatch(current, capture) !== undefined) ||
-          (current?.runtimeIdentity?.runtimeGeneration ?? null) !==
-            input.runtimeIdentityBoundary.expectedGeneration ||
-          (current !== null &&
-            (current.appThreadId !== update.payload.appThreadId ||
-              current.providerInstanceId !== update.payload.providerInstanceId ||
-              current.driver !== update.payload.driver))
-        )
-          return null;
-        return input.events.map((event) =>
-          event.type === "provider-thread.updated" && event.payload.id === update.payload.id
-            ? {
-                ...event,
-                payload: {
-                  ...event.payload,
-                  runtimeIdentity:
-                    event.payload.runtimeIdentity === undefined
-                      ? undefined
-                      : {
-                          ...event.payload.runtimeIdentity,
-                          evidenceRevision: (current?.runtimeIdentity?.evidenceRevision ?? 0) + 1,
-                        },
-                },
-              }
-            : event,
-        );
-      }
-      if (capture === undefined)
-        return yield* runtimeEvidenceGuard.retainStoredIdentity(
-          input.events,
-          input.keepCursorBackgroundRoster,
-        );
-      const current =
-        (yield* projectionStore.getThreadRecords(capture.threadId, [
-          "providerThreads",
-        ])).providerThreads.find((thread) => thread.id === capture.providerThreadId) ?? null;
-      const mismatch = RuntimeEvidenceGuard.runtimeEvidenceMismatch(current, capture);
-      if (mismatch !== undefined || current === null)
-        return yield* runtimeEvidenceGuard.rejected({
-          capture,
-          current,
-          reason: mismatch ?? "provider_thread_missing",
-          events: input.events,
-          keepCursorRoster: input.keepCursorBackgroundRoster === true,
-          settleRunOnLostEvidence:
-            input.settleRunOnLostRuntimeEvidence === true &&
-            input.runtimeIdentityRequest === undefined &&
-            input.runtimeIdentityObservation === undefined,
-        });
-      const identity = current.runtimeIdentity!;
+    // Live adapters report a resolved question from their own pending copy, which
+    // never carries the user's answer. Keep the answer the orchestrator recorded.
+    const decodeStoredAnswers = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(ProviderUserInputAnswers),
+    );
+    // The enclosing write span already traces this projection bookkeeping.
+    const keepRecordedAnswer = Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+    ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
       if (
-        input.runtimeIdentityRequest !== undefined &&
-        capture.evidenceRevision !== identity.evidenceRevision
+        event.type === "runtime-request.updated" &&
+        event.payload.kind === "user_input" &&
+        event.payload.answers === undefined
       ) {
-        const previous = input.runtimeIdentityPreviousRequest;
-        if (
-          previous === undefined ||
-          identity.requested.providerInstanceId !== previous.providerInstanceId ||
-          identity.requested.providerDriver !== previous.providerDriver ||
-          identity.requested.model !== previous.model ||
-          identity.requested.serviceTier !== previous.serviceTier
-        ) {
-          yield* runtimeEvidenceGuard.reportRejection({
-            capture,
-            reason: "requested_identity_changed",
-            events: input.events,
-          });
-          return null;
+        const rows = yield* sql<{ readonly answers: string | null }>`
+          SELECT json_extract(payload_json, '$.answers') AS answers
+          FROM orchestration_v2_projection_runtime_requests
+          WHERE thread_id = ${event.threadId} AND runtime_request_id = ${event.payload.id}
+        `;
+        const stored = rows[0]?.answers;
+        if (stored != null) {
+          const answers = yield* decodeStoredAnswers(stored);
+          return { ...event, payload: { ...event.payload, answers } };
         }
       }
-      if (input.runtimeIdentityObservation !== undefined) {
-        const requested = input.runtimeIdentityObservation;
+      if (
+        event.type === "turn-item.updated" &&
+        event.payload.type === "user_input_request" &&
+        event.payload.questionAnswer === undefined
+      ) {
+        const current = yield* projectionStore.getTurnItem({
+          threadId: event.payload.threadId,
+          itemId: event.payload.id,
+        });
         if (
-          identity.requested.providerInstanceId !== requested.providerInstanceId ||
-          identity.requested.providerDriver !== requested.providerDriver ||
-          identity.requested.model !== requested.model ||
-          identity.requested.serviceTier !== requested.serviceTier ||
-          identity.evidenceRevision !== capture.evidenceRevision
+          current?.type === "user_input_request" &&
+          current.questionAnswer?.requestId === event.payload.requestId
         ) {
-          yield* runtimeEvidenceGuard.reportRejection({
-            capture,
-            reason: "observation_stale",
-            events: input.events,
-          });
-          return null;
+          return {
+            ...event,
+            payload: { ...event.payload, questionAnswer: current.questionAnswer },
+          };
         }
       }
-      return input.events.map((event) =>
-        event.type === "provider-thread.updated" && event.payload.id === current.id
-          ? {
-              ...event,
-              payload: {
-                ...(input.keepCursorBackgroundRoster
-                  ? RuntimeEvidenceGuard.retainCursorBackgroundRoster(current, event.payload)
-                  : event.payload),
-                runtimeIdentity:
-                  input.runtimeIdentityObservation === undefined
-                    ? input.runtimeIdentityRequest === undefined
-                      ? identity
-                      : {
-                          ...identityForRequest(input.runtimeIdentityRequest, identity),
-                          evidenceRevision: (identity.evidenceRevision ?? 0) + 1,
-                        }
-                    : {
-                        ...identity,
-                        observed: event.payload.runtimeIdentity!.observed,
-                        evidenceRevision: (identity.evidenceRevision ?? 0) + 1,
-                      },
-              },
-            }
-          : event,
-      );
-    });
-
-    // Compare inside the guarded writer transaction, after runtime evidence validation.
-    const filterUnchangedProviderNodes = Effect.fnUntraced(function* (
-      events: ReadonlyArray<OrchestrationV2DomainEvent>,
-    ) {
-      const changed: Array<OrchestrationV2DomainEvent> = [];
-      for (const event of events) {
-        if (event.type !== "node.updated" || !(yield* projectionStore.isNodeStored(event.payload)))
-          changed.push(event);
-      }
-      return changed;
+      return event;
     });
 
     const normalizeEvents = (
@@ -1207,16 +1021,17 @@ const layerBase: Layer.Layer<
       );
       return Effect.forEach(
         events,
-        (event): Effect.Effect<OrchestrationV2DomainEvent, unknown> =>
-          event.type === "turn-item.updated"
-            ? turnItemPositions
-                .normalize(
-                  event.payload,
-                  event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
-                  event.payload.id === moveTurnItemToEnd,
-                )
-                .pipe(Effect.map((payload) => ({ ...event, payload })))
-            : Effect.succeed(event),
+        (input) =>
+          Effect.gen(function* (): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+            const event = yield* keepRecordedAnswer(input);
+            if (event.type !== "turn-item.updated") return event;
+            const payload = yield* turnItemPositions.normalize(
+              event.payload,
+              event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
+              event.payload.id === moveTurnItemToEnd,
+            );
+            return { ...event, payload };
+          }),
         { concurrency: 1 },
       );
     };
@@ -1829,6 +1644,12 @@ const layerBase: Layer.Layer<
       Effect.fnUntraced(function* (commandId: CommandId) {
         const existing = yield* commandReceipts.getByCommandId(commandId);
         if (Option.isNone(existing)) {
+          const projectExisting = yield* commandReceipts.getProjectByCommandId(commandId);
+          if (Option.isSome(projectExisting)) {
+            return yield* Effect.fail(
+              `Command ${commandId} was already used by a project command.` as const,
+            );
+          }
           return yield* Effect.die(
             new Error(`Command receipt ${commandId} disappeared during its transaction.`),
           );
@@ -2345,133 +2166,15 @@ const layerBase: Layer.Layer<
               new Error(`Command ${input.commandId} produced no orchestration events.`),
             );
           }
-          const outcomes = yield* applyStoredEvents(storedEvents, {
-            commandType: input.commandType,
-          });
-          yield* requestCancellations.record(input.commandType, storedEvents);
-          if (input.usageLimitChoice === true && !(yield* usageRecovery.applyChoice(input)))
-            return yield* new EventSinkWriteError({
-              commandId: input.commandId,
-              eventCount: input.events.length,
-              cause: "The usage-limit recovery generation changed before it could be armed.",
-            });
-          if (input.commandType === "thread.stop")
-            yield* usageRecovery.store.stopThread(
-              input.threadId,
-              input.acceptedAt,
-              input.scopedStop?.runIds,
-            );
-          if (
-            input.resultRequest !== undefined &&
-            ((input.commandType !== "message.dispatch" && input.commandType !== "thread.create") ||
-              input.resultRequest.commandId !== input.commandId ||
-              input.resultRequest.targetThreadId !== input.threadId ||
-              !storedEvents.some(
-                ({ event }) =>
-                  event.type === "message.updated" &&
-                  event.payload.id === input.resultRequest!.messageId,
-              ))
-          )
-            return yield* new EventSinkWriteError({
-              commandId: input.commandId,
-              eventCount: storedEvents.length,
-              cause: new Error("Result request does not belong to this accepted message."),
-            });
-          if (
-            input.dependencyWake !== undefined &&
-            ((input.commandType !== "message.dispatch" && input.commandType !== "thread.create") ||
-              input.dependencyWake.waiterThreadId !== input.threadId ||
-              !storedEvents.some(
-                ({ event }) =>
-                  event.type === "message.updated" &&
-                  event.payload.id === input.dependencyWake!.messageId,
-              ))
-          )
-            return yield* new EventSinkWriteError({
-              commandId: input.commandId,
-              eventCount: storedEvents.length,
-              cause: new Error("Dependency wake does not belong to this accepted message."),
-            });
-          if (input.resultRequest !== undefined) yield* dependencies.open(input.resultRequest);
-          if (input.dependencyWake !== undefined)
-            yield* dependencies.admitWake(input.dependencyWake);
-          // A completed child can accept Stop without producing another event. Resolve its
-          // original child binding inside the same receipt transaction before releasing duties.
-          if (
-            storedEvents.length === 0 &&
-            input.commandType === "subagent.stop" &&
-            ordinaryCommand?.type === "subagent.stop" &&
-            ordinaryCommand.commandId === input.commandId
-          ) {
-            const stopCommand = (yield* decodedCommand(ordinaryCommand)).command;
-            if (stopCommand.type === "subagent.stop" && stopCommand.threadId === input.threadId) {
-              const records = yield* projectionStore.getThreadRecords(input.threadId, [
-                "subagents",
-              ]);
-              const childThreadId = records.subagents.find(
-                (task) => task.id === stopCommand.subagentId,
-              )?.childThreadId;
-              if (childThreadId != null) yield* dependencies.release(childThreadId);
-            }
-          }
-          const receiptCommandType =
-            input.scopedStopSequence === undefined ? input.commandType : TASK_OWNED_STOP_RECEIPT;
-          if (input.scopedStop !== undefined)
-            yield* dependencies.releaseRunWaits(input.threadId, input.scopedStop.runIds);
-          yield* acceptDependencyEvents(
-            dependencies,
-            storedEvents.map((stored) => stored.event),
-            { commandType: receiptCommandType, threadId: input.threadId },
-            false,
-          );
-          if (input.threadTitle !== undefined) yield* input.threadTitle.accept;
-          if (input.codexFailover?.accept) yield* input.codexFailover.accept(input);
-          if (input.selfSettlementProjectRemaining !== undefined)
-            yield* recordSelfSettlementProjectRemaining(
-              sql,
-              tables,
-              input,
-              input.selfSettlementProjectRemaining,
-            );
-          if (input.remoteSend !== undefined) {
-            const records = yield* projectionStore.getThreadRecords(
-              input.threadId,
-              ["runs", "turnItems"],
-              { turnItemTypes: ["user_message"] },
-            );
-            let sent = yield* RemoteSendReceipts.acceptedResult(input.remoteSend, {
-              events: storedEvents.map(({ event }) => event),
-              ...records,
-            });
-            const dependency =
-              input.resultRequest?.localDependency === undefined
-                ? undefined
-                : yield* dependencies.get(input.resultRequest.localDependency.dependencyId);
-            if (
-              input.remoteSend.dependency !== undefined &&
-              (dependency === undefined ||
-                input.remoteSend.dependency.dependencyId !== dependency.dependencyId ||
-                input.remoteSend.dependency.requestId !== dependency.requestId ||
-                input.remoteSend.dependency.state !== dependency.state)
-            )
-              return yield* new RemoteSendReceipts.RemoteSendReceiptError({
-                reason: "accepted_dependency_binding_conflict",
-              });
-            if (dependency !== undefined)
-              sent = {
-                ...sent,
-                dependency: {
-                  dependencyId: dependency.dependencyId,
-                  requestId: dependency.requestId,
-                  state: dependency.state,
-                },
-              };
-            yield* remoteSendReceipts.record(input.remoteSend, sent);
-          }
-          yield* enqueueEffects(
-            input.effects,
-            storedEvents.map((stored) => stored.event),
-          );
+          const outcomes = yield* applyStoredEvents(storedEvents);
+          const cancelledEffectIds =
+            input.cancelUnsettledEffects === undefined
+              ? []
+              : yield* effectOutbox.cancelUnsettled({
+                  threadId: input.threadId,
+                  ...input.cancelUnsettledEffects,
+                });
+          yield* effectOutbox.enqueue(input.effects);
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
             commandId: input.commandId,
             threadId: input.threadId,
@@ -2481,203 +2184,7 @@ const layerBase: Layer.Layer<
             status: "accepted",
             error: null,
           };
-          if (
-            privateDelete &&
-            (input.nativeCreation !== undefined ||
-              (Option.isSome(checkoutIntent) && ordinary === undefined))
-          )
-            return yield* new CheckoutError({ reason: "unavailable" });
-          const acceptance =
-            legacy?.mutation.kind === "delete"
-              ? yield* CheckoutCommit.reserveLegacyDeleteCommand(
-                  sql,
-                  legacy.binding,
-                  receipt,
-                  legacy.mutation.command,
-                  ordinary,
-                  { storedEvents, effects: input.effects },
-                )
-              : reservation;
-          if (privateDelete && acceptance === undefined)
-            return yield* new LegacyStorageError({
-              reason: "legacy_delete_reservation_unavailable",
-            });
-          if (!privateDelete) {
-            yield* commandReceipts.upsert(receipt);
-            if (input.questionAnswer !== undefined)
-              yield* questionAnswers.record(input.questionAnswer, sequence);
-            if (input.scopedStop !== undefined)
-              yield* taskStops.record({
-                ...input.scopedStop,
-                commandId: input.commandId,
-                threadId: input.threadId,
-                effectCount: input.effects.filter(({ request }) => isTaskStopEffect(request.type))
-                  .length,
-              });
-            yield* captureSettlementProof(receipt, storedEvents);
-            if (recordPreparedCheckout !== undefined)
-              yield* recordPreparedCheckout({ receipt, storedEvents });
-          }
-          if (legacy !== undefined)
-            yield* LegacyTransaction.record(legacyStorage, legacy, receipt, storedEvents);
-          if (
-            legacy?.mutation.kind === "delete" &&
-            legacy.mutation.command.type === "legacy-bootstrap.guard-rejection-delete" &&
-            legacy.mutation.command.legacyOwnedControl !== undefined
-          ) {
-            const writer = yield* legacyStorage.forTransaction;
-            yield* writer.createTerminalCleanup({
-              effectId: `effect:${input.commandId}:terminal.cleanup`,
-              commandId: input.commandId,
-              threadId: input.threadId,
-              control: legacy.mutation.command.legacyOwnedControl,
-            });
-          }
-          if (input.idleWorktreeAdmission !== undefined)
-            yield* idleWorktreeAdmission.accept({
-              ...input,
-              intent: input.idleWorktreeAdmission,
-            });
-          if (ordinary !== undefined && Option.isSome(checkoutIntent))
-            yield* acceptance!.withAuthority(
-              { receipt, storedEvents, effects: input.effects },
-              checkoutIntent.value.accept(ordinary, {
-                receipt,
-                storedEvents,
-                effects: input.effects,
-              }),
-            );
-          yield* importedHistoryCommit.accept(input, choice);
-          if (input.nativeCreation !== undefined) {
-            const boundary = storedEvents.at(-1);
-            if (
-              Option.isNone(nativeCreation) ||
-              nativeCreation.value.recordExecutionAcceptance === undefined ||
-              input.nativeCreation.command.commandId !== input.commandId ||
-              !("threadId" in input.nativeCreation.command) ||
-              input.nativeCreation.command.threadId !== input.threadId ||
-              input.nativeCreation.command.type !== input.commandType ||
-              boundary === undefined
-            )
-              return yield* new NativeCreationRepository.NativeCreationRepositoryError({
-                code: "unresolved_claim",
-                message:
-                  "Native acceptance owner is unavailable or differs from the accepted command.",
-              });
-            yield* nativeCreation.value.recordExecutionAcceptance({
-              ...input.nativeCreation,
-              eventId: boundary.event.id,
-              sequence,
-            });
-          }
-          if (input.runtimeStop !== undefined) yield* runtimeStops.record(input.runtimeStop);
-          if (input.autoAccountBinding !== undefined)
-            yield* autoAccountBindings.commit(
-              input.autoAccountBinding,
-              input.events.filter((event) => event.type === "thread.created"),
-            );
-          const preparationWorkspace = input.autoLaunch?.workspace ?? input.accountLaunchWorkspace;
-          if (preparationWorkspace !== undefined) {
-            const createdThread = input.events.find((event) => event.type === "thread.created");
-            const targetThreadId = createdThread?.threadId ?? input.threadId;
-            const firstRun = input.events.find(
-              (event) => event.type === "run.created" && event.threadId === targetThreadId,
-            );
-            if (
-              firstRun?.type === "run.created" &&
-              firstRun.payload.workspacePreparation !== undefined
-            )
-              yield* autoAccountBindings.recordPreparationWorkspace(
-                targetThreadId,
-                firstRun.payload.id,
-                preparationWorkspace,
-              );
-          }
-          if (input.autoLaunch !== undefined) {
-            const { request, workspace } = input.autoLaunch;
-            const creation = input.events.find(
-              (event) => event.type === "thread.created" && event.threadId === input.threadId,
-            );
-            const project = yield* projectStore.get(request.projectId);
-            if (
-              !publicCommand ||
-              isReservedAutoLaunchCommand(input.commandId) ||
-              input.commandType !== "thread.create" ||
-              creation?.type !== "thread.created" ||
-              input.autoAccountBinding === undefined ||
-              input.commandId !== request.commandId ||
-              creation.payload.projectId !== request.projectId ||
-              (request.threadId !== undefined && request.threadId !== input.threadId) ||
-              creation.payload.worktreePath !== workspace.worktreePath ||
-              Option.isNone(project) ||
-              project.value.workspaceRoot !== workspace.projectRoot ||
-              !(yield* isPhysicalLaunchWorkspaceCurrent(workspace))
-            )
-              return yield* new EventSinkWriteError({
-                commandId: input.commandId,
-                eventCount: 0,
-                cause: "Auto launch does not match the accepted project and workspace.",
-              });
-            yield* assertPublicNativeCommand(input.commandId);
-            const run = input.events.find(
-              (event) => event.type === "run.created" && event.threadId === input.threadId,
-            );
-            const firstMessage =
-              run?.type === "run.created" &&
-              input.events.some(
-                (event) =>
-                  event.type === "message.updated" &&
-                  event.threadId === input.threadId &&
-                  event.payload.role === "user" &&
-                  event.payload.id === run.payload.userMessageId,
-              )
-                ? { messageId: run.payload.userMessageId, runId: run.payload.id }
-                : null;
-            yield* autoAccountBindings.recordLaunch(input.autoLaunch, input.threadId, null, {
-              sequence: receipt.resultSequence,
-              firstMessage,
-            });
-          }
-          if (input.dispatcherRotation !== undefined)
-            yield* commitRotation(input.dispatcherRotation, input.events).pipe(
-              Effect.provideService(SqlClient.SqlClient, sql),
-            );
-          yield* ownerSelections.commit({
-            threadId: input.threadId,
-            commandId: input.commandId,
-            sequence: receipt.resultSequence,
-            events: input.events,
-            record: input.ownerSelection,
-            recordedAt: input.acceptedAt,
-          });
-          if (input.ownerSelection !== undefined)
-            yield* codexFailoverStore.clearQueuedOverrides(
-              input.threadId,
-              DateTime.formatIso(input.acceptedAt),
-            );
-
-          if (input.settlementRestore !== undefined) {
-            const restored = storedEvents.find(
-              (stored) =>
-                stored.event.type === "thread.unsettled" &&
-                stored.event.threadId === input.threadId,
-            );
-            if (restored !== undefined)
-              yield* settlementRestores.recordRestore({
-                threadId: input.threadId,
-                settleCommandId: input.settlementRestore.settleCommandId,
-                restoreCommandId: input.commandId,
-                restoredAt: restored.event.occurredAt,
-                sequence: receipt.resultSequence,
-              });
-          }
-          const cancelledEffectIds =
-            input.cancelUnsettledEffects === undefined
-              ? []
-              : yield* effectOutbox.cancelUnsettled({
-                  threadId: input.threadId,
-                  ...input.cancelUnsettledEffects,
-                });
+          yield* commandReceipts.upsert(receipt);
           return { receipt, storedEvents, outcomes, committed: true as const, cancelledEffectIds };
         }),
         (result) =>

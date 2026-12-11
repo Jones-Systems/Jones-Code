@@ -64,10 +64,12 @@ import {
 import {
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
+  makeClaudeEnvironment,
   mergeClaudeProcessEnvironment,
   resolveClaudeHomePath,
   resolveClaudeUserHome,
 } from "./ClaudeHome.ts";
+import { makeClaudeAuth } from "../ClaudeAuth.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { makeClaudeMaintenanceResolution } from "./ClaudeMaintenance.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
@@ -147,21 +149,20 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       effectiveConfig.homePath.trim() || processEnv.CLAUDE_CONFIG_DIR?.trim()
         ? configDir
         : undefined,
-    ).pipe(Effect.provideService(HostProcess.HomeDirectory, providerHome));
-    const stamp = withInstanceIdentity({
+    );
+    const stampInstanceIdentity = withInstanceIdentity({
       instanceId,
       driverKind: DRIVER_KIND,
       displayName,
       accentColor,
       continuationGroupKey,
     });
-    const stampIdentity: typeof stamp = (draft) =>
-      stamp({
-        ...draft,
-        supportsRemoteRequestEvaluation: classifyClaudeEvaluatorLaunchArgs(
-          effectiveConfig.launchArgs,
-        ).qualified,
-      });
+    // The vendor install script puts `claude` where the default binary path finds it.
+    const canInstall = ["", "claude"].includes(config.binaryPath.trim());
+    const stampIdentity = (provider: Parameters<typeof stampInstanceIdentity>[0]) => ({
+      ...stampInstanceIdentity(provider),
+      setup: { canAuthenticate: true, canInstall },
+    });
 
     const scopedLimitNames = yield* makeClaudeScopedLimitNames;
     // The SDK's user source is the host's home, not a custom one; same rule as the adapter.
@@ -250,33 +251,40 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
           ),
         ),
       ),
-      readResetCredits: (version: string) =>
-        withProbeServices(ClaudeResetCredits.readClaudeResetCredits(configDir, version)),
-    };
-    const fullProbe = yield* makeClaudeFullCapabilitiesProbe({
-      ...probeIdentity,
-      cacheKey: yield* makeClaudeCapabilitiesCacheKey(effectiveConfig, stateDir, processEnv),
-      probeCapabilities: Effect.suspend(() =>
-        withProbeServices(probeClaudeCapabilities(effectiveConfig, processEnv, stateDir)),
-      ),
-      prepareModelRoutes: modelRoutes.prepareRecord,
-      recordLimitNames: (names) => Ref.set(scopedLimitNames, names),
-    });
-    const checkProvider = Effect.addFinalizer(() => modelRoutes.settle).pipe(
-      Effect.andThen(catalogService.refreshInBackground),
-      Effect.andThen(
-        Effect.all([modelCatalog, authReadiness.prepareProbe]).pipe(
-          Effect.flatMap(([catalog, authProbe]) =>
-            fullProbe.check(authProbe.needsFreshCapabilities, (probe) =>
-              checkClaudeProviderStatus(
-                effectiveConfig,
-                () => probe.capabilities,
-                processEnv,
-                stateDir,
-                catalog,
-                probe.captureLimitNames,
-                probe.resetCredits,
-                authProbe.activeFailure,
+    );
+    // Per-instance capabilities cache: keyed on binary + resolved HOME so
+    // account-specific probes never share auth metadata across instances.
+    // A transient miss may reuse the last account once, but its usage windows keep their age.
+    const lastGoodCapabilities = yield* Ref.make<ClaudeCapabilitiesProbe | undefined>(undefined);
+    const capabilitiesProbeCache = yield* Cache.makeWith(
+      () =>
+        probeClaudeCapabilities(effectiveConfig, processEnv, stateDir).pipe(
+          Effect.zipWith(readOrganizationId, (capabilities, workspaceId) => ({
+            _tag: "fresh" as const,
+            capabilities:
+              workspaceId === undefined ? capabilities : { ...capabilities, workspaceId },
+          })),
+          Effect.tap(({ capabilities }) =>
+            Ref.set(lastGoodCapabilities, capabilities).pipe(
+              Effect.andThen(modelRoutes.record(capabilities.models ?? [])),
+            ),
+          ),
+          Effect.ensuring(modelRoutes.settle),
+          Effect.catch((error) =>
+            Ref.getAndSet(lastGoodCapabilities, undefined).pipe(
+              Effect.flatMap((capabilities) =>
+                capabilities === undefined
+                  ? Effect.fail(error)
+                  : readOrganizationId.pipe(
+                      Effect.flatMap((workspaceId) =>
+                        workspaceId === capabilities.workspaceId
+                          ? Effect.succeed({
+                              _tag: "fallback" as const,
+                              capabilities: withoutUsage(capabilities),
+                            })
+                          : Effect.fail(error),
+                      ),
+                    ),
               ),
             ),
           ),
@@ -325,12 +333,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
             }),
           ),
-          Effect.flatMap((enrichedSnapshot) =>
-            modelCatalog.pipe(
-              Effect.map((catalog) =>
-                scopeClaudeUpgradeMessageToChannel(catalog, enrichedSnapshot),
-              ),
-            ),
+          Effect.zipWith(modelCatalog, (enrichedSnapshot, catalog) =>
+            scopeClaudeUpgradeMessageToChannel(catalog, enrichedSnapshot),
           ),
           Effect.provideService(HttpClient.HttpClient, httpClient),
           Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
@@ -352,6 +356,17 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       Effect.andThen(snapshot.refresh),
       Effect.asVoid,
     );
+
+    const auth = yield* makeClaudeAuth({
+      instanceId,
+      credentialKey: continuationGroupKey,
+      binaryPath: effectiveConfig.binaryPath,
+      environment: yield* makeClaudeEnvironment(effectiveConfig, processEnv),
+      onChanged: Cache.invalidateAll(capabilitiesProbeCache).pipe(
+        Effect.andThen(snapshot.refresh),
+        Effect.ignore,
+      ),
+    });
 
     // Same rules as Codex: serialised on the config directory that holds the
     // login, one request id kept until Claude answers (a cooldown or rate
@@ -493,7 +508,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
         ),
       orchestrationAdapter,
       textGeneration,
+      investigatesCheckout: true,
       consumeResetCredit,
+      auth,
     } satisfies ProviderInstance;
   }),
 };

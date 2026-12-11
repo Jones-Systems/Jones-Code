@@ -47,6 +47,8 @@ export class OpenCodeServerOwner extends Context.Service<
       creationHooks?: OpenCodeCreationPolicy.OpenCodeCreationHooks,
       consumerKind?: "models" | "inventory" | "session" | "other",
     ) => Effect.Effect<A, E | OpenCodeRuntime.OpenCodeRuntimeError, R>;
+    /** Stops a server no one is borrowing now instead of waiting out its idle TTL. */
+    readonly closeIdle: Effect.Effect<void>;
   }
 >()("@t3tools/provider-opencode/server/OpenCodeServerOwner") {}
 
@@ -341,45 +343,19 @@ export const make = Effect.fn("OpenCodeServerOwner.make")(function* (input: {
     ),
   );
 
-  // Shutdown starts no process and waits, within the bound, for its retired processes to settle.
-  // Past the bound, or after a cleanup that failed unconfirmed, it reports that and finishes, but
-  // the retirement stays fenced under the owner's keys, so a replacement cannot start beside it.
-  yield* Effect.addFinalizer(() =>
-    mutex
-      .withPermit(
-        Effect.gen(function* () {
-          state.closed = true;
-          yield* cancelIdleClose();
-          yield* retireActive(undefined);
-        }).pipe(Effect.uninterruptible),
-      )
-      .pipe(
-        Effect.andThen(
-          awaitOwnRetirements.pipe(Effect.timeoutOption(OPENCODE_SERVER_RETIREMENT_TIMEOUT)),
-        ),
-        Effect.flatMap(() => {
-          const retirement = [...ownRetirements].find(RetirementFence.isFencing);
-          return retirement === undefined
-            ? Effect.void
-            : Effect.logWarning(
-                "The retired OpenCode server has not confirmed its exit; its replacement stays fenced until it does.",
-              ).pipe(
-                Effect.annotateLogs(
-                  retirement.server === undefined
-                    ? {}
-                    : { openCodeServerUrl: retirement.server.url },
-                ),
-              );
-        }),
-      ),
+  const closeIdle = mutex.withPermit(
+    Effect.gen(function* () {
+      if (state.borrowers > 0) {
+        return;
+      }
+      yield* cancelIdleClose();
+      yield* closeServer();
+    }),
   );
 
-  const service = OpenCodeServerOwner.of({
-    withServer: Effect.fn("OpenCodeServerOwner.withServer")(function (
-      use,
-      creationHooks,
-      consumerKind = "other",
-    ) {
+  return OpenCodeServerOwner.of({
+    closeIdle,
+    withServer: Effect.fn("OpenCodeServerOwner.withServer")(function (use) {
       return Effect.uninterruptibleMask((restore) =>
         restore(acquireServer(creationHooks)).pipe(
           Effect.flatMap((server) =>

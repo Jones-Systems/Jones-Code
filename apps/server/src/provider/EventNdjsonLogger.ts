@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- log maintenance runs in plain Promises over node:fs handles and Dirents; names hash with sha256
 /** Native and canonical views share write state to avoid races on the same thread file. */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -14,10 +14,12 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Latch from "effect/Latch";
 import * as Path from "effect/Path";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 
 import {
   ATTACHMENT_ID_THREAD_SEGMENT_MAX_CHARS,
@@ -39,8 +41,11 @@ const DEFAULT_BATCH_WINDOW_MS = 1_000;
 const DEFAULT_MAX_TOTAL_BYTES = 512 * MEBIBYTE;
 const DEFAULT_MAX_AGE_MS = 14 * DAY_MS;
 const DEFAULT_RETENTION_CHECK_INTERVAL_MS = 5 * 60 * 1_000;
-const DEFAULT_MAX_BUFFERED_BYTES = MEBIBYTE;
-const DEFAULT_MAX_BUFFERED_RECORDS = 512;
+const FLUSH_THRESHOLD_BYTES = MEBIBYTE;
+const FLUSH_THRESHOLD_RECORDS = 512;
+// Leave room for arrivals while the scheduled flush waits for the writer.
+const MAX_BUFFERED_BYTES = 2 * FLUSH_THRESHOLD_BYTES;
+const MAX_BUFFERED_RECORDS = 2 * FLUSH_THRESHOLD_RECORDS;
 const MAX_RECORD_CHARACTERS = 64 * 1024;
 const MAX_RECORD_FIELDS = 1_024;
 const MAX_RECORD_DEPTH = 16;
@@ -138,12 +143,23 @@ interface ResolvedOptions {
   readonly maxTotalBytes: number;
   readonly maxAgeMs: number;
   readonly retentionCheckIntervalMs: number;
-  readonly maxBufferedBytes: number;
-  readonly maxBufferedRecords: number;
   readonly attribution: ResourceAttribution.ResourceAttribution["Service"] | undefined;
 }
 
 type AsyncFileSink = Effect.Success<ReturnType<typeof makeAsyncRotatingFileSink>>;
+
+interface PendingBatch {
+  readonly records: Array<PendingRecord>;
+  readonly flushRequested: Latch.Latch;
+  bytes: number;
+  dropped: number;
+}
+
+interface WriterState {
+  readonly sinks: Map<string, AsyncFileSink>;
+  readonly writtenSinceRetention: Set<string>;
+  lastRetentionAt: number;
+}
 
 interface AttributionSummary {
   readonly stream: EventNdjsonStream;
@@ -554,12 +570,9 @@ function resolveOptions(
     maxBytes: options.maxBytes ?? DEFAULT_MAX_BYTES,
     maxFiles: options.maxFiles ?? DEFAULT_MAX_FILES,
     batchWindowMs: options.batchWindowMs ?? DEFAULT_BATCH_WINDOW_MS,
-    maxTotalBytes: options.maxTotalBytes ?? DEFAULT_MAX_TOTAL_BYTES,
-    maxAgeMs: options.maxAgeMs ?? DEFAULT_MAX_AGE_MS,
-    retentionCheckIntervalMs:
-      options.retentionCheckIntervalMs ?? DEFAULT_RETENTION_CHECK_INTERVAL_MS,
-    maxBufferedBytes: options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES,
-    maxBufferedRecords: options.maxBufferedRecords ?? DEFAULT_MAX_BUFFERED_RECORDS,
+    maxTotalBytes: DEFAULT_MAX_TOTAL_BYTES,
+    maxAgeMs: DEFAULT_MAX_AGE_MS,
+    retentionCheckIntervalMs: DEFAULT_RETENTION_CHECK_INTERVAL_MS,
     attribution: options.attribution,
   } satisfies ResolvedOptions;
 
@@ -580,6 +593,104 @@ function resolveOptions(
   }
   return Effect.succeed(resolved);
 }
+
+const drainPending = Effect.fnUntraced(function* (input: {
+  readonly directory: string;
+  readonly options: ResolvedOptions;
+  readonly state: WriterState;
+  readonly records: ReadonlyArray<PendingRecord>;
+  readonly filePrefix: string;
+  readonly now: number;
+  readonly makeSink: (
+    filePath: string,
+  ) => Effect.Effect<AsyncFileSink, Effect.Error<ReturnType<typeof makeAsyncRotatingFileSink>>>;
+}): Effect.fn.Return<DrainResult> {
+  const { sinks, writtenSinceRetention: writtenSegments } = input.state;
+  const failures: Array<FileOperationFailure> = [];
+  const attributionByStream = new Map<
+    EventNdjsonStream,
+    { count: number; logicalWriteBytes: number }
+  >();
+  const recordsBySegment = new Map<string, Array<PendingRecord>>();
+
+  for (const record of input.records) {
+    const records = recordsBySegment.get(record.threadSegment) ?? [];
+    records.push(record);
+    recordsBySegment.set(record.threadSegment, records);
+  }
+
+  for (const [threadSegment, records] of recordsBySegment) {
+    const filePath = providerLogPath(input.directory, input.filePrefix, threadSegment);
+    writtenSegments.add(threadSegment);
+    let sink = sinks.get(threadSegment);
+    if (!sink) {
+      const created = yield* input.makeSink(filePath).pipe(Effect.result);
+      if (Result.isFailure(created)) {
+        failures.push({ filePath, cause: created.failure });
+        continue;
+      }
+      sink = created.success;
+      sinks.set(threadSegment, sink);
+    }
+
+    const written = yield* writeBatchedMessages(
+      sink,
+      records,
+      input.options.maxBytes,
+      (writtenRecords) => {
+        for (const record of writtenRecords) {
+          const current = attributionByStream.get(record.stream) ?? {
+            count: 0,
+            logicalWriteBytes: 0,
+          };
+          attributionByStream.set(record.stream, {
+            count: current.count + 1,
+            logicalWriteBytes: current.logicalWriteBytes + record.bytes,
+          });
+        }
+      },
+    ).pipe(Effect.result);
+    if (Result.isFailure(written)) {
+      sinks.delete(threadSegment);
+      failures.push({ filePath, cause: written.failure });
+    }
+  }
+
+  const retentionDue =
+    input.now - input.state.lastRetentionAt >= input.options.retentionCheckIntervalMs;
+  if (retentionDue) {
+    // A sink idle for a whole retention interval reopens from disk on its next
+    // write, so retention may remove its files without leaving a stale size.
+    for (const threadSegment of sinks.keys()) {
+      if (!writtenSegments.has(threadSegment)) sinks.delete(threadSegment);
+    }
+  }
+  const retention = retentionDue
+    ? yield* Effect.promise(() =>
+        enforceRetention({
+          directory: input.directory,
+          maxTotalBytes: input.options.maxTotalBytes,
+          maxAgeMs: input.options.maxAgeMs,
+          activeFilePaths: new Set(
+            Array.from(writtenSegments, (threadSegment) =>
+              providerLogPath(input.directory, input.filePrefix, threadSegment),
+            ),
+          ),
+          filePrefix: input.filePrefix,
+          now: input.now,
+        }),
+      )
+    : { failures: [] };
+
+  if (retentionDue) {
+    writtenSegments.clear();
+    input.state.lastRetentionAt = input.now;
+  }
+  return {
+    attributions: Array.from(attributionByStream, ([stream, value]) => ({ stream, ...value })),
+    failures: [...failures, ...retention.failures],
+  };
+});
 
 const serializeEvent = Effect.fnUntraced(function* (event: unknown) {
   return yield* encodeUnknownJsonString(event).pipe(
@@ -618,30 +729,46 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
       Effect.provideService(Path.Path, path),
     );
 
-  const buffer = new SegmentBuffer(resolved);
-  const sinks = new Map<LogSegment, AsyncFileSink>();
-  const timerScope = yield* Scope.make();
-  const workerScope = yield* Scope.make();
-  const retentionScope = yield* Scope.make();
-  let lastRetentionAt = yield* Clock.currentTimeMillis;
-  let retentionRunning = false;
-
-  // Retention has one I/O owner, separate from all segment workers and admissions.
-  const retain = Effect.fnUntraced(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    yield* Effect.sync(() => {
-      for (const segment of buffer.retireIdle()) sinks.delete(segment);
+  const initializedAt = yield* Clock.currentTimeMillis;
+  const initialRetention = yield* Effect.promise(() =>
+    enforceRetention({
+      directory,
+      maxTotalBytes: resolved.maxTotalBytes,
+      maxAgeMs: resolved.maxAgeMs,
+      activeFilePaths: new Set(),
+      filePrefix,
+      now: initializedAt,
+    }),
+  );
+  for (const failure of initialRetention.failures) {
+    yield* logWarning("provider event log retention failed", {
+      filePath: failure.filePath,
+      errorTag: errorTag(failure.cause),
     });
-    const result = yield* Effect.promise(() =>
-      enforceRetention({
-        directory,
-        maxTotalBytes: resolved.maxTotalBytes,
-        maxAgeMs: resolved.maxAgeMs,
-        reserveRemoval: (candidate) => buffer.reserveRemoval(candidate),
-        filePrefix,
-        now,
-      }),
-    );
+  }
+
+  const writer = yield* Semaphore.make(1);
+  const writerState: WriterState = {
+    sinks: new Map(),
+    writtenSinceRetention: new Set(),
+    lastRetentionAt: initializedAt,
+  };
+  const timerScope = yield* Scope.make();
+  let pending: PendingBatch | undefined;
+  let closed = false;
+
+  const flush = Effect.fnUntraced(function* (records: ReadonlyArray<PendingRecord>) {
+    const startedAt = yield* Clock.currentTimeMillis;
+    const result = yield* drainPending({
+      directory,
+      options: resolved,
+      state: writerState,
+      records,
+      filePrefix,
+      now: startedAt,
+      makeSink,
+    });
+
     for (const failure of result.failures) {
       yield* logWarning("provider event log retention failed", {
         filePath: failure.filePath,
@@ -775,43 +902,64 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
     }
   });
 
-  const scheduleFlush = Effect.fnUntraced(function* () {
-    yield* Effect.forkIn(
-      Effect.sleep(resolved.batchWindowMs).pipe(
-        Effect.andThen(
-          Effect.sync(() => buffer.timerFired()).pipe(
-            Effect.flatMap(startWorkers),
-            Effect.uninterruptible,
-          ),
-        ),
-      ),
-      timerScope,
-      { startImmediately: true, uninterruptible: false },
-    );
-  });
+  // Detach only after acquiring the writer so at most one batch waits behind the active append.
+  const flushPending = writer.withPermit(
+    Effect.gen(function* () {
+      const batch = pending;
+      pending = undefined;
+      yield* flush(batch?.records ?? []);
+      if (batch && batch.dropped > 0) {
+        yield* logWarning("provider event log buffer full", { droppedRecords: batch.dropped });
+      }
+    }),
+  );
 
-  const closeComplete = yield* Deferred.make<void>();
-  let closeStarted = false;
-  const close = Effect.fnUntraced(function* () {
-    const closing = yield* Effect.sync(() => {
-      if (closeStarted) return undefined;
-      closeStarted = true;
-      return buffer.closeAdmission();
+  const enqueue = Effect.fnUntraced(function* (record: PendingRecord) {
+    if (resolved.batchWindowMs === 0) {
+      yield* writer.withPermit(Effect.suspend(() => (closed ? Effect.void : flush([record]))));
+      return;
+    }
+    if (closed) return;
+
+    const scheduleFlush = pending === undefined;
+    const batch = (pending ??= {
+      records: [],
+      bytes: 0,
+      dropped: 0,
+      flushRequested: Latch.makeUnsafe(),
     });
-    if (!closing) return yield* Deferred.await(closeComplete);
-    yield* Effect.gen(function* () {
-      yield* Scope.close(timerScope, Exit.void);
-      yield* startWorkers(closing.workers);
-      yield* Effect.forEach(
-        closing.watermarks,
-        ({ segment, watermark }) => awaitWatermark(segment, watermark),
-        { concurrency: "unbounded", discard: true },
+    if (
+      batch.records.length >= MAX_BUFFERED_RECORDS ||
+      batch.bytes + record.bytes > MAX_BUFFERED_BYTES
+    ) {
+      batch.dropped++;
+      return;
+    }
+    batch.records.push(record);
+    batch.bytes += record.bytes;
+    if (batch.records.length >= FLUSH_THRESHOLD_RECORDS || batch.bytes >= FLUSH_THRESHOLD_BYTES) {
+      yield* batch.flushRequested.open;
+    }
+    if (scheduleFlush) {
+      yield* batch.flushRequested.await.pipe(
+        Effect.timeoutOption(resolved.batchWindowMs),
+        Effect.andThen(flushPending),
+        Effect.forkIn(timerScope, { startImmediately: true }),
       );
-      yield* Scope.close(workerScope, Exit.void);
-      yield* Scope.close(retentionScope, Exit.void);
-      yield* retain();
-    }).pipe(Effect.onExit((exit) => Deferred.done(closeComplete, exit)));
+    }
   }, Effect.uninterruptible);
+
+  const stopAccepting = (drain: Effect.Effect<void>) =>
+    Effect.suspend(() => {
+      closed = true;
+      return drain;
+    });
+  const shutdown = yield* Effect.cached(
+    (resolved.batchWindowMs === 0
+      ? writer.withPermit(stopAccepting(flush([])))
+      : stopAccepting(flushPending)
+    ).pipe(Effect.ensuring(Scope.close(timerScope, Exit.void)), Effect.uninterruptible),
+  );
 
   const loggerViews = new Map<EventNdjsonStream, ProviderEventLoggers.EventNdjsonLogger>();
   const logger = (stream: EventNdjsonStream): ProviderEventLoggers.EventNdjsonLogger => {
@@ -832,24 +980,7 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
       const line = `[${observedAt}] ${resolveStreamLabel(stream)}: ${payload}\n`;
       const bytes = Buffer.byteLength(line);
       const threadSegment = resolveThreadSegment(threadId);
-      const record = { stream, threadSegment, line, bytes } satisfies PendingRecord;
-      const segmentPath = providerLogPath(directory, filePrefix, threadSegment);
-      yield* Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          while (true) {
-            const action = yield* Effect.sync(() => buffer.admit(record, segmentPath));
-            if (action.kind === "closed") return;
-            yield* startWorkers(action.workers);
-            if (action.kind === "wait") {
-              yield* restore(Deferred.await(action.changed));
-              continue;
-            }
-            if (action.schedule) yield* scheduleFlush();
-            if (action.flush) yield* restore(awaitWatermark(action.segment, action.watermark));
-            return;
-          }
-        }),
-      );
+      yield* enqueue({ stream, threadSegment, line, bytes });
     });
 
     const view = {
@@ -861,5 +992,5 @@ export const makeEventNdjsonLogStore = Effect.fnUntraced(function* (
     return view;
   };
 
-  return { filePath, logger, close } satisfies EventNdjsonLogStore;
+  return { filePath, logger, close: () => shutdown } satisfies EventNdjsonLogStore;
 });
