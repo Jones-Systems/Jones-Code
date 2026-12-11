@@ -204,6 +204,7 @@ export default defineConfig({
     ignorePatterns: [
       // Versioned contract manifests pin these schema bytes; whitespace changes break identity.
       "apps/server/src/jones/workspaceRetirement/conformance/v1/cases.json",
+      "apps/server/src/jones/accountRouting/fixtures/routing-vectors/v1.json",
       ".repos/**",
       "infra/task-cache/vendor/**",
       // Macroscope requires one glob per line; Markdown formatting corrupts it.
