@@ -472,6 +472,8 @@ type ToolReplyKind =
   | "success"
   | "rpcRefusal"
   | "toolNotFound"
+  | "invalidParams"
+  | "otherInvalidParams"
   | "isErrorStructured"
   | "isErrorText"
   | "isErrorPlain"
@@ -490,6 +492,8 @@ const EXPECTED: Record<ToolReplyKind, Expected> = {
   success: "success",
   rpcRefusal: "refusal",
   toolNotFound: "refusal",
+  invalidParams: "refusal",
+  otherInvalidParams: "failure",
   isErrorStructured: "refusal",
   isErrorText: "refusal",
   isErrorPlain: "refusal",
@@ -514,6 +518,14 @@ const toolReplyCase = Arbitrary.all({
   redirect: pick([300, 301, 302, 303, 307, 308]),
   otherStatus: pick([201, 202, 204, 400, 405, 409, 418, 422, 429]),
   serverError: pick([500, 502, 503, 504, 520, 599]),
+  // -32602 text that is not Effect's parameter-schema refusal of this call's own tool.
+  otherInvalidParams: pick([
+    "Client input is not supported by this MCP protocol",
+    "Invalid method parameters",
+    "Invalid parameters for tool 'other_tool': Expected string",
+    `Invalid parameters for tool '${callInput.tool}'`,
+    `invalid parameters for tool '${callInput.tool}': Expected string`,
+  ]),
 });
 type ToolReplyCase = typeof toolReplyCase extends Arbitrary.Arbitrary<infer A> ? A : never;
 
@@ -531,6 +543,15 @@ const toolReply = (testCase: ToolReplyCase, id: unknown): Reply => {
       return rpc({ error: { code: -32000, message: "refused", data: failure } });
     case "toolNotFound":
       return rpc({ error: { code: -32602, message: `Tool '${callInput.tool}' not found` } });
+    case "invalidParams":
+      return rpc({
+        error: {
+          code: -32602,
+          message: `Invalid parameters for tool '${callInput.tool}': ${testCase.message}`,
+        },
+      });
+    case "otherInvalidParams":
+      return rpc({ error: { code: -32602, message: testCase.otherInvalidParams } });
     case "isErrorStructured":
       return rpc({ result: { content: [], structuredContent: failure, isError: true } });
     case "isErrorText":
@@ -604,12 +625,18 @@ describe("PeerMcpTransport.call (properties)", () => {
           // A refusal is still an answer: the link works, so it is never recorded as failed.
           assert.isNull(harness.outcomes[0]);
           const code =
-            testCase.kind === "toolNotFound"
+            testCase.kind === "toolNotFound" || testCase.kind === "invalidParams"
               ? "invalid_request"
               : testCase.kind === "isErrorPlain"
                 ? "orchestration_error"
                 : testCase.code;
           assert.strictEqual(failure.code, code);
+          // The schema refusal keeps the peer's own words, which name the rejected arguments.
+          if (testCase.kind === "invalidParams")
+            assert.strictEqual(
+              failure.message,
+              `Invalid parameters for tool '${callInput.tool}': ${testCase.message}`,
+            );
         } else {
           assert.strictEqual(harness.outcomes[0], failure.message);
         }
