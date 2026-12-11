@@ -742,7 +742,21 @@ it.effect(
                 run: { id: RunId.make(`run:${input.messageId}`), status: "running" },
               } as ThreadManagementService.ThreadManagementSendResult),
             ),
-          getThreadRecords: () => Effect.succeed(records as never),
+          // Apply the store's run and message filters: a status-filtered read must not
+          // return the completed run.
+          getThreadRecords: (_threadId, _fields, filter) =>
+            Effect.succeed({
+              ...records,
+              runs: records.runs.filter(
+                (run) =>
+                  (filter?.runStatuses === undefined || filter.runStatuses.includes(run.status)) &&
+                  (filter?.runIds === undefined || filter.runIds.includes(run.id)),
+              ),
+              messages: records.messages.filter(
+                (message) =>
+                  filter?.messageIds === undefined || filter.messageIds.includes(message.id),
+              ),
+            } as never),
           getThreadProjection: () => Effect.succeed(records as never),
           getThreadShell: () =>
             Effect.succeed({
@@ -776,6 +790,9 @@ it.effect(
         yield* Effect.flatten(Ref.get(runDueWork));
 
         expect(yield* Ref.get(sends)).toBe(0);
+        expect((yield* service.list()).tasks[0]?.lastRunError).toBe(
+          "Skipped scheduled wake: the previous occurrence is still awaiting background work.",
+        );
       }).pipe(Effect.provide(ScheduledTaskService.layer.pipe(Layer.provide(layerDependencies))));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

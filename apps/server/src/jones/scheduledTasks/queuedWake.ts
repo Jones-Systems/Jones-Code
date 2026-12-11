@@ -19,11 +19,12 @@ export const readQueuedWake = Effect.fn("JonesScheduledTasks.readQueuedWake")(fu
   freshSession = false,
 ) {
   const management = yield* ThreadManagementService.ThreadManagementService;
-  // Only queued runs matter, so a long-lived task thread never loads its whole run history.
-  const { runs } = yield* management.getThreadRecords(threadId, ["runs"], {
+  // Read queued and awaiting runs by status or id, so a long-lived task thread never loads
+  // its whole run history.
+  const { runs: queuedRuns } = yield* management.getThreadRecords(threadId, ["runs"], {
     runStatuses: ["queued"],
   });
-  const queued = runs.filter((run) => run.status === "queued");
+  const queued = queuedRuns.filter((run) => run.status === "queued");
   const awaitingRunIds = new Set<RunId>();
   if (freshSession) {
     const { providerThreads } = yield* management.getThreadRecords(threadId, ["providerThreads"]);
@@ -35,7 +36,14 @@ export const readQueuedWake = Effect.fn("JonesScheduledTasks.readQueuedWake")(fu
       }
     }
   }
-  const awaiting = runs.filter((run) => awaitingRunIds.has(run.id));
+  // A run awaiting background work has usually ended its turn, so the queued read above
+  // never holds it.
+  const awaiting =
+    awaitingRunIds.size === 0
+      ? []
+      : (yield* management.getThreadRecords(threadId, ["runs"], {
+          runIds: [...awaitingRunIds],
+        })).runs.filter((run) => awaitingRunIds.has(run.id));
   if (queued.length === 0 && awaiting.length === 0) return null;
   const { messages } = yield* management.getThreadRecords(threadId, ["messages"], {
     messageIds: [...new Set([...queued, ...awaiting].map((run) => run.userMessageId))],
