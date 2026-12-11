@@ -1419,10 +1419,8 @@ const lockRetrySchedule = Schedule.spaced(Duration.millis(100));
 const isOutboxError = Schema.is(EffectOutbox.EffectOutboxError);
 const retryWhileLocked = <A, E, R>(settlement: Effect.Effect<A, E, R>) =>
   Effect.interruptible(
-    Effect.retry(settlement, {
-      schedule: lockRetrySchedule,
-      while: (error) => isOutboxError(error) && isLockTimeout(error),
-    }),
+    // oxlint-disable-next-line t3code/no-unbounded-retry -- an unsettled row blocks its thread until restart, so this waits out the lock
+    Effect.retry(settlement, { schedule: lockRetrySchedule, while: isLockTimeout }),
   );
 
 type ClaimFilter = Omit<

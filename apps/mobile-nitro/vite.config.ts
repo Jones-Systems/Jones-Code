@@ -5,9 +5,6 @@ import { defineConfig } from "vite-plus";
 export default defineConfig({
   run: {
     tasks: {
-      // Jones runs every workspace's typecheck through its verified compiler; the installed
-      // effect-tsgo has no `tsrs` subcommand.
-      typecheck: typecheckTask("node ../../scripts/jones/tsrs/typecheck.ts --noEmit"),
       test: {
         command: "vp test run",
         cache: {
