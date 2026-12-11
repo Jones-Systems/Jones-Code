@@ -754,6 +754,11 @@
       "scope": "A default-branch Actions workflow frees space below the included cache cap by evicting least recently used PR archives first. Policy tests cover paginated inventory, exact deletion IDs, shared archive protection, and refusal on incomplete evidence."
     },
     {
+      "id": "jones-empty-test-runs-fail",
+      "tests": ["scripts/jones/ci/no-pass-with-no-tests.node-test.mjs"],
+      "scope": "Desktop and web package test scripts no longer pass when Vitest selects no files, so an empty shard, narrowed project or moved file fails instead of reading as evidence. The contract test scans every pnpm workspace package script and every tracked source outside vendored repositories. Only scripts/check-changed.ts, a changed-file convenience runner labelled non-merge-evidence, may keep the switch, at an exact occurrence count. The web manifest edit re-binds three resolution anchors; their loaders read dependencies, not scripts."
+    },
+    {
       "id": "linked-readonly-inspection",
       "tests": [
         "apps/server/src/mcp/toolkits/pullRequests/handlers.test.ts",
