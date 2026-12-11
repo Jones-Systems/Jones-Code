@@ -2255,6 +2255,7 @@ const layerBase: Layer.Layer<
           if (input.selfSettlementRevalidate !== undefined) yield* input.selfSettlementRevalidate;
           if (input.queuedActionBasis !== undefined) {
             const rejection = yield* QueuedAction.rejectionReason(
+              sql,
               projectionStore,
               runtimeStops,
               input.threadId,
