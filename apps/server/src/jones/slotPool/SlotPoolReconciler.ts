@@ -22,6 +22,10 @@ const make = Effect.gen(function* () {
   const start: SlotPoolReconciler["Service"]["start"] = Effect.fn("SlotPoolReconciler.start")(
     function* () {
       yield* bootWorkerStarted("slot-pool-reconciler");
+      // Take the event cursor before recovery inspects any slot, as the dependency reactor does.
+      // A leaf that settles after its inspection is then replayed rather than lost. Replaying an
+      // outcome recovery already applied changes nothing: the emptied slot no longer names its leaf.
+      const domainEvents = yield* Effect.exit(engine.acquireDomainEvents);
       yield* forkParked(
         Effect.gen(function* () {
           yield* pools
@@ -31,7 +35,8 @@ const make = Effect.gen(function* () {
                 Effect.logWarning("Slot pool initial recovery failed", { cause }),
               ),
             );
-          yield* Stream.runForEach(engine.streamDomainEvents, (event) =>
+          // Recovery runs even if acquisition failed; that failure then ends the stream below.
+          yield* Stream.runForEach(Stream.unwrap(domainEvents), (event) =>
             pools.handleDomainEvent(event).pipe(
               Effect.catchCause((cause) =>
                 Effect.logWarning("Slot pool domain event reaction failed", {
