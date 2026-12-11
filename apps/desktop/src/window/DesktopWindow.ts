@@ -436,7 +436,16 @@ export const make = Effect.gen(function* () {
     Effect.suspend(() => pendingMainReveals.get(window) ?? electronWindow.reveal(window)),
   );
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
-  let remoteRequestHeaderOwner: Electron.BrowserWindow | null = null;
+  const threadMonitors = new Set<ThreadMonitorHost>();
+  const attentionPanels = new Set<AttentionPanelManager>();
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      for (const monitor of threadMonitors) monitor.dispose();
+      threadMonitors.clear();
+      for (const panel of attentionPanels) panel.dispose();
+      attentionPanels.clear();
+    }),
+  );
   // A thread pop-out is an empty window the main renderer draws into, so it shares that page's
   // process and state. One IPC call from the app's top frame buys one window with that name.
   const allowedThreadPopoutNames = new Set<string>();

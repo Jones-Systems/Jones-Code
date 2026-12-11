@@ -2,6 +2,8 @@ import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import "vite-plus/test/config";
 import * as NodeOS from "node:os";
 
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Vite resolves the fixed custody artifact synchronously outside an Effect runtime.
+import * as NodePath from "node:path";
 import type { DesktopBridge } from "@t3tools/contracts";
 import { defaultInclude, defineConfig } from "vite-plus";
 import { Rolldown } from "vite-plus/pack";
@@ -108,6 +110,7 @@ export default defineConfig({
         dependsOn: ["t3#build"],
         cache: false,
       },
+      typecheck: typecheckTask("node ../../scripts/jones/tsrs/typecheck.ts --noEmit"),
     },
   },
   pack: [

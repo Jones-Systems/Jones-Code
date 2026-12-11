@@ -41,6 +41,8 @@ let bridge: DesktopBridge;
 beforeAll(async () => {
   vi.stubGlobal("window", { addEventListener: vi.fn() });
   vi.stubGlobal("document", Object.assign(new EventTarget(), { fullscreenElement: null }));
+  // The build injects the connect config; a test run has no build.
+  vi.stubGlobal("__T3CODE_BUILD_CONNECT_CONFIG__", null);
   await import("../../preload.ts");
   bridge = mocks.expose.mock.calls.find(([name]) => name === "desktopBridge")![1];
 });

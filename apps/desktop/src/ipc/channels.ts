@@ -170,3 +170,9 @@ export const START_FILE_DRAG_CHANNEL = "desktop:start-file-drag";
 export const IS_CUSTOM_FRONTEND_CHANNEL = "desktop:is-custom-frontend";
 export const RESTORE_BUNDLED_FRONTEND_CHANNEL = "desktop:restore-bundled-frontend";
 export const CHOOSE_CUSTOM_FRONTEND_CHANNEL = "desktop:choose-custom-frontend";
+
+export const GET_CONNECTION_CATALOG_SNAPSHOT_CHANNEL = "desktop:get-connection-catalog-snapshot";
+export const LIST_CONNECTION_COMPATIBILITY_HINTS_CHANNEL =
+  "desktop:list-connection-compatibility-hints";
+export const SET_CONNECTION_COMPATIBILITY_HINT_CHANNEL =
+  "desktop:set-connection-compatibility-hint";

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import { DesktopBrowserEvent } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -577,6 +577,13 @@ describe("DesktopBrowserHost", () => {
 
         yield* raw({ id: 1, method: "Target.attachToTarget", params: { targetId: "GUEST" } });
         yield* settle;
+        // Only a frame's commands wait on its next frame, so the child must be a known frame.
+        if (sessionId === "child-frame") {
+          debuggee.emit("Target.attachedToTarget", {
+            sessionId,
+            targetInfo: { targetId: "FRAME", type: "iframe" },
+          });
+        }
         yield* raw({ id: 2, method: "Runtime.evaluate", params: { id: 2 }, sessionId });
         yield* raw({ id: 3, method: "Input.insertText", params: { id: 3 }, sessionId });
         yield* raw({ id: 4, method: "Page.startScreencast", params: { id: 4 }, sessionId });
@@ -1475,9 +1482,8 @@ it.effect.each(["shared-disk", "deny"] as const)(
           ...key,
           message: encodeJson({
             id: 2,
-            method: "Target.setAutoAttach",
-            params: { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
-            sessionId: "t3-preview-page",
+            method: "Runtime.evaluate",
+            params: { id: 2 },
           }),
         }),
       );
@@ -1497,11 +1503,7 @@ it.effect.each(["shared-disk", "deny"] as const)(
       });
       tabs[0]!.settleFocus();
       yield* settle;
-      expect(send).not.toHaveBeenCalledWith("Target.setAutoAttach", {
-        autoAttach: true,
-        waitForDebuggerOnStart: true,
-        flatten: true,
-      });
+      expect(send.mock.calls.map(([method]) => method)).not.toContain("Runtime.evaluate");
       expect(send).toHaveBeenCalledWith("Page.stopScreencast");
       expect(tabs[0]!.focusEmulation).toEqual([true, false]);
       expect(next).toMatchObject({ type: "cdp", ...keys[1] });

@@ -10,11 +10,10 @@ import {
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
+import { SERVER_CHILD_SHUTDOWN_GRACE_MS } from "@t3tools/shared/jones/shutdownBudget";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import { assert, describe, it } from "@effect/vitest";
-import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Net from "@t3tools/shared/Net";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -33,9 +32,9 @@ import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Creating layer owns the compiled custody fixture and its scratch tree.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Creating layer owns the compiled custody fixture and its scratch tree.
 import * as NodeFSP from "node:fs/promises";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Fixture source and output paths are fixed beneath its owned root.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Fixture source and output paths are fixed beneath its owned root.
 import * as NodePath from "node:path";
 // The fixture uses the selected supported test interpreter.
 import * as NodeProcess from "node:process";
@@ -46,6 +45,12 @@ import { build } from "vite-plus/pack";
 import * as IdentityFixture from "../../../../scripts/jones/updates/native-fixture-support.mjs";
 
 import * as DesktopBackendManager from "./DesktopBackendManager.ts";
+import * as DesktopServerExposure from "./DesktopServerExposure.ts";
+import { refreshBackendPort } from "../jones/backendSupervision/backendPort.ts";
+import {
+  AppNapBlocker,
+  type PowerSaveBlockerPort,
+} from "../jones/backendAppNap/backendAppNapGuard.ts";
 import { resolveTailscaleAdvertisedEndpoints } from "./tailscaleEndpointProvider.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
@@ -323,6 +328,7 @@ try {
   FileSystem.layerNoop({exists:()=>Effect.succeed(true)}),
   FixtureLayer.succeed(ChildProcessSpawner.ChildProcessSpawner,ChildProcessSpawner.make(()=>Effect.sync(()=>{warmSpawns++;throw new Error('Unexpected warm spawn');}))),
   FixtureLayer.succeed(HttpClient.HttpClient,HttpClient.make(()=>Effect.never)),
+  FixtureLayer.succeed(NetService.NetService,{}),
   FixtureLayer.succeed(DesktopObservability.DesktopBackendOutputLogFactory,{forInstance:()=>Effect.succeed(log)}),
   FixtureLayer.succeed(DesktopTelemetryPublisher.DesktopTelemetryPublisher,{latest:Effect.succeedNone,changes:Stream.empty,encoded:Stream.empty,handleControlForSource:()=>Effect.void,removeControlSource:()=>Effect.void,publishUpdateReport:()=>Effect.void,updateRequests:Stream.empty,updateCommits:Stream.empty,updateCancellations:Stream.empty}),
   DesktopBrowserHost.layer,DesktopWslEnvironment.layerTest({}));
@@ -1353,7 +1359,7 @@ describe("backend supervision", () => {
         });
         const configResolve = refreshBackendPort(configuredPort, exposure).pipe(
           Effect.provide(
-            Layer.mock(Net.NetService, {
+            Layer.mock(NetService.NetService, {
               canListenOnHost: (port) => Effect.sync(() => port !== 3773 || !portOccupied),
             }),
           ),
