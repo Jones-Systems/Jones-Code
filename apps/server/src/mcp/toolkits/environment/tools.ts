@@ -68,6 +68,9 @@ const Machine = Schema.Struct({
   memoryAvailableGb: Schema.Number,
   memoryTotalGb: Schema.Number,
   diskFreeGb: Schema.NullOr(Schema.Number),
+  /** Jones: absent from older servers. */
+  diskTotalGb: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  diskFreePercent: Schema.optionalKey(Schema.NullOr(Schema.Number)),
 });
 const EnvironmentReadTool = Tool.make("t3_environment_read", {
   ...shared,
