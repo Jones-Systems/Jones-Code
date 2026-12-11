@@ -21,6 +21,8 @@ import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { getRouter } from "../../router";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { environmentShell } from "../../state/shell";
+import { waitForAtomValue } from "../../state/waitForAtomValue";
 import { usePersonalWorkstreams } from "../../state/workstreamsPersonal";
 import {
   ENVIRONMENT_ID,
@@ -224,7 +226,7 @@ async function renderGutter(options: Options = {}) {
       throw error;
     },
   );
-  return {
+  const gutter = {
     router,
     stateAtom,
     async [Symbol.asyncDispose]() {
@@ -235,6 +237,21 @@ async function renderGutter(options: Options = {}) {
       }
     },
   };
+  // The Workstream list is given synchronously, so the pane draws its sidebar at once, but its rows
+  // and chat come from thread shells that arrive over the fake connection. The first test of the
+  // file opens that connection cold, which took over two seconds on a loaded CI runner: longer
+  // than a poll's default second. Each test starts once the environment's threads are live.
+  const live = await waitForAtomValue({
+    registry: appAtomRegistry,
+    atom: environmentShell.statusAtom(ENVIRONMENT_ID),
+    predicate: (status) => status === "live",
+    timeoutMs: 10_000,
+  });
+  if (!live) {
+    await gutter[Symbol.asyncDispose]();
+    throw new Error("The fake environment's thread shells never went live");
+  }
+  return gutter;
 }
 
 const pane = (side: "left" | "right" = "left") =>
