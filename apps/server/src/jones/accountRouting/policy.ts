@@ -86,6 +86,11 @@ export function isReportedUsagePercent(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
+// Unreported usage (NaN, infinite or negative) is unreadable, not headroom: NaN passes every threshold.
+function isReadableWindow(window: AllowanceWindow, now: number): boolean {
+  return hasCurrentReset(window, now) && isReportedUsagePercent(window.usedPercent);
+}
+
 export function blockingReset(resets: ReadonlyArray<number | null>): number | null {
   const dated = resets.filter((reset): reset is number => reset !== null);
   return dated.length > 0 && dated.length === resets.length ? Math.max(...dated) : null;
@@ -116,8 +121,8 @@ export function claudeAllowance(input: {
     !session ||
     !hasOverallWeek ||
     input.hasUnreadableWindows ||
-    !hasCurrentReset(session, now) ||
-    !weekly.every((window) => hasCurrentReset(window, now))
+    !isReadableWindow(session, now) ||
+    !weekly.every((window) => isReadableWindow(window, now))
   ) {
     return { status: "unknown" };
   }
