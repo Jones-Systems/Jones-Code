@@ -24,6 +24,7 @@ import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
 import { withoutWebhookUrlToken } from "../../scheduledTasks/webhookUrlToken.ts";
+import { truncateUtf8 } from "./replica.ts";
 
 const encodeIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const encodeThread = Schema.encodeSync(Schema.fromJsonString(HistoryMirrorThread));
@@ -78,13 +79,6 @@ interface RunRow {
   readonly started_at: string | null;
 }
 
-const truncateUtf8 = (text: string, maxBytes: number) => {
-  if (Buffer.byteLength(text, "utf8") <= maxBytes) return { text, truncated: false };
-  let cut = Buffer.from(text, "utf8").subarray(0, maxBytes).toString("utf8");
-  if (cut.endsWith("�")) cut = cut.slice(0, -1);
-  return { text: cut, truncated: true };
-};
-
 /** Metadata only: id, type, name, MIME type and size. Paths and sources never leave. */
 const attachmentStubs = (raw: unknown): Array<Attachment> => {
   if (!Array.isArray(raw)) return [];
@@ -138,10 +132,22 @@ const exportMessage = (row: MessageRow, position: number): HistoryMirrorItem | n
   };
 };
 
+// A tab, newline or unpaired surrogate makes `id\ttime\n` ambiguous: `a\tb` + `c` and `a` + `b\tc`
+// wrote the same line, and UTF-8 encodes every unpaired surrogate as U+FFFD.
+const AMBIGUOUS = /[\t\n]|\p{Cs}/u;
+
+/**
+ * One line per entry. An entry without those characters keeps the original `id\ttime\n` line, so
+ * digests still match older peers; any other entry is a tab-led line of JSON strings, which a
+ * plain line (a non-empty id first) never starts with. Distinct entry lists never share an input.
+ */
+const inventoryLine = ({ threadId, updatedAt }: HistoryMirrorInventoryEntry) =>
+  threadId.length > 0 && !AMBIGUOUS.test(threadId) && !AMBIGUOUS.test(updatedAt)
+    ? `${threadId}\t${updatedAt}\n`
+    : `\t${JSON.stringify(threadId)}\t${JSON.stringify(updatedAt)}\n`;
+
 export const inventoryDigest = (entries: ReadonlyArray<HistoryMirrorInventoryEntry>) =>
-  NodeCrypto.createHash("sha256")
-    .update(entries.map((entry) => `${entry.threadId}\t${entry.updatedAt}\n`).join(""))
-    .digest("hex");
+  NodeCrypto.createHash("sha256").update(entries.map(inventoryLine).join("")).digest("hex");
 
 /**
  * Reads this environment's thread history for a mirror. Read-only over the upstream projections:

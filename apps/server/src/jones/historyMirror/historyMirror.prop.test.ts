@@ -1,0 +1,1024 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Synthetic replica files and SHA-256 reference digests.
+import * as NodeCrypto from "node:crypto";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { afterAll, describe, expect, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
+import {
+  HISTORY_MIRROR_LIMITS,
+  type HistoryMirrorCursor,
+  type HistoryMirrorInventoryEntry,
+  type HistoryMirrorItem,
+  type HistoryMirrorSyncResponse,
+  HistoryMirrorThread,
+  type HistoryMirrorTicketClaims,
+  THREAD_HISTORY_MIRROR_VERSION,
+} from "@t3tools/contracts/jones/historyMirror";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Arbitrary from "effect/Arbitrary";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+
+import { runMigrations } from "../../persistence/Migrations.ts";
+import { listFromReplica, type MirrorContext } from "./reads.ts";
+import { boundThreadItems, Replica, replicaPath, truncateUtf8 } from "./replica.ts";
+import { inventoryDigest, makeSourceExport } from "./sourceExport.ts";
+import {
+  encodeKey,
+  mirrorKeyName,
+  readerTicketName,
+  signTicket,
+  sourceKeyName,
+  verifyTicket,
+} from "./tickets.ts";
+
+// Fixed seed and small run counts keep these properties deterministic and fast in PR CI. `size`
+// lets generated collections reach their `maxLength` (the default size stops near ten).
+const checks = (runs: number, size = 32) =>
+  ({ arbitrary: { runs, seed: 20261211, size } }) as const;
+
+const integer = (minimum: number, maximum: number) =>
+  Arbitrary.schema(Schema.Int.check(Schema.isBetween({ minimum, maximum })));
+// Shrinks toward the first table entry.
+const pick = <A>(table: ReadonlyArray<A>) =>
+  Arbitrary.map(integer(0, table.length - 1), (index) => table[index]!);
+const boolean = pick([false, true]);
+const stringOf = (
+  pool: ReadonlyArray<string>,
+  options: { readonly minLength?: number; readonly maxLength: number },
+) => Arbitrary.map(Arbitrary.array(pick(pool), options), (parts) => parts.join(""));
+
+const START = Date.parse("2026-03-01T00:00:00.000Z");
+const iso = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
+/** The same instant at whole-second precision, as a writer without milliseconds would store it. */
+const isoSeconds = (millis: number) => iso(millis).replace(/\.\d{3}Z$/, "Z");
+/** SQLite's BINARY collation: UTF-8 bytes, not JavaScript's UTF-16 code units. */
+const byteOrder = (left: string, right: string) =>
+  Buffer.compare(Buffer.from(left, "utf8"), Buffer.from(right, "utf8"));
+const sign = (value: number) => (value > 0 ? 1 : value < 0 ? -1 : 0);
+const uniqueBy = <A>(values: ReadonlyArray<A>, key: (value: A) => string) => [
+  ...new Map(values.map((value) => [key(value), value])).values(),
+];
+
+const PROJECTS = ["p1", "p2", "p3"] as const;
+const encodeThread = Schema.encodeSync(Schema.fromJsonString(HistoryMirrorThread));
+const json = (value: unknown) => JSON.stringify(value);
+
+const directories: Array<string> = [];
+const stateDir = () => {
+  const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-mirror-prop-"));
+  directories.push(directory);
+  return directory;
+};
+afterAll(() => {
+  for (const directory of directories.splice(0))
+    NodeFS.rmSync(directory, { recursive: true, force: true });
+});
+
+interface SourceThread {
+  readonly id: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly updatedAt: string;
+  readonly deletedAt: string | null;
+  readonly sideChat: boolean;
+}
+
+const resetSource = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`DELETE FROM orchestration_v2_projection_messages`;
+  yield* sql`DELETE FROM orchestration_v2_projection_turn_items`;
+  yield* sql`DELETE FROM orchestration_v2_projection_runs`;
+  yield* sql`DELETE FROM orchestration_v2_projection_threads`;
+  yield* sql`DELETE FROM projection_projects`;
+  for (const projectId of PROJECTS)
+    yield* sql`INSERT INTO projection_projects
+      (project_id, title, workspace_root, scripts_json, created_at, updated_at)
+      VALUES (${projectId}, ${`Project ${projectId}`}, ${`/synthetic/${projectId}`}, '[]',
+        ${iso(START)}, ${iso(START)})`;
+});
+
+const insertThread = (thread: SourceThread) =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`INSERT INTO orchestration_v2_projection_threads
+      (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+       created_at, updated_at, archived_at, deleted_at, payload_json)
+      VALUES (${thread.id}, ${thread.projectId}, ${thread.title}, 'codex', 'full-access', 'default',
+        ${iso(START)}, ${thread.updatedAt}, NULL, ${thread.deletedAt},
+        ${json({
+          createdBy: "user",
+          creationSource: "web",
+          modelSelection: { model: "synthetic" },
+          ...(thread.sideChat ? { lineage: { sideChat: true } } : {}),
+        })})`,
+  );
+
+const isExportable = (thread: SourceThread, excluded: ReadonlyArray<string>) =>
+  thread.deletedAt === null &&
+  !thread.sideChat &&
+  !excluded.includes("*") &&
+  !excluded.includes(thread.projectId);
+
+type SourceExport = ReturnType<typeof makeSourceExport>;
+type ExportPage = Effect.Success<ReturnType<SourceExport["page"]>>;
+type InventoryPage = Effect.Success<ReturnType<SourceExport["inventory"]>>;
+
+/** Follows `nextCursor` until `hasMore` is false; fails rather than spinning on a stalled cursor. */
+const drainPages = (input: {
+  readonly excludedProjectIds: ReadonlyArray<string>;
+  readonly since: string | null;
+  readonly limit: number;
+  readonly maxPages: number;
+}) =>
+  Effect.gen(function* () {
+    const exporter = makeSourceExport(yield* SqlClient.SqlClient);
+    const pages: Array<ReadonlyArray<HistoryMirrorThread>> = [];
+    let cursor: HistoryMirrorCursor | null = null;
+    while (true) {
+      const page: ExportPage = yield* exporter.page({
+        excludedProjectIds: input.excludedProjectIds,
+        cursor,
+        since: input.since,
+        limit: input.limit,
+      });
+      pages.push(page.threads);
+      if (!page.hasMore) return pages;
+      // Progress: a page that says there is more must have advanced the cursor.
+      expect(page.threads.length).toBeGreaterThan(0);
+      expect(page.nextCursor).not.toEqual(cursor);
+      cursor = page.nextCursor;
+      if (pages.length > input.maxPages) throw new Error("keyset paging did not terminate");
+    }
+  });
+
+const threadIdChars = ["a", "b", "Z", "0", "-", "_", "é", "😀", "￿"];
+const sourceThreads = Arbitrary.map(
+  Arbitrary.array(
+    Arbitrary.all({
+      id: stringOf(threadIdChars, { minLength: 1, maxLength: 3 }),
+      projectId: pick(PROJECTS),
+      // Few distinct instants, so many threads tie on `updated_at`.
+      at: pick([0, 0, 1, 999, 1_000, 2_000, 2_001]),
+      seconds: pick([false, false, true]),
+      deleted: pick([false, false, false, true]),
+      sideChat: pick([false, false, false, true]),
+    }),
+    { maxLength: 14 },
+  ),
+  (rows): ReadonlyArray<SourceThread> =>
+    uniqueBy(rows, (row) => row.id).map((row) => ({
+      id: row.id,
+      projectId: row.projectId,
+      title: `Thread ${row.id}`,
+      updatedAt: (row.seconds ? isoSeconds : iso)(START + row.at),
+      deletedAt: row.deleted ? iso(START + row.at) : null,
+      sideChat: row.sideChat,
+    })),
+);
+const exclusions = Arbitrary.map(
+  Arbitrary.array(pick(["p1", "p2", "p3", "*"]), { maxLength: 2 }),
+  (values) => [...new Set(values)],
+);
+
+/** The source: an in-memory, fully migrated statev2 database shared by a describe block. */
+const SourceDb = Layer.effectDiscard(runMigrations()).pipe(
+  Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })),
+);
+
+const sourceEnvironmentId = EnvironmentId.make("synthetic-source");
+const mirrorKey = encodeKey(new Uint8Array(32).fill(7));
+
+const mirrorThread = (input: {
+  readonly id: string;
+  readonly projectId: string;
+  readonly updatedAt: string;
+  readonly settled?: boolean;
+  readonly subagent?: boolean;
+}): HistoryMirrorThread => ({
+  threadId: ThreadId.make(input.id),
+  projectId: ProjectId.make(input.projectId),
+  title: `Thread ${input.id}`,
+  createdBy: "user",
+  creationSource: "web",
+  providerInstanceId: "codex",
+  model: "synthetic",
+  runtimeMode: "full-access",
+  interactionMode: "default",
+  parentThreadId: input.subagent === true ? ThreadId.make("parent") : null,
+  relationshipToParent: input.subagent === true ? "subagent" : null,
+  archivedAt: null,
+  settledAt: input.settled === true ? input.updatedAt : null,
+  snoozedUntil: null,
+  createdAt: iso(START),
+  updatedAt: input.updatedAt,
+  runCount: 0,
+  itemCount: 0,
+  runs: [],
+  items: [],
+  truncatedOlder: false,
+});
+
+const syncResponse = (
+  overrides: Partial<HistoryMirrorSyncResponse> = {},
+): HistoryMirrorSyncResponse => ({
+  version: THREAD_HISTORY_MIRROR_VERSION,
+  sourceEnvironmentId,
+  sourceEpoch: "epoch-1",
+  grantRevision: 1,
+  excludedProjectIds: [],
+  offlineRetentionDays: 7,
+  generatedAt: iso(START),
+  projects: PROJECTS.map((projectId) => ({
+    projectId: ProjectId.make(projectId),
+    title: projectId,
+  })),
+  threads: [],
+  deletedThreadIds: [],
+  nextCursor: null,
+  hasMore: false,
+  readerPolicies: [],
+  mirrorKey,
+  ...overrides,
+});
+
+const mirrorContext = (excluded: ReadonlyArray<string>): MirrorContext => ({
+  sourceEnvironmentId,
+  mirrorEnvironmentId: EnvironmentId.make("synthetic-mirror"),
+  syncedAt: iso(START),
+  leaseExpiresAt: null,
+  pollIntervalSeconds: 240,
+  subscriptionState: "active",
+  partial: false,
+  excluded,
+  extraExclusions: false,
+  nowMs: START,
+});
+
+/** A fresh replica; the caller destroys it. */
+const freshReplica = (directory: string) => Replica.open(directory, sourceEnvironmentId).replica;
+
+const replicas: Array<Replica> = [];
+afterAll(() => {
+  for (const replica of replicas.splice(0)) replica.destroy();
+});
+/** One replica per test, emptied before each property run: opening a file per run is slow. */
+const emptiedReplica = () => {
+  let replica: Replica | undefined;
+  return () => {
+    if (replica === undefined) replicas.push((replica = freshReplica(stateDir())));
+    replica.deleteThreads([...replica.inventory().keys()]);
+    return replica;
+  };
+};
+
+it.layer(SourceDb)("history mirror source export properties", (it) => {
+  it.effect.prop(
+    "keyset paging yields every exportable thread exactly once in (updated_at, thread_id) order",
+    { threads: sourceThreads, excluded: exclusions, limit: integer(1, 6) },
+    ({ threads, excluded, limit }) =>
+      Effect.gen(function* () {
+        yield* resetSource;
+        for (const thread of threads) yield* insertThread(thread);
+        const pages = yield* drainPages({
+          excludedProjectIds: excluded,
+          since: null,
+          limit,
+          maxPages: threads.length + 1,
+        });
+        const seen = pages.flat().map((thread) => thread.threadId as string);
+        const expected = threads
+          .filter((thread) => isExportable(thread, excluded))
+          .toSorted(
+            (left, right) =>
+              byteOrder(left.updatedAt, right.updatedAt) || byteOrder(left.id, right.id),
+          )
+          .map((thread) => thread.id);
+        expect(seen).toEqual(expected);
+        for (const page of pages.slice(0, -1)) expect(page.length).toBe(limit);
+      }),
+    checks(120),
+  );
+
+  it.effect.prop(
+    "a page always admits its first thread, so threads over the page byte budget never stall paging",
+    {
+      sizes: Arbitrary.array(pick([16, 3 * 1024 * 1024, 5 * 1024 * 1024, 9 * 1024 * 1024]), {
+        minLength: 1,
+        maxLength: 3,
+      }),
+    },
+    ({ sizes }) =>
+      Effect.gen(function* () {
+        yield* resetSource;
+        for (const [index, size] of sizes.entries())
+          yield* insertThread({
+            id: `big-${index}`,
+            projectId: "p1",
+            title: "t".repeat(size),
+            updatedAt: iso(START + index),
+            deletedAt: null,
+            sideChat: false,
+          });
+        const pages = yield* drainPages({
+          excludedProjectIds: [],
+          since: null,
+          limit: HISTORY_MIRROR_LIMITS.threadsPerPage,
+          maxPages: sizes.length + 1,
+        });
+        expect(pages.flat().map((thread) => thread.threadId)).toEqual(
+          sizes.map((_, index) => `big-${index}`),
+        );
+        for (const page of pages) {
+          const bytes = page.map((thread) => Buffer.byteLength(encodeThread(thread), "utf8"));
+          // Past the 8 MiB budget only when the first thread alone is.
+          if (page.length > 1)
+            expect(bytes.reduce((sum, size) => sum + size, 0)).toBeLessThanOrEqual(8 * 1024 * 1024);
+        }
+      }),
+    checks(4),
+  );
+
+  it.effect.prop(
+    "a delta from `since` never drops an update at or after `since`, at either timestamp precision",
+    {
+      threads: sourceThreads,
+      since: pick([0, 1, 999, 1_000, 1_500, 2_000, 3_001, 4_000]),
+      limit: integer(1, 6),
+    },
+    ({ threads, since, limit }) =>
+      Effect.gen(function* () {
+        yield* resetSource;
+        for (const thread of threads) yield* insertThread(thread);
+        const pages = yield* drainPages({
+          excludedProjectIds: [],
+          since: iso(START + since),
+          limit,
+          maxPages: threads.length + 1,
+        });
+        const seen = new Set(pages.flat().map((thread) => thread.threadId as string));
+        // Over-inclusion is harmless; the delta must hold everything since the 2 s overlap.
+        for (const thread of threads)
+          if (isExportable(thread, []) && Date.parse(thread.updatedAt) >= START + since - 2_000)
+            expect(seen.has(thread.id)).toBe(true);
+      }),
+    checks(120),
+  );
+
+  // Model-based convergence: interleave writes and single-page mirror bursts, then settle.
+
+  type Op =
+    | { readonly kind: "create"; readonly projectId: string; readonly sideChat: boolean }
+    | { readonly kind: "update" | "delete"; readonly target: number }
+    | { readonly kind: "exclude" | "include"; readonly projectId: string }
+    | { readonly kind: "fetch" };
+  const op = Arbitrary.flatMap(integer(0, 9), (choice): Arbitrary.Arbitrary<Op> => {
+    if (choice <= 1)
+      return Arbitrary.map(
+        Arbitrary.all({ projectId: pick(PROJECTS), sideChat: pick([false, false, false, true]) }),
+        (value) => ({ kind: "create", ...value }),
+      );
+    if (choice <= 3) return Arbitrary.map(integer(0, 40), (target) => ({ kind: "update", target }));
+    if (choice === 4)
+      return Arbitrary.map(integer(0, 40), (target) => ({ kind: "delete", target }));
+    if (choice === 5)
+      return Arbitrary.map(pick(["p1", "p2", "*"]), (projectId) => ({
+        kind: "exclude",
+        projectId,
+      }));
+    if (choice === 6)
+      return Arbitrary.map(pick(["p1", "p2", "*"]), (projectId) => ({
+        kind: "include",
+        projectId,
+      }));
+    return Arbitrary.Constant({ kind: "fetch" });
+  });
+
+  const convergenceReplica = emptiedReplica();
+  it.effect.prop(
+    "after writes stop, finishing the round plus one delta pass leaves the replica equal to the exportable source",
+    {
+      ops: Arbitrary.array(
+        Arbitrary.all({ op, advance: pick([0, 0, 1, 999, 1_999, 2_000, 2_001, 5_000]) }),
+        { maxLength: 30 },
+      ),
+      pageLimit: integer(1, 4),
+    },
+    ({ ops, pageLimit }) =>
+      Effect.gen(function* () {
+        yield* resetSource;
+        const sql = yield* SqlClient.SqlClient;
+        const exporter = makeSourceExport(sql);
+        const replica = convergenceReplica();
+        // Source model.
+        let clock = START;
+        let revision = 1;
+        let created = 0;
+        const excluded = new Set<string>();
+        const source = new Map<string, SourceThread>();
+
+        // The source's sync and inventory routes (http.ts), minus authentication.
+        const serveSync = (request: {
+          readonly mode: "snapshot" | "delta";
+          readonly cursor: HistoryMirrorCursor | null;
+          readonly since: string | null;
+          readonly threadIds?: ReadonlyArray<string>;
+        }) =>
+          Effect.gen(function* () {
+            const generatedAt = iso(clock);
+            const since = request.mode === "delta" ? request.since : null;
+            const page = yield* exporter.page({
+              excludedProjectIds: [...excluded],
+              cursor: request.cursor,
+              since,
+              threadIds: request.threadIds,
+              limit: pageLimit,
+            });
+            const deletedThreadIds =
+              request.threadIds === undefined && request.cursor === null
+                ? yield* exporter.tombstones(since)
+                : [];
+            return syncResponse({
+              grantRevision: revision,
+              excludedProjectIds: [...excluded].map((value) => ProjectId.make(value)),
+              generatedAt,
+              projects: page.projects,
+              threads: page.threads,
+              deletedThreadIds,
+              nextCursor: page.nextCursor,
+              hasMore: page.hasMore,
+            });
+          });
+
+        // Mirror model: HistoryMirror's pull loop with one page per burst.
+        type CursorState = {
+          readonly mode: "snapshot" | "delta";
+          readonly cursor: HistoryMirrorCursor | null;
+          readonly since: string | null;
+          readonly roundStartedAt: string | null;
+        };
+        const initial: CursorState = {
+          mode: "snapshot",
+          cursor: null,
+          since: null,
+          roundStartedAt: null,
+        };
+        let state = initial;
+        let synced = false;
+        let grantRevision = 0;
+
+        const reconcile = Effect.gen(function* () {
+          const remote = new Map<string, string>();
+          let after: string | null = null;
+          while (true) {
+            const inventory: InventoryPage = yield* exporter.inventory({
+              excludedProjectIds: [...excluded],
+              after,
+              limit: HISTORY_MIRROR_LIMITS.inventoryPerPage,
+            });
+            expect(inventoryDigest(inventory.entries)).toBe(inventory.digest);
+            for (const entry of inventory.entries) remote.set(entry.threadId, entry.updatedAt);
+            if (!inventory.hasMore) break;
+            after = inventory.nextAfter;
+          }
+          const local = replica.inventory();
+          replica.deleteThreads([...local.keys()].filter((threadId) => !remote.has(threadId)));
+          const differ = [...remote].flatMap(([threadId, updatedAt]) =>
+            local.get(threadId) === updatedAt ? [] : [threadId],
+          );
+          for (let index = 0; index < differ.length; index += 50)
+            replica.applyPage(
+              yield* serveSync({
+                mode: "delta",
+                cursor: null,
+                since: null,
+                threadIds: differ.slice(index, index + 50),
+              }),
+              iso(clock),
+            );
+        });
+
+        /** One burst of one page; true when that page ended a round. */
+        const burst = Effect.gen(function* () {
+          const hadCursor = synced;
+          let needInventory = false;
+          let page: HistoryMirrorSyncResponse;
+          while (true) {
+            page = yield* serveSync({
+              mode: state.mode,
+              cursor: state.cursor,
+              since: state.mode === "delta" ? state.since : null,
+            });
+            if (hadCursor && page.grantRevision !== grantRevision) {
+              // A changed grant: rescan everything, then reconcile deletions.
+              needInventory = true;
+              grantRevision = page.grantRevision;
+              if (state.mode !== "snapshot" || state.cursor !== null) {
+                state = initial;
+                replica.applyPage({ ...page, threads: [], deletedThreadIds: [] }, iso(clock));
+                continue;
+              }
+            }
+            break;
+          }
+          grantRevision = page.grantRevision;
+          replica.applyPage(page, iso(clock));
+          synced = true;
+          const roundStartedAt = state.roundStartedAt ?? page.generatedAt;
+          state = page.hasMore
+            ? { ...state, cursor: page.nextCursor, roundStartedAt }
+            : { mode: "delta", cursor: null, since: roundStartedAt, roundStartedAt: null };
+          if (needInventory) yield* reconcile;
+          return !page.hasMore;
+        });
+
+        const live = () => [...source.values()].filter((thread) => thread.deletedAt === null);
+        for (const { op: step, advance } of ops) {
+          clock += advance;
+          const now = iso(clock);
+          switch (step.kind) {
+            case "create": {
+              const thread: SourceThread = {
+                id: `th-${String(created++).padStart(3, "0")}`,
+                projectId: step.projectId,
+                title: `created at ${now}`,
+                updatedAt: now,
+                deletedAt: null,
+                sideChat: step.sideChat,
+              };
+              source.set(thread.id, thread);
+              yield* insertThread(thread);
+              break;
+            }
+            case "update":
+            case "delete": {
+              const candidates = live();
+              const target = candidates[step.target % Math.max(1, candidates.length)];
+              if (target === undefined) break;
+              const next: SourceThread =
+                step.kind === "update"
+                  ? { ...target, title: `updated at ${now}`, updatedAt: now }
+                  : { ...target, updatedAt: now, deletedAt: now };
+              source.set(target.id, next);
+              yield* sql`UPDATE orchestration_v2_projection_threads
+                  SET title = ${next.title}, updated_at = ${next.updatedAt},
+                    deleted_at = ${next.deletedAt}
+                  WHERE thread_id = ${target.id}`;
+              break;
+            }
+            case "exclude":
+            case "include": {
+              const before = excluded.size;
+              if (step.kind === "exclude") excluded.add(step.projectId);
+              else excluded.delete(step.projectId);
+              if (excluded.size !== before) revision++;
+              break;
+            }
+            case "fetch":
+              yield* burst;
+              break;
+          }
+        }
+
+        // Writes have stopped: finish any round in progress, then run one delta round.
+        let bursts = 0;
+        const finishRound = Effect.gen(function* () {
+          while (!(yield* burst))
+            if (++bursts > source.size + 50) throw new Error("the mirror round did not finish");
+        });
+        if (state.cursor !== null) yield* finishRound;
+        yield* finishRound;
+
+        const expected = new Map(
+          [...source.values()]
+            .filter((thread) => isExportable(thread, [...excluded]))
+            .map((thread) => [thread.id, thread.updatedAt]),
+        );
+        expect(replica.inventory()).toEqual(expected);
+        for (const threadId of expected.keys())
+          expect(replica.thread(threadId, [])?.title).toBe(source.get(threadId)!.title);
+      }),
+    checks(150),
+  );
+});
+
+describe("history mirror timestamp order", () => {
+  const LAST_FOUR_DIGIT_YEAR = Date.parse("9999-12-31T23:59:59.999Z");
+
+  it.prop(
+    "formatted timestamps sort as text exactly as they sort in time",
+    { left: integer(0, LAST_FOUR_DIGIT_YEAR), right: integer(0, LAST_FOUR_DIGIT_YEAR) },
+    ({ left, right }) => {
+      expect(iso(left)).toHaveLength(24);
+      expect(sign(byteOrder(iso(left), iso(right)))).toBe(sign(left - right));
+    },
+    checks(500),
+  );
+
+  it.prop(
+    "a whole-second timestamp never sorts before a millisecond `since` it is not earlier than",
+    { row: integer(START, START + 10_000), since: integer(START, START + 10_000) },
+    ({ row, since }) => {
+      // Mixed precision does break text order (see below), but only toward over-inclusion: the
+      // source always renders `since` with milliseconds, and `Z` sorts after `.`.
+      if (row >= since) expect(byteOrder(isoSeconds(row), iso(since))).toBeGreaterThan(0);
+    },
+    checks(500),
+  );
+
+  it("mixed precision disagrees with time order only by sorting a whole second later", () => {
+    expect(byteOrder("2026-03-01T00:00:00Z", "2026-03-01T00:00:00.500Z")).toBeGreaterThan(0);
+    expect(Date.parse("2026-03-01T00:00:00Z")).toBeLessThan(Date.parse("2026-03-01T00:00:00.500Z"));
+  });
+});
+
+describe("history mirror inventory digest", () => {
+  const legacyDigest = (entries: ReadonlyArray<HistoryMirrorInventoryEntry>) =>
+    NodeCrypto.createHash("sha256")
+      .update(entries.map((entry) => `${entry.threadId}\t${entry.updatedAt}\n`).join(""))
+      .digest("hex");
+  const entry = (threadId: string, updatedAt: string): HistoryMirrorInventoryEntry => ({
+    threadId: threadId as ThreadId,
+    updatedAt,
+  });
+  const isThreadId = Schema.is(ThreadId);
+
+  // Trimmed, non-blank ids (as ThreadId requires) with tabs and newlines inside.
+  const awkwardEntries = Arbitrary.array(
+    Arbitrary.map(
+      Arbitrary.all({
+        head: pick(["a", "b", "é"]),
+        middle: stringOf(["a", "b", "\t", "\n", "\uD800"], { maxLength: 3 }),
+        updatedAt: stringOf(["a", "b", "\t", "\n", "1"], { maxLength: 4 }),
+      }),
+      ({ head, middle, updatedAt }) => entry(`${head}${middle}${head}`, updatedAt),
+    ),
+    { minLength: 1, maxLength: 3 },
+  );
+
+  /** Other entry lists that the old `id\ttime\n` text could not tell apart from `entries`. */
+  const resplits = (entries: ReadonlyArray<HistoryMirrorInventoryEntry>) => {
+    const lines = entries
+      .map((value) => `${value.threadId}\t${value.updatedAt}\n`)
+      .join("")
+      .split("\n")
+      .slice(0, -1);
+    if (lines.some((line) => !line.includes("\t"))) return [];
+    return [(line: string) => line.indexOf("\t"), (line: string) => line.lastIndexOf("\t")]
+      .map((at) => lines.map((line) => entry(line.slice(0, at(line)), line.slice(at(line) + 1))))
+      .filter((other) => other.every((value) => isThreadId(value.threadId)));
+  };
+
+  it.prop(
+    "distinct entry lists never share a digest, even when ids or times hold tabs and newlines",
+    { entries: awkwardEntries },
+    ({ entries }) => {
+      for (const other of resplits(entries))
+        if (json(other) !== json(entries))
+          expect(inventoryDigest(other)).not.toBe(inventoryDigest(entries));
+    },
+    checks(300),
+  );
+
+  it.prop(
+    "ordinary ids and timestamps keep the original digest, so older peers still match",
+    {
+      entries: Arbitrary.array(
+        Arbitrary.all({
+          threadId: stringOf(["a", "Z", "0", "-", "_", ":", "é", "😀"], {
+            minLength: 1,
+            maxLength: 8,
+          }),
+          at: integer(0, 10_000_000),
+        }),
+        { maxLength: 6 },
+      ),
+    },
+    ({ entries }) => {
+      const values = entries.map((value) => entry(value.threadId, iso(START + value.at)));
+      expect(inventoryDigest(values)).toBe(legacyDigest(values));
+    },
+    checks(200),
+  );
+
+  it("regression: a tab moved between id and time changes the digest", () => {
+    expect(legacyDigest([entry("a\tb", "c")])).toBe(legacyDigest([entry("a", "b\tc")]));
+    expect(inventoryDigest([entry("a\tb", "c")])).not.toBe(inventoryDigest([entry("a", "b\tc")]));
+    expect(inventoryDigest([entry("a", "x\nb\ty")])).not.toBe(
+      inventoryDigest([entry("a", "x"), entry("b", "y")]),
+    );
+    expect(inventoryDigest([entry("a\uD800", "t")])).not.toBe(inventoryDigest([entry("a�", "t")]));
+  });
+});
+
+describe("history mirror replica list paging", () => {
+  const listReplica = emptiedReplica();
+
+  it.prop(
+    "following list cursors visits every visible thread exactly once, newest first",
+    {
+      rows: Arbitrary.array(
+        Arbitrary.all({
+          id: stringOf(["a", "b", "Z", "0", "é", "😀"], { minLength: 1, maxLength: 3 }),
+          projectId: pick(PROJECTS),
+          at: pick([0, 0, 1, 1_000, 2_000]),
+          settled: boolean,
+          subagent: pick([false, false, true]),
+        }),
+        { maxLength: 14 },
+      ),
+      excluded: exclusions,
+      limit: integer(1, 7),
+      settled: pick([undefined, false, true]),
+      includeSubagents: pick([undefined, false, true]),
+    },
+    ({ rows, excluded, limit, settled, includeSubagents }) => {
+      const threads = uniqueBy(rows, (row) => row.id).map((row) =>
+        mirrorThread({ ...row, updatedAt: iso(START + row.at) }),
+      );
+      const replica = listReplica();
+      replica.applyPage(syncResponse({ threads }), iso(START));
+      const query = {
+        limit,
+        ...(settled === undefined ? {} : { settled }),
+        ...(includeSubagents === undefined ? {} : { includeSubagents }),
+      };
+      const seen: Array<string> = [];
+      let cursor: number | undefined;
+      let total = -1;
+      for (let calls = 0; ; calls++) {
+        if (calls > threads.length + 1) throw new Error("list paging did not terminate");
+        const result = listFromReplica(replica, mirrorContext(excluded), {
+          ...query,
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+        seen.push(...result.threads.map((thread) => thread.threadId as string));
+        total = result.total;
+        if (result.nextCursor === null) break;
+        expect(result.nextCursor).toBeGreaterThan(cursor ?? 0);
+        cursor = result.nextCursor;
+      }
+      const expected = threads
+        .filter(
+          (thread) =>
+            !excluded.includes("*") &&
+            !excluded.includes(thread.projectId) &&
+            (settled === undefined || (thread.settledAt !== null) === settled) &&
+            (includeSubagents === true || thread.relationshipToParent !== "subagent"),
+        )
+        .toSorted(
+          (left, right) =>
+            byteOrder(right.updatedAt, left.updatedAt) || byteOrder(right.threadId, left.threadId),
+        )
+        .map((thread) => thread.threadId as string);
+      expect(seen).toEqual(expected);
+      expect(total).toBe(expected.length);
+    },
+    checks(120),
+  );
+
+  it("regression: a zero limit still advances the cursor instead of repeating it", () => {
+    const replica = freshReplica(stateDir());
+    try {
+      replica.applyPage(
+        syncResponse({
+          threads: ["t1", "t2", "t3"].map((id, index) =>
+            mirrorThread({ id, projectId: "p1", updatedAt: iso(START + index) }),
+          ),
+        }),
+        iso(START),
+      );
+      const seen: Array<string> = [];
+      let cursor: number | undefined;
+      for (let calls = 0; calls < 5; calls++) {
+        const result = listFromReplica(replica, mirrorContext([]), {
+          limit: 0,
+          ...(cursor === undefined ? {} : { cursor }),
+        });
+        seen.push(...result.threads.map((thread) => thread.threadId as string));
+        if (result.nextCursor === null) break;
+        expect(result.nextCursor).not.toBe(cursor ?? 0);
+        cursor = result.nextCursor;
+      }
+      expect(seen).toEqual(["t3", "t2", "t1"]);
+    } finally {
+      replica.destroy();
+    }
+  });
+});
+
+describe("history mirror text bounds", () => {
+  const textChars = ["a", "é", "€", "😀", "�", "\u0000"];
+  /** The longest prefix, by whole code points, within `maxBytes` of UTF-8. */
+  const longestPrefix = (text: string, maxBytes: number) => {
+    let prefix = "";
+    let used = 0;
+    for (const char of text) {
+      const bytes = Buffer.byteLength(char, "utf8");
+      if (used + bytes > maxBytes) break;
+      prefix += char;
+      used += bytes;
+    }
+    return prefix;
+  };
+
+  it.prop(
+    "truncateUtf8 returns the longest whole-character prefix within the byte limit",
+    { text: stringOf(textChars, { maxLength: 40 }), maxBytes: integer(0, 60) },
+    ({ text, maxBytes }) => {
+      const result = truncateUtf8(text, maxBytes);
+      if (Buffer.byteLength(text, "utf8") <= maxBytes)
+        expect(result).toEqual({ text, truncated: false });
+      else {
+        expect(result).toEqual({ text: longestPrefix(text, maxBytes), truncated: true });
+        expect(Buffer.byteLength(result.text, "utf8")).toBeLessThanOrEqual(maxBytes);
+      }
+    },
+    checks(500),
+  );
+
+  it("regression: a real U+FFFD at the cut survives truncation", () => {
+    expect(truncateUtf8("ab�c", 5)).toEqual({ text: "ab�", truncated: true });
+    expect(truncateUtf8("ab😀", 4)).toEqual({ text: "ab", truncated: true });
+  });
+
+  const date = iso(START);
+  const items = Arbitrary.map(
+    Arbitrary.array(
+      Arbitrary.all({
+        role: pick(["assistant", "user"] as const),
+        chunk: pick(["a", "é", "😀"]),
+        repeat: pick([0, 10, 20_000, 40_000, 70_000]),
+        gap: integer(1, 3),
+      }),
+      { maxLength: 12 },
+    ),
+    (rows): ReadonlyArray<HistoryMirrorItem> => {
+      let position = -1;
+      return rows.map((row) => {
+        position += row.gap;
+        return {
+          position,
+          itemId: TurnItemId.make(`item-${position}`),
+          messageId: MessageId.make(`message-${position}`),
+          runId: RunId.make("run-1"),
+          role: row.role,
+          createdBy: null,
+          creationSource: null,
+          text: row.chunk.repeat(row.repeat),
+          textTruncated: false,
+          attachments: [],
+          createdAt: date,
+          updatedAt: date,
+        };
+      });
+    },
+  );
+
+  it.prop(
+    "boundThreadItems keeps the first prompt and the newest items, in position order, within bounds",
+    { items },
+    ({ items }) => {
+      const bounded = boundThreadItems(items);
+      const positions = bounded.items.map((item) => item.position);
+      expect(positions).toEqual(positions.toSorted((left, right) => left - right));
+      expect(new Set(positions).size).toBe(positions.length);
+      const byPosition = new Map(items.map((item) => [item.position, item]));
+      for (const item of bounded.items) {
+        const original = byPosition.get(item.position)!;
+        expect(original.text.startsWith(item.text)).toBe(true);
+        expect(Buffer.byteLength(item.text, "utf8")).toBeLessThanOrEqual(
+          HISTORY_MIRROR_LIMITS.itemTextBytes,
+        );
+        expect(item.textTruncated).toBe(item.text !== original.text);
+      }
+      expect(
+        bounded.items.reduce((sum, item) => sum + Buffer.byteLength(item.text, "utf8"), 0),
+      ).toBeLessThanOrEqual(HISTORY_MIRROR_LIMITS.threadTextBytes);
+      const firstPrompt = items.find((item) => item.role === "user");
+      if (firstPrompt !== undefined) expect(positions).toContain(firstPrompt.position);
+      // Apart from the first prompt, what is kept is the newest run of items.
+      const rest = items.filter((item) => item !== firstPrompt).map((item) => item.position);
+      const keptRest = positions.filter((position) => position !== firstPrompt?.position);
+      expect(rest.slice(rest.length - keptRest.length)).toEqual(keptRest);
+      expect(bounded.truncatedOlder).toBe(bounded.items.length < items.length);
+      // Idempotent: bounding a bounded thread changes nothing.
+      expect(boundThreadItems(bounded.items).items).toEqual(bounded.items);
+    },
+    checks(60),
+  );
+});
+
+describe("history mirror reader tickets", () => {
+  const key = new Uint8Array(32).fill(3);
+  const name = stringOf(["a", "Z", "0", "-", "_", ".", "é"], { minLength: 1, maxLength: 12 });
+  const claims = Arbitrary.map(
+    Arbitrary.all({
+      source: name,
+      mirror: name,
+      reader: name,
+      grantRevision: integer(0, 1_000_000),
+      excluded: Arbitrary.array(name, { maxLength: 4 }),
+      issuedAt: integer(0, 10_000_000),
+      lifetime: integer(0, HISTORY_MIRROR_LIMITS.ticketMaxSeconds),
+    }),
+    (value): HistoryMirrorTicketClaims => ({
+      v: 1,
+      sourceEnvironmentId: EnvironmentId.make(`env-${value.source}`),
+      mirrorEnvironmentId: EnvironmentId.make(`env-${value.mirror}`),
+      readerSessionId: `reader-${value.reader}` as HistoryMirrorTicketClaims["readerSessionId"],
+      grantRevision: value.grantRevision,
+      excludedProjectIds: value.excluded.map((projectId) => ProjectId.make(`p-${projectId}`)),
+      issuedAt: iso(START + value.issuedAt),
+      expiresAt: iso(START + value.issuedAt + value.lifetime * 1000),
+    }),
+  );
+  const ticketChars = ["A", "z", "0", "-", "_", ".", "=", "+", "/", "é", "\u0000"];
+
+  it.prop(
+    "a signed ticket verifies to its claims; one changed character or another key rejects it",
+    {
+      claims,
+      at: integer(0, 10_000),
+      replacement: pick(["A", "B", "a", "0", "-", "_", ".", "=", "é"]),
+      otherKey: Arbitrary.array(integer(0, 255), { minLength: 32, maxLength: 32 }),
+    },
+    ({ claims, at, replacement, otherKey }) => {
+      const ticket = signTicket(key, claims);
+      expect(verifyTicket(key, ticket)).toEqual(claims);
+      const index = at % ticket.length;
+      const swapped =
+        ticket[index] === replacement ? (replacement === "A" ? "B" : "A") : replacement;
+      const tampered = ticket.slice(0, index) + swapped + ticket.slice(index + 1);
+      expect(verifyTicket(key, tampered)).toBeNull();
+      const wrongKey = new Uint8Array(otherKey);
+      if (!wrongKey.every((byte, position) => byte === key[position]))
+        expect(verifyTicket(wrongKey, ticket)).toBeNull();
+    },
+    checks(300),
+  );
+
+  it.prop(
+    "arbitrary input never throws, and nothing over 8,192 characters verifies",
+    {
+      head: stringOf(ticketChars, { maxLength: 40 }),
+      tail: stringOf(ticketChars, { maxLength: 60 }),
+      dotted: boolean,
+      padding: integer(0, 600),
+      claims,
+    },
+    ({ head, tail, dotted, padding, claims }) => {
+      const input = dotted ? `${head}.${tail}` : head + tail;
+      expect(() => verifyTicket(key, input)).not.toThrow();
+      expect(verifyTicket(key, input)).toBeNull();
+      // A genuinely signed ticket that is too long.
+      const long = signTicket(key, {
+        ...claims,
+        excludedProjectIds: [ProjectId.make(`p-${"x".repeat(6_200 + padding)}`)],
+      });
+      expect(long.length).toBeGreaterThan(8_192);
+      expect(verifyTicket(key, long)).toBeNull();
+    },
+    checks(150),
+  );
+
+  /** Inverts `secretSafe`: every `.` opens or closes a hex escape. */
+  const unsafe = (safe: string) =>
+    safe.replace(/\.([0-9a-f]+)\./g, (_, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16)),
+    );
+  const environmentIds = stringOf(
+    ["a", "Z", "9", "-", "_", ".", "/", "\\", "%", " ", "é", "😀", "\uD800", "\u0000"],
+    { maxLength: 16 },
+  );
+
+  it.prop(
+    "secret and replica names are injective and use only [A-Za-z0-9_.-]",
+    { id: environmentIds },
+    ({ id }) => {
+      for (const [prefix, named] of [
+        ["jones-history-mirror-key-", mirrorKeyName(id)],
+        ["jones-history-mirror-source-key-", sourceKeyName(id)],
+        ["jones-history-mirror-ticket-", readerTicketName(id)],
+        ["", NodePath.basename(replicaPath("/state", id)).slice(0, -".sqlite".length)],
+      ] as const) {
+        expect(named.startsWith(prefix)).toBe(true);
+        const safe = named.slice(prefix.length);
+        expect(safe).toMatch(/^[A-Za-z0-9_.-]*$/);
+        expect(unsafe(safe)).toBe(id);
+      }
+    },
+    checks(300),
+  );
+});

@@ -100,12 +100,15 @@ const sanitizeSourceId = (sourceEnvironmentId: string) =>
 export const replicaPath = (stateDir: string, sourceEnvironmentId: string) =>
   NodePath.join(stateDir, REPLICA_DIRECTORY, `${sanitizeSourceId(sourceEnvironmentId)}.sqlite`);
 
-const truncateUtf8 = (text: string, maxBytes: number) => {
-  if (Buffer.byteLength(text, "utf8") <= maxBytes) return { text, truncated: false };
-  let cut = Buffer.from(text, "utf8").subarray(0, maxBytes).toString("utf8");
-  // A cut inside a multi-byte sequence decodes to U+FFFD; drop it.
-  if (cut.endsWith("�")) cut = cut.slice(0, -1);
-  return { text: cut, truncated: true };
+/** The longest prefix of `text` that fits in `maxBytes` of UTF-8 without splitting a character. */
+export const truncateUtf8 = (text: string, maxBytes: number) => {
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= maxBytes) return { text, truncated: false };
+  // Back the cut off continuation bytes (0b10xxxxxx) so it lands on a character boundary. Decoding
+  // a split character and dropping a trailing U+FFFD also dropped a real U+FFFD at the boundary.
+  let end = maxBytes;
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+  return { text: bytes.subarray(0, end).toString("utf8"), truncated: true };
 };
 
 /**

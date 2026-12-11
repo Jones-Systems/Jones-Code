@@ -143,7 +143,9 @@ export function listFromReplica(
 ): OrchestratorMcpThreadListResult {
   const nowIso = isoAt(context.nowMs);
   const cursor = input.cursor ?? 0;
-  const limit = input.limit ?? DEFAULT_LIST_LIMIT;
+  // At least one row, so a returned cursor always advances: with no rows, `nextCursor` would
+  // repeat `cursor` and a caller following it would never finish.
+  const limit = Math.max(1, input.limit ?? DEFAULT_LIST_LIMIT);
   const { rows, total } = replica.listThreads({
     excluded: context.excluded,
     projectId: input.projectId,
