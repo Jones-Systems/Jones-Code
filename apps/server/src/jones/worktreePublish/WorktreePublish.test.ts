@@ -17,6 +17,7 @@ import * as ServerConfig from "../../config.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import { assertBranchNotFenced } from "./takeoverGuard.ts";
 import * as WorktreePublish from "./WorktreePublishService.ts";
+import { makeWorktreePublishStore } from "./WorktreePublishStore.ts";
 
 function runGit(cwd: string, args: readonly string[]): string {
   return NodeChildProcess.execFileSync("git", args, {
@@ -137,6 +138,97 @@ function setupRepoFixture(branchName = "feat/demo-work") {
     seed,
   };
 }
+
+type RepoFixture = ReturnType<typeof setupRepoFixture>;
+
+/** HEAD plus every ref in the shared repository, so any fetch or merge shows up. */
+function readGitRefState(cwd: string) {
+  return {
+    head: runGit(cwd, ["rev-parse", "HEAD"]),
+    refs: runGit(cwd, ["for-each-ref", "--format=%(refname) %(objectname)"]),
+  };
+}
+
+function remoteBranchSha(remoteDir: string, branch: string): string | null {
+  try {
+    return runGit(remoteDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
+  } catch {
+    return null;
+  }
+}
+
+/** Commit on a separate clone of the remote and push it, as the takeover holder would. */
+function pushPeerCommit(fx: RepoFixture, branch: string, value: number): string {
+  const peerClone = NodePath.join(fx.tmpDir, `peer-clone-${value}`);
+  runGit(fx.tmpDir, ["clone", "--branch", branch, fx.remoteDir, peerClone]);
+  runGit(peerClone, ["config", "user.name", "Mini Agent"]);
+  runGit(peerClone, ["config", "user.email", "mini@example.com"]);
+  NodeFS.writeFileSync(NodePath.join(peerClone, "app.ts"), `export const v = ${value};\n`);
+  runGit(peerClone, ["add", "app.ts"]);
+  runGit(peerClone, ["commit", "-m", `feat: peer commit ${value}`]);
+  runGit(peerClone, ["push", "origin", branch]);
+  return runGit(peerClone, ["rev-parse", "HEAD"]);
+}
+
+const readFenceRow = Effect.fn("test.readFenceRow")(function* (fenceId: string) {
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<Record<string, unknown>>`
+    SELECT * FROM jones_worktree_takeover_fences WHERE fence_id = ${fenceId}
+  `;
+  return rows[0] ?? null;
+});
+
+const countFenceRows = Effect.fn("test.countFenceRows")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const [row] = yield* sql<{ total: number }>`
+    SELECT COUNT(*) AS total FROM jones_worktree_takeover_fences
+  `;
+  return Number(row?.total ?? 0);
+});
+
+/** Submits a takeover request and returns its idle preflight, ready for an owner decision. */
+const submitIdleTakeover = Effect.fn("test.submitIdleTakeover")(function* (
+  fx: RepoFixture,
+  clientRequestId: string,
+) {
+  const svc = yield* WorktreePublish.WorktreePublish;
+  const submitted = yield* svc.submitPeerRequest(fx.peer, {
+    threadId: fx.threadId,
+    intent: "takeover",
+    content: "commits",
+    reason: "Take over branch on Mac Mini",
+    clientRequestId,
+  });
+  const inspected = yield* svc.getOwnerRequest(submitted.requestId);
+  expect(inspected.preflight?.activeConsumers.length).toBe(0);
+  return { requestId: submitted.requestId, preflight: inspected.preflight! };
+});
+
+/** Hands the branch over, then has the holder push a commit and request release. */
+const handOverAndRelease = Effect.fn("test.handOverAndRelease")(function* (
+  fx: RepoFixture,
+  branch: string,
+) {
+  const svc = yield* WorktreePublish.WorktreePublish;
+  const handoffSha = runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+  const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-takeover-release");
+  const handedOver = yield* svc.decideOwnerRequest(requestId, {
+    decision: "hand_over",
+    expectedBindingDigest: preflight.bindingDigest,
+  });
+  expect(handedOver.item.result?.ownership).toBe("transferred");
+  const fenceId = handedOver.item.result!.fenceId!;
+  expect(handedOver.item.result?.fenceGeneration).toBe(1);
+
+  const releaseSha = pushPeerCommit(fx, branch, 3);
+  const released = yield* svc.releasePeerTakeover(fx.peer, requestId, {
+    releaseSha,
+    expectedGeneration: 1,
+  });
+  expect(released.state).toBe("release_requested");
+  expect(released.generation).toBe(2);
+  return { requestId, fenceId, handoffSha, releaseSha, generation: released.generation };
+});
 
 describe("WorktreePublishService", () => {
   it.effect(
@@ -461,6 +553,300 @@ describe("WorktreePublishService", () => {
         expect(ownerDetail.preflight?.secretWarnings.some((w) => w.rule === "aws_access_key")).toBe(
           true,
         );
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+});
+
+describe("WorktreePublishService takeover reclaim fencing", () => {
+  it.effect(
+    "rejects a stale-generation reclaim before any Git change, leaving HEAD, refs and the fence untouched",
+    () => {
+      const branch = "feat/stale-reclaim";
+      const fx = setupRepoFixture(branch);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        const { requestId, fenceId, handoffSha, releaseSha, generation } =
+          yield* handOverAndRelease(fx, branch);
+
+        const gitBefore = readGitRefState(fx.worktreeDir);
+        expect(gitBefore.head).toBe(handoffSha);
+        const fenceBefore = yield* readFenceRow(fenceId);
+        expect(fenceBefore?.state).toBe("release_requested");
+        expect(fenceBefore?.generation).toBe(generation);
+
+        const stale = yield* Effect.result(
+          svc.reclaimOwnerTakeover(fenceId, { expectedGeneration: 1, fastForward: true }),
+        );
+        expect(stale._tag).toBe("Failure");
+        if (stale._tag === "Failure") {
+          expect(stale.failure.code).toBe("conflict");
+        }
+        expect(readGitRefState(fx.worktreeDir)).toEqual(gitBefore);
+        expect(yield* readFenceRow(fenceId)).toEqual(fenceBefore);
+
+        // The current generation still reclaims and fast-forwards to the recorded release commit.
+        const reclaimed = yield* svc.reclaimOwnerTakeover(fenceId, {
+          expectedGeneration: generation,
+          fastForward: true,
+        });
+        expect(reclaimed.fence.state).toBe("reclaimed");
+        expect(reclaimed.fence.generation).toBe(generation + 1);
+        expect(reclaimed.fastForwarded).toBe(true);
+        expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(releaseSha);
+
+        // A holder release that arrives after the reservation cannot reopen the fence.
+        const lateRelease = yield* Effect.result(
+          svc.releasePeerTakeover(fx.peer, requestId, { releaseSha }),
+        );
+        expect(lateRelease._tag).toBe("Failure");
+        if (lateRelease._tag === "Failure") {
+          expect(lateRelease.failure.code).toBe("conflict");
+        }
+        const fenceAfter = yield* readFenceRow(fenceId);
+        expect(fenceAfter?.state).toBe("reclaimed");
+        expect(fenceAfter?.generation).toBe(generation + 1);
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
+  it.effect(
+    "serializes a racing holder release and owner reclaim so exactly one wins and a losing reclaim changes no Git state",
+    () => {
+      const branch = "feat/racing-reclaim";
+      const fx = setupRepoFixture(branch);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        const { requestId, fenceId, handoffSha, releaseSha, generation } =
+          yield* handOverAndRelease(fx, branch);
+        const nextReleaseSha = pushPeerCommit(fx, branch, 4);
+        const gitBefore = readGitRefState(fx.worktreeDir);
+
+        const [release, reclaim] = yield* Effect.all(
+          [
+            Effect.result(
+              svc.releasePeerTakeover(fx.peer, requestId, {
+                releaseSha: nextReleaseSha,
+                expectedGeneration: generation,
+              }),
+            ),
+            Effect.result(
+              svc.reclaimOwnerTakeover(fenceId, {
+                expectedGeneration: generation,
+                fastForward: true,
+              }),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        expect([release._tag, reclaim._tag].filter((tag) => tag === "Success")).toHaveLength(1);
+        const fenceAfter = yield* readFenceRow(fenceId);
+        expect(fenceAfter?.generation).toBe(generation + 1);
+        if (reclaim._tag === "Success") {
+          // The fast-forward target is the release recorded at the reserved generation.
+          expect(fenceAfter?.state).toBe("reclaimed");
+          expect(fenceAfter?.release_sha).toBe(releaseSha);
+          expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(releaseSha);
+        } else {
+          expect(reclaim.failure.code).toBe("conflict");
+          expect(fenceAfter?.state).toBe("release_requested");
+          expect(fenceAfter?.release_sha).toBe(nextReleaseSha);
+          expect(readGitRefState(fx.worktreeDir)).toEqual(gitBefore);
+          expect(runGit(fx.worktreeDir, ["rev-parse", "HEAD"])).toBe(handoffSha);
+        }
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+});
+
+describe("WorktreePublishService takeover restart recovery", () => {
+  it.effect(
+    "does not report a transferred takeover when a crash left an executing request without a fence",
+    () => {
+      const branch = "feat/crash-before-fence";
+      const fx = setupRepoFixture(branch);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const sql = yield* SqlClient.SqlClient;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-crash-no-fence");
+
+        // State left by a crash between recording executing intent and writing the fence,
+        // with the remote already at the pinned HEAD.
+        runGit(fx.worktreeDir, ["push", "origin", branch]);
+        expect(remoteBranchSha(fx.remoteDir, branch)).toBe(preflight.headSha);
+        yield* sql`
+          UPDATE jones_worktree_publish_requests
+          SET status = 'executing', decision = 'hand_over', decided_by = 'owner'
+          WHERE request_id = ${requestId}
+        `;
+        expect(yield* countFenceRows()).toBe(0);
+
+        yield* svc.reconcileInterrupted();
+
+        const after = yield* svc.getOwnerRequest(requestId);
+        expect(after.status).toBe("failed");
+        expect(after.failureCode).toBe("takeover_fence_missing");
+        expect(after.result).toBeNull();
+        const peerView = yield* svc.getPeerStatus(fx.peer, requestId);
+        expect(peerView.status).toBe("failed");
+        expect(peerView.result).toBeNull();
+        expect(yield* countFenceRows()).toBe(0);
+        expect(yield* svc.checkBranchFenced(fx.worktreeDir, branch)).toBeNull();
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
+  it.effect(
+    "records executing intent and the preparing fence together, and aborts both when a crash precedes the push",
+    () => {
+      const branch = "feat/crash-after-claim";
+      const fx = setupRepoFixture(branch);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const sql = yield* SqlClient.SqlClient;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        const store = makeWorktreePublishStore(sql);
+        const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-crash-after-claim");
+        const stored = (yield* store.findById(requestId))!;
+
+        // The claim is the last durable step before the push; stop there as a crash would.
+        const claim = yield* store.claimExecution({
+          requestId,
+          decision: "hand_over",
+          decidedBy: "owner",
+          policyRevision: 0,
+          approvedUntrackedPaths: [],
+          preflight,
+          fence: {
+            commonDirDigest: "a".repeat(64),
+            projectId: fx.projectId,
+            projectTitle: "Demo Repo",
+            branchRef: `refs/heads/${branch}`,
+            branch,
+            checkoutId: stored.item.checkoutId,
+            holderSessionId: fx.sessionId,
+            holderLabel: "Mac Mini",
+            residualLocalChanges: false,
+          },
+        });
+        expect(claim.status).toBe("claimed");
+        const fence = claim.status === "claimed" ? claim.fence : null;
+        expect(fence?.state).toBe("preparing");
+        expect((yield* store.findById(requestId))?.item.status).toBe("executing");
+        expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+
+        yield* svc.reconcileInterrupted();
+
+        const after = yield* svc.getOwnerRequest(requestId);
+        expect(after.status).toBe("failed");
+        expect(after.failureCode).toBe("interrupted_during_publish");
+        expect(after.result).toBeNull();
+        expect((yield* readFenceRow(fence!.fenceId))?.state).toBe("aborted");
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
+  it.effect(
+    "fails closed without Git side effects when the preparing fence cannot be written",
+    () => {
+      const branch = "feat/fence-write-fails";
+      const fx = setupRepoFixture(branch);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const sql = yield* SqlClient.SqlClient;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-fence-write-fails");
+        yield* sql`
+          CREATE TRIGGER test_fail_fence_insert BEFORE INSERT ON jones_worktree_takeover_fences
+          BEGIN SELECT RAISE(ABORT, 'injected fence write failure'); END
+        `;
+
+        const decided = yield* Effect.result(
+          svc.decideOwnerRequest(requestId, {
+            decision: "hand_over",
+            expectedBindingDigest: preflight.bindingDigest,
+          }),
+        );
+        expect(decided._tag).toBe("Failure");
+        if (decided._tag === "Failure") {
+          expect(decided.failure.code).toBe("unavailable");
+        }
+
+        // Neither the executing intent nor the fence was recorded, and nothing was pushed.
+        const after = yield* svc.getOwnerRequest(requestId);
+        expect(after.status).toBe("pending");
+        expect(after.decision).toBeNull();
+        expect(after.result).toBeNull();
+        expect(yield* countFenceRows()).toBe(0);
+        expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
+  it.effect(
+    "keeps a takeover executing until the fence is verifiably held, then recovers it as transferred",
+    () => {
+      const branch = "feat/fence-promotion-fails";
+      const fx = setupRepoFixture(branch);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const sql = yield* SqlClient.SqlClient;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        const store = makeWorktreePublishStore(sql);
+        const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-fence-promotion");
+        yield* sql`
+          CREATE TRIGGER test_fail_fence_hold BEFORE UPDATE ON jones_worktree_takeover_fences
+          WHEN NEW.state = 'held'
+          BEGIN SELECT RAISE(ABORT, 'injected fence promotion failure'); END
+        `;
+
+        const decided = yield* Effect.result(
+          svc.decideOwnerRequest(requestId, {
+            decision: "hand_over",
+            expectedBindingDigest: preflight.bindingDigest,
+          }),
+        );
+        expect(decided._tag).toBe("Failure");
+        if (decided._tag === "Failure") {
+          expect(decided.failure.code).toBe("unavailable");
+        }
+        expect(remoteBranchSha(fx.remoteDir, branch)).toBe(preflight.headSha);
+        const fence = (yield* store.findFenceByRequestId(requestId))!;
+        expect(fence.state).toBe("preparing");
+        expect((yield* svc.getOwnerRequest(requestId)).status).toBe("executing");
+
+        // Recovery cannot promote the fence either, so it reports the failure and publishes nothing.
+        const blockedRecovery = yield* Effect.result(svc.reconcileInterrupted());
+        expect(blockedRecovery._tag).toBe("Failure");
+        if (blockedRecovery._tag === "Failure") {
+          expect(blockedRecovery.failure.code).toBe("unavailable");
+        }
+        const stillExecuting = yield* svc.getOwnerRequest(requestId);
+        expect(stillExecuting.status).toBe("executing");
+        expect(stillExecuting.result).toBeNull();
+        expect((yield* readFenceRow(fence.fenceId))?.state).toBe("preparing");
+
+        yield* sql`DROP TRIGGER test_fail_fence_hold`;
+        yield* svc.reconcileInterrupted();
+
+        const recovered = yield* svc.getOwnerRequest(requestId);
+        expect(recovered.status).toBe("published");
+        expect(recovered.result?.ownership).toBe("transferred");
+        expect(recovered.result?.fenceId).toBe(fence.fenceId);
+        expect(recovered.result?.fenceGeneration).toBe(1);
+        const held = yield* readFenceRow(fence.fenceId);
+        expect(held?.state).toBe("held");
+        expect(held?.handoff_sha).toBe(preflight.headSha);
       }).pipe(Effect.provide(fx.layer));
     },
   );
