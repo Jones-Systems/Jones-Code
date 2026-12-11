@@ -33,9 +33,8 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useDebouncedValue } from "../../state/queries";
 import { AnimatedHeight } from "../AnimatedHeight";
 import { Button } from "../ui/button";
-import { toastManager } from "../ui/toast";
-import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
-import { useFormattingLocale } from "../../i18n/I18nProvider";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { msg, T, useGT, useMessages, plural } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 
 import { Input } from "../ui/input";
@@ -64,8 +63,6 @@ import {
   useUpdateScopedSettings,
 } from "./useScopedSettings";
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
-import { useGT, T, msg, useMessages, plural } from "gt-react";
-import { type MessageResolver, m } from "../../i18n/messages";
 import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
 
 export function WorktreesDirectoryRow() {
@@ -337,112 +334,11 @@ function lastRunSummary(
   return entries.map((entry) => `${entry.label}: ${entry.counts}`).join(" · ");
 }
 
-function CleanupResults({
-  report,
-  environmentLabel,
-}: {
-  report: StorageCleanupReport;
-  environmentLabel: string;
-}) {
-  const gt = useGT();
-  const locale = useFormattingLocale();
-  return (
-    <>
-      {report.entries.map((entry, index) => {
-        const name =
-          entry.kind === "worktree"
-            ? ((entry.threadId === null
-                ? entry.path
-                : entry.path?.split(/[\\/]/).findLast(Boolean)) ?? gt`Worktrees`)
-            : entry.kind === "logs"
-              ? gt`Rotated logs`
-              : gt`Browser artifacts`;
-        return (
-          <SettingsRow
-            key={`${entry.path ?? entry.kind}:${entry.threadId ?? index}`}
-            title={<span className="wrap-anywhere select-text">{name}</span>}
-            description={
-              <span className="block space-y-2 wrap-anywhere select-text">
-                <span className={`block ${entry.outcome === "failed" ? "text-destructive" : ""}`}>
-                  {entry.reason}
-                </span>
-                <span className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 border-l border-border/60 pl-3">
-                  <span>
-                    <T>Machine</T>
-                  </span>
-                  <span className="text-foreground/80">{environmentLabel}</span>
-                  {entry.projectPath && (
-                    <>
-                      <span>
-                        <T>Project</T>
-                      </span>
-                      <code className="text-foreground/80">{entry.projectPath}</code>
-                    </>
-                  )}
-                  {entry.path && (
-                    <>
-                      <span>
-                        <T>Folder</T>
-                      </span>
-                      <code className="text-foreground/80">{entry.path}</code>
-                    </>
-                  )}
-                  {entry.threadTitle && (
-                    <>
-                      <span>
-                        <T>Thread</T>
-                      </span>
-                      <span>{entry.threadTitle}</span>
-                    </>
-                  )}
-                </span>
-              </span>
-            }
-            control={
-              (entry.outcome === "removed" ||
-                (entry.outcome === "kept" && entry.bytes !== null)) && (
-                <span className="text-xs text-muted-foreground">
-                  {[
-                    entry.kind !== "worktree" && entry.files !== null
-                      ? gt`${plural(
-                          { count: entry.files },
-                          {
-                            one: part`${{ formatted: entry.files.toLocaleString(locale) }} file`,
-                            other: part`${{ formatted: entry.files.toLocaleString(locale) }} files`,
-                          },
-                        )}`
-                      : null,
-                    entry.bytes !== null ? formatBytes(entry.bytes) : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                </span>
-              )
-            }
-          />
-        );
-      })}
-      {report.omittedCount > 0 && (
-        <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
-          {gt`${plural(
-            { omitted: report.omittedCount },
-            {
-              one: part`${{ environment: environmentLabel }}: ${{ count: report.omittedCount.toLocaleString(locale) }} more result.`,
-              other: part`${{ environment: environmentLabel }}: ${{ count: report.omittedCount.toLocaleString(locale) }} more results.`,
-            },
-          )}`}
-        </p>
-      )}
-      {report.entries.length === 0 && report.omittedCount === 0 && (
-        <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
-          <T>
-            <Var>{environmentLabel}</Var>: Nothing needed cleanup.
-          </T>
-        </p>
-      )}
-    </>
-  );
-}
+const COVERAGE_LABEL = {
+  declared_cache: "Discard declared caches",
+  dependency_reproduction: "Discard reproducible dependencies",
+  format_recognized: "Discard recognized format files",
+} as const;
 
 const storageCleanupReportsAtom = environmentAtomList(
   "web-storage-cleanup-reports",

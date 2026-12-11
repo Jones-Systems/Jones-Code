@@ -1,5 +1,5 @@
 import { workspaceAreaProps } from "../lib/workspaceFocus";
-import { Outlet, createFileRoute, useLocation, useRouter } from "@tanstack/react-router";
+import { Outlet, createFileRoute, redirect, useLocation, useRouter } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { RotateCcwIcon } from "lucide-react";
@@ -229,6 +229,11 @@ function SettingsRouteLayout() {
 export const Route = createFileRoute("/_chat/settings")({
   validateSearch: validateSettingsRouteSearch,
   search: { middlewares: [retainSettingsScope] },
-  beforeLoad: redirectSettingsEntry,
+  beforeLoad: ({ location }) => {
+    if (location.pathname.replace(/\/+$/, "") === "/settings") {
+      throw redirect(resolveReopenSettingsRedirect(location.search as Record<string, unknown>));
+    }
+    redirectSettingsEntry({ location });
+  },
   component: SettingsRouteLayout,
 });

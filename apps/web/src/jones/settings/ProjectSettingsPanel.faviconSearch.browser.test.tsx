@@ -167,6 +167,7 @@ const environments: ReturnType<
   displayLabel: environmentId,
   displayUrl: null,
   relayManaged: false,
+  pinned: false,
   entry: {
     target:
       environmentId === primaryId

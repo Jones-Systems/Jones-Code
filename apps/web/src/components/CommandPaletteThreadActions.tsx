@@ -1,4 +1,4 @@
-import type { ContextMenuItem, ScopedThreadRef } from "@t3tools/contracts";
+import type { ContextMenuItem, KeybindingCommand, ScopedThreadRef } from "@t3tools/contracts";
 import {
   ArchiveIcon,
   CheckIcon,
@@ -30,7 +30,7 @@ import {
   type CommandPaletteActionItem,
   type CommandPaletteSubmenuItem,
 } from "./CommandPalette.logic";
-import { THREAD_ACTION_SHORTCUTS, type ThreadActionMenuId } from "./threadActionMenu.logic";
+import { THREAD_ACTION_SHORTCUTS } from "./threadActionMenu.logic";
 
 const ICONS: Record<string, LucideIcon> = {
   "list-tree": ListTreeIcon,
@@ -56,6 +56,10 @@ const ICONS: Record<string, LucideIcon> = {
 
 // The palette has its own rows for these, and no inline title editor for rename.
 const SKIPPED: ReadonlySet<ThreadActionMenuSelection> = new Set(["rename", "project-settings"]);
+
+// Jones's Undo settle entry has no shortcut of its own.
+const SHORTCUTS: Partial<Record<ThreadActionMenuSelection, KeybindingCommand>> =
+  THREAD_ACTION_SHORTCUTS;
 
 /** The open thread's menu actions (settle, pin, snooze, archive...) as palette rows. */
 export function useCommandPaletteThreadActions(input: {
@@ -92,7 +96,7 @@ export function useCommandPaletteThreadActions(input: {
         groups: [{ value: shared.value, label: item.label, items: children }],
       };
     }
-    const shortcutCommand = THREAD_ACTION_SHORTCUTS[item.id];
+    const shortcutCommand = SHORTCUTS[item.id];
     return {
       ...shared,
       kind: "action",

@@ -311,6 +311,7 @@ it("isolates pending sidebar commits and preserves permission and delegated visi
     catalogValueAtom,
     connectionPhaseAtom: () => Atom.make(undefined),
     hiddenThreadTagsAtom: () => Atom.make(null),
+    threadGroupsEnabledAtom: () => Atom.make(false),
   });
   registry.set(snapshotAtom(A), snapshot(WIRES));
   registry.set(snapshotAtom(B), snapshot(WIRES));

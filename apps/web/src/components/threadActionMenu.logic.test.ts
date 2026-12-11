@@ -206,6 +206,8 @@ describe("buildSidebarThreadMenuItems", () => {
       ]);
     expect(disabled(items)).toEqual([
       "pin",
+      // Jones: Stop thread closes the status group and needs operate access.
+      "stop-thread",
       "rename",
       "regenerate-title",
       "organize",

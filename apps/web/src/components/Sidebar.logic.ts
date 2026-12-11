@@ -48,9 +48,9 @@ import {
   pinOrderKeyBetween,
   planPinnedReorder,
   sortThreads,
-  toSortableTimestamp,
   type ThreadSortInput,
 } from "@t3tools/client-runtime/state/thread-sort";
+import { toSortableTimestamp } from "@t3tools/shared/jones/pinOrder";
 import type { SidebarThreadSummary, Thread } from "../types";
 import { normalizeSearchText } from "../lib/utils";
 import { isLatestRunSettled } from "../session-logic";
@@ -562,6 +562,7 @@ export function resolveSidebarReorderableThreadKeys(input: {
 }) {
   const connectedEnvironmentIds = new Set(input.connectedEnvironmentIds);
   const draggableThreadKeys = new Set<string>();
+  const activeReorderableThreadKeys = new Set<string>();
 
   for (const thread of input.threads) {
     // Config is cached for offline rendering, so its presence does not make a row writable.
@@ -573,10 +574,12 @@ export function resolveSidebarReorderableThreadKeys(input: {
     }
 
     const threadKey = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
-    draggableThreadKeys.add(threadKey);
+    const capabilities = input.serverConfigs.get(thread.environmentId)!.environment.capabilities;
+    if (capabilities.threadActiveReorder === true) activeReorderableThreadKeys.add(threadKey);
+    if (capabilities.threadPinReorder === true) draggableThreadKeys.add(threadKey);
   }
 
-  return draggableThreadKeys;
+  return { draggableThreadKeys, activeReorderableThreadKeys };
 }
 
 /**
@@ -1303,6 +1306,8 @@ export type SidebarV2TopStatusKind =
   | "woke"
   | "working";
 
+export { sortInboxThreadsByReturn } from "@t3tools/client-runtime/state/thread-inbox";
+export { bottomOfPinnedRunOrderKey } from "@t3tools/shared/jones/pinOrder";
 export { pinOrderKeyBetween };
 export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@t3tools/client-runtime/state/thread-sort";
 
@@ -1317,6 +1322,21 @@ export function pullRequestMatchesSearchQuery(
 }
 
 export const ADD_PROJECT_SCOPE_ITEM_VALUE = "add-project";
+
+export function filterSidebarProjectScopeItems<TItem extends { readonly value: string }>(input: {
+  items: readonly TItem[];
+  query: string;
+  matches: (item: TItem, query: string) => boolean;
+}): readonly TItem[] {
+  const query = input.query.trim();
+  if (query.length === 0) return input.items;
+  return input.items.filter(
+    (item) =>
+      item.value !== "all" &&
+      item.value !== ADD_PROJECT_SCOPE_ITEM_VALUE &&
+      input.matches(item, query),
+  );
+}
 
 interface SidebarProjectScopeMenuState {
   readonly open: boolean;
@@ -1528,6 +1548,32 @@ export function sortScopedProjectsForSidebar<
       left.environmentId.localeCompare(right.environmentId) ||
       left.id.localeCompare(right.id),
   );
+}
+
+export function resolveSidebarV2TopStatus(input: {
+  readonly status: SidebarThreadStatus;
+  readonly isUnread: boolean;
+  readonly isWoke: boolean;
+}): SidebarV2TopStatusKind | null {
+  if (input.status === "working") {
+    return "working";
+  }
+  if (input.status === "waiting") {
+    return "waiting";
+  }
+  if (input.status === "approval") {
+    return "approval";
+  }
+  if (input.status === "input" || input.status === "request") {
+    return input.status;
+  }
+  if (input.status === "failed" || input.status === "limited") {
+    return input.status;
+  }
+  if (input.isWoke) {
+    return "woke";
+  }
+  return input.isUnread ? "done" : null;
 }
 
 export interface ThreadGroupDestination {

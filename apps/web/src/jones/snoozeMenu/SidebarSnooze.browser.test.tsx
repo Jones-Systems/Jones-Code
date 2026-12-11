@@ -6,7 +6,7 @@ import { SortableContext } from "@dnd-kit/sortable";
 import { act, render } from "../../../test/render";
 import { makeThreadFixture } from "../../test-fixtures";
 import { SortableThreadRow } from "../../components/sidebar/SidebarThreadRow";
-import { CustomSnoozeDialogHost } from "../../components/CustomSnoozeDialog";
+import { CustomSnoozeDialogHost } from "../../components/LazyRootDialogs";
 import { SidebarPointerSensor } from "../../components/Sidebar.pointer";
 import "~/index.css";
 vi.mock("../../state/session", async (original) => ({

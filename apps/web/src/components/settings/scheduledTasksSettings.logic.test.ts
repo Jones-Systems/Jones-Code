@@ -20,7 +20,6 @@ import {
   taskToDraft,
   worktreeStrategyFromDraft,
   workspaceStrategyFromDraft,
-  changeDraftProject,
 } from "./scheduledTasksSettings.logic";
 
 const laptopId = EnvironmentId.make("laptop");

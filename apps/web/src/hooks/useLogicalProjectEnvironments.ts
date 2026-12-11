@@ -77,12 +77,5 @@ export function useLogicalProjectEnvironments(
       pushEnvironment(p.environmentId, p.id);
     }
   }
-  envs.sort((a, b) => {
-    const aPinned = a.pinned === true;
-    const bPinned = b.pinned === true;
-    if (aPinned !== bPinned) return aPinned ? -1 : 1;
-    if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
-    return a.label.localeCompare(b.label) || a.environmentId.localeCompare(b.environmentId);
-  });
-  return envs;
+  return sortEnvironmentOptions(envs, environmentOrder);
 }

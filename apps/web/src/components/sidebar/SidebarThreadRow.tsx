@@ -10,7 +10,7 @@ import { ThreadHoverCard, ThreadHoverCardTrigger } from "../ThreadHoverCard";
 import { ThreadTerminalStatusButton, ThreadWorktreeIndicator } from "../ThreadStatusIndicators";
 import { discardComposerDraft } from "../../lib/discardComposerDraft";
 import { formatWorktreePathForDisplay } from "../../worktreeCleanup";
-import { contextMenuSourceOf } from "../../contextMenuSource";
+import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
@@ -74,9 +74,8 @@ import {
   Fragment,
   type ComponentProps,
   useRef,
-  useState,
   useSyncExternalStore,
-  type CSSProperties,
+  useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -92,7 +91,7 @@ import { useUiStateStore } from "../../uiStateStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { threadEnvironment } from "../../state/threads";
 import {
   readEnvironmentScope,
@@ -695,8 +694,8 @@ function TopStatusIcon(props: { icon: keyof typeof TOP_STATUS_ICONS; className: 
 type SidebarThreadRowProps = {
   thread: SidebarThreadSummary;
   // "folder" is a one-line row inside a boring sidebar project folder;
-  // "folder-multiline" adds the card's top and bottom line items under it.
-  // "outline" is a row under a thread group.
+  // "folder-multiline" adds the card's environment and PR line under it.
+  // "outline" is a row under a thread group (Labs; inert while thread groups are off).
   variant: "card" | "slim" | "folder" | "folder-multiline" | "outline";
   /** Outline rows: the last row ends the group's connector line. */
   lastInGroup?: boolean | undefined;
@@ -706,7 +705,8 @@ type SidebarThreadRowProps = {
   dragInGroup?: boolean | null | undefined;
   /** Outline rows: the open thread is in this group. */
   activeGroup?: boolean | undefined;
-  layout: SidebarRowLayout;
+  layout?: SidebarRowLayout | undefined;
+  preview?: boolean | undefined;
   navigationParent?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
   section?: SidebarSection | undefined;
@@ -1327,10 +1327,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           ? "relative truncate text-muted-foreground"
           : variant !== "slim"
             ? cn(
-                titleWraps ? "line-clamp-2 break-words whitespace-normal" : "truncate",
-                shouldRecede
+                titleWraps ? "line-clamp-2 leading-5 break-words whitespace-normal" : "truncate",
+                titleTone === "receded"
                   ? "text-sidebar-foreground/75 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
-                  : status === "failed" && !isUnread && !isWoke
+                  : titleTone === "failed-read"
                     ? "text-sidebar-foreground/95"
                     : "text-sidebar-foreground",
               )
@@ -1491,97 +1491,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
   );
 
-  const environmentIcon = (
-    <EnvironmentMachineIcon
-      aria-hidden
-      kind={props.environmentMachine}
-      className="size-3.5 shrink-0 text-icon-muted"
-    />
-  );
-  // Components are created here rather than in itemNode, where the compiler cannot cache them:
-  // a fresh element would re-render each one whenever the row does.
-  const projectFavicon = props.project ? (
-    <ProjectFavicon
-      project={props.project}
-      fallbackProjects={projectIconFallbacks}
-      className={cn(
-        "size-4 shrink-0",
-        variant === "outline" &&
-          variantAction === "unsettle" &&
-          `transition-opacity ${DIMMED_PROJECT_ICON_CLASS_NAME}`,
-      )}
-    />
-  ) : null;
-  const compactEnvironment =
-    props.environmentLabel === null ? null : (
-      <SharedTooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={props.environmentLabel}
-            className="inline-flex shrink-0 items-center"
-          />
-        }
-        side="top"
-        label={props.environmentLabel}
-      >
-        {environmentIcon}
-      </SharedTooltipTrigger>
-    );
-  // A worktree's own icon names its branch too, so icon only keeps it for worktree threads.
-  const compactBranch = checkoutThread.worktreePath?.trim() ? (
-    <ThreadWorktreeIndicator thread={checkoutThread} />
-  ) : checkoutThread.branch ? (
-    <SharedTooltipTrigger
-      render={
-        <span
-          role="img"
-          aria-label={checkoutThread.branch}
-          className="inline-flex shrink-0 items-center"
-        />
-      }
-      side="top"
-      label={checkoutThread.branch}
-    >
-      <GitBranchIcon aria-hidden className="size-3 shrink-0 text-icon-muted" />
-    </SharedTooltipTrigger>
-  ) : null;
-  const worktreeIndicator = <ThreadWorktreeIndicator thread={checkoutThread} />;
-  const branchName = checkoutThread.branch ? (
-    <MiddleTruncate value={checkoutThread.branch} showTitle={false} />
-  ) : null;
-  const providerIcon = (
-    <SidebarProviderStack
-      thread={thread}
-      providerEntryByInstanceId={props.providerEntryByInstanceId}
-    />
-  );
-  const activityTime = <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />;
-  const runningSubagents = thread.runningSubagentCount ?? 0;
-  const subagentsLabel = gt`${plural(
-    { count: runningSubagents },
-    {
-      one: part`${n} subagent running`,
-      other: part`${n} subagents running`,
-    },
-  )}`;
-  const subagentsBadge =
-    runningSubagents > 0 ? (
-      <SharedTooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={subagentsLabel}
-            className="inline-flex shrink-0 items-center gap-1 text-secondary-label text-xs"
-          />
-        }
-        side="top"
-        label={subagentsLabel}
-      >
-        <BotIcon aria-hidden className="size-3.5 shrink-0 text-icon-muted" />
-        {runningSubagents}
-      </SharedTooltipTrigger>
-    ) : null;
   // The status takes the time's place, wherever the layout puts the time.
   const statusNode = pendingSync ? (
     <PendingSyncLabel />
@@ -1681,7 +1590,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <ProjectFavicon
         project={props.project}
         fallbackProjects={projectIconFallbacks}
-        className="size-4 shrink-0"
+        className={cn(
+          "size-4 shrink-0",
+          variant === "outline" &&
+            variantAction === "unsettle" &&
+            `transition-opacity ${DIMMED_PROJECT_ICON_CLASS_NAME}`,
+        )}
       />
     ) : null;
     const compactEnvironment = !showDevice ? null : (
@@ -1702,63 +1616,289 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       <SharedTooltipTrigger
         render={
           <span
-            className={cn(
-              "flex items-center gap-1.5 text-secondary-label text-xs",
-              sidebarRowItemFlexClassName(token, titleStretches),
-            )}
-          >
-            {environmentIcon}
-            <span className="min-w-0 truncate">{props.environmentLabel}</span>
-          </span>
-        );
-      case "branch":
-        if (!checkoutThread.branch) return null;
-        return token.form === "compact" ? (
-          compactBranch
-        ) : (
-          <span
-            className={cn(
-              "flex items-center gap-1.5 text-secondary-label text-xs",
-              sidebarRowItemFlexClassName(token, titleStretches),
-            )}
-          >
-            {worktreeIndicator}
-            <span className="flex min-w-0">{branchName}</span>
-          </span>
-        );
-      case "terminals":
-        return runningTerminalIds.length > 0 ? terminalStatusIcon : null;
-      case "subagents":
-        return subagentsBadge;
-      case "pullRequest":
-        return prBadge;
-      case "issues":
-        return issueBadge;
-      case "agents":
-        return (
-          <span aria-hidden className="pointer-events-none inline-flex shrink-0 items-center gap-1">
-            {providerIcon}
-          </span>
-        );
-      case "spacer":
-        return (
-          <span
-            className={cn(
-              sidebarRowItemFlexClassName(token, titleStretches),
-              // An empty spacer still adds a gap, which would cut a truncated title short.
-              variant === "card" && "-ml-1.5",
-            )}
+            role="img"
+            aria-label={checkoutThread.branch}
+            className="inline-flex shrink-0 items-center"
           />
-        );
-      case "time":
-        return (
-          // Inline, the status shrinks last rather than spilling, and its icon matches the line's text.
-          <span className="min-w-0 shrink-[0.01] truncate text-secondary-label text-xs tabular-nums [&_svg]:size-3.5">
-            {statusNode ?? activityTime}
-          </span>
-        );
-      case "title":
-        return (
+        }
+        side="top"
+        label={checkoutThread.branch}
+      >
+        <GitBranchIcon aria-hidden className="size-3 shrink-0 text-icon-muted" />
+      </SharedTooltipTrigger>
+    ) : null;
+    const worktreeIndicator = <ThreadWorktreeIndicator thread={checkoutThread} />;
+    const branchName = checkoutThread.branch ? (
+      <MiddleTruncate value={checkoutThread.branch} showTitle={false} />
+    ) : null;
+    const providerIcon = (
+      <SidebarProviderStack
+        thread={thread}
+        providerEntryByInstanceId={props.providerEntryByInstanceId}
+      />
+    );
+    const activityTime = <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />;
+    const itemNode = (token: SidebarRowToken): ReactNode => {
+      switch (token.id) {
+        case "projectIcon":
+          return projectFavicon;
+        case "projectName":
+          return props.projectDisplayName ? (
+            <span
+              className={cn(
+                "truncate font-normal text-secondary-label text-xs",
+                sidebarRowItemFlexClassName(token, titleStretches),
+              )}
+            >
+              {props.projectDisplayName}
+            </span>
+          ) : null;
+        case "environment": {
+          if (!showDevice && !routedPill) return null;
+          if (token.form === "compact" && !routedPill) return compactEnvironment;
+          const showLabel = showDevice && token.form !== "compact" && !devicePresentation.hidden;
+          const laneClassName = routedPill
+            ? showLabel
+              ? "min-w-0 flex-1"
+              : "grow shrink-0"
+            : sidebarRowItemFlexClassName(token, titleStretches);
+          return (
+            <span
+              className={cn(
+                "flex items-center gap-1.5 text-secondary-label text-xs",
+                laneClassName,
+              )}
+            >
+              {showDevice && (token.form === "compact" ? compactEnvironment : environmentIcon)}
+              {showDevice &&
+              token.form !== "compact" &&
+              (!routedPill || !devicePresentation.hidden) ? (
+                <span data-jones-device-label className="min-w-0 truncate">
+                  {devicePresentation.hidden ? null : deviceLabel}
+                </span>
+              ) : null}
+              {routedPill}
+            </span>
+          );
+        }
+        case "branch":
+          if (!checkoutThread.branch) return null;
+          return token.form === "compact" ? (
+            compactBranch
+          ) : (
+            <span
+              className={cn(
+                "flex items-center gap-1.5 text-secondary-label text-xs",
+                sidebarRowItemFlexClassName(token, titleStretches),
+              )}
+            >
+              {worktreeIndicator}
+              <span className="flex min-w-0">{branchName}</span>
+            </span>
+          );
+        case "terminals":
+          return runningTerminalIds.length > 0 ? terminalStatusIcon : null;
+        case "subagents":
+          return subagentsBadge;
+        case "pullRequest":
+          return prBadge;
+        case "issues":
+          return issueBadge;
+        case "agents":
+          return (
+            <span
+              aria-hidden
+              className="pointer-events-none inline-flex shrink-0 items-center gap-1"
+            >
+              {providerIcon}
+            </span>
+          );
+        case "spacer":
+          return (
+            <span
+              className={cn(
+                sidebarRowItemFlexClassName(token, titleStretches),
+                // An empty spacer still adds a gap, which would cut a truncated title short.
+                variant === "card" && "-ml-1.5",
+              )}
+            />
+          );
+        case "time":
+          return (
+            // Inline, the status shrinks last rather than spilling, and its icon matches the line's text.
+            <span className="min-w-0 shrink-[0.01] truncate text-secondary-label text-xs tabular-nums [&_svg]:size-3.5">
+              {statusNode ?? activityTime}
+            </span>
+          );
+        case "title":
+          return (
+            <>
+              {title}
+              {isRegeneratingTitle ? (
+                <span role="status" className="sr-only">
+                  <T>Regenerating title</T>
+                </span>
+              ) : null}
+            </>
+          );
+      }
+    };
+    // Each item is built once per render, though line folding asks for it before the line draws it.
+    const builtNodes = new Map<string, ReactNode>();
+    const nodeFor = (token: SidebarRowToken) => {
+      if (!builtNodes.has(token.key)) builtNodes.set(token.key, itemNode(token));
+      return builtNodes.get(token.key) ?? null;
+    };
+    const renderLine = (tokens: ReadonlyArray<SidebarRowToken>) => {
+      return tokens
+        .map((token) => ({ token, node: nodeFor(token) }))
+        .filter((item) => item.node !== null)
+        .map((item) => <Fragment key={item.token.key}>{item.node}</Fragment>);
+    };
+    const titleLine =
+      (["top", "middle", "bottom"] as const).find((line) =>
+        layout[line].some((token) => token.id === "title"),
+      ) ?? "middle";
+    // Under Fit, a wrapped title takes a second line only when it needs one. Same height reserves it,
+    // and so does the top line, where hover controls narrow the title and would make it rewrap.
+    const titleGrows = titleWraps && titleLine !== "top" && layout.keepLines.length === 0;
+    const inFolderVariant = variant !== "card" && variant !== "slim";
+    // Folder and outline rows sit under a heading and draw the title themselves: the title's line
+    // keeps its other items, and every other line joins one line under it.
+    // An outline row ends the line under its title with its pull request and provider icon.
+    const endsOutline = (token: SidebarRowToken) =>
+      variant === "outline" && (token.id === "pullRequest" || token.id === "agents");
+    const withoutFolderItems = (tokens: ReadonlyArray<SidebarRowToken>) =>
+      tokens.filter(
+        // Folder rows show the time in their own slot.
+        (token) =>
+          token.id !== "projectIcon" &&
+          token.id !== "projectName" &&
+          token.id !== "title" &&
+          token.id !== "time" &&
+          !endsOutline(token),
+      );
+    const resolvedLines = resolveSidebarRowLines(
+      inFolderVariant
+        ? {
+            lines: {
+              top: [],
+              middle: withoutFolderItems(layout[titleLine]),
+              bottom: withoutStraySpacers(
+                (["top", "middle", "bottom"] as const)
+                  .filter((line) => line !== titleLine)
+                  .flatMap((line) => withoutFolderItems(layout[line]))
+                  .concat(
+                    (["pullRequest", "agents"] as const).flatMap((id) =>
+                      [...layout.top, ...layout.middle, ...layout.bottom].filter(
+                        (token) => endsOutline(token) && token.id === id,
+                      ),
+                    ),
+                  ),
+              ),
+            },
+            titleLine: "middle",
+            // The merged line keeps whenever any of the card's lines is kept. Outline rows always
+            // keep it, so the provider icon stays under the title.
+            keepLines: layout.keepLines.length > 0 || variant === "outline" ? ["bottom"] : [],
+            hasContent: (token) => nodeFor(token) !== null,
+          }
+        : {
+            lines: layout,
+            titleLine,
+            keepLines: layout.keepLines,
+            hasContent: (token) => nodeFor(token) !== null,
+          },
+    );
+    const middleFolds = resolvedLines.middle === null;
+    const bottomFolds = resolvedLines.bottom === null;
+    const tokensFor = (line: "top" | "middle" | "bottom") => resolvedLines[line] ?? [];
+    // A time that ends the top line sits in the status slot, where hover swaps it for row controls.
+    // Read from the layout: agents folded in from another line join after it.
+    const slotTime = layout.top.at(-1)?.id === "time" ? layout.top.at(-1) : undefined;
+    const timeInStatusSlot = slotTime !== undefined;
+    // A hidden time leaves the status in the corner, so a status never goes missing.
+    const statusInSlot = timeInStatusSlot || layout.hidden.some((token) => token.id === "time");
+    const topTokens = tokensFor("top").filter((token) => token !== slotTime);
+    // Keep the marker on an existing line when the custom layout hides the environment token.
+    const routedFallback =
+      routedPill &&
+      ![...topTokens, ...tokensFor("middle"), ...tokensFor("bottom")].some(
+        (token) => token.id === "environment",
+      )
+        ? routedPill
+        : null;
+    // The pin sits after a leading project icon, where it sat before the line could be arranged.
+    const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
+    const metaLine = bottomFolds ? null : (
+      <div
+        className={cn(
+          // A kept line holds its height with nothing on it.
+          "mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-secondary-label text-xs",
+          // Clipped across only: the line can be shorter than the badge's reach below the icon.
+          LINE_BADGE_ROOM_CLASS_NAME,
+          titleLine === "bottom" &&
+            !inFolderVariant &&
+            (titleWraps ? (titleGrows ? "min-h-5 items-start" : "h-10 items-start") : "h-5"),
+        )}
+      >
+        {routedFallback ? (
+          <span className="flex grow shrink-0 items-center">{routedFallback}</span>
+        ) : null}
+        {renderLine(tokensFor("bottom"))}
+      </div>
+    );
+    const titleLineItems = renderLine(tokensFor("middle"));
+    // Matches the rendered height so content-visibility reserves the right space before a row paints.
+    // A growing title is hinted at one line: a card that has not painted yet can be one line short.
+    // Summed in px at the 16px default, then set in rem so the card grows with the interface font
+    // size like its contents do.
+    const heightRem = sidebarCardHeightRem({
+      middleFolds,
+      bottomFolds,
+      titleLine,
+      reservesWrappedTitle: titleWraps && !titleGrows,
+    });
+    const cardHeight = `calc(${heightRem}rem * var(--jones-board-card-effective-scale, var(--jones-sidebar-card-scale, 1)))`;
+    return {
+      metaLine,
+      titleLineItems: (
+        <>
+          {titleLineItems}
+          {bottomFolds && routedFallback}
+        </>
+      ),
+      middleFolds,
+      statusInSlot,
+      timeInStatusSlot,
+      topBeforePin: renderLine(topTokens.slice(0, leadingTopTokens)),
+      topAfterPin: (
+        <>
+          {renderLine(topTokens.slice(leadingTopTokens))}
+          {bottomFolds && middleFolds && routedFallback}
+        </>
+      ),
+      cardHeight,
+      titleGrows,
+      titleLine,
+    };
+  };
+  const custom = props.layout === undefined ? null : renderCustomLayout(props.layout);
+
+  const diff = latestRunDiff(thread);
+  // Only the trailing icons would remain, so the row moves them to the title line instead.
+  const metaLineEmpty =
+    !showDevice &&
+    !routedPill &&
+    prBadge === null &&
+    issueBadge === null &&
+    diff === null &&
+    subagentsBadge === null &&
+    runningTerminalIds.length === 0;
+  const metaLine = metaLineEmpty ? null : (
+    <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-secondary-label text-xs">
+      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+        {showDevice ? (
           <>
             <EnvironmentMachineIcon
               aria-hidden
@@ -1776,104 +1916,29 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             ) : null}
           </>
-        );
-    }
-  };
-  // Each item is built once per render, though line folding asks for it before the line draws it.
-  const builtNodes = new Map<string, ReactNode>();
-  const nodeFor = (token: SidebarRowToken) => {
-    if (!builtNodes.has(token.key)) builtNodes.set(token.key, itemNode(token));
-    return builtNodes.get(token.key) ?? null;
-  };
-  const renderLine = (
-    line: Exclude<SidebarRowLine, "hidden">,
-    tokens: ReadonlyArray<SidebarRowToken>,
-  ) => {
-    return tokens
-      .map((token) => ({ token, node: nodeFor(token) }))
-      .filter((item) => item.node !== null)
-      .map((item) => <Fragment key={item.token.key}>{item.node}</Fragment>);
-  };
-  const titleLine =
-    (["top", "middle", "bottom"] as const).find((line) =>
-      props.layout[line].some((token) => token.id === "title"),
-    ) ?? "middle";
-  // Under Fit, a wrapped title takes a second line only when it needs one. Same height reserves it,
-  // and so does the top line, where hover controls narrow the title and would make it rewrap.
-  const titleGrows = titleWraps && titleLine !== "top" && props.layout.keepLines.length === 0;
-  const inFolderVariant = variant !== "card" && variant !== "slim";
-  // Folder and outline rows sit under a heading and draw the title themselves: the title's line
-  // keeps its other items, and every other line joins one line under it.
-  // An outline row ends the line under its title with its pull request and provider icon.
-  const endsOutline = (token: SidebarRowToken) =>
-    variant === "outline" && (token.id === "pullRequest" || token.id === "agents");
-  const withoutFolderItems = (tokens: ReadonlyArray<SidebarRowToken>) =>
-    tokens.filter(
-      // Folder rows show the time in their own slot.
-      (token) =>
-        token.id !== "projectIcon" &&
-        token.id !== "projectName" &&
-        token.id !== "title" &&
-        token.id !== "time" &&
-        !endsOutline(token),
-    );
-  const resolvedLines = resolveSidebarRowLines(
-    inFolderVariant
-      ? {
-          lines: {
-            top: [],
-            middle: withoutFolderItems(props.layout[titleLine]),
-            bottom: withoutStraySpacers(
-              (["top", "middle", "bottom"] as const)
-                .filter((line) => line !== titleLine)
-                .flatMap((line) => withoutFolderItems(props.layout[line]))
-                .concat(
-                  (["pullRequest", "agents"] as const).flatMap((id) =>
-                    [...props.layout.top, ...props.layout.middle, ...props.layout.bottom].filter(
-                      (token) => endsOutline(token) && token.id === id,
-                    ),
-                  ),
-                ),
-            ),
-          },
-          titleLine: "middle",
-          // The merged line keeps whenever any of the card's lines is kept. Outline rows always keep
-          // it, so the provider icon stays under the title.
-          keepLines: props.layout.keepLines.length > 0 || variant === "outline" ? ["bottom"] : [],
-          hasContent: (token) => nodeFor(token) !== null,
-        }
-      : {
-          lines: props.layout,
-          titleLine,
-          keepLines: props.layout.keepLines,
-          hasContent: (token) => nodeFor(token) !== null,
-        },
-  );
-  const middleFolds = resolvedLines.middle === null;
-  const bottomFolds = resolvedLines.bottom === null;
-  const tokensFor = (line: "top" | "middle" | "bottom") => resolvedLines[line] ?? [];
-  // A time that ends the top line sits in the status slot, where hover swaps it for row controls.
-  // Read from the layout: agents folded in from another line join after it.
-  const slotTime = props.layout.top.at(-1)?.id === "time" ? props.layout.top.at(-1) : undefined;
-  const timeInStatusSlot = slotTime !== undefined;
-  // A hidden time leaves the status in the corner, so a status never goes missing.
-  const statusInSlot = timeInStatusSlot || props.layout.hidden.some((token) => token.id === "time");
-  const topTokens = tokensFor("top").filter((token) => token !== slotTime);
-  // The pin sits after a leading project icon, where it sat before the line could be arranged.
-  const leadingTopTokens = topTokens[0]?.id === "projectIcon" ? 1 : 0;
-  const metaLine = bottomFolds ? null : (
-    <div
-      className={cn(
-        // A kept line holds its height with nothing on it.
-        "mt-0.5 flex min-h-4 min-w-0 items-center gap-1.5 overflow-x-clip text-secondary-label text-xs",
-        // Clipped across only: the line can be shorter than the badge's reach below the icon.
-        LINE_BADGE_ROOM_CLASS_NAME,
-        titleLine === "bottom" &&
-          !inFolderVariant &&
-          (titleWraps ? (titleGrows ? "min-h-5 items-start" : "h-10 items-start") : "h-5"),
-      )}
-    >
-      {renderLine("bottom", tokensFor("bottom"))}
+        ) : null}
+        {routedPill}
+      </span>
+      {terminalStatusIcon}
+      {subagentsBadge}
+      <ThreadWorktreeIndicator thread={checkoutThread} />
+      {prBadge}
+      {issueBadge}
+      {diff ? (
+        <span className="shrink-0 font-mono">
+          <span className="text-diff-addition-foreground">+{formatDiffCount(diff.insertions)}</span>{" "}
+          <span className="text-diff-deletion-foreground">−{formatDiffCount(diff.deletions)}</span>
+        </span>
+      ) : null}
+      <span
+        aria-hidden
+        className="pointer-events-none ml-auto inline-flex shrink-0 items-center gap-1"
+      >
+        <SidebarProviderStack
+          thread={thread}
+          providerEntryByInstanceId={props.providerEntryByInstanceId}
+        />
+      </span>
     </div>
   );
   const titleLineIcons = metaLineEmpty ? (
@@ -1889,12 +1954,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     const outline = variant === "outline";
     const multiline = variant === "folder-multiline" || outline;
     const inFolder = variant === "folder" || multiline;
+    const hasMetaLine = custom === null || custom.metaLine !== null;
     // content-visibility clips a box's contents to that box, and an outline row's connector crosses
     // the 1px gap above the row. So an outline row skips its surface, not the whole item. The hint
     // sizes the content box, so the surface's hint leaves out its own block padding.
     const skipOffscreenClassName = cn(
       "[content-visibility:auto]",
-      metaLine !== null && multiline
+      hasMetaLine && multiline
         ? outline
           ? "[contain-intrinsic-size:auto_--spacing(10.5)]"
           : "[contain-intrinsic-size:auto_--spacing(13.5)]"
@@ -1997,16 +2063,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 ) : null}
               </span>
             )}
-            {outline ? projectFavicon : null}
             {draftIndicator}
             {title}
             {outline ? (
               // The title keeps most of the line: a long machine name truncates first.
               <span className="flex max-w-[40%] min-w-0 items-center gap-1.5">
-                {titleLineItems}
+                {custom === null ? titleLineIcons : custom.titleLineItems}
               </span>
             ) : multiline ? (
-              titleLineItems
+              custom === null ? (
+                titleLineIcons
+              ) : (
+                custom.titleLineItems
+              )
             ) : null}
             {pinIndicator}
             {pinButton}
@@ -2310,6 +2379,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               <span
                 className={cn(
                   "group/sidebar-status-slot relative ml-auto flex h-5 shrink-0 items-stretch justify-end text-xs",
+                  (custom === null || custom.statusInSlot) && "min-w-8",
                   props.sweepAction !== null && "hidden",
                   jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
                 )}
@@ -2319,7 +2389,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     // With no controls to swap in, the label stays put and hover cannot reflow the title.
                     !hasStatusSlotControls
                       ? undefined
-                      : isWokeStatus && statusInSlot && !pendingSync
+                      : isWokeStatus
                         ? "pointer-events-auto"
                         : cn(
                             "pointer-events-none group-has-[:focus-visible]/sidebar-status-slot:absolute group-has-[:focus-visible]/sidebar-status-slot:right-0 group-has-[:focus-visible]/sidebar-status-slot:opacity-0 group-any-hover/sidebar-row:absolute group-any-hover/sidebar-row:right-0 group-any-hover/sidebar-row:opacity-0",

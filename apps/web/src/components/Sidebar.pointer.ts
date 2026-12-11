@@ -1,7 +1,7 @@
 export const SIDEBAR_DRAG_DISTANCE = 6;
 import { type PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
-import { type SensorProps } from "@dnd-kit/core";
+import { type SensorProps, type UniqueIdentifier } from "@dnd-kit/core";
 import { getOwnerDocument, getWindow } from "@dnd-kit/utilities";
 
 type Options = {
@@ -113,6 +113,7 @@ export class SidebarPointerSensor {
 
   private end = (event: PointerEvent) => {
     if (event.pointerId !== this.pointer.pointerId) return;
+    if (this.outsideViewport(event)) return this.cancel();
     if (this.phase === "dragging") {
       const point = { x: event.clientX, y: event.clientY };
       if (this.props.options.onDrop?.(point)) return this.cancel();

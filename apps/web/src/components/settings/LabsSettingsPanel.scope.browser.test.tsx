@@ -49,6 +49,7 @@ const environments: EnvironmentPresentation[] = [
     displayLabel: "Desk",
     displayUrl: "http://localhost:12345",
     relayManaged: false,
+    pinned: false,
     entry: {
       target: new PrimaryConnectionTarget({
         environmentId,
