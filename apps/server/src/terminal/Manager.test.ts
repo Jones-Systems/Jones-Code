@@ -52,7 +52,10 @@ import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as TerminalManager from "./Manager.ts";
+import * as GitManager from "../git/GitManager.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import {
   layerThreadWorktreeRestore,
   makePrepareTerminalLaunch,
@@ -294,10 +297,11 @@ interface CreateManagerOptions {
     readonly childCommand: string | null;
     readonly processIds: ReadonlyArray<number>;
   }>;
+  // `null` reads ps or WMI through the provided ProcessRunner.
   processTable?: Effect.Effect<
     ReadonlyArray<{ readonly pid: number; readonly ppid: number; readonly name: string }>,
     never
-  >;
+  > | null;
   foregroundProcessGroup?: (terminalPid: number) => Effect.Effect<number | null>;
   canonicalInput?: (process: PtyAdapter.PtyProcess) => Effect.Effect<boolean | undefined>;
   subprocessPollIntervalMs?: number;
@@ -354,7 +358,10 @@ const createManager = (
         ...(options.subprocessInspector !== undefined
           ? { subprocessInspector: options.subprocessInspector }
           : {}),
-        ...(options.processTable !== undefined ? { processTable: options.processTable } : {}),
+        // Fixture pids can be real host processes (pid 9000 often is on CI); never read the host table.
+        ...(options.processTable === null
+          ? {}
+          : { processTable: options.processTable ?? Effect.succeed([]) }),
         // Fixture pids are not real processes; default to a shell idle at its prompt.
         foregroundProcessGroup: options.foregroundProcessGroup ?? ((pid) => Effect.succeed(pid)),
         ...(options.canonicalInput !== undefined ? { canonicalInput: options.canonicalInput } : {}),
@@ -474,15 +481,64 @@ it("preserves line and byte limits across arbitrary chunks, Unicode, ANSI sequen
   }
 });
 
-it("preserves retained lines as older storage is compacted", () => {
-  for (const maxLines of [3, 5_000]) {
-    let expected = "";
-    const history = new TerminalManager.BoundedTerminalHistory(maxLines, expected);
-    for (let batch = 0; batch < 40; batch += 1) {
-      const chunk = Array.from({ length: 300 }, (_, line) => `${batch}:${line}\n`).join("");
-      history.append(chunk);
-      expected = retainedHistory(expected + chunk, maxLines);
-      expect(history.value()).toBe(expected);
+it("resends a stripped query without the controls history already ran", () => {
+  const omitted: string[] = [];
+  expect(TerminalManager.sanitizeTerminalHistoryChunk("", "a\u001b[6\nnb", omitted)).toEqual({
+    visibleText: "a\nb",
+    pendingControlSequence: "",
+  });
+  expect(omitted).toEqual(["\u001b[6n"]);
+});
+
+it("stops holding a control sequence that outgrows its limit", () => {
+  const limit = DEFAULT_MAX_TERMINAL_BUFFER_BYTES;
+  // No final byte for a CSI and no terminator for a string.
+  const filler = "0123456789 123\r\n".repeat(64);
+  const fed = filler.repeat(Math.ceil(limit / filler.length) + 2);
+  // The terminal runs the line breaks inside a CSI while it waits for the final byte.
+  const lineBreaks = fed.replaceAll(/[^\r\n]/g, "");
+  for (const { name, open, end, history } of [
+    { name: "OSC, BEL", open: ["\u001b]0;"], end: ["\u0007"], history: "\u001b\\" },
+    {
+      name: "OSC, split ST",
+      open: ["\u001b]0;"],
+      end: ["\u001b", "\\\u001b[31m"],
+      history: "\u001b\\\u001b[31m",
+    },
+    // The last UTF-8 byte of U+20805 is 0x85, NEL, which ends the DCS and replays as ESC E.
+    {
+      name: "DCS, split code point",
+      open: ["\u001bPstuck"],
+      end: ["\ud842", "\udc05"],
+      history: "\u001b\\\u001bE",
+    },
+    // The dropped CSI's ESC ended the title, so history ends it too. Its final byte would have
+    // made it a query that the replay answers.
+    {
+      name: "CSI after a title its ESC cuts short",
+      open: ["\u001b]0;title", "\u001b["],
+      end: ["\n6n"],
+      history: `\u001b]0;title\u001b\\${lineBreaks}\n`,
+    },
+    {
+      name: "CSI, ESC",
+      open: ["\u001b["],
+      end: ["\n\u001b[31m"],
+      history: `\u001b\\${lineBreaks}\n\u001b[31m`,
+    },
+  ]) {
+    let held = "";
+    let visible = "";
+    const feed = (data: string) => {
+      const sanitized = TerminalManager.sanitizeTerminalHistoryChunk(held, data);
+      held = sanitized.pendingControlSequence;
+      visible += sanitized.visibleText;
+    };
+
+    feed("before\n");
+    for (const data of open) feed(data);
+    for (let offset = 0; offset < fed.length; offset += filler.length) {
+      feed(fed.slice(offset, offset + filler.length));
     }
   }
 });
@@ -787,1109 +843,49 @@ it.layer(
       }),
   );
 
-  it.effect.each([
-    "success",
-    "nonzero",
-    "close",
-    "closed-during-observation",
-    "interruption",
-    "lost-response",
-    "oversized",
-    "unavailable",
-  ] as const)(
-    "project-script observation uses the actual Manager write and native lifecycle (%s)",
-    (mode) =>
-      Effect.gen(function* () {
-        yield* runMigrations();
-        const { manager, ptyAdapter, baseDir } = yield* createManager(5, {
-          shellResolver: () => "/bin/sh",
-        });
-        const fs = yield* FileSystem.FileSystem;
-        const runner = yield* ProcessRunner.ProcessRunner;
-        const repo = `${baseDir}/project`;
-        yield* fs.makeDirectory(repo);
-        const initialized = yield* runner.run({
-          command: "git",
-          args: ["init", "-b", "fixture-script"],
-          cwd: repo,
-        });
-        assert.equal(initialized.code, 0);
-        yield* manager.open(openInput({ cwd: repo, worktreePath: repo }));
-        const process = ptyAdapter.processes[0]!;
-        const input = {
-          threadId: "thread-1",
-          terminalId: DEFAULT_TERMINAL_ID,
-          data: mode === "oversized" ? "x".repeat(65535) + "\r" : " echo fixture\r",
-          observation: {
-            invocationId: "4a792973-8d01-4eb5-a710-e34c74f57c6b",
-            projectId: "project",
-            scriptId: "build",
-          },
-        };
-        if (mode === "unavailable") input.observation.projectId = "x".repeat(257);
-        if (mode === "closed-during-observation") {
-          const observing = yield* Deferred.make<void>();
-          const release = Promise.withResolvers<string | null>();
-          yield* Effect.addFinalizer(() => Effect.sync(() => release.resolve(null)));
-          const writer = yield* manager.write(input).pipe(
-            Effect.provideService(TerminalCwdObservation, {
-              observe: () => {
-                Deferred.doneUnsafe(observing, Effect.void);
-                return release.promise;
-              },
-            }),
-            Effect.result,
-            Effect.forkChild,
-          );
-          yield* Deferred.await(observing);
-          yield* manager.close({ threadId: input.threadId, terminalId: input.terminalId });
-          yield* Effect.sync(() => release.resolve(repo));
-          const result = yield* Fiber.join(writer);
-          assert.equal(result._tag, "Failure");
-          assert.lengthOf(process.writes, 0);
-          return;
-        }
-        if (mode === "lost-response") {
-          const nativeWrite = process.write.bind(process);
-          process.write = (data) => {
-            nativeWrite(data);
-            throw Error("accepted bytes; native response lost");
-          };
-        }
-        if (mode === "interruption") {
-          const accepted = yield* Deferred.make<void>();
-          const writer = yield* manager
-            .write(input)
-            .pipe(
-              Effect.andThen(Deferred.succeed(accepted, undefined)),
-              Effect.andThen(Effect.never),
-              Effect.forkChild,
-            );
-          yield* Deferred.await(accepted);
-          yield* Fiber.interrupt(writer);
-        }
-        const result = yield* manager.write(input).pipe(Effect.result);
-        if (mode === "lost-response") {
-          assert.equal(result._tag, "Failure");
-          assert.equal((yield* manager.write(input).pipe(Effect.result))._tag, "Failure");
-          assert.lengthOf(process.writes, 1);
-        } else {
-          assert.equal(result._tag, "Success");
-          assert.lengthOf(process.writes, 1);
-          if (mode === "oversized" || mode === "unavailable")
-            assert.equal(process.writes[0], input.data);
-          else {
-            const observed = process.writes[0];
-            // The observation wraps the script text, so the PTY receives a string write.
-            if (typeof observed !== "string")
-              return yield* Effect.die("project-script observation wrote non-text PTY input");
-            const marker = /__T3_SETUP_DONE__([_a-f0-9]+):/.exec(observed);
-            assert.ok(marker);
-            if (mode === "interruption") {
-              assert.lengthOf(process.writes, 1);
-              process.emitExit({ exitCode: 130, signal: null });
-            } else if (mode === "close")
-              yield* manager.close({ threadId: input.threadId, terminalId: input.terminalId });
-            else {
-              process.emitData(`${marker[0]}${mode === "nonzero" ? 7 : 0}\n`);
-              yield* manager.write(input);
-              assert.lengthOf(process.writes, 1);
-            }
-          }
-        }
-        const sql = yield* SqlClient.SqlClient;
-        const claims = yield* sql<{
-          incarnation_id: string | null;
-        }>`SELECT incarnation_id FROM jones_workspace_duty_claims WHERE worktree=${repo}`;
-        assert.ok(claims[0]?.incarnation_id);
-      }).pipe(
-        Effect.provide(SqlitePersistence.layerMemory),
-        Effect.provideService(WorkspaceDuty.NativeOwnerCapture, {
-          capture: async () => unresolvedOwner("controlled-fake-PTY; no shared-host PID lookup"),
-        }),
-        Effect.provideService(TerminalCwdObservation, {
-          observe: async (_pid, physical) =>
-            physical?.status === "bound" ? physical.binding.path : null,
-        }),
-      ),
-  );
-  it.effect(
-    "native terminal admission binds a subdirectory to its checkout root and rejects a mismatched hint",
-    () =>
-      Effect.gen(function* () {
-        yield* runMigrations();
-        const { manager, ptyAdapter, baseDir } = yield* createManager(5, {
-          shellResolver: () => "/bin/sh",
-        });
-        const fs = yield* FileSystem.FileSystem;
-        const runner = yield* ProcessRunner.ProcessRunner;
-        const repo = `${baseDir}/root`,
-          child = `${repo}/subdir`;
-        yield* fs.makeDirectory(child, { recursive: true });
-        const initialized = yield* runner.run({
-          command: "git",
-          args: ["init", "-b", "terminal-root"],
-          cwd: repo,
-        });
-        assert.equal(initialized.code, 0);
-        yield* manager.open(openInput({ cwd: child }));
-        assert.lengthOf(ptyAdapter.spawnInputs, 1);
-        const sql = yield* SqlClient.SqlClient;
-        const rows = yield* sql<{
-          worktree: string;
-          incarnation_id: string | null;
-        }>`SELECT worktree,incarnation_id FROM jones_workspace_duty_claims`;
-        assert.lengthOf(rows, 1);
-        assert.equal(rows[0]!.worktree, repo);
-        assert.ok(rows[0]!.incarnation_id);
-        const refused = yield* manager
-          .open(openInput({ terminalId: "mismatch", cwd: child, worktreePath: baseDir }))
-          .pipe(Effect.result);
-        assert.equal(refused._tag, "Failure");
-        assert.lengthOf(ptyAdapter.spawnInputs, 1);
-        // Known non-Git directories retain ordinary terminal behavior without inventing a checkout claim.
-        yield* manager.open(openInput({ terminalId: "outside", cwd: baseDir }));
-        assert.lengthOf(ptyAdapter.spawnInputs, 2);
-        const claimCount = yield* sql<{
-          n: number;
-        }>`SELECT COUNT(*) AS n FROM jones_workspace_duty_claims`;
-        assert.equal(claimCount[0]!.n, 1);
-      }).pipe(
-        Effect.provide(SqlitePersistence.layerMemory),
-        Effect.provideService(WorkspaceDuty.NativeOwnerCapture, {
-          capture: async () => unresolvedOwner("controlled PTY"),
-        }),
-      ),
-  );
-  it.effect("a retiring root excludes terminal admission from a subdirectory before spawn", () =>
+  it.effect("opens while a Git action runs in the same checkout", () =>
     Effect.gen(function* () {
-      yield* runMigrations();
-      const { manager, ptyAdapter, baseDir } = yield* createManager(5, {
-        shellResolver: () => "/bin/sh",
-      });
-      const fs = yield* FileSystem.FileSystem;
-      const runner = yield* ProcessRunner.ProcessRunner;
-      const repo = `${baseDir}/root`,
-        child = `${repo}/subdir`;
-      yield* fs.makeDirectory(child, { recursive: true });
-      const initialized = yield* runner.run({
-        command: "git",
-        args: ["init", "-b", "terminal-root"],
-        cwd: repo,
-      });
-      assert.equal(initialized.code, 0);
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql`INSERT INTO jones_workspace_retirement_state VALUES(${repo},'fixture-incarnation','retiring','fixture-receipt')`;
-      const opening = yield* manager
-        .open(openInput({ cwd: child }))
-        .pipe(Effect.exit, Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()));
-      assert.isTrue(Exit.isFailure(opening));
-      assert.lengthOf(ptyAdapter.spawnInputs, 0);
-      const claimCount = yield* sql<{
-        n: number;
-      }>`SELECT COUNT(*) AS n FROM jones_workspace_duty_claims`;
-      assert.equal(claimCount[0]!.n, 0);
-    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
-  );
-  it.effect(
-    "unchanged null, omitted and verified root hints reuse the live native terminal and history",
-    () =>
-      Effect.gen(function* () {
-        yield* runMigrations();
-        const { manager, ptyAdapter, baseDir } = yield* createManager(5, {
-          shellResolver: () => "/bin/sh",
-        });
-        const fs = yield* FileSystem.FileSystem;
-        const runner = yield* ProcessRunner.ProcessRunner;
-        const repo = `${yield* fs.realPath(baseDir)}/root`;
-        yield* fs.makeDirectory(repo);
-        const initialized = yield* runner.run({
-          command: "git",
-          args: ["init", "-b", "terminal-reuse"],
-          cwd: repo,
-          env: {
-            GIT_DIR: undefined,
-            GIT_WORK_TREE: undefined,
-            GIT_INDEX_FILE: undefined,
-            GIT_OBJECT_DIRECTORY: undefined,
-            GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
-            GIT_CONFIG_GLOBAL: "/dev/null",
-            GIT_CONFIG_NOSYSTEM: "1",
-            GIT_CONFIG_COUNT: "0",
-          },
-        });
-        assert.equal(initialized.code, 0);
-        const input = openInput({ cwd: repo, worktreePath: null });
-        const first = yield* manager.open(input);
-        const process = ptyAdapter.processes[0]!;
-        const observed = yield* Deferred.make<void>();
-        const unsubscribe = yield* manager.subscribe((event) =>
-          event.type === "output" && event.data === "preserved history\n"
-            ? Deferred.succeed(observed, undefined).pipe(Effect.asVoid)
-            : Effect.void,
-        );
-        yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
-        process.emitData("preserved history\n");
-        yield* Deferred.await(observed);
-        const repeated = yield* manager.open(input);
-        const omitted = yield* manager.open(openInput({ cwd: repo }));
-        const rooted = yield* manager.open(openInput({ cwd: repo, worktreePath: repo }));
-        assert.equal(repeated.pid, first.pid);
-        assert.equal(omitted.pid, first.pid);
-        assert.equal(rooted.pid, first.pid);
-        assert.equal(repeated.history, "preserved history\n");
-        assert.equal(omitted.history, repeated.history);
-        assert.equal(rooted.history, repeated.history);
-        assert.lengthOf(ptyAdapter.spawnInputs, 1);
-        assert.lengthOf(process.killSignals, 0);
-        const sql = yield* SqlClient.SqlClient;
-        const claims = yield* sql<{
-          worktree: string;
-          incarnation_id: string | null;
-        }>`SELECT worktree,incarnation_id FROM jones_workspace_duty_claims`;
-        assert.lengthOf(claims, 1);
-        assert.equal(claims[0]!.worktree, repo);
-        assert.ok(claims[0]!.incarnation_id);
-        process.onKill = () => process.emitExit({ exitCode: 0, signal: 15 });
-        const changed = yield* manager.open({ ...input, env: { REUSE_FIXTURE: "changed" } });
-        assert.notEqual(changed.pid, first.pid);
-        assert.lengthOf(ptyAdapter.spawnInputs, 2);
-        assert.lengthOf(process.killSignals, 1);
-        const replacement = ptyAdapter.processes[1]!;
-        replacement.onKill = () => replacement.emitExit({ exitCode: 0, signal: 15 });
-        const restarted = yield* manager.restart(
-          restartInput({
-            cwd: repo,
-            worktreePath: null,
-            env: { REUSE_FIXTURE: "changed" },
-          }),
-        );
-        assert.notEqual(restarted.pid, changed.pid);
-        assert.lengthOf(ptyAdapter.spawnInputs, 3);
-        assert.lengthOf(replacement.killSignals, 1);
-      }).pipe(
-        Effect.provide(SqlitePersistence.layerMemory),
-        Effect.provideService(WorkspaceDuty.NativeOwnerCapture, {
-          capture: async () => unresolvedOwner("controlled PTY; no shared-host lookup"),
-        }),
-      ),
-  );
-  it.effect.each(["child-survives", "unknown", "verified-absent"] as const)(
-    "terminal duty uses owned-session observation after parent exit (%s)",
-    (mode) =>
-      Effect.gen(function* () {
-        const host = {
-          host: "terminal-fixture",
-          boot_id: "boot-one",
-          process_namespace: "fixture-session-space",
-          pid: 701,
-          process_start: "original-server",
-        };
-        const native: NativeDutyOwner = {
-          schema: "workspace-duty-owner/v1",
-          type: "native-session",
-          host,
-          pid: 702,
-          start: "original-parent",
-          session: "owned-session",
-        };
-        const io: NativeOwnerIO = {
-          host: async () => host,
-          linuxIdentity: async () => ({ bootId: "boot-one", startTime: "original-parent" }),
-          processes: async () => {
-            if (mode === "unknown") throw Error("owned session snapshot unavailable");
-            // The parent is absent in BOTH snapshots; a surviving child keeps the duty.
-            return mode === "child-survives"
-              ? "703 owned-session surviving-child\n"
-              : "704 other-session unrelated\n";
-          },
-        };
-        const parentObserved = yield* Deferred.make<void>();
-        let observations = 0;
-        return yield* Effect.gen(function* () {
-          yield* runMigrations();
-          const { manager, ptyAdapter, baseDir } = yield* createManager(5, {
-            shellResolver: () => "/bin/sh",
-          });
-          const fs = yield* FileSystem.FileSystem;
-          const runner = yield* ProcessRunner.ProcessRunner;
-          const repo = `${baseDir}/root`;
-          yield* fs.makeDirectory(repo);
-          const initialized = yield* runner.run({
-            command: "git",
-            args: ["init", "-b", "terminal-owner"],
-            cwd: repo,
-          });
-          assert.equal(initialized.code, 0);
-          yield* manager.open(openInput({ cwd: repo }));
-          const duty = yield* WorkspaceDuty.hooks;
-          const release = yield* duty.hold(repo, "terminal", "controlled-drain");
-          yield* duty.bindNative(release, ptyAdapter.processes[0]!.pid);
-          yield* duty.observeParentExit(release);
-          const sql = yield* SqlClient.SqlClient;
-          const live = yield* sql<{
-            owner: string;
-          }>`SELECT owner FROM jones_workspace_duty_claims WHERE released_at IS NULL`;
-          assert.equal(
-            live.some((row) => row.owner === "controlled-drain"),
-            mode !== "verified-absent",
-          );
-          ptyAdapter.processes[0]!.emitExit({ exitCode: 0, signal: null });
-          yield* Deferred.await(parentObserved);
-          if (mode !== "verified-absent") {
-            const retained = yield* sql<{
-              n: number;
-            }>`SELECT COUNT(*) AS n FROM jones_workspace_duty_claims WHERE released_at IS NULL`;
-            assert.equal(retained[0]!.n, 2);
-          }
-          assert.equal(observations, 2);
-        }).pipe(
-          Effect.provide(SqlitePersistence.layerMemory),
-          Effect.provideService(WorkspaceDuty.NativeOwnerCapture, { capture: async () => native }),
-          Effect.provideService(WorkspaceDuty.NativeOwnerObservation, {
-            observe: async (owner) => {
-              const result = await observeNativeOwner(owner, io);
-              if (++observations === 2) Deferred.doneUnsafe(parentObserved, Effect.void);
-              return result;
-            },
-          }),
-        );
-      }),
-  );
-  const nativeSetupWorkspace = Effect.fn("TerminalManagerFixture.nativeSetupWorkspace")(function* (
-    baseDir: string,
-  ) {
-    const fs = yield* FileSystem.FileSystem;
-    const runner = yield* ProcessRunner.ProcessRunner;
-    const root = `${baseDir}/native-setup-root`;
-    yield* fs.makeDirectory(root);
-    const initialized = yield* runner.run({
-      command: "git",
-      args: ["init", "-b", "native-setup-fixture"],
-      cwd: root,
-      env: {
-        GIT_DIR: undefined,
-        GIT_WORK_TREE: undefined,
-        GIT_INDEX_FILE: undefined,
-        GIT_OBJECT_DIRECTORY: undefined,
-        GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_COUNT: "0",
-      },
-    });
-    assert.equal(initialized.code, 0);
-    return yield* fs.realPath(root);
-  });
-  const nativeSetupControl = (cwd: string): NativeSetup.NativeSetupControl => ({
-    claimId: "native-fixture-claim",
-    effectId: "native-fixture-setup",
-    bootId: "native-fixture-boot",
-    producerId: "native-fixture-producer",
-    threadId: "native-fixture-thread",
-    terminalId: "native-fixture-terminal",
-    generation: "native-fixture-generation",
-    projectCwd: cwd,
-    worktreePath: cwd,
-    definitionDigest: "native-fixture-definition",
-  });
-  it.effect(
-    "native setup captures one exact spawn and write and refuses ordinary replacement",
-    () =>
-      Effect.gen(function* () {
-        const { manager, ptyAdapter, baseDir } = yield* createManager(5, {
-          shellResolver: () => "/bin/sh",
-        });
-        const control = nativeSetupControl(yield* nativeSetupWorkspace(baseDir));
-        const input = openInput({
-          threadId: control.threadId,
-          terminalId: control.terminalId,
-          cwd: control.worktreePath,
-          worktreePath: control.worktreePath,
-        });
-        const order: string[] = [];
-        const startupOutput = yield* Deferred.make<number | undefined>();
-        const stop = yield* manager.subscribe((event) =>
-          event.type === "output" && event.data === "setup ready\n"
-            ? Deferred.succeed(startupOutput, event.sequence).pipe(Effect.asVoid)
-            : Effect.void,
-        );
-        yield* Effect.addFinalizer(() => Effect.sync(stop));
-        const opened = yield* manager.openNativeSetup!(input, {
-          control,
-          beforeSpawn: (plan) =>
-            Effect.sync(() => {
-              assert.lengthOf(ptyAdapter.spawnInputs, 0);
-              assert.equal(plan.shell, "/bin/sh");
-              assert.deepEqual(plan.shellArgs, []);
-              order.push("spawn-authority");
-            }),
-          afterSpawn: (proof) =>
-            Effect.sync(() => {
-              assert.lengthOf(ptyAdapter.spawnInputs, 1);
-              assert.equal(proof.pid, ptyAdapter.processes[0]!.pid);
-              order.push("spawn-proof");
-              ptyAdapter.processes[0]!.emitData("setup ready\n");
-            }).pipe(Effect.andThen(Deferred.await(startupOutput)), Effect.asVoid),
-        });
-        expect(opened).toMatchObject({
-          terminalId: control.terminalId,
-          status: "running",
-          history: "setup ready\n",
-          sequence: expect.any(Number),
-        });
-        expect(opened.sequence).toBe(yield* Deferred.await(startupOutput));
-        yield* manager.writeNativeSetup!(
-          {
-            threadId: control.threadId,
-            terminalId: control.terminalId,
-            data: "synthetic-command\r",
-          },
-          control,
-          Effect.sync(() => {
-            assert.lengthOf(ptyAdapter.processes[0]!.writes, 0);
-            order.push("write-authority");
-          }),
-        );
-        const observed = yield* manager.observeNativeSetup!(control);
-        assert.equal(observed.status, "running");
-        assert.isTrue(observed.writeEntered);
-        assert.deepEqual(order, ["spawn-authority", "spawn-proof", "write-authority"]);
-        const retried = yield* manager.writeNativeSetup!(
-          {
-            threadId: control.threadId,
-            terminalId: control.terminalId,
-            data: "synthetic-command\r",
-          },
-          control,
-          Effect.void,
-        ).pipe(Effect.result);
-        const ordinaryWrite = yield* manager
-          .write({ threadId: control.threadId, terminalId: control.terminalId, data: "ordinary\r" })
-          .pipe(Effect.result);
-        const ordinaryOpen = yield* manager.open(input).pipe(Effect.result);
-        const restart = yield* manager
-          .restart(
-            restartInput({
-              threadId: control.threadId,
-              terminalId: control.terminalId,
-              cwd: control.worktreePath,
-              worktreePath: control.worktreePath,
-            }),
-          )
-          .pipe(Effect.result);
-        const close = yield* manager
-          .close({ threadId: control.threadId, terminalId: control.terminalId })
-          .pipe(Effect.result);
-        for (const result of [retried, ordinaryWrite, ordinaryOpen, restart, close])
-          assert.equal(result._tag, "Failure");
-        assert.lengthOf(ptyAdapter.spawnInputs, 1);
-        assert.deepEqual(ptyAdapter.processes[0]!.writes, ["synthetic-command\r"]);
-      }),
-  );
-  it.effect.each(["before-spawn", "after-spawn", "before-write"] as const)(
-    "native setup retains unknown and refuses replay after %s refusal",
-    (phase) =>
-      Effect.gen(function* () {
-        const { manager, ptyAdapter, baseDir } = yield* createManager(5, {
-          shellResolver: () => "/bin/sh",
-        });
-        const control = nativeSetupControl(yield* nativeSetupWorkspace(baseDir));
-        const input = openInput({
-          threadId: control.threadId,
-          terminalId: control.terminalId,
-          cwd: control.worktreePath,
-          worktreePath: control.worktreePath,
-        });
-        const denied = Effect.fail(
-          new NativeSetup.NativeSetupControlError({
-            operation: "open",
-            message: "synthetic revoked authority",
-          }),
-        );
-        const authorityCalls: string[] = [];
-        const opened = yield* manager.openNativeSetup!(input, {
-          control,
-          beforeSpawn: () =>
-            Effect.sync(() => authorityCalls.push("before-spawn")).pipe(
-              Effect.andThen(phase === "before-spawn" ? denied : Effect.void),
-            ),
-          afterSpawn: () =>
-            Effect.sync(() => authorityCalls.push("after-spawn")).pipe(
-              Effect.andThen(phase === "after-spawn" ? denied : Effect.void),
-            ),
-        }).pipe(Effect.result);
-        assert.deepEqual(
-          authorityCalls,
-          phase === "before-spawn" ? ["before-spawn"] : ["before-spawn", "after-spawn"],
-        );
-        if (phase === "before-write") {
-          assert.equal(opened._tag, "Success");
-          const result = yield* manager.writeNativeSetup!(
-            { threadId: control.threadId, terminalId: control.terminalId, data: "synthetic\r" },
-            control,
-            denied,
-          ).pipe(Effect.result);
-          assert.equal(result._tag, "Failure");
-          const repeatedWrite = yield* manager.writeNativeSetup!(
-            { threadId: control.threadId, terminalId: control.terminalId, data: "synthetic\r" },
-            control,
-            Effect.void,
-          ).pipe(Effect.result);
-          assert.equal(repeatedWrite._tag, "Failure");
-        } else assert.equal(opened._tag, "Failure");
-        const observation = yield* manager.observeNativeSetup!(control);
-        assert.equal(observation.status, phase === "before-spawn" ? "unknown" : "running");
-        const retry = yield* manager.openNativeSetup!(input, {
-          control,
-          beforeSpawn: () => Effect.void,
-          afterSpawn: () => Effect.void,
-        }).pipe(Effect.result);
-        assert.equal(retry._tag, "Failure");
-        assert.lengthOf(ptyAdapter.spawnInputs, phase === "before-spawn" ? 0 : 1);
-        for (const process of ptyAdapter.processes) assert.lengthOf(process.writes, 0);
-      }),
-  );
-
-  it.effect.each([
-    "qualified",
-    "intent_lost",
-    "outcome_lost",
-    "missing_hook",
-    "existing_control",
-    "entered_error",
-    "native_default",
-  ] as const)("legacy lexical spawn refusal preserves owner proof for %s", (scenario) =>
-    Effect.gen(function* () {
-      const { manager, ptyAdapter } = yield* createManager(5, {
-        shellResolver: () => (scenario === "entered_error" ? "/bin/sh" : "/bin/synthetic\0shell"),
-      });
-      const binding = ownedControl();
-      const order: string[] = [];
-      if (scenario === "existing_control")
-        yield* manager.open(openInput({ terminalId: binding.terminalId }));
-      if (scenario === "entered_error")
-        ptyAdapter.spawnFailures.push(new Error("Synthetic entered failure"));
-      const hooks: TerminalManager.LegacyTerminalPreparationHooks = {
-        ...ownedOpenHooks(binding),
-        beforeSpawn: (plan) =>
-          Effect.gen(function* () {
-            assert.lengthOf(ptyAdapter.spawnInputs, 0);
-            assert.equal(plan.binding, binding);
-            order.push("intent");
-            if (scenario === "intent_lost")
-              return yield* new TerminalManager.LegacyTerminalControlError({
-                operation: "open",
-                detail: "Synthetic lost intent",
-              });
-          }),
-        ...(scenario === "missing_hook"
-          ? {}
-          : {
-              neverInvoked: (
-                plan: Parameters<TerminalManager.LegacyTerminalPreparationHooks["beforeSpawn"]>[0],
-              ) =>
-                Effect.gen(function* () {
-                  assert.lengthOf(ptyAdapter.spawnInputs, 0);
-                  assert.equal(plan.shell, "/bin/synthetic\0shell");
-                  assert.deepEqual(plan.shellArgs, []);
-                  assert.deepEqual(order, ["intent"]);
-                  order.push("outcome");
-                  if (scenario === "outcome_lost")
-                    return yield* new TerminalManager.LegacyTerminalControlError({
-                      operation: "open",
-                      detail: "Synthetic lost outcome",
-                    });
-                }),
-            }),
-        afterSpawn: () =>
-          Effect.sync(() => {
-            order.push("entered");
-          }),
-      };
-      const result = yield* (
-        scenario === "native_default"
-          ? manager.open(openInput({ terminalId: binding.terminalId }))
-          : manager.open(openInput({ terminalId: binding.terminalId }), hooks)
-      ).pipe(Effect.result);
-      if (scenario === "native_default") {
-        assert.equal(result._tag, "Success");
-        assert.lengthOf(ptyAdapter.spawnInputs, 1);
-        assert.deepEqual(order, []);
-      } else {
-        assert.equal(result._tag, "Failure");
-        if (result._tag === "Failure")
-          assert.equal(isTerminalInputValidationError(result.failure), scenario === "qualified");
-        assert.lengthOf(
-          ptyAdapter.spawnInputs,
-          scenario === "existing_control" || scenario === "entered_error" ? 1 : 0,
-        );
-        assert.deepEqual(
-          order,
-          scenario === "existing_control"
-            ? []
-            : scenario === "qualified" || scenario === "outcome_lost"
-              ? ["intent", "outcome"]
-              : ["intent"],
-        );
-        assert.isTrue(
-          ptyAdapter.processes.every((process) => process.writes.length === 0 && !process.killed),
-        );
-      }
-    }),
-  );
-
-  it.effect("legacy terminal spawn waits for its fallible intent and retains a lost outcome", () =>
-    Effect.gen(function* () {
-      const { manager, ptyAdapter } = yield* createManager();
-      const binding = ownedControl();
-      const refused = yield* manager
-        .open(openInput({ terminalId: binding.terminalId }), {
-          ...ownedOpenHooks(binding),
-          beforeSpawn: () =>
-            Effect.fail(
-              new TerminalManager.LegacyTerminalControlError({
-                operation: "open",
-                detail: "Synthetic intent refusal",
-              }),
-            ),
-        })
-        .pipe(Effect.result);
-      assert.equal(refused._tag, "Failure");
-      assert.lengthOf(ptyAdapter.spawnInputs, 0);
-      const second = { ...binding, terminalId: "legacy-lost-outcome" };
-      const lost = yield* manager
-        .open(openInput({ terminalId: second.terminalId }), {
-          ...ownedOpenHooks(second),
-          afterSpawn: () =>
-            Effect.fail(
-              new TerminalManager.LegacyTerminalControlError({
-                operation: "open",
-                detail: "Synthetic outcome loss",
-              }),
-            ),
-        })
-        .pipe(Effect.result);
-      assert.equal(lost._tag, "Failure");
-      assert.lengthOf(ptyAdapter.spawnInputs, 1);
-      assert.isFalse(ptyAdapter.processes[0]!.killed);
-      const duplicate = yield* manager
-        .open(openInput({ terminalId: second.terminalId }), ownedOpenHooks(second))
-        .pipe(Effect.result);
-      assert.equal(duplicate._tag, "Failure");
-      assert.lengthOf(ptyAdapter.spawnInputs, 1);
-    }),
-  );
-  it.effect(
-    "legacy terminal cleanup closes only its proved generation after an affirmative exit",
-    () =>
-      Effect.gen(function* () {
-        const { manager, ptyAdapter } = yield* createManager();
-        const binding = ownedControl();
-        yield* manager.open(openInput({ terminalId: binding.terminalId }), ownedOpenHooks(binding));
-        const other = yield* manager.open(openInput({ terminalId: "user-terminal" }));
-        const process = ptyAdapter.processes[0]!;
-        process.kill = (signal) => {
-          process.killSignals.push(signal);
-          process.killed = true;
-          process.emitExit({ exitCode: 0, signal: 15 });
-        };
-        yield* manager.close(
-          { threadId: binding.threadId, deleteHistory: true },
-          { legacyOwnedControl: binding },
-        );
-        assert.deepEqual(process.killSignals, ["SIGTERM"]);
-        assert.isFalse(ptyAdapter.processes[1]!.killed);
-        const retained = yield* manager.open(openInput({ terminalId: "user-terminal" }));
-        assert.equal(retained.pid, other.pid);
-        assert.lengthOf(ptyAdapter.spawnInputs, 2);
-        yield* manager.close(
-          { threadId: binding.threadId, deleteHistory: true },
-          { legacyOwnedControl: binding },
-        );
-        assert.deepEqual(process.killSignals, ["SIGTERM"]);
-        assert.isFalse(ptyAdapter.processes[1]!.killed);
-      }),
-  );
-  it.effect(
-    "legacy terminal cleanup refuses replaced or unknown controls without touching their history",
-    () =>
-      Effect.gen(function* () {
-        const { manager, ptyAdapter, logsDir } = yield* createManager();
-        const fs = yield* FileSystem.FileSystem;
-        const binding = ownedControl();
-        yield* manager.open(openInput({ terminalId: binding.terminalId }), ownedOpenHooks(binding));
-        yield* manager.restart(restartInput({ terminalId: binding.terminalId }));
-        const replacement = ptyAdapter.processes[1]!;
-        const historyPath = yield* multiTerminalHistoryLogPath(
-          logsDir,
-          binding.threadId,
-          binding.terminalId,
-        );
-        yield* fs.writeFileString(historyPath, "retained replacement history");
-        const rejected = yield* manager
-          .close(
-            { threadId: binding.threadId, deleteHistory: true },
-            { legacyOwnedControl: binding },
-          )
-          .pipe(Effect.result);
-        assert.equal(rejected._tag, "Failure");
-        assert.isFalse(replacement.killed);
-        assert.deepEqual(replacement.writes, []);
-        assert.equal(yield* fs.readFileString(historyPath), "retained replacement history");
-        const absent = yield* manager
-          .close(
-            { threadId: binding.threadId, deleteHistory: true },
-            {
-              legacyOwnedControl: { ...binding, terminalId: "unknown-control" },
-            },
-          )
-          .pipe(Effect.result);
-        assert.equal(absent._tag, "Failure");
-        assert.isFalse(replacement.killed);
-        assert.equal(yield* fs.readFileString(historyPath), "retained replacement history");
-      }),
-  );
-  it.effect(
-    "legacy terminal writes require exact live control and successful journal readback",
-    () =>
-      Effect.gen(function* () {
-        const { manager, ptyAdapter } = yield* createManager();
-        const binding = ownedControl();
-        yield* manager.open(openInput({ terminalId: binding.terminalId }), ownedOpenHooks(binding));
-        const input = {
-          threadId: binding.threadId,
-          terminalId: binding.terminalId,
-          data: "captured script\r",
-        };
-        const refused = yield* manager
-          .write(input, {
-            legacyOwnedControl: binding,
-            beforeWrite: () =>
-              Effect.fail(
-                new TerminalManager.LegacyTerminalControlError({
-                  operation: "write",
-                  detail: "Synthetic intent loss",
-                }),
-              ),
-            afterWrite: () => Effect.die("No outcome before write"),
-          })
-          .pipe(Effect.result);
-        assert.equal(refused._tag, "Failure");
-        assert.deepEqual(ptyAdapter.processes[0]!.writes, []);
-        yield* manager.restart(restartInput({ terminalId: binding.terminalId }));
-        const replacement = yield* manager
-          .write(input, {
-            legacyOwnedControl: binding,
-            beforeWrite: () => Effect.die("Replaced control cannot enter"),
-            afterWrite: () => Effect.die("Replaced control cannot write"),
-          })
-          .pipe(Effect.result);
-        assert.equal(replacement._tag, "Failure");
-        assert.deepEqual(ptyAdapter.processes[1]!.writes, []);
-      }),
-  );
-  it.effect(
-    "cancellation after a legacy write enters still awaits its durable outcome readback",
-    () =>
-      Effect.gen(function* () {
-        const { manager, ptyAdapter } = yield* createManager();
-        const binding = ownedControl();
-        yield* manager.open(openInput({ terminalId: binding.terminalId }), ownedOpenHooks(binding));
-        const enteredReadback = yield* Deferred.make<void>();
-        const releaseReadback = yield* Deferred.make<void>();
-        const outcomes: Array<{ outcome: string; count: number }> = [];
-        const writer = yield* manager
-          .write(
-            {
-              threadId: binding.threadId,
-              terminalId: binding.terminalId,
-              data: "captured script\r",
-            },
-            {
-              legacyOwnedControl: binding,
-              beforeWrite: () => Effect.void,
-              afterWrite: (outcome, count) =>
-                Deferred.succeed(enteredReadback, undefined).pipe(
-                  Effect.andThen(Deferred.await(releaseReadback)),
-                  Effect.andThen(
-                    Effect.sync(() => {
-                      outcomes.push({ outcome, count });
-                    }),
-                  ),
-                ),
-            },
-          )
-          .pipe(Effect.forkChild({ startImmediately: true }));
-        yield* Deferred.await(enteredReadback);
-        const cancellation = yield* Fiber.interrupt(writer).pipe(
-          Effect.forkChild({ startImmediately: true }),
-        );
-        yield* Effect.yieldNow;
-        assert.deepEqual(ptyAdapter.processes[0]!.writes, ["captured script\r"]);
-        assert.deepEqual(outcomes, []);
-        yield* Deferred.succeed(releaseReadback, undefined);
-        yield* Fiber.join(cancellation);
-        assert.deepEqual(outcomes, [{ outcome: "accepted", count: 1 }]);
-        assert.deepEqual(ptyAdapter.processes[0]!.writes, ["captured script\r"]);
-      }),
-  );
-  it.effect("legacy owned control guard runs a pure body with the exact current generation", () =>
-    Effect.gen(function* () {
-      const { manager, ptyAdapter, getEvents, logsDir } = yield* createManager();
-      const binding = ownedControl();
-      yield* manager.open(openInput({ terminalId: binding.terminalId }), ownedOpenHooks(binding));
-      const guard = manager.withLegacyOwnedControlGuard;
-      if (guard === undefined) return yield* Effect.die("Production owner guard is missing");
-      const fs = yield* FileSystem.FileSystem;
-      const historyPath = yield* multiTerminalHistoryLogPath(
-        logsDir,
-        binding.threadId,
-        binding.terminalId,
+      const { manager } = yield* createManager();
+      const cwd = yield* Effect.service(FileSystem.FileSystem).pipe(
+        Effect.flatMap((fs) => fs.realPath(process.cwd())),
       );
-      yield* fs.writeFileString(historyPath, "owned control history");
-      const beforeHistory = yield* fs.readFileString(historyPath);
-      const beforeEvents = yield* getEvents;
-      assert.equal(yield* guard(binding, Effect.succeed("validated")), "validated");
-      assert.deepEqual(yield* getEvents, beforeEvents);
-      assert.equal(yield* fs.readFileString(historyPath), beforeHistory);
-      assert.lengthOf(ptyAdapter.spawnInputs, 1);
-      assert.deepEqual(ptyAdapter.processes[0]!.writes, []);
-      assert.deepEqual(ptyAdapter.processes[0]!.killSignals, []);
-    }),
-  );
-  it.effect(
-    "legacy owned control guard refuses missing, mismatched and replaced controls before its body",
-    () =>
-      Effect.gen(function* () {
-        const { manager, ptyAdapter, getEvents, logsDir } = yield* createManager();
-        const binding = ownedControl();
-        yield* manager.open(openInput({ terminalId: binding.terminalId }), ownedOpenHooks(binding));
-        const guard = manager.withLegacyOwnedControlGuard;
-        if (guard === undefined) return yield* Effect.die("Production owner guard is missing");
-        let entered = 0;
-        for (const wrong of [
-          { ...binding, terminalId: "missing-control" },
-          { ...binding, generation: "another-generation" },
-          { ...binding, preparationGeneration: "another-birth" },
-          { ...binding, claimEventId: EventId.make("another-claim") },
-        ]) {
-          const result = yield* guard(
-            wrong,
-            Effect.sync(() => {
-              entered += 1;
-            }),
-          ).pipe(Effect.result);
-          assert.equal(result._tag, "Failure");
-        }
-        yield* manager.restart(restartInput({ terminalId: binding.terminalId }));
-        const fs = yield* FileSystem.FileSystem;
-        const historyPath = yield* multiTerminalHistoryLogPath(
-          logsDir,
-          binding.threadId,
-          binding.terminalId,
-        );
-        yield* fs.writeFileString(historyPath, "replacement history");
-        const beforeEvents = yield* getEvents;
-        const replaced = yield* guard(
-          binding,
-          Effect.sync(() => {
-            entered += 1;
-          }),
-        ).pipe(Effect.result);
-        assert.equal(replaced._tag, "Failure");
-        assert.equal(entered, 0);
-        assert.deepEqual(yield* getEvents, beforeEvents);
-        assert.equal(yield* fs.readFileString(historyPath), "replacement history");
-        assert.deepEqual(ptyAdapter.processes[1]!.writes, []);
-        assert.deepEqual(ptyAdapter.processes[1]!.killSignals, []);
-        assert.lengthOf(ptyAdapter.spawnInputs, 2);
-      }),
-  );
-  it.effect(
-    "legacy owned control guard releases its lock after body failure and cancellation",
-    () =>
-      Effect.gen(function* () {
-        const { manager, ptyAdapter } = yield* createManager();
-        const binding = ownedControl();
-        yield* manager.open(openInput({ terminalId: binding.terminalId }), ownedOpenHooks(binding));
-        const guard = manager.withLegacyOwnedControlGuard;
-        if (guard === undefined) return yield* Effect.die("Production owner guard is missing");
-        const failed = yield* guard(binding, Effect.fail("synthetic body failure")).pipe(
-          Effect.result,
-        );
-        assert.equal(failed._tag, "Failure");
-        assert.equal(yield* guard(binding, Effect.succeed("after failure")), "after failure");
-        const entered = yield* Deferred.make<void>();
-        const fiber = yield* guard(
-          binding,
-          Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
-        ).pipe(Effect.forkChild);
-        yield* Deferred.await(entered);
-        yield* Fiber.interrupt(fiber);
-        assert.equal(
-          yield* guard(binding, Effect.succeed("after cancellation")),
-          "after cancellation",
-        );
-        yield* manager.write({
-          threadId: binding.threadId,
-          terminalId: binding.terminalId,
-          data: "native still works",
-        });
-        assert.deepEqual(ptyAdapter.processes[0]!.writes, ["native still works"]);
-        assert.deepEqual(ptyAdapter.processes[0]!.killSignals, []);
-      }),
-  );
-  it.effect("legacy owned control guard fences replacement through its entire body", () =>
-    Effect.gen(function* () {
-      const { manager, ptyAdapter } = yield* createManager();
-      const binding = ownedControl();
-      yield* manager.open(openInput({ terminalId: binding.terminalId }), ownedOpenHooks(binding));
-      const guard = manager.withLegacyOwnedControlGuard;
-      if (guard === undefined) return yield* Effect.die("Production owner guard is missing");
-      const entered = yield* Deferred.make<void>();
+      const started = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
-      const replacementStarted = yield* Deferred.make<void>();
-      const guarded = yield* guard(
-        binding,
-        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
-      ).pipe(Effect.forkChild);
-      yield* Deferred.await(entered);
-      const replacement = yield* Deferred.succeed(replacementStarted, undefined).pipe(
-        Effect.andThen(manager.restart(restartInput({ terminalId: binding.terminalId }))),
-        Effect.forkChild,
+      const workflow = yield* GitWorkflowService.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
+              resolve: () =>
+                Effect.succeed({
+                  kind: "git",
+                  repository: { rootPath: cwd },
+                } as VcsDriverRegistry.VcsDriverHandle),
+            }),
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+            // Stands in for commit message generation and `git push`.
+            Layer.mock(GitManager.GitManager)({
+              runStackedAction: () =>
+                Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Deferred.await(release)),
+                  Effect.as({} as never),
+                ),
+            }),
+          ),
+        ),
       );
-      yield* Deferred.await(replacementStarted);
-      yield* Effect.yieldNow;
-      assert.lengthOf(ptyAdapter.spawnInputs, 1);
-      assert.deepEqual(ptyAdapter.processes[0]!.killSignals, []);
+      const action = yield* workflow
+        .runStackedAction({ actionId: "action-1", cwd, action: "commit_push" })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+
+      const opened = yield* manager
+        .open(openInput({ cwd }))
+        .pipe(Effect.timeoutOption("5 seconds"));
       yield* Deferred.succeed(release, undefined);
-      yield* Fiber.join(guarded);
-      yield* Fiber.join(replacement);
-      assert.lengthOf(ptyAdapter.spawnInputs, 2);
-      const stale = yield* guard(binding, Effect.die("Replaced generation cannot enter")).pipe(
-        Effect.result,
-      );
-      assert.equal(stale._tag, "Failure");
+      yield* Fiber.join(action);
+
+      assert.isTrue(Option.isSome(opened), "terminal.open waited for the Git action");
     }),
-  );
-  it.effect(
-    "legacy no-control guard validates physical absence with no native or history effects",
-    () =>
-      Effect.gen(function* () {
-        const { manager, ptyAdapter, getEvents, baseDir, logsDir } = yield* createManager();
-        const guard = manager.withLegacyNoControlGuard;
-        if (guard === undefined) return yield* Effect.die("Production absence guard is missing");
-        const fs = yield* FileSystem.FileSystem;
-        const binding = noControl(yield* fs.realPath(baseDir));
-        const beforeEvents = yield* getEvents;
-        const beforeHistoryExists = yield* fs.exists(logsDir);
-        assert.equal(yield* guard(binding, Effect.succeed("absent")), "absent");
-        assert.deepEqual(yield* getEvents, beforeEvents);
-        assert.equal(yield* fs.exists(logsDir), beforeHistoryExists);
-        assert.lengthOf(ptyAdapter.spawnInputs, 0);
-        const unknown = yield* guard(
-          { ...binding, workspacePath: `${binding.workspacePath}/missing` },
-          Effect.die("Unknown workspace cannot certify absence"),
-        ).pipe(Effect.result);
-        assert.equal(unknown._tag, "Failure");
-      }),
-  );
-  it.effect(
-    "legacy no-control guard refuses any native, inactive or replaced session without effects",
-    () =>
-      Effect.gen(function* () {
-        const { manager, ptyAdapter, getEvents, baseDir } = yield* createManager();
-        const guard = manager.withLegacyNoControlGuard;
-        if (guard === undefined) return yield* Effect.die("Production absence guard is missing");
-        const fs = yield* FileSystem.FileSystem;
-        const binding = noControl(yield* fs.realPath(baseDir));
-        const native = yield* manager.open(openInput({ cwd: baseDir }));
-        const beforeEvents = yield* getEvents;
-        const denied = yield* guard(
-          binding,
-          Effect.die("Native control cannot certify absence"),
-        ).pipe(Effect.result);
-        assert.equal(denied._tag, "Failure");
-        assert.deepEqual(yield* getEvents, beforeEvents);
-        assert.deepEqual(ptyAdapter.processes[0]!.killSignals, []);
-        assert.deepEqual(ptyAdapter.processes[0]!.writes, []);
-        ptyAdapter.processes[0]!.emitExit({ exitCode: 0, signal: 0 });
-        const exited = yield* guard(
-          binding,
-          Effect.die("Inactive session cannot certify absence"),
-        ).pipe(Effect.result);
-        assert.equal(exited._tag, "Failure");
-        yield* manager.restart(restartInput({ cwd: baseDir }));
-        const replaced = yield* guard(
-          binding,
-          Effect.die("Replacement cannot certify absence"),
-        ).pipe(Effect.result);
-        assert.equal(replaced._tag, "Failure");
-        assert.notEqual(ptyAdapter.processes[1]!.pid, native.pid);
-        assert.deepEqual(ptyAdapter.processes[1]!.killSignals, []);
-        assert.deepEqual(ptyAdapter.processes[1]!.writes, []);
-      }),
-  );
-  it.effect("legacy no-control guard releases its lock and lease on failure and cancellation", () =>
-    Effect.gen(function* () {
-      const { manager, ptyAdapter, baseDir } = yield* createManager();
-      const guard = manager.withLegacyNoControlGuard;
-      if (guard === undefined) return yield* Effect.die("Production absence guard is missing");
-      const fs = yield* FileSystem.FileSystem;
-      const binding = noControl(yield* fs.realPath(baseDir));
-      assert.equal(
-        (yield* guard(binding, Effect.fail("body failure")).pipe(Effect.result))._tag,
-        "Failure",
-      );
-      const entered = yield* Deferred.make<void>();
-      const blocked = yield* guard(
-        binding,
-        Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
-      ).pipe(Effect.forkChild);
-      yield* Deferred.await(entered);
-      yield* Fiber.interrupt(blocked);
-      assert.equal(yield* guard(binding, Effect.succeed("released")), "released");
-      yield* manager.open(openInput({ cwd: baseDir }));
-      yield* manager.write({
-        threadId: binding.threadId,
-        terminalId: DEFAULT_TERMINAL_ID,
-        data: "native after release",
-      });
-      assert.deepEqual(ptyAdapter.processes[0]!.writes, ["native after release"]);
-    }),
-  );
-  it.effect(
-    "legacy no-control guard fences ordinary terminal opening through its entire body",
-    () =>
-      Effect.gen(function* () {
-        const { manager, ptyAdapter, baseDir } = yield* createManager();
-        const guard = manager.withLegacyNoControlGuard;
-        if (guard === undefined) return yield* Effect.die("Production absence guard is missing");
-        const fs = yield* FileSystem.FileSystem;
-        const binding = noControl(yield* fs.realPath(baseDir));
-        const entered = yield* Deferred.make<void>();
-        const finish = yield* Deferred.make<void>();
-        const guarded = yield* guard(
-          binding,
-          Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(finish))),
-        ).pipe(Effect.forkChild);
-        yield* Deferred.await(entered);
-        const openRequested = yield* Deferred.make<void>();
-        const opening = yield* Deferred.succeed(openRequested, undefined).pipe(
-          Effect.andThen(manager.open(openInput({ cwd: baseDir }))),
-          Effect.forkChild,
-        );
-        yield* Effect.gen(function* () {
-          yield* Deferred.await(openRequested);
-          yield* Effect.yieldNow;
-          assert.lengthOf(ptyAdapter.spawnInputs, 0);
-          yield* Deferred.succeed(finish, undefined);
-          yield* Fiber.join(guarded);
-          yield* Fiber.join(opening);
-          assert.lengthOf(ptyAdapter.spawnInputs, 1);
-        }).pipe(Effect.ensuring(Deferred.succeed(finish, undefined)));
-      }),
   );
 
   it.effect("spawns lazily and reuses running terminal per thread", () =>
@@ -2510,6 +1506,24 @@ it.layer(
       }),
   );
 
+  it.effect("keeps a nested PowerShell running when its thread settles", () =>
+    Effect.gen(function* () {
+      const { manager } = yield* createManager(5, {
+        shellResolver: () => "powershell.exe",
+        processTable: Effect.succeed([
+          { pid: 9000, ppid: 1, name: "powershell.exe" },
+          { pid: 100, ppid: 9000, name: "powershell.exe" },
+        ]),
+      }).pipe(Effect.provide(layerWithHostPlatform("win32")));
+      const input = openInput();
+      yield* manager.open(input);
+
+      yield* manager.closeOnSettle({ threadId: input.threadId });
+
+      expect((yield* manager.listMetadata).map((terminal) => terminal.status)).toEqual(["running"]);
+    }),
+  );
+
   it.effect("backs off polling a steady command and still sees it exit within five seconds", () =>
     Effect.gen(function* () {
       const shell = { pid: 9000, ppid: 1, name: "zsh" };
@@ -2588,7 +1602,11 @@ it.layer(
     platform: "linux" | "win32",
     runner: ProcessRunner.ProcessRunner["Service"],
   ) =>
-    createManager(5, { subprocessPollIntervalMs: 1_000, processKillGraceMs: 0 }).pipe(
+    createManager(5, {
+      processTable: null,
+      subprocessPollIntervalMs: 1_000,
+      processKillGraceMs: 0,
+    }).pipe(
       Effect.provideService(ProcessRunner.ProcessRunner, runner),
       Effect.provide(layerWithHostPlatform(platform)),
     );
@@ -3281,7 +2299,6 @@ it.layer(
       const charCodeAt = String.prototype.charCodeAt;
       let largeStringReads = 0;
       yield* Effect.gen(function* () {
-        // eslint-disable-next-line no-extend-native -- Count reads without retaining millions of spy call records.
         String.prototype.charCodeAt = function (this: string, index: number) {
           if (this.length > 4_096) largeStringReads += 1;
           return charCodeAt.call(this, index);
@@ -3297,7 +2314,6 @@ it.layer(
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
-            // eslint-disable-next-line no-extend-native -- Restore the counting hook even when the test fails.
             String.prototype.charCodeAt = charCodeAt;
           }),
         ),
@@ -3593,6 +2609,22 @@ it.layer(
     }),
   );
 
+  it.effect("gives terminal shells a UTF-8 character locale when the server has none", () =>
+    Effect.gen(function* () {
+      // launchd and systemd start the background service with no LANG or LC_*.
+      const { manager, ptyAdapter } = yield* createManager(5, {
+        env: { PATH: "/usr/bin:/bin", TEST_TERMINAL_KEEP: "keep-me" },
+      });
+      yield* manager.open(openInput());
+      const env = ptyAdapter.spawnInputs[0]?.env;
+      expect(env).toBeDefined();
+      if (!env) return;
+
+      const characterLocale = env.LC_ALL || env.LC_CTYPE || env.LANG;
+      expect(characterLocale).toMatch(/UTF-?8/i);
+    }).pipe(Effect.provide(layerWithHostPlatform("darwin"))),
+  );
+
   it.effect("strips AppImage runtime env from terminal sessions", () =>
     Effect.gen(function* () {
       const appDir = "/tmp/.mount_T3Codeabc123";
@@ -3614,14 +2646,12 @@ it.layer(
       expect(spawnInput).toBeDefined();
       if (!spawnInput) return;
 
-      expect(spawnInput.env.APPIMAGE).toBeUndefined();
-      expect(spawnInput.env.APPDIR).toBeUndefined();
-      expect(spawnInput.env.ARGV0).toBeUndefined();
-      expect(spawnInput.env.OWD).toBeUndefined();
+      for (const key of ["APPIMAGE", "APPDIR", "ARGV0", "OWD", "GSETTINGS_SCHEMA_DIR"]) {
+        expect(spawnInput.env).not.toHaveProperty(key);
+      }
       expect(spawnInput.env.PATH).toBe("/usr/local/bin:/usr/bin:/bin");
       expect(spawnInput.env.LD_LIBRARY_PATH).toBe("/home/user/.local/lib");
       expect(spawnInput.env.XDG_DATA_DIRS).toBe("/usr/local/share:/usr/share");
-      expect(spawnInput.env.GSETTINGS_SCHEMA_DIR).toBeUndefined();
       expect(spawnInput.env.TEST_TERMINAL_KEEP).toBe("keep-me");
     }),
   );
@@ -4317,6 +3347,396 @@ it.layer(
         yield* manager.close({ threadId: "thread-1", terminalId: DEFAULT_TERMINAL_ID });
         const reopened = yield* manager.open(openInput());
         expect(reopened.history).toBe("NEW");
+      }),
+  );
+
+  // Native mobile terminals answer queries with ordinary writes, not marked replies.
+  it.effect("does not resend a query another viewer answered with an unmarked write", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      const input = openInput();
+      yield* manager.open(input);
+      const process = ptyAdapter.processes[0]!;
+      const query = "\u001b]11;?\u001b\\";
+      const emitAndWait = Effect.fnUntraced(function* (data: string) {
+        const seen = yield* Deferred.make<void>();
+        const stop = yield* manager.subscribe((event) =>
+          event.type === "output" && event.data === data
+            ? Deferred.succeed(seen, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+        );
+        process.emitData(data);
+        yield* Deferred.await(seen).pipe(Effect.ensuring(Effect.sync(stop)));
+      });
+      const pullUntil = Effect.fnUntraced(function* <E>(
+        pull: Effect.Effect<ReadonlyArray<TerminalAttachStreamEvent>, E>,
+        done: (event: TerminalAttachStreamEvent) => boolean,
+      ) {
+        const events: TerminalAttachStreamEvent[] = [];
+        while (!events.some(done)) events.push(...(yield* pull));
+        return events;
+      });
+      const output = (text: string) => (event: TerminalAttachStreamEvent) =>
+        event.type === "output" && event.data.includes(text);
+
+      const mobile = yield* Stream.toPull(manager.attachOutputStream(input, "mobile"));
+      const web = yield* Stream.toPull(
+        manager.attachOutputStream({ ...input, maxHistoryBytes: 1024 }, "web"),
+      );
+      const snapshot = (event: TerminalAttachStreamEvent) => event.type === "snapshot";
+      yield* pullUntil(mobile, snapshot);
+      yield* pullUntil(web, snapshot);
+      yield* emitAndWait("hello\n");
+      yield* pullUntil(mobile, output("hello"));
+      yield* pullUntil(web, output("hello"));
+
+      yield* emitAndWait(query);
+      yield* pullUntil(mobile, output(query));
+      yield* manager.write(
+        {
+          threadId: input.threadId,
+          terminalId: input.terminalId,
+          data: "\u001b]11;rgb:0/0/0\u001b\\",
+        },
+        "mobile",
+      );
+      const flood = "x".repeat(1024 * 1024);
+      for (let chunk = 0; chunk < 9; chunk += 1) yield* emitAndWait(`${chunk}${flood}`);
+
+      const recovered = yield* pullUntil(web, snapshot);
+      yield* emitAndWait("done");
+      recovered.push(...(yield* pullUntil(web, output("done"))));
+      expect(recovered.some(output(query))).toBe(false);
+    }),
+  );
+
+  it.effect("does not resend queries a viewer missed while detached", () =>
+    Effect.gen(function* () {
+      const { manager, ptyAdapter } = yield* createManager();
+      const input = openInput();
+      yield* manager.open(input);
+      const process = ptyAdapter.processes[0]!;
+      const emitAndWait = Effect.fnUntraced(function* (data: string) {
+        const seen = yield* Deferred.make<void>();
+        const stop = yield* manager.subscribe((event) =>
+          event.type === "output" && event.data === data
+            ? Deferred.succeed(seen, undefined).pipe(Effect.asVoid)
+            : Effect.void,
+        );
+        process.emitData(data);
+        yield* Deferred.await(seen).pipe(Effect.ensuring(Effect.sync(stop)));
+      });
+      const attach = Effect.fnUntraced(function* (
+        extra: { readonly afterSequence?: number; readonly sessionGeneration?: string } = {},
+      ) {
+        const events: TerminalAttachStreamEvent[] = [];
+        const stop = yield* manager.attachStream(
+          { ...input, ...extra },
+          (event) => Effect.sync(() => events.push(event)),
+          undefined,
+          "viewer",
+        );
+        stop();
+        return events;
+      });
+
+      yield* emitAndWait("hello\n");
+      const [first] = yield* attach();
+      if (first?.type !== "snapshot") throw new Error("Expected snapshot");
+      yield* emitAndWait("\u001b]11;?\u001b\\$ prompt");
+
+      const events = yield* attach({
+        afterSequence: first.snapshot.sequence!,
+        sessionGeneration: first.snapshot.sessionGeneration!,
+      });
+      expect(events.map((event) => event.type)).toEqual(["snapshot"]);
+    }),
+  );
+
+  it.effect(
+    "replays only missed output for incremental attach and observe, falling back on reset or eviction",
+    () =>
+      Effect.gen(function* () {
+        const { manager, ptyAdapter } = yield* createManager(50, { historyByteLimit: 64 });
+        const input = openInput();
+        yield* manager.open(input);
+        const process = ptyAdapter.processes[0]!;
+        const emitAndWait = Effect.fnUntraced(function* (data: string) {
+          const seen = yield* Deferred.make<number>();
+          const stop = yield* manager.subscribe((event) =>
+            event.type === "output" && event.data === data
+              ? Deferred.succeed(seen, event.sequence ?? 0).pipe(Effect.asVoid)
+              : Effect.void,
+          );
+          process.emitData(data);
+          return yield* Deferred.await(seen).pipe(Effect.ensuring(Effect.sync(stop)));
+        });
+
+        const seqInitial = yield* emitAndWait("initial-history\n");
+
+        const attachOnce = Effect.fnUntraced(function* (
+          extra: {
+            readonly afterSequence?: number;
+            readonly sessionGeneration?: string;
+          } = {},
+        ) {
+          const events: TerminalAttachStreamEvent[] = [];
+          const stop = yield* manager.attachStream({ ...input, ...extra }, (event) =>
+            Effect.sync(() => {
+              events.push(event);
+            }),
+          );
+          stop();
+          const first = events[0];
+          if (first?.type !== "snapshot") throw new Error("Expected snapshot");
+          return first.snapshot;
+        });
+
+        const full = yield* attachOnce();
+        expect(full.history).toBe("initial-history\n");
+        expect(full.incremental).toBeUndefined();
+        expect(full.sessionGeneration).toEqual(expect.any(String));
+        expect(full.sequence).toBe(seqInitial);
+        const gen1 = full.sessionGeneration!;
+
+        // Caught up: 0 bytes replayed.
+        const caughtUp = yield* attachOnce({
+          afterSequence: seqInitial,
+          sessionGeneration: gen1,
+        });
+        expect(caughtUp.incremental).toBe(true);
+        expect(caughtUp.history).toBe("");
+        expect(caughtUp.sequence).toBe(seqInitial);
+
+        // New output after cursor: replays only the delta for both attach and observe.
+        yield* emitAndWait("delta-1\n");
+        const seqDelta = yield* emitAndWait("delta-2\n");
+        const incremental = yield* attachOnce({
+          afterSequence: seqInitial,
+          sessionGeneration: gen1,
+        });
+        expect(incremental.incremental).toBe(true);
+        expect(incremental.history).toBe("delta-1\ndelta-2\n");
+        expect(incremental.sequence).toBe(seqDelta);
+
+        const observedEvents: TerminalAttachStreamEvent[] = [];
+        const stopObserve = yield* manager.observeStream(
+          {
+            threadId: input.threadId,
+            terminalId: input.terminalId,
+            afterSequence: seqInitial,
+            sessionGeneration: gen1,
+          },
+          (event) => Effect.sync(() => observedEvents.push(event)),
+        );
+        stopObserve();
+        expect(observedEvents[0]).toMatchObject({
+          type: "snapshot",
+          snapshot: {
+            incremental: true,
+            history: "delta-1\ndelta-2\n",
+            sequence: seqDelta,
+            sessionGeneration: gen1,
+          },
+        });
+
+        // Wrong generation falls back to full snapshot.
+        const wrongGen = yield* attachOnce({
+          afterSequence: seqInitial,
+          sessionGeneration: "stale-generation",
+        });
+        expect(wrongGen.incremental).toBeUndefined();
+        expect(wrongGen.history).toBe("initial-history\ndelta-1\ndelta-2\n");
+
+        // Delta exceeding maxHistoryBytes falls back to bounded full snapshot in both attach and observe.
+        const boundedPull = yield* Stream.toPull(
+          manager.attachOutputStream(
+            { ...input, afterSequence: seqInitial, sessionGeneration: gen1, maxHistoryBytes: 4 },
+            "bounded-inc",
+          ),
+        );
+        const [boundedEvent] = yield* boundedPull;
+        expect(boundedEvent).toMatchObject({
+          type: "snapshot",
+          snapshot: { history: "a-2\n" },
+        });
+        if (boundedEvent?.type === "snapshot") {
+          expect(boundedEvent.snapshot.incremental).toBeUndefined();
+        }
+
+        const boundedObserved: TerminalAttachStreamEvent[] = [];
+        const stopBoundedObserve = yield* manager.observeStream(
+          {
+            threadId: input.threadId,
+            terminalId: input.terminalId,
+            afterSequence: seqInitial,
+            sessionGeneration: gen1,
+            maxHistoryBytes: 4,
+          },
+          (event) => Effect.sync(() => boundedObserved.push(event)),
+        );
+        stopBoundedObserve();
+        expect(boundedObserved[0]).toMatchObject({
+          type: "snapshot",
+          snapshot: { history: "a-2\n" },
+        });
+        if (boundedObserved[0]?.type === "snapshot") {
+          expect(boundedObserved[0].snapshot.incremental).toBeUndefined();
+        }
+
+        // Overflow recovery (resyncStream) always sends a non-incremental snapshot bounded by maxHistoryBytes.
+        const resyncEvents: TerminalAttachStreamEvent[] = [];
+        const stopResync = yield* manager.resyncStream(
+          {
+            threadId: input.threadId,
+            terminalId: input.terminalId,
+            afterSequence: seqDelta,
+            sessionGeneration: gen1,
+            maxHistoryBytes: 4,
+          },
+          (event) => Effect.sync(() => resyncEvents.push(event)),
+        );
+        stopResync();
+        expect(resyncEvents[0]).toMatchObject({
+          type: "snapshot",
+          snapshot: { history: "a-2\n", sequence: seqDelta, sessionGeneration: gen1 },
+        });
+        if (resyncEvents[0]?.type === "snapshot") {
+          expect(resyncEvents[0].snapshot.incremental).toBeUndefined();
+        }
+
+        // Eviction past the 64-byte delta ring falls back to full snapshot.
+        yield* emitAndWait("x".repeat(40));
+        const seqAfterOverflow = yield* emitAndWait("y".repeat(40));
+        const evicted = yield* attachOnce({
+          afterSequence: seqInitial,
+          sessionGeneration: gen1,
+        });
+        expect(evicted.incremental).toBeUndefined();
+        expect(evicted.history.endsWith("y".repeat(40))).toBe(true);
+        const caughtUpAfterOverflow = yield* attachOnce({
+          afterSequence: seqAfterOverflow,
+          sessionGeneration: gen1,
+        });
+        expect(caughtUpAfterOverflow.incremental).toBe(true);
+        expect(caughtUpAfterOverflow.history).toBe("");
+
+        // Clear rotates sessionGeneration so stale cursors always receive a clean full reset.
+        yield* manager.clear({ threadId: input.threadId, terminalId: input.terminalId });
+        yield* emitAndWait("after-clear\n");
+        const afterClear = yield* attachOnce({
+          afterSequence: seqAfterOverflow,
+          sessionGeneration: gen1,
+        });
+        expect(afterClear.incremental).toBeUndefined();
+        expect(afterClear.history).toBe("after-clear\n");
+        expect(afterClear.sessionGeneration).not.toBe(gen1);
+      }),
+  );
+
+  it.effect(
+    "falls back to a full snapshot when afterSequence lands inside an unfinished escape sequence",
+    () =>
+      Effect.gen(function* () {
+        const { manager, ptyAdapter } = yield* createManager();
+        const input = openInput();
+        const opened = yield* manager.open(input);
+        const gen = opened.sessionGeneration!;
+        const process = ptyAdapter.processes[0]!;
+        const emitAndWait = Effect.fnUntraced(function* (data: string) {
+          const seen = yield* Deferred.make<number>();
+          const stop = yield* manager.subscribe((event) =>
+            event.type === "output" && event.data === data
+              ? Deferred.succeed(seen, event.sequence ?? 0).pipe(Effect.asVoid)
+              : Effect.void,
+          );
+          process.emitData(data);
+          return yield* Deferred.await(seen).pipe(Effect.ensuring(Effect.sync(stop)));
+        });
+
+        yield* emitAndWait("before");
+        const seqPending = yield* emitAndWait("\u001b[3");
+        const seqDone = yield* emitAndWait("1mred\n");
+
+        const eventsPending: TerminalAttachStreamEvent[] = [];
+        const stopPending = yield* manager.attachStream(
+          { ...input, afterSequence: seqPending, sessionGeneration: gen },
+          (event) => Effect.sync(() => eventsPending.push(event)),
+        );
+        stopPending();
+        expect(eventsPending[0]).toMatchObject({
+          type: "snapshot",
+          snapshot: { history: "before\u001b[31mred\n" },
+        });
+        if (eventsPending[0]?.type === "snapshot") {
+          expect(eventsPending[0].snapshot.incremental).toBeUndefined();
+        }
+
+        const eventsDone: TerminalAttachStreamEvent[] = [];
+        const stopDone = yield* manager.attachStream(
+          { ...input, afterSequence: seqDone, sessionGeneration: gen },
+          (event) => Effect.sync(() => eventsDone.push(event)),
+        );
+        stopDone();
+        expect(eventsDone[0]).toMatchObject({
+          type: "snapshot",
+          snapshot: { history: "", incremental: true, sequence: seqDone },
+        });
+      }),
+  );
+
+  it.effect(
+    "replays missed output when activity bumps eventSequence and returns empty incremental delta once caught up on output",
+    () =>
+      Effect.gen(function* () {
+        const { manager, ptyAdapter } = yield* createManager();
+        const input = openInput();
+        const opened = yield* manager.open(input);
+        const gen = opened.sessionGeneration!;
+        const process = ptyAdapter.processes[0]!;
+        const emitAndWait = Effect.fnUntraced(function* (data: string) {
+          const seen = yield* Deferred.make<number>();
+          const stop = yield* manager.subscribe((event) =>
+            event.type === "output" && event.data === data
+              ? Deferred.succeed(seen, event.sequence ?? 0).pipe(Effect.asVoid)
+              : Effect.void,
+          );
+          process.emitData(data);
+          return yield* Deferred.await(seen).pipe(Effect.ensuring(Effect.sync(stop)));
+        });
+        const attachOnce = Effect.fnUntraced(function* (afterSequence: number) {
+          const events: TerminalAttachStreamEvent[] = [];
+          const stop = yield* manager.attachStream(
+            { ...input, afterSequence, sessionGeneration: gen },
+            (event) => Effect.sync(() => events.push(event)),
+          );
+          stop();
+          const first = events[0];
+          if (first?.type !== "snapshot") throw new Error("Expected snapshot");
+          return first.snapshot;
+        });
+
+        const seqBefore = yield* emitAndWait("before\n");
+        const seqOutput = yield* emitAndWait("during-race\n");
+        // Resize emits an activity event that advances session.eventSequence past seqOutput.
+        yield* manager.resize({
+          threadId: input.threadId,
+          terminalId: input.terminalId,
+          cols: 120,
+          rows: 40,
+        });
+
+        // A client that kept afterSequence at seqBefore (ignoring activity) receives the missed output.
+        const missed = yield* attachOnce(seqBefore);
+        expect(missed.incremental).toBe(true);
+        expect(missed.history).toBe("during-race\n");
+        expect(missed.sequence).toBeGreaterThan(seqOutput);
+
+        // A client that already received seqOutput (without advancing on activity) replays 0 bytes.
+        const caughtUp = yield* attachOnce(seqOutput);
+        expect(caughtUp.incremental).toBe(true);
+        expect(caughtUp.history).toBe("");
+        expect(caughtUp.sequence).toBe(missed.sequence);
       }),
   );
 });

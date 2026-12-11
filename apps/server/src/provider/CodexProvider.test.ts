@@ -1,5 +1,6 @@
-import { CodexSettings, ProviderInstanceId } from "@t3tools/contracts";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { CodexSettings } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -21,9 +22,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
   applyPreferredCodexDefaultModel,
-  codexDefaultReasoningEffortOverride,
   checkCodexProviderStatus,
-  codexAutoProbeConfigArgs,
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
@@ -31,17 +30,9 @@ import {
   probeCodexAutoRouting,
 } from "./CodexProvider.ts";
 
-const layerProbePlatform = Layer.mergeAll(
-  Path.layer,
-  FileSystem.layerNoop({
-    readFileString: () => Effect.die("Injected Codex probes must not read provider files."),
-  }),
-);
+const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
 
-function makeFakeCodexAppServers(
-  responses: Readonly<Record<string, unknown>> = {},
-  version = "0.0.0",
-) {
+function makeFakeCodexAppServers() {
   const helpers: Array<{
     readonly codexHome: unknown;
     readonly args: ReadonlyArray<string>;
@@ -50,8 +41,33 @@ function makeFakeCodexAppServers(
     readonly requests: Array<unknown>;
     closed: boolean;
   }> = [];
+  // `busy` stands in for `pgrep -g`: whether Codex's process group still runs its startup work.
+  const startupWork = {
+    busy: false,
+    polled: Deferred.makeUnsafe<void>(),
+    holdAccount: false,
+    accountRequested: Deferred.makeUnsafe<void>(),
+  };
   const spawner = ChildProcessSpawner.make((command) =>
     Effect.gen(function* () {
+      if (command._tag === "StandardCommand" && command.command === "pgrep") {
+        yield* Deferred.succeed(startupWork.polled, undefined);
+        const code = ChildProcessSpawner.ExitCode(startupWork.busy ? 0 : 1);
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(1),
+          exitCode: Effect.succeed(code),
+          exitStatus: Effect.succeed({ _tag: "Exited", code } as const),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          unref: Effect.succeed(Effect.void),
+          stdin: Sink.drain,
+          stdout: startupWork.busy ? Stream.make(new TextEncoder().encode("1\n")) : Stream.empty,
+          stderr: Stream.empty,
+          all: Stream.empty,
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+        });
+      }
       const output = yield* Queue.unbounded<Uint8Array, Cause.Done>();
       const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
       const crash = Deferred.succeed(exited, ChildProcessSpawner.ExitCode(1)).pipe(
@@ -98,6 +114,11 @@ function makeFakeCodexAppServers(
                   userAgent: `codex/${version}`,
                 });
               }
+              if (frame.method === "account/read") {
+                return startupWork.holdAccount
+                  ? Deferred.succeed(startupWork.accountRequested, undefined)
+                  : respond(frame.id, { account: null, requiresOpenaiAuth: true });
+              }
               helper.requests.push(frame.params);
               if (Object.hasOwn(responses, frame.method))
                 return respond(frame.id, responses[frame.method]);
@@ -128,7 +149,7 @@ function makeFakeCodexAppServers(
       });
     }),
   );
-  return { helpers, spawner };
+  return { helpers, spawner, startupWork };
 }
 
 it("allows route-preserving Codex launch flags and rejects flags that can activate integrations", () => {
@@ -290,70 +311,33 @@ it.effect("reuses one Codex skills helper per launch until it idles out", () =>
   }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
 );
 
-it.each(["openai.gpt-6.2-astra", "gpt-6-astra"])(
-  "uses medium as the Jones default effort for %s",
-  (model) => {
-    const capabilities = mapCodexModelCapabilities({
-      additionalSpeedTiers: [],
-      defaultReasoningEffort: "high",
-      description: "Astra",
-      displayName: "Astra",
-      hidden: false,
-      id: model,
-      isDefault: false,
-      model,
-      supportedReasoningEfforts: ["medium", "high", "xhigh", "max"].map((reasoningEffort) => ({
-        reasoningEffort,
-        description: reasoningEffort,
-      })),
-    });
-    const reasoning = capabilities.optionDescriptors?.find(({ id }) => id === "reasoningEffort");
-    assert.strictEqual(reasoning?.currentValue, "medium");
-    assert.deepStrictEqual(
-      reasoning?.type === "select" ? reasoning.options.map(({ id }) => id) : [],
-      ["medium", "high", "xhigh", "max"],
-    );
-    assert.strictEqual(codexDefaultReasoningEffortOverride(model), "medium");
-  },
+it.effect("closing the provider stops a probed Codex during or after the probe", () =>
+  Effect.gen(function* () {
+    const { helpers, spawner, startupWork } = makeFakeCodexAppServers();
+    const check = (providerScope: Scope.Scope) =>
+      checkCodexProviderStatus(defaultCodexSettings, undefined, {}).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(Scope.Scope, providerScope),
+      );
+    startupWork.busy = true;
+
+    // The snapshot does not wait for Codex's startup work, but shutdown does not either.
+    const afterProbe = yield* Scope.make();
+    assert.strictEqual((yield* check(afterProbe)).status, "error");
+    yield* Deferred.await(startupWork.polled);
+    assert.strictEqual(helpers[0]!.closed, false);
+    yield* Scope.close(afterProbe, Exit.void);
+    assert.strictEqual(helpers[0]!.closed, true);
+
+    // Shutdown can also interrupt a probe in flight, after the provider scope started closing.
+    startupWork.holdAccount = true;
+    const duringProbe = yield* Scope.make();
+    yield* Effect.forkIn(check(duringProbe), duringProbe);
+    yield* Deferred.await(startupWork.accountRequested);
+    yield* Scope.close(duringProbe, Exit.void);
+    assert.strictEqual(helpers[1]!.closed, true);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
 );
-
-it("uses medium instead of low for newly discovered Codex models when supported", () => {
-  const capabilities = mapCodexModelCapabilities({
-    additionalSpeedTiers: [],
-    defaultReasoningEffort: "low",
-    description: "Future model",
-    displayName: "Future model",
-    hidden: false,
-    id: "future-model",
-    isDefault: false,
-    model: "future-model",
-    supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({
-      reasoningEffort,
-      description: reasoningEffort,
-    })),
-  });
-  const reasoning = capabilities.optionDescriptors?.find(({ id }) => id === "reasoningEffort");
-  assert.strictEqual(reasoning?.currentValue, "medium");
-  assert.deepStrictEqual(
-    reasoning?.type === "select" ? reasoning.options.filter(({ isDefault }) => isDefault) : [],
-    [{ id: "medium", label: "Medium", isDefault: true }],
-  );
-});
-
-it("retains a low catalog default when the model does not support medium", () => {
-  const capabilities = mapCodexModelCapabilities({
-    additionalSpeedTiers: [],
-    defaultReasoningEffort: "low",
-    description: "Limited model",
-    displayName: "Limited model",
-    hidden: false,
-    id: "limited-model",
-    isDefault: false,
-    model: "limited-model",
-    supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Low" }],
-  });
-  assert.strictEqual(capabilities.optionDescriptors?.[0]?.currentValue, "low");
-});
 
 it("maps current Codex model capability fields", () => {
   const capabilities = mapCodexModelCapabilities({
