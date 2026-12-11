@@ -3166,8 +3166,7 @@ export const make = Effect.gen(function* () {
           // GitLab answers 409 when `sha` is no longer the merge request's head.
           ...(input.expectedHeadSha === undefined
             ? {}
-            : // oxlint-disable-next-line effecttsgo/global-json-in-effect -- serializes a fixed literal body from an already typed string for the CLI's stdin
-              { stdin: JSON.stringify({ sha: input.expectedHeadSha }) }),
+            : { stdin: encodeApprovalHead({ sha: input.expectedHeadSha }) }),
         });
       }
     }),
