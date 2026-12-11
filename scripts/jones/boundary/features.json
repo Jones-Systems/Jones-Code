@@ -2247,6 +2247,18 @@
       "scope": "Dark typed contract and pure projection for why a thread is not advancing by itself. packages/contracts/src/jones/threadWait.ts defines the t3.thread-wait/v1 state: one primary wait, who can end it, a bounded summary, uncapped counts, at most 20 obligations listed most actionable first, the next armed wake, one action and per-kind coverage. apps/server/src/jones/threadWait holds descriptor maps keyed by the closed obligation-kind, recovery-code and wait unions, the pure projectThreadWait function and the ObligationSource registry reader. Owner input leads recovery, both lead every calm wait, an active run hides only calm waits, and a usage-limit pause without an armed resume time is recovery RC-07 instead of a calm pause. Nothing advertises the capability, reads live state or calls the projection yet. The only shared edit is the barrel export in packages/contracts/src/index.ts."
     },
     {
+      "id": "progress-tripwire",
+      "tests": [
+        "packages/contracts/src/jones/progressTripwire.test.ts",
+        "apps/server/src/jones/progressTripwire/evaluateTripwires.test.ts",
+        "apps/server/src/jones/progressTripwire/repeatedEffectGate.test.ts",
+        "apps/server/src/jones/progressTripwire/tripwireEpisodes.test.ts",
+        "apps/server/src/jones/progressTripwire/progressTripwire.simulations.test.ts",
+        "apps/server/src/jones/progressTripwire/progressTripwire.properties.test.ts"
+      ],
+      "scope": "Dark W25 Slice J1 progress tripwires: a typed contract and pure evaluator that report when a thread keeps repeating work without advancing. packages/contracts/src/jones/progressTripwire.ts defines TW-1 ci_review_streak, TW-2 redelegation, TW-3 stalled_advance and TW-4 message_cycle with clear, advised and open levels on an observed or unknown basis; ProgressTripwire, effect-decision and Impact Frame wire checks; input schemas that carry only IDs, counts, hashes, timestamps and states; and deriveScopeKey, a SHA-256 digest of project, target, role and an explicit scope key or the normalized 160-code-point task prefix, computed in portable TypeScript because contracts also load in browsers and React Native. apps/server/src/jones/progressTripwire holds the pure evaluateTripwires function, the repeated-effect gate that may refuse only an exact repeated delegation or same-head CI rerun when refusal mode is on and always honors an explicit override, and the episode step that raises at most one Impact Frame per thread, kind and subject per episode. Calm W18 waits and rate-limit pauses never run the TW-3 clock, an advance clears TW-3 and TW-4 and a green required gate clears TW-1 within one evaluation, and an unknown basis never trips. Tests cover INV-25 to INV-29 with fixed-seed properties, SIM-14 to SIM-18, and planted faults that each invariant and simulation must catch. Nothing reads live state, schedules, watches pull requests, sends, cancels, merges or calls the evaluator yet; server.ts, live schedulers, live PR watches and workflows are unchanged. The only shared edit is the barrel export in packages/contracts/src/index.ts."
+    },
+    {
       "id": "question-answer-field",
       "tests": [
         "apps/mobile/src/jones/questionAnswer/requestSelection.test.ts",
