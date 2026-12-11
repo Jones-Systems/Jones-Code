@@ -4839,6 +4839,11 @@
         "apps/server/src/jones/composition/serverBoot.test.ts"
       ],
       "scope": "Jones boot workers (layers whose only output is a started background effect, or a service variant that adds a loop) declare an ID in BootWorkers.ts and record it where they start through a context reference that is a no-op in production. The boot test builds the real server.ts composition root with fakes only at its edges (temporary home and state, loopback listener, no provider CLIs, loopback-only fetch, unspawned compute children) and requires every declared worker to start. A static inventory requires one start site per ID, a mark on every Jones Layer.effectDiscard worker, and a checked-in sorted boot-manifest.json. server.ts exports its composed layer as serverLayer; runServer launches the same layer, and the server-compile-cache resolution anchor hash is refreshed."
+    },
+    {
+      "id": "deterministic-simulation",
+      "tests": ["apps/server/src/jones/simulation/launchIntentSim.dst.test.ts"],
+      "scope": "Deterministic simulation of remote launch intents (W12 DST-3). The harness in apps/server/src/jones/simulation drives the real IntentStore, Lifecycle and OriginLookup on SQLite under Effect TestClock with a seeded PRNG. It simulates only the network, the receiving server, the local orchestrator port, owner decisions and crashes. Each history injects pre-send failures, lost replies, delayed and out-of-order replies, duplicate and mismatched retries, restarts that reopen SQLite, retention expiry, racing cancels and refusals after an earlier attempt, and checks at-most-once launch, honest disposition, payload binding, restart durability and convergence after every step. The suite runs 1,000 fixed seeds inside a 30-second budget, requires identical digests over 20 runs, keeps the harness within 700 lines and requires a planted fault for each invariant to fail. Test-only: no new dependency and no production wiring."
     }
   ]
 }
