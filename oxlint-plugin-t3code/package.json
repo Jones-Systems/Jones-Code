@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "vp test run --config ../vite.config.ts --dir ."
+    "typecheck": "vp run tsrs:typecheck",
+    "test": "vp test run --config ../vite.config.ts --dir .",
+    "typecheck:native": "node ../scripts/jones/tsrs/typecheck.ts --noEmit"
   },
   "dependencies": {
     "@oxlint/plugins": "^1.63.0",
