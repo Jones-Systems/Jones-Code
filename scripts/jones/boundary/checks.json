@@ -1062,6 +1062,11 @@
       ]
     },
     {
+      "id": "jones-action-pins",
+      "tests": ["scripts/jones/ci/action-pins.node-test.mjs"],
+      "commands": ["node --test scripts/jones/ci/action-pins.node-test.mjs"]
+    },
+    {
       "id": "jones-pr-cache-capacity",
       "tests": ["scripts/jones/ci/pr-cache-capacity.node-test.mjs"],
       "commands": ["node --test scripts/jones/ci/pr-cache-capacity.node-test.mjs"]
