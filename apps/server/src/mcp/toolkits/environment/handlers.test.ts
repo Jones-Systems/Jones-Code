@@ -3,6 +3,7 @@ import {
   CALM_HOST_PRESSURE,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  type HostResourcesSnapshot,
   type JonesInstallDiagnosticsReport,
   type Project,
   ProjectId,
@@ -13,6 +14,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import type * as Tool from "effect/ai/Tool";
 import * as Stream from "effect/Stream";
 
@@ -42,6 +44,7 @@ const layerEnvironment = (overrides: {
   readonly updateProjectMcpServer?: Settings.ServerSettingsService["Service"]["updateProjectMcpServer"];
   readonly consumeSecret?: SecretRequests.SecretRequests["Service"]["consume"];
   readonly settings?: typeof DEFAULT_SERVER_SETTINGS;
+  readonly disk?: Pick<HostResourcesSnapshot, "diskFreeBytes" | "diskTotalBytes">;
 }) =>
   Layer.mergeAll(
     ThreadCommandExecutor.layer,
@@ -101,12 +104,113 @@ const layerEnvironment = (overrides: {
         cpuCount: 16,
         availableMemoryBytes: 3.26e9,
         totalMemoryBytes: 64e9,
-        diskFreeBytes: 812e9,
-        diskTotalBytes: 2e12,
+        ...(overrides.disk ?? { diskFreeBytes: 812e9, diskTotalBytes: 2e12 }),
       }),
       readPressure: Effect.succeed({ ...CALM_HOST_PRESSURE, memory: "severe", cpu: "elevated" }),
     }),
   );
+
+const readEnvironment = (disk?: Pick<HostResourcesSnapshot, "diskFreeBytes" | "diskTotalBytes">) =>
+  Effect.gen(function* () {
+    const toolkit = yield* EnvironmentToolkit;
+    const output = (yield* toolkit
+      .handle("t3_environment_read", {})
+      .pipe(Stream.unwrap, Stream.runCollect)).at(-1);
+    expect(output?.isFailure).toBe(false);
+    const result = output?.result as Tool.Success<
+      typeof EnvironmentToolkit.tools.t3_environment_read
+    >;
+    const encoded = output?.encodedResult as typeof result;
+    // The machine load a caller receives on the wire is what the handler returned.
+    expect(encoded.machine).toEqual(result.machine);
+    return { ...result, encoded };
+  }).pipe(
+    Effect.provide(
+      McpToolAccess.HandlersLayer.layer(EnvironmentHandlers.layer).pipe(
+        Layer.provideMerge(
+          layerEnvironment({
+            getThreadShell: () => Effect.succeed(liveThreadShell(threadId)),
+            ...(disk === undefined ? {} : { disk }),
+          }),
+        ),
+      ),
+    ),
+  );
+
+it.effect("t3_environment_read reports the disk's total size and free share", () =>
+  Effect.gen(function* () {
+    expect((yield* readEnvironment()).machine).toEqual({
+      pressure: { memory: "severe", cpu: "elevated", io: "none", disk: "none" },
+      cpuCount: 16,
+      cpuUsedPercent: 93,
+      memoryAvailableGb: 3.3,
+      memoryTotalGb: 64,
+      diskFreeGb: 812,
+      diskTotalGb: 2000,
+      diskFreePercent: 40.6,
+    });
+  }),
+);
+
+it.effect("t3_environment_read leaves the disk share unknown rather than guessing it", () =>
+  Effect.gen(function* () {
+    const disk = (input: Pick<HostResourcesSnapshot, "diskFreeBytes" | "diskTotalBytes">) =>
+      readEnvironment(input).pipe(
+        Effect.map(({ machine }) => ({
+          diskFreeGb: machine?.diskFreeGb,
+          diskTotalGb: machine?.diskTotalGb,
+          diskFreePercent: machine?.diskFreePercent,
+        })),
+      );
+    // A volume that reports no blocks has no share to divide out.
+    expect(yield* disk({ diskFreeBytes: 0, diskTotalBytes: 0 })).toEqual({
+      diskFreeGb: 0,
+      diskTotalGb: null,
+      diskFreePercent: null,
+    });
+    // statfs failed or timed out on every volume.
+    expect(yield* disk({ diskFreeBytes: null, diskTotalBytes: null })).toEqual({
+      diskFreeGb: null,
+      diskTotalGb: null,
+      diskFreePercent: null,
+    });
+    // A snapshot from before the total was sampled.
+    expect(yield* disk({})).toEqual({
+      diskFreeGb: null,
+      diskTotalGb: null,
+      diskFreePercent: null,
+    });
+    expect(yield* disk({ diskFreeBytes: null, diskTotalBytes: 500e9 })).toEqual({
+      diskFreeGb: null,
+      diskTotalGb: 500,
+      diskFreePercent: null,
+    });
+    // More available blocks than blocks is clamped to a full volume, never above 100.
+    expect(yield* disk({ diskFreeBytes: 3e9, diskTotalBytes: 2e9 })).toEqual({
+      diskFreeGb: 3,
+      diskTotalGb: 2,
+      diskFreePercent: 100,
+    });
+    expect(yield* disk({ diskFreeBytes: 1, diskTotalBytes: 2e12 })).toEqual({
+      diskFreeGb: 0,
+      diskTotalGb: 2000,
+      diskFreePercent: 0,
+    });
+  }),
+);
+
+it.effect("t3_environment_read still decodes a reply from a server without the disk share", () =>
+  Effect.gen(function* () {
+    const decode = Schema.decodeUnknownEffect(
+      EnvironmentToolkit.tools.t3_environment_read.successSchema,
+    );
+    const { encoded } = yield* readEnvironment();
+    const { diskTotalGb: _total, diskFreePercent: _percent, ...older } = encoded.machine!;
+    expect((yield* decode({ ...encoded, machine: older })).machine).toEqual(older);
+    const { machine: _machine, ...oldest } = encoded;
+    expect(yield* decode(oldest)).not.toHaveProperty("machine");
+  }),
+);
 
 it.effect("t3_mcp_server_update saves a secretRef as a secret and never shows it back", () => {
   const ref = SecretRef.make("secret-ref:linear");
