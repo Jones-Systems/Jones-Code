@@ -42,12 +42,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { decide, readWorkspace } from "../.github/scripts/ci-changes.cjs";
 import { vitePlusCommand } from "./check-changed-command.ts";
-import {
-  TEST_FILE,
-  ciNotes,
-  requiresFullQualification,
-  splitTests,
-} from "./jones/ci/local-selection.cjs";
+import { TEST_FILE, ciNotes, selectionInputs, splitTests } from "./jones/ci/local-selection.cjs";
 
 const GiB = 1024 ** 3;
 
@@ -493,7 +488,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const present = yield* Effect.filter(files, (file) => fs.exists(inRoot(file)));
   const code = present.filter((file) => CODE.test(file));
   const packages = readWorkspace();
-  const { affected, outputs } = decide(files, packages, requiresFullQualification(files));
+  const { affected, outputs } = decide(...selectionInputs(files, packages));
 
   // Changed test files, and the test files beside a changed source file
   // (foo.ts -> foo.test.ts, foo.browser.test.tsx). Vitest's import-graph
