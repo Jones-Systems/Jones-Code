@@ -2095,7 +2095,9 @@ function ThreadDetailBody(
                       environmentId={props.environmentId}
                       threadId={props.selectedThread.id}
                     />
-                    {props.activePendingApproval || props.activePendingUserInput ? (
+                    {descendantApproval.state ||
+                    props.activePendingApproval ||
+                    props.activePendingUserInput ? (
                       <Animated.View
                         className="shrink-0 gap-3 px-4 pb-3"
                         style={

@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off - Synthetic receipts use fixed timestamps; no host or filesystem is accessed.
 import type { JonesUpdateObservation } from "@t3tools/client-runtime/jones/updates";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 import type {

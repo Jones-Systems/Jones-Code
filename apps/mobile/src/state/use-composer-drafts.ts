@@ -91,6 +91,13 @@ import {
   composerAttachmentUploadKey,
   composerDraftEnvironmentId,
 } from "../lib/composerAttachmentUploadQueue";
+import {
+  cloudOutboxArchiveFencesAtom,
+  type ArchivedOutboxRow,
+} from "../jones/accountRouting/cloudOutboxFence";
+import { AnswerReplyDraftSchema, type AnswerReply } from "../jones/mobileOrchestrator/draft";
+
+export { cloudOutboxArchiveFencesAtom } from "../jones/accountRouting/cloudOutboxFence";
 
 const COMPOSER_DRAFTS_SCHEMA_VERSION = 1;
 const COMPOSER_DRAFTS_DIRECTORY = "composer-drafts";

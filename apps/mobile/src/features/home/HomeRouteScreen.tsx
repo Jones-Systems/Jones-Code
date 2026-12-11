@@ -128,6 +128,7 @@ export function HomeRouteScreen() {
     renameThread,
     regenerateThreadTitle,
     unsettleThread,
+    undoSettleThread,
   } = threadListActions;
   const pendingTasks = usePendingNewTasks();
   const { openPendingTask, confirmDeletePendingTask } =
@@ -235,6 +236,7 @@ export function HomeRouteScreen() {
         onSnoozeThread={snoozeThread}
         onUnsnoozeThread={unsnoozeThread}
         onUnsettleThread={unsettleThread}
+        onUndoSettleThread={undoSettleThread}
         onPinThread={pinThread}
         onUnpinThread={unpinThread}
         onSetThreadAutoSettle={setThreadAutoSettle}

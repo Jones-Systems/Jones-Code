@@ -109,8 +109,14 @@ export function SettingsEnvironmentsRouteScreen() {
     onReconnect: onReconnectEnvironment,
     onRemove: onRemoveEnvironmentPress,
     onSetEnabled: onSetEnvironmentEnabled,
+    onSetPinned: onSetEnvironmentPinned,
     onUpdate: handleUpdateEnvironment,
   };
+  // Dragging saves one order for every environment, so each group keeps its place in the whole.
+  // Pinned environments lead; inside each group the saved order applies.
+  const orderedList = !SHOWCASE_ENABLED && connectedEnvironments.length > 0;
+  const orderedPinned = connectedEnvironments.filter((environment) => environment.isPinned);
+  const orderedOther = connectedEnvironments.filter((environment) => !environment.isPinned);
 
   return (
     <SettingsScreen
@@ -151,7 +157,44 @@ export function SettingsEnvironmentsRouteScreen() {
           ) : undefined
         }
       >
-        {pinnedEnvironments.length > 0 ? (
+        {orderedList ? (
+          <>
+            {orderedPinned.length > 0 ? (
+              <View collapsable={false} className="mb-5 gap-3">
+                <View className="px-1">
+                  <Text className="text-sm font-t3-bold uppercase text-foreground-muted">
+                    <T context="section heading for pinned environments">Pinned</T>
+                  </Text>
+                </View>
+                <SettingsEnvironmentOrderList
+                  environments={orderedPinned}
+                  onOpen={openEnvironment}
+                  orderAfter={orderedOther.map((environment) => environment.environmentId)}
+                  rowActions={rowActions}
+                />
+              </View>
+            ) : null}
+            {orderedOther.length > 0 ? (
+              <View collapsable={false} className={orderedPinned.length > 0 ? "gap-3" : undefined}>
+                {orderedPinned.length > 0 ? (
+                  <View className="px-1">
+                    <Text className="text-sm font-t3-bold uppercase text-foreground-muted">
+                      <T context="section heading for unpinned environments">Other environments</T>
+                    </Text>
+                  </View>
+                ) : null}
+                <SettingsEnvironmentOrderList
+                  environments={orderedOther}
+                  onOpen={openEnvironment}
+                  orderBefore={orderedPinned.map((environment) => environment.environmentId)}
+                  rowActions={rowActions}
+                />
+              </View>
+            ) : null}
+          </>
+        ) : null}
+
+        {!orderedList && pinnedEnvironments.length > 0 ? (
           <View collapsable={false} className="mb-5 gap-3">
             <View className="px-1">
               <Text className="text-sm font-t3-bold uppercase text-foreground-muted">
@@ -159,22 +202,19 @@ export function SettingsEnvironmentsRouteScreen() {
               </Text>
             </View>
             <LocalEnvironmentList
+              {...rowActions}
               environments={pinnedEnvironments}
               expandedId={null}
               onToggle={openEnvironment}
               opensDetails
-              onReconnect={onReconnectEnvironment}
-              onRemove={onRemoveEnvironmentPress}
-              onSetEnabled={onSetEnvironmentEnabled}
-              onSetPinned={onSetEnvironmentPinned}
-              onUpdate={handleUpdateEnvironment}
             />
           </View>
         ) : null}
 
         {/* Its empty state would claim nothing is connected while saved T3 Connect rows are listed below. */}
-        {unpinnedLocalEnvironments.length > 0 ||
-        (pinnedEnvironments.length === 0 && connectedCloudEnvironments.length === 0) ? (
+        {!orderedList &&
+        (unpinnedLocalEnvironments.length > 0 ||
+          (pinnedEnvironments.length === 0 && connectedCloudEnvironments.length === 0)) ? (
           <View collapsable={false} className={pinnedEnvironments.length > 0 ? "gap-3" : undefined}>
             {pinnedEnvironments.length > 0 ? (
               <View className="px-1">
@@ -184,21 +224,17 @@ export function SettingsEnvironmentsRouteScreen() {
               </View>
             ) : null}
             <LocalEnvironmentList
+              {...rowActions}
               environments={unpinnedLocalEnvironments}
               expandedId={null}
               onToggle={openEnvironment}
               opensDetails
-              onReconnect={onReconnectEnvironment}
-              onRemove={onRemoveEnvironmentPress}
-              onSetEnabled={onSetEnvironmentEnabled}
-              onSetPinned={onSetEnvironmentPinned}
-              onUpdate={handleUpdateEnvironment}
             />
           </View>
         ) : null}
 
         <CloudEnvironmentRows
-          connectedCloudEnvironments={unpinnedCloudEnvironments}
+          connectedCloudEnvironments={SHOWCASE_ENABLED ? unpinnedCloudEnvironments : []}
           onOpenEnvironment={openEnvironment}
           onSetEnvironmentEnabled={onSetEnvironmentEnabled}
           onSetEnvironmentPinned={onSetEnvironmentPinned}

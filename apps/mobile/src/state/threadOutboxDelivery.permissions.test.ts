@@ -59,7 +59,11 @@ const state = vi.hoisted(() => ({
   interaction: vi.fn(),
   prepare: vi.fn(),
   checkout: vi.fn(),
-  removeStoredMessage: vi.fn(async () => {}),
+  records: new Map<MessageId, string>(),
+  beforeWrite: vi.fn<(_message: QueuedThreadMessage) => void>(),
+  beforeRemove: vi.fn<(_message: QueuedThreadMessage) => void>(),
+  restartManager: null as unknown as () => void,
+  removeStoredMessage: vi.fn(async (_message: QueuedThreadMessage) => {}),
   pendingTaskConfirm: vi.fn<(request: { onConfirm: () => void }) => void>(),
   // Delivery runs commands as Effects; tests steer them with the settled results the mocks return.
   command: (Effect: typeof import("effect/Effect"), settle: (input: unknown) => unknown) => ({
@@ -121,7 +125,6 @@ vi.mock("./shell", () => ({ environmentShell: {} }));
 
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 vi.mock("../components/ui/Dialog", () => ({ alert: vi.fn(), confirm: state.pendingTaskConfirm }));
-vi.mock("./shell", () => ({ environmentShell: {} }));
 vi.mock("./session", async () => {
   const { Atom } = await import("effect/reactivity");
   const { appAtomRegistry } = await import("./atom-registry");
@@ -201,14 +204,33 @@ vi.mock("./thread-outbox", async () => {
   const { decodeQueuedThreadMessage, encodeQueuedThreadMessage } =
     await import("./thread-outbox-model");
   const { appAtomRegistry } = await import("./atom-registry");
-  state.manager = createThreadOutboxManager({
-    registry: appAtomRegistry,
-    storage: {
-      load: async () => ({ messages: [], errors: [] }),
-      write: async () => {},
-      remove: state.removeStoredMessage,
-    },
-  });
+  const newManager = () =>
+    createThreadOutboxManager({
+      registry: appAtomRegistry,
+      storage: {
+        load: async () => ({
+          messages: Array.from(state.records.values(), (record) =>
+            decodeQueuedThreadMessage(JSON.parse(record)),
+          ),
+          errors: [],
+        }),
+        write: async (message) => {
+          state.beforeWrite(message);
+          state.records.set(message.messageId, JSON.stringify(encodeQueuedThreadMessage(message)));
+        },
+        remove: async (message) => {
+          state.beforeRemove(message);
+          await state.removeStoredMessage(message);
+          state.records.delete(message.messageId);
+        },
+      },
+    });
+  state.manager = newManager();
+  const managerAtom = Atom.make(state.manager).pipe(Atom.keepAlive);
+  state.restartManager = () => {
+    state.manager = newManager();
+    appAtomRegistry.set(managerAtom, state.manager);
+  };
   return {
     threadOutboxManager: {
       queuedMessagesByThreadKeyAtom: Atom.make((get) =>
@@ -225,6 +247,10 @@ vi.mock("./thread-outbox", async () => {
       state.manager.modify(...args),
   };
 });
+vi.mock("./thread-outbox-removal", () => ({
+  removeThreadOutboxMessage: async (...args: Parameters<typeof state.manager.remove>) =>
+    (await state.manager.remove(...args)) !== null,
+}));
 vi.mock("./use-thread-outbox", async (importOriginal) => {
   const { Atom } = await import("effect/reactivity");
   return {
@@ -241,6 +267,7 @@ vi.mock("./use-composer-drafts", async () => {
     composerDraftsAtom: Atom.make({}),
     removeDeliveredCloudQueuedMessage: async () => {},
     appendComposerDraftAttachments: vi.fn(),
+    finishOrchestratorSubmission: state.finishOrchestratorSubmission,
     clearComposerDraft: vi.fn(),
     clearComposerDraftContent: vi.fn(),
     flushComposerDrafts: vi.fn(async () => {}),
@@ -274,8 +301,8 @@ vi.mock("./use-composer-drafts", async () => {
 
 import { usePendingTaskListActions } from "../features/home/usePendingTaskListActions";
 import { appAtomRegistry } from "./atom-registry";
+import { environmentServerConfigsAtom } from "./server";
 import { buildPendingNewTasks } from "./pending-new-tasks-model";
-import { pendingThreadCreationOutcomesAtom } from "./pending-thread-creation";
 import { environmentSession } from "./session";
 import {
   dispatchingQueuedMessageIdsAtom,
@@ -323,6 +350,7 @@ function openDeleteConfirmation(queued: QueuedThreadMessage): () => void {
     sendGate: {
       connectedEnvironmentIds: new Set(),
       operableEnvironmentIds: new Set(),
+      automaticAccountEnvironmentIds: new Set(),
       shellStatuses: new Map(),
       retryingMessageIds: {},
       heldMessageIds: {},
@@ -404,6 +432,7 @@ function dispatcherOutage() {
     displayUrl: "",
     isRelayManaged: false,
     isEnabled: true,
+    isPinned: false,
     connectionState,
     connectionError: null,
     connectionErrorTraceId: null,
@@ -975,9 +1004,6 @@ describe("queued task operation access", () => {
   });
 
   it("keeps the original Laptop command and message after sleep interrupts a send, even with Mini reachable", async () => {
-    const environments = workspaceConnections.environmentsAtom as unknown as Atom.Writable<
-      ReadonlyArray<{ environmentId: string; connectionState: string }>
-    >;
     const laptop = EnvironmentId.make("secondary");
     const mini = EnvironmentId.make("primary");
     const connected = [
@@ -1205,9 +1231,6 @@ describe("queued task operation access", () => {
   });
 
   it("drains cold-start dispatcher requests in saved order and replays the original issued payload after a lost acknowledgment", async () => {
-    const environments = workspaceConnections.environmentsAtom as unknown as Atom.Writable<
-      ReadonlyArray<{ environmentId: string; connectionState: string }>
-    >;
     const connected = [{ environmentId: "secondary", connectionState: "connected" }];
     const offline = [{ environmentId: "secondary", connectionState: "disconnected" }];
     state.cleanups.push(() => appAtomRegistry.set(environments, connected));
