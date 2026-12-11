@@ -102,6 +102,18 @@ interface FenceRow {
   readonly updated_at: string;
 }
 
+export interface PreparingFenceInput {
+  readonly commonDirDigest: string;
+  readonly projectId: ProjectId;
+  readonly projectTitle: string;
+  readonly branchRef: string;
+  readonly branch: string;
+  readonly checkoutId: string;
+  readonly holderSessionId: AuthSessionId;
+  readonly holderLabel: string;
+  readonly residualLocalChanges: boolean;
+}
+
 export interface StoredWorktreePublishRequest {
   readonly item: WorktreePublishOwnerItem;
   readonly idempotencyKey: string;
@@ -501,34 +513,72 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     return yield* findById(input.requestId);
   });
 
-  const markExecuting = Effect.fn("WorktreePublishStore.markExecuting")(function* (input: {
+  /**
+   * Records executing intent and, for a takeover, its preparing fence in one transaction.
+   * Either both rows change or neither does, so recovery never finds a takeover that
+   * was executing without fence evidence.
+   */
+  const claimExecution = Effect.fn("WorktreePublishStore.claimExecution")(function* (input: {
     readonly requestId: string;
     readonly decision: Exclude<WorktreePublishDecision, "deny">;
     readonly decidedBy: "owner" | "policy";
     readonly policyRevision: number;
     readonly approvedUntrackedPaths: readonly string[];
     readonly preflight: WorktreePublishPreflight;
+    readonly fence: PreparingFenceInput | null;
   }) {
     const now = DateTime.formatIso(yield* DateTime.now);
     const approvedJson = encodeStringArray([...input.approvedUntrackedPaths]);
     const encodedPreflight = encodePreflight(input.preflight);
-    const [row] = yield* sql<{ request_id: string }>`
-      UPDATE jones_worktree_publish_requests
-      SET status = 'executing',
-          decision = ${input.decision},
-          decided_by = ${input.decidedBy},
-          policy_revision = ${input.policyRevision},
-          approved_untracked_json = ${approvedJson},
-          preflight_json = ${encodedPreflight},
-          binding_digest = ${input.preflight.bindingDigest},
-          revision = revision + 1,
-          updated_at = ${now}
-      WHERE request_id = ${input.requestId} AND status = 'pending'
-      RETURNING request_id
-    `;
-    if (row === undefined) return false;
-    bumpChange();
-    return true;
+    const fenceInput = input.fence;
+    const claim = Effect.gen(function* () {
+      if (fenceInput !== null) {
+        const [active] = yield* sql<{ fence_id: string }>`
+          SELECT fence_id FROM jones_worktree_takeover_fences
+          WHERE common_dir_digest = ${fenceInput.commonDirDigest}
+            AND branch_ref = ${fenceInput.branchRef}
+            AND state IN ('preparing', 'held', 'release_requested')
+        `;
+        if (active !== undefined) return { status: "fenced" as const };
+      }
+      const [row] = yield* sql<{ request_id: string }>`
+        UPDATE jones_worktree_publish_requests
+        SET status = 'executing',
+            decision = ${input.decision},
+            decided_by = ${input.decidedBy},
+            policy_revision = ${input.policyRevision},
+            approved_untracked_json = ${approvedJson},
+            preflight_json = ${encodedPreflight},
+            binding_digest = ${input.preflight.bindingDigest},
+            revision = revision + 1,
+            updated_at = ${now}
+        WHERE request_id = ${input.requestId} AND status = 'pending'
+        RETURNING request_id
+      `;
+      if (row === undefined) return { status: "not_claimed" as const };
+      if (fenceInput === null) return { status: "claimed" as const, fence: null };
+      const fenceId = `wtf_${NodeCrypto.randomUUID().replaceAll("-", "")}`;
+      const [fenceRow] = yield* sql<FenceRow>`
+        INSERT INTO jones_worktree_takeover_fences (
+          fence_id, request_id, common_dir_digest, project_id, project_title,
+          branch_ref, branch, checkout_id, holder_session_id, holder_label,
+          state, generation, residual_local_changes, created_at, updated_at
+        ) VALUES (
+          ${fenceId}, ${input.requestId}, ${fenceInput.commonDirDigest}, ${fenceInput.projectId}, ${fenceInput.projectTitle},
+          ${fenceInput.branchRef}, ${fenceInput.branch}, ${fenceInput.checkoutId}, ${fenceInput.holderSessionId}, ${fenceInput.holderLabel},
+          'preparing', 1, ${fenceInput.residualLocalChanges ? 1 : 0}, ${now}, ${now}
+        )
+        RETURNING *
+      `;
+      if (fenceRow === undefined) {
+        // A failed insert raises instead; dying here still rolls back the executing intent.
+        return yield* Effect.die(new Error("Inserted takeover fence returned no row."));
+      }
+      return { status: "claimed" as const, fence: rowToFence(fenceRow) };
+    });
+    const outcome = yield* sql.withTransaction(claim);
+    if (outcome.status === "claimed") bumpChange();
+    return outcome;
   });
 
   const markPublished = Effect.fn("WorktreePublishStore.markPublished")(function* (input: {
@@ -675,37 +725,6 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     return rows.map(rowToFence);
   });
 
-  const createPreparingFence = Effect.fn("WorktreePublishStore.createPreparingFence")(
-    function* (input: {
-      readonly requestId: string;
-      readonly commonDirDigest: string;
-      readonly projectId: ProjectId;
-      readonly projectTitle: string;
-      readonly branchRef: string;
-      readonly branch: string;
-      readonly checkoutId: string;
-      readonly holderSessionId: AuthSessionId;
-      readonly holderLabel: string;
-      readonly residualLocalChanges: boolean;
-    }) {
-      const fenceId = `wtf_${NodeCrypto.randomUUID().replaceAll("-", "")}`;
-      const now = DateTime.formatIso(yield* DateTime.now);
-      yield* sql`
-      INSERT INTO jones_worktree_takeover_fences (
-        fence_id, request_id, common_dir_digest, project_id, project_title,
-        branch_ref, branch, checkout_id, holder_session_id, holder_label,
-        state, generation, residual_local_changes, created_at, updated_at
-      ) VALUES (
-        ${fenceId}, ${input.requestId}, ${input.commonDirDigest}, ${input.projectId}, ${input.projectTitle},
-        ${input.branchRef}, ${input.branch}, ${input.checkoutId}, ${input.holderSessionId}, ${input.holderLabel},
-        'preparing', 1, ${input.residualLocalChanges ? 1 : 0}, ${now}, ${now}
-      )
-    `;
-      bumpChange();
-      return (yield* findFenceById(fenceId))!;
-    },
-  );
-
   const markFenceHeld = Effect.fn("WorktreePublishStore.markFenceHeld")(function* (
     fenceId: string,
     handoffSha: string,
@@ -774,32 +793,22 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     },
   );
 
+  /** Compare-and-swap on the generation the caller validated, so a racing release loses cleanly. */
   const reclaimFence = Effect.fn("WorktreePublishStore.reclaimFence")(function* (
     fenceId: string,
-    expectedGeneration?: number,
+    expectedGeneration: number,
   ) {
     const now = DateTime.formatIso(yield* DateTime.now);
-    const [row] =
-      expectedGeneration === undefined
-        ? yield* sql<{ fence_id: string }>`
-            UPDATE jones_worktree_takeover_fences
-            SET state = 'reclaimed',
-                generation = generation + 1,
-                updated_at = ${now}
-            WHERE fence_id = ${fenceId}
-              AND state IN ('preparing', 'held', 'release_requested')
-            RETURNING fence_id
-          `
-        : yield* sql<{ fence_id: string }>`
-            UPDATE jones_worktree_takeover_fences
-            SET state = 'reclaimed',
-                generation = generation + 1,
-                updated_at = ${now}
-            WHERE fence_id = ${fenceId}
-              AND state IN ('preparing', 'held', 'release_requested')
-              AND generation = ${expectedGeneration}
-            RETURNING fence_id
-          `;
+    const [row] = yield* sql<{ fence_id: string }>`
+      UPDATE jones_worktree_takeover_fences
+      SET state = 'reclaimed',
+          generation = generation + 1,
+          updated_at = ${now}
+      WHERE fence_id = ${fenceId}
+        AND state IN ('preparing', 'held', 'release_requested')
+        AND generation = ${expectedGeneration}
+      RETURNING fence_id
+    `;
     if (row !== undefined) bumpChange();
     return {
       updated: row !== undefined,
@@ -821,7 +830,7 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     countSessionRateLimits,
     insertRequest,
     savePreflight,
-    markExecuting,
+    claimExecution,
     markPublished,
     markFailed,
     markDenied,
@@ -832,7 +841,6 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     findFenceByRequestId,
     findFenceById,
     listActiveFences,
-    createPreparingFence,
     markFenceHeld,
     markFenceAborted,
     requestFenceRelease,

@@ -102,6 +102,43 @@ function toPeerStatus(item: WorktreePublishOwnerItem): WorktreePublishPeerStatus
   };
 }
 
+const TAKEOVER_FENCE_MISSING = "takeover_fence_missing";
+const TAKEOVER_FENCE_NOT_HELD = "takeover_fence_not_held";
+const MAX_WARNING_LENGTH = 512;
+
+/**
+ * Evidence that a takeover actually transferred ownership: the request's own fence,
+ * held at the commit that was published.
+ */
+function verifiedHeldFence(
+  fence: WorktreeTakeoverFence | null,
+  requestId: string,
+  handoffSha: string,
+): WorktreeTakeoverFence | null {
+  return fence !== null &&
+    fence.requestId === requestId &&
+    fence.state === "held" &&
+    fence.handoffSha === handoffSha
+    ? fence
+    : null;
+}
+
+function transferredResult(
+  result: WorktreePublishResult,
+  heldFence: WorktreeTakeoverFence,
+): WorktreePublishResult {
+  return {
+    ...result,
+    ownership: "transferred",
+    fenceId: heldFence.fenceId,
+    fenceGeneration: heldFence.generation,
+  };
+}
+
+function boundedWarning(text: string): string {
+  return text.length <= MAX_WARNING_LENGTH ? text : `${text.slice(0, MAX_WARNING_LENGTH - 3)}...`;
+}
+
 function computeRequestDigest(input: WorktreePublishPeerSubmitInput): string {
   return NodeCrypto.createHash("sha256")
     .update(
@@ -174,6 +211,10 @@ const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const store = makeWorktreePublishStore(sql);
   const executeGate = yield* Semaphore.make(1);
+  // Serializes the fence generation transitions that race each other: a holder's
+  // release and an owner reclaim's validate-and-reserve step. The generation
+  // compare-and-swap in the store remains the guard across processes.
+  const fenceGate = yield* Semaphore.make(1);
   const protectedPaths = [config.stateDir, config.secretsDir, config.authorityStateDir];
 
   const mapSqlError = () =>
@@ -549,9 +590,12 @@ const make = Effect.gen(function* () {
             validatedUntracked.push(p);
           }
 
-          // Record durable executing intent before any Git network side effect
-          const claimed = yield* store
-            .markExecuting({
+          // Record durable executing intent before any Git network side effect. A takeover
+          // records its 'preparing' fence in the same transaction, so a crash can never leave
+          // an executing takeover without fence evidence; a failed fence write leaves the
+          // request pending with nothing pushed.
+          const claim = yield* store
+            .claimExecution({
               requestId: latest.item.requestId,
               decision: input.decision,
               decidedBy: input.decidedBy,
@@ -559,48 +603,41 @@ const make = Effect.gen(function* () {
               approvedUntrackedPaths:
                 input.decision === "push_wip_snapshot" ? validatedUntracked : [],
               preflight,
+              fence:
+                input.decision === "hand_over"
+                  ? {
+                      commonDirDigest: inspection.commonDirDigest,
+                      projectId: resolved.projectId,
+                      projectTitle: resolved.projectTitle,
+                      branchRef: `refs/heads/${preflight.branch}`,
+                      branch: preflight.branch,
+                      checkoutId: resolved.checkout.checkoutId,
+                      holderSessionId: latest.item.sessionId,
+                      holderLabel: latest.item.requesterLabel,
+                      residualLocalChanges: preflight.untrackedCandidates.length > 0,
+                    }
+                  : null,
             })
             .pipe(Effect.mapError(mapSqlError));
-          if (!claimed) {
+          if (claim.status === "fenced") {
+            yield* store
+              .markFailed({
+                requestId: latest.item.requestId,
+                failureCode: "branch_already_fenced",
+              })
+              .pipe(Effect.mapError(mapSqlError));
+            return yield* new WorktreePublishError({
+              code: "conflict",
+              reason: "Another takeover fence is already active on this branch.",
+            });
+          }
+          if (claim.status === "not_claimed") {
             return yield* new WorktreePublishError({
               code: "conflict",
               reason: "Publish request could not be claimed for execution.",
             });
           }
-
-          // For takeover, write durable fence in 'preparing' state BEFORE pushing
-          let fence: WorktreeTakeoverFence | null = null;
-          if (input.decision === "hand_over") {
-            fence = yield* store
-              .createPreparingFence({
-                requestId: latest.item.requestId,
-                commonDirDigest: inspection.commonDirDigest,
-                projectId: resolved.projectId,
-                projectTitle: resolved.projectTitle,
-                branchRef: `refs/heads/${preflight.branch}`,
-                branch: preflight.branch,
-                checkoutId: resolved.checkout.checkoutId,
-                holderSessionId: latest.item.sessionId,
-                holderLabel: latest.item.requesterLabel,
-                residualLocalChanges: preflight.untrackedCandidates.length > 0,
-              })
-              .pipe(
-                Effect.catch(() =>
-                  Effect.gen(function* () {
-                    yield* store
-                      .markFailed({
-                        requestId: latest.item.requestId,
-                        failureCode: "branch_already_fenced",
-                      })
-                      .pipe(Effect.ignore);
-                    return yield* new WorktreePublishError({
-                      code: "conflict",
-                      reason: "Another takeover fence is already active on this branch.",
-                    });
-                  }),
-                ),
-              );
-          }
+          const fence = claim.fence;
 
           const publishedAt = DateTime.formatIso(yield* DateTime.now);
           const pushAttempt = yield* Effect.result(
@@ -654,12 +691,14 @@ const make = Effect.gen(function* () {
                   stagedCommit: null,
                   workingCommit: null,
                   mode: "branch",
-                  ownership: input.decision === "hand_over" ? "transferred" : "origin",
+                  // Provisional: a takeover reports 'transferred' only after the fence is
+                  // verified held below.
+                  ownership: "origin",
                   omissionCounts: [],
                   includedUntrackedCount: 0,
                   publishedAt,
-                  fenceId: fence?.fenceId ?? null,
-                  fenceGeneration: fence?.generation ?? null,
+                  fenceId: null,
+                  fenceGeneration: null,
                 };
               },
               catch: (cause) =>
@@ -689,16 +728,34 @@ const make = Effect.gen(function* () {
             });
           }
 
+          let result = pushAttempt.success;
           if (fence !== null) {
-            yield* store
-              .markFenceHeld(fence.fenceId, pushAttempt.success.sha)
+            // A promotion error leaves the request executing with its preparing fence, so
+            // restart recovery can still promote and verify it.
+            const promoted = yield* store
+              .markFenceHeld(fence.fenceId, result.sha)
               .pipe(Effect.mapError(mapSqlError));
+            const held = verifiedHeldFence(promoted, latest.item.requestId, result.sha);
+            if (held === null) {
+              yield* store
+                .markFailed({
+                  requestId: latest.item.requestId,
+                  failureCode: TAKEOVER_FENCE_NOT_HELD,
+                })
+                .pipe(Effect.mapError(mapSqlError));
+              return yield* new WorktreePublishError({
+                code: "conflict",
+                reason:
+                  "The branch was pushed, but its takeover fence could not be verified as held. Ownership was not transferred.",
+              });
+            }
+            result = transferredResult(result, held);
           }
 
           const published = yield* store
             .markPublished({
               requestId: latest.item.requestId,
-              result: pushAttempt.success,
+              result,
             })
             .pipe(Effect.mapError(mapSqlError));
 
@@ -904,35 +961,39 @@ const make = Effect.gen(function* () {
   const releasePeerTakeover: WorktreePublish["Service"]["releasePeerTakeover"] = Effect.fn(
     "WorktreePublish.releasePeerTakeover",
   )(function* (principal, requestId, input) {
-    const existing = yield* store
-      .findFenceByRequestId(requestId)
-      .pipe(Effect.mapError(mapSqlError));
-    if (existing === null || existing.holderSessionId !== principal.sessionId) {
-      return yield* new WorktreePublishError({
-        code: "not_found",
-        reason: "Takeover fence not found.",
-      });
-    }
-    const { updated, fence } = yield* store
-      .requestFenceRelease({
-        requestId,
-        holderSessionId: principal.sessionId,
-        releaseSha: input.releaseSha,
-        expectedGeneration: input.expectedGeneration,
-      })
-      .pipe(Effect.mapError(mapSqlError));
-    if (!updated || fence === null) {
-      return yield* new WorktreePublishError({
-        code: "conflict",
-        reason: "Takeover fence generation changed or is no longer active.",
-      });
-    }
-    return {
-      fenceId: fence.fenceId,
-      state: fence.state,
-      generation: fence.generation,
-      releaseSha: fence.releaseSha,
-    };
+    return yield* fenceGate.withPermits(1)(
+      Effect.gen(function* () {
+        const existing = yield* store
+          .findFenceByRequestId(requestId)
+          .pipe(Effect.mapError(mapSqlError));
+        if (existing === null || existing.holderSessionId !== principal.sessionId) {
+          return yield* new WorktreePublishError({
+            code: "not_found",
+            reason: "Takeover fence not found.",
+          });
+        }
+        const { updated, fence } = yield* store
+          .requestFenceRelease({
+            requestId,
+            holderSessionId: principal.sessionId,
+            releaseSha: input.releaseSha,
+            expectedGeneration: input.expectedGeneration,
+          })
+          .pipe(Effect.mapError(mapSqlError));
+        if (!updated || fence === null) {
+          return yield* new WorktreePublishError({
+            code: "conflict",
+            reason: "Takeover fence generation changed or is no longer active.",
+          });
+        }
+        return {
+          fenceId: fence.fenceId,
+          state: fence.state,
+          generation: fence.generation,
+          releaseSha: fence.releaseSha,
+        };
+      }),
+    );
   });
 
   const listOwnerRequests: WorktreePublish["Service"]["listOwnerRequests"] = Effect.fn(
@@ -1081,71 +1142,91 @@ const make = Effect.gen(function* () {
     return yield* getOwnerPolicy();
   });
 
+  const updateLocalBranchAfterReclaim = Effect.fn("WorktreePublish.updateLocalBranchAfterReclaim")(
+    function* (reserved: WorktreeTakeoverFence, fastForward: boolean) {
+      const skipped = { fastForwarded: false, localDiverged: false, warning: null };
+      const request = yield* store.findById(reserved.requestId).pipe(Effect.mapError(mapSqlError));
+      if (request === null) return skipped;
+      const resolved = yield* Effect.result(
+        resolveThreadAndCheckout(request.item.threadId, request.item.checkoutId),
+      );
+      if (resolved._tag === "Failure") return skipped;
+      return yield* Effect.tryPromise({
+        try: () =>
+          reclaimFastForwardLocalBranch({
+            root: resolved.success.checkout.root,
+            branch: reserved.branch,
+            handoffSha: reserved.handoffSha,
+            releaseSha: reserved.releaseSha,
+            fastForward,
+          }),
+        catch: (cause) =>
+          new WorktreePublishError({
+            code: "git_failed",
+            reason:
+              cause instanceof Error
+                ? cause.message
+                : "Failed to fast-forward branch during reclaim.",
+          }),
+      });
+    },
+  );
+
   const reclaimOwnerTakeover: WorktreePublish["Service"]["reclaimOwnerTakeover"] = Effect.fn(
     "WorktreePublish.reclaimOwnerTakeover",
   )(function* (fenceId, input) {
     return yield* executeGate.withPermits(1)(
       Effect.gen(function* () {
-        const existing = yield* store.findFenceById(fenceId).pipe(Effect.mapError(mapSqlError));
-        if (existing === null) {
-          return yield* new WorktreePublishError({
-            code: "not_found",
-            reason: "Takeover fence not found.",
-          });
+        // Validate and reserve the generation before any Git command runs. A stale or
+        // raced reclaim fails here with Git and the fence untouched; once reserved, a
+        // racing holder release fails its own generation check.
+        const { prior, fence } = yield* fenceGate.withPermits(1)(
+          Effect.gen(function* () {
+            const existing = yield* store.findFenceById(fenceId).pipe(Effect.mapError(mapSqlError));
+            if (existing === null) {
+              return yield* new WorktreePublishError({
+                code: "not_found",
+                reason: "Takeover fence not found.",
+              });
+            }
+            if (
+              input.expectedGeneration !== undefined &&
+              existing.generation !== input.expectedGeneration
+            ) {
+              return yield* new WorktreePublishError({
+                code: "conflict",
+                reason: "Takeover fence changed or is already reclaimed.",
+              });
+            }
+            const reserved = yield* store
+              .reclaimFence(fenceId, existing.generation)
+              .pipe(Effect.mapError(mapSqlError));
+            if (!reserved.updated || reserved.fence === null) {
+              return yield* new WorktreePublishError({
+                code: "conflict",
+                reason: "Takeover fence changed or is already reclaimed.",
+              });
+            }
+            return { prior: existing, fence: reserved.fence };
+          }),
+        );
+
+        // Ownership is reclaimed. The local update uses the handoff and release commits
+        // recorded at the reserved generation; its failure is reported, not rolled back.
+        const local = yield* Effect.result(
+          updateLocalBranchAfterReclaim(prior, input.fastForward === true),
+        );
+        if (local._tag === "Failure") {
+          return {
+            fence,
+            fastForwarded: false,
+            localDiverged: false,
+            warning: boundedWarning(
+              `Ownership was reclaimed, but the local branch was not updated: ${local.failure.reason}`,
+            ),
+          };
         }
-        const request = yield* store
-          .findById(existing.requestId)
-          .pipe(Effect.mapError(mapSqlError));
-
-        let fastForwarded = false;
-        let localDiverged = false;
-        let warning: string | null = null;
-
-        if (request !== null) {
-          const resolved = yield* Effect.result(
-            resolveThreadAndCheckout(request.item.threadId, request.item.checkoutId),
-          );
-          if (resolved._tag === "Success") {
-            const ff = yield* Effect.tryPromise({
-              try: () =>
-                reclaimFastForwardLocalBranch({
-                  root: resolved.success.checkout.root,
-                  branch: existing.branch,
-                  handoffSha: existing.handoffSha,
-                  releaseSha: existing.releaseSha,
-                  fastForward: input.fastForward === true,
-                }),
-              catch: (cause) =>
-                new WorktreePublishError({
-                  code: "git_failed",
-                  reason:
-                    cause instanceof Error
-                      ? cause.message
-                      : "Failed to fast-forward branch during reclaim.",
-                }),
-            });
-            fastForwarded = ff.fastForwarded;
-            localDiverged = ff.localDiverged;
-            warning = ff.warning;
-          }
-        }
-
-        const { updated, fence } = yield* store
-          .reclaimFence(fenceId, input.expectedGeneration)
-          .pipe(Effect.mapError(mapSqlError));
-        if (!updated || fence === null) {
-          return yield* new WorktreePublishError({
-            code: "conflict",
-            reason: "Takeover fence changed or is already reclaimed.",
-          });
-        }
-
-        return {
-          fence,
-          fastForwarded,
-          localDiverged,
-          warning,
-        };
+        return { fence, ...local.success };
       }),
     );
   });
@@ -1164,17 +1245,21 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(mapSqlError));
   });
 
-  const reconcileInterrupted: WorktreePublish["Service"]["reconcileInterrupted"] = Effect.fn(
-    "WorktreePublish.reconcileInterrupted",
-  )(function* () {
-    const executing = yield* store.listExecutingRequests().pipe(Effect.mapError(mapSqlError));
-    for (const stored of executing) {
+  /**
+   * Settles one request that a restart found executing. Fence evidence is read before
+   * anything is published, and a storage failure is returned so the request stays
+   * executing for the next attempt instead of being reported with guessed ownership.
+   */
+  const reconcileExecutingRequest = Effect.fn("WorktreePublish.reconcileExecutingRequest")(
+    function* (stored: StoredWorktreePublishRequest) {
+      const requestId = stored.item.requestId;
       if (stored.scratchPath !== null) {
         yield* Effect.tryPromise({
           try: () => removeExactScratchPath(stored.scratchPath!),
           catch: () => undefined,
         }).pipe(Effect.ignore);
       }
+      const fence = yield* store.findFenceByRequestId(requestId).pipe(Effect.mapError(mapSqlError));
       // Reconcile clean branch push if remote already has the pinned commit
       const pf = stored.item.preflight;
       if (
@@ -1199,11 +1284,29 @@ const make = Effect.gen(function* () {
             catch: () => false,
           }).pipe(Effect.orElseSucceed(() => false));
           if (matched) {
-            const fence = yield* store
-              .findFenceByRequestId(stored.item.requestId)
-              .pipe(Effect.orElseSucceed(() => null));
-            if (fence !== null && fence.state === "preparing") {
-              yield* store.markFenceHeld(fence.fenceId, pf.headSha).pipe(Effect.ignore);
+            // A takeover counts as transferred only with its own fence verifiably held at
+            // the pushed commit. Without that evidence the push stands, but ownership stays.
+            let heldFence: WorktreeTakeoverFence | null = null;
+            if (stored.item.decision === "hand_over") {
+              if (fence === null) {
+                yield* store
+                  .markFailed({ requestId, failureCode: TAKEOVER_FENCE_MISSING })
+                  .pipe(Effect.mapError(mapSqlError));
+                return;
+              }
+              const promoted =
+                fence.state === "preparing"
+                  ? yield* store
+                      .markFenceHeld(fence.fenceId, pf.headSha)
+                      .pipe(Effect.mapError(mapSqlError))
+                  : fence;
+              heldFence = verifiedHeldFence(promoted, requestId, pf.headSha);
+              if (heldFence === null) {
+                yield* store
+                  .markFailed({ requestId, failureCode: TAKEOVER_FENCE_NOT_HELD })
+                  .pipe(Effect.mapError(mapSqlError));
+                return;
+              }
             }
             const repoFp = yield* Effect.tryPromise({
               try: (signal) => {
@@ -1213,46 +1316,70 @@ const make = Effect.gen(function* () {
               catch: () => null,
             }).pipe(Effect.orElseSucceed(() => null));
             const publishedAt = DateTime.formatIso(yield* DateTime.now);
+            const result: WorktreePublishResult = {
+              repository: repoFp ?? pf.checkoutId,
+              remoteName: pf.remoteName,
+              remoteDisplay: pf.remoteDisplay ?? pf.remoteName,
+              ref: `refs/heads/${pf.branch}`,
+              branch: pf.branch,
+              sha: pf.headSha,
+              baseCommit: pf.headSha,
+              stagedCommit: null,
+              workingCommit: null,
+              mode: "branch",
+              ownership: "origin",
+              omissionCounts: [],
+              includedUntrackedCount: 0,
+              publishedAt,
+              fenceId: null,
+              fenceGeneration: null,
+            };
             yield* store
               .markPublished({
-                requestId: stored.item.requestId,
-                result: {
-                  repository: repoFp ?? pf.checkoutId,
-                  remoteName: pf.remoteName,
-                  remoteDisplay: pf.remoteDisplay ?? pf.remoteName,
-                  ref: `refs/heads/${pf.branch}`,
-                  branch: pf.branch,
-                  sha: pf.headSha,
-                  baseCommit: pf.headSha,
-                  stagedCommit: null,
-                  workingCommit: null,
-                  mode: "branch",
-                  ownership: stored.item.decision === "hand_over" ? "transferred" : "origin",
-                  omissionCounts: [],
-                  includedUntrackedCount: 0,
-                  publishedAt,
-                  fenceId: fence?.fenceId ?? null,
-                  fenceGeneration: fence?.generation ?? null,
-                },
+                requestId,
+                result: heldFence === null ? result : transferredResult(result, heldFence),
               })
-              .pipe(Effect.ignore);
-            continue;
+              .pipe(Effect.mapError(mapSqlError));
+            return;
           }
         }
       }
-      const fence = yield* store
-        .findFenceByRequestId(stored.item.requestId)
-        .pipe(Effect.orElseSucceed(() => null));
       if (fence !== null && fence.state === "preparing") {
-        yield* store.markFenceAborted(fence.fenceId).pipe(Effect.ignore);
+        yield* store.markFenceAborted(fence.fenceId).pipe(Effect.mapError(mapSqlError));
       }
       yield* store
-        .markFailed({
-          requestId: stored.item.requestId,
-          failureCode: "interrupted_during_publish",
-        })
-        .pipe(Effect.ignore);
-    }
+        .markFailed({ requestId, failureCode: "interrupted_during_publish" })
+        .pipe(Effect.mapError(mapSqlError));
+    },
+  );
+
+  const reconcileInterrupted: WorktreePublish["Service"]["reconcileInterrupted"] = Effect.fn(
+    "WorktreePublish.reconcileInterrupted",
+  )(function* () {
+    // Holding the execute gate keeps an execution started by this process from being
+    // mistaken for one a restart interrupted.
+    return yield* executeGate.withPermits(1)(
+      Effect.gen(function* () {
+        const executing = yield* store.listExecutingRequests().pipe(Effect.mapError(mapSqlError));
+        let unresolved = 0;
+        for (const stored of executing) {
+          const outcome = yield* Effect.result(reconcileExecutingRequest(stored));
+          if (outcome._tag === "Failure") {
+            unresolved += 1;
+            yield* Effect.logWarning("WorktreePublish left an interrupted request executing", {
+              requestId: stored.item.requestId,
+              reason: outcome.failure.reason,
+            });
+          }
+        }
+        if (unresolved > 0) {
+          return yield* new WorktreePublishError({
+            code: "unavailable",
+            reason: `${unresolved} interrupted worktree publish request(s) could not be reconciled and remain executing.`,
+          });
+        }
+      }),
+    );
   });
 
   return WorktreePublish.of({
