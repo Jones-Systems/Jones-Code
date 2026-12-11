@@ -7176,6 +7176,22 @@
       ]
     },
     {
+      "id": "jones-settlement-journal",
+      "tests": [
+        "packages/contracts/src/jones/settlementJournal.test.ts",
+        "apps/server/src/jones/settlementJournal/projectRecentlySettledTray.test.ts",
+        "apps/server/src/jones/settlementJournal/SettlementJournal.test.ts",
+        "apps/server/src/jones/settlementJournal/SettlementJournal.prop.test.ts"
+      ],
+      "commands": [
+        "vp test run packages/contracts/src/jones/settlementJournal.test.ts apps/server/src/jones/settlementJournal/projectRecentlySettledTray.test.ts apps/server/src/jones/settlementJournal/SettlementJournal.test.ts apps/server/src/jones/settlementJournal/SettlementJournal.prop.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter @t3tools/contracts typecheck",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict",
+        "vp lint packages/contracts/src/jones/settlementJournal.ts packages/contracts/src/jones/settlementJournal.test.ts apps/server/src/jones/settlementJournal/SettlementJournal.ts apps/server/src/jones/settlementJournal/SettlementJournalMemory.ts apps/server/src/jones/settlementJournal/SettlementJournalSqlite.ts apps/server/src/jones/settlementJournal/projectRecentlySettledTray.ts apps/server/src/jones/settlementJournal/testkit.ts apps/server/src/jones/settlementJournal/projectRecentlySettledTray.test.ts apps/server/src/jones/settlementJournal/SettlementJournal.test.ts apps/server/src/jones/settlementJournal/SettlementJournal.prop.test.ts"
+      ]
+    },
+    {
       "id": "jones-task-list-roster",
       "tests": [
         "packages/contracts/src/jones/taskRoster.test.ts",

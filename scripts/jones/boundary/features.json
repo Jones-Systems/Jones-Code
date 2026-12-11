@@ -4669,6 +4669,16 @@
       "tests": ["apps/server/src/jones/launchAdmission/launchAdmission.test.ts"]
     },
     {
+      "id": "settlement-journal",
+      "tests": [
+        "packages/contracts/src/jones/settlementJournal.test.ts",
+        "apps/server/src/jones/settlementJournal/projectRecentlySettledTray.test.ts",
+        "apps/server/src/jones/settlementJournal/SettlementJournal.test.ts",
+        "apps/server/src/jones/settlementJournal/SettlementJournal.prop.test.ts"
+      ],
+      "scope": "Dark append-only settlement journal and server-owned Recently settled tray. packages/contracts/src/jones/settlementJournal.ts defines the t3.settlement-tray/v1 capability, the closed SettlementPath union of the five settle dispatch sites, the tagged owner, agent and system_recovery SettlementActor with optional actorThreadId and clientRequestId, the settled, refused, cancelled and reopened SettlementOutcome, SettlementAttempt, SettlementJournalEntry with exactly thirty days of retention, and the RecentlySettledTraySnapshot with coherence checks. apps/server/src/jones/settlementJournal holds the SettlementJournal service, an in-memory reference journal, a SQLite journal whose jones_settlement_journal DDL, indexes and append-only triggers stay in SettlementJournalSqlite.ts so the dark slice takes no Jones migration number, and the pure projectRecentlySettledTray projection. Every attempt, refused and cancelled ones included, records a path, actor and outcome or fails closed; entries are never rewritten; a repeated client request id on a thread returns its first entry and a different attempt under it fails closed; a thread is in the tray while its latest settle or reopen is a settle inside retention, newest first with ties by descending entry id. Fixed-seed property tests hold the SQLite journal to the memory journal and check every invariant against planted faults. Nothing provides the service, records entries, advertises the capability or serves the tray yet. The only shared edit is the barrel export in packages/contracts/src/index.ts."
+    },
+    {
       "id": "task-list-roster",
       "scope": "Read-only side-effect-free task_list MCP roster tool with running-agent-aligned summary counts and explicit unknown liveness and lastEvidenceAt surfacing for missing or unverified local and remote delegated task runs.",
       "tests": [
