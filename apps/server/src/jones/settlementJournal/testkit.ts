@@ -7,10 +7,12 @@ import { SettlementJournal } from "./SettlementJournal.ts";
 import * as SettlementJournalMemory from "./SettlementJournalMemory.ts";
 import * as SettlementJournalSqlite from "./SettlementJournalSqlite.ts";
 
-/** A fresh SQLite journal in its own in-memory database, with the SQL client for direct checks. */
-export const sqliteJournalLayer = Layer.mergeAll(
-  SettlementJournalSqlite.layer,
-  Layer.effectDiscard(SettlementJournalSqlite.ensureSchema),
+/**
+ * A fresh SQLite journal in its own in-memory database, with the SQL client for direct checks.
+ * The schema is created before the journal is built, so this test helper starts no boot worker.
+ */
+export const sqliteJournalLayer = Layer.unwrap(
+  Effect.as(SettlementJournalSqlite.ensureSchema, SettlementJournalSqlite.layer),
 ).pipe(Layer.provideMerge(NodeSqliteClient.layer({ filename: ":memory:" })));
 
 /** Either implementation; only the SQLite one can fail to build. */
