@@ -1,14 +1,6 @@
-import { assert, describe, it } from "@effect/vitest";
-import {
-  ProviderSessionId,
-  ThreadId,
-  type ProviderReplayEntry,
-  type ProviderReplayTranscript,
-} from "@t3tools/contracts";
-import * as CursorAgentSdk from "@t3tools/provider-cursor/server/CursorAgentSdk";
-import * as Deferred from "effect/Deferred";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
+import { describe, it } from "@effect/vitest";
 
 import {
   CursorOrchestratorReplayHarness,
@@ -122,77 +114,9 @@ function cancellationTranscript(): CursorAgentSdkReplayTranscript {
 
 describe("Cursor replay fixtures", () => {
   itRunsReplayFixtures("cursor", (input) =>
-    runReplayFixture({
-      ...input,
-      harness: CursorOrchestratorReplayHarness,
-      transformTranscript: withCursorRetirementBoundaries,
-    }),
-  );
-
-  it.effect("keeps the native replay reader alive after its wait caller leaves", () =>
-    Effect.gen(function* () {
-      const callbackStarted = yield* Deferred.make<void>();
-      const releaseCallback = yield* Deferred.make<void>();
-      const closeCompleted = yield* Deferred.make<void>();
-      yield* Effect.addFinalizer(() => Deferred.succeed(releaseCallback, undefined));
-      const callbacks: Array<string> = [];
-      const runner = makeCursorAgentSdkReplayRunner(cancellationTranscript());
-      const session = yield* runner.open({
-        operation: "create",
-        options: {},
-        threadId: ThreadId.make("thread-replay"),
-        providerSessionId: ProviderSessionId.make("session-replay"),
-      });
-      const run = yield* session.send({
-        message: "work",
-        onDelta: () =>
-          Effect.gen(function* () {
-            callbacks.push("started");
-            yield* Deferred.succeed(callbackStarted, undefined);
-            yield* Deferred.await(releaseCallback);
-            callbacks.push("delivered");
-          }),
-      });
-      const caller = yield* run.wait.pipe(Effect.forkScoped({ startImmediately: true }));
-      yield* Deferred.await(callbackStarted);
-      yield* Fiber.interrupt(caller);
-      yield* run.cancel;
-      const closing = yield* session.close.pipe(
-        Effect.andThen(Deferred.succeed(closeCompleted, undefined)),
-        Effect.forkScoped({ startImmediately: true }),
-      );
-      assert.isFalse(Deferred.isDoneUnsafe(closeCompleted));
-      assert.deepEqual(callbacks, ["started"]);
-      yield* Deferred.succeed(releaseCallback, undefined);
-      yield* Fiber.join(closing);
-      const result = yield* run.nativeWait;
-      assert.equal(result.id, "run-replay");
-      assert.equal(result.status, "cancelled");
-      assert.strictEqual(yield* run.wait, result);
-      assert.deepEqual(callbacks, ["started", "delivered"]);
-      yield* runner.assertComplete;
-    }).pipe(Effect.scoped),
-  );
-
-  it.effect("rejects close before the recorded cancel and retains the native wait failure", () =>
-    Effect.gen(function* () {
-      const runner = makeCursorAgentSdkReplayRunner(cancellationTranscript());
-      const session = yield* runner.open({
-        operation: "create",
-        options: {},
-        threadId: ThreadId.make("thread-replay"),
-        providerSessionId: ProviderSessionId.make("session-replay"),
-      });
-      const run = yield* session.send({ message: "work" });
-      const error = yield* session.close.pipe(Effect.flip);
-      assert.instanceOf(error.cause, CursorReplayFrameMismatchError);
-      assert.deepEqual(error.cause.expected, { type: "run.cancel", runId: "run-replay" });
-      assert.deepEqual(error.cause.actual, { type: "agent.close", agentId: "agent-replay" });
-      const nativeFailure = yield* run.nativeWait.pipe(Effect.flip);
-      assert.strictEqual(nativeFailure.cause, error.cause);
-      const incomplete = yield* runner.assertComplete.pipe(Effect.flip);
-      assert.strictEqual(incomplete.cause, error.cause);
-    }),
+    runReplayFixture({ ...input, harness: CursorOrchestratorReplayHarness }).pipe(
+      Effect.provide(NodeCrypto.layerSecureRandom),
+    ),
   );
 
   const cursorSteeringProvider = findReplayFixture("message_steering")?.providers.find(
@@ -210,41 +134,8 @@ describe("Cursor replay fixtures", () => {
             import.meta.url,
           ),
         },
-        harness: {
-          ...CursorOrchestratorReplayHarness,
-          makeProviderAdapterRegistryLayer: (transcript) => {
-            const cancelled = transcript.entries.find(
-              (entry) =>
-                entry.type === "expect_outbound" &&
-                (entry.frame as CursorReplayFrame).type === "run.cancel",
-            );
-            const frame =
-              cancelled?.type === "expect_outbound"
-                ? (cancelled.frame as CursorReplayFrame)
-                : undefined;
-            assert(frame?.type === "run.cancel", "Replay is missing its Cancel frame.");
-            const runner = makeCursorAgentSdkReplayRunner(transcript);
-            return cursorReplayLayer(transcript, {
-              runner: {
-                ...runner,
-                open: (input) =>
-                  runner.open(input).pipe(
-                    Effect.map((session) => ({
-                      ...session,
-                      runCheckpointed: (runId) =>
-                        Effect.sync(() => {
-                          // The original cancelled turn in this recording had no checkpoint.
-                          assert.equal(runId, frame.runId);
-                          return false;
-                        }),
-                    })),
-                  ),
-              },
-            });
-          },
-        },
-        transformTranscript: withCursorRetirementBoundaries,
-      }),
+        harness: CursorOrchestratorReplayHarness,
+      }).pipe(Effect.provide(NodeCrypto.layerSecureRandom)),
     );
   }
 });

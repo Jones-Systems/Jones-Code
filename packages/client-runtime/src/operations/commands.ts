@@ -21,7 +21,7 @@ import {
   type NodeId,
   type OrchestrationV2Command,
   type OrchestrationV2CreationSource,
-  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  type OrchestrationV2GetThreadProjectionInput,
   type PlanId,
   type ProjectId,
   type ProjectIconOverride,
@@ -33,6 +33,7 @@ import {
   type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
+  type ThreadGroup,
   type ThreadId,
   type ThreadToolOverrides,
   type ThreadEnvMode,
@@ -61,10 +62,7 @@ import {
   requestInSession,
 } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
-import { freezePreparedTurnRequest } from "./jonesPreparedTurn.ts";
-import { translatableMessage, type MarkedText } from "../errors/translatable.ts";
-import { msg } from "gt-i18n";
-import { repositoryCheckpointScopeIds } from "../state/threadRepositories.ts";
+import { findRevertCheckpoint } from "../state/threadCheckpoints.ts";
 
 interface CommandMetadata {
   readonly commandId?: CommandId;
@@ -190,6 +188,12 @@ export interface SetThreadToolOverridesInput extends ThreadCommandInput {
   readonly toolOverrides: ThreadToolOverrides;
 }
 
+export interface SetThreadGroupInput extends ThreadCommandInput {
+  readonly group: ThreadGroup | null;
+  /** The group the caller saw. A thread that changed group since then rejects the edit. */
+  readonly expectedGroup?: ThreadGroup | null;
+}
+
 interface StartThreadBootstrap {
   readonly createThread?: {
     readonly projectId: ProjectId;
@@ -200,6 +204,16 @@ interface StartThreadBootstrap {
     readonly branch: string | null;
     readonly worktreePath: string | null;
     readonly createdAt: string;
+    /** The group the new thread starts in. */
+    readonly group?: ThreadGroup;
+  };
+  /**
+   * Avoids a round trip to fetch thread metadata when preparing a worktree for a loaded thread.
+   * Used only with an explicit `modelSelection`; otherwise the server's current one is read.
+   */
+  readonly existingThread?: {
+    readonly projectId: ProjectId;
+    readonly title: string;
   };
   readonly prepareWorktree?: {
     readonly requireWorktree?: boolean;
@@ -444,8 +458,15 @@ const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(functio
   return yield* resend ? resendAfterSocketLoss(attempt, maxResends) : attempt;
 });
 
-const getProjection = (threadId: ThreadId) =>
-  request(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, { threadId });
+const getProjection = (
+  threadId: ThreadId,
+  options?: Omit<OrchestrationV2GetThreadProjectionInput, "threadId">,
+) =>
+  request(ORCHESTRATION_V2_WS_METHODS.getThreadProjection, {
+    threadId,
+    acceptPrunedOffWindowMessages: true,
+    ...options,
+  });
 
 const persistAttachments = Effect.fn("EnvironmentCommands.persistAttachments")(function* (
   threadId: ThreadId,
@@ -877,6 +898,31 @@ export const setThreadInteractionMode = Effect.fn("EnvironmentCommands.setThread
   },
 );
 
+export const setThreadToolOverrides = Effect.fn("EnvironmentCommands.setThreadToolOverrides")(
+  function* (input: SetThreadToolOverridesInput) {
+    return yield* dispatch({
+      type: "thread.tool-overrides.set",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      toolOverrides: input.toolOverrides,
+    });
+  },
+);
+
+export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(function* (
+  input: SetThreadGroupInput,
+) {
+  return yield* dispatch({
+    type: "thread.group.set",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    group: input.group,
+    ...(input.expectedGroup === undefined ? {} : { expectedGroup: input.expectedGroup }),
+  });
+});
+
+// Servers without native resume dispatch command.text verbatim; newer ones clear
+// it when manualContinuationOfRunId is set.
 const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
 
 const accountAutoRoutingUnavailableMessage = () =>
@@ -918,31 +964,17 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
     input.message.attachments,
     attachments,
   );
-  const conversation = input.bootstrap?.conversation;
-  let prepareWorktree = input.bootstrap?.prepareWorktree;
-  if (
-    prepareWorktree !== undefined &&
-    prepareWorktree.baseBranch === undefined &&
-    prepareWorktree.baseFreshness === undefined &&
-    input.serverResolvesWorktreeBase !== true
-  ) {
-    const result = yield* request(WS_METHODS.vcsListRefs, {
-      cwd: prepareWorktree.projectCwd,
-      limit: 100,
-    });
-    const baseBranch = result.isRepo ? resolveDefaultWorktreeBaseBranch(result.refs) : null;
-    if (baseBranch === null) {
-      return yield* new OrchestrationDispatchCommandError({
-        message:
-          "Unable to select a base branch for the new worktree. Choose a base ref and retry.",
-      });
-    }
-    prepareWorktree = { ...prepareWorktree, baseBranch };
-  }
-  if (bootstrap !== undefined || prepareWorktree !== undefined || conversation !== undefined) {
-    const existingProjection =
-      bootstrap === undefined ? yield* getProjection(input.threadId) : null;
-    const thread = bootstrap ?? existingProjection!.thread;
+  const resend = input.resendAfterSocketLoss ?? true;
+  const maxResends = input.resendUntilAnswered ? Infinity : undefined;
+  const bootstrap = input.bootstrap?.createThread;
+  const existingThread = input.bootstrap?.existingThread;
+  const prepareWorktree = input.bootstrap?.prepareWorktree;
+  if (bootstrap !== undefined || prepareWorktree !== undefined) {
+    const thread =
+      bootstrap ??
+      (existingThread !== undefined && input.modelSelection !== undefined
+        ? { ...existingThread, modelSelection: input.modelSelection }
+        : (yield* getProjection(input.threadId, { fields: [] })).thread);
     const workspaceStrategy =
       conversation !== undefined
         ? {
@@ -954,51 +986,26 @@ export const prepareThreadTurn = Effect.fn("EnvironmentCommands.prepareThreadTur
               type: "worktree" as const,
               ...(prepareWorktree.baseBranch === undefined
                 ? {}
-                : { baseRef: prepareWorktree.baseBranch }),
-              ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
-              ...(prepareWorktree.baseFreshness === undefined
-                ? {}
-                : { baseFreshness: prepareWorktree.baseFreshness }),
-              ...(prepareWorktree.startFromOrigin === undefined
-                ? {}
-                : { startFromOrigin: prepareWorktree.startFromOrigin }),
-              ...(prepareWorktree.repositories === undefined
-                ? {}
-                : { repositories: prepareWorktree.repositories }),
-            }
-          : bootstrap?.worktreePath
-            ? {
-                type: "existing_worktree" as const,
-                worktreePath: bootstrap.worktreePath,
-                ...(bootstrap.branch === null ? {} : { branch: bootstrap.branch }),
-              }
-            : {
-                type: "root" as const,
-                ...(bootstrap?.branch === null || bootstrap?.branch === undefined
-                  ? {}
-                  : { branch: bootstrap.branch }),
-              };
-    return freezePreparedTurnRequest({
-      method: ORCHESTRATION_V2_WS_METHODS.launchThread,
-      payload: {
-        commandId,
-        creationSource: input.creationSource ?? "web",
-        threadId: input.threadId,
-        ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
-        projectId: thread.projectId,
-        title: input.titleSeed ?? thread.title,
-        generateTitle: input.titleSeed !== undefined,
-        modelSelection: input.modelSelection ?? thread.modelSelection,
-        ...(input.accountRouting === undefined ? {} : { accountRouting: input.accountRouting }),
-        runtimeMode: input.runtimeMode,
-        interactionMode: input.interactionMode,
-        workspaceStrategy,
-        initialMessage: {
-          messageId: input.message.messageId,
-          text: input.message.text,
-          ...(context ? { context } : {}),
-          attachments,
-        },
+                : { branch: bootstrap.branch }),
+            };
+    const launch = request(ORCHESTRATION_V2_WS_METHODS.launchThread, {
+      commandId,
+      creationSource: input.creationSource ?? "web",
+      threadId: input.threadId,
+      ...(bootstrap === undefined ? { reuseExistingThread: true } : {}),
+      projectId: thread.projectId,
+      title: input.titleSeed ?? thread.title,
+      generateTitle: input.titleSeed !== undefined,
+      modelSelection: input.modelSelection ?? thread.modelSelection,
+      runtimeMode: input.runtimeMode,
+      interactionMode: input.interactionMode,
+      workspaceStrategy,
+      ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
+      initialMessage: {
+        messageId: input.message.messageId,
+        text: input.message.text,
+        ...(context ? { context } : {}),
+        attachments,
       },
     });
   }
@@ -1175,7 +1182,10 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
 ) {
   let threadId = input.threadId;
   if (input.subagentId !== undefined) {
-    const projection = yield* getProjection(input.threadId);
+    const projection = yield* getProjection(input.threadId, {
+      fields: ["subagents"],
+      subagentId: input.subagentId,
+    });
     const subagent = projection.subagents.find((agent) => agent.id === input.subagentId);
     if (subagent?.origin === "app_owned" && subagent.childThreadId !== null) {
       // The parent ends the task even when its child lost track of it. Older
@@ -1216,7 +1226,9 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
     }
   }
   if (runId === undefined) {
-    const projection = yield* getProjection(threadId);
+    const projection = yield* getProjection(threadId, {
+      fields: ["runs", "providerThreads", "turnItems"],
+    });
     runId = projection.runs.findLast(
       (run) =>
         run.status === "preparing" ||
@@ -1316,22 +1328,14 @@ export const revertThreadCheckpoint = Effect.fn("EnvironmentCommands.revertThrea
         checkpointId: CheckpointId.make(input.checkpointId),
       });
     }
-    const projection = yield* getProjection(input.threadId);
-    // A tracked repository's baseline also sits at ordinal zero; it follows the thread's rewind.
-    const repositoryScopeIds = repositoryCheckpointScopeIds(projection.checkpointScopes);
-    const checkpoint =
-      projection.checkpoints.find(
-        (candidate) => candidate.id === input.checkpointId && candidate.scopeId === input.scopeId,
-      ) ??
-      projection.checkpoints.findLast(
-        (candidate) =>
-          !repositoryScopeIds.has(candidate.scopeId) &&
-          (input.turnCount === 0
-            ? candidate.ordinalWithinScope === 0 && candidate.appRunOrdinal === null
-            : candidate.appRunOrdinal === input.turnCount),
-      );
+    const projection = yield* getProjection(input.threadId, {
+      fields: ["checkpoints", "checkpointScopes"],
+      omitCheckpointFiles: true,
+    });
+    const checkpoint = findRevertCheckpoint(projection, input.turnCount);
     if (
       checkpoint === undefined ||
+      (checkpoint.conversationOnly && input.restoreFiles !== false) ||
       // Missing or failed snapshots support conversation rewind only.
       (checkpoint.status !== "ready" &&
         !(input.restoreFiles === false && checkpoint.status !== "stale"))
@@ -1359,7 +1363,9 @@ export const revertThreadCheckpoint = Effect.fn("EnvironmentCommands.revertThrea
 export const stopThreadSession = Effect.fn("EnvironmentCommands.stopThreadSession")(function* (
   input: StopThreadSessionInput,
 ) {
-  const projection = yield* getProjection(input.threadId);
+  const projection = yield* getProjection(input.threadId, {
+    fields: ["providerSessions"],
+  });
   const commandId = yield* allocateCommandId(input);
   let result = { sequence: 0 };
   for (const session of projection.providerSessions) {

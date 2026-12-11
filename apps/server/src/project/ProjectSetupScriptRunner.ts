@@ -33,8 +33,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as ProjectService from "./ProjectService.ts";
-import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
-import * as ProjectProduction from "../jones/workspaceRetirement/ProjectProduction.ts";
+import { cutGraphemes } from "./WorktreeSetupTracker.ts";
 
 export interface ProjectSetupScriptRunnerResultNoScript {
   readonly status: "no-script";
@@ -412,14 +411,7 @@ export const make = Effect.gen(function* () {
           ) {
             return Effect.void;
           }
-          return input.onOutputLine(
-            cleaned.slice(
-              0,
-              splitsSurrogatePair(cleaned, OUTPUT_LINE_MAX_LENGTH)
-                ? OUTPUT_LINE_MAX_LENGTH - 1
-                : OUTPUT_LINE_MAX_LENGTH,
-            ),
-          );
+          return input.onOutputLine(cutGraphemes(cleaned, OUTPUT_LINE_MAX_LENGTH));
         });
 
       const unsubscribe = yield* terminalManager.subscribe((event) => {
@@ -893,16 +885,56 @@ export const make = Effect.gen(function* () {
       terminalId,
       onStartupPrompt: observed?.flushPartialLine ?? Effect.void,
     });
-
-    yield* open.pipe(
-      Effect.mapError(
-        (cause) =>
-          new ProjectSetupScriptOperationError({
-            ...errorContext,
-            operation: "openTerminal",
-            cause,
-          }),
-      ),
+    const { completionShell, commandLine, shellPid } = yield* Effect.gen(function* () {
+      const opened = yield* terminalManager
+        .open(
+          {
+            threadId: input.threadId,
+            terminalId,
+            stopOnSettle: script.stopOnSettle ?? false,
+            cwd,
+            worktreePath: input.worktreePath,
+            env: { ...env, NO_COLOR: "1", FORCE_COLOR: "0" },
+          },
+          { closeOnInterrupt: true },
+        )
+        .pipe(
+          Effect.zipWith(
+            terminalManager
+              .getShell({ threadId: input.threadId, terminalId })
+              .pipe(Effect.catchTags({ TerminalNotRunningError: () => Effect.succeed(null) })),
+            (snapshot, shell) => ({ shell, pid: snapshot.pid }),
+          ),
+          Effect.mapError(
+            (cause) =>
+              new ProjectSetupScriptOperationError({
+                ...errorContext,
+                operation: "openTerminal",
+                cause,
+              }),
+          ),
+        );
+      const { shell } = opened;
+      if (shell === null) {
+        yield* observed?.abandon() ?? Effect.void;
+        return { completionShell: null, commandLine: null, shellPid: null };
+      }
+      const completionShell = resolveCompletionShell(shell);
+      let commandLine = script.command;
+      if (observe && completionToken) {
+        if (completionShell === null) {
+          yield* terminalManager.closeIdle({ threadId: input.threadId, terminalId });
+          return yield* new ProjectSetupScriptUnsupportedShellError({ shell });
+        }
+        commandLine = wrapCommandForCompletion(
+          script.command,
+          completionShell,
+          completionSentinel(completionToken),
+        );
+      }
+      echoedWrapperLines.push(...commandLine.split("\r").filter((line) => line.length > 0));
+      return { completionShell, commandLine, shellPid: opened.pid };
+    }).pipe(
       Effect.onError(() =>
         Effect.sync(() => {
           observed?.unsubscribe();

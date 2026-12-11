@@ -39,6 +39,8 @@ export interface TaskFoldersTestState {
   onLayoutCommand?: Effect.Effect<void>;
   /** Runs in place of forgetting a task folder's record. */
   onForget?: Effect.Effect<void, TaskFolderError>;
+  /** Folders of other registered projects. */
+  otherProjectRoots?: ReadonlyArray<string>;
 }
 
 /**
@@ -131,19 +133,13 @@ export const layerTaskFoldersWithGit = (
         Layer.mock(ProjectStore.ProjectStoreV2)({
           get: () => Effect.succeedSome(project()),
           listShells: () =>
-            Effect.succeed(
-              [state.workspaceRoot, ...(state.additionalProjectRoots ?? [])].map(
-                (workspaceRoot, index) => ({
-                  ...project(),
-                  id:
-                    index === 0
-                      ? taskFoldersTestProjectId
-                      : ProjectId.make(`project:other-${index}`),
-                  workspaceRoot,
-                  repositoryIdentity: null,
-                  trackedFolders: index === 0 ? state.trackedFolders : [],
-                }),
-              ),
+            Effect.sync(() =>
+              [state.workspaceRoot, ...(state.otherProjectRoots ?? [])].map((workspaceRoot) => ({
+                ...project(),
+                id: taskFoldersTestProjectId,
+                title: workspaceRoot.split(/[\\/]/).at(-1)!,
+                workspaceRoot,
+              })),
             ),
           findActiveByWorkspaceRoot: (workspaceRoot) =>
             Effect.succeed(

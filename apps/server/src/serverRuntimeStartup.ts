@@ -51,6 +51,7 @@ import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManag
 import * as ThreadLaunch from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
+import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import { VcsAutomaticFetchInterval } from "./vcs/VcsAutomaticFetchInterval.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
@@ -215,6 +216,10 @@ const getAutoBootstrapThreadModelSelection = (): ModelSelection => ({
 interface AutoBootstrapWelcomeTargets {
   readonly bootstrapProjectId?: ProjectId;
   readonly bootstrapThreadId?: ThreadId;
+  // True when this start made the project or thread. The web first-run gate opens the Welcome
+  // page only for a workspace whose one project and thread it can prove are that new.
+  readonly bootstrapProjectCreated?: boolean;
+  readonly bootstrapThreadCreated?: boolean;
 }
 
 export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
@@ -222,6 +227,7 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
   settings = DEFAULT_SERVER_SETTINGS,
 ) {
   const git = yield* GitVcsDriver.GitVcsDriver;
+  const workflow = yield* GitWorkflowService.GitWorkflowService;
   const workspaceRoots = [
     ...new Set(
       projects
@@ -242,15 +248,14 @@ export const autoPullProjects = Effect.fn("autoPullProjects")(function* (
         const skip = (reason: string) =>
           Effect.logDebug("Skipped automatic project pull", { cwd, reason });
         if (!remote.isRepo) return yield* skip("not-a-repository");
-        if (!remote.isDefaultBranch) return yield* skip("not-on-default-branch");
+        if (!remote.isDefaultBranch || remote.branch === null)
+          return yield* skip("not-on-default-branch");
         if (!remote.hasUpstream) return yield* skip("no-upstream");
         if (remote.aheadCount > 0) return yield* skip("local-commits");
         if (remote.behindCount <= 0) return;
 
-        const local = yield* git.statusDetailsLocal(cwd, { includeDivergence: false });
-        if (local.hasWorkingTreeChanges) return yield* skip("working-tree-changes");
-
-        const result = yield* git.pullCurrentBranch(cwd);
+        const result = yield* workflow.autoPullDefaultBranch(cwd, remote.branch);
+        if (typeof result === "string") return yield* skip(result);
         yield* Effect.logDebug("Automatic project pull completed", {
           cwd,
           status: result.status,
@@ -290,6 +295,8 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
 
   let bootstrapProjectId: ProjectId | undefined;
   let bootstrapThreadId: ThreadId | undefined;
+  let bootstrapProjectCreated = false;
+  let bootstrapThreadCreated = false;
 
   if (serverConfig.autoBootstrapProjectFromCwd) {
     const threadModelSelection = getAutoBootstrapThreadModelSelection();
@@ -311,10 +318,10 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
       );
     if (bootstrapped === undefined) return {} satisfies AutoBootstrapWelcomeTargets;
     const { project } = bootstrapped;
-    const existingThread = (yield* metadata.list({
-      projectId: project.id,
-      location: "active",
-    })).threads.find((thread) => isListedThreadLineage(thread.lineage));
+    bootstrapProjectCreated = bootstrapped.created;
+    const existingThread = (yield* threads.listActiveShellIndex()).find(
+      (thread) => thread.projectId === project.id && isListedThreadLineage(thread.lineage),
+    );
     if (existingThread === undefined) {
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const settings = yield* serverSettings.getSettings;
@@ -350,6 +357,7 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
         );
       bootstrapProjectId = project.id;
       bootstrapThreadId = launched?.threadId;
+      bootstrapThreadCreated = launched !== undefined;
     } else {
       bootstrapProjectId = project.id;
       bootstrapThreadId = existingThread.id;
@@ -357,8 +365,8 @@ const resolveAutoBootstrapWelcomeTargets = Effect.gen(function* () {
   }
 
   return {
-    ...(bootstrapProjectId ? { bootstrapProjectId } : {}),
-    ...(bootstrapThreadId ? { bootstrapThreadId } : {}),
+    ...(bootstrapProjectId ? { bootstrapProjectId, bootstrapProjectCreated } : {}),
+    ...(bootstrapThreadId ? { bootstrapThreadId, bootstrapThreadCreated } : {}),
   } satisfies AutoBootstrapWelcomeTargets;
 });
 
@@ -423,6 +431,7 @@ export const openStartupBrowser = Effect.gen(function* () {
 interface StartupOptions {
   readonly activate?: Effect.Effect<void>;
   readonly awaitAuxiliaryParked?: Effect.Effect<void>;
+  readonly awaitTailscaleServePublished?: Effect.Effect<boolean>;
   readonly abort?: (error: ServerRuntimeStartupError) => Effect.Effect<void>;
 }
 
@@ -435,18 +444,15 @@ const startEffectWorkerWithRelay = Effect.fn("ServerRuntimeStartup.startEffectWo
     const workerFiber = yield* forkParkedFiber(input.runWorker);
     yield* Ref.set(input.workerFiberRef, workerFiber);
     yield* input.startRelay.pipe(
-      Effect.onExit((exit) => {
-        if (Exit.isSuccess(exit)) {
-          return Effect.void;
-        }
-        return Ref.getAndSet(input.workerFiberRef, null).pipe(
+      Effect.onError(() =>
+        Ref.getAndSet(input.workerFiberRef, null).pipe(
           Effect.flatMap((ownedWorkerFiber) =>
             ownedWorkerFiber === null
               ? Effect.void
               : Fiber.interrupt(ownedWorkerFiber).pipe(Effect.asVoid),
           ),
-        );
-      }),
+        ),
+      ),
     );
   },
 );
@@ -806,7 +812,12 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         );
         if (serverConfig.startupPresentation === "headless") {
           yield* Effect.logDebug("startup phase: headless access info");
-          const output = yield* headlessServeOutput({ serviceManaged: launcher.managed });
+          const output = yield* headlessServeOutput({
+            serviceManaged: launcher.managed,
+            ...(options?.awaitTailscaleServePublished
+              ? { awaitTailscaleServePublished: options.awaitTailscaleServePublished }
+              : {}),
+          });
           yield* runStartupPhase("headless.output", Console.log(output));
         } else {
           yield* Effect.logDebug("startup phase: browser open check");

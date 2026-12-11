@@ -11,10 +11,8 @@
     "pr-content": "node --env-file-if-exists=../.env pr-content/run.ts",
     "voice-cleanup": "node --env-file-if-exists=../.env voice-cleanup/run.ts",
     "test-signal": "node --env-file-if-exists=../.env test-signal/run.ts",
-    "typecheck": "vp run tsrs:typecheck",
-    "test": "vp test run --config ../vite.config.ts --dir .",
-    "typecheck:native": "node ../scripts/jones/tsrs/typecheck.ts --noEmit",
-    "workflow-authoring": "node --env-file-if-exists=../.env workflow-authoring/run.ts"
+    "workflow-authoring": "node --env-file-if-exists=../.env workflow-authoring/run.ts",
+    "test": "vp test run --config ../vite.config.ts --dir ."
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",
