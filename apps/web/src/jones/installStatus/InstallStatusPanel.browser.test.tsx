@@ -1,3 +1,4 @@
+import "./testing/reactOwnerStacks";
 import { applyThemePalette } from "../../themePalette";
 import { describe, expect, onTestFinished, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
