@@ -1,7 +1,9 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
+import { useReplayWorkspaceCopies } from "../orchestration/replayWorkspace.testkit.ts";
 import * as Deferred from "effect/Deferred";
 import * as Fixture from "./integration.testkit.ts";
 import { historicalMessage } from "@t3tools/provider-core/server/handoffBudget";
@@ -9,6 +11,18 @@ import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
+
+useReplayWorkspaceCopies();
+
+// The shared fixture captures layerMemory during import. Use the page copy only in this suite.
+vi.mock(import("../../persistence/Sqlite.ts"), async (importOriginal) => {
+  const original = await importOriginal();
+  const { copyReplayDatabase } = await import("../orchestration/replayDatabase.testkit.ts");
+  return {
+    ...original,
+    layerMemory: copyReplayDatabase(original.layerMemory, original.layerFromPath),
+  };
+});
 
 // Upstream's allocator draws ids from SecureRandom.
 const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
