@@ -162,15 +162,29 @@ describe("pending draft status", () => {
       explanation: "It sends only when you choose Send now.",
     });
     expect(draftStatus(draft({ state: "paused" }), local).label).toBe("Paused");
-    // A source that does not serve review time may still release when its countdown ends.
+    // Without a review-time read (older source, still loading, failed or refused) the release
+    // behavior is unknown: the copy neither promises nor rules out an automatic release.
     const older = { ...local, manualSend: false };
+    const unknownRelease =
+      "Whether this source sends a prompt by itself is unknown. Choose Send now when it's ready, or Pause to keep it here.";
     expect(draftStatus(draft({ state: "held" }), { ...older, seconds: 165 })).toMatchObject({
-      label: "Releasing in 2:45",
-      explanation: "Releases to the queue when the countdown ends.",
+      label: "2:45 left",
+      explanation: unknownRelease,
     });
-    expect(draftStatus(draft({ state: "held" }), older).label).toBe("Held");
+    expect(draftStatus(draft({ state: "held" }), { ...older, seconds: 0 })).toMatchObject({
+      label: "Review time over",
+      explanation: unknownRelease,
+    });
+    expect(draftStatus(draft({ state: "held" }), older)).toMatchObject({
+      label: "Held",
+      explanation: unknownRelease,
+    });
+    for (const seconds of [null, 0, 165]) {
+      const { label, explanation } = draftStatus(draft({ state: "held" }), { ...older, seconds });
+      expect(`${label} ${explanation}`).not.toMatch(/Releas|only when you choose|won't send/);
+    }
     expect(draftStatus(draft({ state: "paused" }), older).explanation).toBe(
-      "Will not release until you resume or send.",
+      "It won't send by itself while paused. Choose Send now when it's ready.",
     );
     expect(draftStatus(draft({ state: "editing" }), { ...local, ownsEdit: true }).label).toBe(
       "Editing",
