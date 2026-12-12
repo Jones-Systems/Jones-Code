@@ -1267,7 +1267,7 @@ describe("Jones Actions check observations", () => {
             if (stage === "producer-list" && producerList(endpoint))
               return { workflow_runs: [{ ...f.run, conclusion: "failure" }] };
             if (stage === "producer-detail" && endpoint === `${ROOT}/actions/runs/101`)
-              return { ...f.run, conclusion: "cancelled" };
+              return { ...f.run, conclusion: "startup_failure" };
             if (stage === "ci-list" && ciList(endpoint))
               return { workflow_runs: [{ ...f.ci, conclusion: "timed_out" }] };
             return f.transport.api(endpoint);
@@ -1285,13 +1285,72 @@ describe("Jones Actions check observations", () => {
             stage === "ci-list"
               ? "timed_out"
               : stage === "producer-detail"
-                ? "cancelled"
+                ? "startup_failure"
                 : "failure",
           sourceAssurance: stage === "ci-list" ? "ancestry-proved" : "listed-main-only",
         },
       });
     },
   );
+
+  it.each(["producer-list", "producer-detail", "ci-list"] as const)(
+    "keeps a cancellation at %s ineligible and separate from failures",
+    async (stage) => {
+      const { observation } = await observeAndProject(
+        () =>
+          scenario({}, (endpoint, f) => {
+            if (stage === "producer-list" && producerList(endpoint))
+              return { workflow_runs: [{ ...f.run, conclusion: "cancelled" }] };
+            if (stage === "producer-detail" && endpoint === `${ROOT}/actions/runs/101`)
+              return { ...f.run, conclusion: "cancelled" };
+            if (stage === "ci-list" && ciList(endpoint))
+              return { workflow_runs: [{ ...f.ci, conclusion: "cancelled" }] };
+            return f.transport.api(endpoint);
+          }),
+        unavailable,
+      );
+      expect(observation.kind).toBe("no-eligible-package-in-window");
+      expect(observation.failedQualification).toEqual({ count: 0 });
+      expect(observation.cancelledQualification).toEqual({
+        count: 1,
+        first: {
+          stage,
+          sourceSha: CURRENT,
+          runId: stage === "ci-list" ? 99 : 101,
+          conclusion: "cancelled",
+          sourceAssurance: stage === "ci-list" ? "ancestry-proved" : "listed-main-only",
+        },
+      });
+      expect(classifyJonesActionsCheck(observation)).toMatchObject({
+        cancelledQualificationCount: 1,
+        failedQualificationCount: 0,
+        pendingCount: 0,
+      });
+    },
+  );
+
+  it("preserves a real failure among cancelled runs", async () => {
+    const { observation } = await observeAndProject(
+      () =>
+        scenario({}, (endpoint, f) =>
+          ciList(endpoint)
+            ? {
+                workflow_runs: [
+                  { ...f.ci, id: 100, conclusion: "cancelled" },
+                  { ...f.ci, conclusion: "failure" },
+                ],
+              }
+            : f.transport.api(endpoint),
+        ),
+      unavailable,
+    );
+    expect(classifyJonesActionsCheck(observation)).toMatchObject({
+      kind: "qualification-failed",
+      failedQualificationCount: 1,
+      cancelledQualificationCount: 1,
+    });
+    expect(observation.failedQualification.first?.runId).toBe(99);
+  });
 
   it.each([null, "unrecognized-secret-status"])(
     "keeps completed CI conclusion %s unknown",
