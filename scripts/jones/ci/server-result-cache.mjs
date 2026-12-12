@@ -266,13 +266,9 @@ function measure(phase, env) {
   });
 }
 
-function compare(env) {
-  const work = env.JONES_RESULT_CACHE_DIR;
-  const warm = readJson(NodePath.join(work, "pilot.json"));
-  const cold = readJson(NodePath.join(work, "cold/pilot.json"));
-  const receipt = readJson(NodePath.join(work, "control/test-receipt.json"));
-  const report = NodeFS.readFileSync(NodePath.join(work, "control/test-results.json"));
-  const state = warm.state;
+function freshControl(dir, state) {
+  const receipt = readJson(NodePath.join(dir, "test-receipt.json"));
+  const report = NodeFS.readFileSync(NodePath.join(dir, "test-results.json"));
   if (
     receipt.schema !== "jones.ci-test-receipt/v1" ||
     receipt.job !== "test_server" ||
@@ -286,9 +282,18 @@ function compare(env) {
     !receipt.command.includes("--shard " + state.shard + " ") ||
     receipt.reportSha256 !== digest(report)
   ) {
-    throw new Error("Fresh control does not belong to this pilot");
+    throw new Error("Fresh control does not belong to this shard run");
   }
-  verifyCases(caseResults(JSON.parse(report), server), new Map(Object.entries(warm.files)));
+  return { receipt, cases: caseResults(JSON.parse(report), server) };
+}
+
+function compare(env) {
+  const work = env.JONES_RESULT_CACHE_DIR;
+  const warm = readJson(NodePath.join(work, "pilot.json"));
+  const cold = readJson(NodePath.join(work, "cold/pilot.json"));
+  const state = warm.state;
+  const { receipt, cases } = freshControl(NodePath.join(work, "control"), state);
+  verifyCases(cases, new Map(Object.entries(warm.files)));
   const [header, ...timings] = NodeFS.readFileSync(
     NodePath.join(work, "control/server-timings.ndjson"),
     "utf8",
@@ -361,9 +366,11 @@ export function rolloutCacheKeys(shard, fingerprint, env) {
     ImageVersion,
   } = env;
   const pr = /^refs\/pull\/([1-9][0-9]*)\/merge$/.exec(GITHUB_REF)?.[1];
+  const main =
+    env.GITHUB_EVENT_NAME === "push" && GITHUB_REF === "refs/heads/main" && shard === "1/8";
   if (
     GITHUB_REPOSITORY !== "Jones-Systems/Jones-Code" ||
-    !pr ||
+    (!main && (!pr || env.GITHUB_EVENT_NAME !== "pull_request")) ||
     RUNNER_OS !== "Linux" ||
     !RUNNER_ARCH ||
     !ImageVersion ||
@@ -372,17 +379,16 @@ export function rolloutCacheKeys(shard, fingerprint, env) {
     !/^\d+\/\d+$/.test(shard) ||
     !sha256.test(fingerprint)
   ) {
-    throw new Error("Missing pull request cache identity");
+    throw new Error("Missing server result cache identity");
   }
+  const platform = [fingerprint, RUNNER_OS, RUNNER_ARCH, ImageVersion, process.version];
+  // Main only produces one immutable sample. Weights move files between
+  // shards, but each task's traced command runs one file without --shard.
+  const seedKey = "jones-server-results-v1-main-" + digest(JSON.stringify(platform));
+  if (main) return { key: seedKey };
   const prefix =
-    "jones-server-results-v1-pr-" +
-    pr +
-    "-" +
-    digest(
-      JSON.stringify([shard, fingerprint, RUNNER_OS, RUNNER_ARCH, ImageVersion, process.version]),
-    ) +
-    "-";
-  return { prefix, key: prefix + GITHUB_RUN_ID + "-" + GITHUB_RUN_ATTEMPT };
+    "jones-server-results-v1-pr-" + pr + "-" + digest(JSON.stringify([shard, ...platform])) + "-";
+  return { prefix, key: prefix + GITHUB_RUN_ID + "-" + GITHUB_RUN_ATTEMPT, seedKey };
 }
 
 function fingerprintInputs() {
@@ -404,6 +410,9 @@ function fingerprintInputs() {
 
 async function selectRollout(env) {
   const shard = env.JONES_RESULT_CACHE_SHARD;
+  const keys = rolloutCacheKeys(shard, fingerprintInputs(), env);
+  NodeFS.appendFileSync(env.GITHUB_OUTPUT, `key=${keys.key}\n`);
+  if (env.GITHUB_EVENT_NAME === "push") return;
   const { shardedTestFiles } = await import("../../lib/sharded-tests.ts");
   const files = (await shardedTestFiles(server, shard))
     .map((file) => NodePath.relative(server, file))
@@ -411,40 +420,131 @@ async function selectRollout(env) {
   if (files.length === 0 || new Set(files).size !== files.length) {
     throw new Error("Expected a nonempty shard without duplicate files");
   }
-  const keys = rolloutCacheKeys(shard, fingerprintInputs(), env);
   NodeFS.writeFileSync(
     NodePath.join(env.JONES_RESULT_CACHE_DIR, "selection.json"),
     JSON.stringify({ ...keys, shard, files }),
   );
-  NodeFS.appendFileSync(
-    env.GITHUB_OUTPUT,
-    `prefix=${keys.prefix}
-key=${keys.key}
-`,
-  );
+  NodeFS.appendFileSync(env.GITHUB_OUTPUT, `prefix=${keys.prefix}\nseed_key=${keys.seedKey}\n`);
 }
 
-export function validateArchive(archive, matchedKey, prefix) {
+export function validateArchive(archive, matchedKey, prefix, seedKey) {
+  const seed = seedKey && matchedKey === seedKey;
   if (
     archive?.schema !== rolloutSchema ||
     archive.key !== matchedKey ||
-    !matchedKey?.startsWith(prefix) ||
+    (!seed && !matchedKey?.startsWith(prefix)) ||
     !archive.files ||
     typeof archive.files !== "object" ||
     Array.isArray(archive.files)
   ) {
     throw new Error("Restored archive has no matching receipt");
   }
-  for (const record of Object.values(archive.files)) {
+  for (const [file, record] of Object.entries(archive.files)) {
     if (
       !sha256.test(record?.reportSha256 ?? "") ||
       !commitSha.test(record?.producer?.commit ?? "") ||
       !positiveInteger.test(record?.producer?.run ?? "") ||
-      !positiveInteger.test(record?.producer?.attempt ?? "")
+      !positiveInteger.test(record?.producer?.attempt ?? "") ||
+      (seed &&
+        (alwaysFresh.includes(file) ||
+          record.producer.commit !== archive.producer?.commit ||
+          record.producer.run !== archive.producer?.run ||
+          record.producer.attempt !== archive.producer?.attempt))
     )
       throw new Error("Malformed result producer");
   }
   return new Map(Object.entries(archive.files));
+}
+
+// Charge collection and imports, as the weights aggregator does. The limits
+// here bound duplicate work on the first main run for a new runner/toolchain.
+export function seedFiles(events) {
+  const candidates = [];
+  let previous;
+  for (const event of events) {
+    if (event.type !== "module") continue;
+    if (event.event === "queued") previous ??= event.elapsedMs;
+    if (event.event !== "end") continue;
+    const ms = event.elapsedMs - previous;
+    previous = event.elapsedMs;
+    if (ms > 0 && ms <= 1000 && event.state === "passed" && !alwaysFresh.includes(event.path)) {
+      candidates.push({ file: event.path, ms });
+    }
+  }
+  let cost = 0;
+  const files = [];
+  for (const { file, ms } of candidates.sort((a, b) => a.ms - b.ms)) {
+    cost += ms;
+    if (files.length >= 48 || cost > 30_000) break;
+    files.push(file);
+  }
+  return files.sort();
+}
+
+async function seedMain(env) {
+  const { parseCapture } = await import("../server-shard-weights/aggregate.ts");
+  const { key } = rolloutCacheKeys(env.JONES_RESULT_CACHE_SHARD, fingerprintInputs(), env);
+  const dir = env.RUNNER_TEMP;
+  const { receipt, cases } = freshControl(
+    dir,
+    pilotCacheIdentity(env.JONES_RESULT_CACHE_SHARD, env),
+  );
+  const events = parseCapture(
+    NodeFS.readFileSync(NodePath.join(dir, "server-timings.ndjson"), "utf8"),
+  );
+  const header = events[0];
+  const end = events.at(-1);
+  if (
+    env.GITHUB_EVENT_NAME !== "push" ||
+    key !== env.JONES_RESULT_CACHE_KEY ||
+    NodeFS.readdirSync(env.VITE_CACHE_PATH).length ||
+    receipt.command !== env.TEST_COMMAND ||
+    header.repository !== receipt.repository ||
+    header.checkoutSha !== receipt.commit ||
+    header.runId !== receipt.run ||
+    header.runAttempt !== Number(receipt.attempt) ||
+    header.event !== "push" ||
+    header.ref !== "refs/heads/main" ||
+    header.shardIndex !== 1 ||
+    header.shardCount !== 8 ||
+    end.reason !== "passed" ||
+    end.unhandledErrorCount !== 0
+  )
+    throw new Error("Expected an empty cache and fresh main shard evidence");
+
+  const files = seedFiles(events);
+  if (files.length < 16 || end.elapsedMs > 20 * 60_000) return;
+  if (files.some((file) => !cases.has(file))) throw new Error("Seed file absent from fresh shard");
+  const producer = { commit: receipt.commit, run: receipt.run, attempt: receipt.attempt };
+  const { request, taskEnv } = taskPlan(files, env, env.JONES_RESULT_CACHE_DIR);
+  runWithReports(() => {
+    const { records } = collectResults(files, request, taskEnv, () => {
+      throw new Error("Unexpected cache hit on main");
+    });
+    verifyCases(new Map(files.map((file) => [file, cases.get(file)])), records);
+    const archive = {
+      schema: rolloutSchema,
+      key,
+      producer,
+      files: Object.fromEntries(
+        Array.from(records, ([file, { reportSha256 }]) => [file, { producer, reportSha256 }]),
+      ),
+    };
+    NodeFS.writeFileSync(
+      NodePath.join(env.VITE_CACHE_PATH, "server-result-receipt.json"),
+      JSON.stringify(archive),
+    );
+    const size = NodeFS.readdirSync(env.VITE_CACHE_PATH, { recursive: true }).reduce(
+      (sum, path) => sum + NodeFS.lstatSync(NodePath.join(env.VITE_CACHE_PATH, path)).size,
+      0,
+    );
+    if (size <= 4 * 1024 * 1024) {
+      NodeFS.appendFileSync(env.GITHUB_OUTPUT, "save_cache=true\n");
+      console.log(
+        `Verified ${files.length} main seed files (${size} bytes) against the fresh shard.`,
+      );
+    }
+  });
 }
 
 export function combineCaseReports(reports) {
@@ -468,13 +568,14 @@ export function combineCaseReports(reports) {
 }
 
 function executeRollout(env) {
+  if (env.GITHUB_EVENT_NAME !== "pull_request") throw new Error("Only PRs can reuse results");
   const started = Date.now();
   const work = env.JONES_RESULT_CACHE_DIR;
-  const { key, prefix, shard, files } = readJson(NodePath.join(work, "selection.json"));
+  const { key, prefix, seedKey, shard, files } = readJson(NodePath.join(work, "selection.json"));
   const archivePath = NodePath.join(env.VITE_CACHE_PATH, "server-result-receipt.json");
   const restoredKey = env.JONES_RESULT_CACHE_RESTORED_KEY;
   const restored = restoredKey
-    ? validateArchive(readJson(archivePath), restoredKey, prefix)
+    ? validateArchive(readJson(archivePath), restoredKey, prefix, seedKey)
     : new Map();
   const producer = {
     commit: env.GITHUB_SHA,
@@ -582,7 +683,8 @@ async function main() {
   else if (mode === "compare") compare(env);
   else if (mode === "select-rollout") await selectRollout(env);
   else if (mode === "run-rollout") executeRollout(env);
-  else throw new Error("Expected select, cold, warm, compare, select-rollout or run-rollout");
+  else if (mode === "seed-main") await seedMain(env);
+  else throw new Error("Unknown server result cache command");
 }
 
 if (process.argv[1] && NodeURL.pathToFileURL(process.argv[1]).href === import.meta.url)

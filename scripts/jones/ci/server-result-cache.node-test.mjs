@@ -9,6 +9,7 @@ import {
   combineCaseReports,
   pilotCacheIdentity,
   rolloutCacheKeys,
+  seedFiles,
   validateArchive,
   verifyCases,
 } from "./server-result-cache.mjs";
@@ -91,6 +92,7 @@ NodeTest.test("only complete successful reports for modules inside the project q
 
 const runner = {
   GITHUB_REPOSITORY: "Jones-Systems/Jones-Code",
+  GITHUB_EVENT_NAME: "pull_request",
   GITHUB_REF: "refs/pull/1145/merge",
   GITHUB_RUN_ID: "123",
   GITHUB_RUN_ATTEMPT: "1",
@@ -202,8 +204,16 @@ NodeTest.test(
 
     const cold = run("1", [a, b]);
     NodeAssert.equal(cold.cacheHits, 0);
+    // Exercise a first push with native entries and a matching main receipt.
+    // The next push must then use the PR archive, including the moved file.
+    const archive = read(receipt);
+    archive.key = rolloutCacheKeys("1/8", toolchain, runner).seedKey;
+    archive.producer = cold.files[a].producer;
+    write(receipt, JSON.stringify(archive));
     write("apps/server/" + c, 'test("new", () => expect(true).toBe(true));');
     const warm = run("2", [a, c]);
+    NodeAssert.equal(warm.restoredKey, archive.key);
+    NodeAssert.equal(read(receipt).key, warm.key);
     NodeAssert.equal(warm.cacheHits, 1);
     NodeAssert.equal(warm.audit, a);
     NodeAssert.deepEqual(Object.keys(warm.files), [a, c]);
@@ -213,6 +223,7 @@ NodeTest.test(
 
     write("apps/server/src/value.ts", "export const value = 2;");
     const changed = run("3", [a, b]);
+    NodeAssert.equal(changed.restoredKey, warm.key);
     NodeAssert.equal(changed.files[a].execution, "fresh");
     NodeAssert.equal(changed.audit, b);
     NodeAssert.deepEqual(changed.files[b].producer, cold.files[b].producer);
@@ -231,6 +242,70 @@ NodeTest.test(
     run("5", [b], /Unverified result reused/);
   },
 );
+
+NodeTest.test("only a canonical main push produces the one shared sample for this platform", () => {
+  const main = { ...runner, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+  const seed = rolloutCacheKeys("1/8", toolchain, main);
+  const pr = rolloutCacheKeys("4/8", toolchain, runner);
+  NodeAssert.deepEqual(seed, { key: pr.seedKey });
+  NodeAssert.equal(
+    seed.key,
+    rolloutCacheKeys("1/8", toolchain, { ...main, GITHUB_RUN_ID: "456" }).key,
+  );
+  NodeAssert.notEqual(pr.key, seed.key);
+  NodeAssert.notEqual(rolloutCacheKeys("1/8", "c".repeat(64), main).key, seed.key);
+  NodeAssert.notEqual(
+    rolloutCacheKeys("1/8", toolchain, { ...main, ImageVersion: "other" }).key,
+    seed.key,
+  );
+  for (const invalid of [
+    { ...main, GITHUB_EVENT_NAME: "workflow_dispatch" },
+    { ...main, GITHUB_REPOSITORY: "other/Jones-Code" },
+    { ...main, GITHUB_REF: runner.GITHUB_REF },
+    { ...main, GITHUB_REF: "refs/heads/other" },
+  ])
+    NodeAssert.throws(() => rolloutCacheKeys("1/8", toolchain, invalid), /identity/);
+  NodeAssert.throws(() => rolloutCacheKeys("2/8", toolchain, main), /identity/);
+  const producer = { commit: main.GITHUB_SHA, run: main.GITHUB_RUN_ID, attempt: "1" };
+  const record = { producer, reportSha256: "b".repeat(64) };
+  const archive = {
+    schema: "jones.server-result-cache/v1",
+    key: seed.key,
+    producer,
+    files: { "a.test.ts": record },
+  };
+  const validate = (value) => validateArchive(value, value.key, pr.prefix, pr.seedKey);
+  NodeAssert.deepEqual(validate(archive).get("a.test.ts"), record);
+  NodeAssert.throws(() => validate({ ...archive, key: seed.key + "-other" }), /receipt/);
+  NodeAssert.throws(
+    () => validate({ ...archive, producer: { ...producer, run: "999" } }),
+    /producer/,
+  );
+});
+
+NodeTest.test("seed selection bounds extra work and excludes fresh-only and slow files", () => {
+  const sample = (ms) => {
+    const paths = [
+      "integration/transferBudgetV2.integration.test.ts",
+      "src/jones/hostService/systemServiceControl.test.ts",
+      ...Array.from({ length: 50 }, (_, i) => `${i}.test.ts`),
+    ];
+    return seedFiles([
+      { type: "module", event: "queued", elapsedMs: 0 },
+      ...paths.map((path, i) => ({
+        type: "module",
+        event: "end",
+        state: "passed",
+        path,
+        elapsedMs: (i + 1) * ms,
+      })),
+    ]);
+  };
+  NodeAssert.equal(sample(300).length, 48);
+  NodeAssert.equal(sample(1000).length, 30);
+  NodeAssert.deepEqual(sample(1001), []);
+  NodeAssert.ok(sample(300).every((file) => /^\d+\.test\.ts$/.test(file)));
+});
 
 NodeTest.test("PR pushes share candidates, isolated by PR, shard and runner identity", () => {
   const first = rolloutCacheKeys("4/8", toolchain, runner);
