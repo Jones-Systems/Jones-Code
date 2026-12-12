@@ -434,10 +434,12 @@ it.effect(
           yield* git(repo, "switch", "feature");
           yield* git(repo, "branch", "--force", "trunk", remoteSha);
           yield* git(repo, "switch", "trunk");
-          // Age the manual evidence before pushing the scheduled commit and enabling the scheduler,
-          // and let any active-project refresh started by the jump finish before snapshotting counts.
-          yield* TestClock.adjust("120 seconds");
-          yield* awaitRefreshesIdle("active checks started by the 120 second jump to finish");
+          // Age the manual evidence one second at a time. With three active projects and two
+          // slots, a single jump can leave a cached refresh due on the first tick after opt-in.
+          for (let second = 0; second < 120; second++) {
+            yield* TestClock.adjust("1 second");
+            yield* awaitRefreshesIdle("active checks to finish before the next tick");
+          }
           yield* fs.writeFileString(path.join(updater, "tracked"), "scheduled\n");
           yield* git(updater, "commit", "-am", "scheduled remote advance");
           yield* git(updater, "push", "origin", "trunk");
