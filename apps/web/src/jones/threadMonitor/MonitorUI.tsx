@@ -155,7 +155,7 @@ export function MonitorUI({ store }: { readonly store: MonitorPeerStore }) {
           waiting: collapsed.waiting === true,
           done: collapsed.done === true,
         },
-        list: scroll(list, previous?.list),
+        list: scroll(list, store.listScrollState),
         detail: scroll(detailElement, previous?.detail),
         editor:
           activeRow && store.live(activeRow)

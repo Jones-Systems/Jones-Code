@@ -1,4 +1,4 @@
-import { CommandId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, RuntimeRequestId, ThreadId } from "@t3tools/contracts";
 import { monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
 import type {
   ThreadMonitorPeerIntent,
@@ -266,6 +266,47 @@ describe("real monitor renderer interactions", () => {
     } finally {
       document.documentElement.style.fontSize = previousSize;
     }
+  });
+
+  it("keeps the latest list scroll when collapsing a peer with a deferred editor", async () => {
+    const { store, intents, container } = setup();
+    const rows = Array.from({ length: 20 }, (_, index) =>
+      testRow({ threadId: ThreadId.make(`scroll-${index}`) }),
+    );
+    for (const frame of monitorSnapshot({
+      publisherGeneration: "generation",
+      revision: 2,
+      environments: [testEnvironment],
+      rows,
+      counts: { needsYou: 0, working: 0, waiting: rows.length, done: 0 },
+    }))
+      store.receive(frame);
+    const ref = refOf(testRow({ environmentId: EnvironmentId.make("disabled") }));
+    store.receive({
+      type: "viewState",
+      state: {
+        ...emptyMonitorViewState("generation"),
+        list: { scrollTop: 16, anchors: [] },
+        editor: { ref, quick: true, focused: true, selectionStart: 1, selectionEnd: 1 },
+      },
+    });
+    store.setExpanded(true);
+    await using screen = await render(<MonitorUI store={store} />, { container, router: false });
+    const list = container.querySelector<HTMLElement>(".list-scroll")!;
+    await expect.poll(() => list.scrollTop).toBe(16);
+    const latest = () => intents.filter((intent) => intent.type === "setViewState").at(-1)?.state;
+    list.scrollTop = 120;
+    await expect.poll(() => latest()?.list.scrollTop).toBe(120);
+    const saved = latest()!;
+    expect(saved.list.anchors.length).toBeGreaterThan(0);
+    expect(saved.editor?.ref).toEqual(ref);
+    await screen.getByRole("button", { name: "Collapse thread monitor", exact: true }).click();
+    const notch = container.querySelector<HTMLButtonElement>(".notch")!;
+    await act(() => notch.focus());
+    expect(document.activeElement).toBe(notch);
+    expect(list.getClientRects()).toHaveLength(0);
+    expect(latest()?.list).toEqual(saved.list);
+    expect(store.quick).toBeNull();
   });
 
   it("retains the peer expansion and editor contract when Hide is requested with a focused draft", async () => {

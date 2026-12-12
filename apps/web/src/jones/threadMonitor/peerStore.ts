@@ -144,6 +144,9 @@ export class MonitorPeerStore {
     this.publishExpanded();
     this.changed();
   }
+  get listScrollState() {
+    return (this.deferredViewState ?? this.viewState)?.list;
+  }
   private saveViewState(state: ThreadMonitorViewState, deferred: boolean) {
     this.deferredViewState = deferred ? state : null;
     this.viewState = deferred ? null : state;
