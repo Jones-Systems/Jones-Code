@@ -2341,7 +2341,7 @@ const layerBase: Layer.Layer<
               ? input.events
               : yield* updateDelegatedCompletionOnly(input.events, (id) => id === runId),
           );
-          if (prDecision !== undefined) {
+          if (prDecision?.verifiedState != null) {
             // Keep the settlement itself at the stream head for restore and history pruning.
             const index = normalized.findIndex(
               (event) => event.type === "thread.settled" && event.threadId === input.threadId,
@@ -2350,7 +2350,7 @@ const layerBase: Layer.Layer<
               const notice = yield* settlementNotice(
                 input.commandId,
                 normalized[index]!,
-                prDecision.state,
+                prDecision.verifiedState,
                 turnItemPositions.allocate,
               );
               normalized.splice(index, 0, notice);

@@ -12,6 +12,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
+  PullRequestUnavailableError,
   MessageId,
   RuntimeRequestId,
   RunAttemptId,
@@ -1134,6 +1135,34 @@ describe("ThreadSettlementServiceV2 worker", () => {
     }),
   );
 
+  it.effect("keeps a thread open when its terminal becomes busy during forge confirmation", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const busy = yield* Ref.make(false);
+      const link = persistedLink("open", DateTime.makeUnsafe("2026-08-20T00:00:00.000Z"));
+      const thread = makeThread("busy-during-read", {
+        pullRequests: [
+          { ...link, snapshot: { ...link.snapshot!, state: "merged", mergedAt: NOW } },
+        ],
+      });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([thread]),
+        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+        pullRequestSummary: (input) =>
+          Ref.set(busy, true).pipe(
+            Effect.as({ ...makePullRequestSummary({ ...input, state: "merged" }), mergedAt: NOW }),
+          ),
+        hasActiveSubprocess: () => Ref.get(busy),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect(yield* Ref.get(busy)).toBe(true);
+        expect(yield* Ref.get(fixture.commands)).toEqual([]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
   it.effect("settles only the project opted in while environment settlement is disabled", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse(NOW));
@@ -2205,6 +2234,71 @@ describe("ThreadSettlementServiceV2 worker", () => {
     { runEffectWorker: false },
   );
 
+  it.effect.each([
+    { reason: "open", evidence: { state: "open", closedAt: null } },
+    { reason: "unreadable", evidence: null },
+    { reason: "wrong host", evidence: { url: "https://other.test/owner/repository/pull/42" } },
+    { reason: "wrong repository", evidence: { repository: "other/repository" } },
+    { reason: "wrong number", evidence: { number: 43 } },
+    { reason: "different outcome", evidence: { state: "merged", mergedAt: NOW } },
+    { reason: "different time", evidence: { closedAt: "2026-08-27T12:00:00.000Z" } },
+    { reason: "missing time", evidence: { closedAt: null } },
+  ] as const)(
+    "withholds a client-synced settlement claim when the forge reports $reason",
+    ({ evidence }) =>
+      Effect.gen(function* () {
+        const { store, threadId, merged } = yield* mergedParent(null);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request-link.sync",
+          commandId: CommandId.make("server:pr-sync:lookalike"),
+          threadId,
+          host: merged.host,
+          repository: merged.repository,
+          number: merged.number,
+          snapshot: { ...merged.snapshot, state: "closed", mergedAt: null, closedAt: NOW },
+          stack: null,
+        });
+        expect((yield* store.getThread(threadId)).pullRequests?.[0]?.snapshot?.state).toBe(
+          "closed",
+        );
+        const fixture = yield* makeHarness({
+          snapshot: makeSnapshot([]),
+          projections: store,
+          settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+          getThreadEventSequence: orchestrator.getThreadEventSequence,
+          pullRequestSummary: (input) => {
+            if (evidence === null)
+              return Effect.fail(
+                new PullRequestUnavailableError({ reason: "cli-unauthenticated" }),
+              );
+            return Effect.succeed({
+              ...makePullRequestSummary({ ...input, state: "closed" }),
+              closedAt: NOW,
+              ...evidence,
+            });
+          },
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+          yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        }).pipe(Effect.provide(fixture.layer));
+        const commands = yield* Ref.get(fixture.commands);
+        expect(commands).toHaveLength(1);
+        const result = yield* orchestrator.dispatch(commands[0]!);
+        expect(result.storedEvents.map(({ event }) => event.type)).toEqual(["thread.settled"]);
+        expect((yield* store.getThreadProjection(threadId)).turnItems).toEqual([]);
+        expect(yield* Ref.get(fixture.summaryCalls)).toMatchObject([
+          {
+            projectId: PROJECT_ID,
+            host: merged.host,
+            repository: merged.repository,
+            number: merged.number,
+          },
+        ]);
+      }).pipe(Effect.provide(timelineRuntime)),
+  );
+
   it.effect.each(["linked", "branch", "revalidated", "rollback"] as const)(
     "records the server's final PR settlement reason in the timeline (%s)",
     (kind) =>
@@ -2235,6 +2329,16 @@ describe("ThreadSettlementServiceV2 worker", () => {
           snapshot: makeSnapshot([]),
           settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
           projections: store,
+          pullRequestSummary: (input, options) => {
+            if (input.host !== merged.host || !options?.bypassCache)
+              return Effect.succeed(makePullRequestSummary({ ...input, state: "open" }));
+            const state = kind === "revalidated" ? "closed" : "merged";
+            return Effect.succeed({
+              ...makePullRequestSummary({ ...input, state }),
+              mergedAt: state === "merged" ? NOW : null,
+              closedAt: state === "closed" ? NOW : null,
+            });
+          },
           branchPullRequest: (_, options) =>
             Effect.succeed(
               makeBranchPullRequest(readsFreshGitState(options) ? "closed" : "merged"),
@@ -2366,7 +2470,7 @@ describe("ThreadSettlementServiceV2 worker", () => {
           commandId: CommandId.make(`server:auto-settle:${threadId}:lookalike`),
           snapshotAt: earlier,
           pullRequestSettlementSequence: 0,
-          pullRequestSettlement: { sequence: 0, state: "merged" },
+          pullRequestSettlement: { sequence: 0, state: "merged", verifiedState: "merged" },
         };
         yield* orchestrator.dispatch(command);
         expect((yield* store.getThread(threadId)).settledOverride).toBe("settled");
@@ -2539,6 +2643,13 @@ describe("ThreadSettlementServiceV2 worker", () => {
           },
           projections,
           getThreadEventSequence: orchestrator.getThreadEventSequence,
+          // Exercise the commit guard with and without a verified notice.
+          pullRequestSummary: (input) =>
+            Effect.succeed(
+              kind === "monitor"
+                ? makePullRequestSummary({ ...input, state: "open" })
+                : { ...makePullRequestSummary({ ...input, state: "merged" }), mergedAt: NOW },
+            ),
           onDispatch: (command) =>
             Effect.gen(function* () {
               if (kind === "goal" || kind === "delegate" || kind === "claimed")

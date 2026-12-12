@@ -44,7 +44,10 @@ import * as GitManager from "../git/GitManager.ts";
 import { withOperation } from "../jones/workspaceLifecycle/NativeOperation.ts";
 import { beforeCleanup } from "../jones/workspaceLifecycle/NativeBoundary.ts";
 import { workModeSettlementActivity } from "../jones/workMode/Settlement.ts";
-import { pullRequestSettlement } from "../jones/orchestration/PullRequestSettlement.ts";
+import {
+  pullRequestSettlement,
+  verifyLinkedSettlement,
+} from "../jones/orchestration/PullRequestSettlement.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -263,6 +266,7 @@ export function resolveAutoSettlementAt(input: AutoSettlementInput): DateTime.Ut
 function resolveAutoSettlement(input: AutoSettlementInput) {
   const { thread } = input;
   let pullRequest = input.pullRequest;
+  let settlingLink: SettlementPullRequestLink | null = null;
   const visibleLinks = visibleThreadPullRequests(thread.pullRequests ?? []);
   const links = settlementPullRequestLinks(visibleLinks);
   if (links.some((link) => link.snapshot === null)) return null;
@@ -275,6 +279,7 @@ function resolveAutoSettlement(input: AutoSettlementInput) {
     const latest = links.reduce((current, candidate) =>
       linkTerminalAtMs(candidate) > linkTerminalAtMs(current) ? candidate : current,
     );
+    settlingLink = latest;
     pullRequest =
       latest.snapshot === null
         ? null
@@ -293,7 +298,7 @@ function resolveAutoSettlement(input: AutoSettlementInput) {
     if (visibleLinks.some((link) => link.watch !== undefined)) return null;
     // A live monitor keeps Jones threads waiting even without an explicit awaited flag.
     if (thread.pendingBackgroundTasks?.some((task) => task.kind === "monitor")) return null;
-    return { settledAt: DateTime.makeUnsafe(activityAtMs), pullRequestState: state };
+    return { settledAt: DateTime.makeUnsafe(activityAtMs), pullRequestState: state, settlingLink };
   }
   // Snooze defers inactivity settlement only; a finished pull request still settles the thread.
   if (isSnoozed(thread, input.nowMs)) return null;
@@ -310,7 +315,7 @@ function resolveAutoSettlement(input: AutoSettlementInput) {
   const inactivityAtMs =
     latestMillis([activityAtMs, toMillis(thread.lastSnoozeWakeAt), timerWakeAtMs]) ?? activityAtMs;
   return inactivityAtMs < input.nowMs - input.autoSettleAfterDays * DAY_MS
-    ? { settledAt: DateTime.makeUnsafe(inactivityAtMs), pullRequestState: null }
+    ? { settledAt: DateTime.makeUnsafe(inactivityAtMs), pullRequestState: null, settlingLink: null }
     : null;
 }
 
@@ -443,8 +448,8 @@ export const make = Effect.gen(function* () {
         .pipe(backgroundRead);
       if (current === undefined || toMillis(current.updatedAt) !== toMillis(input.thread.updatedAt))
         return null;
-      const state = resolveAutoSettlement({ ...input, thread: current })?.pullRequestState;
-      if (state == null) return null;
+      const decision = resolveAutoSettlement({ ...input, thread: current });
+      if (decision?.pullRequestState == null) return null;
       // Settlement candidates omit provider goals regardless of the latest run's status.
       // A queued or rolled-back latest run hides work from earlier runs too.
       // Later summaries still omit follow-ups bound to a rewound run.
@@ -571,7 +576,15 @@ export const make = Effect.gen(function* () {
         )
       )
         return null;
-      return { sequence, state };
+      const verifiedState =
+        decision.settlingLink === null
+          ? decision.pullRequestState
+          : yield* verifyLinkedSettlement(
+              current.projectId,
+              decision.settlingLink,
+              pullRequests.summary,
+            );
+      return { sequence, verifiedState };
     },
   );
 
@@ -646,10 +659,10 @@ export const make = Effect.gen(function* () {
           );
           return null;
         }
-        // A terminal still running a program keeps its thread open; a later sweep settles it.
-        if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
         const settlement = prDecision ? yield* revalidatePullRequest(prDecision) : undefined;
         if (settlement === null) return null;
+        // Terminal activity during a forge read need not advance the thread event sequence.
+        if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
