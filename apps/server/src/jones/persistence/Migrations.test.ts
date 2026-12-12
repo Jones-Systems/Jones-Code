@@ -526,6 +526,7 @@ it.effect(
           [191, "HistoryMirrorControlPlane"],
           [192, "UnreleasedWorkspaceClaims"],
           [193, "LinkedSendOrigins"],
+          [194, "LinkedSendRejections"],
           [195, "RemoteDelegationTaskIndex"],
         ],
       );
@@ -802,6 +803,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [191, "HistoryMirrorControlPlane"],
       [192, "UnreleasedWorkspaceClaims"],
       [193, "LinkedSendOrigins"],
+      [194, "LinkedSendRejections"],
       [195, "RemoteDelegationTaskIndex"],
     ]);
     const proofs = yield* sql<{

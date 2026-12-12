@@ -485,6 +485,7 @@ it.effect(
         [191, "HistoryMirrorControlPlane"],
         [192, "UnreleasedWorkspaceClaims"],
         [193, "LinkedSendOrigins"],
+        [194, "LinkedSendRejections"],
         [195, "RemoteDelegationTaskIndex"],
       ]);
       assert.deepStrictEqual(
