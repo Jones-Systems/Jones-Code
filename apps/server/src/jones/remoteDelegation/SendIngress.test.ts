@@ -2,15 +2,23 @@ import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   EnvironmentId,
+  LINKED_SEND_RECEIPT_VERSION,
   RunId,
   ThreadId,
   type OrchestratorMcpThreadSendResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 import { threadSendIdentity } from "../threadResultDependencies/RemoteRequestProtocol.ts";
 import { fixture as parentFixture } from "../taskContinuation/testkit.ts";
 import * as Ingress from "./SendIngress.ts";
+import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
+import * as Fixture from "../threadResultDependencies/testkit.ts";
+import { runtime } from "../threadResultDependencies/runtimeTestkit.ts";
+import { IncomingLinkedMessage } from "../peerTransport/LinkedMessageOrigin.ts";
+import { canonicalSendArguments } from "./shared.ts";
+import { sha256Hex } from "../testing/PinnedFixtures.testkit.ts";
 
 const fixture = Effect.gen(function* () {
   const base = parentFixture();
@@ -107,6 +115,7 @@ it.effect(
       assert.equal(original.messageId, f.identity.messageId);
       assert.equal(original.threadId, f.input.threadId);
       assert.equal(original.expectedThreadCreatedAt, f.input.expectedThreadCreatedAt);
+      assert.isUndefined(original.linkedPeer);
       assert.match(original.requestDigest, /^[a-f0-9]{64}$/);
       const reordered = {
         expectedThreadCreatedAt: f.input.expectedThreadCreatedAt!,
@@ -229,4 +238,88 @@ it.effect("read-only lookup uses only authenticated namespace and absence remain
     assert.equal(f.operations(), 0);
     assert.equal(f.lookups.length, 2);
   }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
+it.effect("only the negotiated ordinary lookup certifies a real permanent dispatch rejection", () =>
+  Effect.gen(function* () {
+    const f = yield* Fixture.seed;
+    const { scope } = yield* fixture;
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const ingress = yield* Ingress.make(orchestrator);
+    const key = `fwd:${"1".repeat(64)}`;
+    const identity = threadSendIdentity(scope.requestNamespace, key);
+    const input = {
+      threadId: f.receiver.id,
+      clientRequestId: key,
+      message: "synthetic steer",
+      mode: "steer",
+    } as const;
+    const request = {
+      threadId: input.threadId,
+      clientRequestId: key,
+      requestDigest: sha256Hex(canonicalSendArguments(input)),
+    };
+    const query = { ...request, receiptVersion: LINKED_SEND_RECEIPT_VERSION } as const;
+    const capabilities = yield* ingress.capabilities(scope);
+    assert.deepInclude(capabilities, { linkedSendReceiptVersion: LINKED_SEND_RECEIPT_VERSION });
+    const send = (targetRunId: RunId) =>
+      ingress
+        .commit(
+          scope,
+          input,
+          { ...identity, key, link: "synthetic" },
+          orchestrator
+            .dispatch({
+              ...identity,
+              type: "message.dispatch",
+              threadId: f.receiver.id,
+              text: input.message,
+              attachments: [],
+              dispatchMode: { type: "steer_active", targetRunId },
+              createdBy: "agent",
+              creationSource: "mcp",
+            })
+            .pipe(
+              Effect.provideService(IncomingLinkedMessage, true),
+              Effect.andThen(Effect.die("The missing target must not accept the steer")),
+            ),
+        )
+        .pipe(Effect.flip);
+    assert.equal((yield* ingress.lookup(scope, query)).outcome, "unknown");
+    yield* send(RunId.make("vanished"));
+    const before = yield* f.sink.latestSequence();
+    assert.equal((yield* ingress.lookup(scope, request)).outcome, "unknown");
+    const proof = yield* ingress.lookup(scope, query);
+    assert.deepEqual(proof, {
+      ...request,
+      version: LINKED_SEND_RECEIPT_VERSION,
+      environmentId: scope.environmentId,
+      outcome: "rejected",
+      sent: null,
+    });
+    const origin = scope.client!.remoteOrigin!;
+    for (const remoteOrigin of [
+      { ...origin, environmentId: "other" },
+      { ...origin, thread: { threadId: "other" } },
+      { ...origin, linkSessionId: "rotated" },
+    ]) {
+      const changed = {
+        ...scope,
+        client: { ...scope.client!, sessionId: remoteOrigin.linkSessionId, remoteOrigin },
+      };
+      assert.equal((yield* ingress.lookup(changed, query)).outcome, "unknown");
+    }
+    const absent = yield* Ingress.make({
+      remoteSendReceipts: {
+        ...orchestrator.remoteSendReceipts,
+        linked: undefined,
+        lookup: () => Effect.die("v2 must never fall back to a v1 denial"),
+      },
+    });
+    assert.equal((yield* absent.lookup(scope, query)).outcome, "unknown");
+    assert.equal(yield* f.sink.latestSequence(), before);
+    yield* send(f.receiverRun.id);
+    assert.deepEqual(yield* ingress.lookup(scope, query), proof);
+    assert.equal(yield* f.sink.latestSequence(), before);
+  }).pipe(Effect.provide(Layer.merge(runtime, NodeCrypto.layer))),
 );
