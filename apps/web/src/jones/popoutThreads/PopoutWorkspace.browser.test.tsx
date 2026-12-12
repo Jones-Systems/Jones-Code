@@ -26,6 +26,9 @@ import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { isMacPlatform } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { getRouter } from "../../router";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { environmentShell } from "../../state/shell";
+import { waitForAtomValue } from "../../state/waitForAtomValue";
 import {
   ENVIRONMENT_ID,
   type FakeDriver,
@@ -68,7 +71,21 @@ async function renderWorkspace(focus: boolean) {
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${alpha.id}`] }),
   );
   await router.load();
-  return render(<AppRoot router={router} />, { router: false });
+  const screen = await render(<AppRoot router={router} />, { router: false });
+  // The chats in the main pane and both pop-out slots come from thread shells that arrive over the
+  // fake connection. The first test of the file opens that connection cold, which can take longer
+  // than a poll's default second on a loaded CI runner. Each test starts once the threads are live.
+  const live = await waitForAtomValue({
+    registry: appAtomRegistry,
+    atom: environmentShell.statusAtom(ENVIRONMENT_ID),
+    predicate: (status) => status === "live",
+    timeoutMs: 10_000,
+  });
+  if (!live) {
+    await screen[Symbol.asyncDispose]();
+    throw new Error("The fake environment's thread shells never went live");
+  }
+  return screen;
 }
 
 function workspaceFixture(): AsyncDisposable {
