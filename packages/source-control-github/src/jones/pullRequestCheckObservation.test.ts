@@ -95,6 +95,62 @@ it.effect("paginates all workflow runs before proving the bound gate complete", 
   }),
 );
 
+it.effect("keeps a changing check total or an overlapping page incomplete", () =>
+  Effect.gen(function* () {
+    for (const problem of ["changed total", "overlap"]) {
+      const reader = yield* makeCheckObservationReader.pipe(
+        Effect.provide(
+          fixture((path) => {
+            if (!path.includes("/check-runs")) return defaultAnswer(path);
+            return path.endsWith("page=1")
+              ? {
+                  total_count: problem === "changed total" ? 103 : 102,
+                  check_runs: Array.from({ length: 100 }, (_, i) =>
+                    i === 0 ? check() : check({ id: i + 1, name: `job-${i}` }),
+                  ),
+                }
+              : {
+                  total_count: 102,
+                  check_runs: [
+                    check({ id: problem === "overlap" ? 100 : 101, name: "job-99" }),
+                    check({ id: 102, name: "late failure", conclusion: "failure" }),
+                  ],
+                };
+          }),
+        ),
+      );
+      const result = yield* reader(input);
+      assert.isFalse(result.jonesCheckObservation.enumerationComplete, problem);
+      assert.equal(result.jonesCheckObservation.requiredState, "unknown", problem);
+      assert.equal(result.checks.find((row) => row.name === "late failure")?.status, "failure");
+    }
+  }),
+);
+
+it.effect("rejects overlapping commit statuses even without a reported total", () =>
+  Effect.gen(function* () {
+    const statuses = Array.from({ length: 100 }, (_, id) => ({
+      id,
+      context: `status-${id}`,
+      state: "success",
+      description: null,
+      target_url: null,
+    }));
+    const reader = yield* makeCheckObservationReader.pipe(
+      Effect.provide(
+        fixture((path) =>
+          !path.includes("/statuses")
+            ? defaultAnswer(path)
+            : path.endsWith("page=1")
+              ? statuses
+              : [statuses[99]],
+        ),
+      ),
+    );
+    assert.isFalse((yield* reader(input)).jonesCheckObservation.enumerationComplete);
+  }),
+);
+
 it.effect("retains confirmed same-head GraphQL failures when a REST page is truncated", () =>
   Effect.gen(function* () {
     const reader = yield* makeCheckObservationReader.pipe(
@@ -318,6 +374,41 @@ it.effect("waits for a missing aggregator and active same-repository workflows",
     const result = yield* reader(input);
     assert.equal(result.jonesCheckObservation.workflowState, "pending");
     assert.equal(result.jonesCheckObservation.requiredState, "missing");
+  }),
+);
+
+it.effect("keeps each job's watch identity when a namesake appears on another suite", () =>
+  Effect.gen(function* () {
+    let sibling = false;
+    const reader = yield* makeCheckObservationReader.pipe(
+      Effect.provide(
+        fixture((path) => {
+          if (!sibling) return defaultAnswer(path);
+          if (path.includes("/check-runs"))
+            return {
+              total_count: 2,
+              check_runs: [check(), check({ id: 2, check_suite: { id: 20 } })],
+            };
+          if (path.includes("/actions/runs"))
+            return {
+              total_count: 2,
+              workflow_runs: [
+                run(),
+                run({ id: 2, workflow_id: 2, check_suite_id: 20, path: "other.yml" }),
+              ],
+            };
+          return defaultAnswer(path);
+        }),
+      ),
+    );
+    const alone = yield* reader(input);
+    sibling = true;
+    const together = yield* reader(input);
+    const key = alone.checks[0]!.jonesWatchKey;
+    assert.isDefined(key);
+    assert.equal(together.checks[0]!.jonesWatchKey, key);
+    assert.notEqual(together.checks[1]!.jonesWatchKey, key);
+    assert.notEqual(together.checks[0]!.name, together.checks[1]!.name);
   }),
 );
 
