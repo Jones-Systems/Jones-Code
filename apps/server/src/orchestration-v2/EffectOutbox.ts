@@ -2,6 +2,10 @@ import { makeJonesTablePresence } from "../jones/persistence/JonesTablePresence.
 import * as DeletionWriterFence from "../jones/cleanup/DeletionWriterFence.ts";
 import type * as Statement from "effect/sql/Statement";
 import type { SqlError } from "effect/sql/SqlError";
+import {
+  makeStartCapacityQueue,
+  type StartCapacityHold,
+} from "../jones/hostAdmission/StartCapacityQueue.ts";
 import { URGENT_ACTION_EFFECT_TYPES } from "../jones/orchestration/actionWorkerAdmission.ts";
 import type { NativeCreationExecutionReferenceV2 } from "../jones/nativeCreation/NativeCreationExecutionTypes.ts";
 import { confirmedNativeCompletion } from "../jones/nativeCreation/NativeEffectCompletion.ts";
@@ -229,6 +233,7 @@ export interface EffectOutboxV2Shape {
     readonly effectId: string;
     readonly workerId: string;
     readonly availableAt: DateTime.Utc;
+    readonly capacityHold?: StartCapacityHold | undefined;
     readonly claim?: OrchestrationEffectV2;
   }) => Effect.Effect<boolean, EffectOutboxError>;
   readonly fail: (input: {
@@ -335,6 +340,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
     const cancellationSignals = new Map<string, Deferred.Deferred<void>>();
     const settledSignals = new Map<string, Deferred.Deferred<void>>();
     const startDispatch = makeRuntimeStartDispatch();
+    const capacityQueue = makeStartCapacityQueue();
     const signalSettled = (effectIds: ReadonlyArray<string>) =>
       Effect.forEach(
         effectIds,
@@ -390,6 +396,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
       ).pipe(Effect.asVoid);
     // Retry backoff must block later effects so turns cannot race a pending rollback.
     const claimableCandidatePredicate = (
+      excluded: readonly string[],
       availableBefore?: string,
       excludeRestartContinuations = false,
       maxRunningTitleGenerations?: number,
@@ -403,6 +410,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             : sql`candidate.available_at <= ${availableBefore}`
         }
         AND candidate.status = 'pending'
+        ${excluded.length === 0 ? sql`` : sql`AND candidate.effect_id NOT IN (SELECT value FROM json_each(${JSON.stringify(excluded)}))`}
         AND ${continuationClaimAdmission}
         AND NOT (candidate.effect_type = 'provider-runtime.continue'
           AND COALESCE(json_extract(candidate.payload_json, '$.preparedForRestart'), 0) = 1)
@@ -758,7 +766,13 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           effectIds,
           (effectId) => {
             const signal = cancellationSignals.get(effectId);
-            return signal === undefined ? Effect.void : Deferred.succeed(signal, undefined);
+            return capacityQueue
+              .cancel(effectId)
+              .pipe(
+                Effect.andThen(
+                  signal === undefined ? Effect.void : Deferred.succeed(signal, undefined),
+                ),
+              );
           },
           { discard: true },
         );
@@ -766,10 +780,12 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
         if (effectIds.length > 0) yield* notifyAvailable(effectIds.length);
       }),
       awaitCancellation: (effectId) => Deferred.await(cancellationSignal(effectId)),
-      clearCancellation: (effectId) =>
-        Effect.sync(() => {
-          cancellationSignals.delete(effectId);
-        }),
+      clearCancellation: (effectId) => {
+        const captured = cancellationSignals.get(effectId);
+        return Effect.sync(() => {
+          if (cancellationSignals.get(effectId) === captured) cancellationSignals.delete(effectId);
+        });
+      },
       awaitSettled: Effect.fn("EffectOutbox.awaitSettled")(function* (effectId) {
         // Registered before the read, so a settle right after it still resolves.
         const signal = settledSignals.get(effectId) ?? Deferred.makeUnsafe<void>();
@@ -865,7 +881,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
                 candidate.effect_type, candidate.attempt_count, candidate.payload_json,
                 candidate.lease_owner, candidate.completed_at, candidate.last_error
               FROM orchestration_v2_effect_outbox AS candidate
-              WHERE ${claimableCandidatePredicate(nowIso, excludeRestartContinuations, maxRunningTitleGenerations, excludeTitleGeneration, urgentOnly)}
+              WHERE ${claimableCandidatePredicate(urgentOnly ? [] : capacityQueue.snapshot(now).excluded, nowIso, excludeRestartContinuations, maxRunningTitleGenerations, excludeTitleGeneration, urgentOnly)}
                 AND ${allowed}
                 AND ${excludeRestartContinuations ? sql`candidate.effect_type != 'provider-runtime.continue'` : sql`1 = 1`}
               ORDER BY candidate.available_at ASC, candidate.created_at ASC, candidate.effect_id ASC
@@ -971,6 +987,7 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               }),
             );
             if (row === undefined) return Option.none();
+            capacityQueue.claimed(row.effect_id);
             if (row.status === "failed") {
               yield* signalSettled([row.effect_id]);
               yield* PubSub.publish(completionChanges, undefined);
@@ -1087,17 +1104,21 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           readonly excludeTitleGeneration?: boolean;
           readonly urgentOnly?: boolean;
         }) {
+          const { excluded, recheckAt } = input?.urgentOnly
+            ? { excluded: [], recheckAt: undefined }
+            : capacityQueue.snapshot(yield* DateTime.now);
           const rows = yield* guardedRows(
             sql`candidate.thread_id`,
             (allowed) => sql<{ readonly available_at: string | null }>`
             SELECT MIN(candidate.available_at) AS available_at
             FROM orchestration_v2_effect_outbox AS candidate
-            WHERE ${claimableCandidatePredicate(undefined, false, input?.maxRunningTitleGenerations, input?.excludeTitleGeneration, input?.urgentOnly)}
+            WHERE ${claimableCandidatePredicate(excluded, undefined, false, input?.maxRunningTitleGenerations, input?.excludeTitleGeneration, input?.urgentOnly)}
               AND ${allowed}
           `,
           ).pipe(NodeSqliteClient.readOnly, Effect.withTracerEnabled(false));
           const availableAt = rows[0]?.available_at;
-          if (availableAt === undefined || availableAt === null) return Option.none();
+          if (availableAt === undefined || availableAt === null)
+            return Option.fromNullishOr(recheckAt);
           const parsed = DateTime.make(availableAt);
           if (Option.isNone(parsed)) {
             return yield* new EffectOutboxError({
@@ -1105,7 +1126,9 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               cause: `Invalid available_at timestamp: ${availableAt}`,
             });
           }
-          return parsed;
+          return recheckAt === undefined
+            ? parsed
+            : Option.some(DateTime.min(parsed.value, recheckAt));
         },
         Effect.mapError((cause) =>
           isEffectOutboxError(cause)
@@ -1248,13 +1271,14 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
           ),
       ),
       deferForAdmission: Effect.fn("EffectOutbox.deferForAdmission")(
-        function* ({ effectId, workerId, availableAt, claim }) {
+        function* ({ effectId, workerId, availableAt, claim, capacityHold }) {
           const now = yield* DateTime.now;
           const nowIso = DateTime.formatIso(now);
           const availableAtIso = DateTime.formatIso(availableAt);
           const rows = yield* guardedRows(
             sql`orchestration_v2_effect_outbox.thread_id`,
-            (allowed) => sql<{ readonly effect_id: string }>`
+            (allowed) =>
+              sql<{ readonly effect_id: string }>`
             UPDATE orchestration_v2_effect_outbox
             SET
               status = 'pending',
@@ -1269,11 +1293,22 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
               AND ${allowed}
               AND ${capturedClaim(claim)}
             RETURNING effect_id
-          `,
+          `.pipe(
+                Effect.tap((updated) =>
+                  Effect.sync(() => {
+                    // Install under the writer lock before a successor can claim the pending row.
+                    if (updated.length !== 1) return;
+                    startDispatch.forget(effectId);
+                    cancellationSignals.delete(effectId);
+                    if (capacityHold !== undefined) capacityQueue.park(effectId, capacityHold);
+                  }),
+                ),
+              ),
           );
+          if (rows.length === 0 && capacityHold !== undefined) yield* capacityHold.cancel;
           if (rows.length === 1) {
-            startDispatch.forget(effectId);
-            cancellationSignals.delete(effectId);
+            // The release wake may have been consumed while this row was still running.
+            if (capacityHold !== undefined && !capacityHold.blocked()) yield* notifyAvailable();
             yield* PubSub.publish(completionChanges, undefined);
           }
           return rows.length === 1;
