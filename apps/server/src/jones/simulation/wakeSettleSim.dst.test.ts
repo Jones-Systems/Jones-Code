@@ -5,7 +5,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import { assert, describe, it } from "@effect/vitest";
+import { afterAll, assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import { vi } from "vite-plus/test";
@@ -13,6 +13,7 @@ import { vi } from "vite-plus/test";
 import type { ThreadId } from "@t3tools/contracts";
 import { ChangedThreads } from "../threadResultDependencies/ChangeTracking.ts";
 
+import { makeHistoryWorkers, seedBatches } from "./historyWorkers.testkit.ts";
 import { makeDatabase, runHistory, type Invariant } from "./wakeSettleSim.testkit.ts";
 
 type StoreModule = typeof import("../threadResultDependencies/DependencyStore.ts");
@@ -159,6 +160,9 @@ const FAULTS: ReadonlyArray<{ invariant: Invariant; name: string; fault: Fault }
 ];
 
 const HISTORIES = 1_000;
+/** Sweeps run on this thread and worker threads; planted faults only here, under the mocks. */
+const workers = makeHistoryWorkers("wakeSettle", { makeDatabase, runHistory });
+afterAll(() => workers.close());
 const inCi = (process.env.CI ?? "") !== "" && process.env.CI !== "false" && process.env.CI !== "0";
 /**
  * G3's budget is 30 seconds on a developer machine. GitHub's Linux runners are several times
@@ -227,21 +231,30 @@ describe("result wake and guarded settle deterministic simulation (W12 DST-2)", 
     "G1/G3: 1,000 fixed-seed histories uphold every invariant inside 30 seconds",
     () =>
       Effect.gen(function* () {
-        const database = yield* makeDatabase;
         const totals: Record<string, number> = {};
         // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Gate G3 is a wall-time budget for this exact run, so the run is timed for real.
         const started = performance.now();
-        for (let seed = 0; seed < HISTORIES; seed++) {
-          // A violation fails here with its seed, step, invariant and whole trace.
-          const { counts } = yield* runHistory(database, seed);
+        // A violation fails here with its seed, step, invariant and whole trace: the lowest
+        // failing seed's, as one thread running the seeds in order would report.
+        const histories = (yield* workers.run(seedBatches(HISTORIES, 25))).flat();
+        for (const { counts } of histories)
           for (const [name, count] of Object.entries(counts))
             totals[name] = (totals[name] ?? 0) + count;
-          // Histories run on microtasks. This lets the worker's event loop turn between them.
-          yield* Effect.yieldNow;
-        }
         // oxlint-disable-next-line t3code/no-wall-clock-in-tests -- Gate G3 is a wall-time budget for this exact run, so the run is timed for real.
         const elapsedMs = Math.round(performance.now() - started);
-        receipt({ gate: "G1+G3", histories: HISTORIES, elapsedMs, budgetMs: BUDGET_MS, ...totals });
+        const { threads } = workers;
+        receipt({
+          gate: "G1+G3",
+          histories: HISTORIES,
+          threads,
+          elapsedMs,
+          budgetMs: BUDGET_MS,
+          ...totals,
+        });
+        assert.deepStrictEqual(
+          histories.map(({ seed }) => seed),
+          Array.from({ length: HISTORIES }, (_, seed) => seed),
+        );
         assert.isBelow(elapsedMs, BUDGET_MS);
         assert.strictEqual(totals.invariantChecks, totals.steps! + HISTORIES);
         for (const family of EXERCISED) assert.isAbove(totals[family] ?? 0, 0, family);
@@ -269,21 +282,35 @@ describe("result wake and guarded settle deterministic simulation (W12 DST-2)", 
     "G4: twenty runs of one seed slice produce byte-identical digests",
     () =>
       Effect.gen(function* () {
-        const reused = yield* makeDatabase;
         const seeds = Array.from({ length: 12 }, (_, seed) => seed);
-        const runs: Array<string> = [];
-        for (let run = 0; run < 20; run++) {
-          // Odd runs use a new database and the reverse order, so no history can lean on another.
-          const database = run % 2 === 0 ? reused : yield* makeDatabase;
-          const digests = new Map<number, string>();
-          for (const seed of run % 2 === 0 ? seeds : seeds.toReversed())
-            digests.set(seed, (yield* runHistory(database, seed)).digest);
-          runs.push(seeds.map((seed) => digests.get(seed)).join("\n"));
-        }
+        // Even runs reuse a thread's long-lived database, which earlier histories dirtied. Odd runs
+        // use a new database and the reverse order. The runs spread over threads, so no history
+        // can lean on another, on its database or on its thread.
+        const order = (run: number) => (run % 2 === 0 ? seeds : seeds.toReversed());
+        const batches = Array.from({ length: 20 }, (_, run) => ({
+          seeds: order(run),
+          fresh: run % 2 === 1,
+        }));
+        const runs = (yield* workers.run(batches)).map((histories, run) => {
+          assert.deepStrictEqual(
+            histories.map(({ seed }) => seed),
+            order(run),
+          );
+          const digests = new Map(histories.map(({ seed, digest }) => [seed, digest]));
+          return seeds.map((seed) => digests.get(seed)).join("\n");
+        });
         const [first] = runs;
         const sliceDigest = NodeCrypto.createHash("sha256").update(first!).digest("hex");
         const distinctRuns = new Set(runs).size;
-        receipt({ gate: "G4", runs: runs.length, seeds: "0-11", distinctRuns, sliceDigest });
+        const { threads } = workers;
+        receipt({
+          gate: "G4",
+          runs: runs.length,
+          threads,
+          seeds: "0-11",
+          distinctRuns,
+          sliceDigest,
+        });
         assert.strictEqual(distinctRuns, 1);
         assert.strictEqual(new Set(first!.split("\n")).size, seeds.length);
       }),
