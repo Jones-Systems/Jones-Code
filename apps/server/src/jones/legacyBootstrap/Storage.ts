@@ -1011,6 +1011,7 @@ export const make = (
           birthCommandId: yield* decodeCommandId(birth.commandId),
         },
         metadata: M.runMetadata(run),
+        // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
         metadataEvent: yield* Effect.gen(function* () {
           const history =
             yield* sql`SELECT sequence,event_id,command_id,stream_id,event_type,occurred_at,payload_json,metadata_json FROM orchestration_events
@@ -1031,7 +1032,7 @@ export const make = (
     }, Effect.mapError(normalize));
     const commitPreflight = Effect.fn("LegacyStorage.commitPreflight")(function* (input: {
       readonly commandId: CommandId;
-      readonly event: typeof OrchestrationV2PrivateEvent.Type;
+      readonly event: OrchestrationV2PrivateEvent;
     }) {
       yield* check;
       const event = yield* decodePrivateEventInput(input.event);

@@ -1,4 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import { FetchHttpClient } from "effect/http";
 import * as SourceControlProviderRegistry from "../../sourceControl/SourceControlProviderRegistry.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -6,6 +8,7 @@ import { vi } from "vite-plus/test";
 import {
   AuthSessionId,
   EnvironmentAuthenticatedPrincipal,
+  EnvironmentId,
   ProviderThreadId,
   CommandId,
   EventId,
@@ -36,6 +39,17 @@ import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Ref from "effect/Ref";
+import * as Replay from "effect-codex-app-server/replay";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+import * as Codex from "../../orchestration-v2/Adapters/CodexAdapterV2.testkit.ts";
+import { CurrentStartedTurnContinuation } from "../provider/StartAdmission.ts";
+import * as ReplayHarness from "../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import {
+  evaluatePullRequestWatch,
+  pullRequestWatchMessage,
+} from "../../orchestration-v2/pullRequestWatch.ts";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -51,12 +65,16 @@ import * as ProjectService from "../../project/ProjectService.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as McpSessionRegistryTestkit from "../../mcp/McpSessionRegistry.testkit.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as Continuations from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as ProviderContinuationService from "../../orchestration-v2/ProviderContinuationService.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
+import * as EffectWorker from "../../orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
 import { CommandReceiptStoreV2 } from "../../orchestration-v2/CommandReceiptStore.ts";
 import * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
@@ -68,7 +86,10 @@ import type {
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "../../orchestration-v2/ProviderSessionManager.ts";
 import * as RuntimeLayer from "../../orchestration-v2/runtimeLayer.ts";
-import { CodexProviderCapabilitiesV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import {
+  buildCodexTurnStartParams,
+  CodexProviderCapabilitiesV2,
+} from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as ThreadCommandExecutor from "../../orchestration-v2/ThreadCommandExecutor.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
 import * as PullRequestWatchReactor from "../../orchestration-v2/PullRequestWatchReactor.ts";
@@ -78,7 +99,8 @@ import * as ModelManifest from "../../provider/ModelManifest.ts";
 import { layerNoTaskFolders } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 
 const PlatformTestLayer = Layer.merge(
-  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
+  // Runtime text generators now take HttpClient from the entry point.
+  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
   Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
     resolveLink: () => Effect.die("unused title link"),
   }),
@@ -499,6 +521,133 @@ const queuedToolFixture = Effect.fnUntraced(function* (prefix: string) {
   return { ...fixture, turnId, now, queue, tool, writeTool, react, sessionSpy };
 });
 
+it.effect("delivers sibling results once while an owner correction waits for the last tool", () =>
+  Effect.gen(function* () {
+    const f = yield* queuedToolFixture("busy-parent");
+    const { threadId, orchestrator } = f;
+    const requests = yield* Continuations.ProviderContinuationRequests;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const projection = orchestrator.getThreadProjection(threadId);
+    const delegate = Effect.fn(function* (name: string) {
+      const recorded = yield* orchestrator.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make(`delegate:${name}`),
+        parentThreadId: threadId,
+        parentRunId: f.run.id,
+        parentNodeId: f.run.rootNodeId!,
+        task: name,
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection,
+        remoteChild: {
+          environmentId: EnvironmentId.make("synthetic"),
+          threadId: ThreadId.make(`child:${name}`),
+          label: name,
+        },
+        completionWake: "always",
+      });
+      const task = recorded.storedEvents.find(
+        ({ event }) => event.type === "subagent.updated",
+      )?.event;
+      if (task?.type !== "subagent.updated") throw new Error(`Missing child ${name}`);
+      return task.payload.id;
+    });
+    const complete = (taskId: NodeId, result: string) =>
+      orchestrator.dispatch({
+        type: "delegated_task.remote.complete",
+        commandId: CommandId.make(`finish:${taskId}`),
+        parentThreadId: threadId,
+        taskId,
+        status: "completed",
+        result,
+        stoppedThere: "ran-out",
+      });
+    // A later request for this thread runs after all preceding continuation dispatches.
+    const drain = Effect.gen(function* () {
+      const done = yield* Deferred.make<void>();
+      yield* requests.offer({
+        threadId,
+        providerThreadId: f.provider.id,
+        driver,
+        detail: null,
+        dispatchIfCurrent: () => Deferred.succeed(done, undefined).pipe(Effect.as(Option.none())),
+      });
+      yield* Deferred.await(done);
+    });
+    const first = yield* delegate("first");
+    const second = yield* delegate("second");
+    const late = yield* delegate("late");
+    const unrelated = yield* delegate("unrelated");
+    yield* f.writeTool(f.tool("last", "running"));
+    const correction = "Use the corrected target";
+    yield* Effect.all([complete(first, "Alpha"), complete(second, "Beta"), f.queue(correction)], {
+      concurrency: "unbounded",
+    });
+
+    // Both completions committed at the same test-clock instant. Redeliver the first offer
+    // before starting the worker so the duplicate must resolve the same live cohort.
+    const offer = yield* requests.take;
+    yield* requests.offer(offer);
+    yield* requests.offer(offer);
+    yield* Layer.build(ProviderContinuationService.layer);
+    yield* drain;
+    yield* f.react(f.tool("other"));
+    const busy = yield* projection;
+    const owner = busy.messages.find((message) => message.text === correction)!;
+    assert.equal(busy.runs.find((run) => run.id === owner.runId)?.status, "queued");
+    const wake = busy.messages.find((message) => message.delegatedCompletion)!;
+    assert.sameMembers([...wake.delegatedCompletion!.taskIds], [first, second]);
+    assert.include(wake.text, "Alpha");
+    assert.include(wake.text, "Beta");
+    yield* complete(late, "Gamma");
+    assert.equal(
+      (yield* projection).subagents.find((task) => task.id === late)?.completionDelivery?.state,
+      "pending",
+    );
+    const accept = (key: string) =>
+      orchestrator.dispatch({
+        type: "notification.delivery.accept",
+        commandId: CommandId.make(key),
+        threadId,
+        messageId: wake.id,
+      });
+    yield* accept("first-accept");
+    yield* drain;
+    const after = yield* projection;
+    const successor = after.messages.find(
+      (message) => message.delegatedCompletion?.generation === 2,
+    )!;
+    assert.deepEqual(successor.delegatedCompletion?.taskIds, [late]);
+    assert.include(successor.text, "Gamma");
+    assert.equal(after.runs.find((run) => run.id === owner.runId)?.status, "queued");
+    assert.equal(after.subagents.find((task) => task.id === unrelated)?.status, "running");
+    yield* accept("duplicate-accept");
+    yield* drain;
+    yield* f.react(f.tool("last"));
+    const final = yield* projection;
+    assert.equal(final.messages.find((message) => message.id === owner.id)?.runId, f.run.id);
+    const parent = final.runs.find((run) => run.id === f.run.id)!;
+    assert.equal(parent.status, "running");
+    assert.equal(parent.delegatedCompletion?.delivery?.messageId, successor.id);
+    const steers = (yield* outbox.listByThreadId(threadId)).flatMap(({ request }) =>
+      request.type === "provider-turn.steer-batch"
+        ? request.messageIds
+        : request.type === "provider-turn.steer"
+          ? [request.messageId]
+          : [],
+    );
+    assert.sameMembers(steers, [wake.id, successor.id, owner.id]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        TestLayer,
+        Continuations.layer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+      ),
+    ),
+  ),
+);
+
 const watchedPullRequestDetail = (input: {
   readonly projectId: ProjectId;
   readonly number: number;
@@ -550,6 +699,442 @@ const watchedPullRequestDetail = (input: {
   mergeCapabilities: { merge: true, squash: true, rebase: true },
   viewer: "agent-user",
 });
+
+const makeGoalWatchReplay = Effect.fnUntraced(function* (input: {
+  readonly name: string;
+  readonly cwd: string;
+  readonly objective: string;
+  readonly messageId: MessageId;
+  readonly text: string;
+  readonly end: "yield" | "Stop" | "refusal";
+}) {
+  const { name, cwd, objective, messageId, text, end } = input;
+  const nativeThreadId = "native-goal";
+  const goal = {
+    threadId: nativeThreadId,
+    objective,
+    status: "active",
+    tokenBudget: null,
+    tokensUsed: 10,
+    timeUsedSeconds: 3,
+    createdAt: 1782622440,
+    updatedAt: 1782622450,
+  };
+  const paused = { ...goal, status: "paused", tokensUsed: 12 };
+  const inbound = (
+    method: string,
+    params: object,
+    label = method,
+  ): Replay.CodexAppServerReplayEntry => ({
+    type: "emit_inbound",
+    label,
+    frame: { method, params: { threadId: nativeThreadId, ...params } },
+  });
+  const request = (id: number, method: string, params: object, result: object) =>
+    [
+      {
+        type: "expect_outbound",
+        label: method,
+        frame: { id, method, params: { threadId: nativeThreadId, ...params } },
+      },
+      { type: "emit_inbound", frame: { id, result } },
+    ] satisfies Array<Replay.CodexAppServerReplayEntry>;
+  const start = yield* buildCodexTurnStartParams({
+    nativeThreadId,
+    codexInput: [{ type: "text", text: objective }],
+    runtimePolicy: { cwd, runtimeMode: "full-access", interactionMode: "default" },
+    modelSelection,
+    hasT3Mcp: true,
+  });
+  const preamble = Codex.codexReplayPreamble({
+    nativeThreadId,
+    nativeTurnId: "first",
+    prompt: objective,
+    cwd,
+  });
+  const delivery = [
+    ...request(
+      4,
+      "turn/steer",
+      {
+        expectedTurnId: "next",
+        clientUserMessageId: messageId,
+        input: [{ type: "text", text }],
+      },
+      { turnId: "next" },
+    ),
+    inbound("item/completed", {
+      turnId: "next",
+      item: {
+        type: "userMessage",
+        id: "ci-result",
+        clientId: messageId,
+        content: [{ type: "text", text, text_elements: [] }],
+      },
+    }),
+  ];
+  const completed = inbound(
+    "turn/completed",
+    { turn: Codex.makeCodexReplayTurn({ id: "next", status: "completed" }) },
+    "finish",
+  );
+  const pauseId = end === "refusal" ? 4 : 5;
+  const transcript = Codex.withCodexSetup(
+    Codex.makeCodexReplayTranscript({
+      scenario: name,
+      entries: [
+        ...preamble.map((entry) =>
+          entry.type === "expect_outbound" && entry.label === "turn/start"
+            ? { ...entry, frame: { id: 3, method: "turn/start", params: start } }
+            : entry,
+        ),
+        inbound("thread/goal/updated", { turnId: "first", goal }),
+        inbound("turn/completed", {
+          turn: Codex.makeCodexReplayTurn({ id: "first", status: "completed" }),
+        }),
+        inbound("thread/goal/updated", { turnId: null, goal: { ...goal, tokensUsed: 11 } }),
+        inbound(
+          "turn/started",
+          { turn: Codex.makeCodexReplayTurn({ id: "next", status: "inProgress" }) },
+          "continue",
+        ),
+        ...(end === "refusal" ? [] : delivery),
+        ...(end === "yield" ? [completed] : []),
+        ...request(pauseId, "thread/goal/set", { status: "paused" }, { goal: paused }),
+        ...(end === "yield"
+          ? []
+          : [
+              ...request(pauseId + 1, "turn/interrupt", { turnId: "next" }, {}),
+              inbound("thread/goal/updated", { turnId: "next", goal: paused }),
+              inbound(
+                "turn/completed",
+                { turn: Codex.makeCodexReplayTurn({ id: "next", status: "interrupted" }) },
+                "finish",
+              ),
+            ]),
+      ],
+    }),
+  );
+  const resume = yield* Deferred.make<void>();
+  const finish = yield* Deferred.make<void>();
+  const replay = yield* Replay.makeReplayDriver(transcript, {
+    beforeEmitInbound: (entry) =>
+      entry.label === "continue"
+        ? Deferred.await(resume)
+        : entry.label === "finish"
+          ? Deferred.await(finish)
+          : Effect.void,
+  });
+  const admitting = yield* Deferred.make<void>();
+  const steering = yield* Deferred.make<void>();
+  // Hold the real continuation read until the worker starts steering. A steer can
+  // arrive after the first turn ends but before the next one is registered.
+  const runtime = ReplayHarness.layerWithRegistryAndServices(
+    { name, runtimePolicyOverride: { cwd } },
+    Codex.layer({
+      transcript,
+      driver: replay,
+      onSessionOpened(session) {
+        const steer = session.steerTurn;
+        vi.spyOn(session, "steerTurn").mockImplementation((input) =>
+          Deferred.succeed(steering, undefined).pipe(Effect.andThen(steer(input))),
+        );
+      },
+    }),
+    {
+      configureMcp: true,
+      runEffectWorker: false,
+      wrapProjectionStore: (store) => ({
+        ...store,
+        getTurnStartContext: (...args) =>
+          Effect.gen(function* () {
+            if ((yield* CurrentStartedTurnContinuation) !== undefined) {
+              yield* Deferred.succeed(admitting, undefined);
+              yield* Deferred.await(steering);
+              if (end === "refusal")
+                return yield* new ProjectionStore.ProjectionStoreReadError({ threadId: args[0] });
+            }
+            return yield* store.getTurnStartContext(...args);
+          }),
+      }),
+    },
+  );
+  const cursor = Ref.get(replay.state).pipe(
+    Effect.map((state) => {
+      assert.isNull(state.failure, state.failure?.message);
+      return state.cursor;
+    }),
+  );
+  return {
+    runtime,
+    cursor,
+    totalEntries: transcript.entries.length,
+    continueGoal: Deferred.succeed(resume, undefined).pipe(
+      Effect.andThen(Deferred.await(admitting)),
+    ),
+    finishWork: Deferred.succeed(finish, undefined),
+    release: Effect.forEach(
+      [resume, steering, finish],
+      (gate) => Deferred.succeed(gate, undefined),
+      { discard: true },
+    ),
+  };
+});
+
+it.effect.each(["yield", "Stop", "refusal"] as const)(
+  "handles a watched CI failure during Codex goal continuation (%s)",
+  (end) =>
+    Effect.gen(function* () {
+      const name = `goal-ci-failure-${end}`;
+      const cwd = yield* checkpointWorkspace(name);
+      const threadId = ThreadId.make(name);
+      const projectId = ProjectId.make(name);
+      const objective = "Repair failed checks and finish only after CI passes";
+      const at = DateTime.formatIso(yield* DateTime.now);
+      const detail = {
+        ...watchedPullRequestDetail({ projectId, number: 14, at }),
+        checks: [
+          { name: "Check", status: "failure", required: true, description: null, url: null },
+          { name: "Advisory", status: "pending", required: false, description: null, url: null },
+        ],
+        jonesCheckObservation: {
+          headSha: "abc1234def",
+          enumerationComplete: true,
+          workflowState: "pending",
+          requiredSetKnown: true,
+          requiredState: "failure",
+          requiredChecks: ["Check"],
+        },
+      } satisfies PullRequestDetail;
+      const report = evaluatePullRequestWatch(
+        {
+          headSha: null,
+          startedAt: at,
+          awaitingBaseline: "all",
+          checksPending: true,
+          failedChecks: [],
+          passed: false,
+          passedChecks: [],
+          conflicting: false,
+          remarksThrough: at,
+          remarkIds: [],
+          wakes: 0,
+        },
+        detail,
+        [],
+        Date.parse(at),
+      );
+      const { text } = pullRequestWatchMessage({ ...detail, headSha: report.next.headSha, report });
+      const messageId = MessageId.make("message:pr-watch:00000000-0000-4000-8000-000000000000");
+      const replay = yield* makeGoalWatchReplay({ name, cwd, objective, messageId, text, end });
+      yield* Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const projection = orchestrator.getThreadProjection(threadId);
+        const delivery = outbox
+          .listSteersByMessageIds(threadId, [messageId])
+          .pipe(Effect.map((rows) => rows.map((row) => row.status)));
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create"),
+          threadId,
+          projectId,
+          title: Codex.CODEX_TEST_THREAD_TITLE,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: cwd,
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("start"),
+          threadId,
+          messageId: MessageId.make("objective"),
+          text: objective,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "start_immediately" },
+        });
+        yield* worker.drain();
+        yield* replay.cursor;
+        // Arm after Codex has finished its first turn but before it starts the next one.
+        yield* sink.stream({ threadId }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "provider-thread.updated" && event.payload.goal?.tokensUsed === 11,
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        const [run] = (yield* projection).runs;
+        assert.isDefined(run);
+        assert.equal(run.status, "running");
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make("arm"),
+          threadId,
+          host: "github.com",
+          repository: detail.repository,
+          number: detail.number,
+          watching: true,
+          checksPending: true,
+          link: { url: detail.url, source: "agent" },
+        });
+        const armed = yield* projection;
+        assert.isTrue(armed.thread.pullRequests?.[0]?.watch?.checksPending);
+        assert.isFalse(armed.messages.some((message) => message.notification !== undefined));
+        const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const [provider] = armed.providerThreads;
+        assert.isDefined(provider);
+        assert.isNotNull(provider.providerSessionId);
+        const session = Option.getOrThrow(yield* sessions.get(provider.providerSessionId));
+        assert.isDefined(session.subscribeEvents);
+        const subscription = yield* Effect.acquireRelease(
+          session.subscribeEvents,
+          (events) => events.close,
+        );
+        // Match the exact watch message ID in the transcript, with distinct IDs on a duplicate wake.
+        let sequence = 0;
+        let observed: PullRequestDetail = detail;
+        const reactor = yield* PullRequestWatchReactor.make.pipe(
+          Effect.provideService(
+            SecureRandom.SecureRandom,
+            SecureRandom.make((size) => new Uint8Array(size).fill(sequence++)),
+          ),
+          Effect.provide(
+            Layer.mock(PullRequestService.PullRequestService)({
+              watchFingerprint: () => Effect.succeed(null),
+              detail: () => Effect.succeed(observed),
+              activity: () =>
+                Effect.succeed({
+                  comments: [],
+                  commentCount: 0,
+                  commentsTruncated: false,
+                  reviewThreads: [],
+                  commits: [],
+                }),
+            }),
+          ),
+        );
+        yield* reactor.sweep;
+        const recorded = yield* projection;
+        const notice = recorded.messages.find((message) => message.id === messageId);
+        assert.isDefined(notice);
+        assert.equal(notice.runId, run.id);
+        assert.equal(notice.notification?.outcome, "failed");
+        assert.nestedPropertyVal(notice.notification, "source.pullRequest.headSha", detail.headSha);
+        assert.include(notice.text, "Checks failed on abc1234");
+        assert.include(notice.text, "  - Check");
+        assert.equal(notice.text, text);
+        assert.deepEqual(yield* delivery, ["pending"]);
+        yield* replay.continueGoal;
+        yield* worker.drain();
+        const terminal = sink.stream({ threadId }).pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "run.updated" &&
+              event.payload.id === run.id &&
+              ["completed", "failed", "interrupted"].includes(event.payload.status),
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+        yield* replay.cursor;
+        if (end === "refusal") {
+          // A native successor can already exist when its admission read fails.
+          // Stop still targets that turn, while the original notice waits safely.
+          const fallback = yield* projection;
+          const queued = fallback.messages.find((message) => message.id === messageId);
+          assert.isDefined(queued);
+          assert.equal(fallback.runs.find((row) => row.id === queued.runId)?.status, "queued");
+          yield* replay.finishWork;
+          yield* terminal;
+          assert.equal(yield* replay.cursor, replay.totalEntries);
+          assert.equal(
+            (yield* projection).runs.find((row) => row.id === run.id)?.status,
+            "interrupted",
+          );
+          return;
+        }
+        assert.lengthOf((yield* projection).runs, 1, "CI must stay on the original goal run");
+        assert.deepEqual(yield* delivery, ["succeeded"]);
+        // A successful outbox row can also mean fallback. Require the provider to
+        // record this exact notice at the start of the successor prompt.
+        const consumed = yield* subscription.events.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "steer.updated" &&
+              event.status === "completed" &&
+              event.atPromptStart === true,
+          ),
+          Stream.runHead,
+          Effect.map(Option.getOrThrow),
+        );
+        assert.include(consumed, { messageId, runId: run.id });
+        yield* replay.finishWork;
+        if (end === "Stop") {
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("stop"),
+            threadId,
+            runId: run.id,
+            holdQueue: true,
+          });
+          yield* worker.drain();
+        }
+        yield* terminal;
+        yield* worker.drain();
+        yield* reactor.sweep;
+        const final = yield* projection;
+        assert.equal(yield* replay.cursor, replay.totalEntries);
+        const status = end === "Stop" ? "interrupted" : "completed";
+        assert.deepEqual(
+          final.runs.map((row) => [row.id, row.status]),
+          [[run.id, status]],
+        );
+        assert.deepEqual(
+          final.messages
+            .filter((message) => message.notification !== undefined)
+            .map((message) => message.id),
+          [messageId],
+        );
+        assert.deepEqual(
+          final.providerTurns.map((turn) => turn.status),
+          ["completed", status],
+        );
+        assert.equal(final.providerThreads[0]?.goal?.status, "paused");
+        assert.equal(final.providerThreads[0]?.goal?.objective, objective);
+        assert.equal(final.providerThreads[0]?.goal?.resumeOnWake === true, end === "yield");
+        if (end === "yield") {
+          // New evidence after the yield must be able to start work immediately.
+          observed = {
+            ...detail,
+            checks: detail.checks.map((check) => ({ ...check, status: "success" })),
+            jonesCheckObservation: {
+              ...detail.jonesCheckObservation,
+              workflowState: "complete",
+              requiredState: "success",
+            },
+          };
+          yield* reactor.sweep;
+          const resumed = yield* projection;
+          const passed = resumed.messages.filter(
+            (message) => message.notification?.outcome === "completed",
+          );
+          assert.lengthOf(passed, 1);
+          assert.lengthOf(resumed.runs, 2);
+          assert.equal(resumed.runs.find((row) => row.id === passed[0]?.runId)?.status, "starting");
+          assert.equal(resumed.providerThreads[0]?.goal?.objective, objective);
+        }
+      }).pipe(Effect.scoped, Effect.ensuring(replay.release), Effect.provide(replay.runtime));
+    }).pipe(Effect.scoped, Effect.provide(PlatformTestLayer)),
+);
 
 it.layer(TestLayer)("OrchestrationV2 runtime layer", (it) => {
   it.effect.each([

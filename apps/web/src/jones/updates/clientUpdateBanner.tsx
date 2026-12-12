@@ -9,6 +9,8 @@ import {
 } from "../../versionSkew";
 import type { ExactSourceTarget } from "./ExactSourceUpdateAction";
 import { ProductionExactSourceUpdateAction } from "./ProductionExactSourceUpdateAction";
+import { installPlanServices } from "../installStatus/services";
+import { runningLaptop } from "../installStatus/useInstallPlan";
 
 interface NoticeEnvironment {
   readonly environmentId: EnvironmentId;
@@ -24,8 +26,39 @@ export interface ClientUpdateBannerInput {
   readonly renderExactSourceAction?: (target: ExactSourceTarget) => ReactNode;
 }
 
+function readReplacementMatch(target: ExactSourceTarget) {
+  const binding = installPlanServices();
+  if (binding === undefined) return undefined;
+  const read = () => {
+    if (installPlanServices() !== binding) return undefined;
+    const snapshot = binding.store.get();
+    if (snapshot.native?.current !== null || snapshot.native.last !== null) return undefined;
+    return runningLaptop(snapshot, binding.services.now());
+  };
+  const laptop = read();
+  if (
+    laptop === undefined ||
+    laptop.environmentId === target.environmentId ||
+    laptop.target.sourceSha !== target.targetSource
+  )
+    return undefined;
+  return {
+    matchRunningGeneration: laptop.generation,
+    readTargetSource: () => {
+      const latest = read();
+      return latest?.environmentId === laptop.environmentId &&
+        latest.generation === laptop.generation
+        ? latest.target.sourceSha
+        : undefined;
+    },
+  };
+}
+
 const renderProductionAction = (target: ExactSourceTarget) => (
-  <ProductionExactSourceUpdateAction {...target} />
+  <ProductionExactSourceUpdateAction
+    {...target}
+    readReplacementMatch={() => readReplacementMatch(target)}
+  />
 );
 
 export function useClientUpdateBanners({

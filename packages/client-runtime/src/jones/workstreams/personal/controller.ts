@@ -212,7 +212,9 @@ interface Entry {
   fleetReplies: Map<string, FleetObservation>;
   routedAcknowledgments: Map<string, RoutedAcknowledgment>;
   stop?: () => void;
-  failed: boolean;
+  repairFailures: Map<string, PersonalWorkstream>;
+  subscriptionFailed: boolean;
+  readonly failed: boolean;
 }
 interface AssignmentLaneResult {
   readonly result: PersonalResult<void>;
@@ -318,13 +320,11 @@ export function createPersonalWorkstreamsController(options: {
   >();
   const lanes = new Map<string, Promise<AssignmentLaneResult>>();
   const repairInFlight = new Set<string>();
-  // A failed candidate is retried only after a connection/permission change.
-  const repairFailures = new Set<string>();
   let activeRepairs = 0;
   let actionId = 0;
   let disposed = false;
   const now = options.now ?? (() => DateTime.formatIso(DateTime.nowUnsafe()));
-  // @effect-diagnostics-next-line cryptoRandomUUID:off - Promise controller runs outside Effect; platforms can inject their UUID generator.
+  // oxlint-disable-next-line effecttsgo/crypto-random-uuid -- Promise controller runs outside Effect; platforms can inject their UUID generator.
   const uuid = options.randomUUID ?? (() => crypto.randomUUID());
   const current = (e: Entry) => !disposed && entries.get(e.connection.environmentId) === e;
   const writable = (e: Entry) =>
@@ -700,7 +700,7 @@ export function createPersonalWorkstreamsController(options: {
           pendingClosures.has(winner.id) ||
           (old && comparePersonalWorkstreams(old, candidate) >= 0) ||
           repairInFlight.has(key) ||
-          repairFailures.has(key)
+          e.repairFailures.has(winner.id)
         )
           continue;
         repairInFlight.add(key);
@@ -714,10 +714,11 @@ export function createPersonalWorkstreamsController(options: {
               throw new Error("Invalid canonical reply");
           })
           .catch(() => {
-            if (current(e) && !fleetMode()) {
-              e.failed = true;
-              repairFailures.add(key);
-            }
+            if (!current(e) || fleetMode()) return;
+            // Another client may have repaired this copy before the failure arrived.
+            const observed = e.snapshot?.workstreams.find((w) => w.id === candidate.id);
+            if (!observed || comparePersonalWorkstreams(observed, candidate) < 0)
+              e.repairFailures.set(candidate.id, candidate);
           })
           .finally(() => {
             repairInFlight.delete(key);
@@ -1512,13 +1513,15 @@ export function createPersonalWorkstreamsController(options: {
               ([, acknowledgment]) => acknowledgment.confirmedAt !== undefined,
             ),
           ),
-          failed: false,
+          repairFailures: new Map(),
+          subscriptionFailed: false,
+          get failed() {
+            return this.subscriptionFailed || this.repairFailures.size > 0;
+          },
           ...(old?.snapshot ? { snapshot: old.snapshot } : {}),
           ...(old?.fleetSnapshot ? { fleetSnapshot: old.fleetSnapshot } : {}),
         };
         entries.set(c.environmentId, e);
-        for (const key of repairFailures)
-          if (JSON.parse(key)[0] === c.environmentId) repairFailures.delete(key);
         if (c.capable && c.connected) {
           try {
             e.stop = options.transport.subscribe(
@@ -1533,6 +1536,13 @@ export function createPersonalWorkstreamsController(options: {
                 e.snapshot = snapshot;
                 e.sequence = snapshot.sequence;
                 e.confirmed = true;
+                if (e.repairFailures.size > 0) {
+                  for (const observed of snapshot.workstreams) {
+                    const failed = e.repairFailures.get(observed.id);
+                    if (failed && comparePersonalWorkstreams(observed, failed) >= 0)
+                      e.repairFailures.delete(observed.id);
+                  }
+                }
                 reconcileRoutedAcknowledgments(e);
                 observeFleet(e, snapshot);
                 for (const [key, { reply }] of e.fleetReplies)
@@ -1546,13 +1556,13 @@ export function createPersonalWorkstreamsController(options: {
               },
               () => {
                 if (current(e)) {
-                  e.failed = true;
+                  e.subscriptionFailed = true;
                   publish();
                 }
               },
             );
           } catch {
-            e.failed = true;
+            e.subscriptionFailed = true;
           }
         }
       }

@@ -436,7 +436,7 @@ interface LegacyGuardRejectionDeleteIdentity {
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
   readonly runId: RunId;
-  readonly legacyBootstrap: typeof OrchestrationV2LegacyBootstrapPolicy.Type;
+  readonly legacyBootstrap: OrchestrationV2LegacyBootstrapPolicy;
 }
 export type LegacyGuardRejectionDeleteCommand = LegacyGuardRejectionDeleteIdentity &
   (
@@ -461,7 +461,7 @@ export type RecordedServerCommand =
       readonly [pullRequestSettlement]?: PullRequestSettlement;
     })
   | (Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }> & {
-      readonly legacyBootstrap?: typeof OrchestrationV2LegacyBootstrapPolicy.Type;
+      readonly legacyBootstrap?: OrchestrationV2LegacyBootstrapPolicy;
       readonly workspaceRunSetupScript?: boolean;
     })
   | (Extract<OrchestrationV2ServerCommand, { readonly type: "prepared-run.progress" }> & {

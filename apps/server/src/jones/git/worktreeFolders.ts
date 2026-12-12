@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- A synchronous digest keeps folder naming a pure function of its inputs.
+// oxlint-disable effecttsgo/node-builtin-import -- A synchronous digest keeps folder naming a pure function of its inputs.
 import * as NodeCrypto from "node:crypto";
 import type * as Path from "effect/Path";
 

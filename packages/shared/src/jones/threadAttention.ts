@@ -17,7 +17,10 @@ import type {
 } from "@t3tools/contracts/jones/threadAttention";
 import type { Msg } from "gt-i18n";
 import * as DateTime from "effect/DateTime";
-import { backgroundWorkHoldsCompletion as upstreamBackgroundWorkHoldsCompletion } from "../orchestrationV2PendingBackgroundWork.ts";
+import {
+  backgroundWorkHoldsCompletion as upstreamBackgroundWorkHoldsCompletion,
+  backgroundWorkNeedsUserAction,
+} from "../orchestrationV2PendingBackgroundWork.ts";
 
 // Jones monitors have always kept their thread visibly waiting. Preserve that
 // attention policy alongside upstream's explicit awaited-task handling.
@@ -174,7 +177,11 @@ export function shellAttentionInput(
       thread.pendingRuntimeRequest !== null &&
       thread.pendingRuntimeRequest.kind !== "user_input" &&
       thread.pendingRuntimeRequest.kind !== "auth_refresh",
-    hasPendingUserInput: thread.pendingRuntimeRequest?.kind === "user_input",
+    // Async questions count too, so a thread with any open question leaves Working. So does a
+    // wait on work only the user can finish; that has no card, and its own end wakes the agent.
+    hasPendingUserInput:
+      thread.pendingRuntimeRequest?.kind === "user_input" ||
+      backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []),
     pendingSubagentRequest,
     interactionMode: thread.interactionMode,
     hasActionableProposedPlan: thread.hasActionableProposedPlan,
@@ -269,20 +276,35 @@ const isChildRunLive = (thread: Pick<OrchestrationV2ThreadShell, "activityRunSta
       thread.status === "running" ||
       thread.status === "waiting";
 
+const requestOf = (thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null => {
+  const kind = thread.pendingRuntimeRequest?.kind;
+  if (kind === undefined || kind === "auth_refresh") return null;
+  return kind === "user_input" ? "user_input" : "approval";
+};
+
+// A wait only the user can end has no card and outlives the child's run; its end wakes the child.
+const waitsOnUser = (thread: OrchestrationV2ThreadShell) =>
+  backgroundWorkNeedsUserAction(thread.pendingBackgroundTasks ?? []);
+
 /** Provider-native
     subagents ask on their parent, so they are skipped. */
 export function subagentRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
-  const kind = thread.pendingRuntimeRequest?.kind;
   if (
-    kind === undefined ||
-    kind === "auth_refresh" ||
     (thread.lineage.relationshipToParent !== "subagent" && thread.delegatedFrom === undefined) ||
-    isProviderNativeSubagentThread(thread) ||
-    !isChildRunLive(thread)
+    isProviderNativeSubagentThread(thread)
   ) {
     return null;
   }
-  return kind === "user_input" ? "user_input" : "approval";
+  return (
+    (isChildRunLive(thread) ? requestOf(thread) : null) ??
+    (waitsOnUser(thread) ? "user_input" : null)
+  );
+}
+
+/** A side chat asks its user directly, so questions roll up to the parent as well as approvals. */
+export function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
+  if (thread.lineage.sideChat !== true) return null;
+  return requestOf(thread) ?? (waitsOnUser(thread) ? "user_input" : null);
 }
 
 /**
@@ -344,11 +366,10 @@ export function pendingSubagentRequestsByThread(
   };
   for (const child of threads) {
     if (child.lineage.sideChat === true) {
-      const kind = child.pendingRuntimeRequest?.kind;
       const parentId = child.lineage.parentThreadId;
-      if (parentId !== null && kind !== undefined && kind !== "auth_refresh") {
-        const request = kind === "user_input" ? "user_input" : "approval";
-        if (requests.get(parentId) !== "approval") requests.set(parentId, request);
+      const request = sideChatRequest(child);
+      if (parentId !== null && request !== null && requests.get(parentId) !== "approval") {
+        requests.set(parentId, request);
       }
       continue;
     }
@@ -391,25 +412,17 @@ export function pendingSubagentGuestAttentionByThread(
   return ancestors;
 }
 
-/** A user-only card keeps its mark through roll-ups; clients see it as user_input. */
+/** A user-only card or wait keeps its mark through roll-ups; clients see it as user_input. */
 export type RolledUpRequest = PendingSubagentRequest | "user_only_input";
 
 const rolledUpRequest = (
   thread: OrchestrationV2ThreadShell,
   request: PendingSubagentRequest | null,
 ): RolledUpRequest | null =>
-  request === "user_input" && thread.pendingRuntimeRequest?.userOnly === true
+  request === "user_input" &&
+  (thread.pendingRuntimeRequest?.userOnly === true || waitsOnUser(thread))
     ? "user_only_input"
     : request;
-
-/** A side chat asks its user directly, so questions roll up to the parent as well as approvals. */
-function sideChatRequest(thread: OrchestrationV2ThreadShell): PendingSubagentRequest | null {
-  const kind = thread.pendingRuntimeRequest?.kind;
-  if (kind === undefined || kind === "auth_refresh" || thread.lineage.sideChat !== true) {
-    return null;
-  }
-  return kind === "user_input" ? "user_input" : "approval";
-}
 
 /**
  * The threads to flag for a subagent's live approval, up its

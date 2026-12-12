@@ -76,6 +76,7 @@ export const ProviderUsageLimitsHandlersLive = McpToolAccess.toLayer(ProviderUsa
       const target = yield* decodeCreditTarget(params).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new OrchestratorMcpFailure({
               code: "invalid_request",
               message:

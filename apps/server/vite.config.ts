@@ -6,7 +6,7 @@ import {
 } from "../../scripts/jones/serverParallelism/buildIdentity.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import "vite-plus/test/config";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- tsdown needs the asset path when it reads this config.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- tsdown needs the asset path when it reads this config.
 import * as NodePath from "node:path";
 import { defineConfig, mergeConfig } from "vite-plus";
 
@@ -136,10 +136,17 @@ export default mergeConfig(
             ? cliAssetDir
             : serverBundlePackProfile.outDir,
       sourcemap: !packExecutable,
+      // V8 keeps every loaded module's source resident.
+      minify: true,
       clean: serverBundlePackProfile.clean,
-      // The SEA main can only resolve built-ins; bin.ts serves the CLI's chunks from SEA assets.
-      // The compute worker is its own SEA asset, so it stays one file without chunks.
-      ...(packBootstrap || packCompute ? { outputOptions: { codeSplitting: false } } : {}),
+      outputOptions: {
+        // One non-ASCII character makes V8 store a chunk's whole source as UTF-16.
+        charset: "ascii",
+        keepNames: true,
+        // The SEA main can only resolve built-ins; bin.ts serves the CLI's chunks from SEA assets.
+        // The compute worker is its own SEA asset, so it stays one file without chunks.
+        ...(packBootstrap || packCompute ? { codeSplitting: false } : {}),
+      },
       ...(packMode === "1"
         ? {
             exe: {

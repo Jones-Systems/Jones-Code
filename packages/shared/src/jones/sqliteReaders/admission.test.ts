@@ -1,10 +1,11 @@
-import { assert, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
 import type { Connection } from "effect/sql/SqlConnection";
+import * as Statement from "effect/sql/Statement";
 import { makeCheckpointReaderAdmission, makeReaderPool, type ReaderSlot } from "./admission.ts";
 import type { SqliteReaderPoolOptions } from "../sqliteReaderContracts.ts";
 import { findSqliteReaderAdmissionFailure } from "./admissionFailure.ts";
@@ -140,12 +141,70 @@ it.effect("bounds checkpoint waiting by the original queue deadline", () =>
       [slot(), slot()],
       bridge,
     );
+    let attempts = 0;
+    bridge.onSnapshot(() => {
+      attempts++;
+      throw new Error("unavailable diagnostic");
+    });
     const error = yield* Effect.scoped(acquire(pool, "background")).pipe(Effect.flip);
     assert.include(String(error.reason.cause), "checkpoint-held");
     assert.equal(findSqliteReaderAdmissionFailure(error)?.reason, "checkpoint-held");
+    assert.equal(attempts, 1);
     yield* bridge.update({ generation: 1, state: "open" });
     assert.equal((yield* Effect.scoped(acquire(pool, "background"))).slotId, 1);
-  }).pipe(Effect.scoped),
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(Statement.SpanPropagationEnabled, true),
+    Effect.withSpan("checkpoint failure"),
+  ),
+);
+
+it.effect("records only bounded pool state on the expiring reader's span", () =>
+  Effect.gen(function* () {
+    const bridge = makeCheckpointReaderAdmission();
+    const pool = yield* makeReaderPool(
+      { ...options(2), backgroundQueueTimeoutMs: 10 },
+      [slot(), slot()],
+      bridge,
+    );
+    const span = yield* Effect.currentSpan;
+    yield* acquire(pool, "background");
+    assert.isFalse(span.attributes.has("db.reader.admission_timeout"));
+    const failure = yield* Effect.scoped(acquire(pool, "background")).pipe(Effect.flip);
+    assert.equal(findSqliteReaderAdmissionFailure(failure)?.reason, "queue-timeout");
+    expect(span.attributes.get("db.reader.admission_timeout")).toEqual({
+      reason: "queue-timeout",
+      priority: "background",
+      waitMs: expect.any(Number),
+      checkpointHeldMs: 0,
+      remainingInteractive: 0,
+      remainingBackground: 0,
+      checkpoint: { state: "open", generation: null, progress: null, ageMs: expect.any(Number) },
+      slots: [
+        {
+          id: 0,
+          generation: 1,
+          occupied: false,
+          available: true,
+          phase: "idle",
+          ageMs: expect.any(Number),
+        },
+        {
+          id: 1,
+          generation: 1,
+          occupied: true,
+          available: false,
+          phase: "leased",
+          ageMs: expect.any(Number),
+        },
+      ],
+    });
+    assert.equal((yield* Effect.scoped(acquire(pool, "interactive"))).slotId, 0);
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(Statement.SpanPropagationEnabled, true),
+    Effect.withSpan("reader queue"),
+  ),
 );
 
 it.effect("lets pinned work drain while pressure blocks new leases", () =>
@@ -381,8 +440,7 @@ it.effect.each(["undefined", "defect", "interruption"] as const)(
           if (++attempts !== 1) return slot().acquire;
           if (failure === "defect") return Effect.die("startup failed");
           if (failure === "interruption") return Effect.interrupt;
-          // @effect-diagnostics-next-line effectSucceedWithVoid:off -- An unavailable reader returns undefined; Effect.void is not assignable to the slot's Connection | undefined result.
-          return Effect.succeed(undefined);
+          return Effect.undefined;
         }),
         settled: Effect.sync(() => {
           drains++;

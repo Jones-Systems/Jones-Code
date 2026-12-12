@@ -19,7 +19,62 @@ import * as Restore from "../settlementRestore/SettlementRestore.ts";
 import * as StartAdmission from "../provider/StartAdmission.ts";
 import * as Adapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Boundary from "./NativeBoundary.ts";
-import { fixture, threadId, selection } from "./ManagedConsumer.testkit.ts";
+import * as Git from "../../vcs/GitVcsDriver.ts";
+import * as TargetNode from "../ordinaryCheckout/CheckoutTargetNode.ts";
+import { fixture as managedFixture, threadId, selection } from "./ManagedConsumer.testkit.ts";
+
+const layoutQueries = [
+  ["--is-inside-work-tree"],
+  ["--show-toplevel"],
+  ["--path-format=absolute", "--git-common-dir"],
+  ["--absolute-git-dir"],
+] as const;
+const layoutArgs = ["rev-parse", ...layoutQueries.flat()];
+
+// Each CheckoutTargetNode.git observation starts with four layout queries. Batch them
+// in a fresh Git process, leaving branch, worktree registration and HEAD reads separate.
+const fixture = Effect.map(managedFixture, (f) => {
+  // Native loading and baseline work can overlap. Only the next expected query on
+  // the same fiber and checkout can consume a line from this observation.
+  const pending = new WeakMap<
+    Fiber.Fiber<unknown, unknown>,
+    { cwd: string; next: number; result: Git.ExecuteGitResult; lines: string[] }
+  >();
+  const git = Git.GitVcsDriver.of({
+    ...f.git,
+    execute: (input) =>
+      Effect.gen(function* () {
+        const fiber = yield* Effect.fiber;
+        let batch = pending.get(fiber);
+        pending.delete(fiber);
+        if (input.operation !== "CheckoutTarget.observe" || input.args[0] !== "rev-parse")
+          return yield* f.git.execute(input);
+        const query = layoutQueries.findIndex(
+          (args) =>
+            args.length + 1 === input.args.length &&
+            args.every((arg, i) => arg === input.args[i + 1]),
+        );
+        if (query === 0) {
+          const result = yield* f.git.execute({ ...input, args: layoutArgs });
+          if (result.exitCode !== 0 || result.stdoutTruncated || result.stderrTruncated)
+            return result;
+          const lines = result.stdout.replace(/\n$/, "").split("\n");
+          // An embedded newline in a path makes the combined response ambiguous.
+          if (lines.length !== layoutQueries.length) return yield* f.git.execute(input);
+          batch = { cwd: input.cwd, next: 0, result, lines };
+        }
+        if (batch?.cwd !== input.cwd || batch.next !== query) return yield* f.git.execute(input);
+        if (query + 1 < layoutQueries.length) pending.set(fiber, { ...batch, next: query + 1 });
+        return { ...batch.result, stdout: `${batch.lines[query]}\n` };
+      }),
+  });
+  // Build the production observer first so this fixture's layer graph reuses it.
+  const observer = TargetNode.layer.pipe(
+    Layer.provide(Layer.succeed(Git.GitVcsDriver, git)),
+    Layer.provide(NodeServices.layer),
+  );
+  return { ...f, layer: f.layer.pipe(Layer.provide(observer)) };
+});
 
 const decodeOriginalInput = Schema.decodeEffect(
   Schema.fromJsonString(

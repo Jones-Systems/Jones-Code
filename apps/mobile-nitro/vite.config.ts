@@ -1,6 +1,9 @@
+import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
+
+guardLaptopTests("vite");
 
 export default defineConfig({
   run: {

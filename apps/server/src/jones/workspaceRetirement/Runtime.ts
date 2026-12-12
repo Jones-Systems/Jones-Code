@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Read-only target observations; all effects flow through the common executor.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only target observations; all effects flow through the common executor.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as EffectPath from "effect/Path";
@@ -149,7 +149,12 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
       script_state: string;
       script_started_at: string | null;
       settled_at: string;
-    }>`SELECT i.script_state,i.script_started_at,i.settled_at FROM jones_workspace_retirement_intents i WHERE i.worktree=${request.worktree} AND i.rowid IN (SELECT MAX(rowid) FROM jones_workspace_retirement_intents WHERE worktree=${request.worktree} GROUP BY thread_id) AND i.script_state!='completed'`;
+    }>`
+      SELECT script_state,script_started_at,settled_at FROM jones_workspace_retirement_intents
+      WHERE rowid IN (
+        SELECT MAX(rowid) FROM jones_workspace_retirement_intents
+        WHERE worktree IN (${request.worktree},${bound.path}) GROUP BY thread_id
+      ) AND script_state!='completed'`;
     if (pending.length) {
       const timedOut = pending.some(
         (i) =>
@@ -168,7 +173,12 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
     }
     const threads = yield* sql<{
       thread_id: string;
-    }>`SELECT thread_id FROM orchestration_v2_projection_threads WHERE json_extract(payload_json,'$.worktreePath')=${request.worktree} LIMIT 201`;
+      worktree_path: string;
+    }>`
+      SELECT thread_id,json_extract(payload_json,'$.worktreePath') AS worktree_path
+      FROM orchestration_v2_projection_threads
+      WHERE json_extract(payload_json,'$.worktreePath') IN (${request.worktree},${bound.path})
+      LIMIT 201`;
     if (threads.length > 200)
       return yield* new RetirementError({
         target: request.worktree,
@@ -176,7 +186,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
       });
     for (const row of threads) {
       const thread = yield* projections.getThread(ThreadId.make(row.thread_id));
-      if (thread.worktreePath !== request.worktree)
+      if (thread.worktreePath !== row.worktree_path)
         return yield* new RetirementError({ target: request.worktree, reason: "binding_changed" });
       const checkpoints = yield* projections.getCheckpointContext(thread.id);
       const last = [...checkpoints.runs].sort((a, b) => b.ordinal - a.ordinal)[0];
@@ -194,6 +204,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
         row.thread_id,
         request.worktree,
         DateTime.formatIso(thread.settledAt),
+        bound.path,
       );
       if (intent === null) {
         const legacy = legacySettlementAdmission({
@@ -222,10 +233,7 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
   // canonical binding path; both name this checkout.
   const spellings = [...new Set([request.worktree, bound.path])];
   const within = (path: string) => spellings.some((spelling) => inside(path, spelling));
-  // The interrupted-retirement reconcile runs before the first observation, so `outputs` is still empty.
-  let outputsObserved = false;
   const observe = Effect.gen(function* () {
-    outputsObserved = true;
     const claims = [
       ...new Map(
         (yield* Effect.forEach(spellings, (spelling) => store.claims(spelling)))
@@ -386,7 +394,11 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
     });
     const nativeGuard = yield* sql<{
       worktree_path: string;
-    }>`SELECT worktree_path FROM native_creation_intents WHERE worktree_path=${request.worktree} UNION SELECT worktree_path FROM jones_native_workspace_admissions WHERE worktree_path=${request.worktree}`;
+    }>`
+      SELECT worktree_path FROM native_creation_intents
+      WHERE worktree_path IN (${request.worktree},${bound.path})
+      UNION SELECT worktree_path FROM jones_native_workspace_admissions
+      WHERE worktree_path IN (${request.worktree},${bound.path})`;
     return {
       worktree: request.worktree,
       expected: bound,
@@ -539,10 +551,10 @@ export const evaluate = Effect.fn("WorkspaceRetirement.evaluate")(function* (
           }
         : {}),
       ...(preserve ? { preserve } : {}),
-      finalizeOutputs: (receipt) => {
-        // The interrupted reconcile settles before any observation, so read the registry as the
-        // absent-checkout finish does.
-        if (!outputsObserved) return forgetWorktreeOutputs(registry, [...spellings], receipt);
+      finalizeOutputs: (receipt, source) => {
+        // Owner confirmation may have observed outputs before the interrupted receipt was found.
+        if (source === "reconciliation")
+          return forgetWorktreeOutputs(registry, [request.worktree], receipt);
         const internal = outputs.filter(
           (r) => within(r.path) && r.state === "active" && r.class !== "evidence",
         );

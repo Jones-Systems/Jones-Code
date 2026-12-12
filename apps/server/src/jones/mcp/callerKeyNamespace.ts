@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The forwarded wire ID is deterministic and shared with local launch receipt guards.
+// oxlint-disable effecttsgo/node-builtin-import -- The forwarded wire ID is deterministic and shared with local launch receipt guards.
 import * as NodeCrypto from "node:crypto";
 import type { McpInvocationScope } from "../../mcp/McpInvocationContext.ts";
 

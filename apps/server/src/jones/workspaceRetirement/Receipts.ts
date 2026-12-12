@@ -152,6 +152,7 @@ export class Receipts extends Context.Service<
       thread: string,
       worktree: string,
       settledAt: string,
+      alternateWorktree?: string,
     ) => Effect.Effect<SettlementIntent | null, RetirementError>;
     readonly startScript: (
       event: string,
@@ -300,9 +301,13 @@ const make = Effect.gen(function* () {
       thread,
       worktree,
       settledAt,
+      alternateWorktree?: string,
     ) {
-      const rows =
-        yield* sql<SettlementIntent>`SELECT * FROM jones_workspace_retirement_intents WHERE thread_id=${thread} AND worktree=${worktree} AND settled_at=${settledAt} ORDER BY rowid DESC LIMIT 1`;
+      const rows = yield* sql<SettlementIntent>`
+        SELECT * FROM jones_workspace_retirement_intents
+        WHERE thread_id=${thread} AND worktree IN (${worktree},${alternateWorktree ?? worktree})
+          AND settled_at=${settledAt}
+        ORDER BY rowid DESC LIMIT 1`;
       return rows[0] ?? null;
     }, mapError("workspace")),
     recoveryBatch: Effect.fn("WorkspaceRetirement.recoveryBatch")(function* (after) {

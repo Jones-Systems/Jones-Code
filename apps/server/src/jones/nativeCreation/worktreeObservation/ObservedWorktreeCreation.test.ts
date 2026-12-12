@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- these tests compare the driver's physical device/inode claim with lstat.
+// oxlint-disable effecttsgo/node-builtin-import -- these tests compare the driver's physical device/inode claim with lstat.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 

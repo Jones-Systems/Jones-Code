@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Owned scratch for native staging. Extracted Darwin payloads contain `*.asar` files, and
 // Electron's patched `fs` treats those as directories, so recursive removal must use the
 // raw filesystem that qualified staging already uses for copying and hashing.

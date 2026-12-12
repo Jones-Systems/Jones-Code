@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Exact native Git recreation and its disposable conformance fixture own and await each subprocess.
+// oxlint-disable effecttsgo/node-builtin-import -- Exact native Git recreation and its disposable conformance fixture own and await each subprocess.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
@@ -13,6 +13,7 @@ export type HoldReason =
   | "source_unavailable"
   | "unknown"
   | "native_recreation_unsupported";
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class RecreationHold extends Error {
   readonly _tag = "RecreationHold";
   readonly reason: HoldReason;
@@ -261,8 +262,10 @@ async function probeMissingRemoval() {
   } finally {
     const current = await NodeFSP.lstat(root);
     if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino)
+      // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
       throw new Error(`Conformance scratch identity changed: ${root}`);
     await NodeFSP.rm(root, { recursive: true, force: true });
+    // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
     if (await exists(root)) throw new Error(`Conformance scratch cleanup unavailable: ${root}`);
   }
 }
@@ -712,12 +715,15 @@ export async function recreate(input: RecreationInput): Promise<RecreationResult
         const original = await lock.stat(),
           current = await NodeFSP.lstat(lockPath);
         if (current.dev !== original.dev || current.ino !== original.ino || !current.isFile())
+          // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
           throw new Error("Recreation branch lock owner changed");
         await NodeFSP.unlink(lockPath);
       } catch (cleanup) {
+        // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
         throw new AggregateError(
           failure === undefined ? [cleanup] : [failure, cleanup],
           "Recreation branch lock cleanup failed",
+          { cause: cleanup },
         );
       } finally {
         await lock.close();

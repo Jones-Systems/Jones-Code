@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 // The picker model list is virtualized and needs the app's layout styles.
 import "~/index.css";
 import "~/components/ChatView";
@@ -409,20 +410,13 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
     text: "Rich context must survive the dropped reply.",
   };
   const editor = page.getByTestId("composer-editor");
+  const fillEmptyEditor = async (text: string) => {
+    await editor.click();
+    expect(editor.element().textContent).toBe("");
+    await editor.fill(text);
+  };
   const recoveryRow = page.getByRole("button", { name: /Auto launch pending/ });
   const retry = page.getByRole("button", { name: "Retry sending this message" });
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${bound.id}`] }),
-  );
-  await router.load();
-  await using screen = await render(<AppRoot router={router} />, { router: false });
-  await expect.element(page.getByText("Answer 0 for account-routing-reload-bound.")).toBeVisible();
-  await vi.waitFor(() =>
-    expect(
-      appAtomRegistry.get(serverEnvironment.configValueAtom(ENVIRONMENT_ID))?.environment
-        .capabilities.accountAutoRouting,
-    ).toBe(true),
-  );
   await act(() => {
     initialDrafts.setLogicalProjectDraftThreadId(
       "account-routing-reload",
@@ -442,9 +436,16 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       { accountRouting: AUTO_ACCOUNT_ROUTING, explicit: true },
     );
   });
-  await act(() => router.navigate({ to: "/draft/$draftId", params: { draftId } }));
-  await editor.click();
-  await userEvent.type(editor, prompt);
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+  await expect
+    .element(page.getByRole("button", { name: /Thread account-routing-reload-bound/ }))
+    .toBeVisible();
+  await vi.waitFor(() => expect(routingCapability()).toBe(true));
+  await expect.element(picker).toHaveAccessibleName(/Codex Auto.*GPT-5\.5/);
+  expect(router.state.location.pathname).toBe(`/draft/${draftId}`);
+  await fillEmptyEditor(prompt);
   if (isRefused || outcome === "storage failure") {
     await act(() => initialDrafts.setTerminalContexts(draftId, [terminalContext]));
   }
@@ -608,8 +609,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   });
   const nextPath = router.state.location.pathname;
   const nextDraftId = DraftId.make(nextPath.split("/").at(-1)!);
-  await editor.click();
-  await userEvent.type(editor, nextPrompt);
+  await fillEmptyEditor(nextPrompt);
   await act(() => first.loseAcknowledgement());
   expect(readThreadShell(threadRef)).toBeNull();
   await expect.element(recoveryRow).toBeVisible();
@@ -618,8 +618,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   await vi.waitFor(() => expect(router.state.location.pathname).toBe(`/draft/${draftId}`));
   await expect.element(retry).toBeVisible();
   if (hasNewerDraftText) {
-    await editor.click();
-    await userEvent.type(editor, newerPrompt);
+    await fillEmptyEditor(newerPrompt);
     await expect.element(editor).toHaveTextContent(newerPrompt);
   }
 
@@ -664,7 +663,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       );
     });
     const restoredImage = recoveredDraft()?.images[0];
-    expect(await restoredImage?.file.arrayBuffer()).toEqual(png.buffer);
+    expect(await restoredImage?.file.arrayBuffer()).toStrictEqual(png.buffer);
     expect(readThreadShell(threadRef)).toBeNull();
     if (ongoingImageQuota) {
       const editedPrompt = `${prompt} and keep this edit`;
@@ -678,7 +677,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
       await expect
         .element(page.getByRole("button", { name: "Preview auto-reload.png" }))
         .toBeEnabled();
-      expect(await recoveredDraft()?.images[0]?.file.arrayBuffer()).toEqual(png.buffer);
+      expect(await recoveredDraft()?.images[0]?.file.arrayBuffer()).toStrictEqual(png.buffer);
       expect(delivery.requests).toHaveLength(2);
     } else if (hasNewerDraftText) {
       expect(useComposerDraftStore.getState().getComposerDraft(draftId)?.prompt).toBe(newerPrompt);

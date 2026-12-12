@@ -87,6 +87,48 @@ export function requestOutcomeReasonText(item: Item) {
   return isCode ? reason.replaceAll("_", " ") : reason;
 }
 
+const notificationReasonLabels: Readonly<Record<string, string>> = {
+  creation_rejected: msg("Creation rejected"),
+  abandoned_claim_no_thread: msg("Launch ended before thread creation"),
+  claim_live: msg("Launch still in progress"),
+  read_deferred: msg("Could not read creation records"),
+  evidence_incomplete: msg("Outcome unconfirmed · do not resend"),
+  unkeyed: msg("Outcome unconfirmed · do not resend"),
+  contradictory_evidence: msg("Conflicting creation records"),
+  receipt_unavailable: msg("Creation receipt unavailable"),
+  receipt_read_incomplete: msg("Could not finish reading creation receipt"),
+  dispatch_outcome_unknown: msg("Outcome unconfirmed · do not resend"),
+  interrupted: msg("Launch interrupted"),
+};
+
+// A creation receipt confirms the thread exists. It says nothing about delivery of its first message.
+export function notificationResultDetail(item: Item, resolve: MessageResolver = m): string | null {
+  if (item.outcome === "created") {
+    if (item.availability === "available") {
+      const firstMessage = item.launchResult?.stages.initialMessage;
+      if (firstMessage === "refused") return resolve(msg("The first message was refused"));
+      if (firstMessage === "unconfirmed")
+        return resolve(msg("First message unconfirmed · do not resend"));
+      return null;
+    }
+    if (item.availability === "deleted") return resolve(msg("Thread was deleted after creation"));
+    return resolve(msg("Availability could not be confirmed"));
+  }
+  const raw = item.reason?.trim() || item.launchResult?.reasonCode?.trim() || null;
+  if (!raw) {
+    return item.outcome === "unknown" ? resolve(msg("Outcome unconfirmed · do not resend")) : null;
+  }
+  const mapped = Object.hasOwn(notificationReasonLabels, raw)
+    ? notificationReasonLabels[raw]
+    : undefined;
+  if (mapped !== undefined) return resolve(mapped);
+  if (!raw.includes(" ") && raw.includes("_")) {
+    const spaced = raw.replaceAll("_", " ");
+    return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+  }
+  return raw;
+}
+
 const contradictionExplanations: Readonly<Record<string, string>> = {
   invalid_receipt: msg("A creation receipt for this request is malformed or does not match it"),
   both_identities: msg("Both the current and the legacy creation records exist for this request"),

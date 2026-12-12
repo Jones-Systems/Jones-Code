@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Checkpoint admission observes WAL size synchronously with the writer WAL snapshot.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Checkpoint admission observes WAL size synchronously with the writer WAL snapshot.
 import * as NodeFS from "node:fs";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
@@ -732,6 +732,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
       if (options.role === "reader") {
+        // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- The finalizer retires every owned reader together; the configured pool size bounds the set.
         const results = await Promise.all([...ownedReaders.keys()].map(retire));
         if (readerRetirementUnproved || results.some((proved) => !proved)) {
           options.onUnprovedRetirement?.();
@@ -771,6 +772,7 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
       if (pending.length > 0)
         return Effect.withFiber((fiber) =>
           (Context.get(fiber.context, ReadOnly) ?? identity)(
+            // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- Awaits retirements that are already running; nothing new starts here.
             Effect.promise(() => Promise.all(pending)),
           ),
         ).pipe(Effect.andThen(acquire));
@@ -1181,7 +1183,7 @@ const makeJonesReader = Effect.fnUntraced(function* (
   const turnOff = (reader: typeof current, reason: string, permanent = true) =>
     Effect.suspend(() => {
       if (reader !== undefined) {
-        if (current !== reader) return Effect.sync(() => undefined);
+        if (current !== reader) return Effect.undefined;
         current = undefined;
         retirementProved = false;
         // Retire before terminating: a queued ready/reply cannot revive this connection.
@@ -1301,6 +1303,7 @@ const makeJonesReader = Effect.fnUntraced(function* (
 
 const CHECKPOINT_FRAMES = 1000;
 const CHECKPOINT_IDLE_MS = 100;
+const CHECKPOINT_NOTIFY_MS = 50;
 // If checkpoints fall behind constant writes, the writer checkpoints itself, delaying writes only.
 const WRITER_BACKSTOP_FRAMES = 10_000;
 
@@ -1375,7 +1378,6 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string, wri
     return undefined;
   }
   const worker = started.success;
-  worker.unref();
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   let stopped = false;
   const stop = (reason: string) => {
@@ -1389,6 +1391,8 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string, wri
   });
   worker.on("error", (cause) => stop(cause.message));
   worker.on("exit", (code) => stop(`exited with code ${code}`));
+  // Attaching the "message" listener starts and re-refs the worker port, so unref after listeners are registered.
+  worker.unref();
   yield* Effect.addFinalizer(() =>
     Effect.promise(() => {
       stopped = true;
@@ -1399,12 +1403,13 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string, wri
   return () => {
     if (stopped || scheduled) return;
     scheduled = true;
-    // One check per event-loop turn is enough, however many statements finished in it.
-    setImmediate(() => {
+    // Writes in the window share one check, which also runs after the last write.
+    // oxlint-disable-next-line effecttsgo/global-timers -- Called from the writer's reply callback, outside a fiber.
+    setTimeout(() => {
       scheduled = false;
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node workers do not accept a target origin.
       if (!stopped) worker.postMessage(0);
-    });
+    }, CHECKPOINT_NOTIFY_MS);
   };
 });
 
@@ -1602,6 +1607,16 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
   let checkpointed = 0;
   let unknown = false;
   let truncate: { id: number; acknowledged: boolean } | undefined;
+  let lastWriterSizeLimitExceeded: boolean | null = null;
+  readers.onSnapshot(() => ({
+    logFrames: unknown || stopped ? null : log,
+    checkpointedFrames: unknown || stopped ? null : checkpointed,
+    frameLimitReached: unknown || stopped ? null : log >= CHECKPOINT_BACKPRESSURE_FRAMES,
+    lastWriterSizeLimitExceeded,
+    checkPending: !stopped && inFlight !== undefined,
+    truncatePending: !stopped && truncate !== undefined,
+    truncateAcknowledged: !stopped && truncate?.acknowledged === true,
+  }));
   type Waiter = { resume: () => void; cancelled: boolean };
   const waiters: Array<Waiter> = [];
   let elected: Waiter | undefined;
@@ -1676,14 +1691,11 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
       checkpointed = nextCheckpointed;
       unknown = false;
       const limit = readSafeSqliteInteger(sizeLimit.get()?.journal_size_limit);
-      if (limit !== undefined && limit >= 0) {
-        try {
-          if (NodeFS.statSync(filename + "-wal").size > limit) blocked = true;
-        } catch (cause) {
-          if (!Predicate.hasProperty(cause, "code") || cause.code !== "ENOENT") throw cause;
-        }
-      }
+      lastWriterSizeLimitExceeded =
+        limit !== undefined && limit >= 0 ? walExceedsLimit(filename, limit) : null;
+      if (lastWriterSizeLimitExceeded) blocked = true;
     } catch {
+      lastWriterSizeLimitExceeded = null;
       unknown = true;
     }
   };
@@ -1880,6 +1892,18 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   let log = 0;
   let checkpointed = 0;
   let sizeLimit: number | undefined;
+  let lastWriterSizeLimitExceeded: boolean | null = null;
+  let sampled = false;
+  readers.onSnapshot(() => ({
+    logFrames: !sampled || uncertain || stopped ? null : log,
+    checkpointedFrames: !sampled || uncertain || stopped ? null : checkpointed,
+    frameLimitReached:
+      !sampled || uncertain || stopped ? null : log >= CHECKPOINT_BACKPRESSURE_FRAMES,
+    lastWriterSizeLimitExceeded,
+    checkPending: !stopped && inFlight !== undefined,
+    truncatePending: !stopped && truncate !== undefined,
+    truncateAcknowledged: !stopped && truncate !== undefined && acknowledged,
+  }));
   const listeners = new Set<() => void>();
   const publish = () => {
     readers.updateUnsafe({
@@ -1963,6 +1987,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     const nextLog = readSafeSqliteInteger(state?.log);
     const nextCheckpointed = readSafeSqliteInteger(state?.checkpointed);
     if (nextLog === undefined || nextCheckpointed === undefined) {
+      lastWriterSizeLimitExceeded = null;
       uncertain = true;
     } else {
       log = Math.max(0, nextLog);
@@ -1978,12 +2003,15 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
                 failed(cause, "Failed to observe checkpoint journal size", "execute"),
             })
           : false;
+      lastWriterSizeLimitExceeded = walLimit !== undefined && walLimit >= 0 ? oversized : null;
+      sampled = true;
       pressure = log >= CHECKPOINT_BACKPRESSURE_FRAMES || oversized;
       uncertain = false;
     }
   }).pipe(
     Effect.catchCause(() =>
       Effect.sync(() => {
+        lastWriterSizeLimitExceeded = null;
         uncertain = true;
       }),
     ),
@@ -2015,6 +2043,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         ) {
           log = Math.max(0, nextLog);
           checkpointed = Math.max(0, nextCheckpointed);
+          sampled = true;
           pressure = state.blocked;
           uncertain = false;
         }
@@ -2407,7 +2436,8 @@ const make = Effect.fn("makeWithDatabase")(function* (
     (options.readerWorker === true || options.readerPool !== undefined);
   const pool =
     readersEnabled && options.readerPool !== undefined
-      ? yield* Effect.gen(function* () {
+      ? // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- The reader pool is built only when enabled; the conditional keeps a single const binding.
+        yield* Effect.gen(function* () {
           const management = yield* Semaphore.make(1);
           const slots = [];
           for (let slotId = 0; slotId < options.readerPool!.size; slotId++) {
@@ -2658,6 +2688,17 @@ const make = Effect.fn("makeWithDatabase")(function* (
     ),
   );
 
+  const isNoTransactionError = (error: SqlError): boolean => {
+    const cause = error.reason.cause;
+    const message =
+      typeof cause === "string"
+        ? cause
+        : Predicate.hasProperty(cause, "message") && typeof cause.message === "string"
+          ? cause.message
+          : "";
+    return /no transaction is active/i.test(message);
+  };
+
   const client: Client.SqlClient = yield* Client.make({
     driver: "node:sqlite",
     acquirer: transactionAcquirer,
@@ -2669,15 +2710,11 @@ const make = Effect.fn("makeWithDatabase")(function* (
     rollback,
     // SQLite can leave the transaction open after a deferred constraint rejects COMMIT.
     onCommitFailure: (connection) =>
-      connection.executeUnprepared(rollback, [], undefined).pipe(
-        Effect.catchIf(
-          (error) =>
-            error.reason.cause instanceof Error &&
-            error.reason.cause.message === "cannot rollback - no transaction is active",
-          () => Effect.void,
-        ),
-        Effect.asVoid,
-      ),
+      Effect.catchIf(
+        connection.executeUnprepared(rollback, [], undefined),
+        isNoTransactionError,
+        () => Effect.void,
+      ).pipe(Effect.asVoid),
     spanAttributes: [
       ...(options.spanAttributes ? Object.entries(options.spanAttributes) : []),
       [ATTR_DB_SYSTEM_NAME, "sqlite"],

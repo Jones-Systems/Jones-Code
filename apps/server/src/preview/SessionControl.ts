@@ -1,4 +1,4 @@
-// @effect-diagnostics globalDate:off globalTimers:off - Native Promise queue deadlines share Playwright callback time and retain active work until settlement.
+// oxlint-disable effecttsgo/global-date, effecttsgo/global-timers -- Native Promise queue deadlines share Playwright callback time and retain active work until settlement.
 import { PreviewAutomationControlReason } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -17,6 +17,7 @@ export class BrowserControlInterrupted extends Schema.TaggedError<BrowserControl
   },
 ) {}
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class BrowserActionNotStarted extends Error {
   constructor() {
     super("The preview request deadline elapsed before its action started.");

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { syntheticReceiverAuth, syntheticReceiverLayers } from "./receiver.testkit.ts";
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, type LinkedRequestContext } from "@t3tools/contracts";

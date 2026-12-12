@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -59,6 +60,9 @@ import { makeCancellationStore } from "./CancellationStore.ts";
 import { makeJonesTablePresence } from "../../persistence/JonesTablePresence.ts";
 import { handlers } from "./handlers.ts";
 import { UserResponseRequestToolkit } from "./tools.ts";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocator = IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 const instanceId = ProviderInstanceId.make("codex");
 const sessionId = ProviderSessionId.make("owner-session");
@@ -133,7 +137,7 @@ const services = (attached: boolean) =>
     Service.layer.pipe(Layer.provide(Layer.merge(threadManagement, sessions(attached)))),
   );
 const recovery = Recovery.layer.pipe(
-  Layer.provide(Layer.mergeAll(runtime, stores, IdAllocator.layer, ServerSettings.layerTest())),
+  Layer.provide(Layer.mergeAll(runtime, stores, layerIdAllocator, ServerSettings.layerTest())),
 );
 const testLayer = Layer.merge(services(true), recovery);
 const testLayerWithTimeline = Layer.mergeAll(

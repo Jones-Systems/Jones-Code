@@ -1,5 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
-// @effect-diagnostics nodeBuiltinImport:off - Exercises the real inherited descriptor lifecycle in a subprocess.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises the real inherited descriptor lifecycle in a subprocess.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 
@@ -44,6 +44,7 @@ const runtimeEvidenceOver = (events: ReadonlyArray<Record<string, unknown>>) =>
           for (const stream of child.stdio) stream?.destroy();
         }),
     );
+    // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
     const result = yield* Effect.tryPromise(
       () =>
         new Promise<string>((resolve, reject) => {

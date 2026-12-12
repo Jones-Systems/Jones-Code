@@ -63,6 +63,13 @@ export interface ExactSourceTarget {
   /** A laptop target must still come from the same fresh, verified local connection. */
   readonly readTargetSource?: (() => string | undefined) | undefined;
   readonly matchRunningGeneration?: string | undefined;
+  /** Capture the notice's running Laptop only for replacement, never for follower or install steps. */
+  readonly readReplacementMatch?: () =>
+    | {
+        readonly matchRunningGeneration: string;
+        readonly readTargetSource: () => string | undefined;
+      }
+    | undefined;
   readonly allowReplace?: boolean | undefined;
   readonly allowInstall?: boolean | undefined;
   readonly subject?: "this app" | "this laptop" | undefined;
@@ -386,6 +393,7 @@ export function ExactSourceUpdateAction({
   alternative,
   readTargetSource,
   matchRunningGeneration,
+  readReplacementMatch,
   allowReplace = false,
   allowInstall = true,
   subject,
@@ -452,6 +460,7 @@ export function ExactSourceUpdateAction({
           alternative,
           readTargetSource,
           matchRunningGeneration,
+          ...(step.kind === "replace-exact" ? readReplacementMatch?.() : undefined),
           allowReplace,
           allowInstall,
           subject,

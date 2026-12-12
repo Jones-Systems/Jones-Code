@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pure scope-guard checks over private temporary paths; the live lab is opt-in.
+// oxlint-disable effecttsgo/node-builtin-import -- Pure scope-guard checks over private temporary paths; the live lab is opt-in.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import { expect, it } from "@effect/vitest";
 import { EnvironmentId, OrchestratorMcpFailure, ThreadId } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -69,6 +70,7 @@ it.effect(
       }),
       Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
       Layer.mock(PeerLinks.PeerLinks)({
+        disabled: undefined,
         enabled: Effect.succeed(true),
         get: () => Effect.succeedNone,
       }),
@@ -241,6 +243,7 @@ const forwardingServices = (options: {
     }),
     Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
     Layer.mock(PeerLinks.PeerLinks)({
+      disabled: undefined,
       enabled: Effect.succeed(true),
       get: () => Effect.succeedNone,
     }),
@@ -380,6 +383,7 @@ it.effect.each(["success", "refusal", "failed commit"] as const)(
         }),
         Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
         Layer.mock(PeerLinks.PeerLinks)({
+          disabled: undefined,
           enabled: Effect.succeed(true),
           get: () => Effect.succeedNone,
         }),
@@ -785,6 +789,7 @@ it.effect("S2: a forwarded send keeps one key across the caller's credentials", 
             }),
             Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
             Layer.mock(PeerLinks.PeerLinks)({
+              disabled: undefined,
               enabled: Effect.succeed(true),
               get: () => Effect.succeedNone,
             }),

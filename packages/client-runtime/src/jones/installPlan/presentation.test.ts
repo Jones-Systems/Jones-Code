@@ -1,4 +1,3 @@
-// @effect-diagnostics globalDate:off - Fixed timestamps and injected clocks exercise receipt, lease and review behavior.
 import { expect, it } from "vite-plus/test";
 import { EnvironmentId } from "@t3tools/contracts";
 import type {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off globalDate:off -- Synthetic Node process, pipe and clock fixtures exercise the actual ownership boundary.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Synthetic Node process, pipe and clock fixtures exercise the actual ownership boundary.
 import * as NodeChildProcess from "node:child_process";
 import type * as NodeStream from "node:stream";
 import * as NodeEvents from "node:events";

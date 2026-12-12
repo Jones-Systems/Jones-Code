@@ -1,5 +1,12 @@
-import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link, useLinkProps } from "@tanstack/react-router";
+import {
+  ArrowLeftIcon,
+  ArrowUpRightIcon,
+  ChevronRightIcon,
+  InboxIcon,
+  TriangleAlertIcon,
+} from "lucide-react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { randomUUID } from "../../lib/utils";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -18,7 +25,7 @@ import {
 } from "@t3tools/client-runtime/jones/remoteAdmission/controller";
 import { Button } from "../../components/ui/button";
 import { useClientSettings } from "../../hooks/useSettings";
-import { admissionPresentation } from "./presentation";
+import { admissionCategory, admissionPresentation } from "./presentation";
 import { namedClipboardTarget, useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import {
   hasRecoveryDetails,
@@ -41,6 +48,10 @@ import {
   RequestThreadTitle,
   RequestThreadStatus,
 } from "./RequestThreadStatus";
+import { MachineIcon } from "../remoteAgentLineage/MachineIcon";
+import { RequestStatusBadge } from "./RequestStatusBadge";
+import { requestTone } from "./requestTone";
+import { useRequestTarget } from "./requestTarget";
 
 const requestViews = [
   ["current", "Current", "currentHeldAdmissions"],
@@ -412,10 +423,24 @@ export function ReviewPage({
   useEffect(() => {
     if (hasSelection && backRef.current?.getClientRects().length) detailRef.current?.focus();
   }, [hasSelection]);
+  // The detail pane only earns its column when there is something to select or show. An empty
+  // or failed inbox keeps one full-width message instead of a contradictory "select" prompt.
+  const listedCount =
+    (page?.records.length ?? 0) +
+    (page?.access.length ?? 0) +
+    (state.view === "blocked" ? (page?.diagnostics?.length ?? 0) : 0);
+  const showDetail = hasSelection || (canDecide && listedCount > 0);
   return (
-    <section className="@container min-w-0 space-y-4" aria-label={`Requests on ${label}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
-        <h2 className="min-w-0 text-base font-semibold wrap-anywhere">{label}</h2>
+    <section className="@container min-w-0 space-y-3" aria-label={`Requests on ${label}`}>
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+        <h2 className="flex min-w-0 items-center gap-2 text-base font-semibold wrap-anywhere">
+          <MachineIcon
+            label={label}
+            aria-hidden="true"
+            className="size-4 shrink-0 text-muted-foreground"
+          />
+          <span className="min-w-0">{label}</span>
+        </h2>
         <div className="flex items-center gap-2">
           {capabilities?.canDecide &&
           !supportMissing &&
@@ -439,33 +464,58 @@ export function ReviewPage({
           </Button>
         </div>
       </div>
-      <nav ref={viewsRef} aria-label="Request views" className="flex flex-wrap items-center gap-1">
-        {requestViews.map(([view, title, count]) => (
-          <Button
-            key={view}
-            aria-pressed={state.view === view}
-            variant={state.view === view ? "secondary" : "ghost"}
-            size="sm"
-            disabled={busy}
-            onClick={() => changeView(view)}
-          >
-            {title}
-            {page && count && (
-              <span className="text-xs tabular-nums text-muted-foreground">
-                {page.counts[count]}
-                {view === "access" ? " active" : ""}
-              </span>
-            )}
-          </Button>
-        ))}
+      <nav
+        ref={viewsRef}
+        aria-label="Request views"
+        className="flex flex-wrap items-center gap-0.5 rounded-lg bg-muted/50 p-0.5"
+      >
+        {requestViews.map(([view, title, count]) => {
+          const active = state.view === view;
+          const value = page && count ? page.counts[count] : null;
+          // Held work that still needs an owner draws the eye; other counts stay quiet.
+          const needsOwner = (view === "current" || view === "blocked") && (value ?? 0) > 0;
+          return (
+            <Button
+              key={view}
+              aria-pressed={active}
+              variant={active ? "outline" : "ghost-muted"}
+              size="sm"
+              disabled={busy}
+              onClick={() => changeView(view)}
+            >
+              {title}
+              {value !== null && (
+                <span
+                  className={`rounded-sm px-1 text-xs tabular-nums ${
+                    needsOwner
+                      ? "bg-info/12 font-medium text-info-foreground dark:bg-info/20"
+                      : "text-muted-foreground"
+                  }`}
+                >
+                  {value}
+                  {view === "access" ? " active" : ""}
+                </span>
+              )}
+            </Button>
+          );
+        })}
       </nav>
       {supportMissing || state.error ? (
-        <p role="alert" className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-sm">
-          {supportMissing ? "Request review V2 is unsupported on this receiver." : state.error}
-        </p>
+        <div
+          role="alert"
+          className="flex min-w-0 items-start gap-2 rounded-lg border border-warning/30 bg-warning/8 px-3 py-2 text-sm dark:bg-warning/12"
+        >
+          <TriangleAlertIcon
+            aria-hidden="true"
+            className="mt-0.5 size-4 shrink-0 text-warning-foreground"
+          />
+          <p className="min-w-0 wrap-anywhere">
+            {supportMissing ? "Request review V2 is unsupported on this receiver." : state.error}
+          </p>
+        </div>
       ) : null}
       {bulkStatus ? (
-        <p role="status" className="rounded-lg border border-border bg-muted/30 px-3 py-2 text-xs">
+        <p role="status" className="rounded-lg border bg-muted/40 px-3 py-2 text-xs">
           {bulkStatus}
         </p>
       ) : null}
@@ -479,7 +529,9 @@ export function ReviewPage({
           {page.recordCount} completed {page.recordCount === 1 ? "request" : "requests"}
         </p>
       ) : null}
-      <div className="grid min-w-0 items-start gap-4 @min-[46rem]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <div
+        className={`grid min-w-0 items-start gap-4 ${showDetail ? "@min-[46rem]:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]" : ""}`}
+      >
         <div className={hasSelection ? "hidden min-w-0 @min-[46rem]:block" : "min-w-0"}>
           {selectedKeys.size > 1 ? (
             <div className="mb-2 flex items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-1.5 text-xs">
@@ -525,7 +577,7 @@ export function ReviewPage({
           ref={detailRef}
           tabIndex={-1}
           aria-label="Request details"
-          className={`min-w-0 flex-col rounded-lg border p-4 @min-[46rem]:sticky @min-[46rem]:top-4 @min-[46rem]:max-h-[calc(100dvh-5rem)] @min-[46rem]:overflow-y-auto ${hasSelection ? "flex" : "hidden @min-[46rem]:flex"}`}
+          className={`min-w-0 flex-col rounded-lg border bg-card p-4 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset @min-[46rem]:sticky @min-[46rem]:top-4 @min-[46rem]:max-h-[calc(100dvh-5rem)] @min-[46rem]:overflow-y-auto ${hasSelection ? "flex" : showDetail ? "hidden @min-[46rem]:flex" : "hidden"}`}
         >
           {hasSelection ? (
             <div ref={backRef} className="mb-4 @min-[46rem]:hidden">
@@ -539,6 +591,7 @@ export function ReviewPage({
                     ?.focus();
                 }}
               >
+                <ArrowLeftIcon aria-hidden="true" />
                 Back to requests
               </Button>
             </div>
@@ -611,41 +664,73 @@ export function ReviewPage({
                   </Button>
                 </div>
               ) : null}
-              <h3 className="min-w-0 text-sm font-medium wrap-anywhere">
-                <RequestThreadTitle
-                  environmentId={environmentId}
-                  threadId={item.threadId}
-                  fallback={itemView.title ?? "Incoming request"}
-                />
-              </h3>
-              <p className="mt-1 text-xs text-muted-foreground wrap-anywhere">
-                {itemView.source}
-                {itemView.project ? ` · ${itemView.project.label}` : ""}
-              </p>
-              <p className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground wrap-anywhere">
-                <span>{itemView.operation}</span>
-                <time dateTime={item.record.createdAt} className="shrink-0 tabular-nums">
-                  {formatRequestTime(item.record.createdAt, timestampFormat)}
-                </time>
-              </p>
-              <div className="my-4">
-                <RequestMarkdown>{itemView.message}</RequestMarkdown>
-              </div>
+              <header className="space-y-3 border-b pb-4">
+                <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-3 gap-y-2">
+                  <h3 className="min-w-0 flex-1 basis-48 text-base/6 font-semibold wrap-anywhere">
+                    <RequestThreadTitle
+                      environmentId={environmentId}
+                      threadId={item.threadId}
+                      fallback={itemView.title ?? "Incoming request"}
+                    />
+                  </h3>
+                  {item.record.status === "held" ? (
+                    <RequestStatusBadge tone={requestTone(item)}>
+                      {requestOutcomeLabel(item, m)}
+                    </RequestStatusBadge>
+                  ) : null}
+                </div>
+                <RequestFacts environmentId={environmentId} item={item} view={itemView}>
+                  <time dateTime={item.record.createdAt} className="tabular-nums">
+                    {formatRequestTime(item.record.createdAt, timestampFormat)}
+                  </time>
+                </RequestFacts>
+              </header>
+              <section aria-label={gt`Message`} className="mt-4 space-y-1.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 text-xs">
+                  <span className="font-medium">
+                    <T>Message</T>
+                  </span>
+                  <span className="text-muted-foreground">
+                    <T>Sender-provided · links and HTML are not active</T>
+                  </span>
+                </div>
+                <div className="rounded-md border bg-muted/30 px-3 py-2.5 text-sm">
+                  <RequestMarkdown className="max-h-96">{itemView.message}</RequestMarkdown>
+                </div>
+              </section>
               {item.record.status === "held" ? (
-                requestOutcomeReasonText(item) ? (
-                  <p className="mb-4 text-xs text-muted-foreground">
-                    <T>
-                      Reason: <Var>{requestOutcomeReasonText(item)}</Var>
-                    </T>
-                  </p>
+                requestOutcomeReasonText(item) ||
+                admissionCategory(item.record) === "Evaluator service failure" ? (
+                  <div className="mt-3 space-y-1 rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground wrap-anywhere">
+                    {requestOutcomeReasonText(item) ? (
+                      <p>
+                        <T>
+                          Reason: <Var>{requestOutcomeReasonText(item)}</Var>
+                        </T>
+                      </p>
+                    ) : null}
+                    {admissionCategory(item.record) === "Evaluator service failure" ? (
+                      <p>
+                        <T>
+                          Evaluation did not complete. This request is held; this is not a finding
+                          of unsafe content.
+                        </T>
+                      </p>
+                    ) : null}
+                  </div>
                 ) : null
               ) : (
-                <section className="mb-4 space-y-1 text-xs" aria-label={gt`Request outcome`}>
-                  <p>
+                <section
+                  className="mt-3 space-y-1 rounded-md bg-muted/50 px-3 py-2 text-xs wrap-anywhere"
+                  aria-label={gt`Request outcome`}
+                >
+                  <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="text-muted-foreground">
                       <T>Request outcome:</T>{" "}
                     </span>
-                    <span className="font-medium">{requestOutcomeLabel(item, m)}</span>
+                    <RequestStatusBadge tone={requestTone(item)}>
+                      {requestOutcomeLabel(item, m)}
+                    </RequestStatusBadge>
                   </p>
                   {requestOutcomeReasonText(item) ? (
                     <p className="text-muted-foreground">
@@ -662,7 +747,7 @@ export function ReviewPage({
                 label={gt`Target thread now`}
               />
               {item.blocked && !reviewBlocked ? (
-                <div className="mt-auto flex flex-wrap justify-between gap-2">
+                <div className="mt-4 flex flex-wrap justify-between gap-2 border-t pt-4">
                   <Button
                     size="sm"
                     variant="outline"
@@ -682,14 +767,16 @@ export function ReviewPage({
                   </Button>
                 </div>
               ) : item.record.status === "held" ? (
-                <ReviewControls
-                  key={bindingKey(item.record)}
-                  item={item}
-                  disabled={disabled}
-                  approveDisabled={approveDisabled}
-                  grantSupported={capabilities?.features.has("grants") ?? false}
-                  mutate={mutate}
-                />
+                <div className="mt-4 border-t pt-4">
+                  <ReviewControls
+                    key={bindingKey(item.record)}
+                    item={item}
+                    disabled={disabled}
+                    approveDisabled={approveDisabled}
+                    grantSupported={capabilities?.features.has("grants") ?? false}
+                    mutate={mutate}
+                  />
+                </div>
               ) : null}
               <LaunchEvidence item={item} />
               <DispatchEvidence item={item} />
@@ -708,40 +795,48 @@ export function ReviewPage({
                   item={item}
                 />
               ) : null}
-              <div className="mt-3 flex gap-2">
-                {item.canRecheck ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!capabilities?.features.has("recoveredResult") || Boolean(disabled)}
-                    onClick={() =>
-                      mutate({
-                        action: "recheck",
-                        id: item.record.id,
-                        bindingDigest: item.record.bindingDigest,
-                        commandId: randomUUID(),
-                      })
-                    }
-                  >
-                    Recheck
-                  </Button>
-                ) : null}
-                {item.canRetry ? (
-                  <RetryControls
-                    key={`${bindingKey(item.record)}:${item.attempt}`}
-                    item={item}
-                    disabled={!capabilities?.features.has("launchRetry") || Boolean(disabled)}
-                    grants={capabilities?.features.has("grants") ?? false}
-                    mutate={mutate}
+              {item.canRecheck || item.canRetry ? (
+                <div className="mt-4 flex flex-wrap items-center gap-2 border-t pt-4">
+                  {item.canRecheck ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!capabilities?.features.has("recoveredResult") || Boolean(disabled)}
+                      onClick={() =>
+                        mutate({
+                          action: "recheck",
+                          id: item.record.id,
+                          bindingDigest: item.record.bindingDigest,
+                          commandId: randomUUID(),
+                        })
+                      }
+                    >
+                      <T>Recheck</T>
+                    </Button>
+                  ) : null}
+                  {item.canRetry ? (
+                    <RetryControls
+                      key={`${bindingKey(item.record)}:${item.attempt}`}
+                      item={item}
+                      disabled={!capabilities?.features.has("launchRetry") || Boolean(disabled)}
+                      grants={capabilities?.features.has("grants") ?? false}
+                      mutate={mutate}
+                    />
+                  ) : null}
+                </div>
+              ) : null}
+              <details className="group/bound mt-4 rounded-md border text-xs">
+                <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-md px-3 py-2 font-medium text-muted-foreground select-none hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+                  <ChevronRightIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 transition-transform group-open/bound:rotate-90"
                   />
-                ) : null}
-              </div>
-              <details className="mt-4 text-xs">
-                <summary>Bound request details</summary>
-                <p className="my-2">
+                  <T>Bound request details</T>
+                </summary>
+                <p className="border-t px-3 pt-2 wrap-anywhere">
                   Source thread (reported): {itemView.thread?.label ?? "Not reported"}
                 </p>
-                <pre className="max-h-72 overflow-auto whitespace-pre-wrap wrap-anywhere">
+                <pre className="mx-3 mt-2 mb-3 max-h-72 overflow-auto rounded bg-muted/50 p-2 font-mono text-2xs/4 whitespace-pre-wrap wrap-anywhere">
                   {JSON.stringify(
                     {
                       record: item.record,
@@ -780,12 +875,21 @@ export function ReviewPage({
               )}
             </div>
           ) : (
-            <>
+            <div className="flex flex-1 flex-col items-center justify-center gap-1 px-4 py-10 text-center">
+              <InboxIcon aria-hidden="true" className="mb-1 size-5 text-muted-foreground" />
               <h3 className="text-sm font-medium">Request details</h3>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Select a request or access record.
+              <p className="text-sm text-muted-foreground">
+                <T>Select a request or access record.</T>
               </p>
-            </>
+              {state.view === "current" || state.view === "blocked" ? (
+                <p className="mt-1 max-w-xs text-xs text-muted-foreground">
+                  <T>
+                    Shift-click or Ctrl/⌘-click to select several, then right-click for bulk
+                    actions.
+                  </T>
+                </p>
+              ) : null}
+            </div>
           )}
         </section>
       </div>
@@ -903,13 +1007,16 @@ function ReviewRows({
       records.rows.length === 0 &&
       access.rows.length === 0 &&
       !showDiagnostics ? (
-        <p className="rounded-lg border border-dashed px-3 py-4 text-sm text-muted-foreground">
-          {view === "current"
-            ? "No requests need review."
-            : view === "access"
-              ? "No access records."
-              : "No requests in this view."}
-        </p>
+        <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-dashed px-3 py-3 text-sm text-muted-foreground">
+          <InboxIcon aria-hidden="true" className="size-4 shrink-0" />
+          <p className="min-w-0">
+            {view === "current"
+              ? "No requests need review."
+              : view === "access"
+                ? "No access records."
+                : "No requests in this view."}
+          </p>
+        </div>
       ) : null}
       {showDiagnostics ? (
         <div className="space-y-2" {...diagnostics.handlers}>
@@ -927,14 +1034,17 @@ function ReviewRows({
               </p>
               {event.requestId ? (
                 <Link
-                  className="underline"
+                  className="inline-flex items-center gap-1 underline underline-offset-2"
                   aria-disabled={diagnostics.isGone(event)}
                   onClick={(action) => {
                     if (diagnostics.isGone(event)) action.preventDefault();
                   }}
                   {...requestLink(environmentId, event.requestId)}
                 >
-                  Review exact held message ↗
+                  <span>
+                    <T>Review exact held message</T>
+                  </span>
+                  <ArrowUpRightIcon aria-hidden="true" className="size-3.5 shrink-0" />
                 </Link>
               ) : (
                 <p className="text-muted-foreground">Retained message unavailable</p>
@@ -983,7 +1093,7 @@ function CompactRequest({
   return (
     <article
       data-selected={selected ? "true" : undefined}
-      className={`relative flex min-w-0 items-start rounded-lg border ${selected ? "border-ring bg-accent" : "hover:bg-muted/40"}`}
+      className={`relative flex min-w-0 items-start rounded-lg border transition-colors ${selected ? "border-ring bg-accent" : "bg-card hover:bg-muted/40"}`}
       onContextMenu={onContextMenu}
     >
       <button
@@ -996,36 +1106,99 @@ function CompactRequest({
           if (!disabled) onSelect(event);
         }}
       >
-        <span className="line-clamp-2 pr-8 text-sm/5 font-medium wrap-anywhere">
+        <span className="line-clamp-2 pr-7 text-sm/5 font-medium wrap-anywhere">
           <RequestThreadTitle
             environmentId={environmentId}
             threadId={item.threadId}
             fallback={view.title ?? "Incoming request"}
           />
         </span>
-        <span className="mt-0.5 flex items-center justify-between gap-2 text-xs">
-          <span className="min-w-0 truncate text-muted-foreground">
+        <span className="mt-1 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1 truncate">
             {view.source}
             {view.project ? ` · ${view.project.label}` : ""}
           </span>
-          <RequestThreadStatus environmentId={environmentId} threadId={item.threadId} />
-        </span>
-        <span className="mt-1.5 block text-xs text-muted-foreground">{outcome}</span>
-        <span className="mt-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          <span className="min-w-0 truncate">{view.operation}</span>
           <time dateTime={item.record.createdAt} className="shrink-0 tabular-nums">
             {formatRequestTime(item.record.createdAt, timestampFormat)}
           </time>
+        </span>
+        <span className="mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+          <RequestStatusBadge tone={requestTone(item, disabled)}>{outcome}</RequestStatusBadge>
+          <span className="min-w-0 truncate text-muted-foreground">{view.operation}</span>
+          <RequestThreadStatus environmentId={environmentId} threadId={item.threadId} />
         </span>
       </button>
       <Link
         {...requestLink(environmentId, item.record.id, item.record.bindingDigest)}
         aria-label="Open exact request"
-        className="absolute top-1 right-1 grid size-8 shrink-0 place-items-center rounded-md text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+        className="absolute top-1 right-1 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
       >
-        ↗
+        <ArrowUpRightIcon aria-hidden="true" className="size-3.5" />
       </Link>
     </article>
+  );
+}
+/**
+ * Who sent the request, where it will act and when it arrived. Sender context is as reported;
+ * the destination resolves only the receiver's own envelope IDs.
+ */
+function RequestFacts({
+  environmentId,
+  item,
+  view,
+  children: received,
+}: {
+  environmentId: EnvironmentId;
+  item: Item;
+  view: ReturnType<typeof admissionPresentation>;
+  children: ReactNode;
+}) {
+  const target = useRequestTarget(environmentId, item.record);
+  return (
+    <dl className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-xs [&_dd]:min-w-0 [&_dd]:wrap-anywhere [&_dt]:text-muted-foreground">
+      <dt>
+        <T>From</T>
+      </dt>
+      <dd className="flex min-w-0 items-center gap-1.5">
+        <MachineIcon label={view.source} aria-hidden="true" className="size-3.5 shrink-0" />
+        <span className="min-w-0">
+          <bdi>{view.source}</bdi>
+          {view.project ? (
+            <>
+              {" · "}
+              <bdi>{view.project.label}</bdi>
+            </>
+          ) : null}
+        </span>
+      </dd>
+      <dt>
+        <T>To</T>
+      </dt>
+      <dd>
+        {target.projectName ? (
+          <>
+            <bdi>{target.projectName}</bdi>
+            {target.projectState ? ` (${target.projectState})` : ""}
+          </>
+        ) : null}
+        {target.projectName && target.threadName ? " / " : null}
+        {target.threadName ? (
+          <>
+            <bdi>{target.threadName}</bdi>
+            {target.threadState ? ` (${target.threadState})` : ""}
+          </>
+        ) : null}
+        {!target.projectName && !target.threadName ? <T>This environment</T> : null}
+      </dd>
+      <dt>
+        <T>Operation</T>
+      </dt>
+      <dd>{view.operation}</dd>
+      <dt>
+        <T>Received</T>
+      </dt>
+      <dd>{received}</dd>
+    </dl>
   );
 }
 function CompactAccess({
@@ -1084,10 +1257,10 @@ function CompactAccess({
       {access.destinationThreadId ? (
         <Link
           aria-label="Open exact thread"
-          className="m-1 grid size-8 shrink-0 place-items-center rounded-md text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="m-1 grid size-8 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
           {...threadLink(environmentId, access.destinationThreadId)}
         >
-          ↗
+          <ArrowUpRightIcon aria-hidden="true" className="size-3.5" />
         </Link>
       ) : null}
     </article>
@@ -1249,8 +1422,11 @@ function LaunchEvidence({ item }: { item: Item }) {
   // can differ from the thread now. Only an unrecorded value is called "not observed".
   const stage = (value: string) => (value === "unknown" ? gt`Not observed` : value);
   return (
-    <div className="mt-3 space-y-2 text-xs">
-      <dl className="grid grid-cols-2 gap-x-3 gap-y-1" aria-label="Recorded launch stages">
+    <div className="mt-4 space-y-2 rounded-md border p-3 text-xs">
+      <dl
+        className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 [&_dt]:text-muted-foreground"
+        aria-label="Recorded launch stages"
+      >
         <dt>Creation</dt>
         <dd>{result.stages.creation}</dd>
         <dt>Availability</dt>
@@ -1281,7 +1457,7 @@ function DispatchEvidence({ item }: { item: Item }) {
   if (!result || result.outcome === "success") return null;
   return (
     <dl
-      className="mt-3 grid grid-cols-2 gap-x-3 gap-y-1 text-xs"
+      className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-md border p-3 text-xs [&_dt]:text-muted-foreground"
       aria-label={gt`Recorded dispatch result`}
     >
       <dt>
@@ -1313,7 +1489,7 @@ function WhyUnresolved({ item, notice }: { item: Item; notice: RecheckNotice | n
   return (
     <section
       aria-label={gt`Why unresolved`}
-      className="mt-3 space-y-1 rounded-lg border border-dashed p-3 text-xs"
+      className="mt-4 space-y-1 rounded-md border border-warning/30 bg-warning/6 p-3 text-xs"
     >
       <p className="font-medium">
         <T>Why unresolved</T>

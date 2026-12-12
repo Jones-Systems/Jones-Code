@@ -1,7 +1,8 @@
 # Requests inbox and in-app stacks
 
-[Map index and shared recipes](README.md). These journeys describe source behavior;
-this lane has no runtime acceptance evidence.
+[Map index and shared recipes](README.md). The notification checks below cover
+the shared renderer with synthetic data. Live receivers and native shells need
+separate verification.
 
 Requests opens at `/requests`. The exact designated Laptop receiver
 `8750edf7-486b-41ac-81ce-cd50dfeb71eb` stays first, including an explicit unavailable
@@ -36,19 +37,22 @@ Revoke sits at the bottom-right. Pending access without a destination offers rev
 only. Restore does not approve a blocked message. Review This Message selects the
 same held admission, and Manage Access selects its exact grant.
 
-Incoming stacks are per decidable receiver, showing three newest Current held rows.
-Each row and the stack collapse independently. The header arrow opens Requests;
-row arrows select exact bindings. Dismissal remembers immutable attention keys
-locally: resolution/removal does not re-raise a stack, but an unseen request does.
-Pointer or keyboard focus freezes membership and geometry; resolved actions disable
-in place until both leave. Counts can update immediately.
+Each receiver that allows decisions shows up to three of the newest held
+requests. For a single approval, select the title or **Request** to review its
+exact binding. For multiple approvals, **Requests** opens the receiver's inbox
+and each row has its own **Request** link. When more than three are pending,
+the footer also opens the inbox. Hover or focus a row while another request
+arrives. The new layout waits until both pointer and focus leave. A resolved
+row stays in place with its actions disabled during that interval.
 
-Threads created is separate from Threads settled. The receiver change feed supplies
-recorded results; first subscription starts at its current head, never retained
-history. Confirmed available creation has an exact thread arrow. Failed, unknown,
-deleted or unavailable destinations lead to exact Requests evidence. Unknown never
-claims success. Collapsed text reports confirmed creations and separate failed/unknown
-counts. Local dismissal is neither a decision nor a delivery acknowledgement.
+Thread creation results have their own notification per receiver. Subscription
+starts at the current feed head. Select an available thread's title to open it.
+For failed, unconfirmed, deleted or unavailable threads, the title opens the
+exact request. A single result has a **Request** link in its header. For mixed
+results, check the created, failed and unconfirmed counts. The arrow before
+each row's X opens that request. The X dismisses just that result. The corner X
+dismisses the notification locally without deciding a request or acknowledging
+delivery. An unseen request can raise a new notification.
 
 Requests and creation results never use OS notifications, irrespective of global
 notification mode. Other features and global settings retain their behavior.
@@ -57,9 +61,9 @@ Verification must exercise independent concurrent decisions, the shared policy
 barrier, stale responses, 409 conflicts, lost replies, off-page lookup, changed
 cursor revision, 450-record pagination, all durations, once-only eligibility,
 restore/revoke generations, and receiver changes. Test pointer AND focus freezes on
-arrival, resolution and removal; exact request versus thread arrows; collapsed
-stacks; no historical result replay; and 320/900/1440 widths with enlarged text.
-Use synthetic isolated state only. Focused new controller/browser tests are written
-but unrun under the dependency-age hold. Adapter registration and route search
-validation are implemented; focused checks and integrated browser proof remain
-qualification duties.
+arrival, resolution and removal, exact request versus thread navigation, no
+historical result replay and 320/900/1440 widths with enlarged text. Use synthetic
+isolated state only. Run the [notification browser tests](../../apps/web/src/jones/remoteAdmission/ReviewNotifications.browser.test.tsx)
+with `vp test run --root apps/web --config vite.config.ts src/jones/remoteAdmission/ReviewNotifications.browser.test.tsx`.
+The tests install a synthetic review client and exercise browser and hash
+history. Record candidate-specific captures, widths and gaps with the PR.

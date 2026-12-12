@@ -170,6 +170,7 @@ export function WorkstreamNativeSidebar({
   const externalTarget = useRef<{
     key: string;
     sourceId: string | null;
+    pinnedAt: EnvironmentThreadShell["pinnedAt"];
     target: { id: string | null; neighborKey: string | null; after: boolean };
   } | null>(null);
   const canMove = (thread: EnvironmentThreadShell) =>
@@ -541,6 +542,7 @@ export function WorkstreamNativeSidebar({
             ? {
                 key,
                 sourceId: previous?.key === key ? previous.sourceId : groupId(thread),
+                pinnedAt: previous?.key === key ? previous.pinnedAt : thread.pinnedAt,
                 target,
               }
             : null;
@@ -552,14 +554,20 @@ export function WorkstreamNativeSidebar({
           if (
             captured &&
             captured.key === personalThreadKey(thread) &&
-            (captured.sourceId !== groupId(thread) || !validTarget(captured.target))
+            (captured.sourceId !== groupId(thread) ||
+              captured.pinnedAt !== thread.pinnedAt ||
+              !validTarget(captured.target))
           ) {
             clearDrop();
             return Promise.resolve(false);
           }
           const target = locate(point, thread, !options?.fromMember);
           clearDrop();
-          return target ? place(thread, target, !options?.fromMember, options?.unpin) : null;
+          if (!target) return null;
+          // A remounted sidebar has no preview for the old gesture. Keep direct assignment-only drops.
+          if (placeThread && captured?.key !== personalThreadKey(thread))
+            return Promise.resolve(false);
+          return place(thread, target, !options?.fromMember, options?.unpin);
         },
         clear: () => {
           externalTarget.current = null;
@@ -595,23 +603,31 @@ export function WorkstreamNativeSidebar({
     const startedGroup = groupId(thread);
     const currentThread = () =>
       pointerActions.current.threads.find((entry) => personalThreadKey(entry) === key);
+    const currentMember = () => {
+      const current = currentThread();
+      return current &&
+        current.pinnedAt === thread.pinnedAt &&
+        pointerActions.current.groupId(current) === startedGroup
+        ? current
+        : undefined;
+    };
     const outsideSidebar = (point: { x: number; y: number }) => {
       const bounds = root.current?.getBoundingClientRect();
       return bounds !== undefined && (point.x < bounds.left || point.x > bounds.right);
     };
     const locateCurrent = (point: { x: number; y: number }) => {
       const actions = pointerActions.current;
-      const currentThread = actions.threads.find((entry) => personalThreadKey(entry) === key);
-      if (!singleCardDrag) {
-        if (currentThread && actions.groupId(currentThread) === startedGroup)
-          actions.moveSelection(point, dragKeys, false);
-        else clearDrop();
+      const current = currentMember();
+      if (!current) {
+        target = null;
+        clearDrop();
         return;
       }
-      target =
-        currentThread && actions.groupId(currentThread) === startedGroup
-          ? actions.locate(point, currentThread, false, lifted.current?.rectAt(point))
-          : null;
+      if (!singleCardDrag) {
+        actions.moveSelection(point, dragKeys, false);
+        return;
+      }
+      target = actions.locate(point, current, false, lifted.current?.rectAt(point));
     };
     sensor.current?.cancel();
     let autoScroll: ReturnType<typeof createSidebarDragAutoScroll> | null = null;
@@ -639,9 +655,7 @@ export function WorkstreamNativeSidebar({
           }
           const actions = pointerActions.current;
           if (!singleCardDrag) {
-            const current = currentThread();
-            if (current && actions.groupId(current) === startedGroup)
-              actions.moveSelection(point, dragKeys, true);
+            if (currentMember()) actions.moveSelection(point, dragKeys, true);
             return true;
           }
           if (target && !actions.validTarget(target)) return true;
