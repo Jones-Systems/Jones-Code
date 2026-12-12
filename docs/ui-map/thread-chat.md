@@ -187,6 +187,21 @@ and [lineage browser regression](../../apps/web/src/jones/remoteAgentLineage/Thr
 cover component interactions; integrated runtime captures and backend readback
 are separate evidence. This map does not claim the journey has been exercised.
 
+### Consume a Superwhisper recording
+
+On macOS desktop, open a draft or existing thread. The
+[waveform button](../../apps/web/src/jones/superwhisper/ComposerSuperwhisperButton.tsx)
+sits beside the separate voice input microphone. In the
+[synthetic bridge fixture](../../apps/web/src/jones/superwhisper/ComposerSuperwhisper.browser.test.tsx),
+click **Consume Superwhisper recording** with setup pending. Expect a red
+**Starting…** button, then **Waiting…** when the desktop announces the capture.
+Click again during either state, recording or post-processing. Cancellation
+should restore the waveform without sending, even after a delayed setup reply.
+Retry and allow the fixture to deliver once. **Sending…** blocks a second action.
+An empty retained draft should remain in the sidebar after cancellation.
+The fixture resets its own draft and bridge. Packaged macOS capture and real
+recordings remain unverified.
+
 ### Queued-message batch steering
 
 The active thread composer exposes
