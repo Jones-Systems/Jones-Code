@@ -209,7 +209,7 @@ export function actionOutcome(action: PendingReviewAction) {
     case "edit-cancel":
       return m(msg("Local changes discarded."));
     case "send-now":
-      return m(msg("Sent. The prompt is released for delivery."));
+      return m(msg("Released. Delivery is not confirmed yet; Queued and Sent show its progress."));
     case "delete":
       return m(msg("Deleted before send. This prompt will not be delivered."));
   }

@@ -142,7 +142,7 @@ function linkTerminalAtMs(link: SettlementPullRequestLink): number {
 function settlementPullRequestLinks(
   links: ReadonlyArray<SettlementPullRequestLink>,
 ): ReadonlyArray<SettlementPullRequestLink> {
-  return visibleThreadPullRequests(links).filter((link) => {
+  return links.filter((link) => {
     if (link.snapshot === null || link.snapshot.state === "open") return true;
     const linkedAtMs = Date.parse(link.linkedAt);
     return Number.isNaN(linkedAtMs) || linkTerminalAtMs(link) >= linkedAtMs;
@@ -216,17 +216,24 @@ export function isAutoSettlementCandidate(
 
 export const isSnoozed = ProjectionStore.isSnoozed;
 
-export function resolveAutoSettlementAt(input: {
+interface AutoSettlementInput {
   readonly thread: ProjectionStore.ProjectionSettlementCandidate;
   readonly pullRequest: SettlementPullRequest | null;
   readonly nowMs: number;
   readonly autoSettleAfterDays: number | null;
   readonly autoSettleOnMerge: boolean;
   readonly autoSettleKeepPullRequests?: boolean;
-}): DateTime.Utc | null {
+}
+
+export function resolveAutoSettlementAt(input: AutoSettlementInput): DateTime.Utc | null {
+  return resolveAutoSettlement(input)?.settledAt ?? null;
+}
+
+function resolveAutoSettlement(input: AutoSettlementInput) {
   const { thread } = input;
   let pullRequest = input.pullRequest;
-  const links = settlementPullRequestLinks(thread.pullRequests ?? []);
+  const visibleLinks = visibleThreadPullRequests(thread.pullRequests ?? []);
+  const links = settlementPullRequestLinks(visibleLinks);
   if (links.some((link) => link.snapshot === null)) return null;
   // An open link means the pull request has not finished, so only inactivity
   // can settle the thread, never a merged or closed lookup.
@@ -249,7 +256,11 @@ export function resolveAutoSettlementAt(input: {
   if (!isAutoSettlementCandidate(thread, input.nowMs)) return null;
   const activityAtMs = threadActivityAtMs(thread);
   if (pullRequest !== null && pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge)) {
-    return DateTime.makeUnsafe(activityAtMs);
+    // A queued run hides the watch from the shell even while its final notification is owed.
+    if (visibleLinks.some((link) => link.watch !== undefined)) return null;
+    // A live monitor keeps Jones threads waiting even without an explicit awaited flag.
+    if (thread.pendingBackgroundTasks?.some((task) => task.kind === "monitor")) return null;
+    return { settledAt: DateTime.makeUnsafe(activityAtMs), byPullRequest: true };
   }
   // Snooze defers inactivity settlement only; a finished pull request still settles the thread.
   if (isSnoozed(thread, input.nowMs)) return null;
@@ -266,7 +277,7 @@ export function resolveAutoSettlementAt(input: {
   const inactivityAtMs =
     latestMillis([activityAtMs, toMillis(thread.lastSnoozeWakeAt), timerWakeAtMs]) ?? activityAtMs;
   return inactivityAtMs < input.nowMs - input.autoSettleAfterDays * DAY_MS
-    ? DateTime.makeUnsafe(inactivityAtMs)
+    ? { settledAt: DateTime.makeUnsafe(inactivityAtMs), byPullRequest: false }
     : null;
 }
 
@@ -387,6 +398,142 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  const pullRequestStillSettles = Effect.fn("ThreadSettlementServiceV2.pullRequestStillSettles")(
+    function* (input: AutoSettlementInput) {
+      // Work can arrive during a shared forge lookup without advancing the millisecond
+      // timestamp. Recheck each thread and keep the original snapshot guard on dispatch.
+      const [current] = yield* projections
+        .getSettlementCandidates(input.thread.id)
+        .pipe(backgroundRead);
+      if (
+        current === undefined ||
+        toMillis(current.updatedAt) !== toMillis(input.thread.updatedAt) ||
+        !resolveAutoSettlement({ ...input, thread: current })?.byPullRequest
+      )
+        return false;
+      // A queued or rolled-back latest run hides work from earlier runs too.
+      // Later summaries still omit follow-ups bound to a rewound run.
+      const latestRolledBack = current.status === "rolled_back";
+      const hidesBackgroundWork = current.status === "queued" || latestRolledBack;
+      const endedWatches = new Map<string, string>();
+      for (const link of visibleThreadPullRequests(current.pullRequests ?? [])) {
+        if (link.endedWatch)
+          endedWatches.set(threadPullRequestKeyOf(link), link.endedWatch.startedAt);
+      }
+      const records = yield* projections
+        .getThreadRecords(
+          current.id,
+          hidesBackgroundWork
+            ? ["subagents", "providerThreads", "turnItems", "runs"]
+            : ["subagents", "runs"],
+          {
+            omitSettledSubagents: true,
+            omitSettledSubagentRecords: true,
+            turnItemTypes: ["command_execution"],
+            turnItemStatuses: ["pending", "running", "waiting"],
+            runStatuses: ["rolled_back", "queued"],
+          },
+        )
+        .pipe(backgroundRead);
+      const rolledBack = new Map(
+        records.runs.filter((run) => run.status === "rolled_back").map((run) => [run.id, run]),
+      );
+      // A provider failure can hold a wake past grace, even behind other queued runs.
+      // Without an ended watch, only read messages reserved by a rewound owner.
+      const queued = new Map(
+        records.runs
+          .filter((run) => run.status === "queued")
+          .map((run) => [run.userMessageId, run.id]),
+      );
+      const queuedIds =
+        endedWatches.size > 0
+          ? [...queued.keys()]
+          : [...rolledBack.values()].flatMap((run) => {
+              const cohort = run.delegatedCompletion;
+              const id = cohort?.delivery?.messageId;
+              return cohort?.disposition === "open" && id !== undefined && queued.has(id)
+                ? [id]
+                : [];
+            });
+      const messages =
+        queuedIds.length > 0
+          ? yield* projections.getMessagesById(current.id, queuedIds).pipe(backgroundRead)
+          : undefined;
+      if (messages && endedWatches.size > 0) {
+        // Match queue delivery: any still-current stamp keeps a grouped notice deliverable.
+        for (const message of messages.values()) {
+          const source = message.notification?.source;
+          if (source?.kind !== "monitor" || !source.pullRequest) continue;
+          const stamps = [source.pullRequest, ...(source.otherPullRequests ?? [])];
+          if (
+            stamps.some(
+              (stamp) =>
+                stamp.watchEnded === true &&
+                endedWatches.get(threadPullRequestKeyOf(stamp)) === stamp.watchStartedAt,
+            )
+          )
+            return false;
+        }
+      }
+      const hasHiddenDelegate = records.subagents.some((task) => {
+        if (task.origin !== "app_owned") return false;
+        const owner = task.runId === null ? undefined : rolledBack.get(task.runId);
+        // Otherwise the summary already accounts for runs with a reserved delivery.
+        if (!hidesBackgroundWork && owner === undefined) return false;
+        if (
+          (latestRolledBack || owner !== undefined) &&
+          (task.cancelledRunId !== undefined || task.completionDelivery?.state === "disposed")
+        )
+          return false;
+        // A child can finish after its owner rolls back and keep its original start time.
+        // Only a current queued claim distinguishes it from obsolete pre-rewind siblings.
+        if (
+          owner?.completedAt != null &&
+          DateTime.isLessThan(task.startedAt ?? task.updatedAt, owner.completedAt)
+        ) {
+          const cohort = owner.delegatedCompletion;
+          const delivery = cohort?.delivery;
+          if (
+            task.completionDelivery?.state !== "claimed" ||
+            cohort?.disposition !== "open" ||
+            !delivery
+          )
+            return false;
+          const message = messages?.get(delivery.messageId);
+          const wake = message?.delegatedCompletion;
+          return (
+            message?.runId === queued.get(delivery.messageId) &&
+            wake?.parentRunId === owner.id &&
+            wake.generation === delivery.generation &&
+            wake.taskIds.includes(task.id) &&
+            delivery.taskIds.includes(task.id)
+          );
+        }
+        return (
+          isOrchestrationV2WorkActive(task.status) ||
+          task.completionDelivery?.state === "pending" ||
+          task.completionDelivery?.state === "claimed"
+        );
+      });
+      if (hasHiddenDelegate) return false;
+      if (!hidesBackgroundWork) return true;
+      const activeProvider = records.thread.activeProviderThreadId;
+      return !(
+        records.providerThreads.some(
+          (provider) =>
+            (activeProvider === null || provider.id === activeProvider) &&
+            provider.pendingBackgroundTasks?.some((task) => task.kind === "monitor"),
+        ) ||
+        records.turnItems.some(
+          (item) =>
+            item.type === "command_execution" &&
+            item.monitor === true &&
+            (item.runId === null || !rolledBack.has(item.runId)),
+        )
+      );
+    },
+  );
+
   const sweep = Effect.fn("ThreadSettlementServiceV2.sweep")(function* (
     mergedPullRequest: PullRequestService.PullRequestMergeEvent | null,
     threadId?: ThreadId,
@@ -424,21 +571,24 @@ export const make = Effect.gen(function* () {
         const delegated = isDelegatedAppThread(thread);
         if (delegated && isSnoozed(thread, nowMs)) return null;
         let settledAt: DateTime.Utc | undefined;
+        let prDecision: AutoSettlementInput | undefined;
         if (!delegated) {
           // thread.auto-settle does not recheck settings, so read them per decision; reads are cached.
           const serverSettings = yield* settingsService.getSettings;
           const currentSettings = resolveProjectSettings(serverSettings, thread.projectId).settings;
           const decisionNow = yield* DateTime.now;
-          const ordinarySettledAt = resolveAutoSettlementAt({
+          const input = {
             thread: settlementActivity(thread, serverSettings),
             pullRequest,
             nowMs: DateTime.toEpochMillis(decisionNow),
             autoSettleAfterDays: currentSettings.sidebarAutoSettleAfterDays,
             autoSettleOnMerge: currentSettings.sidebarAutoSettleOnMerge,
             autoSettleKeepPullRequests: currentSettings.sidebarAutoSettleKeepPullRequests,
-          });
-          if (ordinarySettledAt === null) return thread;
-          settledAt = ordinarySettledAt;
+          };
+          const decision = resolveAutoSettlement(input);
+          if (decision === null) return thread;
+          if (decision.byPullRequest) prDecision = input;
+          settledAt = decision.settledAt;
         }
         // A recovery obligation can arrive after the candidate read, including during a PR lookup.
         const recovery = yield* (
@@ -457,6 +607,7 @@ export const make = Effect.gen(function* () {
         }
         // A terminal still running a program keeps its thread open; a later sweep settles it.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        if (prDecision && !(yield* pullRequestStillSettles(prDecision))) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
           type: "thread.auto-settle",
