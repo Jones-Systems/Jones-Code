@@ -14,21 +14,31 @@ import {
 } from "@t3tools/contracts";
 import { initialMessageCommandId } from "@t3tools/contracts/jones/deliveryEvidence";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import { createMemoryHistory } from "@tanstack/react-router";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  RouterProvider,
+  type AnyRouter,
+} from "@tanstack/react-router";
 import type * as Context from "effect/Context";
 // oxlint-disable-next-line t3code/require-disposable-render -- The delayed target subscription holds async act open; _rootCleanup owns this synchronous mount and unmount.
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import "~/index.css";
-// Resolve the real routed view before the fixture starts its controlled connection.
-import "../../components/ThreadRouteView";
-import { AppRoot } from "../../AppRoot";
+import { AppSidebarLayout } from "../../components/AppSidebarLayout";
+import { ThreadRouteView } from "../../components/ThreadRouteView";
+import { SharedTooltipProvider } from "../../components/ui/shared-tooltip";
+import { SidebarProvider } from "../../components/ui/sidebar";
+import { AnchoredToastProvider, ToastProvider } from "../../components/ui/toast";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
-import { getRouter } from "../../router";
+import { useShownThreadRouteTarget } from "../../hooks/useShownThreadRouteTarget";
+import { I18nProvider } from "../../i18n/I18nProvider";
+import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { readThreadShell } from "../../state/entities";
-import { act } from "../../../test/render";
 import {
   ENVIRONMENT_ID,
   PROJECT_ID,
@@ -36,7 +46,9 @@ import {
   installFakeEnvironment,
   threadWithHistory,
   type FakeDriver,
+  type FakeThread,
 } from "../../../test/fakeEnvironment";
+import { PendingSendsCoordinator } from "./PendingSendsCoordinator";
 import { pendingSends } from "./store";
 // Load the lazy chat UI during collection so module loading doesn't consume the recovery deadline.
 import "../../components/ChatView";
@@ -153,85 +165,160 @@ vi.mock(import("~/environments/primary/httpLayer"), async (original) => {
   };
 });
 
+function ChatShellContent() {
+  const { shownTarget, modalOpen } = useShownThreadRouteTarget();
+  return shownTarget ? <ThreadRouteView target={shownTarget} background={modalOpen} /> : null;
+}
+
+function createChatTestRouter(initialPath: string, { sidebar = false } = {}) {
+  const rootRoute = createRootRoute({
+    component: () => (
+      <ToastProvider>
+        <AnchoredToastProvider>
+          <SharedTooltipProvider>
+            <PendingSendsCoordinator />
+            {sidebar ? (
+              <AppSidebarLayout showSidebar>
+                <ChatShellContent />
+              </AppSidebarLayout>
+            ) : (
+              <SidebarProvider>
+                <ChatShellContent />
+              </SidebarProvider>
+            )}
+          </SharedTooltipProvider>
+        </AnchoredToastProvider>
+      </ToastProvider>
+    ),
+  });
+  const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/" });
+  const draftRoute = createRoute({ getParentRoute: () => rootRoute, path: "/draft/$draftId" });
+  const threadRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/$environmentId/$threadId",
+  });
+  return createRouter({
+    routeTree: rootRoute.addChildren([indexRoute, draftRoute, threadRoute]),
+    history: createMemoryHistory({ initialEntries: [initialPath] }),
+    disableGlobalCatchBoundary: true,
+  });
+}
+
+function ChatTestRoot({ router }: { readonly router: AnyRouter }) {
+  return (
+    <I18nProvider>
+      <AppAtomRegistryProvider>
+        <RouterProvider router={router} />
+      </AppAtomRegistryProvider>
+    </I18nProvider>
+  );
+}
+
+const composerEditor = page.getByTestId("composer-editor");
+const WAIT_OPTIONS = { interval: 10 } as const;
+
+async function fillEmptyEditor(text: string) {
+  expect(composerEditor.element().textContent).toBe("");
+  await composerEditor.fill(text);
+}
+
+function disableTestEffects(): Disposable {
+  const style = document.createElement("style");
+  style.textContent =
+    "*, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; animation-duration: 0s !important; animation-delay: 0s !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }";
+  document.head.append(style);
+  return { [Symbol.dispose]: () => style.remove() };
+}
+
+async function ensureViewport(width: number, height: number) {
+  if (innerWidth === width && innerHeight === height) return;
+  await page.viewport(width, height);
+}
+
+async function openRecoveryScenario(
+  fixtures: ReadonlyArray<FakeThread>,
+  initialPath: string,
+  { sidebar = false } = {},
+) {
+  using resources = new DisposableStack();
+  resources.use(disableTestEffects());
+  resources.defer(() => {
+    for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
+  });
+  resources.use(installFakeEnvironment(fixtures));
+  primaryFixtureAdmission.admit();
+  const delivery = resources.use(deferFakeSends());
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await ensureViewport(1400, 900);
+  const router = createChatTestRouter(initialPath, { sidebar });
+  await router.load();
+  const container = document.createElement("div");
+  container.style.cssText = "height: 900px; width: 1400px;";
+  document.body.append(container);
+  const root = createRoot(container);
+  resources.defer(() => {
+    root.unmount();
+    container.remove();
+  });
+  root.render(<ChatTestRoot router={router} />);
+  await expect.element(composerEditor).toBeVisible();
+  const owned = resources.move();
+  return {
+    router,
+    delivery,
+    [Symbol.dispose]: () => owned.dispose(),
+  };
+}
+
 it.each([false, true])(
   "restores editable rejection and sends a deliberate new identity into the proven target; launch: %s",
   async (launch) => {
-    using _pendingCleanup = {
-      [Symbol.dispose]: () => {
-        for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
-      },
-    };
     const previous = useComposerDraftStore.getState();
     using _draftCleanup = {
       [Symbol.dispose]: () => useComposerDraftStore.setState(previous, true),
     };
     const existing = threadWithHistory("confirmed-rejection", 1);
-    using _environment = installFakeEnvironment([existing]);
-    primaryFixtureAdmission.admit();
-    using delivery = deferFakeSends();
-    __setClientSettingsForTests({
-      ...DEFAULT_CLIENT_SETTINGS,
-      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-    });
-    await page.viewport(1400, 900);
-    const router = getRouter(
-      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${existing.id}`] }),
-    );
-    await router.load();
-    const container = document.createElement("div");
-    container.style.cssText = "height: 900px; width: 1400px;";
-    document.body.append(container);
-    const root = createRoot(container);
-    using _rootCleanup = {
-      [Symbol.dispose]: () => {
-        root.unmount();
-        container.remove();
-      },
-    };
-    root.render(<AppRoot router={router} />);
-    await expect.element(page.getByText(`Answer 0 for ${existing.id}.`)).toBeVisible();
-    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
     const targetId = launch ? ThreadId.make("rejected-initial-message") : existing.id;
+    const draftId = DraftId.make("rejected-initial-draft");
     if (launch) {
-      const draftId = DraftId.make("rejected-initial-draft");
-      await act(() =>
-        useComposerDraftStore
-          .getState()
-          .setLogicalProjectDraftThreadId(
-            "rejected-initial",
-            scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID),
-            draftId,
-            {
-              threadId: targetId,
-              envMode: "local",
-              environmentSelection: "manual",
-              runtimeMode: "full-access",
-              interactionMode: "default",
-            },
-          ),
+      previous.setLogicalProjectDraftThreadId(
+        "rejected-initial",
+        scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID),
+        draftId,
+        {
+          threadId: targetId,
+          envMode: "local",
+          environmentSelection: "manual",
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        },
       );
-      await act(() =>
-        useComposerDraftStore.getState().setModelSelection(draftId, {
-          instanceId: ProviderInstanceId.make("codex"),
-          model: "gpt-5.4",
-        }),
-      );
-      await router.navigate({ to: "/draft/$draftId", params: { draftId } });
-      await vi.waitFor(() => expect(router.state.location.pathname).toBe(`/draft/${draftId}`));
+      previous.setModelSelection(draftId, {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+      });
     }
-    await userEvent.click(page.getByTestId("composer-editor"));
-    await userEvent.type(page.getByTestId("composer-editor"), "Rejected message to edit");
+    using scenario = await openRecoveryScenario(
+      [existing],
+      launch ? `/draft/${draftId}` : `/${ENVIRONMENT_ID}/${existing.id}`,
+    );
+    const { delivery, router } = scenario;
+    if (!launch) {
+      await expect.element(page.getByText(`Answer 0 for ${existing.id}.`)).toBeVisible();
+    }
+    await fillEmptyEditor("Rejected message to edit");
     await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() => expect(delivery.requests).toHaveLength(1));
+    await vi.waitFor(() => expect(delivery.requests).toHaveLength(1), WAIT_OPTIONS);
     const original = delivery.requests[0]!;
     expect(original.method).toBe(
       launch ? "orchestration.launchThread" : "orchestration.dispatchCommand",
     );
     original.reject();
     await expect.element(page.getByText("Couldn't send", { exact: true })).toBeVisible();
-    await expect
-      .element(page.getByTestId("composer-editor"))
-      .toHaveTextContent("Rejected message to edit");
+    await expect.element(composerEditor).toHaveTextContent("Rejected message to edit");
     const originalMessageId =
       "messageId" in original.payload
         ? original.payload.messageId
@@ -249,14 +336,15 @@ it.each([false, true])(
         ?.prompt,
     ).toBe("Rejected message to edit");
     if (launch) {
-      await vi.waitFor(() =>
-        expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${targetId}`),
+      await vi.waitFor(
+        () => expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${targetId}`),
+        WAIT_OPTIONS,
       );
       expect(readThreadShell(scopeThreadRef(ENVIRONMENT_ID, targetId))).toBeNull();
     }
-    await userEvent.click(page.getByTestId("composer-editor"));
+    await userEvent.click(composerEditor);
     await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() => expect(delivery.requests).toHaveLength(2));
+    await vi.waitFor(() => expect(delivery.requests).toHaveLength(2), WAIT_OPTIONS);
     const corrected = delivery.requests[1]!;
     expect(corrected.method).toBe("orchestration.dispatchCommand");
     expect(corrected.payload).toMatchObject({ threadId: targetId });
@@ -271,7 +359,7 @@ it.each([false, true])(
     await vi.waitFor(() => {
       const pending = pendingSends.get(ENVIRONMENT_ID, targetId, correctedMessageId);
       expect(pending === undefined || pending.delivery === "accepted").toBe(true);
-    });
+    }, WAIT_OPTIONS);
     expect(
       delivery.requests.filter((request) => request.method === "orchestration.launchThread"),
     ).toHaveLength(launch ? 1 : 0);
@@ -281,62 +369,38 @@ it.each([false, true])(
 it.each(["failed", "superseded"] as const)(
   "retains the recovered launch draft when proven-target navigation is %s",
   async (outcome) => {
-    using _pendingCleanup = {
-      [Symbol.dispose]: () => {
-        for (const entry of pendingSends.getSnapshot()) pendingSends.dismiss(entry.key);
-      },
-    };
     const previous = useComposerDraftStore.getState();
     using _draftCleanup = {
       [Symbol.dispose]: () => useComposerDraftStore.setState(previous, true),
     };
-    using _environment = installFakeEnvironment([threadWithHistory("recovery-navigation", 1)]);
-    primaryFixtureAdmission.admit();
-    using delivery = deferFakeSends();
-    __setClientSettingsForTests({
-      ...DEFAULT_CLIENT_SETTINGS,
-      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-    });
     const draftId = DraftId.make(`recovery-navigation-${outcome}`);
     const targetId = ThreadId.make(`recovery-navigation-target-${outcome}`);
     const targetRef = scopeThreadRef(ENVIRONMENT_ID, targetId);
-    useComposerDraftStore
-      .getState()
-      .setLogicalProjectDraftThreadId(
-        `recovery-navigation-${outcome}`,
-        scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID),
-        draftId,
-        {
-          threadId: targetId,
-          envMode: "local",
-          environmentSelection: "manual",
-          runtimeMode: "full-access",
-          interactionMode: "default",
-        },
-      );
-    useComposerDraftStore.getState().setModelSelection(draftId, {
+    previous.setLogicalProjectDraftThreadId(
+      `recovery-navigation-${outcome}`,
+      scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID),
+      draftId,
+      {
+        threadId: targetId,
+        envMode: "local",
+        environmentSelection: "manual",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      },
+    );
+    previous.setModelSelection(draftId, {
       instanceId: ProviderInstanceId.make("codex"),
       model: "gpt-5.4",
     });
-    await page.viewport(1400, 900);
-    const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
-    await router.load();
-    const container = document.createElement("div");
-    container.style.cssText = "height: 900px; width: 1400px;";
-    document.body.append(container);
-    const root = createRoot(container);
-    using _rootCleanup = {
-      [Symbol.dispose]: () => {
-        root.unmount();
-        container.remove();
-      },
-    };
-    root.render(<AppRoot router={router} />);
-    await expect.element(page.getByTestId("composer-editor")).toBeVisible();
-    await userEvent.click(page.getByTestId("composer-editor"));
-    await userEvent.type(page.getByTestId("composer-editor"), "Keep the rejected draft");
+    using scenario = await openRecoveryScenario(
+      [threadWithHistory("recovery-navigation", 1)],
+      `/draft/${draftId}`,
+      { sidebar: outcome === "superseded" },
+    );
+    const { delivery, router } = scenario;
+    await fillEmptyEditor("Keep the rejected draft");
     await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() => expect(delivery.requests).toHaveLength(1));
+    await vi.waitFor(() => expect(delivery.requests).toHaveLength(1), WAIT_OPTIONS);
     const original = delivery.requests[0]!;
     expect(original.method).toBe("orchestration.launchThread");
     let resolveNavigation!: () => void;
@@ -355,18 +419,18 @@ it.each(["failed", "superseded"] as const)(
       },
     };
     original.reject();
-    await vi.waitFor(() =>
-      expect(navigation).toHaveBeenCalledWith(
-        expect.objectContaining({
-          to: "/$environmentId/$threadId",
-          params: { environmentId: ENVIRONMENT_ID, threadId: targetId },
-        }),
-      ),
+    await vi.waitFor(
+      () =>
+        expect(navigation).toHaveBeenCalledWith(
+          expect.objectContaining({
+            to: "/$environmentId/$threadId",
+            params: { environmentId: ENVIRONMENT_ID, threadId: targetId },
+          }),
+        ),
+      WAIT_OPTIONS,
     );
     await expect.element(page.getByText("Couldn't send", { exact: true })).toBeVisible();
-    await expect
-      .element(page.getByTestId("composer-editor"))
-      .toHaveTextContent("Keep the rejected draft");
+    await expect.element(composerEditor).toHaveTextContent("Keep the rejected draft");
     expect(router.state.location.pathname).toBe(`/draft/${draftId}`);
     const recoveredSession = useComposerDraftStore.getState().getDraftSession(draftId);
     expect(recoveredSession).not.toBeNull();
@@ -380,17 +444,14 @@ it.each(["failed", "superseded"] as const)(
       await vi.waitFor(() => {
         expect(router.state.location.pathname).toMatch(/^\/draft\//);
         expect(router.state.location.pathname).not.toBe(`/draft/${draftId}`);
-      });
+      }, WAIT_OPTIONS);
       newerDraftPath = router.state.location.pathname;
       const newerDraftId = DraftId.make(newerDraftPath.slice("/draft/".length));
       const newerSession = useComposerDraftStore.getState().getDraftSession(newerDraftId);
       expect(newerSession).toMatchObject({ environmentId: ENVIRONMENT_ID, projectId: PROJECT_ID });
       expect(newerSession?.threadId).not.toBe(targetId);
-      await expect
-        .element(page.getByTestId("composer-editor"))
-        .not.toHaveTextContent("Keep the rejected draft");
-      await userEvent.click(page.getByTestId("composer-editor"));
-      await userEvent.type(page.getByTestId("composer-editor"), "Newer composer stays mine");
+      await expect.element(composerEditor).not.toHaveTextContent("Keep the rejected draft");
+      await fillEmptyEditor("Newer composer stays mine");
       const newerComposer = useComposerDraftStore.getState().getComposerDraft(newerDraftId);
       expect(newerComposer?.prompt).toBe("Newer composer stays mine");
       resolveNavigation();
@@ -405,7 +466,7 @@ it.each(["failed", "superseded"] as const)(
     );
     expect(router.state.location.pathname).toBe(newerDraftPath ?? `/draft/${draftId}`);
     await expect
-      .element(page.getByTestId("composer-editor"))
+      .element(composerEditor)
       .toHaveTextContent(
         outcome === "failed" ? "Keep the rejected draft" : "Newer composer stays mine",
       );
