@@ -447,6 +447,11 @@ export const make = Effect.gen(function* () {
       // Later summaries still omit follow-ups bound to a rewound run.
       const latestRolledBack = current.status === "rolled_back";
       const hidesBackgroundWork = current.status === "queued" || latestRolledBack;
+      const endedWatches = new Map<string, string>();
+      for (const link of visibleThreadPullRequests(current.pullRequests ?? [])) {
+        if (link.endedWatch)
+          endedWatches.set(threadPullRequestKeyOf(link), link.endedWatch.startedAt);
+      }
       const records = yield* projections
         .getThreadRecords(
           current.id,
@@ -458,10 +463,33 @@ export const make = Effect.gen(function* () {
             omitSettledSubagentRecords: true,
             turnItemTypes: ["command_execution"],
             turnItemStatuses: ["pending", "running", "waiting"],
-            runStatuses: ["rolled_back"],
+            runStatuses: endedWatches.size > 0 ? ["rolled_back", "queued"] : ["rolled_back"],
           },
         )
         .pipe(backgroundRead);
+      // A provider failure can hold a final notice past grace, even behind other queued runs.
+      // Match queue delivery: any still-current stamp keeps a grouped notice deliverable.
+      const queuedIds = records.runs
+        .filter((run) => run.status === "queued")
+        .map((run) => run.userMessageId);
+      if (queuedIds.length > 0) {
+        const messages = yield* projections
+          .getMessagesById(current.id, queuedIds)
+          .pipe(backgroundRead);
+        for (const message of messages.values()) {
+          const source = message.notification?.source;
+          if (source?.kind !== "monitor" || !source.pullRequest) continue;
+          const stamps = [source.pullRequest, ...(source.otherPullRequests ?? [])];
+          if (
+            stamps.some(
+              (stamp) =>
+                stamp.watchEnded === true &&
+                endedWatches.get(threadPullRequestKeyOf(stamp)) === stamp.watchStartedAt,
+            )
+          )
+            return false;
+        }
+      }
       const rolledBack = new Map(
         records.runs
           .filter((run) => run.status === "rolled_back")
