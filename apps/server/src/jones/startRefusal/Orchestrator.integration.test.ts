@@ -29,6 +29,7 @@ import {
   ProviderTurnId,
   RunId,
   RunAttemptId,
+  type OrchestrationV2StoredEvent,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -1123,6 +1124,124 @@ it.effect.each(["stop", "acknowledge", "supersede"] as const)(
     }).pipe(Effect.provide(Fixture.runtimeWithoutProbe)),
 );
 
+const usageUpdate = Effect.fnUntraced(function* (
+  f: Effect.Success<typeof Fixture.seed>,
+  witness: OrchestrationV2StoredEvent,
+) {
+  if (witness.event.type !== "provider-turn.updated")
+    return yield* Effect.die("Expected the synthetic provider turn");
+  const [usage] = yield* f.sink.write({
+    events: [
+      yield* f.event({
+        ...witness.event,
+        payload: {
+          ...witness.event.payload,
+          tokenUsage: { usedTokens: 10, updatedAt: DateTime.formatIso(yield* DateTime.now) },
+        },
+      }),
+    ],
+  });
+  return usage!;
+});
+
+it.effect(
+  "a queued attempt keeps its first release when the preceding start already released a cohort",
+  () =>
+    Effect.gen(function* () {
+      const f = yield* held;
+      const other = yield* Fixture.seedTasks(1, ":other");
+      yield* other.refuse;
+      const store = yield* Store.StartRefusals;
+      const { threadId } = f;
+      const send = Effect.fnUntraced(function* (key: string) {
+        const messageId = MessageId.make(key);
+        yield* f.orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(key),
+          threadId,
+          messageId,
+          text: key,
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "queue_after_active" },
+        });
+        const p = yield* f.orchestrator.getThreadProjection(threadId);
+        return p.runs.find((run) => run.userMessageId === messageId)!;
+      });
+      const first = yield* send("first");
+      const queued = yield* send("queued");
+      assert.equal(first.status, "starting");
+      assert.equal(queued.status, "queued");
+      const now = yield* DateTime.now;
+      const accept = Effect.fnUntraced(function* (run: typeof first) {
+        const [start] = yield* f.sink.write({
+          events: [
+            yield* f.event({
+              type: "provider-turn.updated",
+              threadId,
+              runId: run.id,
+              driver: Fixture.driver,
+              payload: {
+                id: ProviderTurnId.make(`turn:${run.id}`),
+                nodeId: run.rootNodeId!,
+                providerThreadId: run.providerThreadId!,
+                runAttemptId: run.activeAttemptId!,
+                ordinal: run.ordinal,
+                status: "running",
+                nativeTurnRef: { driver: Fixture.driver, nativeId: run.id, strength: "strong" },
+                startedAt: now,
+                completedAt: null,
+              },
+            }),
+          ],
+        });
+        return start!;
+      });
+      const start = yield* accept(first);
+      const [armed] = yield* store.armedBy(start);
+      assert.equal(armed?.parentRunId, f.parent.id);
+      assert.isTrue(yield* store.finishArming(armed!, true));
+      yield* resolveTask(f, "acknowledge", "first-released");
+      assert.equal(
+        (yield* f.read).find((h) => h.release_event_id === start.event.id)?.state,
+        "void",
+      );
+      const usage = yield* usageUpdate(f, start);
+      assert.deepEqual(yield* store.armedBy(usage), []);
+      yield* f.sink.write({
+        events: [
+          yield* f.event({
+            type: "run.updated",
+            threadId,
+            runId: first.id,
+            payload: { ...first, status: "completed", startedAt: now, completedAt: now },
+          }),
+        ],
+      });
+      yield* f.sink
+        .stream({ threadId, afterSequence: usage.sequence, eventType: "run.updated" })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "run.updated" &&
+              event.payload.id === queued.id &&
+              event.payload.status === "starting",
+          ),
+          Stream.take(1),
+          Stream.runDrain,
+        );
+      const promoted = (yield* f.orchestrator.getThreadProjection(threadId)).runs.find(
+        (run) => run.id === queued.id,
+      )!;
+      assert.equal(promoted.activeAttemptId, queued.activeAttemptId);
+      const [next] = yield* store.armedBy(yield* accept(promoted));
+      assert.equal(next?.parentRunId, other.parent.id);
+      assert.isTrue(yield* store.finishArming(next!, true));
+      assert.isFalse(yield* store.finishArming(next!, true));
+    }).pipe(Effect.provide(Fixture.runtimeWithoutProbe)),
+);
+
 it.effect(
   "a usage update cannot replace the original accepted start while its probe is pending",
   () =>
@@ -1132,20 +1251,7 @@ it.effect(
       const witness = yield* f.witness("before-usage");
       const [armed] = yield* store.armedBy(witness);
       assert.isDefined(armed);
-      if (witness.event.type !== "provider-turn.updated")
-        return yield* Effect.die("Expected the synthetic provider turn");
-      const [usage] = yield* f.sink.write({
-        events: [
-          yield* f.event({
-            ...witness.event,
-            payload: {
-              ...witness.event.payload,
-              tokenUsage: { usedTokens: 10, updatedAt: DateTime.formatIso(yield* DateTime.now) },
-            },
-          }),
-        ],
-      });
-      assert.deepEqual(yield* store.armedBy(usage!), []);
+      assert.deepEqual(yield* store.armedBy(yield* usageUpdate(f, witness)), []);
       assert.isTrue(yield* store.finishArming(armed!, true));
       assert.isFalse(yield* store.finishArming(armed!, true));
     }).pipe(Effect.provide(Fixture.runtimeWithoutProbe)),
