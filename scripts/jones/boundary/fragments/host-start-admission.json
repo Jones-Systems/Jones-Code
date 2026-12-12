@@ -9,6 +9,10 @@
   "tombstones": [],
   "allowedImports": [
     {
+      "from": "apps/server/src/orchestration-v2/EffectOutbox.ts",
+      "to": "apps/server/src/jones/hostAdmission/StartCapacityQueue.ts"
+    },
+    {
       "from": "packages/contracts/src/index.ts",
       "to": "packages/contracts/src/jones/hostStartAdmission.ts"
     },

@@ -35,6 +35,7 @@ import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import type * as EffectOutbox from "../../orchestration-v2/EffectOutbox.ts";
 import type * as ProjectionStore from "../../orchestration-v2/ProjectionStore.ts";
 import * as ProcessRunner from "../../processRunner.ts";
+import type { StartCapacityHold } from "./StartCapacityQueue.ts";
 
 export const HOST_ADMISSION_LAPTOP_BATCH_CAP = 4;
 export const HOST_ADMISSION_MAC_MINI_BATCH_CAP = 10;
@@ -44,7 +45,7 @@ export const HOST_ADMISSION_MACOS_SWAP_WINDOW_MS = 20_000;
 export const HOST_ADMISSION_MACOS_SWAP_HOLD_THRESHOLD_MIB_PER_SEC = 150;
 export const HOST_ADMISSION_MACOS_SWAP_RECHECK_MS = 30_000;
 const HOST_ADMISSION_MACOS_SWAP_SAMPLE_INTERVAL_MS = 5_000;
-const HOST_ADMISSION_RESERVED_CAPACITY_RETRY_MS = 250;
+const HOST_ADMISSION_CAPACITY_RECHECK_MS = 30_000;
 
 const ADMITTED_KEY_TTL_MS = 10 * 60_000;
 const ADMITTED_KEY_MAX_ENTRIES = 2_000;
@@ -75,6 +76,7 @@ export interface HostStartAdmissionRequest {
   readonly lane: HostStartAdmissionLane;
   readonly trackInFlight?: boolean | undefined;
   readonly maxConcurrentWorkerStarts?: number | undefined;
+  readonly notifyCapacity?: Effect.Effect<void> | undefined;
 }
 
 export type HostStartAdmissionDecision =
@@ -86,6 +88,7 @@ export type HostStartAdmissionDecision =
   | {
       readonly admitted: false;
       readonly wakeAtMs: number;
+      readonly capacityHold?: StartCapacityHold;
       readonly status: HostStartAdmissionStatus;
     };
 
@@ -365,7 +368,7 @@ function formatHoldDetail(input: {
       return `macOS 20s combined swap average (${reading}) exceeds ${input.policy.swapThresholdMiBPerSec} MiB/s; holding new batches until recheck at ${input.nextEligibleAt}.`;
     }
     case "reserved_capacity":
-      return `Worker launch slots are busy while preserving capacity for Stop and owner input; next check at ${input.nextEligibleAt}.`;
+      return `Worker launch slots are busy while preserving capacity for Stop and owner input. Waiting for a release, with a safety check at ${input.nextEligibleAt}.`;
   }
 }
 
@@ -432,7 +435,9 @@ interface HeldStartEntry {
   readonly enqueuedAtMs: number;
   reason: HostStartAdmissionHoldReason;
   wakeAtMs: number;
-  updatedAtMs: number;
+  capacity:
+    | { readonly limit: number; readonly notify: Effect.Effect<void> | undefined }
+    | undefined;
 }
 
 interface SwapSample {
@@ -511,6 +516,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
 
   const mutex = yield* Semaphore.make(1);
   let policyChanged = yield* Deferred.make<void>();
+  let capacityChanged = yield* Deferred.make<void>();
   let batchUsed = 0;
   let batchStartedAtMs: number | null = null;
   let cooldownUntilMs: number | null = null;
@@ -640,38 +646,53 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     };
   };
 
+  const capacityBlocked = (entry: HeldStartEntry) =>
+    entry.capacity !== undefined &&
+    inFlightKeys.size >= entry.capacity.limit &&
+    !inFlightKeys.has(entry.key);
+
   const recordHeld = (
     request: HostStartAdmissionRequest,
     reason: HostStartAdmissionHoldReason,
     wakeAtMs: number,
     nowMs: number,
   ): HostStartAdmissionDecision => {
-    const existing = heldQueue.get(request.key);
-    if (existing !== undefined) {
-      existing.reason = reason;
-      existing.wakeAtMs = wakeAtMs;
-      existing.updatedAtMs = nowMs;
-    } else {
-      heldQueue.set(request.key, {
-        key: request.key,
-        threadId: request.threadId,
-        runId: request.runId ?? null,
-        enqueuedAtMs: nowMs,
-        reason,
-        wakeAtMs,
-        updatedAtMs: nowMs,
-      });
-    }
+    // Replacing the value keeps FIFO position. An older deferral cannot cancel a later hold.
+    const entry: HeldStartEntry = {
+      key: request.key,
+      threadId: request.threadId,
+      runId: request.runId ?? null,
+      enqueuedAtMs: heldQueue.get(request.key)?.enqueuedAtMs ?? nowMs,
+      reason,
+      wakeAtMs,
+      capacity:
+        reason === "reserved_capacity" && request.maxConcurrentWorkerStarts !== undefined
+          ? { limit: request.maxConcurrentWorkerStarts, notify: request.notifyCapacity }
+          : undefined,
+    };
+    heldQueue.set(request.key, entry);
     let queuePosition = 1;
     for (const candidateKey of heldQueue.keys()) {
       if (candidateKey === request.key) break;
       queuePosition += 1;
     }
-    const entry = heldQueue.get(request.key)!;
     return {
       admitted: false,
       wakeAtMs,
       status: buildHeldStatus(entry, queuePosition, nowMs),
+      ...(entry.capacity === undefined
+        ? {}
+        : {
+            capacityHold: {
+              blocked: () => heldQueue.get(entry.key) === entry && capacityBlocked(entry),
+              recheckAt: DateTime.makeUnsafe(wakeAtMs),
+              cancel: mutex.withPermits(1)(
+                Effect.sync(() => {
+                  if (heldQueue.get(entry.key) === entry) heldQueue.delete(entry.key);
+                }),
+              ),
+            },
+          }),
     };
   };
 
@@ -697,12 +718,24 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     );
   }
 
-  const releaseInFlight = (key: string): Effect.Effect<void> =>
-    mutex.withPermits(1)(
-      Effect.sync(() => {
-        inFlightKeys.delete(key);
-      }),
-    );
+  // Untraced inside the release span. Capture the wake under the lock and send it outside.
+  const releaseLocked = Effect.fnUntraced(function* (key: string) {
+    if (!inFlightKeys.delete(key) || heldQueue.size === 0) return;
+    const previous = capacityChanged;
+    capacityChanged = yield* Deferred.make<void>();
+    yield* Deferred.succeed(previous, undefined);
+    for (const entry of heldQueue.values()) {
+      if (entry.capacity?.notify !== undefined && !capacityBlocked(entry)) {
+        return entry.capacity.notify;
+      }
+    }
+  });
+
+  const releaseInFlight = Effect.fn("HostStartAdmissionBroker.release")(function* (key: string) {
+    const notify = yield* mutex.withPermits(1)(releaseLocked(key));
+    // One queued wake per released slot. The normal claim order and admission check still apply.
+    if (notify !== undefined) yield* notify;
+  });
 
   const tryAdmit = Effect.fn("HostStartAdmissionBroker.tryAdmit")(function* (
     request: HostStartAdmissionRequest,
@@ -728,7 +761,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
             inFlightKeys.size >= maxConcurrent &&
             !inFlightKeys.has(request.key)
           ) {
-            const wakeAtMs = nowMs + HOST_ADMISSION_RESERVED_CAPACITY_RETRY_MS;
+            const wakeAtMs = nowMs + HOST_ADMISSION_CAPACITY_RECHECK_MS;
             return recordHeld(request, "reserved_capacity", wakeAtMs, nowMs);
           }
           heldQueue.delete(request.key);
@@ -780,7 +813,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
           inFlightKeys.size >= maxConcurrent &&
           !inFlightKeys.has(request.key)
         ) {
-          const wakeAtMs = nowMs + HOST_ADMISSION_RESERVED_CAPACITY_RETRY_MS;
+          const wakeAtMs = nowMs + HOST_ADMISSION_CAPACITY_RECHECK_MS;
           return recordHeld(request, "reserved_capacity", wakeAtMs, nowMs);
         }
 
@@ -847,11 +880,16 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     return yield* Effect.gen(function* () {
       while (true) {
         const signal = policyChanged;
+        const released = capacityChanged;
         const decision = yield* tryAdmit(request);
         if (decision.admitted) return decision.release;
         const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
         const delayMs = Math.max(50, decision.wakeAtMs - nowMs);
-        yield* Effect.raceFirst(Effect.sleep(Duration.millis(delayMs)), Deferred.await(signal));
+        const changed =
+          decision.capacityHold === undefined
+            ? Deferred.await(signal)
+            : Effect.raceFirst(Deferred.await(signal), Deferred.await(released));
+        yield* Effect.raceFirst(Effect.sleep(Duration.millis(delayMs)), changed);
       }
     }).pipe(Effect.onInterrupt(() => cancelHeld({ key: request.key })));
   });
@@ -883,7 +921,7 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
               ? entry.runId === target.runId ||
                 (entry.runId === null && entry.threadId === target.threadId)
               : entry.threadId === target.threadId;
-          if (matches) {
+          if (matches && (entry.capacity === undefined || capacityBlocked(entry))) {
             return buildHeldStatus(entry, index, nowMs);
           }
         }
@@ -912,6 +950,13 @@ const makeBroker = Effect.fn("HostStartAdmissionBroker.make")(function* (
     } else if (cooldownUntilMs !== null && nowMs < cooldownUntilMs) {
       holdReason = "batch_cooldown";
       nextEligibleAtMs = cooldownUntilMs;
+    } else {
+      for (const entry of heldQueue.values()) {
+        if (!capacityBlocked(entry)) continue;
+        holdReason = "reserved_capacity";
+        nextEligibleAtMs = Math.max(nowMs, entry.wakeAtMs);
+        break;
+      }
     }
 
     const nextEligibleAt =

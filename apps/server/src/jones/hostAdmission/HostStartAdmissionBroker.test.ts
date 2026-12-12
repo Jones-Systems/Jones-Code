@@ -343,6 +343,36 @@ describe("HostStartAdmissionBroker batching, cooldown, and swap hold", () => {
       ),
   );
 
+  it.effect(
+    "wakes a pre-admitted waiter on release without double charging or waiting for the clock",
+    () =>
+      Effect.gen(function* () {
+        const broker = yield* HostStartAdmissionBroker;
+        const first = yield* broker.tryAdmit({ ...makeRunRequest(1), trackInFlight: true });
+        if (!first.admitted) return assert.fail("Expected a worker slot");
+        const second = makeRunRequest(2);
+        assert.isTrue((yield* broker.tryAdmit(second)).admitted);
+        const waiter = yield* broker
+          .awaitAdmit({
+            ...second,
+            maxConcurrentWorkerStarts: 1,
+            trackInFlight: true,
+          })
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        assert.equal((yield* broker.snapshot)?.holdReason, "reserved_capacity");
+        yield* first.release;
+        const release = yield* Fiber.join(waiter);
+        const after = yield* broker.snapshot;
+        assert.equal(after?.activeStarts, 1);
+        assert.equal(after?.batchUsed, 2);
+        assert.equal(after?.queueDepth, 0);
+        assert.equal(after?.state, "open");
+        yield* release;
+      }).pipe(
+        Effect.provide(layerWithOptions({ policy: resolveHostAdmissionPolicy({ os: "linux" }) })),
+      ),
+  );
+
   it.effect("removes cancelled/interrupted awaits from the held queue immediately", () =>
     Effect.gen(function* () {
       const broker = yield* HostStartAdmissionBroker;
@@ -401,6 +431,135 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
       providerTurnId: ProviderTurnId.make(`turn:${id}`),
     },
   });
+
+  const capacityFixture = Effect.gen(function* () {
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
+    const broker = yield* HostStartAdmissionBroker;
+    const started: string[] = [];
+    const holder = yield* broker.tryAdmit({
+      ...makeRunRequest(0),
+      trackInFlight: true,
+      maxConcurrentWorkerStarts: 1,
+    });
+    if (!holder.admitted) return assert.fail("Expected an available worker slot");
+    const makeWorker = (beforeDefer = Effect.void) =>
+      EffectWorker.OrchestrationEffectWorkerV2.pipe(
+        Effect.provide(
+          EffectWorker.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(EffectOutbox.EffectOutboxV2, {
+                  ...outbox,
+                  deferForAdmission: (input) =>
+                    beforeDefer.pipe(Effect.andThen(outbox.deferForAdmission!(input))),
+                }),
+                Layer.succeed(EffectWorker.OrchestrationEffectExecutorV2, {
+                  execute: (effect) =>
+                    Effect.sync(() => {
+                      started.push(effect.id);
+                    }),
+                }),
+                Layer.succeed(HostStartAdmissionBroker, broker),
+              ),
+            ),
+          ),
+        ),
+      );
+    return { outbox, broker, started, release: holder.release, makeWorker };
+  });
+  const capacityLayer = Layer.mergeAll(
+    layerOutbox,
+    layerWithOptions({ policy: resolveHostAdmissionPolicy({ os: "linux" }) }),
+  ).pipe(Layer.provideMerge(TestClock.layer()));
+  const limits = { maxConcurrentWorkerStarts: 1 };
+
+  it.effect("keeps capacity holds quiet across probes and resumes in queue order at release", () =>
+    Effect.gen(function* () {
+      const { outbox, broker, started, release, makeWorker } = yield* capacityFixture;
+      const worker = yield* makeWorker();
+      yield* outbox.enqueue([pendingStart("a"), pendingStart("b")]);
+      assert.isTrue(yield* worker.runOnce(limits));
+      assert.isTrue(yield* worker.runOnce(limits));
+      const pending = Option.getOrThrow(yield* outbox.get("a"));
+      assert.equal(pending.attemptCount, 0);
+      yield* TestClock.adjust("5 seconds");
+      assert.isFalse(yield* worker.runActionOnce(limits));
+      assert.isFalse(yield* worker.runOnce(limits));
+      assert.deepEqual(Option.getOrThrow(yield* outbox.get("a")), pending);
+      const deadline = Option.getOrThrow(yield* worker.nextClaimableAt());
+      assert.isAbove(DateTime.toEpochMillis(deadline), 5_000);
+      assert.isAtMost(DateTime.toEpochMillis(deadline), 30_000);
+      yield* release;
+      yield* worker.awaitWork;
+      assert.isTrue(yield* worker.runOnce(limits));
+      assert.isTrue(yield* worker.runOnce(limits));
+      assert.deepEqual(started, ["a", "b"]);
+      assert.equal((yield* broker.snapshot)?.activeStarts, 0);
+    }).pipe(Effect.provide(capacityLayer)),
+  );
+
+  it.effect("does not lose a release between the admission decision and the pending write", () =>
+    Effect.gen(function* () {
+      const { outbox, started, release, makeWorker } = yield* capacityFixture;
+      // Simulate a different lane taking the wake before deferForAdmission has committed.
+      const worker = yield* makeWorker(release.pipe(Effect.andThen(outbox.awaitAvailable)));
+      yield* outbox.enqueue([pendingStart("gap")]);
+      assert.isTrue(yield* worker.runOnce(limits));
+      yield* worker.awaitWork;
+      assert.isTrue(yield* worker.runOnce(limits));
+      assert.deepEqual(started, ["gap"]);
+      assert.equal(Option.getOrThrow(yield* outbox.get("gap")).attemptCount, 1);
+    }).pipe(Effect.provide(capacityLayer)),
+  );
+
+  it.effect(
+    "rechecks at the safety deadline without spending retries and forgets cancelled starts",
+    () =>
+      Effect.gen(function* () {
+        const { outbox, broker, started, release, makeWorker } = yield* capacityFixture;
+        const worker = yield* makeWorker();
+        const start = pendingStart("cancel");
+        yield* outbox.enqueue([start]);
+        assert.isTrue(yield* worker.runOnce(limits));
+        const held = Option.getOrThrow(yield* outbox.get(start.id));
+        assert.equal(held.availableAt, held.createdAt);
+        yield* TestClock.adjust("30 seconds");
+        assert.isTrue(yield* worker.runOnce(limits));
+        assert.isFalse(yield* worker.runOnce(limits));
+        assert.equal(Option.getOrThrow(yield* outbox.get(start.id)).attemptCount, 0);
+        const cancelled = yield* outbox.cancelUnsettled({
+          threadId: start.threadId,
+          effectTypes: ["provider-turn.start"],
+          reason: "stopped",
+        });
+        yield* outbox.signalCancellations(cancelled);
+        assert.equal((yield* broker.snapshot)?.queueDepth, 0);
+        assert.isTrue(Option.isNone(yield* worker.nextClaimableAt()));
+        yield* release;
+        assert.isFalse(yield* worker.runOnce(limits));
+        assert.deepEqual(started, []);
+      }).pipe(Effect.provide(capacityLayer)),
+  );
+
+  it.effect("leaves process-bound starts under normal recovery after losing the local queue", () =>
+    Effect.gen(function* () {
+      const { outbox, makeWorker } = yield* capacityFixture;
+      const worker = yield* makeWorker();
+      yield* outbox.enqueue([pendingStart("recovery")]);
+      assert.isTrue(yield* worker.runOnce(limits));
+      assert.isFalse(yield* worker.runOnce(limits));
+
+      // Reopen just the outbox over the same database, with no in-memory hold or release signal.
+      const reopened = yield* EffectOutbox.EffectOutboxV2.pipe(
+        Effect.provide(Layer.fresh(EffectOutbox.layer)),
+      );
+      const next = Option.getOrThrow(yield* reopened.nextClaimableAt());
+      assert.equal(DateTime.toEpochMillis(next), DateTime.toEpochMillis(yield* DateTime.now));
+      assert.deepEqual(yield* reopened.reconcileAfterProcessLoss, { cancelled: 1, requeued: 0 });
+      assert.isTrue(Option.isNone(yield* reopened.claimNext({ workerId: "replacement" })));
+      assert.equal(Option.getOrThrow(yield* reopened.get("recovery")).status, "cancelled");
+    }).pipe(Effect.provide(capacityLayer)),
+  );
 
   it.effect(
     "defers held worker starts without burning attempts and keeps Stop + owner input unstarved",
@@ -498,7 +657,7 @@ describe("EffectWorker integration with HostStartAdmissionBroker", () => {
         yield* Deferred.succeed(gate("stop-control"), undefined);
         for (const id of firstTwo) yield* Deferred.succeed(gate(id), undefined);
 
-        yield* TestClock.adjust("300 millis");
+        // Neither the capacity fallback nor the daemon liveness timer should be needed.
         const nextTwo = [yield* Queue.take(started), yield* Queue.take(started)];
         assert.equal(nextTwo.length, 2);
         for (const id of nextTwo) yield* Deferred.succeed(gate(id), undefined);
@@ -665,7 +824,14 @@ describe("HostStartAdmissionBroker scheduled wakes", () => {
         maxConcurrentWorkerStarts: 1,
       });
       assert.isFalse(second.admitted);
-      if (!second.admitted) assert.equal(second.status.reason, "reserved_capacity");
+      if (!second.admitted) {
+        assert.equal(second.status.reason, "reserved_capacity");
+        const snapshot = yield* broker.snapshot;
+        assert.equal(snapshot?.state, "held");
+        assert.equal(snapshot?.holdReason, second.status.reason);
+        assert.equal(snapshot?.nextEligibleAt, second.status.nextEligibleAt);
+        assert.equal(snapshot?.queueDepth, 1);
+      }
 
       const wake = yield* broker.tryAdmit({
         ...makeRunRequest(3, "scheduled_wake"),
@@ -676,6 +842,10 @@ describe("HostStartAdmissionBroker scheduled wakes", () => {
       assert.equal((yield* broker.snapshot)!.activeStarts, 2);
       if (wake.admitted) yield* wake.release;
       assert.equal((yield* broker.snapshot)!.activeStarts, 1);
+      assert.equal((yield* broker.snapshot)?.holdReason, "reserved_capacity");
+      if (worker.admitted) yield* worker.release;
+      assert.equal((yield* broker.snapshot)?.state, "open");
+      assert.isUndefined(yield* broker.getHoldStatus(makeRunRequest(2)));
     }).pipe(
       Effect.scoped,
       Effect.provide(

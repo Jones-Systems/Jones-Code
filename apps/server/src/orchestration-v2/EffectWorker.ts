@@ -1729,20 +1729,25 @@ export const layerWithOptions = (
                       lane: classification.lane,
                       trackInFlight: true,
                       maxConcurrentWorkerStarts,
+                      notifyCapacity: outbox.notifyAvailable(),
                     });
                     if (!decision.admitted) {
+                      // A capacity wait belongs to this process. Keep the original durable
+                      // priority on release and after recovery. Timed policy holds stay durable.
                       const deferAt = DateTime.makeUnsafe(
-                        Math.max(claimedAt + 50, decision.wakeAtMs),
+                        decision.capacityHold === undefined
+                          ? Math.max(claimedAt + 50, decision.wakeAtMs)
+                          : availableAt,
                       );
                       yield* settleClaim(effect, (current) =>
                         outbox.deferForAdmission!({
                           effectId: effect.id,
                           workerId,
                           availableAt: deferAt,
+                          capacityHold: decision.capacityHold,
                           claim: current,
                         }),
                       ).pipe(retryWhileLocked);
-                      yield* outbox.clearCancellation(effect.id);
                       return true;
                     }
                     admissionRelease = decision.release;
