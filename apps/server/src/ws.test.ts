@@ -229,6 +229,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { projectIdentitiesDigest } from "./orchestration-v2/ShellStream.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
+import { layerReaderDatabase } from "./persistence/testkit/SqliteRouting.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
@@ -1963,22 +1964,27 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   FeatureFlags.layerTest(),
 );
 
-const layerConfigSources = Layer.mergeAll(
-  Keybindings.layer,
-  AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
-  WorkspacePreviewRevisions.layer,
-  ServerSettings.layer.pipe(
-    Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
-  ),
-).pipe(
-  Layer.provideMerge(Layer.fresh(SqlitePersistence.layerMemory)),
-  Layer.provideMerge(
-    Layer.fresh(
-      ServerConfigModule.layerTest(process.cwd(), { prefix: "t3-config-subscription-test-" }),
+const configSources = (
+  database: typeof SqlitePersistence.layerMemory | typeof layerReaderDatabase,
+) =>
+  Layer.mergeAll(
+    Keybindings.layer,
+    AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
+    WorkspacePreviewRevisions.layer,
+    ServerSettings.layer.pipe(
+      Layer.provide(Layer.merge(ServerSecretStore.layer, ManagedPolicy.layerTest())),
     ),
-  ),
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
-);
+  ).pipe(
+    Layer.provideMerge(Layer.fresh(database)),
+    Layer.provideMerge(
+      Layer.fresh(
+        ServerConfigModule.layerTest(process.cwd(), { prefix: "t3-config-subscription-test-" }),
+      ),
+    ),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer)),
+  );
+
+const layerConfigSources = configSources(SqlitePersistence.layerMemory);
 
 it.live.each([
   { subject: "desktop-bootstrap", extensions: "", framed: false },
@@ -2007,7 +2013,7 @@ it.live.each([
           recordClientConnection: () => Effect.void,
           markConnected: () => Effect.void,
           markDisconnected: () => Effect.void,
-          awaitInvalidation: () => Effect.never,
+          watchInvalidation: () => Effect.succeed(Effect.never),
         }),
         Layer.mock(AnalyticsService.AnalyticsService)({ recordOwners: () => Effect.void }),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -2072,10 +2078,11 @@ it.live.each([
     }).pipe(Effect.scoped),
 );
 
-// Jones: the session store's connection bookkeeping waits for the single SQLite writer, so this
-// case needs the real store behind this file's /ws harness.
-it.live("upgrades an authenticated socket while the SQLite writer is busy", () =>
+// Jones: the upgrade needs the real session store and a separate committed reader. An
+// in-memory database serializes even read-only lookups behind its single writer.
+const socketAdmissionFixture = (afterAuth: Effect.Effect<void>) =>
   Effect.gen(function* () {
+    const dispatched = yield* Deferred.make<void>();
     const authenticated = yield* Deferred.make<AuthSessionId>();
     const services = Layer.mergeAll(
       layerUnusedConfigRpcServices,
@@ -2088,18 +2095,21 @@ it.live("upgrades an authenticated socket while the SQLite writer is busy", () =
             sessionId,
             subject: "one-time-token",
             method: "bearer-access-token" as const,
-            scopes: [],
+            scopes: [AuthOrchestrationReadScope],
           })),
       }),
       SessionStore.layer.pipe(
         Layer.provide(ServerSecretStore.layer),
         Layer.provide(
           Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
-            getEnvironmentId: Effect.succeed(EnvironmentId.make("busy-writer-upgrade")),
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("socket-admission")),
           }),
         ),
       ),
-      Layer.mock(AnalyticsService.AnalyticsService)({ recordOwners: () => Effect.void }),
+      Layer.mock(AnalyticsService.AnalyticsService)({ recordOwners: () => afterAuth }),
+      Layer.mock(StorageCleanup.StorageCleanup)({
+        reports: Stream.fromEffect(Deferred.succeed(dispatched, undefined).pipe(Effect.as(null))),
+      }),
       Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
         namedProjectsRoot: process.cwd(),
       }),
@@ -2117,7 +2127,7 @@ it.live("upgrades an authenticated socket while the SQLite writer is busy", () =
               operation: input.operation,
               command: input.command,
               cwd: input.cwd,
-              cause: "No VCS commands in the busy writer fixture",
+              cause: "No VCS commands in the socket admission fixture",
             }),
           ),
       }),
@@ -2130,21 +2140,78 @@ it.live("upgrades an authenticated socket while the SQLite writer is busy", () =
           NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
         ),
         Layer.provideMerge(services),
-        Layer.provideMerge(layerConfigSources),
+        Layer.provideMerge(configSources(layerReaderDatabase)),
       ),
     );
     const sessions = Context.get(context, SessionStore.SessionStore);
     const sql = Context.get(context, SqlClient.SqlClient);
-    const changes = yield* Queue.unbounded<SessionStore.SessionCredentialChange>();
-    yield* sessions.streamChanges.pipe(
-      Stream.runForEach((change) => Queue.offer(changes, change)),
-      Effect.forkScoped({ startImmediately: true }),
-    );
     const issued = yield* sessions.issue({
       subject: "one-time-token",
       method: "bearer-access-token",
     });
     yield* Deferred.succeed(authenticated, issued.sessionId);
+    const server = Context.get(context, HttpServer.HttpServer);
+    const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+    const connect = Effect.acquireRelease(
+      Effect.sync(
+        () =>
+          new WebSocket(
+            `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}&clientSurface=mobile`,
+            { origin: "t3code://app" },
+          ),
+      ),
+      (socket) => Effect.sync(() => socket.terminate()),
+    );
+    return { sessions, sql, issued, connect, dispatched };
+  });
+
+const requestReport = (socket: WebSocket) =>
+  socket.send(
+    JSON.stringify({
+      _tag: "Request",
+      id: "1",
+      tag: WS_METHODS.serverGetStorageCleanupReport,
+      payload: {},
+      headers: [],
+    }),
+  );
+
+it.live("rejects revocation committed after authentication before any RPC dispatch", () =>
+  Effect.gen(function* () {
+    const authenticated = yield* Deferred.make<void>();
+    const resume = yield* Deferred.make<void>();
+    const { sessions, issued, connect, dispatched } = yield* socketAdmissionFixture(
+      Deferred.succeed(authenticated, undefined).pipe(Effect.andThen(Deferred.await(resume))),
+    );
+    const socket = yield* connect;
+    const outcome = yield* Effect.callback<number, Error>((finish) => {
+      socket.once("open", () => requestReport(socket));
+      socket.once("unexpected-response", (_request, response) => {
+        response.resume();
+        finish(Effect.succeed(response.statusCode ?? 0));
+      });
+      socket.once("close", () => finish(Effect.succeed(101)));
+      socket.once("error", (error) => finish(Effect.fail(error)));
+    }).pipe(Effect.forkScoped({ startImmediately: true }));
+    yield* Deferred.await(authenticated);
+    assert.isTrue(yield* sessions.revoke(issued.sessionId));
+    yield* Deferred.succeed(resume, undefined);
+    const status = yield* Fiber.join(outcome).pipe(Effect.timeout("5 seconds"));
+    assert.isFalse(yield* Deferred.isDone(dispatched));
+    assert.strictEqual(status, 401);
+  }).pipe(Effect.scoped),
+);
+
+it.live("upgrades an authenticated socket while the SQLite writer is busy", () =>
+  Effect.gen(function* () {
+    const { sessions, sql, issued, connect, dispatched } = yield* socketAdmissionFixture(
+      Effect.void,
+    );
+    const changes = yield* Queue.unbounded<SessionStore.SessionCredentialChange>();
+    yield* sessions.streamChanges.pipe(
+      Stream.runForEach((change) => Queue.offer(changes, change)),
+      Effect.forkScoped({ startImmediately: true }),
+    );
     const presence = Effect.gen(function* () {
       while (true) {
         const change = yield* Queue.take(changes);
@@ -2167,23 +2234,15 @@ it.live("upgrades an authenticated socket while the SQLite writer is busy", () =
       .pipe(Effect.forkScoped);
     yield* Deferred.await(held);
 
-    const server = Context.get(context, HttpServer.HttpServer);
-    const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
-    const socket = yield* Effect.acquireRelease(
-      Effect.sync(
-        () =>
-          new WebSocket(
-            `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}&clientSurface=mobile`,
-            { origin: "t3code://app" },
-          ),
-      ),
-      (socket) => Effect.sync(() => socket.terminate()),
-    );
+    const socket = yield* connect;
     // The upgrade completes while the writer is still held.
     yield* Effect.callback<void, Error>((resume) => {
       socket.once("open", () => resume(Effect.void));
       socket.once("error", (error) => resume(Effect.fail(error)));
     }).pipe(Effect.timeout("5 seconds"));
+
+    requestReport(socket);
+    yield* Deferred.await(dispatched).pipe(Effect.timeout("5 seconds"));
 
     yield* Deferred.succeed(release, undefined);
     yield* Fiber.join(writer);

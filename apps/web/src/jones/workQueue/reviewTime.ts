@@ -78,8 +78,10 @@ export function clampReviewTime(value: number) {
  */
 export class ReviewTimeStore {
   private states: ReadonlyMap<EnvironmentId, ReviewTimeState> = new Map();
-  private readonly apis = new Map<EnvironmentId, ReviewTimeApi>();
-  private readonly sequence = new Map<EnvironmentId, number>();
+  private readonly attachments = new Map<
+    EnvironmentId,
+    { api: ReviewTimeApi | null; sequence: number }
+  >();
   private readonly listeners = new Set<() => void>();
 
   subscribe = (listener: () => void) => {
@@ -101,37 +103,38 @@ export class ReviewTimeStore {
 
   /** Registers an environment's reader; an unsupported environment is never asked. */
   attach(environmentId: EnvironmentId, api: ReviewTimeApi | null) {
+    // Each attachment owns its own requests, even when a later mount reuses the same API.
+    const attachment = { api, sequence: 0 };
+    this.attachments.set(environmentId, attachment);
     if (api === null) {
-      this.apis.delete(environmentId);
       this.set(environmentId, { status: "unsupported" });
     } else {
-      this.apis.set(environmentId, api);
       void this.load(environmentId);
     }
     return () => {
-      if (api !== null && this.apis.get(environmentId) !== api) return;
-      this.apis.delete(environmentId);
-      this.sequence.set(environmentId, (this.sequence.get(environmentId) ?? 0) + 1);
+      if (this.attachments.get(environmentId) !== attachment) return;
+      this.attachments.delete(environmentId);
       this.set(environmentId, null);
     };
   }
 
   /** Reads the value in effect. A failed re-read keeps a value already shown. */
   async load(environmentId: EnvironmentId): Promise<VoiceReviewHoldSettings | null> {
-    const api = this.apis.get(environmentId);
-    if (!api) return null;
-    const request = (this.sequence.get(environmentId) ?? 0) + 1;
-    this.sequence.set(environmentId, request);
+    const attachment = this.attachments.get(environmentId);
+    if (!attachment?.api) return null;
+    const request = ++attachment.sequence;
     const current = this.states.get(environmentId);
-    if (current?.status !== "ready") this.set(environmentId, { status: "loading" });
-    const latest = () => this.sequence.get(environmentId) === request;
+    if (request === 1 || current?.status !== "ready")
+      this.set(environmentId, { status: "loading" });
+    const latest = () =>
+      this.attachments.get(environmentId) === attachment && attachment.sequence === request;
     try {
-      const settings = await api.read();
-      if (latest())
-        this.set(
-          environmentId,
-          settings === null ? { status: "unsupported" } : { status: "ready", settings },
-        );
+      const settings = await attachment.api.read();
+      if (!latest()) return null;
+      this.set(
+        environmentId,
+        settings === null ? { status: "unsupported" } : { status: "ready", settings },
+      );
       return settings;
     } catch {
       if (latest() && this.states.get(environmentId)?.status !== "ready")
@@ -149,20 +152,24 @@ export class ReviewTimeStore {
     holdSeconds: number,
     expectedRevision: number,
   ): Promise<ReviewTimeSaveOutcome> {
-    const api = this.apis.get(environmentId);
-    if (!api) return { kind: "failed", settings: null };
+    const attachment = this.attachments.get(environmentId);
+    if (!attachment?.api) return { kind: "failed", settings: null };
+    const current = () => this.attachments.get(environmentId) === attachment;
     try {
-      const settings = await api.update({
+      const settings = await attachment.api.update({
         hold_seconds: holdSeconds,
         expected_revision: expectedRevision,
       });
-      this.sequence.set(environmentId, (this.sequence.get(environmentId) ?? 0) + 1);
+      if (!current()) return { kind: "failed", settings: null };
+      attachment.sequence++;
       this.set(environmentId, { status: "ready", settings });
       return { kind: "saved", settings };
     } catch (error) {
+      if (!current()) return { kind: "failed", settings: null };
       const tag = errorTag(error);
       if (tag === "VoiceReviewForbiddenError") return { kind: "forbidden" };
       const settings = await this.load(environmentId);
+      if (!current()) return { kind: "failed", settings: null };
       if (tag === "VoiceReviewConflictError") return { kind: "conflict", settings };
       // The write may have landed before the response was lost; a read that shows it confirms it.
       if (

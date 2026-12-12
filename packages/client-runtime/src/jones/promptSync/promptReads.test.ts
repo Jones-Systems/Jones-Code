@@ -48,6 +48,29 @@ function reads() {
 }
 
 describe("prompt reads", () => {
+  it.each(["pending", "recent"] as const)(
+    "withdraws %s after refusal until a new read succeeds",
+    async (name) => {
+      const { sources, reads: prompt } = reads();
+      const lane = prompt[name];
+      const { calls } = sources[name];
+      const initial = lane.read();
+      calls[0]!.resolve("private text");
+      await initial;
+      expect(lane.getSnapshot().observation?.value).toBe("private text");
+      for (const error of [{ _tag: "VoiceReviewForbiddenError" }, new Error("timeout")]) {
+        const refresh = lane.refresh();
+        calls.at(-1)!.reject(error);
+        await expect(refresh).rejects.toBe(error);
+        expect(lane.getSnapshot().observation).toBeNull();
+      }
+      const authorized = lane.read({ maxAgeMs: Infinity });
+      calls.at(-1)!.resolve("authorized text");
+      await authorized;
+      expect(lane.getSnapshot().observation?.value).toBe("authorized text");
+    },
+  );
+
   it("treats only refusals as lasting", () => {
     expect(classifyPromptReadFailure({ _tag: "VoiceReviewNotConfiguredError" })).toBe("refused");
     expect(classifyPromptReadFailure({ _tag: "VoiceReviewForbiddenError" })).toBe("refused");

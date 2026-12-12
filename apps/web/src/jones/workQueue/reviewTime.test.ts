@@ -39,6 +39,34 @@ describe("review time formatting", () => {
 });
 
 describe("ReviewTimeStore", () => {
+  it.each(["save", "recovery"] as const)(
+    "discards a late %s when an unsupported source replaces the attachment",
+    async (phase) => {
+      const store = new ReviewTimeStore();
+      const pending = Promise.withResolvers<VoiceReviewHoldSettings>();
+      const recovering = Promise.withResolvers<void>();
+      const read = vi
+        .fn<ReviewTimeApi["read"]>()
+        .mockResolvedValueOnce(view(30, 1))
+        .mockImplementationOnce(() => {
+          recovering.resolve();
+          return pending.promise;
+        });
+      const detach = store.attach(environmentId, {
+        read,
+        update: () => (phase === "save" ? pending.promise : Promise.reject(new Error("timeout"))),
+      });
+      await settle();
+      const saving = store.save(environmentId, 0, 1);
+      if (phase === "recovery") await recovering.promise;
+      detach();
+      store.attach(environmentId, null);
+      pending.resolve(view(0, 2));
+      expect(await saving).toEqual({ kind: "failed", settings: null });
+      expect(store.getSnapshot().get(environmentId)).toEqual({ status: "unsupported" });
+    },
+  );
+
   it("never asks an unsupported server and reports a source without the route as unsupported", async () => {
     const store = new ReviewTimeStore();
     store.attach(environmentId, null);
