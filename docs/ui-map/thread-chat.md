@@ -363,6 +363,14 @@ only overlays opened by the journey. Preserve state for inspection.
 | Composer promotion and recovery                               | With separately authorized provider execution, submit a synthetic draft; observe route promotion and retained composer. Exercise background/fan-out navigation and **Restore prompt** only with their controlled success/failure fixtures.                                                                                                      | No lost newer draft and correct server target. These ChatView paths are discovered, not provider-tested; there is no provider-free business-behavior stand-in here.                              |
 | Chat to Settings                                              | Follow provider/model setup, scheduled-task or connection links described in [Settings entry paths](settings.md#entry-paths-and-journeys).                                                                                                                                                                                                      | Correct settings section and scope; use Escape/back navigation to return to the fixture thread.                                                                                                  |
 
+In a message with a top-level thread, a fork and delegated threads, check
+that only the delegated links show **sub** between the icon and title. Include
+an archived child and a child on a linked machine. Narrow the view until a
+long title truncates. The tag should remain visible. Copy the link and open
+it to verify the original title and destination. The composer and sent
+thread references share the same chip. A title alone cannot establish
+delegation on older servers.
+
 Right-click a resolved thread reference in a fixture conversation and open
 **Assign thread**. Choose a Workstream, reopen the menu to confirm the checked
 choice, then choose **Unassigned** to restore the original state. On macOS,

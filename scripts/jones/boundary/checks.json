@@ -6837,6 +6837,17 @@
       ]
     },
     {
+      "id": "jones-subagent-thread-links",
+      "tests": [
+        "apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx",
+        "apps/server/src/orchestration-v2/ProjectionStore.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/web/src/components/chat/MarkdownThreadLink.browser.test.tsx --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/orchestration-v2/ProjectionStore.test.ts -t 'worktree path and title lookups' --maxWorkers=1 --no-file-parallelism"
+      ]
+    },
+    {
       "id": "jones-linked-thread-workstream-menu",
       "tests": [
         "apps/web/src/jones/workstreams/linkedThreadWorkstreamMenu.browser.test.tsx",

@@ -29,9 +29,10 @@ import { Atom, AsyncResult } from "effect/reactivity";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import type {
-  EnvironmentProject,
-  EnvironmentShellState,
+import {
+  scopeThreadShell,
+  type EnvironmentProject,
+  type EnvironmentShellState,
 } from "@t3tools/client-runtime/state/shell";
 import { createLocalStorageSettlementStore, SETTLEMENT_STORAGE_PREFIX } from "./localStorageStore";
 
@@ -47,10 +48,7 @@ const state = vi.hoisted(() => ({
   workstreams: [] as PersonalWorkstreamView[],
   assignments: new Map<string, string>(),
   projects: new Map<ProjectId, EnvironmentProject>(),
-  threadShells: new Map<
-    string,
-    Pick<OrchestrationV2ThreadShell, "projectId" | "worktreePath" | "title">
-  >(),
+  threadShells: new Map<ThreadId, OrchestrationV2ThreadShell>(),
   threadMetadata: {} as Record<string, OrchestrationV2ThreadLinkMetadata>,
   lookupMetadata: vi.fn(),
   environmentIds: [] as EnvironmentId[],
@@ -81,8 +79,10 @@ vi.mock(import("../../state/threads"), async (original) => {
     ...actual,
     environmentThreadShells: {
       ...actual.environmentThreadShells,
-      threadShellAtom: ({ threadId }) =>
-        Atom.make(state.threadShells.get(threadId) ?? null) as never,
+      threadShellAtom: ({ environmentId, threadId }) => {
+        const source = state.threadShells.get(threadId);
+        return Atom.make(source ? scopeThreadShell(environmentId, source) : null);
+      },
     },
     threadFamilies: { ...actual.threadFamilies, familyAtom: () => state.familyAtom! },
   };
@@ -763,7 +763,7 @@ describe("persistent settlement notification", () => {
       createdAt: workstreamTime,
       updatedAt: workstreamTime,
     });
-    state.threadShells.set(a.threadId, { projectId, title: a.title, worktreePath: null });
+    state.threadShells.set(a.threadId, thread(a.threadId, null, { projectId, title: a.title }));
     state.threadMetadata[b.threadId] = { title: b.title, projectId };
     state.workstreams = [
       {
@@ -829,12 +829,14 @@ describe("persistent settlement notification", () => {
       const ref = { environmentId: a.environmentId, threadId: a.threadId };
       const related = { ...ref, threadId: ThreadId.make("related-thread") };
       const projectId = ProjectId.make("settlement-project");
-      state.threadShells.set(a.threadId, { projectId, title: a.title, worktreePath: "/worktree" });
-      state.threadShells.set(related.threadId, {
-        projectId,
-        title: "Related thread",
-        worktreePath: null,
-      });
+      state.threadShells.set(
+        a.threadId,
+        thread(a.threadId, null, { projectId, title: a.title, worktreePath: "/worktree" }),
+      );
+      state.threadShells.set(
+        related.threadId,
+        thread(related.threadId, null, { projectId, title: "Related thread" }),
+      );
       state.route = alreadyOnThread ? ref : { ...ref, threadId: ThreadId.make("other-thread") };
       const panelBefore = useRightPanelStore.getState().byThreadKey;
       storage.clear();
@@ -865,6 +867,7 @@ describe("persistent settlement notification", () => {
           'a[aria-label="Thread, Related thread"]',
         )!;
         expect(threadLink).not.toBeNull();
+        expect(threadLink.textContent).toBe("Related thread");
         threadLink.addEventListener("click", (event) => event.preventDefault(), { once: true });
         await act(async () => threadLink.click());
         expect(chevron.getAttribute("aria-expanded")).toBe("true");
