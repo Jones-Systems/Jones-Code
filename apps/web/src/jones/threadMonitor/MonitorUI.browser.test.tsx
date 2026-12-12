@@ -164,6 +164,76 @@ describe("real monitor renderer interactions", () => {
     await expect.element(restore).not.toBeInTheDocument();
     expect(store.results.size).toBe(0);
   });
+  it("offers Reconcile for a quick reply that timed out before the reveal snapshot", async () => {
+    const { store, intents, rows, container } = setup();
+    await using screen = await render(<MonitorUI store={store} />, { container, router: false });
+    await expand(container);
+    const open = container.querySelector<HTMLButtonElement>('[data-monitor-thread-id="thread"]')!;
+    await act(() => open.focus());
+    const editor = container.querySelector<HTMLTextAreaElement>("[data-monitor-reply] textarea")!;
+    await userEvent.fill(editor, "send once");
+    await userEvent.keyboard("{Enter}");
+    const send = intents.find((intent) => intent.type === "send")!;
+    const replace = (enabled: boolean) => {
+      for (const frame of monitorSnapshot({
+        publisherGeneration: "generation",
+        revision: enabled ? 3 : 2,
+        environments: enabled ? [testEnvironment] : [],
+        rows: enabled ? rows : [],
+        counts: enabled
+          ? { needsYou: 1, working: 1, waiting: 1, done: 1 }
+          : { needsYou: 0, working: 0, waiting: 0, done: 0 },
+      }))
+        store.receive(frame);
+    };
+    await act(() => replace(false));
+    await act(() =>
+      store.receive({
+        ...refOf(send),
+        type: "actionResult",
+        actionId: send.actionId,
+        commandId: send.commandId,
+        status: "unknown",
+        reason: "Command acknowledgment is unavailable",
+        submittedDraftRevision: send.draftRevision,
+      }),
+    );
+    const reconcile = screen.getByRole("button", { name: "Reconcile", exact: true });
+    await expect.element(reconcile).not.toBeInTheDocument();
+    await act(() => replace(true));
+    expect(store.getSnapshot().results.get(send.actionId)?.status).toBe("unknown");
+    await reconcile.click();
+    expect(intents.filter((intent) => intent.type === "send")).toHaveLength(1);
+    expect(intents.find((intent) => intent.type === "reconcile")).toMatchObject({
+      originalActionId: send.actionId,
+      originalCommandId: send.commandId,
+      messageId: send.messageId,
+    });
+  });
+  it("keeps dismissed command notices out of same-generation snapshot replays", async () => {
+    const { store, rows, container } = setup();
+    const result = {
+      ...refOf(rows[2]!),
+      type: "actionResult" as const,
+      actionId: "accepted",
+      commandId: CommandId.make("sent"),
+      status: "accepted" as const,
+      reason: null,
+    };
+    store.receive(result);
+    await using screen = await render(<MonitorUI store={store} />, { container, router: false });
+    await expand(container);
+    const dismiss = screen.getByRole("button", { name: "Dismiss command notice", exact: true });
+    await dismiss.click();
+    await expect.element(dismiss).not.toBeInTheDocument();
+    await act(() => store.receive(result));
+    expect(store.getSnapshot().results.has(result.actionId)).toBe(false);
+    await expect.element(dismiss).not.toBeInTheDocument();
+    await act(() =>
+      store.receive({ ...result, actionId: "next", commandId: CommandId.make("next") }),
+    );
+    await expect.element(dismiss).toBeVisible();
+  });
   it("keeps the actual aggregate label and number text inside each tile at 320px and 200% text", async () => {
     using _now = vi.spyOn(Date, "now").mockReturnValue(NOW);
     const { store, container } = setup();

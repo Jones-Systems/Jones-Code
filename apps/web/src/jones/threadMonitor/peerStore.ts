@@ -69,6 +69,7 @@ export class MonitorPeerStore {
   // Revisions belong to the publisher generation, even when an editor can't be mounted.
   private viewStateRevision = 0;
   private retired = new Set<string>();
+  private dismissed = new Map<string, ThreadMonitorLifetime>();
   private assembly: MonitorChunkState | null = null;
   private requestedRestoreIdentityReplay = false;
   private listeners = new Set<() => void>();
@@ -82,12 +83,16 @@ export class MonitorPeerStore {
   };
   getRevision = () => this.revision;
   private readSnapshot() {
+    // Keep correlated outcomes through a temporary absence, but expose them only
+    // when the same lifetime is present in a complete view.
+    const results = new Map<string, ThreadMonitorActionResult>();
+    for (const [id, result] of this.results) if (this.live(result)) results.set(id, result);
     return {
       rows: new Map(this.rows),
       retainedRows: new Map(this.retainedRows),
       environments: new Map(this.environments),
       drafts: new Map(this.drafts),
-      results: new Map(this.results),
+      results,
       actions: new Map(this.actions),
       counts: this.counts,
       countsReady: this.countsReady,
@@ -190,6 +195,7 @@ export class MonitorPeerStore {
       this.retainedRows.clear();
       this.drafts.clear();
       this.results.clear();
+      this.dismissed.clear();
       this.actions.clear();
       this.retired.clear();
       this.assembly = null;
@@ -225,7 +231,7 @@ export class MonitorPeerStore {
       const environment = this.environments.get(frame.environmentId);
       if (environment?.environmentEpoch === frame.environmentEpoch)
         this.environments.delete(frame.environmentId);
-      for (const entries of [this.rows, this.drafts, this.results, this.actions]) {
+      for (const entries of [this.rows, this.drafts, this.results, this.actions, this.dismissed]) {
         for (const [key, entry] of entries)
           if (sameMonitorLifetime(entry, frame)) entries.delete(key);
       }
@@ -383,8 +389,12 @@ export class MonitorPeerStore {
       this.changed();
       return;
     }
-    if (frame.type === "actionResult" && this.live(frame)) {
+    if (frame.type === "actionResult" && this.accepts(frame)) {
+      if (this.dismissed.has(frame.actionId)) return;
       const prior = this.results.get(frame.actionId);
+      // The broker can time out a pending command while the list is hidden.
+      // Only advance a known operation while its machine is absent.
+      if (!this.live(frame) && (!prior || this.environments.has(frame.environmentId))) return;
       if (
         prior &&
         (prior.commandId !== frame.commandId ||
@@ -435,16 +445,26 @@ export class MonitorPeerStore {
       this.changed();
     }
   }
-  updateViewState(state: Omit<ThreadMonitorViewState, "revision">) {
+  dismissResult(actionId: string) {
+    const result = this.results.get(actionId);
+    if (!result || result.status === "pending" || result.status === "unknown") return;
+    this.dismissed.set(actionId, refOf(result));
+    this.results.delete(actionId);
+    this.changed();
+  }
+  updateViewState(capture: Omit<ThreadMonitorViewState, "revision">) {
     if (
-      state.publisherGeneration !== this.generation ||
+      capture.publisherGeneration !== this.generation ||
       // The first empty DOM capture can precede the publisher's ready replay.
-      (state.editor === null &&
-        (!this.viewState || this.deferredEditor || this.suspendedEditor())) ||
-      (state.editor !== null && !this.live(state.editor.ref))
+      (capture.editor === null && (!this.viewState || this.deferredEditor)) ||
+      (capture.editor !== null && !this.live(capture.editor.ref))
     )
       return;
     const previous = this.viewState;
+    // A disabled editor has no DOM node. List changes on other machines still apply.
+    const suspended = capture.editor === null ? this.suspendedEditor() : null;
+    const state =
+      suspended && previous ? { ...capture, editor: suspended, detail: previous.detail } : capture;
     if (
       previous &&
       JSON.stringify({ ...previous, revision: 0 }) === JSON.stringify({ ...state, revision: 0 })
@@ -514,8 +534,14 @@ export class MonitorPeerStore {
     this.actions.set(action.actionId, identityOf(action));
     report("pending", "Awaiting command acceptance");
     void this.dispatch(action).catch(() => {
-      if (this.live(action))
-        report("unknown", "Delivery is unknown. Reconcile this exact command; do not resend.");
+      this.receive({
+        ...refOf(action),
+        type: "actionResult",
+        actionId: action.actionId,
+        commandId: action.commandId,
+        status: "unknown",
+        reason: "Delivery is unknown. Reconcile this exact command; do not resend.",
+      });
     });
   }
 }

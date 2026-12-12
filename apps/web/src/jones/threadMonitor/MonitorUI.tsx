@@ -963,12 +963,7 @@ export function MonitorUI({ store }: { readonly store: MonitorPeerStore }) {
                   <button
                     type="button"
                     aria-label="Dismiss command notice"
-                    onClick={() => {
-                      if (result.status !== "unknown") {
-                        store.results.delete(result.actionId);
-                        store.changed();
-                      }
-                    }}
+                    onClick={() => store.dismissResult(result.actionId)}
                   >
                     ×
                   </button>

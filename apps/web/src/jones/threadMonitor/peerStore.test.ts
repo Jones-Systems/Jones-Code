@@ -371,6 +371,73 @@ describe("monitor peer atomic snapshots and retirement", () => {
     expect(peer.rows.has(monitorThreadKey(row))).toBe(true);
     expect(peer.drafts.has(monitorDraftKey(row))).toBe(false);
   });
+  it.each(["unknown", "accepted"] as const)(
+    "keeps a quick reply's %s result across a missing list membership",
+    (status) => {
+      const { peer } = setup();
+      const row = testRow();
+      snapshot(peer, [row]);
+      peer.setQuick(monitorThreadKey(row));
+      const action = {
+        ...refOf(row),
+        type: "send" as const,
+        actionId: "quick",
+        commandId: CommandId.make("command"),
+        messageId: MessageId.make("message"),
+        draftRevision: 1,
+        text: "reply",
+      };
+      peer.edit({ ...peer.draft(row), revision: 1, text: action.text });
+      peer.action(action);
+      snapshot(peer, [], { ...testEnvironment, environmentId: EnvironmentId.make("other") });
+      // The broker's timeout or late acknowledgment can precede the reveal snapshot.
+      const result = { ...acceptedDraft(action), status };
+      peer.receive({ ...result, commandId: CommandId.make("wrong-command") });
+      peer.receive({ ...result, environmentEpoch: 1 });
+      peer.receive({ ...result, threadId: ThreadId.make("other-thread") });
+      peer.receive({ ...result, actionId: "unrelated" });
+      expect(peer.results.size).toBe(1);
+      expect(peer.results.get(action.actionId)?.status).toBe("pending");
+      peer.receive(result);
+      peer.receive({ ...result, status: "pending" });
+      expect(peer.getSnapshot().results.get(action.actionId)?.status).not.toBe(status);
+      snapshot(peer, [row]);
+      expect(peer.getSnapshot().results.get(action.actionId)).toEqual(result);
+      expect(peer.actions.get(action.actionId)?.messageId).toBe(action.messageId);
+      expect(peer.draft(row).text).toBe(status === "accepted" ? "" : action.text);
+      peer.receive({ ...testEnvironment, type: "invalidateEnvironment", requestId: "retire" });
+      peer.receive(result);
+      expect(peer.results.size).toBe(0);
+    },
+  );
+  it("preserves list changes while a quick editor is suspended and after its retirement", () => {
+    const { peer, intents } = setup();
+    const row = testRow();
+    snapshot(peer, [row]);
+    const saved = {
+      ...emptyMonitorViewState("generation"),
+      revision: 1,
+      editor: { ref: refOf(row), quick: true, focused: true, selectionStart: 1, selectionEnd: 2 },
+    };
+    peer.receive({ type: "viewState", state: saved });
+    const other = { ...testEnvironment, environmentId: EnvironmentId.make("other") };
+    snapshot(peer, [testRow({ environmentId: other.environmentId })], other);
+    peer.toggleGroup("waiting");
+    peer.updateViewState({
+      ...emptyMonitorViewState("generation"),
+      collapsed: peer.collapsed,
+      list: { scrollTop: 27, anchors: [] },
+    });
+    expect(intents.find((intent) => intent.type === "setViewState")?.state).toMatchObject({
+      editor: saved.editor,
+      collapsed: { waiting: true },
+      list: { scrollTop: 27 },
+    });
+    peer.receive({ ...testEnvironment, type: "invalidateEnvironment", requestId: "retire" });
+    expect(peer.collapsed.waiting).toBe(true);
+    expect(peer.viewState?.list.scrollTop).toBe(27);
+    expect(peer.viewState?.editor).toBeNull();
+  });
   it("keeps newer typing when an older send is accepted and rejects identity-mismatched results", () => {
     const { peer } = setup();
     const row = testRow();
