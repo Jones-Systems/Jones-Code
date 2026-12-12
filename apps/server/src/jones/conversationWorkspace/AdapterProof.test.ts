@@ -113,7 +113,10 @@ it.effect.each([
         archivedAt: null,
       };
       const members = new Map([[threadId, thread]]);
-      const legacy = scenario === "legacy-busy" || scenario === "other-rejection" || scenario === "checkout-drift";
+      const legacy =
+        scenario === "legacy-busy" ||
+        scenario === "other-rejection" ||
+        scenario === "checkout-drift";
       const original = `conversation-handoff:${encodeURIComponent(threadId)}:proof%3Aattach:bind:${encodeURIComponent(threadId)}`;
       const binds: string[] = [];
       let created = 0;
@@ -160,7 +163,8 @@ it.effect.each([
               acceptedAt: DateTime.makeUnsafe("2026-01-01T00:00:00Z"),
               resultSequence: 0,
               status: "rejected",
-              error: scenario === "other-rejection" ? "unrelated refusal" : Policy.backgroundWorkRefusal,
+              error:
+                scenario === "other-rejection" ? "unrelated refusal" : Policy.backgroundWorkRefusal,
             }),
           dispatch: (command) =>
             Effect.gen(function* () {
@@ -170,7 +174,10 @@ it.effect.each([
                   return yield* new OrchestratorCommandPreviouslyRejectedError({
                     commandId: command.commandId,
                     commandType: command.type,
-                    detail: scenario === "other-rejection" ? "unrelated refusal" : Policy.backgroundWorkRefusal,
+                    detail:
+                      scenario === "other-rejection"
+                        ? "unrelated refusal"
+                        : Policy.backgroundWorkRefusal,
                   });
                 const target = members.get(command.threadId)!;
                 target.worktreePath = command.worktreePath ?? target.worktreePath;
@@ -338,10 +345,15 @@ it.effect.each([
             NodeFSP.writeFile(NodePath.join(binding.path, "owner-note"), "retain"),
           );
         if (legacy) {
-          assert.equal((yield* worktree.handoff(scope, input).pipe(Effect.flip)).code, "operation_failed");
+          assert.equal(
+            (yield* worktree.handoff(scope, input).pipe(Effect.flip)).code,
+            "operation_failed",
+          );
           assert.equal((yield* policy.readHandoff(threadId))?.phase, "checkout_created");
           assert.deepEqual(binds, [original]);
-          const conflict = yield* worktree.handoff(scope, { ...input, clientRequestId: "changed" }).pipe(Effect.flip);
+          const conflict = yield* worktree
+            .handoff(scope, { ...input, clientRequestId: "changed" })
+            .pipe(Effect.flip);
           assert.equal(conflict.code, "invalid_request");
           assert.equal(created, 1);
           if (scenario === "checkout-drift") {
@@ -354,7 +366,10 @@ it.effect.each([
             return;
           }
           if (scenario === "other-rejection") {
-            assert.include((yield* worktree.handoff(scope, input).pipe(Effect.flip)).message, "unrelated refusal");
+            assert.include(
+              (yield* worktree.handoff(scope, input).pipe(Effect.flip)).message,
+              "unrelated refusal",
+            );
             assert.deepEqual(binds, [original, original]);
             assert.equal(setupCount, 0);
             return;

@@ -3,7 +3,10 @@ import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import * as RepoFreshnessLaunch from "../jones/git/repoFreshnessLaunch.ts";
-import { inspectHandoffCheckout, resolveSource } from "../jones/conversationWorkspace/SourceBroker.ts";
+import {
+  inspectHandoffCheckout,
+  resolveSource,
+} from "../jones/conversationWorkspace/SourceBroker.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Stable legacy request identity; explicit clientRequestId remains preferred.
 import * as NodeCrypto from "node:crypto";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
@@ -815,7 +818,8 @@ export const make = Effect.gen(function* () {
               if (
                 fresh.thread.projectId !== project.id ||
                 (fresh.thread.worktreePath !== null &&
-                  (fresh.thread.worktreePath !== worktreePath || fresh.thread.branch !== input.branch))
+                  (fresh.thread.worktreePath !== worktreePath ||
+                    fresh.thread.branch !== input.branch))
               )
                 return yield* failure(
                   "already_in_worktree",
@@ -836,7 +840,8 @@ export const make = Effect.gen(function* () {
                   prior.value.commandType === "thread.metadata.update" &&
                   prior.value.status === "rejected" &&
                   prior.value.error === ConversationPolicy.backgroundWorkRefusal
-                ) commandId = CommandId.make(`${original}:resume`);
+                )
+                  commandId = CommandId.make(`${original}:resume`);
               }
               yield* threadManagement
                 .dispatch({
@@ -851,14 +856,23 @@ export const make = Effect.gen(function* () {
                   Effect.provideService(ConversationPolicy.CurrentHandoffBinding, commandId),
                   Effect.mapError((error) =>
                     error._tag === "OrchestratorDispatchError" &&
-                    error.cause instanceof ConversationPolicy.HandoffBlocked
+                    ConversationPolicy.isHandoffBlocked(error.cause)
                       ? failure("handoff_in_progress", error.cause.message)
-                      : failure("operation_failed", `Unable to bind shared handoff checkout: ${errorMessage(error)}`),
+                      : failure(
+                          "operation_failed",
+                          `Unable to bind shared handoff checkout: ${errorMessage(error)}`,
+                        ),
                   ),
                 );
               const bound = yield* loadThread({ thread: { threadId: memberId } });
-              if (bound.thread.worktreePath !== worktreePath || bound.thread.branch !== input.branch)
-                return yield* failure("operation_failed", "The recorded handoff no longer matches the thread checkout.");
+              if (
+                bound.thread.worktreePath !== worktreePath ||
+                bound.thread.branch !== input.branch
+              )
+                return yield* failure(
+                  "operation_failed",
+                  "The recorded handoff no longer matches the thread checkout.",
+                );
               yield* policy
                 .markAttached(member)
                 .pipe(asOperationFailed("Unable to record shared checkout binding"));

@@ -152,7 +152,8 @@ const assertCheckoutAttached = Effect.fn("McpToolAccess.assertCheckoutAttached")
         () =>
           new OrchestratorMcpFailure({
             code: "attach_required",
-            message: "attach_required: call t3_worktree_handoff before this operation. For isolated delegation, request a new worktree.",
+            message:
+              "attach_required: call t3_worktree_handoff before this operation. For isolated delegation, request a new worktree.",
           }),
       ),
     );

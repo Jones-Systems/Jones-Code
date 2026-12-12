@@ -179,7 +179,9 @@ it.live.each([
           },
           events: Stream.fromQueue(events),
           hasPendingBackgroundWork: Effect.suspend(() =>
-            background === "unavailable" ? Effect.die("probe failed") : Effect.succeed(background === "busy"),
+            background === "unavailable"
+              ? Effect.die("probe failed")
+              : Effect.succeed(background === "busy"),
           ),
           ensureThread: (value) =>
             bind({
@@ -626,21 +628,22 @@ it.live.each([
           ),
         ),
       );
-      const attach = () => worktree.handoff(
-        {
-          environmentId: EnvironmentId.make("synthetic"),
-          issuedAt: 0,
-          requestNamespace: "handoff-test",
-          capabilities: new Set(["worktree"]),
-          client: undefined,
-          thread: {
-            threadId,
-            providerInstanceId: selection.instanceId,
-            providerSessionId: running.providerThreads[0]!.providerSessionId!,
+      const attach = () =>
+        worktree.handoff(
+          {
+            environmentId: EnvironmentId.make("synthetic"),
+            issuedAt: 0,
+            requestNamespace: "handoff-test",
+            capabilities: new Set(["worktree"]),
+            client: undefined,
+            thread: {
+              threadId,
+              providerInstanceId: selection.instanceId,
+              providerSessionId: running.providerThreads[0]!.providerSessionId!,
+            },
           },
-        },
-        handoffInput,
-      );
+          handoffInput,
+        );
       if (scenario === "handoff after background work") {
         const command = CommandId.make(
           `conversation-handoff:${encodeURIComponent(threadId)}:${encodeURIComponent(requestId)}:bind:${encodeURIComponent(threadId)}`,
@@ -649,7 +652,10 @@ it.live.each([
           background = state;
           const refused = yield* attach().pipe(Effect.flip);
           assert.equal(refused.code, "handoff_in_progress");
-          assert.include(refused.message, state === "busy" ? "running background work" : "could not confirm");
+          assert.include(
+            refused.message,
+            state === "busy" ? "running background work" : "could not confirm",
+          );
           assert.include(refused.message, "same clientRequestId");
           assert.equal(record.phase, "checkout_created");
           assert.isTrue(Option.isNone(yield* threads.getCommandReceipt(command)));

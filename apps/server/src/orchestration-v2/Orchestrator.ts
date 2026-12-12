@@ -2500,7 +2500,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
     for (const probe of probes) {
       // A failed probe cannot confirm that the work ended.
-      const pending = yield* probe.pipe(Effect.catchCause(() => Effect.succeed("unavailable" as const)));
+      const pending = yield* probe.pipe(
+        Effect.catchCause(() => Effect.succeed("unavailable" as const)),
+      );
       if (pending) return pending;
     }
     return false;
@@ -23007,8 +23009,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           // refusal on retry instead of permanently rejecting that handoff.
           if (
             cause._tag === "OrchestratorDispatchError" &&
-            cause.cause instanceof ConversationPolicy.HandoffBlocked
-          ) return yield* cause;
+            ConversationPolicy.isHandoffBlocked(cause.cause)
+          )
+            return yield* cause;
           // A new cancel key can contribute its own Stop as soon as the task binds.
           if (cause._tag === "OrchestratorDispatchError" && cause.cause === unboundRemoteCancel)
             return yield* cause;
