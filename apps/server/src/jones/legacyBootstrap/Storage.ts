@@ -220,11 +220,15 @@ export const make = (
     const retained = yield* threadSidecar(threadId);
     return { thread: yield* M.mergeThread(thread, retained), revision: retained?.revision ?? null };
   }, Effect.mapError(normalize));
-  const readRun = Effect.fn("LegacyStorage.readRun")(function* (runId: RunId) {
+  const readRunForThread = Effect.fn("LegacyStorage.readRun")(function* (
+    runId: RunId,
+    knownParent?: Effect.Success<ReturnType<typeof readThread>>,
+  ) {
     const run = yield* readPublicRun(runId);
     if (run === undefined) return undefined;
-    const parent = yield* readThread(run.threadId);
+    const parent = knownParent ?? (yield* readThread(run.threadId));
     if (parent === undefined) return undefined;
+    if (parent.thread.id !== run.threadId) return yield* error("run_row_identity_conflict");
     const retained = yield* runSidecar(runId);
     const merged = yield* M.mergeRun(run, retained);
     if (merged.legacyBootstrap !== undefined) {
@@ -234,6 +238,22 @@ export const make = (
     }
     return { run: merged, revision: retained?.revision ?? null };
   }, Effect.mapError(normalize));
+  const readRun = (runId: RunId) => readRunForThread(runId);
+  // An enclosing transaction already provides the snapshot and may contain uncommitted writes.
+  const readSnapshot = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+    Effect.flatMap(Effect.serviceOption(sql.transactionService), (transaction) =>
+      Option.isSome(transaction) ? read : sql.withTransaction(read).pipe(NodeSqliteClient.readOnly),
+    );
+  const readThreadWithRuns = Effect.fn("LegacyStorage.readThreadWithRuns")(
+    function* (threadId: ThreadId, runIds: ReadonlyArray<RunId>) {
+      const parent = yield* readThread(threadId);
+      if (parent === undefined) return undefined;
+      const runs = yield* Effect.forEach(runIds, (id) => readRunForThread(id, parent));
+      return { thread: parent.thread, runs };
+    },
+    readSnapshot,
+    Effect.mapError(normalize),
+  );
   const actualEvent = Effect.fn("LegacyStorage.actualEvent")(function* (eventId: EventId) {
     const [raw] =
       yield* sql`SELECT sequence,event_id,command_id,stream_id,event_type,occurred_at,payload_json,metadata_json FROM orchestration_events
@@ -1353,13 +1373,8 @@ export const make = (
   return {
     available,
     forTransaction,
-    // An enclosing transaction already provides the snapshot and may contain uncommitted writes.
-    readSnapshot: <A, E, R>(read: Effect.Effect<A, E, R>) =>
-      Effect.flatMap(Effect.serviceOption(sql.transactionService), (transaction) =>
-        Option.isSome(transaction)
-          ? read
-          : sql.withTransaction(read).pipe(NodeSqliteClient.readOnly),
-      ),
+    readSnapshot,
+    readThreadWithRuns,
     readThread,
     readRun,
     readLifecycleByCommandId,
