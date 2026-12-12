@@ -505,8 +505,9 @@ it.effect("a link answer holds only the follow-up that requested it", () =>
         timeoutMs: 1_000,
       });
     const earlier = yield* wait(runId).pipe(Effect.forkChild);
-    const owner = yield* wait(askingRun.id).pipe(Effect.forkChild);
-    yield* TestClock.adjust("1 second");
+    // A wait arms its timeout only once it has read the thread, which is real work; on the
+    // live clock the owner's one second runs from then, with no race against an adjustment.
+    const owner = yield* TestClock.withLive(wait(askingRun.id)).pipe(Effect.forkChild);
     expect(yield* Fiber.join(earlier)).toMatchObject({
       timedOut: false,
       resultRun: { id: runId },

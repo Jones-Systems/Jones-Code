@@ -26,6 +26,7 @@ import * as ContinuityAdmissionTestkit from "../goals/continuity/admission.testk
 import * as SupersededTerminalTrace from "../orchestration/SupersededTerminalTrace.ts";
 import * as ControlAdmission from "../orchestration/ControlAdmission.ts";
 import { registerPreSessionFailureTests } from "../workspaceRecreation/PreSessionFailure.testkit.ts";
+import { inheritedBackgroundTurnItemsOf } from "../orchestration/MemoryProjectionStore.ts";
 import { bindRecreatedCheckout } from "../workspaceRecreation/BindingCommit.ts";
 import { git as nativeGit } from "../workspaceRetirement/Filesystem.ts";
 import { worktreeProjectFolder } from "../git/worktreeFolders.ts";
@@ -496,7 +497,7 @@ function startWithMissingWorktree(
               ),
             });
           },
-          getRuntimeRecoveryProjection: () => {
+          getInheritedBackgroundTurnItems: () => {
             projectionReadCount += 1;
             return Effect.fail(
               new ProjectionStore.ProjectionStoreReadError({
@@ -1791,6 +1792,13 @@ function makeLocalCommandHarness(
           ),
         ),
   );
+  // Upstream reads only the inherited background items; they go through the recovery read
+  // seam, so its failure, hook, and call count still describe the start's recovery read.
+  const getInheritedBackgroundTurnItems: ProjectionStore.ProjectionStoreV2Shape["getInheritedBackgroundTurnItems"] =
+    (read) =>
+      getRuntimeRecoveryProjection(read.threadId).pipe(
+        Effect.map((recovery) => inheritedBackgroundTurnItemsOf(recovery, read)),
+      );
   const getRun = vi.fn<ProjectionStore.ProjectionStoreV2Shape["getRun"]>((_threadId, id) =>
     Effect.as(
       failReadIfRunning,
@@ -1954,6 +1962,7 @@ function makeLocalCommandHarness(
           getTurnStartContext,
           getTurnItem: () => Effect.succeed(null),
           getRuntimeRecoveryProjection,
+          getInheritedBackgroundTurnItems,
           getRun,
           getTurnStartHistory: () =>
             input.sideChat !== undefined || input.previousTurn !== undefined
