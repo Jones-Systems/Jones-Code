@@ -79,6 +79,95 @@ function setupDraft(): Disposable {
   };
 }
 
+it("shows a cancellable start immediately and ignores a late reply after retry", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const first = armFixture(target, "first");
+  const second = armFixture(target, "second");
+  const pending = Promise.withResolvers<typeof first>();
+  bridge.arm.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(second);
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<Fixture />);
+  const idle = screen.getByRole("button", { name: "Consume Superwhisper recording" });
+  await idle.click();
+  const starting = screen.getByRole("button", {
+    name: "Starting Superwhisper capture. Click to cancel.",
+  });
+  await expect.element(starting).toHaveTextContent("Starting…");
+  await expect.element(starting).toHaveAttribute("aria-pressed", "true");
+  await expect.element(starting).toHaveClass("bg-destructive");
+  await starting.click();
+  await expect
+    .element(screen.getByRole("button", { name: "Cancelling Superwhisper capture" }))
+    .toBeDisabled();
+  expect(bridge.arm).toHaveBeenCalledTimes(1);
+  expect(bridge.cancel).not.toHaveBeenCalled();
+
+  await act(() => emit({ type: "arm-updated", arm: first }));
+  await expect.element(idle).toBeEnabled();
+  expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: first.armId });
+  await idle.click();
+  await act(() => pending.resolve(first));
+  const waiting = screen.getByRole("button", {
+    name: "Waiting for Superwhisper recording. Click to cancel.",
+  });
+  await expect.element(waiting).toHaveClass("bg-destructive");
+  await waiting.click();
+  expect(bridge.cancel).toHaveBeenLastCalledWith({ armId: second.armId });
+  await expect.element(idle).toBeEnabled();
+});
+
+it("can cancel from the desktop event even if setup has not returned", async () => {
+  using _draft = setupDraft();
+  const { bridge, emit } = bridgeFixture();
+  const active = { kind: "thread", threadId, environmentId: localId } as const;
+  const arm = armFixture(active);
+  const pending = Promise.withResolvers<typeof arm>();
+  bridge.arm.mockReturnValueOnce(pending.promise);
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(
+    <>
+      <SuperwhisperCoordinator />
+      <ComposerSuperwhisperButton target={active} compact />
+      <ComposerSuperwhisperButton target={target} />
+    </>,
+  );
+  const idle = screen.getByRole("button", { name: "Consume Superwhisper recording" });
+  await idle.first().click();
+  await expect.element(idle).toBeEnabled();
+  await act(() => emit({ type: "arm-updated", arm }));
+  await screen
+    .getByRole("button", { name: "Waiting for Superwhisper recording. Click to cancel." })
+    .click();
+  expect(bridge.cancel).toHaveBeenCalledExactlyOnceWith({ armId: arm.armId });
+  await act(() => pending.resolve(arm));
+  await expect.poll(() => idle.elements().length).toBe(2);
+  await expect.element(idle.first()).toBeEnabled();
+  await expect.element(idle.last()).toBeEnabled();
+  expect(bridge.arm).toHaveBeenCalledTimes(1);
+});
+
+it("restores the action after a failed start and keeps a failed cancellation retryable", async () => {
+  using _draft = setupDraft();
+  const { bridge } = bridgeFixture();
+  bridge.arm.mockRejectedValueOnce(new Error("Start failed"));
+  bridge.cancel.mockRejectedValueOnce(new Error("Cancel failed"));
+  using _bridge = stubGlobal("desktopBridge", { superwhisper: bridge });
+  await using screen = await render(<Fixture />);
+  const idle = screen.getByRole("button", { name: "Consume Superwhisper recording" });
+  await idle.click();
+  await expect.element(idle).toBeEnabled();
+  await idle.click();
+  const waiting = screen.getByRole("button", {
+    name: "Waiting for Superwhisper recording. Click to cancel.",
+  });
+  await waiting.click();
+  await expect.element(waiting).toBeEnabled();
+  await waiting.click();
+  expect(bridge.cancel).toHaveBeenCalledTimes(2);
+  await expect.element(idle).toBeEnabled();
+});
+
 it("tracks recording progress beside the composer and retains the empty sidebar draft after cancel", async () => {
   using _draft = setupDraft();
   const { bridge, emit } = bridgeFixture();
@@ -101,6 +190,9 @@ it("tracks recording progress beside the composer and retains the empty sidebar 
   await expect
     .element(screen.getByRole("button", { name: "Superwhisper is recording. Click to cancel." }))
     .toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Superwhisper is recording. Click to cancel." }))
+    .toHaveClass("bg-destructive");
   await expect.element(row.getByText("Recording…", { exact: true })).toBeVisible();
   await act(() => emit({ type: "arm-updated", arm: { ...arm, state: "stabilizing" } }));
   await expect.element(row.getByText("Post-processing…", { exact: true })).toBeVisible();
