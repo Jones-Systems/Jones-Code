@@ -25,6 +25,7 @@ import { preloadThreadTerminalDrawer } from "../PersistentThreadTerminals";
 const THREAD_PANEL_HEADER_INSET_PX = 12;
 
 export interface PanelLayoutControlsProps {
+  showWorkspaceControls?: boolean;
   showThreadPanelControl?: boolean;
   showTerminalControl?: boolean;
   showRightPanelControl?: boolean;
@@ -45,6 +46,7 @@ export interface PanelLayoutControlsProps {
 }
 
 export const PanelLayoutControls = memo(function PanelLayoutControls({
+  showWorkspaceControls = true,
   showThreadPanelControl = true,
   showTerminalControl = true,
   showRightPanelControl = true,
@@ -100,8 +102,8 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
       data-panel-layout-controls
     >
-      {showRightPanelControl ? <MonitorToggle /> : null}
-      {showRightPanelControl ? <FocusModeToggle /> : null}
+      {showWorkspaceControls && showRightPanelControl ? <MonitorToggle /> : null}
+      {showWorkspaceControls && showRightPanelControl ? <FocusModeToggle /> : null}
       {showThreadPanelControl ? threadPanelControl : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger
@@ -156,10 +158,10 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
               const shouldFocusChat = isPointerClick && closeFromPanelByPointer.current;
               closeFromPanelByPointer.current = false;
               onToggleRightPanel();
-              if (shouldFocusChat) requestWorkspaceContentFocus();
+              if (showWorkspaceControls && shouldFocusChat) requestWorkspaceContentFocus();
             }}
             aria-label={gt`Toggle right panel`}
-            data-right-panel-toggle
+            data-right-panel-toggle={showWorkspaceControls || undefined}
             variant="ghost"
             size="sm"
             disabled={!rightPanelAvailable}

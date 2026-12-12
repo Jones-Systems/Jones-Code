@@ -82,6 +82,7 @@ const request = JSON.stringify({
 
 it.live.each([
   "handoff",
+  "handoff after background work",
   "handoff without terminal",
   "handoff unresponsive",
   "settlement identity guards",
@@ -91,6 +92,8 @@ it.live.each([
   "failure after lease",
 ] as const)("active workspace transition: %s", (scenario) =>
   Effect.gen(function* () {
+    let background: "busy" | "unavailable" | "idle" =
+      scenario === "handoff after background work" ? "busy" : "idle";
     const started = yield* Deferred.make<void>();
     const detached = yield* Deferred.make<void>();
     const failureReached = yield* Deferred.make<void>();
@@ -176,6 +179,11 @@ it.live.each([
             lastError: null,
           },
           events: Stream.fromQueue(events),
+          hasPendingBackgroundWork: Effect.suspend(() =>
+            background === "unavailable"
+              ? Effect.die("probe failed")
+              : Effect.succeed(background === "busy"),
+          ),
           ensureThread: (value) =>
             bind({
               id:
@@ -621,21 +629,43 @@ it.live.each([
           ),
         ),
       );
-      const result = yield* worktree.handoff(
-        {
-          environmentId: EnvironmentId.make("synthetic"),
-          issuedAt: 0,
-          requestNamespace: "handoff-test",
-          capabilities: new Set(["worktree"]),
-          client: undefined,
-          thread: {
-            threadId,
-            providerInstanceId: selection.instanceId,
-            providerSessionId: running.providerThreads[0]!.providerSessionId!,
+      const attach = () =>
+        worktree.handoff(
+          {
+            environmentId: EnvironmentId.make("synthetic"),
+            issuedAt: 0,
+            requestNamespace: "handoff-test",
+            capabilities: new Set(["worktree"]),
+            client: undefined,
+            thread: {
+              threadId,
+              providerInstanceId: selection.instanceId,
+              providerSessionId: running.providerThreads[0]!.providerSessionId!,
+            },
           },
-        },
-        handoffInput,
-      );
+          handoffInput,
+        );
+      if (scenario === "handoff after background work") {
+        const command = CommandId.make(
+          `conversation-handoff:${encodeURIComponent(threadId)}:${encodeURIComponent(requestId)}:bind:${encodeURIComponent(threadId)}`,
+        );
+        for (const state of ["busy", "unavailable"] as const) {
+          background = state;
+          const refused = yield* attach().pipe(Effect.flip);
+          assert.equal(refused.code, "handoff_in_progress");
+          assert.include(
+            refused.message,
+            state === "busy" ? "running background work" : "could not confirm",
+          );
+          assert.include(refused.message, "same clientRequestId");
+          assert.equal(record.phase, "checkout_created");
+          assert.isTrue(Option.isNone(yield* threads.getCommandReceipt(command)));
+          assert.equal((yield* threads.getThreadProjection(threadId)).runs[0]?.status, "running");
+          assert.isTrue(yield* sessions.isLive(running.providerThreads[0]!.providerSessionId!));
+        }
+        background = "idle";
+      }
+      const result = yield* attach();
       assert.equal(result.continuation.status, "scheduled");
       assert.equal(record.phase, "done");
       if (scenario === "handoff unresponsive") {

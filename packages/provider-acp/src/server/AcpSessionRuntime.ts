@@ -1227,6 +1227,8 @@ export class AcpSessionRuntime extends Context.Service<
     readonly terminateProcessGroup?: Effect.Effect<void, AcpProcessGroupTerminationError>;
     /** Observes the captured child even when its protocol stream closed first. */
     readonly processExitConfirmed?: Effect.Effect<boolean>;
+    /** Read in the same synchronous step as a replacement commit, before callbacks can run. */
+    readonly getTerminationError?: () => EffectAcpErrors.AcpError | undefined;
     readonly setMode: (
       modeId: string,
     ) => Effect.Effect<EffectAcpSchema.SetSessionModeResponse, EffectAcpErrors.AcpError>;
@@ -1404,6 +1406,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       ? Effect.succeed(error)
       : Deferred.await(stderrDrained).pipe(
           Effect.timeout("250 millis"),
+          withWallClock,
           Effect.ignore,
           Effect.andThen(Ref.get(stderrTailRef)),
           Effect.map((tail) => {
@@ -1426,25 +1429,36 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     if (yield* Ref.get(stoppingRef)) {
       return;
     }
-    const enriched = yield* enrichProcessExitWithStderr(error);
     yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        // Make death visible before waiting for diagnostics or scheduling the adapter callback.
         const firstTermination = yield* Ref.modify(terminationErrorRef, (current) =>
           Option.isSome(current)
             ? ([false, current] as const)
-            : ([true, Option.some(enriched)] as const),
+            : ([true, Option.some(error)] as const),
         );
         if (!firstTermination) return yield* restore(Deferred.await(terminationRecorded));
         yield* Effect.gen(function* () {
+          const enriched = yield* enrichProcessExitWithStderr(error);
+          yield* Ref.set(terminationErrorRef, Option.some(enriched));
           yield* closeActiveAssistantSegment({ queue: eventQueue, assistantSegmentRef });
           yield* Queue.offer(eventQueue, { _tag: "ConnectionTerminated", error: enriched });
           // Release pending RPCs before the callback takes the adapter's runtime permit.
           yield* Deferred.fail(terminationFailure, enriched);
-          yield* restore(options.onTermination?.(enriched) ?? Effect.void);
+          // The native scope must reap descendants even when the adapter permit is busy.
+          // Replacement or session shutdown can still interrupt the notification.
+          if (options.onTermination) {
+            yield* Effect.forkIn(options.onTermination(enriched), parentScope);
+          }
         }).pipe(Effect.ensuring(Deferred.succeed(terminationRecorded, undefined)));
       }),
     );
   });
+
+  const retireAfterTermination = (error: EffectAcpErrors.AcpError) =>
+    recordTermination(error).pipe(
+      Effect.ensuring(closeRuntime(Exit.fail(error)).pipe(Effect.forkDetach, Effect.asVoid)),
+    );
 
   const logRequest = (event: AcpSessionRequestLogEvent) =>
     options.requestLogger ? options.requestLogger(event) : Effect.void;
@@ -1857,10 +1871,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         : {}),
       ...(options.protocolLogging?.logger ? { logger: options.protocolLogging.logger } : {}),
       ...(options.onIncomingRequest ? { onIncomingRequest: options.onIncomingRequest } : {}),
-      onTermination: (error) =>
-        recordTermination(error).pipe(
-          Effect.ensuring(closeRuntime(Exit.fail(error)).pipe(Effect.forkDetach, Effect.asVoid)),
-        ),
+      onTermination: retireAfterTermination,
       ...(options.onOutgoingResponseFailure
         ? { onOutgoingResponseFailure: options.onOutgoingResponseFailure }
         : {}),
@@ -2713,15 +2724,19 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     yield* child.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore);
   });
 
+  const getTerminationError = () => Option.getOrUndefined(Ref.getUnsafe(terminationErrorRef));
   const joinPrompt = (
     fiber: Fiber.Fiber<EffectAcpSchema.PromptResponse, EffectAcpErrors.AcpError>,
   ) =>
     Fiber.join(fiber).pipe(
-      Effect.catchCauseIf(
-        (cause) => options.cancelBehavior !== "wait-for-prompt" && Cause.hasInterruptsOnly(cause),
-        (_cause) =>
-          Effect.succeed({ stopReason: "cancelled" } satisfies EffectAcpSchema.PromptResponse),
-      ),
+      Effect.catchCauseIf(Cause.hasInterruptsOnly, (cause) => {
+        // Teardown can interrupt any part of the prompt fiber, including its start logger.
+        const error = getTerminationError();
+        if (error !== undefined) return Effect.fail(error);
+        return options.cancelBehavior === "wait-for-prompt"
+          ? Effect.failCause(cause)
+          : Effect.succeed({ stopReason: "cancelled" } satisfies EffectAcpSchema.PromptResponse);
+      }),
     );
 
   const cancel = Effect.gen(function* () {
@@ -2779,27 +2794,38 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     }
   });
 
-  // A detached descendant may retain protocol pipes after its root exits.
-  // The captured runtime scope owns both cgroup and process-ledger cleanup.
-  const closeExitedRuntime = closeRuntime(Exit.void).pipe(Effect.forkDetach, Effect.asVoid);
-  yield* child.exitCode.pipe(
-    Effect.matchEffect({
-      onFailure: () => closeExitedRuntime,
-      onSuccess: () => closeExitedRuntime,
-    }),
-    Effect.forkIn(runtimeScope),
-  );
-
-  return {
-    processExitConfirmed: Effect.match(child.exitCode, {
-      onSuccess: () => true,
+  // A descendant can retain the protocol pipes. Record the root exit even when
+  // the reader never sees EOF, before retiring the captured native scope.
+  const processExit = Effect.match(child.exitCode, {
+    onSuccess: (code) => new EffectAcpErrors.AcpProcessExitedError({ code, pid: child.pid }),
+    onFailure: (cause) => {
+      const { reason } = cause;
       // Node reports a signal exit through the platform error channel.
-      onFailure: ({ reason }) =>
+      const signal =
         reason.module === "ChildProcess" &&
         reason.method === "exitCode" &&
-        reason.cause instanceof Error &&
-        /^Process interrupted due to receipt of signal: 'SIG[A-Z0-9]+'$/.test(reason.cause.message),
-    }),
+        reason.cause instanceof Error
+          ? /^Process interrupted due to receipt of signal: '(SIG[A-Z0-9]+)'$/.exec(
+              reason.cause.message,
+            )?.[1]
+          : undefined;
+      return signal === undefined
+        ? new EffectAcpErrors.AcpTransportError({
+            operation: "read-process-exit-status",
+            pid: child.pid,
+            cause,
+          })
+        : new EffectAcpErrors.AcpProcessExitedError({ signal, pid: child.pid, cause });
+    },
+  });
+  yield* processExit.pipe(Effect.flatMap(retireAfterTermination), Effect.forkIn(runtimeScope));
+
+  return {
+    getTerminationError,
+    processExitConfirmed: Effect.map(
+      processExit,
+      (error) => error._tag === "AcpProcessExitedError",
+    ),
     processContainment:
       linuxCgroupLease !== undefined
         ? "cgroup-v2"
@@ -3040,12 +3066,19 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
                 const fiber = yield* runLoggedRequest(
                   "session/prompt",
                   requestPayload,
-                  acp.agent
-                    .prompt(requestPayload)
-                    .pipe(
-                      Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queued),
-                      Effect.ensuring(Deferred.succeed(queued, undefined)),
+                  acp.agent.prompt(requestPayload).pipe(
+                    // The protocol can reject the RPC before reporting its own termination.
+                    // Only the raw protocol distinguishes stream failures from local RPC errors.
+                    Effect.tapError((error) =>
+                      (error._tag === "AcpTransportError" && error.operation !== "call-rpc") ||
+                      (error._tag === "AcpProtocolParseError" &&
+                        error.operation === "decode-wire-message")
+                        ? recordTermination(error)
+                        : Effect.void,
                     ),
+                    Effect.provideService(EffectAcpProtocol.AcpOutgoingQueued, queued),
+                    Effect.ensuring(Deferred.succeed(queued, undefined)),
+                  ),
                 ).pipe(Effect.forkIn(runtimeScope));
                 const active = { fiber, completed, queued } satisfies AcpActivePrompt;
                 yield* Ref.set(activePromptRef, Option.some(active));

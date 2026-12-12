@@ -119,6 +119,8 @@ export const PullRequestCheck = Schema.Struct({
   description: Schema.NullOr(Schema.String),
   url: Schema.NullOr(Schema.String),
   required: Schema.optional(Schema.Boolean),
+  /** Stable across display-name changes when a same-named job appears or disappears. */
+  jonesWatchKey: Schema.optional(TrimmedNonEmptyString),
   /**
    * Not a check: it stands for ones the host could not list, such as workflow runs awaiting
    * approval when that read fails, so nothing waits on it or counts it as passing.

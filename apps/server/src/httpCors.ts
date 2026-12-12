@@ -11,6 +11,7 @@ export const browserApiCorsAllowedHeaders = [
   "if-none-match",
   "if-modified-since",
   ORCHESTRATION_PROTOCOL_HEADER,
+  "x-t3-workstreams-response-contract",
 ] as const;
 export const browserApiCorsExposedHeaders = ["etag"] as const;
 

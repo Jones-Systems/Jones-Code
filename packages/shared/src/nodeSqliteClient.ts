@@ -1607,6 +1607,16 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
   let checkpointed = 0;
   let unknown = false;
   let truncate: { id: number; acknowledged: boolean } | undefined;
+  let lastWriterSizeLimitExceeded: boolean | null = null;
+  readers.onSnapshot(() => ({
+    logFrames: unknown || stopped ? null : log,
+    checkpointedFrames: unknown || stopped ? null : checkpointed,
+    frameLimitReached: unknown || stopped ? null : log >= CHECKPOINT_BACKPRESSURE_FRAMES,
+    lastWriterSizeLimitExceeded,
+    checkPending: !stopped && inFlight !== undefined,
+    truncatePending: !stopped && truncate !== undefined,
+    truncateAcknowledged: !stopped && truncate?.acknowledged === true,
+  }));
   type Waiter = { resume: () => void; cancelled: boolean };
   const waiters: Array<Waiter> = [];
   let elected: Waiter | undefined;
@@ -1681,14 +1691,11 @@ const startJonesCheckpointWorker = Effect.fnUntraced(function* (
       checkpointed = nextCheckpointed;
       unknown = false;
       const limit = readSafeSqliteInteger(sizeLimit.get()?.journal_size_limit);
-      if (limit !== undefined && limit >= 0) {
-        try {
-          if (NodeFS.statSync(filename + "-wal").size > limit) blocked = true;
-        } catch (cause) {
-          if (!Predicate.hasProperty(cause, "code") || cause.code !== "ENOENT") throw cause;
-        }
-      }
+      lastWriterSizeLimitExceeded =
+        limit !== undefined && limit >= 0 ? walExceedsLimit(filename, limit) : null;
+      if (lastWriterSizeLimitExceeded) blocked = true;
     } catch {
+      lastWriterSizeLimitExceeded = null;
       unknown = true;
     }
   };
@@ -1885,6 +1892,18 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
   let log = 0;
   let checkpointed = 0;
   let sizeLimit: number | undefined;
+  let lastWriterSizeLimitExceeded: boolean | null = null;
+  let sampled = false;
+  readers.onSnapshot(() => ({
+    logFrames: !sampled || uncertain || stopped ? null : log,
+    checkpointedFrames: !sampled || uncertain || stopped ? null : checkpointed,
+    frameLimitReached:
+      !sampled || uncertain || stopped ? null : log >= CHECKPOINT_BACKPRESSURE_FRAMES,
+    lastWriterSizeLimitExceeded,
+    checkPending: !stopped && inFlight !== undefined,
+    truncatePending: !stopped && truncate !== undefined,
+    truncateAcknowledged: !stopped && truncate !== undefined && acknowledged,
+  }));
   const listeners = new Set<() => void>();
   const publish = () => {
     readers.updateUnsafe({
@@ -1968,6 +1987,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
     const nextLog = readSafeSqliteInteger(state?.log);
     const nextCheckpointed = readSafeSqliteInteger(state?.checkpointed);
     if (nextLog === undefined || nextCheckpointed === undefined) {
+      lastWriterSizeLimitExceeded = null;
       uncertain = true;
     } else {
       log = Math.max(0, nextLog);
@@ -1983,12 +2003,15 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
                 failed(cause, "Failed to observe checkpoint journal size", "execute"),
             })
           : false;
+      lastWriterSizeLimitExceeded = walLimit !== undefined && walLimit >= 0 ? oversized : null;
+      sampled = true;
       pressure = log >= CHECKPOINT_BACKPRESSURE_FRAMES || oversized;
       uncertain = false;
     }
   }).pipe(
     Effect.catchCause(() =>
       Effect.sync(() => {
+        lastWriterSizeLimitExceeded = null;
         uncertain = true;
       }),
     ),
@@ -2020,6 +2043,7 @@ const startJonesAsyncCheckpointWorker = Effect.fnUntraced(function* (
         ) {
           log = Math.max(0, nextLog);
           checkpointed = Math.max(0, nextCheckpointed);
+          sampled = true;
           pressure = state.blocked;
           uncertain = false;
         }

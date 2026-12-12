@@ -62,9 +62,11 @@ const regenerableKind = (name: string, parent: string | undefined): RegenerableK
  * Name-and-type walk; it opens no file. Git reports the topmost ignored
  * directory, so a Go module cache can arrive as its container. A root is
  * eligible when named for a regenerable class or all its files lie beneath one.
+ * Sensitive containers outside those classes still require the general protection scan.
  */
 async function regenerableWalk(worktree: string, root: string, deadline: number) {
   const own = NodePath.relative(worktree, root).split(NodePath.sep);
+  if (own.some(sensitive)) return { eligible: false, sensitivePaths: [] };
   const device = (await NodeFSP.lstat(root)).dev;
   const sensitivePaths: string[] = [];
   const stack: { path: string; kind: RegenerableKind | null; name: string }[] = [
@@ -80,7 +82,9 @@ async function regenerableWalk(worktree: string, root: string, deadline: number)
     for await (const child of await NodeFSP.opendir(frame.path)) {
       if (performance.now() > deadline || ++entries > LIMITS.entries)
         throw new Error("bound_exceeded");
-      if (child.name === ".git") return { eligible: false, sensitivePaths: [] };
+      if (child.name.includes("\ufffd")) throw new Error("observation_failed");
+      if (child.name === ".git" || (frame.kind === null && sensitive(child.name)))
+        return { eligible: false, sensitivePaths: [] };
       const path = NodePath.join(frame.path, child.name);
       if (frame.kind === "output" && outputSecretName(child.name)) sensitivePaths.push(path);
       children.set(child.name, child.isDirectory());
@@ -92,6 +96,8 @@ async function regenerableWalk(worktree: string, root: string, deadline: number)
           name: child.name,
         });
       } else {
+        if (!child.isFile() && !child.isSymbolicLink())
+          return { eligible: false, sensitivePaths: [] };
         files++;
         loose ||= frame.kind === null;
       }
@@ -242,6 +248,7 @@ export async function classifyIgnored(input: {
     ...(manifestSha256 ? { manifestSha256 } : {}),
   });
   try {
+    if (root.includes("\ufffd")) throw new Error("observation_failed");
     const info = await NodeFSP.lstat(root);
     const classes = coverage.classes ?? [];
     const regenerable =

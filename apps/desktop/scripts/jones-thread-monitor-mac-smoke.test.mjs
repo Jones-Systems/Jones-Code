@@ -2,10 +2,13 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import * as NodeVM from "node:vm";
+import { createScenarioContext } from "./ui-evidence/scenario-api.mjs";
 import {
   childEnvironment,
+  describeSmokeFailure,
   privateBootLauncher,
   monitorRouteMatches,
+  runOnboardingStep,
 } from "./jones-thread-monitor-mac-smoke.mjs";
 NodeTest.test(
   "native smoke child receives only private storage and an explicit environment allowlist",
@@ -109,3 +112,131 @@ NodeTest.test("native route readback matches exact hash/browser routes, not stra
   ])
     NodeAssert.equal(monitorRouteMatches(href, "env:one", "thread:two"), false);
 });
+
+function onboardingFixture(failAt) {
+  const error = new Error("private page text https://example.invalid/?token=synthetic thread:123");
+  error.name = "SmokeFailure";
+  const calls = [];
+  function read(operation, result) {
+    calls.push(operation);
+    if (operation === failAt) throw error;
+    return result;
+  }
+  const endpoint = {
+    id: "primary",
+    httpBaseUrl: "http://127.0.0.1:3773",
+    wsBaseUrl: "ws://127.0.0.1:3773",
+  };
+  const heading = {
+    isVisible: async () => read("heading", true),
+    waitFor: async () => read("hide"),
+  };
+  const start = { isVisible: async () => true, click: async () => read("click") };
+  const checkbox = { count: async () => read("count", 0) };
+  const page = {
+    getByRole: (role) => (role === "heading" ? heading : start),
+    locator: () => ({ getByRole: () => checkbox }),
+    waitForFunction: async () => read(calls.length === 0 ? "ready" : "navigate"),
+    evaluate: async (_, base) =>
+      base ? read("fetch", "synthetic-environment") : read("bridge", [endpoint]),
+  };
+  const progress = {};
+  const options = {
+    main: page,
+    ctx: createScenarioContext({ page }),
+    root: "/synthetic/private",
+    stat: async () => read("stat", { isFile: () => true, ino: 123 }),
+    onStage: (stage) => {
+      progress.stage = stage;
+    },
+    step: async (phase, _expected, action) => {
+      progress.phase = phase;
+      await action();
+      read("dock");
+    },
+  };
+  return { options, progress, heading, checkbox, calls, endpoint, error };
+}
+
+NodeTest.test(
+  "onboarding failures disclose only the active fixed stage and bounded reason",
+  async () => {
+    const phase = "Provider-free onboarding";
+    const reason =
+      "Failed during Provider-free onboarding; prerequisite/behavior not proved (raw error suppressed)";
+    for (const [operation, stage] of [
+      ["ready", "renderer-readiness"],
+      ["heading", "welcome-heading"],
+      ["count", "project-import-opt-out"],
+      ["click", "start-action"],
+      ["hide", "welcome-dismissal"],
+      ["navigate", "welcome-route-exit"],
+      ["bridge", "backend-topology"],
+      ["fetch", "environment-descriptor"],
+      ["stat", "database-file"],
+      ["dock", "dock-presence"],
+    ]) {
+      const { options, progress, error, calls } = onboardingFixture(operation);
+      await NodeAssert.rejects(runOnboardingStep(options), (failure) => failure === error);
+      NodeAssert.equal(calls.at(-1), operation);
+      NodeAssert.deepEqual(describeSmokeFailure(progress.phase, error, progress.stage), {
+        phase,
+        stage,
+        reason,
+      });
+    }
+    const { error } = onboardingFixture();
+    NodeAssert.deepEqual(describeSmokeFailure(phase, error, error.message), { phase, reason });
+    NodeAssert.deepEqual(describeSmokeFailure("prerequisites", error, "start-action"), {
+      phase: "prerequisites",
+      reason:
+        "Failed during prerequisites; prerequisite/behavior not proved (raw error suppressed)",
+    });
+  },
+);
+
+NodeTest.test("onboarding still enforces loopback and private database prerequisites", async () => {
+  const remote = onboardingFixture();
+  remote.endpoint.httpBaseUrl = "https://example.invalid";
+  await NodeAssert.rejects(runOnboardingStep(remote.options), /private loopback/);
+  NodeAssert.equal(remote.progress.stage, "backend-topology");
+
+  const { options, progress } = onboardingFixture();
+  options.stat = async () => ({ isFile: () => false });
+  await NodeAssert.rejects(runOnboardingStep(options), (error) => {
+    NodeAssert.deepEqual(describeSmokeFailure(progress.phase, error, progress.stage), {
+      phase: "Provider-free onboarding",
+      stage: "database-file",
+      reason: "Private synthetic database was not created at the documented server path",
+    });
+    return true;
+  });
+});
+
+NodeTest.test(
+  "callers without diagnostics still require the project import to be declined",
+  async () => {
+    const { options, checkbox, calls } = onboardingFixture();
+    checkbox.count = async () => 1;
+    checkbox.isChecked = async () => true;
+    checkbox.click = async () => {};
+    await NodeAssert.rejects(
+      options.ctx.completeOnboarding(),
+      /First-run project import was declined/,
+    );
+    NodeAssert.equal(calls.includes("click"), false);
+  },
+);
+
+NodeTest.test(
+  "successful onboarding clears its stage even if Welcome was already dismissed",
+  async () => {
+    for (const visible of [true, false]) {
+      const { options, progress, heading, calls } = onboardingFixture();
+      heading.isVisible = async () => visible;
+      NodeAssert.equal(await runOnboardingStep(options), "synthetic-environment");
+      NodeAssert.equal(calls.includes("click"), visible);
+      NodeAssert.equal(progress.stage, undefined);
+    }
+  },
+);

@@ -443,6 +443,12 @@ function originalArtifact(source: WorkflowRun, archive = archiveOf(weightsText(s
 }
 
 describe("PR creation anchor", () => {
+  const rest = restActionsClient({
+    apiUrl: "https://api.github.test",
+    repository: REPO,
+    token: "test",
+  });
+
   beforeEach(() => {
     vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-11-30T18:00:00Z"));
   });
@@ -491,13 +497,7 @@ describe("PR creation anchor", () => {
       .mockResolvedValueOnce(Response.json(original))
       .mockResolvedValueOnce(Response.json({ total_count: 1, artifacts: [artifact] }))
       .mockResolvedValueOnce(new Response(Buffer.from(archive)));
-    const client = restActionsClient({
-      apiUrl: "https://api.github.test",
-      repository: REPO,
-      token: "test",
-    });
-
-    const selection = await selectWeights(client, prOptions);
+    const selection = await selectWeights(rest, prOptions);
 
     expect(selection).toMatchObject({
       mode: "runtime",
@@ -585,24 +585,55 @@ describe("PR creation anchor", () => {
     expect(calls).not.toContain("attempt 1 of 8002");
   });
 
-  it("does not anchor from a partial history page", async () => {
+  const history = Array.from({ length: 154 }, (_, i) => ({ ...older, id: 8100 + i }));
+  const fullPage = history.slice(0, 100);
+  const page = (total_count: number, workflow_runs: WorkflowRun[]) => ({
+    total_count,
+    workflow_runs,
+  });
+
+  it("finds the newest original success across all 155 runs in a busy week", async () => {
+    const { archive, ...artifact } = originalArtifact(original);
     const fetch = vi
       .spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(Response.json({ total_count: 101, workflow_runs: [original] }))
-      .mockResolvedValueOnce(Response.json({ total_count: 0, workflow_runs: [] }));
-    const client = restActionsClient({
-      apiUrl: "https://api.github.test",
-      repository: REPO,
-      token: "test",
+      .mockRejectedValue(new Error("unexpected request"))
+      .mockResolvedValueOnce(Response.json(page(155, fullPage)))
+      .mockResolvedValueOnce(Response.json(page(155, [...history.slice(100), original])))
+      .mockResolvedValueOnce(Response.json(original))
+      .mockResolvedValueOnce(Response.json({ total_count: 1, artifacts: [artifact] }))
+      .mockResolvedValueOnce(new Response(Buffer.from(archive)));
+
+    expect(await selectWeights(rest, prOptions)).toMatchObject({
+      mode: "runtime",
+      sourceRunId: "8002",
+      digest: weightsDigest(weightsText(original)),
+      skipped: [],
     });
+    const [first, second] = fetch.mock.calls;
+    const next = new URL(String(first![0]));
+    next.searchParams.set("page", "2");
+    expect(second![0]).toBe(next.href);
+    expect(first![1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(second![1]?.signal).toBe(first![1]?.signal);
+  });
 
-    const selection = await selectWeights(client, prOptions);
+  it.each([
+    ["a partial first page", [page(101, [original])], "incomplete"],
+    ["an over-budget window", [page(501, fullPage)], "incomplete"],
+    ["a short final page", [page(102, fullPage), page(102, [original])], "incomplete"],
+    ["a changed total", [page(102, fullPage), page(101, [original])], "incomplete"],
+    ["a duplicate run", [page(101, fullPage), page(101, fullPage.slice(0, 1))], "duplicate"],
+  ] as const)("falls back without probing an anchor for %s", async (_, pages, reason) => {
+    const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected request"));
+    for (const response of pages) fetch.mockResolvedValueOnce(Response.json(response));
+    fetch.mockResolvedValueOnce(Response.json(page(0, [])));
 
-    expect(selection).toMatchObject({
+    expect(await selectWeights(rest, prOptions)).toMatchObject({
       mode: "checked-in",
-      skipped: [expect.stringContaining("incomplete main runs")],
+      skipped: [expect.stringContaining(`${reason} main runs`)],
     });
-    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledTimes(pages.length + 1);
+    expect(String(fetch.mock.calls.at(-1)?.[0])).toContain("status=success");
   });
 
   it("rejects an ambiguous original artifact instead of retrying it through newest-good selection", async () => {

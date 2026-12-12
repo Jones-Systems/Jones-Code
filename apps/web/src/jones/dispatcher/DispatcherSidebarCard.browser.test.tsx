@@ -15,7 +15,7 @@ import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { FastBolt } from "../../components/chat/EffortGlyph";
 import { DispatcherSidebarCard } from "./DispatcherSidebarCard";
 import type { DispatcherHost } from "./model";
@@ -497,6 +497,7 @@ it("catches up a partitioned host at the same revision and increments only on a 
 
 it("retries a transient peer write failure and reconciles again on window focus", async () => {
   using _fixture = useFixture();
+  using _timers = fakeTimers();
   const cached = { environmentIds: [mini, laptop], revision: 4, updatedAt: time };
   const stale = { ...cached, environmentIds: [laptop, mini], revision: 3 };
   localStorage.setItem(key, JSON.stringify(cached));
@@ -522,7 +523,10 @@ it("retries a transient peer write failure and reconciles again on window focus"
   await expect.poll(() => failoverRpc.write.mock.calls.length).toBe(1);
   expect(peers.get(laptop)).toEqual(stale);
   // The bounded retry converges without a new connection generation.
-  await expect.poll(() => peers.get(laptop), { timeout: 4_000 }).toEqual(cached);
+  await act(() => vi.advanceTimersByTimeAsync(999));
+  expect(failoverRpc.write).toHaveBeenCalledTimes(1);
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  expect(peers.get(laptop)).toEqual(cached);
   expect(failoverRpc.write).toHaveBeenCalledTimes(2);
 
   // Another client edits the peer; focusing the window reconciles without a reconnect.

@@ -392,10 +392,9 @@ describe("real monitor renderer interactions", () => {
     using _now = vi.spyOn(Date, "now").mockReturnValue(NOW);
     const { store, intents, container } = setup();
     await using _screen = await render(<MonitorUI store={store} />, { container, router: false });
-    await expand(container);
-    // The notch click leaves the pointer over the "thread" row, and about 150 ms later that
-    // row's hover timer moves the composer to it unless the editor holds focus. Hover the
-    // intended row so its timer replaces that one, and wait until the composer is on it.
+    // Clicking the notch parks the pointer over Waiting. Its expanding editor can move
+    // Done out from under the pointer before Done's hover timer fires.
+    await act(() => container.querySelector<HTMLButtonElement>(".notch")!.focus());
     await userEvent.hover(
       container.querySelector<HTMLButtonElement>('[data-monitor-thread-id="done"]')!,
     );

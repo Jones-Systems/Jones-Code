@@ -57,8 +57,12 @@ import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
+import * as Scheduler from "effect/Scheduler";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
@@ -94,6 +98,7 @@ import * as NodeFS from "node:fs";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 
 const DROID_SETTINGS = Schema.decodeSync(AcpRegistrySettings)({ agentId: "factory-droid" });
+const CLAUDE_SETTINGS = Schema.decodeSync(AcpRegistrySettings)({ agentId: "claude-acp" });
 const DEVIN_SETTINGS = Schema.decodeSync(AcpRegistrySettings)({ agentId: "devin" });
 const OMP_SETTINGS = Schema.decodeSync(AcpRegistrySettings)({
   source: "local",
@@ -455,6 +460,9 @@ function makeMockRuntime(input: {
   readonly wrapCancel?: (
     cancel: AcpSessionRuntime.AcpSessionRuntime["Service"]["cancel"],
   ) => AcpSessionRuntime.AcpSessionRuntime["Service"]["cancel"];
+  readonly wrapTermination?: (
+    onTermination: AcpAdapterV2RuntimeInput["onTermination"],
+  ) => AcpAdapterV2RuntimeInput["onTermination"];
   readonly wrapOutgoingResponse?: (
     onOutgoingResponse: NonNullable<AcpAdapterV2RuntimeInput["onOutgoingResponse"]>,
   ) => NonNullable<AcpAdapterV2RuntimeInput["onOutgoingResponse"]>;
@@ -516,6 +524,8 @@ function makeMockRuntime(input: {
             ? {}
             : { windowsProcessTreeTerminator: input.windowsProcessTreeTerminator }),
           protocolLogging,
+          onTermination:
+            input.wrapTermination?.(runtimeInput.onTermination) ?? runtimeInput.onTermination,
           spawn: {
             command: process.execPath,
             args: [input.mockAgentPath],
@@ -594,6 +604,9 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
   readonly wrapPrompt?: (
     prompt: AcpSessionRuntime.AcpSessionRuntime["Service"]["prompt"],
   ) => AcpSessionRuntime.AcpSessionRuntime["Service"]["prompt"];
+  readonly wrapTermination?: Parameters<typeof makeMockRuntime>[0]["wrapTermination"];
+  readonly wrapRuntime?: Parameters<typeof makeMockRuntime>[0]["wrapRuntime"];
+  readonly runtimeLifecycle?: ProviderAdapter.ProviderRuntimeLifecycle;
   readonly cancelled?: Deferred.Deferred<void>;
   readonly followAgentWorkState?: boolean;
   readonly sessionScope?: Scope.Scope;
@@ -629,7 +642,9 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
         childProcessSpawner,
         mockAgentPath: yield* bundledMockAgentPath,
         environment: input.environment,
-        wrapRuntime: (runtime) => {
+        ...(input.wrapTermination === undefined ? {} : { wrapTermination: input.wrapTermination }),
+        wrapRuntime: (native, ordinal) => {
+          const runtime = input.wrapRuntime?.(native, ordinal) ?? native;
           natives.push(runtime);
           return {
             ...runtime,
@@ -660,6 +675,7 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
   const opened = adapter.openSession({
     threadId,
     providerSessionId: ProviderSessionId.make("provider-session-acp-prompt-inactivity"),
+    ...(input.runtimeLifecycle === undefined ? {} : { runtimeLifecycle: input.runtimeLifecycle }),
     modelSelection,
     runtimePolicy,
   });
@@ -667,12 +683,13 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
     ? opened
     : opened.pipe(Effect.provideService(Scope.Scope, input.sessionScope));
   const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
-  const startTurn = (ordinal: number) =>
+  const startTurn = (ordinal: number, revalidateStartAdmission?: Effect.Effect<void>) =>
     DateTime.now.pipe(
       Effect.flatMap((now) =>
-        runtime.startTurn(
-          makeTurnInput({ threadId, providerThread, instanceId, runtimePolicy, now, ordinal }),
-        ),
+        runtime.startTurn({
+          ...makeTurnInput({ threadId, providerThread, instanceId, runtimePolicy, now, ordinal }),
+          ...(revalidateStartAdmission === undefined ? {} : { revalidateStartAdmission }),
+        }),
       ),
     );
   return {
@@ -681,6 +698,8 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
     inactivityChecks,
     providerThread,
     startTurn,
+    replace: () =>
+      runtime.ensureThread({ threadId, modelSelection, runtimePolicy, forceNewNativeThread: true }),
     /** A turn still running makes the next start fail, without waiting on time. */
     nextTurnRejected: (ordinal: number) =>
       startTurn(ordinal).pipe(
@@ -6000,6 +6019,555 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  const makeFailingSpawner = Effect.fnUntraced(function* (
+    side: "reader" | "writer",
+    broken: Deferred.Deferred<void>,
+  ) {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const failure = PlatformError.systemError({
+      _tag: "Unknown",
+      module: "ChildProcess",
+      method: side,
+    });
+    let first = true;
+    return ChildProcessSpawner.make((command) =>
+      spawner.spawn(command).pipe(
+        Effect.map((child) => {
+          if (!first) return child;
+          first = false;
+          return side === "reader"
+            ? {
+                ...child,
+                stdout: child.stdout.pipe(
+                  Stream.mergeEffect(
+                    Deferred.await(broken).pipe(Effect.andThen(Effect.fail(failure))),
+                  ),
+                ),
+              }
+            : {
+                ...child,
+                stdin: Sink.mapInputEffect(child.stdin, (chunk: Uint8Array) =>
+                  Deferred.isDone(broken).pipe(
+                    Effect.flatMap((fail) => (fail ? Effect.fail(failure) : Effect.succeed(chunk))),
+                  ),
+                ),
+              };
+        }),
+      ),
+    );
+  });
+
+  it.live("settles Claude idle once when writer teardown interrupts the protocol reader", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const finalizing = yield* Deferred.make<void>();
+      const interrupted = yield* Deferred.make<void>();
+      const terminated = yield* Deferred.make<void>();
+      const failingSpawner = yield* makeFailingSpawner("writer", finalizing);
+      const harness = yield* makePromptInactivityHarness({
+        followAgentWorkState: true,
+        environment: () => ({ T3_ACP_EMIT_V2_FIDELITY: "1" }),
+        wrapTermination: (notify) => (error) =>
+          notify(error).pipe(
+            Effect.andThen(Deferred.succeed(terminated, undefined)),
+            Effect.asVoid,
+          ),
+      }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, failingSpawner),
+        Effect.provideService(McpProviderSessions.McpProviderSessions, {
+          ...sessions,
+          clearToolResults: (threadId) =>
+            Deferred.succeed(finalizing, undefined).pipe(
+              Effect.flatMap((claimed) =>
+                claimed
+                  ? Effect.never.pipe(
+                      Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+                    )
+                  : sessions.clearToolResults(threadId),
+              ),
+            ),
+        }),
+      );
+      yield* harness.startTurn(1);
+      yield* Deferred.await(finalizing);
+      yield* harness.natives[0]!.notify("_test/write", {});
+      yield* Deferred.await(terminated).pipe(Effect.timeout("2 seconds"));
+      assert.isTrue(yield* Deferred.isDone(interrupted), "native teardown interrupted the reader");
+      const terminal = yield* harness.terminals(1).pipe(Effect.timeoutOption("2 seconds"));
+      if (Option.isNone(terminal))
+        return assert.fail("termination completed without a turn terminal");
+      const [failed] = terminal.value;
+      if (failed?.status !== "failed") return assert.fail("expected a failed turn");
+      assert.equal(failed.runOrdinal, 1);
+      assert.equal(failed.failure.class, "transport_error");
+      yield* harness.startTurn(2);
+      const [next] = yield* harness.terminals(1);
+      assert.equal(next?.runOrdinal, 2);
+      assert.equal(next?.status, "completed");
+      assert.lengthOf(harness.natives, 2);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.live.each(["reader", "writer"] as const)(
+    "replaces a dead ACP %s while its termination callback is blocked",
+    (side) =>
+      Effect.gen(function* () {
+        const broken = yield* Deferred.make<void>();
+        const terminated = yield* Deferred.make<EffectAcpErrors.AcpError>();
+        const failingSpawner = yield* makeFailingSpawner(side, broken);
+        const harness = yield* makePromptInactivityHarness({
+          environment: (ordinal) =>
+            ordinal === 1 ? { T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute" } : {},
+          wrapTermination: () => (error) =>
+            Deferred.succeed(terminated, error).pipe(Effect.andThen(Effect.never)),
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, failingSpawner));
+        yield* harness.startTurn(1);
+        yield* harness.runtime.events.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === "tracked-tool-call",
+          ),
+          Stream.runHead,
+        );
+        yield* Deferred.succeed(broken, undefined);
+        if (side === "writer") yield* harness.natives[0]!.notify("_test/write", {});
+        assert.equal((yield* Deferred.await(terminated))._tag, "AcpTransportError");
+        const [failed] = yield* harness.terminals(1);
+        assert.equal(failed?.status, "failed");
+        yield* harness.startTurn(2);
+        const [recovered] = yield* harness.terminals(1);
+        assert.equal(recovered?.status, "completed");
+        assert.lengthOf(harness.natives, 2);
+      }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.live.each([true, false])(
+    "restarts after soft Stop only if the ACP process died (exit: %s)",
+    (exit) =>
+      Effect.gen(function* () {
+        const harness = yield* makePromptInactivityHarness({
+          environment: (ordinal) =>
+            ordinal === 1 ? { T3_ACP_COMPLETE_FIRST_PROMPT_ON_CANCEL: "1" } : {},
+          wrapTermination: () => () => Effect.never,
+          wrapRuntime: (runtime) => ({
+            ...runtime,
+            cancel: runtime.cancel.pipe(
+              Effect.andThen(
+                exit
+                  ? runtime.notify("_test/exit", { code: 19 })
+                  : runtime.request("_test/finish-cancel", {}),
+              ),
+              Effect.asVoid,
+            ),
+          }),
+        });
+        yield* harness.startTurn(1);
+        const events = yield* harness.runtime.events.pipe(
+          Stream.takeUntil(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === "native-cancel-tool",
+          ),
+          Stream.runCollect,
+        );
+        const running = events.find((event) => event.type === "provider_turn.updated");
+        if (running?.type !== "provider_turn.updated") return assert.fail("expected running turn");
+        yield* harness.runtime.interruptTurn({
+          providerThread: harness.providerThread,
+          providerTurnId: running.providerTurn.id,
+        });
+        const [stopped] = yield* harness.terminals(1);
+        assert.equal(stopped?.status, "interrupted");
+        yield* harness.startTurn(2);
+        assert.lengthOf(harness.natives, exit ? 2 : 1);
+        assert.equal((yield* harness.terminals(1))[0]?.status, "completed");
+      }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.live(
+    "keeps the live ACP session when a replacement dies after startup but before commit",
+    () =>
+      Effect.gen(function* () {
+        const terminated = yield* Deferred.make<void>();
+        const harness = yield* makePromptInactivityHarness({
+          environment: () => ({}),
+          wrapTermination: () => () =>
+            Deferred.succeed(terminated, undefined).pipe(Effect.andThen(Effect.never)),
+          wrapRuntime: (runtime, ordinal) =>
+            ordinal !== 2
+              ? runtime
+              : {
+                  ...runtime,
+                  start: () =>
+                    runtime.start().pipe(
+                      Effect.tap(() => runtime.notify("_test/exit", { code: 19 })),
+                      Effect.tap(() => Deferred.await(terminated)),
+                    ),
+                },
+        });
+        const replacement = yield* Effect.result(harness.replace());
+        if (replacement._tag !== "Failure") return assert.fail("committed a dead candidate");
+        assert.deepInclude(replacement.failure.cause, { _tag: "AcpProcessExitedError", code: 19 });
+        yield* harness.startTurn(1);
+        assert.equal((yield* harness.terminals(1))[0]?.status, "completed");
+        assert.lengthOf(harness.natives, 2);
+      }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.live("replaces a dead ACP session between turns before its callback runs", () =>
+    Effect.gen(function* () {
+      const terminated = yield* Deferred.make<void>();
+      const harness = yield* makePromptInactivityHarness({
+        environment: () => ({}),
+        wrapTermination: () => () =>
+          Deferred.succeed(terminated, undefined).pipe(Effect.andThen(Effect.never)),
+      });
+      yield* harness.startTurn(1);
+      assert.equal((yield* harness.terminals(1))[0]?.status, "completed");
+      yield* harness.natives[0]!.notify("_test/exit", { code: 19 });
+      yield* Deferred.await(terminated);
+      yield* harness.startTurn(2);
+      assert.equal((yield* harness.terminals(1))[0]?.status, "completed");
+      assert.lengthOf(harness.natives, 2);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.live("replaces an ACP agent that exits during handler registration", () =>
+    Effect.gen(function* () {
+      const retired = yield* Queue.unbounded<void>();
+      const harness = yield* makePromptInactivityHarness({
+        environment: () => ({}),
+        wrapTermination: (notify) => (error) =>
+          notify(error).pipe(Effect.andThen(Queue.offer(retired, undefined)), Effect.asVoid),
+        wrapRuntime: (runtime, ordinal) =>
+          ordinal !== 2
+            ? runtime
+            : {
+                ...runtime,
+                handleSessionUpdate: (handler) =>
+                  runtime
+                    .handleSessionUpdate(handler)
+                    .pipe(
+                      Effect.andThen(runtime.notify("_test/exit", { code: 19 })),
+                      Effect.orDie,
+                      Effect.andThen(Queue.take(retired)),
+                    ),
+              },
+      });
+      yield* harness.natives[0]!.notify("_test/exit", { code: 18 });
+      yield* Queue.take(retired);
+      const failed = yield* Effect.result(harness.startTurn(1));
+      assert.equal(failed._tag, "Failure");
+      const next = yield* Effect.result(harness.startTurn(2));
+      assert.lengthOf(harness.natives, 3);
+      assert.equal(next._tag, "Success");
+      assert.equal((yield* harness.terminals(1))[0]?.status, "completed");
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.live("rejects a turn if its ACP session terminates during start admission", () =>
+    Effect.gen(function* () {
+      const retired = yield* Deferred.make<void>();
+      let generation = 0;
+      const harness = yield* makePromptInactivityHarness({
+        environment: () => ({}),
+        runtimeLifecycle: {
+          reserve: () => Effect.sync(() => `producer-${++generation}`),
+          admit: () => Effect.void,
+          bind: ({ providerThread, runtimeGeneration, requested, observed }) =>
+            Effect.succeed({
+              ...providerThread,
+              runtimeIdentity: { runtimeGeneration, requested, observed },
+            }),
+          abandon: () => Effect.void,
+          invalidate: () => Effect.void,
+        },
+        wrapTermination: (notify) => (error) =>
+          notify(error).pipe(Effect.andThen(Deferred.succeed(retired, undefined)), Effect.asVoid),
+      });
+      const started = yield* harness
+        .startTurn(
+          1,
+          harness.natives[0]!.notify("_test/exit", { code: 19 }).pipe(
+            Effect.orDie,
+            Effect.andThen(Deferred.await(retired)),
+          ),
+        )
+        .pipe(Effect.result);
+      if (started._tag !== "Failure") return assert.fail("admitted a turn on a dead session");
+      assert.deepInclude(started.failure.cause, { _tag: "ProviderRuntimeBindingError" });
+      yield* harness.startTurn(2);
+      assert.equal((yield* harness.terminals(1))[0]?.status, "completed");
+      assert.lengthOf(harness.natives, 2);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.live.each(["exit", "cancel"] as const)(
+    "distinguishes ACP %s during blocked prompt-start logging",
+    (action) =>
+      Effect.gen(function* () {
+        const logging = yield* Deferred.make<void>();
+        const runtime = yield* AcpSessionRuntime.make({
+          spawn: { command: process.execPath, args: [yield* bundledMockAgentPath] },
+          cwd: process.cwd(),
+          clientInfo: { name: "test", version: "1" },
+          authMethodId: "test",
+          requestLogger: (event) =>
+            event.method === "session/prompt" && event.status === "started"
+              ? Deferred.succeed(logging, undefined).pipe(Effect.andThen(Effect.never))
+              : Effect.void,
+        });
+        yield* runtime.start();
+        const prompt = yield* runtime
+          .prompt({ prompt: [{ type: "text", text: "test" }] })
+          .pipe(Effect.result, Effect.forkScoped);
+        yield* Deferred.await(logging);
+        if (action === "exit") yield* runtime.notify("_test/exit", { code: 19 });
+        else yield* runtime.cancel;
+        const result = yield* Fiber.join(prompt);
+        if (action === "exit") {
+          assert.deepInclude(result._tag === "Failure" ? result.failure : result.success, {
+            _tag: "AcpProcessExitedError",
+            code: 19,
+          });
+        } else {
+          assert.equal(
+            result._tag === "Success" ? result.success.stopReason : undefined,
+            "cancelled",
+          );
+        }
+      }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.live("reuses the runtime after a recoverable ACP prompt error", () =>
+    Effect.gen(function* () {
+      let first = true;
+      const harness = yield* makePromptInactivityHarness({
+        environment: () => ({}),
+        wrapPrompt:
+          (prompt) =>
+          (...args) => {
+            if (!first) return prompt(...args);
+            first = false;
+            return Effect.fail(
+              new EffectAcpErrors.AcpTransportError({
+                operation: "call-rpc",
+                method: "session/prompt",
+                cause: "local request failure",
+              }),
+            );
+          },
+      });
+      yield* harness.startTurn(1);
+      assert.equal((yield* harness.terminals(1))[0]?.status, "failed");
+      yield* harness.startTurn(2);
+      assert.equal((yield* harness.terminals(1))[0]?.status, "completed");
+      assert.lengthOf(harness.natives, 1);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.live("settles a dead Claude agent's descendants before the failed prompt terminal", () =>
+    Effect.gen(function* () {
+      type Runtime = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      const updates = yield* Deferred.make<Parameters<Runtime["handleSessionUpdate"]>[0]>();
+      const delayed = yield* Deferred.make<Effect.Effect<void>>();
+      const instanceId = ProviderInstanceId.make("acp-claude-termination");
+      const threadId = ThreadId.make("thread-claude-termination");
+      const natives: Runtime[] = [];
+      const adapter = yield* makeAcpRegistryAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        settings: CLAUDE_SETTINGS,
+        environment: {},
+        continuationRequests: { offer: () => Effect.void },
+        makeRuntime: makeMockRuntime({
+          childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+          mockAgentPath: yield* bundledMockAgentPath,
+          environment: { T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute" },
+          wrapTermination: (notify) => (error) =>
+            Deferred.succeed(delayed, notify(error)).pipe(Effect.andThen(Effect.never)),
+          wrapRuntime: (runtime) => {
+            natives.push(runtime);
+            return {
+              ...runtime,
+              handleSessionUpdate: (handler) =>
+                Deferred.succeed(updates, handler).pipe(
+                  Effect.andThen(runtime.handleSessionUpdate(handler)),
+                ),
+            };
+          },
+        }),
+      }).pipe(
+        Effect.provide(
+          Layer.mock(AcpRegistryCatalog)({ resolve: () => Effect.die("runtime is injected") }),
+        ),
+      );
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("claude-termination"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      yield* runtime.startTurn(
+        makeTurnInput({
+          threadId,
+          providerThread,
+          instanceId,
+          runtimePolicy,
+          now: yield* DateTime.now,
+        }),
+      );
+      yield* runtime.events.pipe(
+        Stream.filter(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === "tracked-tool-call",
+        ),
+        Stream.runHead,
+      );
+      const update = yield* Deferred.await(updates);
+      const sessionId = providerThread.nativeThreadRef?.nativeId;
+      if (sessionId == null) return assert.fail("expected Claude session id");
+      yield* update({ sessionId, update: { sessionUpdate: "state_update", state: "running" } });
+      yield* update({
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "agent-1",
+          name: "Agent",
+          title: "Review",
+          kind: "think",
+          status: "in_progress",
+          rawInput: { prompt: "Review", run_in_background: true },
+        },
+      });
+      yield* update({
+        sessionId: "child",
+        update: {
+          sessionUpdate: "_t3_unknown",
+          originalSessionUpdate: "session_message",
+          raw: {
+            messageId: "agent-1",
+            senderSessionId: sessionId,
+            content: [{ type: "text", text: "Review" }],
+          },
+        },
+      });
+      yield* update({
+        sessionId: "child",
+        update: {
+          sessionUpdate: "_t3_unknown",
+          originalSessionUpdate: "subagent_update",
+          raw: { sessionId: "grandchild", state: { state: "running" } },
+        },
+      });
+      assert.isTrue(yield* runtime.hasPendingBackgroundWork!);
+      yield* natives[0]!.notify("_test/exit", { code: 19 });
+      const events = yield* runtime.events.pipe(
+        Stream.takeUntil((event) => event.type === "turn.terminal"),
+        Stream.runCollect,
+      );
+      const terminal = events.at(-1);
+      if (terminal?.type !== "turn.terminal" || terminal.status !== "failed")
+        return assert.fail("expected failed terminal");
+      assert.isUndefined(terminal.childTurnsContinue);
+      assert.equal(terminal.failure.class, "transport_error");
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+      assert.deepEqual(
+        events.flatMap((event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === "tracked-tool-call"
+            ? [event.turnItem.status]
+            : [],
+        ),
+        ["failed"],
+      );
+      assert.lengthOf(
+        events.filter(
+          (event) => event.type === "subagent.updated" && event.subagent.status === "failed",
+        ),
+        1,
+      );
+      const lateTermination = yield* Deferred.await(delayed);
+      yield* lateTermination;
+      yield* update({ sessionId, update: { sessionUpdate: "state_update", state: "running" } });
+      assert.isFalse(yield* runtime.hasPendingBackgroundWork!);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.live.each([true, false])(
+    "replaces an exited ACP producer before its termination callback can run (lifecycle: %s)",
+    (withLifecycle) =>
+      Effect.gen(function* () {
+        const delayed = yield* Deferred.make<Effect.Effect<void>>();
+        const interrupted = yield* Deferred.make<void>();
+        const abandoned = yield* Deferred.make<string>();
+        const bound: string[] = [];
+        let generation = 0;
+        const runtimeLifecycle: ProviderAdapter.ProviderRuntimeLifecycle = {
+          reserve: () => Effect.sync(() => `producer-${++generation}`),
+          admit: () => Effect.void,
+          bind: ({ providerThread, runtimeGeneration, requested, observed }) =>
+            Effect.sync(() => {
+              bound.push(runtimeGeneration);
+              return {
+                ...providerThread,
+                runtimeIdentity: { runtimeGeneration, requested, observed },
+              };
+            }),
+          abandon: (generation) => Deferred.succeed(abandoned, generation).pipe(Effect.asVoid),
+          invalidate: () => Effect.void,
+        };
+        const harness = yield* makePromptInactivityHarness({
+          environment: (ordinal) => (ordinal === 1 ? { T3_ACP_EMIT_TOOL_CALLS: "1" } : {}),
+          runtimeMode: "approval-required",
+          ...(withLifecycle ? { runtimeLifecycle } : {}),
+          // Hold the notification until replacement interrupts it, then replay it as stale.
+          wrapTermination: (notify) => (error) =>
+            Deferred.succeed(delayed, notify(error)).pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+            ),
+        }).pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 64));
+        yield* harness.startTurn(1);
+        yield* harness.runtime.events.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending",
+          ),
+          Stream.runHead,
+        );
+        yield* harness.natives[0]!.notify("_test/exit", { code: 19 });
+        const [failed] = yield* harness.terminals(1);
+        assert.equal(failed?.status, "failed");
+        if (withLifecycle) assert.equal(yield* Deferred.await(abandoned), "producer-1");
+        const lateTermination = yield* Deferred.await(delayed).pipe(Effect.timeout("2 seconds"));
+        yield* harness.startTurn(2);
+        assert.isTrue(yield* Deferred.isDone(interrupted));
+        const [recovered] = yield* harness.terminals(1);
+        assert.equal(recovered?.status, "completed");
+        assert.notEqual(recovered?.providerTurnId, failed?.providerTurnId);
+        yield* lateTermination;
+        yield* harness.startTurn(3);
+        const [next] = yield* harness.terminals(1);
+        assert.equal(next?.status, "completed");
+        assert.lengthOf(harness.natives, 2);
+        if (withLifecycle) assert.deepEqual([...new Set(bound)], ["producer-1", "producer-2"]);
+      }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.effect("fails a running prompt once when its agent process exits", () =>
     Effect.gen(function* () {
       const harness = yield* makePromptInactivityHarness({
@@ -10873,6 +11441,9 @@ it.live("retires the captured ACP scope on root exit even while the protocol pip
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const retired = yield* Deferred.make<void>();
+    const callbackPermit = yield* Semaphore.make(1);
+    yield* callbackPermit.take(1);
+    const notified = yield* Deferred.make<EffectAcpErrors.AcpError>();
     const observedSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"] = {
       ...spawner,
       spawn: (command) =>
@@ -10887,11 +11458,17 @@ it.live("retires the captured ACP scope on root exit even while the protocol pip
       spawn: { command: process.execPath, args: ["-e", "setTimeout(() => process.exit(23), 100)"] },
       cwd: process.cwd(),
       clientInfo: { name: "synthetic-root-exit", version: "0" },
+      onTermination: (error) =>
+        callbackPermit.withPermit(Deferred.succeed(notified, error).pipe(Effect.asVoid)),
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, observedSpawner));
     const closed = yield* Deferred.await(retired).pipe(Effect.timeoutOption("2 seconds"));
     assert.isTrue(
       Option.isSome(closed),
       "native root exit must retire its scope before parent teardown",
     );
+    yield* callbackPermit.release(1);
+    const error = yield* Deferred.await(notified).pipe(Effect.timeout("2 seconds"));
+    assert.equal(error._tag, "AcpProcessExitedError");
+    if (error._tag === "AcpProcessExitedError") assert.equal(error.code, 23);
   }).pipe(Effect.provide(layerTest), Effect.scoped),
 );

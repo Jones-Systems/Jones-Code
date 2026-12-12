@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { act, render, fakeTimers } from "../../../test/render";
 import "~/index.css";
-import { page, userEvent } from "vite-plus/test/browser";
+import { page, userEvent, type Locator } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 import {
   EnvironmentId,
@@ -91,14 +91,25 @@ import { describeUpdateEverything } from "~/components/sidebar/updateEverything.
 const wsl = EnvironmentId.make("ui-update-wsl");
 const laptop = EnvironmentId.make("ui-update-laptop");
 
-function noticeWithUpdates() {
+function notice() {
   return (
-    <UpdatesContext.Provider value={state.updates}>
-      <ToastProvider>
-        <ProviderUpdateNotice />
-      </ToastProvider>
-    </UpdatesContext.Provider>
+    <ToastProvider>
+      <ProviderUpdateNotice />
+    </ToastProvider>
   );
+}
+
+function noticeWithUpdates(updates = state.updates) {
+  return <UpdatesContext.Provider value={updates}>{notice()}</UpdatesContext.Provider>;
+}
+
+async function expectSuccessToExpire(success: Locator) {
+  await act(() => vi.advanceTimersByTimeAsync(2_999));
+  await expect.element(success).toBeVisible();
+  await act(() => vi.advanceTimersByTimeAsync(1));
+  // Base UI inspects the exit transition on the next frame. Chromium owns its completion.
+  await act(() => vi.advanceTimersToNextFrame());
+  await expect.element(success).not.toBeInTheDocument();
 }
 
 describe("Jones install handoff in the composed update dialog", () => {
@@ -322,14 +333,7 @@ describe("current provider update notice rows", () => {
     const { useJonesProviderUpdates: useFleetUpdates } =
       await vi.importActual<typeof import("./useProviderUpdates")>("./useProviderUpdates");
     function Notice() {
-      const updates = useFleetUpdates();
-      return (
-        <UpdatesContext.Provider value={updates}>
-          <ToastProvider>
-            <ProviderUpdateNotice />
-          </ToastProvider>
-        </UpdatesContext.Provider>
-      );
+      return noticeWithUpdates(useFleetUpdates());
     }
     await using _screen = await render(<Notice />);
     await expect.element(page.getByText("Codex · silent", { exact: true })).not.toBeInTheDocument();
@@ -378,6 +382,7 @@ describe("current provider update notice rows", () => {
       .toBeVisible();
     publishGroups({ ...group, providers: stateAt("running", "one") });
     await screen.rerender(noticeWithUpdates());
+    using _timers = fakeTimers();
     publishGroups({ ...group, providers: stateAt("succeeded", "one") });
     await screen.rerender(noticeWithUpdates());
     await expect.element(success).toBeVisible();
@@ -389,7 +394,7 @@ describe("current provider update notice rows", () => {
     publishGroups({ ...group, providers: stateAt("succeeded", "two") });
     await screen.rerender(noticeWithUpdates());
     await expect.element(success).toBeVisible();
-    await expect.element(success, { timeout: 4_000 }).not.toBeInTheDocument();
+    await expectSuccessToExpire(success);
   });
 
   it("shows a reconnect failure, retries it, and remembers dismissal until a new version", async () => {
@@ -484,14 +489,7 @@ describe("current provider update notice rows", () => {
     const { useJonesProviderUpdates: useFleetProviderUpdates } =
       await vi.importActual<typeof import("./useProviderUpdates")>("./useProviderUpdates");
     function FleetUpdateNotice() {
-      const updates = useFleetProviderUpdates();
-      return (
-        <UpdatesContext.Provider value={updates}>
-          <ToastProvider>
-            <ProviderUpdateNotice />
-          </ToastProvider>
-        </UpdatesContext.Provider>
-      );
+      return noticeWithUpdates(useFleetProviderUpdates());
     }
     await using _screen = await render(<FleetUpdateNotice />);
 
@@ -533,8 +531,7 @@ describe("current provider update notice rows", () => {
     });
     state.updateAll.mockReset();
     state.updateAll.mockReturnValueOnce(finished);
-    await using screen = await render(<ToastProvider />);
-    await screen.rerender(noticeWithUpdates());
+    await using screen = await render(noticeWithUpdates());
     const all = page.getByRole("button", { name: "Update All", exact: true });
     await expect.element(all).toBeVisible();
     const footer = all.element().parentElement!;
@@ -618,8 +615,7 @@ describe("current provider update notice rows", () => {
     state.updateAll.mockReset();
     state.updateAll.mockReturnValueOnce(promise);
     state.updates = { ...base, groups, machines: groups, noticeKey: "clean-completion" };
-    await using screen = await render(<ToastProvider />);
-    await screen.rerender(noticeWithUpdates());
+    await using screen = await render(noticeWithUpdates());
 
     await page.getByRole("button", { name: "Update All", exact: true }).click();
     const toggle = page.getByRole("button", { name: "Provider updates available", exact: true });
@@ -673,17 +669,15 @@ describe("current provider update notice rows", () => {
       resolve([...localRuns, ...remoteRuns]);
     });
     state.updates = { ...state.updates!, noticeKey: "" };
-    await screen.rerender(noticeWithUpdates());
-    await expect
-      .element(page.getByText("Providers installed successfully", { exact: true }))
-      .toBeVisible();
-    await screen.rerender(noticeWithUpdates());
-    await expect.element(toggle).not.toBeInTheDocument();
-    await expect
-      .element(page.getByText("Providers installed successfully", { exact: true }), {
-        timeout: 4_000,
-      })
-      .not.toBeInTheDocument();
+    {
+      using _timers = fakeTimers();
+      await screen.rerender(noticeWithUpdates());
+      const success = page.getByText("Providers installed successfully", { exact: true });
+      await expect.element(success).toBeVisible();
+      await screen.rerender(noticeWithUpdates());
+      await expect.element(toggle).not.toBeInTheDocument();
+      await expectSuccessToExpire(success);
+    }
 
     const offered = collectProviderUpdateCandidates([provider("new")]);
     publishGroups({
@@ -714,8 +708,7 @@ describe("current provider update notice rows", () => {
     const { promise, resolve } = Promise.withResolvers<ReturnType<typeof completedRun>[]>();
     state.updateAll.mockReset();
     state.updateAll.mockReturnValueOnce(promise);
-    await using screen = await render(<ToastProvider />);
-    await screen.rerender(noticeWithUpdates());
+    await using screen = await render(noticeWithUpdates());
     await page.getByRole("button", { name: "Update All", exact: true }).click();
     const runs = [completedRun(group, candidates[0]!, "succeeded", true)];
     await act(async () => {
@@ -773,12 +766,7 @@ describe("current provider update notice rows", () => {
         });
       }
       state.navigate.mockReset();
-      await using screen = await render(<ToastProvider />);
-      await screen.rerender(
-        <ToastProvider>
-          <ProviderUpdateNotice />
-        </ToastProvider>,
-      );
+      await using _screen = await render(notice());
       if (reason === "running") {
         await page
           .getByRole("button", { name: "Installing provider updates…", exact: true })
@@ -851,13 +839,7 @@ describe("current provider update notice rows", () => {
   it("fully collapses the toast while retaining device choices through progress and refreshed targets", async () => {
     localStorage.removeItem("t3code:provider-update-dismissals:v1");
     state.updates = { ...updates(), noticeKey: "collapse-first" };
-    const notice = () => (
-      <ToastProvider>
-        <ProviderUpdateNotice />
-      </ToastProvider>
-    );
-    await using screen = await render(<ToastProvider />);
-    await screen.rerender(notice());
+    await using screen = await render(notice());
     const toggle = page.getByRole("button", { name: "Provider updates available", exact: true });
     const device = page.getByRole("button", { name: "Provider updates on WSL", exact: true });
     await expect.element(toggle).toBeVisible();
@@ -919,12 +901,7 @@ describe("current provider update notice rows", () => {
     state.updates.groups = state.updates.groups.slice(0, 1);
     state.updates.noticeKey = "collapse-primary";
     state.navigate.mockReset();
-    await using screen = await render(<ToastProvider />);
-    await screen.rerender(
-      <ToastProvider>
-        <ProviderUpdateNotice />
-      </ToastProvider>,
-    );
+    await using _screen = await render(notice());
     const toggle = page.getByRole("button", { name: "Provider updates available", exact: true });
     await toggle.click();
     await expect.element(page.getByText("Codex · personal", { exact: true })).not.toBeVisible();

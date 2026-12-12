@@ -773,6 +773,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       Effect.gen(function* () {
         const limits: ServerProviderUsageLimits = {
           checkedAt: "2026-10-09T12:00:00.000Z",
+          credentialFingerprint: "antigravity:v1:synthetic-account",
           windows: [
             {
               id: "3p-weekly",
@@ -810,6 +811,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
 
         yield* Ref.set(usage, {
           checkedAt: "2026-10-09T12:01:00.000Z",
+          credentialFingerprint: limits.credentialFingerprint,
           windows: [],
           unavailable: { reason: "probeFailed" },
         });
@@ -832,7 +834,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         const unsupported = yield* harness.nextPublish(
           (snapshot) => snapshot.usageLimits?.unavailable?.reason === "unsupported",
         );
-        yield* harness.provider.snapshot.refresh;
+        yield* harness.provider.onSessionStarted(started);
         expect((yield* unsupported)?.usageLimits?.windows).toEqual([]);
       }),
   );
@@ -895,6 +897,68 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       yield* harness.provider.snapshot.refresh;
       yield* expectReads(2);
     }),
+  );
+
+  it.effect(
+    "clears the old identity on account switch and discards a probe finishing during the switch",
+    () =>
+      Effect.gen(function* () {
+        const first: ServerProviderUsageLimits = {
+          checkedAt: "2026-10-09T12:00:00.000Z",
+          credentialFingerprint: "antigravity:v1:previous",
+          windows: [
+            { id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 10 },
+          ],
+        };
+        const second = {
+          ...first,
+          checkedAt: "2026-10-09T12:02:00.000Z",
+          credentialFingerprint: "antigravity:v1:current",
+          windows: [{ ...first.windows[0]!, usedPercent: 65 }],
+        };
+        const read = yield* Ref.make<Effect.Effect<ServerProviderUsageLimits>>(
+          Effect.succeed(first),
+        );
+        const harness = yield* makeHarness({ probeUsage: Ref.get(read).pipe(Effect.flatten) });
+        const firstPublished = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+        yield* harness.initialize;
+        expect((yield* firstPublished)?.usageLimits).toEqual(first);
+
+        const lateStarted = yield* Deferred.make<void>();
+        const lateResult = yield* Deferred.make<ServerProviderUsageLimits>();
+        const releaseOnInterrupt = Effect.onInterrupt(
+          Deferred.succeed(lateStarted, undefined).pipe(Effect.andThen(Deferred.await(lateResult))),
+          () => Deferred.succeed(lateResult, first).pipe(Effect.asVoid),
+        );
+        yield* Ref.set(read, releaseOnInterrupt);
+        yield* TestClock.adjust("5 minutes");
+        yield* harness.provider.snapshot.refresh;
+        yield* Deferred.await(lateStarted);
+
+        const cleared = yield* harness.nextPublish(
+          (snapshot) => snapshot.usageLimits === undefined,
+        );
+        const publishedClear = yield* cleared.pipe(Effect.forkChild({ startImmediately: true }));
+        yield* harness.provider.onSignedIn;
+        expect((yield* Fiber.join(publishedClear))?.usageLimits).toBeUndefined();
+        expect(yield* Deferred.await(lateResult)).toEqual(first);
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+
+        yield* Ref.set(read, Effect.succeed(second));
+        const current = yield* harness.nextPublish(
+          (snapshot) => snapshot.usageLimits !== undefined,
+        );
+        yield* harness.provider.onSessionStarted(started);
+        expect((yield* current)?.usageLimits).toEqual(second);
+
+        const revoked = yield* harness.nextPublish(
+          (snapshot) => snapshot.auth.status === "unauthenticated",
+        );
+        const revoke = yield* harness.provider.onAuthRequired.pipe(Effect.forkChild);
+        expect((yield* revoked)?.usageLimits).toBeUndefined();
+        yield* Fiber.join(revoke);
+        expect((yield* harness.provider.snapshot.refresh).usageLimits).toBeUndefined();
+      }),
   );
 
   it.effect("reports ready and starts sessions while one shared quota read is pending", () =>

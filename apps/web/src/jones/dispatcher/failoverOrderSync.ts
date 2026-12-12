@@ -1,4 +1,7 @@
-import { createEnvironmentRpcCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  createEnvironmentRpcCommand,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
 import { DispatcherFailoverOrder, EnvironmentId } from "@t3tools/contracts";
 import {
   editDispatcherFailoverOrder,
@@ -12,11 +15,8 @@ import * as Schema from "effect/Schema";
 import { useEffect, useEffectEvent, useRef } from "react";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
-import {
-  readLocalStorageValue,
-  useLocalStorage,
-  writeLocalStorageValue,
-} from "../../hooks/useLocalStorage";
+import { readLocalStorageValue, useLocalStorage } from "../../hooks/useLocalStorage";
+import { subscribeDocumentReturn } from "../../lib/documentActivity";
 import { useAtomCommand } from "../../state/use-atom-command";
 import type { DispatcherHost } from "./model";
 
@@ -27,20 +27,9 @@ const preferenceSchema = Schema.NullOr(
 type StoredOrder = typeof preferenceSchema.Type;
 const isRevisioned = Schema.is(DispatcherFailoverOrder);
 const readCache = () => readLocalStorageValue(key, null, preferenceSchema);
-const writeCache = (order: DispatcherFailoverOrder) =>
-  writeLocalStorageValue<StoredOrder, typeof preferenceSchema.Encoded>(
-    key,
-    order,
-    null,
-    preferenceSchema,
-  );
 
 function revisioned(value: StoredOrder): DispatcherFailoverOrder | null {
-  return isRevisioned(value)
-    ? value
-    : value === null
-      ? null
-      : migrateDispatcherFailoverOrder(value);
+  return value === null || isRevisioned(value) ? value : migrateDispatcherFailoverOrder(value);
 }
 
 const getOrder = createEnvironmentRpcCommand(connectionAtomRuntime, {
@@ -53,32 +42,18 @@ const setOrder = createEnvironmentRpcCommand(connectionAtomRuntime, {
 });
 const quiet = { reportFailure: false, reportDefect: false } as const;
 
-/** Wakes reconciliation when the window regains focus or the page becomes visible. */
-function subscribeDispatcherWindowWake(wake: () => void): () => void {
-  const onFocus = () => wake();
-  const onVisibility = () => {
-    if (document.visibilityState === "visible") wake();
-  };
-  window.addEventListener("focus", onFocus);
-  document.addEventListener("visibilitychange", onVisibility);
-  return () => {
-    window.removeEventListener("focus", onFocus);
-    document.removeEventListener("visibilitychange", onVisibility);
-  };
+function orderValue<T>(result: AtomCommandResult<T, unknown>) {
+  return result._tag === "Success" ? result.value : undefined;
 }
 
 export function useDispatcherFailoverOrder(hosts: readonly DispatcherHost[]) {
-  const [stored] = useLocalStorage(key, null, preferenceSchema);
+  const [stored, writeCache] = useLocalStorage(key, null, preferenceSchema);
   const cache = revisioned(stored);
   const cacheKey = JSON.stringify(cache);
-  const peers = hosts.filter(({ syncGeneration }) => syncGeneration !== undefined);
-  const peersKey = JSON.stringify(
-    peers.map(({ environmentId, syncGeneration, canRotate }) => [
-      environmentId,
-      syncGeneration,
-      canRotate,
-    ]),
+  const peers = hosts.flatMap(({ environmentId, syncGeneration, canRotate }) =>
+    syncGeneration === undefined ? [] : [{ environmentId, syncGeneration, canRotate }],
   );
+  const peersKey = JSON.stringify(peers);
   const readOrder = useAtomCommand(getOrder, quiet);
   const writeOrder = useAtomCommand(setOrder, quiet);
   // An edit made before any host answered was based on a possibly stale cache.
@@ -88,20 +63,14 @@ export function useDispatcherFailoverOrder(hosts: readonly DispatcherHost[]) {
     const raw = readCache();
     if (raw !== null && !isRevisioned(raw)) writeCache(migrateDispatcherFailoverOrder(raw));
     return syncDispatcherFailoverOrder(
-      peers.map(({ environmentId, canRotate }) => ({
-        read: async () => {
-          const result = await readOrder({ environmentId, input: {} }, { signal });
-          return result._tag === "Success" ? result.value : undefined;
-        },
-        ...(canRotate
-          ? {
-              write: async (input) => {
-                const result = await writeOrder({ environmentId, input }, { signal });
-                return result._tag === "Success" ? result.value : undefined;
-              },
-            }
-          : {}),
-      })),
+      peers.map(({ environmentId, canRotate }) => {
+        const read = async () =>
+          orderValue(await readOrder({ environmentId, input: {} }, { signal }));
+        if (!canRotate) return { read };
+        const write = async (input: DispatcherFailoverOrder) =>
+          orderValue(await writeOrder({ environmentId, input }, { signal }));
+        return { read, write };
+      }),
       async (update) => {
         const current = revisioned(readCache());
         let next = update(current);
@@ -120,10 +89,7 @@ export function useDispatcherFailoverOrder(hosts: readonly DispatcherHost[]) {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile the durable cache on connection generation, local edits and window focus, retrying transient peer failures.
   useEffect(() => {
     if (cacheKey === "null" && peersKey === "[]") return;
-    return startDispatcherFailoverReconciliation(
-      (signal) => sync(signal),
-      subscribeDispatcherWindowWake,
-    );
+    return startDispatcherFailoverReconciliation((signal) => sync(signal), subscribeDocumentReturn);
   }, [peersKey, cacheKey]);
 
   return {

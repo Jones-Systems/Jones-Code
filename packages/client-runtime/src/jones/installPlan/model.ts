@@ -21,7 +21,7 @@ import type {
   FleetPlanDirectiveInput,
 } from "@t3tools/contracts/jones/fleet-updates";
 import * as Schema from "effect/Schema";
-import { jonesInstallRefusal, type JonesUpdateObservation } from "../updates/jonesUpdates.ts";
+import { jonesInstallBlock, type JonesUpdateObservation } from "../updates/installEligibility.ts";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
 
 const terminal = new Set<JonesOperationReceipt["phase"]>([
@@ -1057,7 +1057,7 @@ export function nextRunnerStep(
       state.provenance?.sourceSha === plan.target.sourceSha &&
       state.provenance.sourceTree === plan.target.sourceTree &&
       state.capability.install &&
-      jonesInstallRefusal(
+      jonesInstallBlock(
         {
           environmentId: device.environmentId,
           stagedHandle: state.stagedHandle,

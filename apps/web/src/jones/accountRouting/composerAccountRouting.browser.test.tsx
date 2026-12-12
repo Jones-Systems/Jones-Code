@@ -410,6 +410,11 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
     text: "Rich context must survive the dropped reply.",
   };
   const editor = page.getByTestId("composer-editor");
+  const fillEmptyEditor = async (text: string) => {
+    await editor.click();
+    expect(editor.element().textContent).toBe("");
+    await editor.fill(text);
+  };
   const recoveryRow = page.getByRole("button", { name: /Auto launch pending/ });
   const retry = page.getByRole("button", { name: "Retry sending this message" });
   const router = getRouter(
@@ -444,8 +449,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
     );
   });
   await act(() => router.navigate({ to: "/draft/$draftId", params: { draftId } }));
-  await editor.click();
-  await userEvent.type(editor, prompt);
+  await fillEmptyEditor(prompt);
   if (isRefused || outcome === "storage failure") {
     await act(() => initialDrafts.setTerminalContexts(draftId, [terminalContext]));
   }
@@ -609,8 +613,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   });
   const nextPath = router.state.location.pathname;
   const nextDraftId = DraftId.make(nextPath.split("/").at(-1)!);
-  await editor.click();
-  await userEvent.type(editor, nextPrompt);
+  await fillEmptyEditor(nextPrompt);
   await act(() => first.loseAcknowledgement());
   expect(readThreadShell(threadRef)).toBeNull();
   await expect.element(recoveryRow).toBeVisible();
@@ -619,8 +622,7 @@ it.each(recoveryOutcomes)("recovers a background Auto launch with %s", async (ou
   await vi.waitFor(() => expect(router.state.location.pathname).toBe(`/draft/${draftId}`));
   await expect.element(retry).toBeVisible();
   if (hasNewerDraftText) {
-    await editor.click();
-    await userEvent.type(editor, newerPrompt);
+    await fillEmptyEditor(newerPrompt);
     await expect.element(editor).toHaveTextContent(newerPrompt);
   }
 

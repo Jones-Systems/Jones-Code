@@ -371,6 +371,16 @@ function SurfaceMenuItem(props: {
   return <DisabledReasonTooltip reason={props.disabledReason} trigger={item} />;
 }
 
+// Global panel chords belong to the workspace that contains the event. A pop-out can have
+// its own launcher open while the main panel or the opposite gutter has one too.
+function ownsPanelShortcut(element: HTMLElement | null, target: EventTarget | null) {
+  const selector = "[data-jones-popout-slot]";
+  return (
+    (element?.closest(selector) ?? null) ===
+    (target instanceof Element ? target.closest(selector) : null)
+  );
+}
+
 function RightPanelEmptyState(props: {
   open: boolean;
   onAddBrowser: () => void;
@@ -399,6 +409,7 @@ function RightPanelEmptyState(props: {
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const launcherRef = useRef<HTMLDivElement>(null);
   const [highlight, setHighlight] = useState(-1);
 
   const actions = [
@@ -497,7 +508,12 @@ function RightPanelEmptyState(props: {
     availableActions.length === 0 ? -1 : Math.min(highlight, availableActions.length - 1);
 
   const handleShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!props.open) return;
+    if (
+      !props.open ||
+      event.defaultPrevented ||
+      !ownsPanelShortcut(launcherRef.current, event.target)
+    )
+      return;
     const action = surfaceShortcutActionForKey(availableActions, event);
     if (!action) return;
     if (document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS)) return;
@@ -554,6 +570,7 @@ function RightPanelEmptyState(props: {
 
   return (
     <div
+      ref={launcherRef}
       data-workspace-focus-default
       tabIndex={0}
       onKeyDown={handleKeyDown}
@@ -1468,7 +1485,12 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const addSurfaceMenuBlocked = () =>
     !addSurfaceMenuOpen && document.querySelector(LAUNCHER_SHORTCUT_BLOCKING_LAYERS) !== null;
   const onNewSurfaceKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || event.isComposing) return;
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      !ownsPanelShortcut(tabListRef.current, event.target)
+    )
+      return;
     if (
       resolveShortcutCommand(event, props.keybindings, {
         matchCommand: (candidate) => candidate === "rightPanel.new",
@@ -1487,7 +1509,12 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   // Forwarded from a focused browser page. Focusing the trigger here would let ChatView's
   // window-focus handler see a plain button and refocus the composer, closing the menu.
   const onMenuAction = useEffectEvent((action: string) => {
-    if (action === "rightPanel.new" && !addSurfaceMenuBlocked()) setAddSurfaceMenuOpen(true);
+    if (
+      action === "rightPanel.new" &&
+      ownsPanelShortcut(tabListRef.current, document.activeElement) &&
+      !addSurfaceMenuBlocked()
+    )
+      setAddSurfaceMenuOpen(true);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes document keydown and the desktop menu action (forwarded from a focused browser page) for the new surface shortcut while the panel is open and can add a surface
   useEffect(() => {

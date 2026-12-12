@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 // oxlint-disable effecttsgo/node-builtin-import -- Test fixture manages temporary Git repositories and worktrees.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
@@ -11,13 +12,29 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
-import { afterEach, describe, expect } from "vite-plus/test";
+import type * as SqlError from "effect/sql/SqlError";
+import { afterEach, describe, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../../config.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
 import { assertBranchNotFenced } from "./takeoverGuard.ts";
 import * as WorktreePublish from "./WorktreePublishService.ts";
 import { makeWorktreePublishStore } from "./WorktreePublishStore.ts";
+
+// Fault seam: the common-directory digest that keys takeover fences reports "unknown" (null)
+// when Git cannot resolve it, as it does under a timeout. Everything else is the real module.
+const gitFaults = vi.hoisted(() => ({ commonDirDigestUnavailable: false }));
+
+vi.mock("./publishGit.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./publishGit.ts")>();
+  return {
+    ...actual,
+    computeCommonDirDigest: (root: string) =>
+      gitFaults.commonDirDigestUnavailable
+        ? Promise.resolve(null)
+        : actual.computeCommonDirDigest(root),
+  };
+});
 
 function runGit(cwd: string, args: readonly string[]): string {
   return NodeChildProcess.execFileSync("git", args, {
@@ -35,6 +52,7 @@ function runGit(cwd: string, args: readonly string[]): string {
 const cleanups: Array<() => void> = [];
 
 afterEach(() => {
+  gitFaults.commonDirDigestUnavailable = false;
   while (cleanups.length > 0) {
     cleanups.pop()?.();
   }
@@ -844,6 +862,521 @@ describe("WorktreePublishService takeover restart recovery", () => {
         expect(recovered.result?.ownership).toBe("transferred");
         expect(recovered.result?.fenceId).toBe(fence.fenceId);
         expect(recovered.result?.fenceGeneration).toBe(1);
+        const held = yield* readFenceRow(fence.fenceId);
+        expect(held?.state).toBe("held");
+        expect(held?.handoff_sha).toBe(preflight.headSha);
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+});
+
+/** Commits on the origin checkout so that a branch push has new work to send. */
+function commitOnCheckout(fx: RepoFixture, value: number): string {
+  NodeFS.writeFileSync(NodePath.join(fx.worktreeDir, "app.ts"), `export const v = ${value};\n`);
+  runGit(fx.worktreeDir, ["add", "app.ts"]);
+  runGit(fx.worktreeDir, ["commit", "-m", `feat: local commit ${value}`]);
+  return runGit(fx.worktreeDir, ["rev-parse", "HEAD"]);
+}
+
+function installRemoteHook(fx: RepoFixture, name: string, script: string): () => void {
+  const hookPath = NodePath.join(fx.remoteDir, "hooks", name);
+  NodeFS.mkdirSync(NodePath.dirname(hookPath), { recursive: true });
+  NodeFS.writeFileSync(hookPath, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+  return () => NodeFS.rmSync(hookPath, { force: true });
+}
+
+/** The remote refuses every push, so a push fails without changing the remote. */
+function rejectRemotePushes(fx: RepoFixture): () => void {
+  return installRemoteHook(fx, "pre-receive", "echo 'injected push rejection' >&2\nexit 1");
+}
+
+/** The push is accepted, then the remote moves the branch, so post-push verification fails. */
+function moveRemoteBranchAfterPush(fx: RepoFixture, branch: string, sha: string): () => void {
+  return installRemoteHook(
+    fx,
+    "post-receive",
+    `while read old new ref; do\n  if [ "$ref" = "refs/heads/${branch}" ]; then git update-ref "$ref" ${sha}; fi\ndone`,
+  );
+}
+
+/** Makes the remote unreadable, as an outage would, until the returned function restores it. */
+function takeRemoteOffline(fx: RepoFixture): () => void {
+  const offline = `${fx.remoteDir}.offline`;
+  NodeFS.renameSync(fx.remoteDir, offline);
+  return () => NodeFS.renameSync(offline, fx.remoteDir);
+}
+
+/** Makes every takeover-fence lookup fail with a SQL error. */
+const breakFenceLookups = Effect.fn("test.breakFenceLookups")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  yield* sql`
+    ALTER TABLE jones_worktree_takeover_fences RENAME COLUMN branch_ref TO branch_ref_injected_fault
+  `;
+});
+
+const countActiveFenceRows = Effect.fn("test.countActiveFenceRows")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const [row] = yield* sql<{ total: number }>`
+    SELECT COUNT(*) AS total FROM jones_worktree_takeover_fences
+    WHERE state IN ('preparing', 'held', 'release_requested')
+  `;
+  return Number(row?.total ?? 0);
+});
+
+/** Hands the branch over so a held takeover fence protects it, then commits on top locally. */
+const holdBranchUnderFence = Effect.fn("test.holdBranchUnderFence")(function* (
+  fx: RepoFixture,
+  branch: string,
+) {
+  const svc = yield* WorktreePublish.WorktreePublish;
+  const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-fence-holder");
+  const handedOver = yield* svc.decideOwnerRequest(requestId, {
+    decision: "hand_over",
+    expectedBindingDigest: preflight.bindingDigest,
+  });
+  expect(handedOver.item.result?.ownership).toBe("transferred");
+  const handoffSha = remoteBranchSha(fx.remoteDir, branch);
+  expect(handoffSha).toBe(preflight.headSha);
+  const localSha = commitOnCheckout(fx, 7);
+  expect(localSha).not.toBe(handoffSha);
+  return { fenceId: handedOver.item.result!.fenceId!, handoffSha };
+});
+
+const enableAutoCleanPolicy = Effect.fn("test.enableAutoCleanPolicy")(function* (fx: RepoFixture) {
+  const svc = yield* WorktreePublish.WorktreePublish;
+  const initial = yield* svc.getOwnerPolicy();
+  const current = initial.policies.find((p) => p.sessionId === fx.sessionId);
+  yield* svc.updateOwnerPolicy({
+    kind: "environment",
+    autoPublishEnabled: true,
+    expectedRevision: initial.settingsRevision,
+  });
+  yield* svc.updateOwnerPolicy({
+    kind: "link",
+    sessionId: fx.sessionId,
+    mode: "auto_clean",
+    excludedProjectIds: [],
+    expectedRevision: current?.revision ?? 0,
+  });
+});
+
+/** Every path that publishes a branch: an owner handover, an owner-approved push, and a policy push. */
+const BRANCH_PUBLISH_MODES = ["hand_over", "owner_push_branch", "auto_clean_push"] as const;
+type BranchPublishMode = (typeof BRANCH_PUBLISH_MODES)[number];
+
+/**
+ * Attempts a branch publication in one mode. `injectFault` runs once the request is ready
+ * for its decision: after the owner's review, or before submission for a policy push.
+ */
+const attemptBranchPublish = Effect.fn("test.attemptBranchPublish")(function* (
+  fx: RepoFixture,
+  mode: BranchPublishMode,
+  clientRequestId: string,
+  injectFault: Effect.Effect<void, SqlError.SqlError, SqlClient.SqlClient> = Effect.void,
+) {
+  const svc = yield* WorktreePublish.WorktreePublish;
+  if (mode === "auto_clean_push") {
+    yield* enableAutoCleanPolicy(fx);
+    yield* injectFault;
+    const status = yield* svc.submitPeerRequest(fx.peer, {
+      threadId: fx.threadId,
+      intent: "snapshot",
+      content: "commits",
+      reason: "Automated worker fetch",
+      clientRequestId,
+    });
+    return { requestId: status.requestId, failure: null, status: status.status };
+  }
+  const submitted = yield* svc.submitPeerRequest(fx.peer, {
+    threadId: fx.threadId,
+    intent: mode === "hand_over" ? "takeover" : "snapshot",
+    content: "commits",
+    reason: "Continue on Mac Mini",
+    clientRequestId,
+  });
+  const reviewed = yield* svc.getOwnerRequest(submitted.requestId);
+  expect(reviewed.preflight?.activeConsumers.length).toBe(0);
+  yield* injectFault;
+  const decided = yield* Effect.result(
+    svc.decideOwnerRequest(submitted.requestId, {
+      decision: mode === "hand_over" ? "hand_over" : "push_branch",
+      expectedBindingDigest: reviewed.preflight!.bindingDigest,
+    }),
+  );
+  const after = yield* svc.getPeerStatus(fx.peer, submitted.requestId);
+  return {
+    requestId: submitted.requestId,
+    failure: decided._tag === "Failure" ? decided.failure : null,
+    status: after.status,
+  };
+});
+
+/** A refused publication leaves the request pending for review and reports the given code. */
+function expectRefused(
+  attempt: {
+    readonly failure: WorktreePublish.WorktreePublishError | null;
+    readonly status: string;
+  },
+  mode: BranchPublishMode,
+  code: WorktreePublish.WorktreePublishError["code"],
+) {
+  expect(attempt.status).toBe("pending");
+  if (mode === "auto_clean_push") {
+    expect(attempt.failure).toBeNull();
+  } else {
+    expect(attempt.failure?.code).toBe(code);
+  }
+}
+
+describe("takeover fence push guard", () => {
+  it.effect("refuses a push when the fence key cannot be computed, and allows it otherwise", () => {
+    const branch = "feat/guard-digest";
+    const fx = setupRepoFixture(branch);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const sql = yield* SqlClient.SqlClient;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const unfenced = yield* Effect.result(
+        assertBranchNotFenced(Option.some(sql), fx.worktreeDir, branch),
+      );
+      expect(unfenced._tag).toBe("Success");
+
+      gitFaults.commonDirDigestUnavailable = true;
+      const guarded = yield* Effect.result(
+        assertBranchNotFenced(Option.some(sql), fx.worktreeDir, branch),
+      );
+      expect(guarded._tag).toBe("Failure");
+      if (guarded._tag === "Failure") {
+        expect(guarded.failure._tag).toBe("GitCommandError");
+        expect(guarded.failure.detail).toContain("could not be verified");
+      }
+      const checked = yield* Effect.result(svc.checkBranchFenced(fx.worktreeDir, branch));
+      expect(checked._tag).toBe("Failure");
+      if (checked._tag === "Failure") {
+        expect(checked.failure.code).toBe("unavailable");
+      }
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("refuses a push when the fence lookup fails", () => {
+    const branch = "feat/guard-sql";
+    const fx = setupRepoFixture(branch);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const sql = yield* SqlClient.SqlClient;
+      yield* breakFenceLookups();
+      const guarded = yield* Effect.result(
+        assertBranchNotFenced(Option.some(sql), fx.worktreeDir, branch),
+      );
+      expect(guarded._tag).toBe("Failure");
+      if (guarded._tag === "Failure") {
+        expect(guarded.failure.detail).toContain("could not be verified");
+      }
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("checks the checked-out branch when the caller names none", () => {
+    const branch = "feat/guard-unnamed";
+    const fx = setupRepoFixture(branch);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const sql = yield* SqlClient.SqlClient;
+      yield* holdBranchUnderFence(fx, branch);
+      const guarded = yield* Effect.result(
+        assertBranchNotFenced(Option.some(sql), fx.worktreeDir, null),
+      );
+      expect(guarded._tag).toBe("Failure");
+      if (guarded._tag === "Failure") {
+        expect(guarded.failure.detail).toContain("handed over");
+      }
+    }).pipe(Effect.provide(fx.layer));
+  });
+});
+
+describe("WorktreePublishService branch publication fencing", () => {
+  it.effect.each(BRANCH_PUBLISH_MODES)(
+    "%s: refuses to publish over an existing takeover fence",
+    (mode) => {
+      const branch = `feat/fenced-${mode}`;
+      const fx = setupRepoFixture(branch);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const { fenceId, handoffSha } = yield* holdBranchUnderFence(fx, branch);
+
+        const attempt = yield* attemptBranchPublish(fx, mode, `req-fenced-${mode}`);
+
+        expectRefused(attempt, mode, "conflict");
+        expect(remoteBranchSha(fx.remoteDir, branch)).toBe(handoffSha);
+        expect(yield* countActiveFenceRows()).toBe(1);
+        expect((yield* readFenceRow(fenceId))?.state).toBe("held");
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
+  it.effect.each(BRANCH_PUBLISH_MODES)(
+    "%s: fails closed when the fence key cannot be computed",
+    (mode) => {
+      const branch = `feat/digest-${mode}`;
+      const fx = setupRepoFixture(branch);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const attempt = yield* attemptBranchPublish(
+          fx,
+          mode,
+          `req-digest-${mode}`,
+          Effect.sync(() => {
+            gitFaults.commonDirDigestUnavailable = true;
+          }),
+        );
+
+        expectRefused(attempt, mode, "unavailable");
+        expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+        expect(yield* countFenceRows()).toBe(0);
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
+  it.effect.each(BRANCH_PUBLISH_MODES)("%s: fails closed when the fence lookup fails", (mode) => {
+    const branch = `feat/sql-${mode}`;
+    const fx = setupRepoFixture(branch);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const attempt = yield* attemptBranchPublish(fx, mode, `req-sql-${mode}`, breakFenceLookups());
+
+      expectRefused(attempt, mode, "unavailable");
+      expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+      expect(yield* countFenceRows()).toBe(0);
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect("refuses a branch push claim when a fence appeared after its preflight", () => {
+    const branch = "feat/fenced-after-preflight";
+    const fx = setupRepoFixture(branch);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const store = makeWorktreePublishStore(yield* SqlClient.SqlClient);
+      const { fenceId } = yield* holdBranchUnderFence(fx, branch);
+      const fence = (yield* readFenceRow(fenceId))!;
+      const submitted = yield* svc.submitPeerRequest(fx.peer, {
+        threadId: fx.threadId,
+        intent: "snapshot",
+        content: "commits",
+        reason: "Continue on Mac Mini",
+        clientRequestId: "req-fenced-after-preflight",
+      });
+      const reviewed = yield* svc.getOwnerRequest(submitted.requestId);
+
+      // As if the preflight had run before the handover: it saw no fence.
+      const claim = yield* store.claimExecution({
+        requestId: submitted.requestId,
+        decision: "push_branch",
+        decidedBy: "owner",
+        policyRevision: 0,
+        approvedUntrackedPaths: [],
+        preflight: { ...reviewed.preflight!, existingFence: null },
+        fence: null,
+        fencedBranch: {
+          commonDirDigest: String(fence.common_dir_digest),
+          branchRef: String(fence.branch_ref),
+        },
+      });
+
+      expect(claim.status).toBe("fenced");
+      expect((yield* store.findById(submitted.requestId))?.item.status).toBe("pending");
+    }).pipe(Effect.provide(fx.layer));
+  });
+});
+
+describe("WorktreePublishService failed push cleanup", () => {
+  it.effect(
+    "aborts the fence and fails the request when a rejected push left the remote unchanged",
+    () => {
+      const branch = "feat/push-rejected";
+      const fx = setupRepoFixture(branch);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        const store = makeWorktreePublishStore(yield* SqlClient.SqlClient);
+        const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-push-rejected");
+        rejectRemotePushes(fx);
+
+        const decided = yield* Effect.result(
+          svc.decideOwnerRequest(requestId, {
+            decision: "hand_over",
+            expectedBindingDigest: preflight.bindingDigest,
+          }),
+        );
+        expect(decided._tag).toBe("Failure");
+        if (decided._tag === "Failure") {
+          expect(decided.failure.code).toBe("git_failed");
+        }
+        const after = yield* svc.getOwnerRequest(requestId);
+        expect(after.status).toBe("failed");
+        expect(after.failureCode).toBe("git_command_failed");
+        expect((yield* store.findFenceByRequestId(requestId))?.state).toBe("aborted");
+        expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
+  it.effect(
+    "keeps the request executing with its fence when the fence abort cannot be written",
+    () => {
+      const branch = "feat/fence-abort-fails";
+      const fx = setupRepoFixture(branch);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const sql = yield* SqlClient.SqlClient;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        const store = makeWorktreePublishStore(sql);
+        const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-fence-abort-fails");
+        rejectRemotePushes(fx);
+        yield* sql`
+        CREATE TRIGGER test_fail_fence_abort BEFORE UPDATE ON jones_worktree_takeover_fences
+        WHEN NEW.state = 'aborted'
+        BEGIN SELECT RAISE(ABORT, 'injected fence abort failure'); END
+      `;
+
+        const decided = yield* Effect.result(
+          svc.decideOwnerRequest(requestId, {
+            decision: "hand_over",
+            expectedBindingDigest: preflight.bindingDigest,
+          }),
+        );
+        expect(decided._tag).toBe("Failure");
+        // Neither write applied, so restart recovery still sees an executing takeover with its fence.
+        const stranded = yield* svc.getOwnerRequest(requestId);
+        expect(stranded.status).toBe("executing");
+        expect(stranded.failureCode).toBeNull();
+        const fence = (yield* store.findFenceByRequestId(requestId))!;
+        expect(fence.state).toBe("preparing");
+        expect(remoteBranchSha(fx.remoteDir, branch)).toBeNull();
+        if (decided._tag === "Failure") {
+          expect(decided.failure.code).toBe("unavailable");
+        }
+
+        yield* sql`DROP TRIGGER test_fail_fence_abort`;
+        yield* svc.reconcileInterrupted();
+
+        const recovered = yield* svc.getOwnerRequest(requestId);
+        expect(recovered.status).toBe("failed");
+        expect(recovered.failureCode).toBe("interrupted_during_publish");
+        expect((yield* readFenceRow(fence.fenceId))?.state).toBe("aborted");
+        expect(yield* svc.checkBranchFenced(fx.worktreeDir, branch)).toBeNull();
+      }).pipe(Effect.provide(fx.layer));
+    },
+  );
+
+  it.effect("keeps the fence preparing when the failed request cannot be finalized", () => {
+    const branch = "feat/finalize-fails";
+    const fx = setupRepoFixture(branch);
+
+    return Effect.gen(function* () {
+      yield* fx.seed;
+      const sql = yield* SqlClient.SqlClient;
+      const svc = yield* WorktreePublish.WorktreePublish;
+      const store = makeWorktreePublishStore(sql);
+      const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-finalize-fails");
+      rejectRemotePushes(fx);
+      yield* sql`
+        CREATE TRIGGER test_fail_request_finalize BEFORE UPDATE ON jones_worktree_publish_requests
+        WHEN NEW.status = 'failed'
+        BEGIN SELECT RAISE(ABORT, 'injected request finalization failure'); END
+      `;
+
+      const decided = yield* Effect.result(
+        svc.decideOwnerRequest(requestId, {
+          decision: "hand_over",
+          expectedBindingDigest: preflight.bindingDigest,
+        }),
+      );
+      expect(decided._tag).toBe("Failure");
+      // The fence abort rolled back with the failed finalization.
+      const stranded = yield* svc.getOwnerRequest(requestId);
+      expect(stranded.status).toBe("executing");
+      const fence = (yield* store.findFenceByRequestId(requestId))!;
+      expect(fence.state).toBe("preparing");
+      if (decided._tag === "Failure") {
+        expect(decided.failure.code).toBe("unavailable");
+      }
+
+      yield* sql`DROP TRIGGER test_fail_request_finalize`;
+      yield* svc.reconcileInterrupted();
+
+      const recovered = yield* svc.getOwnerRequest(requestId);
+      expect(recovered.status).toBe("failed");
+      expect(recovered.failureCode).toBe("interrupted_during_publish");
+      expect((yield* readFenceRow(fence.fenceId))?.state).toBe("aborted");
+    }).pipe(Effect.provide(fx.layer));
+  });
+
+  it.effect(
+    "preserves a takeover whose post-push verification failed until recovery can read the remote",
+    () => {
+      const branch = "feat/verification-fails";
+      const fx = setupRepoFixture(branch);
+      const mainSha = runGit(fx.remoteDir, ["rev-parse", "refs/heads/main"]);
+
+      return Effect.gen(function* () {
+        yield* fx.seed;
+        const sql = yield* SqlClient.SqlClient;
+        const svc = yield* WorktreePublish.WorktreePublish;
+        const store = makeWorktreePublishStore(sql);
+        const { requestId, preflight } = yield* submitIdleTakeover(fx, "req-verification-fails");
+        const removeHook = moveRemoteBranchAfterPush(fx, branch, mainSha);
+
+        const decided = yield* Effect.result(
+          svc.decideOwnerRequest(requestId, {
+            decision: "hand_over",
+            expectedBindingDigest: preflight.bindingDigest,
+          }),
+        );
+        expect(decided._tag).toBe("Failure");
+        if (decided._tag === "Failure") {
+          expect(decided.failure.code).toBe("git_failed");
+        }
+        // The push was sent, so its outcome is unknown: no failure, and the fence stays.
+        const uncertain = yield* svc.getOwnerRequest(requestId);
+        expect(uncertain.status).toBe("executing");
+        expect(uncertain.failureCode).toBeNull();
+        expect(uncertain.result).toBeNull();
+        const fence = (yield* store.findFenceByRequestId(requestId))!;
+        expect(fence.state).toBe("preparing");
+        expect(remoteBranchSha(fx.remoteDir, branch)).toBe(mainSha);
+        expect(
+          yield* Effect.result(assertBranchNotFenced(Option.some(sql), fx.worktreeDir, branch)),
+        ).toMatchObject({ _tag: "Failure" });
+
+        // Recovery that cannot read the remote leaves the evidence in place.
+        removeHook();
+        const restoreRemote = takeRemoteOffline(fx);
+        const offlineRecovery = yield* Effect.result(svc.reconcileInterrupted());
+        expect(offlineRecovery._tag).toBe("Failure");
+        if (offlineRecovery._tag === "Failure") {
+          expect(offlineRecovery.failure.code).toBe("unavailable");
+        }
+        expect((yield* svc.getOwnerRequest(requestId)).status).toBe("executing");
+        expect((yield* readFenceRow(fence.fenceId))?.state).toBe("preparing");
+        restoreRemote();
+
+        // The remote settles at the pinned commit; recovery then completes the transfer.
+        runGit(fx.worktreeDir, ["push", "origin", `${preflight.headSha}:refs/heads/${branch}`]);
+        yield* svc.reconcileInterrupted();
+
+        const recovered = yield* svc.getOwnerRequest(requestId);
+        expect(recovered.status).toBe("published");
+        expect(recovered.result?.ownership).toBe("transferred");
+        expect(recovered.result?.fenceId).toBe(fence.fenceId);
         const held = yield* readFenceRow(fence.fenceId);
         expect(held?.state).toBe("held");
         expect(held?.handoff_sha).toBe(preflight.headSha);

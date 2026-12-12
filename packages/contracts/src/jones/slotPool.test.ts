@@ -1,21 +1,18 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
+import { type IsoDateTime, NodeId, RunId, ThreadId } from "../baseSchemas.ts";
 import {
-  IsoDateTime,
-  NodeId,
   OrchestratorMcpPoolCreateInput,
   OrchestratorMcpPoolDrainInput,
   OrchestratorMcpPoolSetTargetInput,
   OrchestratorMcpPoolStatusInput,
   OrchestratorMcpPoolStatusResult,
-  RunId,
   SlotPoolId,
-  ThreadId,
   defaultSlotPoolCeiling,
   defaultSlotPoolCircuitBreakerThreshold,
   defaultSlotPoolMaxUnknown,
   slotPoolClientRequestId,
-} from "../index.ts";
+} from "./slotPool.ts";
 
 const decodePoolId = Schema.decodeUnknownSync(SlotPoolId);
 const decodePoolCreateInput = Schema.decodeSync(OrchestratorMcpPoolCreateInput);

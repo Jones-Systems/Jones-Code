@@ -27,6 +27,9 @@ import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { isMacPlatform } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { getRouter } from "../../router";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { environmentShell } from "../../state/shell";
+import { waitForAtomValue } from "../../state/waitForAtomValue";
 import {
   ENVIRONMENT_ID,
   type FakeDriver,
@@ -41,6 +44,7 @@ import {
 import { useFocusModeSessionStore } from "../focusMode/focusModeSession";
 import { FOCUS_SIDEBAR_WIDTH_STORAGE_KEY } from "../focusMode/useFocusSidebarLayout";
 import { usePopoutSlotStore } from "./popoutSlotStore";
+import { usePopoutThreadDetailsStore } from "./popoutThreadDetails";
 
 // The app, routes, panes and placement hooks all run against the normal client runtime.
 vi.mock("../../../../../packages/client-runtime/src/connection/driver.ts", async (original) => {
@@ -69,7 +73,21 @@ async function renderWorkspace(focus: boolean) {
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${alpha.id}`] }),
   );
   await router.load();
-  return render(<AppRoot router={router} />, { router: false });
+  const screen = await render(<AppRoot router={router} />, { router: false });
+  // The chats in the main pane and both pop-out slots come from thread shells that arrive over the
+  // fake connection. The first test of the file opens that connection cold, which can take longer
+  // than a poll's default second on a loaded CI runner. Each test starts once the threads are live.
+  const live = await waitForAtomValue({
+    registry: appAtomRegistry,
+    atom: environmentShell.statusAtom(ENVIRONMENT_ID),
+    predicate: (status) => status === "live",
+    timeoutMs: 10_000,
+  });
+  if (!live) {
+    await screen[Symbol.asyncDispose]();
+    throw new Error("The fake environment's thread shells never went live");
+  }
+  return screen;
 }
 
 function workspaceFixture(): AsyncDisposable {
@@ -77,6 +95,7 @@ function workspaceFixture(): AsyncDisposable {
   return {
     async [Symbol.asyncDispose]() {
       usePopoutSlotStore.setState({ left: null, right: null });
+      usePopoutThreadDetailsStore.setState({ openThreadKeyBySlot: { left: null, right: null } });
       useComposerDraftStore.setState({ draftsByThreadKey: {} });
       useRightPanelStore.setState({ byThreadKey: {} });
       useFocusModeSessionStore.setState({ windowFullscreen: false, fullscreenOverride: null });
@@ -101,7 +120,8 @@ const chat = () => document.querySelector("[data-focus-core] [data-chat-column]"
 const panel = () => document.querySelector("[data-preview-panel-mode]");
 const panelPlacement = () =>
   document.querySelector("[data-focus-core]")?.getAttribute("data-focus-right-panel");
-const panelToggle = () => page.getByRole("button", { name: "Toggle right panel", exact: true });
+const panelToggle = () =>
+  page.elementLocator(document.querySelector("[data-focus-core] [data-right-panel-toggle]")!);
 const toggleMaximized = () =>
   userEvent.keyboard(
     isMacPlatform(navigator.platform)
@@ -109,16 +129,180 @@ const toggleMaximized = () =>
       : "{Control>}{Alt>}e{/Alt}{/Control}",
   );
 
-it("keeps both gutter placements while the real pop-out chats mount and unmount", async () => {
+const popoutButton = (side: "left" | "right", name: string) =>
+  page.elementLocator(slot(side)!).getByRole("button", { name, exact: true });
+const details = (side: "left" | "right") =>
+  slot(side)?.querySelector<HTMLElement>("[data-side-chat-details]") ?? null;
+const toggleDetails = (side: "left" | "right") => popoutButton(side, "Toggle thread details panel");
+const detailsShortcut = () =>
+  userEvent.keyboard(
+    isMacPlatform(navigator.platform)
+      ? "{Meta>}{Shift>}b{/Shift}{/Meta}"
+      : "{Control>}{Shift>}b{/Shift}{/Control}",
+  );
+
+it("uses the live thread's breadcrumb, rename and panel controls in either gutter", async () => {
+  await using _fixture = workspaceFixture();
+  await page.viewport(1920, 1080);
+  using _environment = installFakeEnvironment([alpha, beta, gamma]);
+  await using _screen = await renderWorkspace(true);
+  await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
+  for (const [side, thread] of [
+    ["left", beta],
+    ["right", gamma],
+  ] as const) {
+    const header = slot(side)!.querySelector<HTMLElement>("[data-jones-popout-header]")!;
+    const title = popoutButton(side, `Focus thread in sidebar: ${thread.title}`);
+    await expect.element(title).toBeVisible();
+    await expect
+      .element(page.elementLocator(header).getByRole("button", { name: /^New thread in / }))
+      .toBeVisible();
+    const actions = popoutButton(side, `Thread actions for ${thread.title}`);
+    await actions.click();
+    await expect
+      .element(page.getByRole("menuitem", { name: "Rename thread", exact: true }))
+      .toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await title.dblClick();
+    const input = page.elementLocator(header).getByRole("textbox", { name: "Thread title" });
+    await expect.element(input).toHaveValue(thread.title);
+    await userEvent.keyboard("{Escape}");
+    await expect.element(title).toHaveFocus();
+    expect(getComputedStyle(header, "::before").content).toBe("none");
+    const controls = [
+      "Toggle thread details panel",
+      "Toggle terminal drawer",
+      "Toggle right panel",
+      "Open in main",
+      "Close pop-out",
+    ];
+    const sizes = new Set<string>();
+    for (const name of controls) {
+      const button = popoutButton(side, name);
+      await expect.element(button).toBeVisible();
+      const box = button.element().getBoundingClientRect();
+      sizes.add(`${box.width}x${box.height}`);
+      expect(box.right).toBeLessThanOrEqual(header.getBoundingClientRect().right);
+    }
+    expect(sizes.size).toBe(1);
+    expect(
+      toggleDetails(side).element().querySelector('svg[class*="lucide-square-menu"]'),
+    ).not.toBeNull();
+    expect(
+      popoutButton(side, "Open in main")
+        .element()
+        .querySelector('svg[class*="lucide-external-link"]'),
+    ).not.toBeNull();
+    expect(
+      popoutButton(side, "Close pop-out").element().querySelector('svg[class*="lucide-x"]'),
+    ).not.toBeNull();
+  }
+  const right = popoutButton("right", "Toggle right panel");
+  await right.click();
+  await expect.poll(() => slot("right")?.querySelector("[data-right-panel-tabbar]")).toBeTruthy();
+  expect(panelPlacement()).toBe("none");
+  expect(slot("left")!.querySelector("[data-right-panel-tabbar]")).toBeNull();
+  expect(chat()!.querySelector("h2")?.textContent).toBe(alpha.title);
+  await page.elementLocator(gammaComposer()!).click();
+  await userEvent.keyboard(
+    isMacPlatform(navigator.platform)
+      ? "{Meta>}{Alt>}b{/Alt}{/Meta}"
+      : "{Control>}{Alt>}b{/Alt}{/Control}",
+  );
+  await expect.poll(() => slot("right")?.querySelector("[data-right-panel-tabbar]")).toBeNull();
+  expect(panelPlacement()).toBe("none");
+
+  await page.viewport(1280, 800);
+  const title = popoutButton("right", `Focus thread in sidebar: ${gamma.title}`);
+  await expect
+    .poll(
+      () =>
+        title.element().getBoundingClientRect().bottom <=
+        right.element().getBoundingClientRect().top,
+    )
+    .toBe(true);
+  expect(title.element().getBoundingClientRect().width).toBeGreaterThan(0);
+  await title.dblClick();
+  await expect
+    .element(page.elementLocator(slot("right")!).getByRole("textbox", { name: "Thread title" }))
+    .toHaveValue(gamma.title);
+  await userEvent.keyboard("{Escape}");
+});
+
+it("keeps details open alongside the chat and stacks them clear of narrow chats", async () => {
+  await using _fixture = workspaceFixture();
+  await page.viewport(3840, 1080);
+  using _environment = installFakeEnvironment([alpha, beta, gamma]);
+  await using _screen = await renderWorkspace(true);
+  await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
+  const mainDetails = useRightPanelStore.getState().threadPanelVisibilityByThreadKey;
+  const canvas = () =>
+    slot("right")!.querySelector<HTMLElement>("[data-chat-canvas]")!.getBoundingClientRect();
+  const initial = canvas();
+  const composer = gammaComposer()!;
+  await toggleDetails("right").click();
+  await expect.poll(() => details("right")?.getBoundingClientRect().width ?? 0).toBeGreaterThan(0);
+  const card = details("right")!.getBoundingClientRect();
+  const header = slot("right")!
+    .querySelector("[data-jones-popout-header]")!
+    .getBoundingClientRect();
+  expect(card.top).toBeGreaterThanOrEqual(header.bottom);
+  expect(card.right).toBeLessThanOrEqual(header.right);
+  expect(canvas().width).toBeLessThan(initial.width);
+  expect(canvas().right).toBeLessThanOrEqual(card.left);
+  expect(composer.getBoundingClientRect().right).toBeLessThanOrEqual(card.left);
+  await page.elementLocator(composer).click();
+  await cdp().send("Input.insertText", { text: "Kept alongside details" });
+  await expect.poll(() => gammaComposer()?.textContent).toContain("Kept alongside details");
+  await toggleDetails("left").click();
+  expect(details("right")).not.toBeNull();
+  expect(details("left")).not.toBeNull();
+  await page.viewport(1512, 982);
+  await expect
+    .poll(() => details("right")!.getBoundingClientRect().bottom <= canvas().top)
+    .toBe(true);
+  expect(gammaComposer()).toBe(composer);
+  await toggleDetails("left").click();
+  await expect.element(toggleDetails("left")).toHaveAttribute("aria-pressed", "false");
+  await expect.element(toggleDetails("right")).toHaveAttribute("aria-pressed", "true");
+
+  // In a short window the card must scroll inside its slot, clear of the timeline.
+  await page.viewport(1512, 600);
+  const frame = details("right")!.querySelector<HTMLElement>("[data-thread-details-card]")!;
+  const viewport = frame.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]')!;
+  await expect.poll(() => viewport.scrollHeight > viewport.clientHeight).toBe(true);
+  expect(frame.getBoundingClientRect().bottom).toBeLessThanOrEqual(canvas().top);
+  viewport.scrollTop = viewport.scrollHeight;
+  await expect.poll(() => viewport.scrollTop).toBeGreaterThan(0);
+  const changes = page.elementLocator(viewport).getByRole("button", { name: /^Changes/ });
+  await expect.element(changes).toBeVisible();
+  expect(changes.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(
+    frame.getBoundingClientRect().bottom,
+  );
+  await page.viewport(1512, 982);
+  await page.elementLocator(composer).click();
+  await detailsShortcut();
+  await expect.poll(() => details("right")).toBeNull();
+  await detailsShortcut();
+  await expect.poll(() => details("right")).not.toBeNull();
+  details("right")!.querySelector("button")!.focus();
+  await detailsShortcut();
+  await expect.poll(() => details("right")).toBeNull();
+  expect(useRightPanelStore.getState().threadPanelVisibilityByThreadKey).toBe(mainDetails);
+});
+
+it("restores the gutter draft and Details after the main panel takes over", async () => {
   await using _fixture = workspaceFixture();
   await page.viewport(1512, 982);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
   await using _screen = await renderWorkspace(true);
-  await expect.poll(gammaComposer).toBeTruthy();
+  await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
   await expect.poll(() => slot("left")?.textContent).toContain(beta.title);
   await page.elementLocator(gammaComposer()!).click();
   await cdp().send("Input.insertText", { text: "Gamma draft survives" });
   await expect.poll(() => gammaComposer()?.textContent).toContain("Gamma draft survives");
+  await toggleDetails("right").click();
+  await expect.poll(() => details("right")).not.toBeNull();
   const closedChat = chat()!.getBoundingClientRect().toJSON();
 
   await panelToggle().click();
@@ -150,6 +334,8 @@ it("keeps both gutter placements while the real pop-out chats mount and unmount"
   await panelToggle().click();
   await expect.poll(panelPlacement).toBe("none");
   await expect.poll(() => gammaComposer()?.textContent).toContain("Gamma draft survives");
+  await expect.poll(() => details("right")).not.toBeNull();
+  await expect.element(toggleDetails("right")).toHaveAttribute("aria-pressed", "true");
   expect(chat()!.getBoundingClientRect().toJSON()).toEqual(closedChat);
 });
 
@@ -159,6 +345,7 @@ it("keeps the panel in a sheet while the sidebar and dock leave a narrow outlet"
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
   await using _screen = await renderWorkspace(false);
   await expect.poll(() => document.querySelector("[data-jones-popout-dock]")).not.toBeNull();
+  await expect.poll(() => document.querySelector("[data-right-panel-toggle]")).not.toBeNull();
   await panelToggle().click();
   await expect.poll(() => panel()?.getAttribute("data-preview-panel-mode")).toBe("sheet");
 

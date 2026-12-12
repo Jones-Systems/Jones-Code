@@ -66,6 +66,9 @@ import * as EventSink from "../EventSink.ts";
 import * as EventStore from "../EventStore.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 import * as ProviderEventIngestor from "../ProviderEventIngestor.ts";
+import * as ProviderAdapterRegistry from "../ProviderAdapterRegistry.ts";
+import * as ProviderSessionManager from "../ProviderSessionManager.ts";
+import * as ProviderReplayHarness from "../testkit/ProviderReplayHarness.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
 import { makeTurnInput } from "./AcpAdapterV2.testkit.ts";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -2163,6 +2166,8 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
       readonly reached: Deferred.Deferred<void>;
       readonly release: Deferred.Deferred<void>;
     };
+    readonly runtimeLifecycle?: ProviderAdapter.ProviderRuntimeLifecycle;
+    readonly delayedTermination?: Deferred.Deferred<Effect.Effect<void>>;
     /** Finalization pauses here between marking the turn finalized and clearing it. */
     readonly finalizeGate?: {
       readonly reached: Deferred.Deferred<void>;
@@ -2203,6 +2208,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   }> = [];
   const steered = yield* Deferred.make<void>();
   const releaseSteer = yield* Deferred.make<void>();
+  let native: RuntimeService;
   let terminate: AntigravityAdapterV2RuntimeInput["onTermination"];
   const usage = { sessionUpdate: "usage_update", used: 9000, size: 1048576 } as const;
   const offers: Array<ProviderContinuationRequests.ProviderContinuationRequest> = [];
@@ -2220,8 +2226,16 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     continuationRequests: { offer: (request) => Effect.sync(() => void offers.push(request)) },
     makeRuntime: (input) => {
       terminate = input.onTermination;
+      const delayed = options?.delayedTermination;
+      const notify = input.onTermination;
       return makeAntigravityAcpRuntime({
         ...input,
+        ...(delayed === undefined || notify === undefined
+          ? {}
+          : {
+              onTermination: (error) =>
+                Deferred.succeed(delayed, notify(error)).pipe(Effect.andThen(Effect.never)),
+            }),
         childProcessSpawner,
         spawn: {
           command: process.execPath,
@@ -2234,6 +2248,11 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
         },
       }).pipe(
         Effect.provideService(SecureRandom.SecureRandom, crypto),
+        Effect.tap((runtime) =>
+          Effect.sync(() => {
+            native = runtime;
+          }),
+        ),
         Effect.map((runtime): RuntimeService => ({
           ...runtime,
           cancel: Effect.sync(() => {
@@ -2398,6 +2417,9 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   const session = yield* adapter.openSession({
     threadId,
     providerSessionId: ProviderSessionId.make("provider-session-antigravity-wake"),
+    ...(options?.runtimeLifecycle === undefined
+      ? {}
+      : { runtimeLifecycle: options.runtimeLifecycle }),
     modelSelection,
     runtimePolicy,
   });
@@ -2421,31 +2443,32 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     runtimePolicy,
   });
   const now = yield* DateTime.now;
+  const appThread: ProviderAdapter.ProviderAdapterV2TurnInput["appThread"] = {
+    createdBy: "user",
+    creationSource: "web",
+    id: threadId,
+    projectId: ProjectId.make("project-antigravity-wake"),
+    title: "Antigravity wake",
+    providerInstanceId: instanceId,
+    modelSelection,
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    branch: null,
+    worktreePath: process.cwd(),
+    activeProviderThreadId: providerThread.id,
+    lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+    forkedFrom: null,
+    createdAt: now,
+    updatedAt: now,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    lastVisitedAt: null,
+    deletedAt: null,
+  };
   const startTurn = (ordinal: number, continuation: boolean) =>
     session.startTurn({
-      appThread: {
-        createdBy: "user",
-        creationSource: "web",
-        id: threadId,
-        projectId: ProjectId.make("project-antigravity-wake"),
-        title: "Antigravity wake",
-        providerInstanceId: instanceId,
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: process.cwd(),
-        activeProviderThreadId: providerThread.id,
-        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
-        forkedFrom: null,
-        createdAt: now,
-        updatedAt: now,
-        archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
-        lastVisitedAt: null,
-        deletedAt: null,
-      },
+      appThread,
       threadId,
       runId: RunId.make(`run-antigravity-wake-${ordinal}`),
       runOrdinal: ordinal,
@@ -2479,6 +2502,9 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     send,
     events,
     startTurn,
+    adapter,
+    appThread,
+    runtimePolicy,
     until,
     throughTerminal: until((event) => event.type === "turn.terminal"),
     // The reply before end_turn closes when the prompt settles, held open or not.
@@ -2495,6 +2521,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
     cancels: () => cancels,
     prompts,
     releaseSteer: Deferred.succeed(releaseSteer, undefined),
+    exitAgent: () => native.notify("_test/exit", { code: 19 }),
     runtimeDies: Effect.suspend(
       () =>
         terminate?.(
@@ -2869,6 +2896,150 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
         );
         assert.lengthOf(offers, 0, "the open run needs no continuation");
       }).pipe(Effect.provide(layerSession)),
+  );
+
+  const releaseRunningCommand = Effect.fnUntraced(function* (
+    run: Effect.Success<ReturnType<typeof openSessionWithRunningCommand>>,
+  ) {
+    yield* run.startTurn(1, false);
+    const original = (yield* run.throughPromptSettled).findLast(
+      (event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.nativeItemRef?.nativeId === run.command.toolCallId,
+    );
+    if (original?.type !== "turn_item.updated") return assert.fail("missing running command");
+    assert.equal(original.turnItem.status, "running");
+    const taskIds = ["mock-session-1/task-2"];
+    const released = yield* run.session.awaitBackgroundTasks!({
+      providerThread: run.providerThread,
+      taskIds,
+      awaited: false,
+    });
+    assert.deepEqual(released.matched, taskIds);
+    yield* TestClock.adjust("5 seconds");
+    return original;
+  });
+
+  it.effect.each([true, false])(
+    "keeps released command failure through replacement while rejecting stale output (lifecycle: %s)",
+    (withLifecycle) =>
+      Effect.gen(function* () {
+        const delayedTermination = yield* Deferred.make<Effect.Effect<void>>();
+        let generation = 0;
+        const runtimeLifecycle: ProviderAdapter.ProviderRuntimeLifecycle = {
+          reserve: () => Effect.sync(() => `producer-${++generation}`),
+          admit: () => Effect.void,
+          bind: ({ providerThread, runtimeGeneration, requested, observed }) =>
+            Effect.succeed({
+              ...providerThread,
+              runtimeIdentity: { runtimeGeneration, requested, observed },
+            }),
+          abandon: () => Effect.void,
+          invalidate: () => Effect.void,
+        };
+        const run = yield* openSessionWithRunningCommand(
+          { WaitMsBeforeAsync: 10000 },
+          undefined,
+          undefined,
+          { delayedTermination, ...(withLifecycle ? { runtimeLifecycle } : {}) },
+        );
+        const original = yield* releaseRunningCommand(run);
+        const first = (yield* run.throughTerminal).at(-1);
+        assert.equal(first?.type === "turn.terminal" && first.status, "completed");
+        yield* run.exitAgent();
+        const late = yield* Deferred.await(delayedTermination);
+        yield* run.startTurn(2, false);
+        yield* late;
+        yield* run.releaseSteer;
+        const events = yield* run.throughTerminal;
+        const next = events.at(-1);
+        if (next?.type !== "turn.terminal") return assert.fail("missing replacement terminal");
+        assert.equal(next.status, "completed");
+        const updates = events.filter(
+          (event) =>
+            event.type === "turn_item.updated" && event.turnItem.id === original.turnItem.id,
+        );
+        assert.lengthOf(updates, 1);
+        const [failed] = updates;
+        if (failed?.type !== "turn_item.updated") return assert.fail("missing command failure");
+        assert.equal(failed.turnItem.status, "failed");
+        // Replay the untouched objects after retirement. The manager must discard the old
+        // native update and deliver the session's cleanup before the new terminal.
+        const pending = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const registry = ProviderAdapterRegistry.layerSingle({
+          ...run.adapter,
+          openSession: () => Effect.succeed({ ...run.session, events: Stream.fromQueue(pending) }),
+        });
+        const delivered = yield* Effect.gen(function* () {
+          const sink = yield* EventSink.EventSinkV2;
+          const ids = yield* IdAllocator.IdAllocatorV2;
+          yield* sink.write({
+            events: [
+              {
+                id: yield* ids.allocate.event({ threadId: run.threadId }),
+                type: "thread.created",
+                threadId: run.threadId,
+                occurredAt: run.appThread.createdAt,
+                payload: run.appThread,
+              },
+            ],
+          });
+          const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+          const managed = yield* manager.open({
+            threadId: run.threadId,
+            providerSessionId: run.session.providerSessionId,
+            modelSelection: run.appThread.modelSelection,
+            runtimePolicy: run.runtimePolicy,
+            revalidateStartAdmission: Effect.void,
+          });
+          const subscription = yield* managed.subscribeEvents!;
+          yield* Queue.offerAll(pending, [original, failed, next]);
+          return yield* subscription.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runCollect,
+            Effect.ensuring(subscription.close),
+          );
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              { name: "antigravity-released-command" },
+              registry,
+              { runEffectWorker: false, recoverOnStartup: false },
+            ),
+          ),
+        );
+        assert.deepEqual(Array.from(delivered), [failed, next]);
+        assert.lengthOf(run.offers, 0);
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect("fails a released command once when the agent exits during finalization", () =>
+    Effect.gen(function* () {
+      const reached = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const run = yield* openSessionWithRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        undefined,
+        undefined,
+        {
+          finalizeGate: { reached, release },
+        },
+      );
+      const original = yield* releaseRunningCommand(run);
+      yield* Deferred.await(reached);
+      yield* run.runtimeDies;
+      yield* Deferred.succeed(release, undefined);
+      const events = yield* run.throughTerminal;
+      assert.deepEqual(
+        events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.id === original.turnItem.id
+            ? [event.turnItem.status]
+            : [],
+        ),
+        ["failed"],
+      );
+      assert.lengthOf(run.offers, 0);
+    }).pipe(Effect.provide(layerSession)),
   );
 
   // `waiting=false` lets the run end while the command keeps running, as with a daemon.

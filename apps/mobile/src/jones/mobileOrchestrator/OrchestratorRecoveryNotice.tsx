@@ -92,18 +92,20 @@ export function OrchestratorRecoveryNotice(props: {
         </Text>
       ) : null}
       {props.children}
-      <View className="flex-row flex-wrap gap-2">
-        {props.actions.map((action, index) => (
-          <Button
-            key={action.label}
-            label={action.label}
-            tone={index === 0 ? "secondary" : "text"}
-            size="compact"
-            disabled={action.disabled}
-            onPress={action.onPress}
-          />
-        ))}
-      </View>
+      {props.actions.length > 0 ? (
+        <View className="flex-row flex-wrap gap-2">
+          {props.actions.map((action, index) => (
+            <Button
+              key={action.label}
+              label={action.label}
+              tone={index === 0 ? "secondary" : "text"}
+              size="compact"
+              disabled={action.disabled}
+              onPress={action.onPress}
+            />
+          ))}
+        </View>
+      ) : null}
     </View>
   );
 }

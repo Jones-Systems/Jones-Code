@@ -149,14 +149,13 @@ async function dismissWhileHoveredAndFocused(button: HTMLButtonElement) {
   await act(() => button.click());
 }
 
-it("collapses an incoming row independently and uses compact controls and an exact-request arrow", async () => {
+it("renders a solo incoming approval with compact controls and exact-request link", async () => {
   const f = setup("review-notifications-incoming");
   await f.controller.load();
   await using _root = await render(<RemoteAdmissionNotifications />);
   await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
   await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
-  const title = screen.container.querySelector<HTMLButtonElement>("article button[aria-expanded]")!;
-  expect(screen.container.textContent).toContain("1 incoming approval request");
+  expect(screen.container.textContent).toContain("Approval requested");
   expect(screen.container.querySelector('[aria-label="Dismiss stack"]')).toBeNull();
   expect(
     screen.container.querySelector('[aria-label="Open exact request"]')?.getAttribute("href"),
@@ -188,11 +187,7 @@ it("collapses an incoming row independently and uses compact controls and an exa
     Math.abs(duration.getBoundingClientRect().height - approve.getBoundingClientRect().height),
     JSON.stringify(controlSizing),
   ).toBeLessThanOrEqual(1);
-  await act(() => title.click());
-  expect(title.getAttribute("aria-expanded")).toBe("false");
-  expect(screen.container.querySelector('[aria-label="Duration"]')).toBeNull();
-  expect(f.client.mutate).not.toHaveBeenCalled();
-  await act(() => title.click());
+  expect(screen.container.querySelector('[role="status"]')).toBeNull();
   await act(() =>
     [...screen.container.querySelectorAll("button")]
       .find((button) => button.textContent === "Approve")!
@@ -209,25 +204,120 @@ it("collapses an incoming row independently and uses compact controls and an exa
   });
 });
 
-it("removes the last creation result and closes the toast while its row is hovered and focused", async () => {
-  const f = setup("review-notifications-dismiss-last-result");
+it("keeps a solo approval pinned during arrival and then labels both exact request links", async () => {
+  const f = setup("review-notifications-two-approvals");
+  await f.controller.load();
+  await using _notifications = await render(<RemoteAdmissionNotifications />);
+  await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  const first = screen.container.querySelector<HTMLAnchorElement>("article a")!;
+  await act(() => first.focus());
+  const next = admissionFixture({ id: "another", bindingDigest: "c".repeat(64) });
+  f.setRecords([f.item, { ...f.item, record: next }]);
+  await act(() => f.controller.load());
+  expect(screen.container.querySelectorAll("article")).toHaveLength(1);
+  expect(
+    screen.container.querySelector('[aria-label="Open exact request"]')?.getAttribute("href"),
+  ).toBe(first.getAttribute("href"));
+  await act(() => first.blur());
+  expect(screen.container.querySelector('[aria-label="Open Requests"]')?.getAttribute("href")).toBe(
+    `/requests?receiver=${receiver}`,
+  );
+  const links = [...screen.container.querySelectorAll('article [aria-label="Open exact request"]')];
+  expect(links.map((link) => link.textContent)).toEqual(["Request", "Request"]);
+  expect(links.map((link) => link.getAttribute("href")).sort()).toEqual(
+    [f.item.record, next]
+      .map(
+        (record) =>
+          `/requests?receiver=${receiver}&request=${record.id}&binding=${record.bindingDigest}`,
+      )
+      .sort(),
+  );
+  expect(f.client.mutate).not.toHaveBeenCalled();
+});
+
+it("suppresses internal creation_receipt telemetry on a solo created thread and routes title vs header Request link", async () => {
+  const f = setup("review-notifications-solo-created");
   f.setRecords([]);
   await f.controller.load();
   await using _notifications = await render(<RemoteAdmissionNotifications />);
-  await deliverResults(f, [creationResult(f.item, "unknown")]);
+  const created: Item = {
+    ...creationResult(f.item, "created"),
+    messageStage: "Initial message accepted",
+    reason: "creation_receipt",
+  };
+  await deliverResults(f, [created]);
   await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
-  expect(screen.container.querySelector('[aria-label="Dismiss stack"]')).toBeNull();
-
-  await dismissWhileHoveredAndFocused(
-    screen.getByRole("button", { name: "Dismiss result attention" }).element() as HTMLButtonElement,
+  expect(screen.container.textContent).toContain("Remote thread started");
+  expect(screen.container.textContent).not.toContain("creation_receipt");
+  expect(screen.container.textContent).not.toContain("Initial message accepted");
+  expect(screen.container.querySelector('[aria-label="Dismiss result attention"]')).toBeNull();
+  expect(
+    screen.container.querySelector('[aria-label="Open exact request"]')?.getAttribute("href"),
+  ).toBe(
+    `/requests?receiver=${receiver}&request=${created.record.id}&binding=${created.record.bindingDigest}`,
   );
-
-  expect(screen.container.querySelector("article")).toBeNull();
-  expect(screen.container.textContent).not.toContain("Thread creation results");
-  expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
+  expect(
+    screen.container.querySelector('[aria-label="Open exact thread"]')?.getAttribute("href"),
+  ).toBe(`/${receiver}/confirmed-destination`);
 });
 
-it("updates the creation summary immediately after dismissing one frozen row", async () => {
+it("keeps failure and first-message warnings readable and aligns request links before dismissal", async () => {
+  const f = setup("review-notifications-mixed");
+  f.setRecords([]);
+  await f.controller.load();
+  await using _root = await render(<RemoteAdmissionNotifications />);
+  const created: Item = {
+    ...creationResult(f.item, "created"),
+    reason: "creation_receipt",
+    launchResult: {
+      outcome: "created",
+      threadId: "confirmed-destination",
+      recordedAt: "2026-11-17T13:00:00Z",
+      reasonCode: "creation_receipt",
+      stages: {
+        creation: "confirmed",
+        availability: "available",
+        initialMessage: "refused",
+        preparation: "ready",
+        providerProgress: "not_started",
+      },
+    },
+  };
+  const failed: Item = {
+    ...f.item,
+    record: admissionFixture({ id: "failed", status: "dispatched" }),
+    outcome: "failed",
+    reason: "creation_rejected",
+  };
+  const unknown = { ...creationResult(f.item, "unknown"), reason: "evidence_incomplete" };
+  await deliverResults(f, [created, failed, unknown]);
+  await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
+  screen.container.style.width = "260px";
+  expect(screen.container.textContent).toContain("1 created · 1 failed · 1 unconfirmed");
+  expect(screen.container.textContent).toContain("The first message was refused");
+  expect(screen.container.textContent).toContain("Creation rejected");
+  const warning = screen.getByText("Outcome unconfirmed · do not resend").element();
+  expect(warning.scrollWidth).toBeLessThanOrEqual(warning.clientWidth + 1);
+  expect(screen.container.textContent).not.toContain("creation_receipt");
+  const rows = [...screen.container.querySelectorAll("article")];
+  expect(rows).toHaveLength(3);
+  for (const [index, item] of [created, failed, unknown].entries()) {
+    const row = rows[index]!;
+    const arrow = row.querySelector('[aria-label="Open exact request"]')!;
+    const dismiss = row.querySelector('[aria-label="Dismiss result attention"]')!;
+    const href = `/requests?receiver=${receiver}&request=${item.record.id}&binding=${item.record.bindingDigest}`;
+    expect(arrow.getAttribute("href")).toBe(href);
+    expect(arrow.textContent).toBe("");
+    expect(arrow.getBoundingClientRect().right).toBeLessThanOrEqual(
+      dismiss.getBoundingClientRect().left,
+    );
+    if (item !== created) expect(row.querySelector("a")?.getAttribute("href")).toBe(href);
+  }
+  expect(f.client.mutate).not.toHaveBeenCalled();
+});
+
+it("updates the creation summary immediately after dismissing frozen rows and closes on the last one", async () => {
   const f = setup("review-notifications-dismiss-one-result");
   f.setRecords([]);
   await f.controller.load();
@@ -237,17 +327,18 @@ it("updates the creation summary immediately after dismissing one frozen row", a
   const buttons = screen.container.querySelectorAll<HTMLButtonElement>(
     '[aria-label="Dismiss result attention"]',
   );
-  expect(screen.container.textContent).toContain("1 thread created · 1 unknown");
+  expect(buttons).toHaveLength(2);
+  expect(screen.container.textContent).toContain("1 created · 1 unconfirmed");
 
   await dismissWhileHoveredAndFocused(buttons[0]!);
 
   expect(buttons[0]!.isConnected).toBe(false);
   expect(buttons[1]!.isConnected).toBe(true);
-  expect(screen.container.textContent).toContain("1 unknown");
-  expect(screen.container.textContent).not.toContain("1 thread created");
+  expect(screen.container.textContent).toContain("1 unconfirmed");
+  expect(screen.container.textContent).not.toContain("1 created");
   expect(mocks.close).not.toHaveBeenCalled();
 
-  await act(() => buttons[1]!.click());
+  await dismissWhileHoveredAndFocused(buttons[1]!);
   expect(screen.container.querySelector("article")).toBeNull();
   expect(mocks.close).toHaveBeenCalledExactlyOnceWith("toast-1");
 });
@@ -268,14 +359,14 @@ it("removes incoming failures immediately and refills the stack when hover ends"
     '[aria-label="Dismiss request attention"]',
   );
   expect(buttons).toHaveLength(3);
-  expect(screen.container.textContent).toContain("4 incoming approval requests");
+  expect(screen.container.textContent).toContain("4 approvals requested");
 
   await dismissWhileHoveredAndFocused(buttons[0]!);
 
   expect(buttons[0]!.isConnected).toBe(false);
   expect(buttons[1]!.isConnected).toBe(true);
   expect(screen.container.querySelectorAll("article")).toHaveLength(2);
-  expect(screen.container.textContent).toContain("3 incoming approval requests");
+  expect(screen.container.textContent).toContain("3 approvals requested");
   expect(mocks.close).not.toHaveBeenCalled();
 
   await userEvent.hover(screen.getByRole("link", { name: "Open Requests" }));
@@ -294,7 +385,7 @@ it("keeps a background-resolved incoming row pinned until both hover and focus l
   await using _notifications = await render(<RemoteAdmissionNotifications />);
   await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledTimes(1));
   await using screen = await render(<TooltipProvider>{body(0)}</TooltipProvider>);
-  const title = screen.container.querySelector<HTMLButtonElement>("article button[aria-expanded]")!;
+  const title = screen.container.querySelector<HTMLAnchorElement>("article a")!;
   await userEvent.hover(title);
   await act(() => title.focus());
 
@@ -329,17 +420,19 @@ it("shows one real close button and starts closing as soon as the last result is
         </ToastProvider>
       </TooltipProvider>,
     );
-    await deliverResults(f, [creationResult(f.item, "unknown")]);
+    await deliverResults(f, [creationResult(f.item, "created"), creationResult(f.item, "unknown")]);
     const close = page.getByRole("button", { name: "Dismiss notification" });
     await expect.element(close).toBeVisible();
     expect(document.querySelectorAll('[data-slot="toast-close"]')).toHaveLength(1);
     expect(document.querySelector('[aria-label="Dismiss stack"]')).toBeNull();
     const toast = close.element().closest("[data-position]")!;
-    const dismiss = toast.querySelector<HTMLButtonElement>(
-      '[aria-label="Dismiss result attention"]',
-    )!;
+    const dismissButtons = [
+      ...toast.querySelectorAll<HTMLButtonElement>('[aria-label="Dismiss result attention"]'),
+    ];
+    expect(dismissButtons).toHaveLength(2);
 
-    await dismissWhileHoveredAndFocused(dismiss);
+    await dismissWhileHoveredAndFocused(dismissButtons[0]!);
+    await dismissWhileHoveredAndFocused(dismissButtons[1]!);
 
     expect(toast.querySelector("section")).toBeNull();
     expect(toast.hasAttribute("data-ending-style") || !toast.isConnected).toBe(true);
@@ -351,7 +444,7 @@ it("shows one real close button and starts closing as soon as the last result is
 });
 
 it.each(["browser", "hash"] as const)(
-  "navigates creation result arrows with %s history",
+  "navigates creation result thread title and per-row exact-request arrows with %s history",
   async (historyType) => {
     const f = setup(`review-notifications-created-${historyType}`);
     f.setRecords([]);
@@ -365,6 +458,7 @@ it.each(["browser", "hash"] as const)(
       availability: "available",
       threadId: "confirmed-destination",
       messageStage: "Initial message accepted",
+      reason: "creation_receipt",
     };
     const unknown: Item = {
       ...f.item,
@@ -382,17 +476,15 @@ it.each(["browser", "hash"] as const)(
       alongside: body(0),
     });
     const { screen, router } = routed;
-    expect(screen.container.textContent).toContain("1 thread created · 1 unknown");
-    const titles = [
-      ...screen.container.querySelectorAll<HTMLButtonElement>("article button[aria-expanded]"),
-    ];
-    await act(() => titles[0]!.click());
+    expect(screen.container.textContent).toContain("1 created · 1 unconfirmed");
+    expect(screen.container.textContent).not.toContain("creation_receipt");
     expect(screen.container.textContent).not.toContain("Initial message accepted");
     expect(screen.container.textContent).toContain("Creation outcome unavailable");
-    expect(titles[1]!.getAttribute("aria-expanded")).toBe("true");
-    await act(() =>
-      screen.container.querySelector<HTMLElement>('[aria-label="Open exact request"]')!.click(),
-    );
+    const requestLinks = [
+      ...screen.container.querySelectorAll<HTMLAnchorElement>('[aria-label="Open exact request"]'),
+    ];
+    expect(requestLinks).toHaveLength(2);
+    await act(() => requestLinks[1]!.click());
     await vi.waitFor(() =>
       expect(router.state.location).toMatchObject({
         pathname: "/requests",

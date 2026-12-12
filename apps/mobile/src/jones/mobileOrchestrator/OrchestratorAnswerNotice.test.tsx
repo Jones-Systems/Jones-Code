@@ -19,7 +19,6 @@ import { act, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { themeColorContrastRatio } from "../../lib/mobileTheme";
 import type { ThreadSwipeable } from "../../features/home/thread-swipe-actions";
 import type { StoredPreferencesJson } from "../../persistence/mobile-database";
 import { orchestrationEnvironment } from "../../state/orchestration";
@@ -401,9 +400,9 @@ function Status({
         <DispatcherReceipt
           thread={thread}
           latestSubmitted={latestSubmitted}
+          showReceipts
           receipt={receipt}
           projection={detail}
-          onOpenDispatcher={() => {}}
         />
       ) : null}
     </>
@@ -438,7 +437,8 @@ async function restart() {
 }
 
 async function click(label: string) {
-  const button = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  const surface = container.querySelector('[role="dialog"]') ?? container;
+  const button = surface.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   expect(button).not.toBeNull();
   await act(async () => button!.click());
 }
@@ -476,14 +476,14 @@ describe("Orchestrator answer and dispatcher status", () => {
     projection = { ...completed, turnItems: [routedItem] };
     await renderStatus();
     const answer = container.querySelector('[aria-label="Open the full answer"]');
-    const sent = container.querySelector('[aria-label="Dispatcher sent"]');
+    const receipt = container.querySelector('[aria-label="Routing receipt"]');
     const subject = answer?.firstElementChild?.textContent;
     expect(subject).toMatch(/^#[A-F0-9]{4} · Find the full build results/);
-    expect(sent?.firstElementChild?.textContent).toBe(subject);
-    expect((answer?.parentElement as HTMLElement | null)?.style.borderLeftColor).toBeTruthy();
-    expect((sent?.parentElement as HTMLElement | null)?.style.borderLeftColor).toBe(
-      (answer?.parentElement as HTMLElement | null)?.style.borderLeftColor,
-    );
+    expect(receipt?.textContent).toContain(subject);
+    expect(
+      (answer?.parentElement?.parentElement as HTMLElement | null)?.style.borderLeftColor,
+    ).toBeTruthy();
+    expect(container.textContent).not.toContain("Dispatcher sent");
 
     await click("Open the full answer");
     const sheet = container.querySelector('[role="dialog"]')!;
@@ -569,16 +569,12 @@ describe("Orchestrator answer and dispatcher status", () => {
     expect(sheet?.textContent).toContain("Attachments: build.png");
   });
 
-  it("opens a confirmed sent notification with the exact original text and a verified scoped link", async () => {
+  it("opens a requested receipt with the exact original text and a verified scoped link", async () => {
     projection = { ...completed, turnItems: [routedItem] };
     await renderStatus();
-    expect(container.textContent).not.toContain(sentMessage);
-    const sentLabel = container.querySelector<HTMLElement>(
-      '[aria-label="Dispatcher sent"] span[data-foreground]',
-    );
-    const color = sentLabel?.dataset.foreground ?? "";
-    expect(themeColorContrastRatio(color, "#101010")).toBeGreaterThanOrEqual(4.5);
-    await click("Dispatcher sent");
+    expect(container.textContent).toContain(sentMessage);
+    expect(container.textContent).not.toContain("Dispatcher sent");
+    await click("Routing receipt");
     const sheet = container.querySelector('[role="dialog"][data-presentation="fullScreen"]');
     expect(
       [...sheet!.querySelectorAll("span")].some((node) => node.textContent === sentMessage),
@@ -587,7 +583,7 @@ describe("Orchestrator answer and dispatcher status", () => {
     expect(sheet!.querySelector("pre")?.textContent).toContain("report");
     expect(sheet!.querySelector("pre")?.textContent).toContain("Verified routing");
     expect(sheet!.querySelector("pre")?.textContent).toContain(markdown);
-    await click("Open routed thread research");
+    await click("Open Thread");
     expect(mocks.openThread).toHaveBeenCalledExactlyOnceWith(destination);
   });
 
@@ -628,21 +624,21 @@ describe("Orchestrator answer and dispatcher status", () => {
       turnItems: [{ ...routedItem, runId: retry.runId }],
     };
     await renderStatus(request.id);
-    expect(container.querySelectorAll('[aria-label="Dispatcher sent"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[aria-label="Routing receipt"]')).toHaveLength(1);
     expect(container.textContent).not.toContain("Dispatcher failure");
     await renderStatus(adjacent.id);
-    expect(container.querySelector('[aria-label="Dispatcher sent"]')).toBeNull();
+    expect(container.querySelector('[aria-label="Routing receipt"]')).toBeNull();
   });
 
-  it("shows the send only for the request named by its operation after a steer", async () => {
+  it("shows the receipt only for the request named by its operation after a steer", async () => {
     projection = steeredProjection;
     await renderStatus(steered.id);
-    expect(container.textContent).not.toContain("Dispatcher sent");
+    expect(container.textContent).not.toContain("Routing receipt");
     expect(container.textContent).not.toContain("Cancelled before start");
     await renderStatus(request.id);
-    expect(container.textContent).toContain("Dispatcher sent");
-    await click("Dispatcher sent");
-    await click("Open routed thread research");
+    expect(container.textContent).toContain("Routing receipt");
+    await click("Routing receipt");
+    await click("Open Thread");
     expect(mocks.openThread).toHaveBeenCalledExactlyOnceWith(destination);
   });
 
@@ -661,13 +657,13 @@ describe("Orchestrator answer and dispatcher status", () => {
       ],
     };
     await renderStatus(steered.id);
-    expect(container.textContent).not.toContain("Dispatcher sent");
+    expect(container.textContent).not.toContain("Routing receipt");
     expect(turnItem).toHaveBeenCalledWith({
       environmentId: dispatcher.environmentId,
       input: expect.objectContaining({ threadId: dispatcher.threadId, itemId: routedItem.id }),
     });
     await act(async () => registry.set(detail, AsyncResult.success({ item: routedItem })));
-    expect(container.textContent).not.toContain("Dispatcher sent");
+    expect(container.textContent).not.toContain("Routing receipt");
     await act(async () =>
       registry.set(
         detail,
@@ -676,7 +672,7 @@ describe("Orchestrator answer and dispatcher status", () => {
         }),
       ),
     );
-    expect(container.textContent).toContain("Dispatcher sent");
+    expect(container.textContent).toContain("Routing receipt");
   });
 
   it("keeps the first request's send separate from an answer for the steered request", async () => {
@@ -693,11 +689,11 @@ describe("Orchestrator answer and dispatcher status", () => {
     };
     await renderStatus(steered.id);
     expect(container.textContent).not.toContain("Dispatcher finished");
-    expect(container.textContent).not.toContain("Dispatcher sent");
-    expect(container.textContent).not.toContain("Open routed thread");
+    expect(container.textContent).not.toContain("Routing receipt");
+    expect(container.textContent).not.toContain("Open Thread");
   });
 
-  it("shows both Answer entries when a direct answer arrives", async () => {
+  it("shows one actionable card when a direct answer arrives", async () => {
     projection = { ...completed, messages: [request] };
     await renderStatus();
     expect(container.textContent).not.toContain(unconfirmed);
@@ -706,7 +702,8 @@ describe("Orchestrator answer and dispatcher status", () => {
     projection = completed;
     await renderStatus();
     expect(container.textContent).toContain("Answer · VPS dispatcher");
-    expect(container.textContent).toContain("Dispatcher answer");
+    expect(container.textContent).not.toContain("Dispatcher answer");
+    expect(container.querySelectorAll('[aria-label="Open the full answer"]')).toHaveLength(1);
     expect(container.textContent).not.toContain("Dispatcher finished");
     expect(container.textContent).not.toContain(unconfirmed);
   });
@@ -745,7 +742,7 @@ describe("Orchestrator answer and dispatcher status", () => {
     };
     await renderStatus();
     expect(container.textContent).toContain("Answer · Research thread");
-    expect(container.textContent).toContain("Dispatcher sent");
+    expect(container.textContent).toContain("Routing receipt");
     expect(saved()).toContainEqual(expect.objectContaining({ kind: "answer", direct: false }));
     await click("Open the full answer");
     expect(container.querySelector('[data-role="header"]')?.textContent).toBe("Research thread");
@@ -877,43 +874,32 @@ describe("Orchestrator answer and dispatcher status", () => {
       expect(container.textContent).not.toContain(unconfirmed);
     },
   );
-  it.each(["Dismiss answer notification", "Full left swipe: Dismiss answer notification"])(
-    "persists only the lightweight answer dismissal via %s and preserves Reply",
-    async (dismissLabel) => {
-      await renderStatus();
-      await click("Partial left swipe: Dismiss answer notification");
-      await click("Cancelled left swipe: Dismiss answer notification");
-      const dismiss = container.querySelector('[aria-label="Dismiss answer notification"]');
-      expect(dismiss?.className).toContain("min-h-11 min-w-11");
-      expect(dismiss?.parentElement?.closest('[data-secondary-action="none"]')).not.toBeNull();
-      await click("Dispatcher answer");
-      const lightweightSheet = container
-        .querySelector('[role="dialog"]')
-        ?.querySelector("pre")?.textContent;
-      await click("Close");
-      await click("Open the full answer");
-      expect(container.querySelector('[role="dialog"]')?.querySelector("pre")?.textContent).toBe(
-        lightweightSheet,
-      );
-      expect(lightweightSheet).toBe(markdown);
-      await click("Close");
-      await click(dismissLabel);
-      await restart();
-      expect(container.textContent).not.toContain("Dispatcher answer");
-      expect(container.textContent).toContain("Answer · VPS dispatcher");
-      expect(saved()).toContainEqual(
-        expect.objectContaining({ kind: "answer", requestId: "request-id" }),
-      );
-      await click("Open the full answer");
-      await click("Reply");
-      expect(mocks.reply).not.toHaveBeenCalled();
-      await act(async () => mocks.dismissSheet?.());
-      expect(mocks.reply).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
-          ...dispatcher,
-          requestId: "request-id",
-        }),
-      );
-    },
-  );
+  it("keeps a saved answer actionable after a legacy alert dismissal and reconnect", async () => {
+    await renderStatus();
+    const persisted = mocks.persisted!;
+    mocks.persisted = {
+      ...persisted,
+      payload: JSON.stringify({
+        ...JSON.parse(persisted.payload),
+        mobileOrchestratorNoticeDismissals: [
+          { ...dispatcher, requestId: "request-id", kind: "answer" },
+        ],
+      }),
+    };
+    await restart();
+    await renderStatus();
+    expect(container.textContent).not.toContain("Dispatcher answer");
+    expect(container.querySelectorAll('[aria-label="Open the full answer"]')).toHaveLength(1);
+    await click("Partial left swipe: Dismiss answer");
+    await click("Cancelled left swipe: Dismiss answer");
+    await click("Open the full answer");
+    expect(container.querySelector('[role="dialog"]')?.querySelector("pre")?.textContent).toBe(
+      markdown,
+    );
+    await click("Reply");
+    await act(async () => mocks.dismissSheet?.());
+    expect(mocks.reply).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ ...dispatcher, requestId: "request-id" }),
+    );
+  });
 });

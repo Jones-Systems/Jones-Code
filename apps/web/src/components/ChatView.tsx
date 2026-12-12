@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { resolveComposerProviderSelection } from "../jones/composer/providerSelection";
 import { useReportFocusRightPanel } from "../jones/focusMode/FocusModeLayoutContext";
 import { useThreadPaneDrop } from "../jones/popoutThreads/useThreadPaneDrop";
@@ -635,8 +636,8 @@ export default function ChatView(props: ChatViewProps) {
     embedded: parentPanel,
   } = props;
   const embedded = parentPanel !== undefined;
-  // A pop-out pane gives its thread its own Thread Details popover; other embedded chats have none.
-  const hostThreadDetails = parentPanel?.threadDetails;
+  const popout = parentPanel?.popout;
+  const ownsPanels = !embedded || !!popout;
   const panelHostShell = useQuietThreadShell(parentPanel?.hostRef ?? null);
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const canOperateTerminal = useEnvironmentScope(environmentId, AuthTerminalOperateScope);
@@ -1186,7 +1187,7 @@ export default function ChatView(props: ChatViewProps) {
     if (sideChatParentRef !== null) {
       const title = sideChatParent?.title ?? gt`Parent thread`;
       // Embedded, the parent is the view around it.
-      if (embedded) return { title, sideChat: true };
+      if (embedded && !popout) return { title, sideChat: true };
       return {
         title,
         sideChat: true,
@@ -1426,7 +1427,7 @@ export default function ChatView(props: ChatViewProps) {
     renderedRightPanelSurface,
   );
   const canMaximizeRightPanel = rightPanelOpen;
-  // An embedded side chat has no panel; a stale maximized flag would hide its own column.
+  // Only the main workspace can give the whole window to its right panel.
   const rightPanelMaximized =
     !embedded && canMaximizeRightPanel && rightPanelState.maximized === true;
   const inlineRightPanelOwnsTitleBar = rightPanelOpen && !shouldUsePlanSidebarSheet;
@@ -3349,10 +3350,10 @@ export default function ChatView(props: ChatViewProps) {
       ...threadLifecycleShortcuts,
       ...(embedded
         ? {
-            // Toggles only the host's popover for this thread, never the main view's details.
+            // The pop-out keeps its own visibility when the main workspace changes.
             "threadPanel.toggle": () => {
-              if (!hostThreadDetails) return false;
-              hostThreadDetails.onOpenChange(!hostThreadDetails.open);
+              if (!popout) return false;
+              popout.onOpenChange(!popout.open);
             },
           }
         : {}),
@@ -4051,6 +4052,25 @@ export default function ChatView(props: ChatViewProps) {
       }}
     />
   ) : null;
+  const chatHeader = (
+    <ChatHeader
+      activeThreadEnvironmentId={activeThread.environmentId}
+      activeThreadId={activeThread.id}
+      isServerThread={isServerThread}
+      activeThreadTitle={activeThread.title}
+      activeProject={activeProject ?? null}
+      parentThreadLink={headerParentThreadLink}
+      onOpenThread={onOpenRelatedThreadStable}
+      showHostStatus={!popout}
+      rightPanelOpen={!popout && inlineRightPanelOwnsTitleBar}
+      titlebarControlsElement={titlebarControlsElement}
+      onNewThreadInProject={handleNewThreadInActiveProjectStable}
+      {...(activeDraftLogicalProjectKey
+        ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
+        : {})}
+      {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
+    />
+  );
   const panelToggleControlProps = {
     terminalAvailable: activeProject !== null,
     terminalOpen: terminalUiState.terminalOpen,
@@ -4103,16 +4123,32 @@ export default function ChatView(props: ChatViewProps) {
     projectId: detailsProjectId,
     worktreePath: detailsWorktreePath,
   } = activeThread;
-  const detailsTaskList = embedded ? null : findLatestTaskList(serverProjection);
+  const detailsTaskList = ownsPanels ? findLatestTaskList(serverProjection) : null;
 
   const content = (
     <div
+      data-jones-popout-workspace={popout ? "" : undefined}
       ref={setWorkspaceLayoutElement}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
     >
-      {embedded ? null : (
+      {ownsPanels ? (
         <DeviceSetupDialogHost threadKey={activeThreadKey} threadRef={activeThreadRef} />
-      )}
+      ) : null}
+      {popout?.header
+        ? createPortal(
+            <>
+              {chatHeader}
+              <PanelLayoutControls
+                {...panelToggleControlProps}
+                showWorkspaceControls={false}
+                threadPanelPresentation="inline"
+                threadPanelOpen={popout.open}
+                onToggleThreadPanel={() => popout.onOpenChange(!popout.open)}
+              />
+            </>,
+            popout.header,
+          )
+        : null}
       {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
       <PanelFindScope
         label="thread"
@@ -4174,22 +4210,7 @@ export default function ChatView(props: ChatViewProps) {
             ) : null}
             {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
             {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
-            <ChatHeader
-              activeThreadEnvironmentId={activeThread.environmentId}
-              activeThreadId={activeThread.id}
-              isServerThread={isServerThread}
-              activeThreadTitle={activeThread.title}
-              activeProject={activeProject ?? null}
-              parentThreadLink={headerParentThreadLink}
-              onOpenThread={onOpenRelatedThreadStable}
-              rightPanelOpen={inlineRightPanelOwnsTitleBar}
-              titlebarControlsElement={titlebarControlsElement}
-              onNewThreadInProject={handleNewThreadInActiveProjectStable}
-              {...(activeDraftLogicalProjectKey
-                ? { onOpenProjectSettings: handleOpenDraftProjectSettingsStable }
-                : {})}
-              {...(threadFindEnabled ? { onFindInThread: openThreadFindStable } : {})}
-            />
+            {chatHeader}
           </header>
         )}
 
@@ -4807,7 +4828,10 @@ export default function ChatView(props: ChatViewProps) {
               </ComposerLayoutFooter>
             </ComposerLayout>
 
-            {canOperatePreview && activeThreadRef && activeEnvironmentServerBrowser && !embedded ? (
+            {canOperatePreview &&
+            activeThreadRef &&
+            activeEnvironmentServerBrowser &&
+            ownsPanels ? (
               <PreviewSessionSync threadRef={activeThreadRef} />
             ) : null}
             {activeThreadRef && shownPreviewMiniPlayer && !embedded ? (
@@ -4818,7 +4842,7 @@ export default function ChatView(props: ChatViewProps) {
               />
             ) : null}
 
-            {embedded && !hostThreadDetails ? null : (
+            {ownsPanels ? (
               <>
                 {embedded ? null : (
                   <BranchRestoreConfirmHost
@@ -4830,9 +4854,9 @@ export default function ChatView(props: ChatViewProps) {
                 )}
 
                 <ThreadDetailsPanel
-                  anchor={hostThreadDetails?.anchor ?? threadPanelPopoverAnchorRef}
-                  handle={hostThreadDetails?.handle ?? threadPanelPopoverHandle}
-                  {...(hostThreadDetails ? { controlled: hostThreadDetails } : {})}
+                  anchor={threadPanelPopoverAnchorRef}
+                  handle={threadPanelPopoverHandle}
+                  {...(popout ? { controlled: popout } : {})}
                   forceNewWorktree={multipleModelSelections !== null}
                   environmentId={detailsEnvironmentId}
                   threadId={detailsThreadId}
@@ -4888,22 +4912,8 @@ export default function ChatView(props: ChatViewProps) {
                     ? { onCheckoutPullRequestRequest: openPullRequestDialogStable }
                     : {})}
                   onComposerFocusRequest={scheduleComposerFocusStable}
-                  {...(isGitRepo
-                    ? {
-                        onOpenChanges: hostThreadDetails
-                          ? () => {
-                              openChangesFromThreadPanelStable();
-                              hostThreadDetails.revealInMain();
-                            }
-                          : openChangesFromThreadPanelStable,
-                      }
-                    : {})}
-                  onRunProjectScript={
-                    hostThreadDetails
-                      ? (script) =>
-                          void runProjectScriptStable(script).then(hostThreadDetails.revealInMain)
-                      : runProjectScriptStable
-                  }
+                  {...(isGitRepo ? { onOpenChanges: openChangesFromThreadPanelStable } : {})}
+                  onRunProjectScript={runProjectScriptStable}
                   onAddProjectScript={saveProjectScriptStable}
                   onUpdateProjectScript={updateProjectScriptStable}
                   onDeleteProjectScript={deleteProjectScriptStable}
@@ -4927,11 +4937,11 @@ export default function ChatView(props: ChatViewProps) {
                   />
                 )}
               </>
-            )}
+            ) : null}
           </ThreadFindCanvas>
         </div>
 
-        {embedded ? null : (
+        {!embedded || (popout && terminalUiState.terminalOpen) ? (
           <ChatTerminalDrawers
             activeThreadKey={activeThreadKey}
             activeTerminalOpen={Boolean(terminalUiState.terminalOpen)}
@@ -4944,15 +4954,16 @@ export default function ChatView(props: ChatViewProps) {
             keybindings={keybindings}
             onAddTerminalContext={addTerminalContextToDraftStable}
           />
-        )}
-        {activeThreadRef && !embedded ? (
+        ) : null}
+        {activeThreadRef && ownsPanels ? (
           <RightPanelTerminalReconciler threadRef={activeThreadRef} />
         ) : null}
       </PanelFindScope>
 
-      {rightPanelPresent && activeThreadRef && !embedded ? (
+      {rightPanelPresent && activeThreadRef && ownsPanels ? (
         <ChatRightPanel
           ref={rightPanelTabsRef}
+          contained={!!popout}
           sheet={shouldUsePlanSidebarSheet}
           workspaceLayoutElement={workspaceLayoutElement}
           widthStorageKey={`t3code:preview-panel-width:${activeThreadKey}`}

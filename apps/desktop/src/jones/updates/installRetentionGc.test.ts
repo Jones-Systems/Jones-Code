@@ -127,8 +127,10 @@ describe("runBoundedInstallRetention", () => {
       "--inspect-install-retention",
     ]);
     expect(calls[1]).toContain("timeout=600000");
+    expect(calls[2]).toContain("--automatic-install-retention");
     expect(calls[3]).toEqual([
       "--retire-database-snapshots",
+      "--automatic-install-retention",
       "--snapshot",
       `manual:${id("1")}`,
       "--plan-sha256",

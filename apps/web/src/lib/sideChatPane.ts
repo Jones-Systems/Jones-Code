@@ -12,9 +12,6 @@ import type {
 import type { ToolCallDiffTarget } from "../diffPanelStore";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import type { useNavigate } from "@tanstack/react-router";
-import type { RefObject } from "react";
-
-import type { PopoverCreateHandle } from "../components/ui/popover";
 
 import { getClientSettings } from "../hooks/useSettings";
 import { linkedThreadRouteParams } from "../linkedThreadSurface";
@@ -36,22 +33,15 @@ export interface SideChatParentPanel {
   readonly hostRef: ScopedThreadRef;
   readonly openToolDiff: (target: ToolCallDiffTarget) => void;
   readonly runShellCommand: (command: string) => void;
-  /** A Thread Details popover the host gives the embedded thread, as a pop-out pane does. */
-  readonly threadDetails?: SideChatThreadDetails;
+  /** A pop-out owns its header and dock independently of the main workspace. */
+  readonly popout?: PopoutChatHost;
 }
 
-/**
- * The embedded thread's own Thread Details, opened from the host's trigger and anchored to the
- * host. Its visibility belongs to the host, so the main view's thread panel state is never read or
- * changed for it. Details actions that show their result in the diff panel or terminal drawer,
- * which the embedded view hides, act on the thread and then call `revealInMain`.
- */
-export interface SideChatThreadDetails {
-  readonly handle: ReturnType<typeof PopoverCreateHandle>;
-  readonly anchor: RefObject<Element | null>;
+interface PopoutChatHost {
+  readonly header: HTMLElement | null;
+  readonly details: HTMLElement | null;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly revealInMain: () => void;
 }
 
 /**

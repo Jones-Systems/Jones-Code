@@ -4,6 +4,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
+  type ServerProviderUsageLimits,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
@@ -52,6 +53,166 @@ function provider(overrides: Partial<ServerProvider>): ServerProvider {
     ...overrides,
   };
 }
+
+describe("Antigravity across hosts", () => {
+  const checkedAt = "2026-09-03T11:00:00.000Z";
+  const freshAt = "2026-09-03T11:30:00.000Z";
+  const bucket = (id: string, kind: "session" | "weekly", usedPercent: number) => ({
+    ...window,
+    id,
+    kind,
+    label: id,
+    usedPercent,
+    windowDurationMins: kind === "session" ? 300 : 10080,
+  });
+  const limits = (
+    used: number,
+    fingerprint = "antigravity:v1:shared",
+  ): ServerProviderUsageLimits => ({
+    checkedAt,
+    credentialFingerprint: fingerprint,
+    windows: [
+      bucket("gemini-5h", "session", used),
+      bucket("gemini-weekly", "weekly", 18),
+      bucket("3p-5h", "session", 30),
+      bucket("3p-weekly", "weekly", 71),
+    ],
+  });
+  const agy = (usageLimits: ServerProviderUsageLimits, email?: string) =>
+    provider({
+      driver: ProviderDriverKind.make("antigravity"),
+      instanceId: ProviderInstanceId.make("agy"),
+      displayName: "Google",
+      auth: { status: "authenticated", email },
+      usageLimits,
+    });
+  const hosts = (values: readonly ServerProvider[]) =>
+    new Map(
+      values.map((entry, index) => {
+        const presentation = {
+          entry: { target: { label: ["MacBook", "Test Server", "VPS"][index] ?? "Other" } },
+          serverConfig: { providers: [entry] },
+        };
+        return [EnvironmentId.make(`env-${index}`), presentation] as const;
+      }),
+    );
+
+  it("counts one login per bucket and takes each freshest usable sample with its own clock", () => {
+    const input = hosts([
+      agy(limits(58)),
+      agy({ ...limits(62), checkedAt: "2026-09-03T10:00:00.000Z" }),
+      agy({ ...limits(60), checkedAt: freshAt, windows: [bucket("gemini-5h", "session", 60)] }),
+    ]);
+    const accounts = collectLimitAccounts(input);
+    expect(accounts).toHaveLength(1);
+    expect(accounts[0]?.environments.map(({ label }) => label)).toEqual([
+      "MacBook",
+      "Test Server",
+      "VPS",
+    ]);
+    expect(accounts[0]?.limits.checkedAt).toBe(freshAt);
+    const [pool] = collectLimitPools(accounts, now);
+    expect(pool?.windows.map(({ id }) => id).sort()).toEqual([
+      "3p-5h",
+      "3p-weekly",
+      "gemini-5h",
+      "gemini-weekly",
+    ]);
+    for (const window of pool?.windows ?? []) {
+      expect(window.members).toHaveLength(1);
+      expect(window.columns).toHaveLength(1);
+      expect(window.resets).toHaveLength(1);
+      expect(window.members[0]?.checkedAt).toBe(window.id === "gemini-5h" ? freshAt : checkedAt);
+    }
+    const gemini = pool?.windows.find(({ id }) => id === "gemini-5h");
+    expect(gemini).toMatchObject({
+      remainingPercent: 40,
+      usedPercent: 60,
+      pace: "on",
+      paceRemainingPercent: 40,
+      resets: [{ at: Date.parse(window.resetsAt), restoresPercent: 60 }],
+    });
+
+    const vps = EnvironmentId.make("env-2");
+    const previous = input.get(vps)!;
+    input.set(vps, {
+      ...previous,
+      serverConfig: {
+        providers: [
+          agy({
+            ...limits(0),
+            windows: [],
+            checkedAt: "2026-09-03T11:45:00.000Z",
+            unavailable: { reason: "probeFailed" },
+          }),
+        ],
+      },
+    });
+    const refreshed = collectLimitPools(collectLimitAccounts(input), now)[0]?.windows.find(
+      ({ id }) => id === "gemini-5h",
+    );
+    expect(refreshed).toMatchObject({ remainingPercent: 42, members: [{ checkedAt }] });
+  });
+
+  it("breaks equal-time ties consistently across host order", () => {
+    const input = hosts([agy(limits(60)), agy(limits(15)), agy(limits(23))]);
+    for (const presentations of [input, new Map([...input].reverse())]) {
+      const [account] = collectLimitAccounts(presentations);
+      expect(account?.limits.windows.find(({ id }) => id === "gemini-5h")?.usedPercent).toBe(60);
+    }
+  });
+
+  it("keeps same-name accounts and legacy hosts without fingerprints separate", () => {
+    const unknown = { ...limits(60), credentialFingerprint: undefined };
+    const legacyEmail = "legacy@example.test";
+    const input = hosts([
+      agy(limits(60), legacyEmail),
+      agy(limits(60, "antigravity:v1:other"), legacyEmail),
+      agy(unknown, legacyEmail),
+      agy(unknown, legacyEmail),
+    ]);
+    const accounts = collectLimitAccounts(input);
+    expect(accounts).toHaveLength(4);
+    expect(new Set(accounts.map(({ key }) => key)).size).toBe(4);
+    expect(
+      collectLimitPools(accounts, now)[0]?.windows.every(({ members }) => members.length === 4),
+    ).toBe(true);
+  });
+
+  it("keeps three Codex logins and separate Claude workspaces", () => {
+    const input = hosts(
+      [1, 2, 3].map((id) =>
+        provider({
+          auth: { status: "authenticated", email: `codex-${id}@example.test` },
+          usageLimits: { checkedAt, windows: [window] },
+        }),
+      ),
+    );
+    const laptopId = EnvironmentId.make("env-0");
+    const laptop = input.get(laptopId)!;
+    const claude = ["personal", "business"].map((workspaceId) =>
+      provider({
+        driver: ProviderDriverKind.make("claudeAgent"),
+        instanceId: ProviderInstanceId.make(`claude-${workspaceId}`),
+        auth: { status: "authenticated", email: "claude@example.test", workspaceId },
+        usageLimits: { checkedAt, windows: [window] },
+      }),
+    );
+    input.set(laptopId, {
+      ...laptop,
+      serverConfig: { providers: [...laptop.serverConfig.providers, ...claude] },
+    });
+    expect(
+      collectLimitPools(collectLimitAccounts(input), now).map(({ driver, accounts }) => [
+        driver,
+        accounts.length,
+      ]),
+    ).toEqual([
+      ["codex", 3],
+      ["claudeAgent", 2],
+    ]);
+  });
+});
 
 describe("new thread model fallback", () => {
   const selection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-6.1-sol" };

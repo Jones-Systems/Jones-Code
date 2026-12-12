@@ -50,13 +50,30 @@ const MAX_MANIFEST_ENTRIES = 500;
 const NETWORK_TIMEOUT_MS = 60_000;
 const DEFAULT_BRANCH_NAMES = new Set(["main", "master"]);
 
+/**
+ * What a failed clean-branch push may have done to the remote, as pushCleanBranch reports
+ * it: "unchanged" when nothing was sent or the remote read back unchanged, "unknown" when a
+ * push was sent and its effect could not be confirmed. An unknown outcome is kept for
+ * reconciliation rather than reported as failed. Other operations leave it "unchanged".
+ */
+export type RemoteOutcome = "unchanged" | "unknown";
+
 // oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class WorktreePublishGitError extends Error {
   readonly code: string;
-  constructor(code: string, message: string) {
+  readonly remoteOutcome: RemoteOutcome;
+  /** The Git command was killed at its time limit, so the remote may have finished it anyway. */
+  readonly timedOut: boolean;
+  constructor(
+    code: string,
+    message: string,
+    options: { readonly remoteOutcome?: RemoteOutcome; readonly timedOut?: boolean } = {},
+  ) {
     super(message);
     this.name = "WorktreePublishGitError";
     this.code = code;
+    this.remoteOutcome = options.remoteOutcome ?? "unchanged";
+    this.timedOut = options.timedOut ?? false;
   }
 }
 
@@ -103,6 +120,7 @@ function runNetworkGit(
             new WorktreePublishGitError(
               "git_command_failed",
               (stderr || error.message || "Git command failed.").trim().slice(0, 400),
+              { timedOut: error.killed === true },
             ),
           );
           return;
@@ -901,21 +919,53 @@ export async function pushCleanBranch(input: {
       `Remote branch '${input.branch}' changed since preflight. Refresh and review again.`,
     );
   }
-  if (observedBefore !== input.pinnedHeadSha) {
-    await runNetworkGit(input.root, [
-      "push",
-      "--porcelain",
-      "--no-follow-tags",
-      "--",
-      input.remoteName,
-      `${input.pinnedHeadSha}:${fullRef}`,
-    ]);
+  const pushed = observedBefore !== input.pinnedHeadSha;
+  if (pushed) {
+    try {
+      await runNetworkGit(input.root, [
+        "push",
+        "--porcelain",
+        "--no-follow-tags",
+        "--",
+        input.remoteName,
+        `${input.pinnedHeadSha}:${fullRef}`,
+      ]);
+    } catch (cause) {
+      // A push can fail after the remote accepted it, for example when the connection drops
+      // or the time limit kills it. Only a fresh read showing the preflight tip settles the
+      // failure as one that left the remote unchanged.
+      const failure =
+        cause instanceof WorktreePublishGitError
+          ? cause
+          : new WorktreePublishGitError("git_command_failed", "Git push failed.");
+      const observed = await readRemoteRefOid(input.root, input.remoteName, fullRef).catch(
+        () => undefined,
+      );
+      if (observed === input.pinnedHeadSha) return { verifiedSha: observed, fullRef };
+      if (observed === observedBefore && !failure.timedOut) throw failure;
+      throw new WorktreePublishGitError(
+        "push_outcome_unknown",
+        `Push of '${input.branch}' failed, and the remote branch could not be confirmed unchanged: ${failure.message}`,
+        { remoteOutcome: "unknown" },
+      );
+    }
   }
-  const observedAfter = await readRemoteRefOid(input.root, input.remoteName, fullRef);
+  const remoteOutcome: RemoteOutcome = pushed ? "unknown" : "unchanged";
+  let observedAfter: string | null;
+  try {
+    observedAfter = await readRemoteRefOid(input.root, input.remoteName, fullRef);
+  } catch (cause) {
+    throw new WorktreePublishGitError(
+      "push_verification_failed",
+      `Remote branch '${input.branch}' could not be read after the push: ${cause instanceof Error ? cause.message : "Git command failed."}`,
+      { remoteOutcome },
+    );
+  }
   if (observedAfter !== input.pinnedHeadSha) {
     throw new WorktreePublishGitError(
       "push_verification_failed",
       `Remote branch '${input.branch}' did not match expected commit after push.`,
+      { remoteOutcome },
     );
   }
   return { verifiedSha: observedAfter, fullRef };
@@ -1412,16 +1462,39 @@ export async function removeExactScratchPath(scratchPath: string): Promise<void>
   await NodeFSP.rm(normalized, { recursive: true, force: true }).catch(() => undefined);
 }
 
-export async function checkRemoteRefMatchesSha(
+/** Compares a remote ref with a commit; "unknown" when the remote cannot be read. */
+export async function compareRemoteRef(
   root: string,
   remoteName: string,
   fullRef: string,
   expectedSha: string,
-): Promise<boolean> {
-  const observed = await readRemoteRefOid(root, remoteName, fullRef).catch(() => null);
-  return observed === expectedSha;
+): Promise<"matches" | "differs" | "unknown"> {
+  try {
+    const observed = await readRemoteRefOid(root, remoteName, fullRef);
+    return observed === expectedSha ? "matches" : "differs";
+  } catch {
+    return "unknown";
+  }
 }
 
+/** The checked-out branch's short name, or null for a detached HEAD. Rejects when Git fails. */
+export async function readCheckedOutBranch(root: string): Promise<string | null> {
+  const controller = new AbortController();
+  const git = makeBoundedGit(performance.now() + 10_000, controller.signal, 5_000);
+  const branch = (
+    await git.text(root, ["symbolic-ref", "--quiet", "--short", "HEAD"], {
+      allowMissing: true,
+      limit: 512,
+    })
+  ).trim();
+  return branch.length > 0 ? branch : null;
+}
+
+/**
+ * The digest of the repository's common directory, which keys takeover fences. Null means
+ * it could not be resolved: a caller deciding whether a branch may be pushed must treat
+ * that as unknown fence state and refuse, never as a branch without a fence.
+ */
 export async function computeCommonDirDigest(root: string): Promise<string | null> {
   try {
     const controller = new AbortController();

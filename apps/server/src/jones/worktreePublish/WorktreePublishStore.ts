@@ -114,6 +114,12 @@ export interface PreparingFenceInput {
   readonly residualLocalChanges: boolean;
 }
 
+/** The branch an execution publishes, keyed as takeover fences key it. */
+export interface FencedBranchScope {
+  readonly commonDirDigest: string;
+  readonly branchRef: string;
+}
+
 export interface StoredWorktreePublishRequest {
   readonly item: WorktreePublishOwnerItem;
   readonly idempotencyKey: string;
@@ -516,7 +522,8 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
   /**
    * Records executing intent and, for a takeover, its preparing fence in one transaction.
    * Either both rows change or neither does, so recovery never finds a takeover that
-   * was executing without fence evidence.
+   * was executing without fence evidence. An active fence on the published branch refuses
+   * the claim in the same transaction, whichever decision publishes it.
    */
   const claimExecution = Effect.fn("WorktreePublishStore.claimExecution")(function* (input: {
     readonly requestId: string;
@@ -526,17 +533,20 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     readonly approvedUntrackedPaths: readonly string[];
     readonly preflight: WorktreePublishPreflight;
     readonly fence: PreparingFenceInput | null;
+    /** The branch this execution pushes; a takeover's fence scope applies when omitted. */
+    readonly fencedBranch?: FencedBranchScope | null;
   }) {
     const now = DateTime.formatIso(yield* DateTime.now);
     const approvedJson = encodeStringArray([...input.approvedUntrackedPaths]);
     const encodedPreflight = encodePreflight(input.preflight);
     const fenceInput = input.fence;
+    const fencedBranch = input.fencedBranch ?? fenceInput;
     const claim = Effect.gen(function* () {
-      if (fenceInput !== null) {
+      if (fencedBranch !== null) {
         const [active] = yield* sql<{ fence_id: string }>`
           SELECT fence_id FROM jones_worktree_takeover_fences
-          WHERE common_dir_digest = ${fenceInput.commonDirDigest}
-            AND branch_ref = ${fenceInput.branchRef}
+          WHERE common_dir_digest = ${fencedBranch.commonDirDigest}
+            AND branch_ref = ${fencedBranch.branchRef}
             AND state IN ('preparing', 'held', 'release_requested')
         `;
         if (active !== undefined) return { status: "fenced" as const };
@@ -620,6 +630,45 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     bumpChange();
     return yield* findById(input.requestId);
   });
+
+  /**
+   * Settles an execution that failed without changing the remote: its preparing fence is
+   * aborted and the request marked failed in one transaction. If either write fails,
+   * neither applies, and the request stays executing with its fence for restart recovery.
+   */
+  const finalizeFailedExecution = Effect.fn("WorktreePublishStore.finalizeFailedExecution")(
+    function* (input: {
+      readonly requestId: string;
+      readonly failureCode: string;
+      readonly fenceId: string | null;
+    }) {
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const fenceId = input.fenceId;
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          if (fenceId !== null) {
+            yield* sql`
+              UPDATE jones_worktree_takeover_fences
+              SET state = 'aborted', updated_at = ${now}
+              WHERE fence_id = ${fenceId} AND state = 'preparing'
+            `;
+          }
+          yield* sql`
+            UPDATE jones_worktree_publish_requests
+            SET status = 'failed',
+                failure_code = ${input.failureCode},
+                scratch_path = NULL,
+                revision = revision + 1,
+                updated_at = ${now},
+                terminal_at = ${now}
+            WHERE request_id = ${input.requestId} AND status = 'executing'
+          `;
+        }),
+      );
+      bumpChange();
+      return yield* findById(input.requestId);
+    },
+  );
 
   const markDenied = Effect.fn("WorktreePublishStore.markDenied")(function* (input: {
     readonly requestId: string;
@@ -739,19 +788,6 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     return yield* findFenceById(fenceId);
   });
 
-  const markFenceAborted = Effect.fn("WorktreePublishStore.markFenceAborted")(function* (
-    fenceId: string,
-  ) {
-    const now = DateTime.formatIso(yield* DateTime.now);
-    yield* sql`
-      UPDATE jones_worktree_takeover_fences
-      SET state = 'aborted', updated_at = ${now}
-      WHERE fence_id = ${fenceId} AND state = 'preparing'
-    `;
-    bumpChange();
-    return yield* findFenceById(fenceId);
-  });
-
   const requestFenceRelease = Effect.fn("WorktreePublishStore.requestFenceRelease")(
     function* (input: {
       readonly requestId: string;
@@ -833,6 +869,7 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     claimExecution,
     markPublished,
     markFailed,
+    finalizeFailedExecution,
     markDenied,
     markCancelled,
     listOwnerRequests,
@@ -842,7 +879,6 @@ export function makeWorktreePublishStore(sql: SqlClient.SqlClient) {
     findFenceById,
     listActiveFences,
     markFenceHeld,
-    markFenceAborted,
     requestFenceRelease,
     reclaimFence,
   };

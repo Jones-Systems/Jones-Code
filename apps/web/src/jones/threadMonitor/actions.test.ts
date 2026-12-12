@@ -22,6 +22,7 @@ import type { AppRouter } from "../../router";
 const ports = vi.hoisted(() => ({
   values: new Map<unknown, unknown>(),
   scope: true,
+  inspect: vi.fn(),
   run: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
 }));
 vi.mock("../../rpc/atomRegistry", () => ({
@@ -48,7 +49,7 @@ vi.mock("../../state/threads", () => ({
 vi.mock("../../state/vcs", () => ({ vcsEnvironment: { readRefs: "refs" } }));
 vi.mock("../settlementRestore/settlementRestore", () => ({
   restoreObservedSettlement: vi.fn(),
-  settlementRestoreTransport: { inspect: vi.fn() },
+  settlementRestoreTransport: { inspect: ports.inspect },
   readEnvironmentSupportsSettlementRestore: () => true,
 }));
 vi.mock("@t3tools/client-runtime/state/runtime", async (original) => ({
@@ -77,26 +78,15 @@ function setup(active = false) {
     canQueue: true,
   };
   ports.values.set("inputs", [input]);
-  ports.values.set(
-    "configs",
-    new Map([
-      [
-        row.environmentId,
-        {
-          providers: [
-            {
-              instanceId: thread.providerInstanceId,
-              enabled: true,
-              installed: true,
-              status: "ready",
-              models: [{ slug: thread.modelSelection.model }],
-              showInteractionModeToggle: true,
-            },
-          ],
-        },
-      ],
-    ]),
-  );
+  const provider = {
+    instanceId: thread.providerInstanceId,
+    enabled: true,
+    installed: true,
+    status: "ready",
+    models: [{ slug: thread.modelSelection.model }],
+    showInteractionModeToggle: true,
+  };
+  ports.values.set("configs", new Map([[row.environmentId, { providers: [provider] }]]));
   const frames: ThreadMonitorPublisherFrame[] = [];
   const controller = new MonitorActionController(
     { navigate: vi.fn() } as unknown as AppRouter,
@@ -116,9 +106,40 @@ function setup(active = false) {
   };
   return { store, controller, frames, action, input };
 }
+function setupRestore() {
+  const { controller, action, frames, store, input } = setup();
+  const settleCommandId = CommandId.make("observed-settle");
+  const settledInput = {
+    ...input,
+    threads: input.threads.map((thread) => ({
+      ...thread,
+      settledAt: "2026-10-26T08:00:00.000Z",
+    })),
+  };
+  store.setCohort([testEnvironment], [], emptyCounts());
+  ports.values.set("inputs", [settledInput]);
+  store.result({
+    ...refOf(action),
+    type: "actionResult",
+    actionId: "settle",
+    commandId: settleCommandId,
+    settleCommandId,
+    status: "accepted",
+    reason: null,
+  });
+  const restore = {
+    ...refOf(action),
+    type: "restore" as const,
+    actionId: "restore",
+    commandId: CommandId.make("restore-command"),
+    settleCommandId,
+  };
+  return { controller, frames, store, restore, settledInput };
+}
 beforeEach(() => {
   ports.values.clear();
   ports.scope = true;
+  ports.inspect.mockReset();
   ports.run.mockReset();
   ports.run.mockResolvedValue(AsyncResult.success(undefined));
   vi.mocked(restoreObservedSettlement).mockReset();
@@ -126,34 +147,7 @@ beforeEach(() => {
 });
 describe("monitor uses the existing runtime command path", () => {
   it("restores outside the cohort only with the exact observed settle identity and current permission", async () => {
-    const { controller, action, frames, store, input } = setup();
-    const settleCommandId = CommandId.make("observed-settle");
-    store.setCohort([testEnvironment], [], emptyCounts());
-    ports.values.set("inputs", [
-      {
-        ...input,
-        threads: input.threads.map((thread) => ({
-          ...thread,
-          settledAt: "2026-10-26T08:00:00.000Z",
-        })),
-      },
-    ]);
-    store.result({
-      ...refOf(action),
-      type: "actionResult",
-      actionId: "settle",
-      commandId: settleCommandId,
-      settleCommandId,
-      status: "accepted",
-      reason: null,
-    });
-    const restore = {
-      ...refOf(action),
-      type: "restore" as const,
-      actionId: "restore",
-      commandId: CommandId.make("restore-command"),
-      settleCommandId,
-    };
+    const { controller, frames, restore } = setupRestore();
     await controller.dispatch({
       ...restore,
       actionId: "wrong-settle",
@@ -164,8 +158,8 @@ describe("monitor uses the existing runtime command path", () => {
     expect(frames.at(-1)).toMatchObject({ status: "unavailable" });
     await controller.dispatch(restore);
     expect(restoreObservedSettlement).toHaveBeenCalledExactlyOnceWith(
-      { environmentId: action.environmentId, threadId: action.threadId },
-      settleCommandId,
+      { environmentId: restore.environmentId, threadId: restore.threadId },
+      restore.settleCommandId,
       { settleWasNoop: false },
     );
     expect(frames.at(-1)).toMatchObject({ status: "accepted", commandId: restore.commandId });
@@ -179,33 +173,7 @@ describe("monitor uses the existing runtime command path", () => {
     expect(frames.at(-1)).toMatchObject({ status: "unavailable" });
   });
   it("reconciles the exact unknown rowless Restore after recovery without admitting another Restore", async () => {
-    const { controller, action, frames, store, input } = setup();
-    const settleCommandId = CommandId.make("observed-settle");
-    const settledInput = {
-      ...input,
-      threads: input.threads.map((thread) => ({
-        ...thread,
-        settledAt: "2026-10-26T08:00:00.000Z",
-      })),
-    };
-    store.setCohort([testEnvironment], [], emptyCounts());
-    ports.values.set("inputs", [settledInput]);
-    store.result({
-      ...refOf(action),
-      type: "actionResult",
-      actionId: "settle",
-      commandId: settleCommandId,
-      settleCommandId,
-      status: "accepted",
-      reason: null,
-    });
-    const restore = {
-      ...refOf(action),
-      type: "restore" as const,
-      actionId: "restore",
-      commandId: CommandId.make("restore-command"),
-      settleCommandId,
-    };
+    const { controller, frames, store, restore, settledInput } = setupRestore();
     vi.mocked(restoreObservedSettlement).mockRejectedValueOnce(new Error("Connection lost"));
     await controller.dispatch(restore);
     expect(store.results.get(restore.actionId)?.status).toBe("unknown");
@@ -218,7 +186,7 @@ describe("monitor uses the existing runtime command path", () => {
     expect(frames.at(-1)).toMatchObject({ status: "unavailable" });
     expect(restoreObservedSettlement).toHaveBeenCalledTimes(1);
     const reconcile = {
-      ...refOf(action),
+      ...refOf(restore),
       type: "reconcile" as const,
       actionId: "reconcile",
       commandId: CommandId.make("reconcile-command"),
@@ -246,8 +214,8 @@ describe("monitor uses the existing runtime command path", () => {
     await controller.dispatch(reconcile);
     expect(restoreObservedSettlement).toHaveBeenCalledTimes(2);
     expect(restoreObservedSettlement).toHaveBeenLastCalledWith(
-      { environmentId: action.environmentId, threadId: action.threadId },
-      settleCommandId,
+      { environmentId: restore.environmentId, threadId: restore.threadId },
+      restore.settleCommandId,
       { settleWasNoop: false },
     );
     expect(store.results.get(restore.actionId)).toMatchObject({
@@ -260,6 +228,38 @@ describe("monitor uses the existing runtime command path", () => {
     });
     await controller.dispatch(reconcile);
     expect(restoreObservedSettlement).toHaveBeenCalledTimes(2);
+    expect(ports.run).not.toHaveBeenCalled();
+  });
+  it("publishes the original settlement receipt before confirming reconciliation", async () => {
+    const { controller, action, frames, store } = setup();
+    const settle = {
+      ...refOf(action),
+      type: "settle" as const,
+      actionId: "settle",
+      commandId: CommandId.make("settle-command"),
+      expectedUpdatedAt: testRow().updatedAt,
+    };
+    store.recordIdentity(settle);
+    ports.inspect.mockResolvedValueOnce(
+      AsyncResult.success({ record: { settleCommandId: settle.commandId } }),
+    );
+    await controller.dispatch({
+      ...refOf(action),
+      type: "reconcile",
+      actionId: "reconcile",
+      commandId: CommandId.make("reconcile-command"),
+      originalActionId: settle.actionId,
+      originalCommandId: settle.commandId,
+    });
+    expect(frames).toMatchObject([
+      {
+        actionId: "settle",
+        status: "accepted",
+        commandId: settle.commandId,
+        settleCommandId: settle.commandId,
+      },
+      { actionId: "reconcile", status: "accepted" },
+    ]);
     expect(ports.run).not.toHaveBeenCalled();
   });
   it.each([false, true])(
@@ -300,24 +300,18 @@ describe("monitor uses the existing runtime command path", () => {
   });
   it("does not deliver a late accepted outcome to a removed or replacement epoch", async () => {
     const { controller, action, store, frames } = setup();
-    let finish: ((result: unknown) => void) | undefined;
-    let signalStarted: (() => void) | undefined;
-    const started = new Promise<void>((resolve) => {
-      signalStarted = resolve;
+    const started = Promise.withResolvers<void>();
+    const command = Promise.withResolvers<unknown>();
+    ports.run.mockImplementation(() => {
+      started.resolve();
+      return command.promise;
     });
-    ports.run.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          finish = resolve;
-          signalStarted!();
-        }),
-    );
     const pending = controller.dispatch(action);
-    await started;
+    await started.promise;
     await store.retire(action.environmentId);
     store.observeCatalog(new Set());
     store.register(action.environmentId);
-    finish!(AsyncResult.success(undefined));
+    command.resolve(AsyncResult.success(undefined));
     await pending;
     expect(
       frames.filter((frame) => frame.type === "actionResult" && frame.status === "accepted"),

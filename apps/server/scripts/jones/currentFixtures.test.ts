@@ -290,6 +290,7 @@ describe("receiving V2 synthetic fixtures", () => {
           { id: 189, name: "DispatcherFailover" },
           { id: 190, name: "UsageLimitRecovery" },
           { id: 191, name: "HistoryMirrorControlPlane" },
+          { id: 192, name: "UnreleasedWorkspaceClaims" },
         ]);
         NodeAssert.equal(result.capture?.integrity.ok, true);
         NodeAssert.equal(result.capture?.foreignKeys.violations, 0);

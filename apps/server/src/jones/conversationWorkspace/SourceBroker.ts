@@ -133,6 +133,19 @@ export async function resolveSource(
   if (!commitPattern.test(commit)) throw new SourceReadError("git_failed");
   return { commonDirectory, commit, baseRef: selected };
 }
+// HEAD and its symbolic target are local to a linked checkout. Resolving
+// HEAD against --git-dir=<common directory> would inspect the primary checkout.
+export async function inspectHandoffCheckout(cwd: string): Promise<SourceSnapshot> {
+  const baseRef = (await objectGit(["symbolic-ref", "--quiet", "HEAD"], { cwd })).trim();
+  const commit = (await objectGit(["rev-parse", "--verify", "HEAD^{commit}"], { cwd })).trim();
+  const commonDirectory = NodePath.resolve(
+    cwd,
+    (await objectGit(["rev-parse", "--git-common-dir"], { cwd })).trim(),
+  );
+  if (!commitPattern.test(commit)) throw new SourceReadError("git_failed");
+  return { commonDirectory, commit, baseRef };
+}
+
 export async function readSource(
   snapshot: SourceSnapshot,
   request: SourceRequest,
