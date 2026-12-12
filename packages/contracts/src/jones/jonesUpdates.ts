@@ -163,6 +163,7 @@ export const JonesCheckClassification = Schema.Struct({
   ),
   pendingCount: Schema.optionalKey(Schema.Number),
   failedQualificationCount: Schema.optionalKey(Schema.Number),
+  cancelledQualificationCount: Schema.optionalKey(Schema.Number),
 });
 export type JonesCheckClassification = typeof JonesCheckClassification.Type;
 
