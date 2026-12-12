@@ -463,6 +463,15 @@ export function assertFullQueueEvidence(fixture) {
   );
 }
 
+export async function openLocalAcpProviderForm(ctx) {
+  await ctx.page.getByRole("button", { name: "Add provider", exact: true }).first().click();
+  const dialog = ctx.page.getByRole("dialog", { name: "Add provider", exact: true });
+  await dialog.waitFor({ state: "visible" });
+  await dialog.getByRole("button", { name: "Show more", exact: true }).click();
+  await dialog.getByRole("button", { name: "Local ACP command", exact: true }).click();
+  return dialog;
+}
+
 export async function openProviderSettings(ctx) {
   const destination = new URL(ctx.page.url());
   destination.hash = "/settings/providers";
@@ -558,9 +567,7 @@ export default async function queueEditCancel(ctx, options = {}) {
         async () => {
           await ctx.completeOnboarding();
           await openProviderSettings(ctx);
-          await ctx.page.getByRole("button", { name: "Add provider", exact: true }).first().click();
-          const dialog = ctx.page.getByRole("dialog");
-          await dialog.getByRole("button", { name: "Local ACP command", exact: true }).click();
+          const dialog = await openLocalAcpProviderForm(ctx);
           await dialog.getByLabel("Executable", { exact: true }).fill("/usr/bin/node");
           await dialog.getByLabel("Executable", { exact: true }).press("Tab");
           const args = [agentFile, "--state-dir", directory, "--run-id", runId];

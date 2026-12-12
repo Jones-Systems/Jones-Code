@@ -21,6 +21,32 @@ const {
   assertFreshAdmission,
 } = await import(support.href);
 
+export async function configureFollowUpBehavior(ctx, behavior = "Steer") {
+  await ctx.page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settingsDialog = ctx.page.getByRole("dialog", { name: "Settings", exact: true });
+  await settingsDialog.waitFor({ state: "visible" });
+  await settingsDialog
+    .getByRole("navigation", { name: "Settings sections", exact: true })
+    .getByRole("button", { name: "Chat", exact: true })
+    .click();
+  const followUp = settingsDialog.getByRole("combobox", {
+    name: "Follow-up behavior",
+    exact: true,
+  });
+  await followUp.click();
+  await ctx.page.getByRole("option", { name: behavior, exact: true }).click();
+  ctx.assert(
+    (await followUp.textContent()).trim() === behavior,
+    `Disposable UI follow-up preference is ${behavior}`,
+  );
+  return settingsDialog;
+}
+
+export async function closeSettingsModal(settingsDialog) {
+  await settingsDialog.getByRole("button", { name: "Close", exact: true }).click();
+  await settingsDialog.waitFor({ state: "hidden" });
+}
+
 export default async function threadSelfConfigure(ctx) {
   const id = () => NodeCrypto.randomUUID();
   const projectId = id();
@@ -100,17 +126,10 @@ export default async function threadSelfConfigure(ctx) {
     );
     await ctx.step("Complete onboarding and register only synthetic A/B", async () => {
       await ctx.completeOnboarding();
-      await ctx.page.getByRole("button", { name: "Settings", exact: true }).click();
-      const followUp = ctx.page.getByRole("combobox", { name: "Follow-up behavior", exact: true });
-      await followUp.click();
-      await ctx.page.getByRole("option", { name: "Steer", exact: true }).click();
-      ctx.assert(
-        (await followUp.textContent()).trim() === "Steer",
-        "Disposable UI follow-up preference is Steer",
-      );
+      const settingsDialog = await configureFollowUpBehavior(ctx, "Steer");
       evidence.composerSubmission = {
         followUpBehavior: "steer",
-        configuredThrough: "native Settings / General / Follow-up behavior",
+        configuredThrough: "native Settings / Chat / Follow-up behavior",
         verifiedBeforeStart: true,
         ordinaryKey: "Enter",
         modelPickerChangedBeforeFollowup: false,
@@ -118,9 +137,7 @@ export default async function threadSelfConfigure(ctx) {
       };
       ctx.fixture.composerSubmission = evidence.composerSubmission;
       await ctx.capture("steer-preference");
-      await ctx.page
-        .getByRole("button", { name: "Back to conversation from Settings", exact: true })
-        .click();
+      await closeSettingsModal(settingsDialog);
       await ctx.registerSyntheticProvider(selectionA.instanceId);
       await ctx.registerSyntheticProvider(selectionB.instanceId);
       await ctx.dispatch({

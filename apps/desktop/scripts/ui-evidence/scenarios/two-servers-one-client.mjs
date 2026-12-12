@@ -242,6 +242,52 @@ export async function finalizeEvidence({
   return failed;
 }
 
+export async function closeSettingsModal(page, take = (work) => work()) {
+  const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  if (await take(() => settingsDialog.isVisible())) {
+    await take(() =>
+      settingsDialog.getByRole("button", { name: "Close", exact: true }).click({ timeout: 5000 }),
+    );
+    await take(() => settingsDialog.waitFor({ state: "hidden", timeout: 5000 }));
+  }
+}
+
+export async function openEnvironmentsSettings(page, take = (work) => work()) {
+  const settingsDialog = page.getByRole("dialog", { name: "Settings", exact: true });
+  if (!(await take(() => settingsDialog.isVisible()))) {
+    await take(() =>
+      page.getByRole("button", { name: "Settings", exact: true }).click({ timeout: 5000 }),
+    );
+    await take(() => settingsDialog.waitFor({ state: "visible", timeout: 5000 }));
+  }
+  await take(() =>
+    settingsDialog
+      .getByRole("navigation", { name: "Settings sections", exact: true })
+      .getByRole("button", { name: "Environments", exact: true })
+      .click({ timeout: 5000 }),
+  );
+  await take(() =>
+    settingsDialog
+      .getByRole("heading", { name: "Environments", exact: true })
+      .waitFor({ state: "visible", timeout: 5000 }),
+  );
+  const listToggle = settingsDialog
+    .locator('[data-slot="toggle-group"][aria-label="Show environments as"]')
+    .getByRole("button", { name: "List", exact: true });
+  if (
+    (await take(() => listToggle.isVisible())) &&
+    (await take(() => listToggle.getAttribute("aria-pressed"))) !== "true"
+  ) {
+    await take(() => listToggle.click({ timeout: 5000 }));
+  }
+  await take(() =>
+    settingsDialog
+      .getByRole("button", { name: "Add environment", exact: true })
+      .waitFor({ timeout: 5000 }),
+  );
+  return settingsDialog;
+}
+
 export default async function twoServersOneClient(ctx) {
   const fixture = {
     projectId: NodeCrypto.randomUUID(),
@@ -342,25 +388,8 @@ export default async function twoServersOneClient(ctx) {
     );
     return assertRowCounts(phase, { A, B }, evidence.rowCounts.preOff?.A);
   };
-  const showThreads = async () => {
-    const back = ctx.page.getByRole("button", {
-      name: "Back to conversation from Settings",
-      exact: true,
-    });
-    if (await take(() => back.isVisible())) await take(() => back.click({ timeout: 5000 }));
-  };
-  const settings = async () => {
-    const button = ctx.page.getByRole("button", { name: "Settings", exact: true });
-    if (await take(() => button.isVisible())) await take(() => button.click({ timeout: 5000 }));
-    await take(() =>
-      ctx.page.getByRole("button", { name: "Connections", exact: true }).click({ timeout: 5000 }),
-    );
-    await take(() =>
-      ctx.page
-        .getByRole("button", { name: "Add environment", exact: true })
-        .waitFor({ timeout: 5000 }),
-    );
-  };
+  const showThreads = () => closeSettingsModal(ctx.page, take);
+  const settings = () => openEnvironmentsSettings(ctx.page, take);
   const bEntry = async (enabled) => {
     const toggle = ctx.page.getByRole("switch", {
       name: `${enabled ? "Switch off" : "Switch on"} ${identity.label}`,
@@ -484,9 +513,9 @@ export default async function twoServersOneClient(ctx) {
       await seed((command) => b.seed(command), SECONDARY.workspace, false);
     });
     await step("pair-b-ui", 30000, async () => {
-      await settings();
+      const settingsDialog = await settings();
       await take(() =>
-        ctx.page
+        settingsDialog
           .getByRole("button", { name: "Add environment", exact: true })
           .click({ timeout: 5000 }),
       );

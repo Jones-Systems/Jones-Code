@@ -13,6 +13,8 @@ import {
   inspectEncryptedCatalog,
   finalizeEvidence,
   recordRestartStep,
+  openEnvironmentsSettings,
+  closeSettingsModal,
 } from "./scenarios/two-servers-one-client.mjs";
 
 const fixture = { projectId: "p", threadId: "t", controlThreadId: "c", liveThreadId: "live" };
@@ -449,3 +451,125 @@ NodeTest.test("row-count evidence includes only integer counts for each lifecycl
     NodeAssert.ok(Object.values(counts).every(Number.isSafeInteger));
   }
 });
+
+NodeTest.test(
+  "Environments settings navigation uses Environments nav, switches to List view, and closes Settings modal",
+  async () => {
+    for (const initialListState of [
+      { visible: true, pressed: "false", expectClick: true },
+      { visible: true, pressed: "true", expectClick: false },
+      { visible: false, pressed: null, expectClick: false },
+    ]) {
+      const events = [];
+      let modalOpen = false;
+      let onEnvironments = false;
+      let listPressed = initialListState.pressed;
+      const settingsDialog = {
+        isVisible: async () => modalOpen,
+        waitFor: async ({ state }) => {
+          events.push(`dialog:${state}`);
+          NodeAssert.equal(modalOpen, state === "visible");
+        },
+        locator: (selector) => {
+          NodeAssert.equal(
+            selector,
+            '[data-slot="toggle-group"][aria-label="Show environments as"]',
+          );
+          return {
+            getByRole: (role, options) => {
+              NodeAssert.equal(role, "button");
+              NodeAssert.deepEqual(options, { name: "List", exact: true });
+              return {
+                isVisible: async () => initialListState.visible,
+                getAttribute: async (name) => {
+                  NodeAssert.equal(name, "aria-pressed");
+                  return listPressed;
+                },
+                click: async () => {
+                  listPressed = "true";
+                  events.push("toggle:List");
+                },
+              };
+            },
+          };
+        },
+        getByRole: (role, options) => {
+          if (role === "navigation") {
+            NodeAssert.deepEqual(options, { name: "Settings sections", exact: true });
+            return {
+              getByRole: (buttonRole, buttonOptions) => {
+                NodeAssert.equal(buttonRole, "button");
+                NodeAssert.deepEqual(buttonOptions, { name: "Environments", exact: true });
+                return {
+                  click: async () => {
+                    onEnvironments = true;
+                    events.push("nav:Environments");
+                  },
+                };
+              },
+            };
+          }
+          if (role === "heading") {
+            NodeAssert.deepEqual(options, { name: "Environments", exact: true });
+            return {
+              waitFor: async ({ state }) => {
+                NodeAssert.equal(state, "visible");
+                NodeAssert.equal(onEnvironments, true);
+                events.push("heading:Environments");
+              },
+            };
+          }
+          if (role === "button" && options?.name === "Add environment") {
+            NodeAssert.deepEqual(options, { name: "Add environment", exact: true });
+            return {
+              waitFor: async () => {
+                events.push("ready:Add environment");
+              },
+            };
+          }
+          if (role === "button" && options?.name === "Close") {
+            NodeAssert.deepEqual(options, { name: "Close", exact: true });
+            return {
+              click: async () => {
+                modalOpen = false;
+                events.push("close:Settings");
+              },
+            };
+          }
+          throw new Error(`Unexpected settingsDialog role: ${role} ${JSON.stringify(options)}`);
+        },
+      };
+      const page = {
+        getByRole: (role, options) => {
+          if (role === "dialog") {
+            NodeAssert.deepEqual(options, { name: "Settings", exact: true });
+            return settingsDialog;
+          }
+          if (role === "button") {
+            NodeAssert.deepEqual(options, { name: "Settings", exact: true });
+            return {
+              click: async () => {
+                modalOpen = true;
+                events.push("open:Settings");
+              },
+            };
+          }
+          throw new Error(`Unexpected page role: ${role}`);
+        },
+      };
+      await openEnvironmentsSettings(page);
+      await closeSettingsModal(page);
+      await closeSettingsModal(page);
+      NodeAssert.deepEqual(events, [
+        "open:Settings",
+        "dialog:visible",
+        "nav:Environments",
+        "heading:Environments",
+        ...(initialListState.expectClick ? ["toggle:List"] : []),
+        "ready:Add environment",
+        "close:Settings",
+        "dialog:hidden",
+      ]);
+    }
+  },
+);
