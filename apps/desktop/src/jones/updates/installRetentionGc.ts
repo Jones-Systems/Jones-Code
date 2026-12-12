@@ -184,7 +184,10 @@ export async function runBoundedInstallRetention(input: {
           reclaimedBundleBytes += result.reclaimedBundleBytes;
       }
       if (plan.databaseCandidates.length > 0) {
-        const selection = plan.databaseCandidates.flatMap((snapshot) => ["--snapshot", snapshot]);
+        const selection = [
+          "--automatic-install-retention",
+          ...plan.databaseCandidates.flatMap((snapshot) => ["--snapshot", snapshot]),
+        ];
         const inspected = await call(["--inspect-database-retirement", ...selection]);
         if (inspected.status === "ready" && typeof inspected.planSha256 === "string") {
           const retired = await call(

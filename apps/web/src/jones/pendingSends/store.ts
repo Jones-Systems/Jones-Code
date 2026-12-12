@@ -40,10 +40,20 @@ export interface PendingSend {
 export function createPendingSendStore(revoke = (url: string) => URL.revokeObjectURL(url)) {
   let entries: readonly PendingSend[] = [];
   const listeners = new Set<() => void>();
-  const publish = (next: readonly PendingSend[]) => {
+  const sidebarListeners = new Set<() => void>();
+  const subscribeTo = (target: Set<() => void>) => (listener: () => void) => {
+    target.add(listener);
+    return () => {
+      target.delete(listener);
+    };
+  };
+  const publish = (next: readonly PendingSend[], sidebarChanged = true) => {
     if (next === entries) return;
     entries = next;
     for (const listener of listeners) listener();
+    if (sidebarChanged) {
+      for (const listener of sidebarListeners) listener();
+    }
   };
   const key = (environmentId: EnvironmentId, threadId: ThreadId, messageId: MessageId) =>
     JSON.stringify([environmentId, threadId, messageId]);
@@ -51,13 +61,22 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
     entries.find((entry) => entry.key === key(environmentId, threadId, messageId));
   const update = (entryKey: string, change: (entry: PendingSend) => PendingSend) => {
     let changed = false;
+    let sidebarChanged = false;
     const next = entries.map((entry) => {
       if (entry.key !== entryKey) return entry;
       const value = change(entry);
       changed ||= value !== entry;
+      // Adds and removals always notify. For in-place updates, only wake the
+      // sidebar list and its rows when an input to their projections changes.
+      sidebarChanged ||=
+        value.environmentId !== entry.environmentId ||
+        value.threadId !== entry.threadId ||
+        value.working !== entry.working ||
+        value.message.createdAt !== entry.message.createdAt ||
+        value.sidebarThread !== entry.sidebarThread;
       return value;
     });
-    if (changed) publish(next);
+    if (changed) publish(next, sidebarChanged);
   };
   const release = (entry: PendingSend) => {
     for (const attachment of entry.message.attachments ?? []) {
@@ -131,12 +150,8 @@ export function createPendingSendStore(revoke = (url: string) => URL.revokeObjec
     }
   };
   return {
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribe: subscribeTo(listeners),
+    subscribeSidebar: subscribeTo(sidebarListeners),
     getSnapshot: () => entries,
     get,
     attachThread(
