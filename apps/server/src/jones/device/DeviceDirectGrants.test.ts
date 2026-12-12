@@ -15,6 +15,7 @@ import {
   MalformedWebSocketTokenError,
   SessionCredentialVerificationError,
 } from "../../auth/SessionStore.ts";
+import { mockSessionInvalidation } from "../auth/SessionInvalidation.testkit.ts";
 import {
   makeDeviceDirectGrants,
   DeviceDirectAccessInput,
@@ -41,6 +42,7 @@ const setup = Effect.gen(function* () {
   const release = yield* Deferred.make<void>();
   const scopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
   const sessions = {
+    ...mockSessionInvalidation(),
     issueWebSocketToken: () =>
       DateTime.now.pipe(
         Effect.map((now) => ({

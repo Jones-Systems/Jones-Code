@@ -188,6 +188,7 @@ import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
+import { mockSessionInvalidation } from "./jones/auth/SessionInvalidation.testkit.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
@@ -1942,7 +1943,11 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
   Layer.mock(ServerSelfUpdate.ServerSelfUpdate)({}),
   Layer.mock(NpmRelease.NpmRelease)({}),
-  Layer.mock(SessionStore.SessionStore)({ cookieName: "config-test", legacyCookieName: undefined }),
+  Layer.mock(SessionStore.SessionStore)({
+    cookieName: "config-test",
+    legacyCookieName: undefined,
+    ...mockSessionInvalidation(),
+  }),
   Layer.mock(SourceControlDiscovery.SourceControlDiscovery)({}),
   Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
   Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
@@ -2014,8 +2019,7 @@ it.live.each([
           recordClientConnection: () => Effect.void,
           markConnected: () => Effect.void,
           markDisconnected: () => Effect.void,
-          watchInvalidation: () =>
-            Effect.succeed({ admit: Effect.succeed(true), wait: Effect.never }),
+          ...mockSessionInvalidation(),
         }),
         Layer.mock(AnalyticsService.AnalyticsService)({ recordOwners: () => Effect.void }),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -2952,6 +2956,7 @@ it.effect("access changes made while the snapshot loads reach the client after i
               Layer.mock(SessionStore.SessionStore)({
                 cookieName: "auth-access-test",
                 legacyCookieName: undefined,
+                ...mockSessionInvalidation(),
                 streamChanges: subscribe(sessionChanges),
               }),
             ),
