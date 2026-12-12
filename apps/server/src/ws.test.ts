@@ -11,11 +11,7 @@ import {
   AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  AuthProvidersManageScope,
   AuthSettingsWriteScope,
-  type ManagedPolicySummary,
-  type WorkflowRun,
-  type WorkflowStep,
   AuthSessionId,
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
@@ -70,6 +66,11 @@ import {
   type OrchestrationProjectShell,
   type ProviderOptionDescriptor,
   type ServerProvider,
+  AuthPreviewOperateScope,
+  type CompanionDown,
+  type PreviewOpenInput,
+  type PreviewSessionSnapshot,
+  type ServerConfig,
   UsageLimitSourceId,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
@@ -100,7 +101,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as Ws from "./ws.ts";
-import { type Rpc, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
+import { Rpc, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
@@ -1852,6 +1853,9 @@ const unusedCorePorts: Pick<
 };
 
 const layerUnusedConfigRpcServices = Layer.mergeAll(
+  // Personal behavior uses real SQLite in its Jones-owned tests; fail if these config tests invoke it.
+  Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
+  Layer.mock(WorkstreamFleetWorker)({}),
   Layer.mock(BuiltInDrivers.SourceControlDrivers)({ kinds: [], loaded: () => [] }),
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ShellMaterialization.ShellMaterialization)({}),
@@ -3739,7 +3743,8 @@ it.effect(
               Effect.sync(() => seen.push(options.projectCommands)).pipe(
                 Effect.as({ worktree: { path: "/repo-worktrees/feature", refName: "feature" } }),
               ),
-            removeWorktree: (input) => Effect.sync(() => seen.push(input.projectCommands)),
+            removeForProjectFolder: (_input, projectCommands) =>
+              Effect.sync(() => void seen.push(projectCommands)),
           }),
           Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
             refreshStatus: () => Effect.die("unused"),

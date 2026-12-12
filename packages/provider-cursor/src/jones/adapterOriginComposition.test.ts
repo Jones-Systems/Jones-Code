@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
@@ -37,7 +38,11 @@ import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as CursorAgentSdk from "../server/CursorAgentSdk.ts";
 import { makeCursorAdapterV2 } from "../server/adapter.ts";
 
-const layer = Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer);
+const layer = Layer.mergeAll(
+  NodeServices.layer,
+  IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+  McpProviderSessions.layer,
+);
 const identity = {
   productId: "jones-code",
   productName: "Jones Code",

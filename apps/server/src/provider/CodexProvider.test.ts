@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { CodexSettings } from "@t3tools/contracts";
+import { CodexSettings, ProviderInstanceId } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -22,7 +22,9 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
   applyPreferredCodexDefaultModel,
+  codexDefaultReasoningEffortOverride,
   checkCodexProviderStatus,
+  codexAutoProbeConfigArgs,
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
@@ -30,9 +32,19 @@ import {
   probeCodexAutoRouting,
 } from "./CodexProvider.ts";
 
+const layerProbePlatform = Layer.mergeAll(
+  Path.layer,
+  FileSystem.layerNoop({
+    readFileString: () => Effect.die("Injected Codex probes must not read provider files."),
+  }),
+);
+
 const defaultCodexSettings = Schema.decodeSync(CodexSettings)({});
 
-function makeFakeCodexAppServers() {
+function makeFakeCodexAppServers(
+  responses: Readonly<Record<string, unknown>> = {},
+  version = "0.0.0",
+) {
   const helpers: Array<{
     readonly codexHome: unknown;
     readonly args: ReadonlyArray<string>;
@@ -310,6 +322,71 @@ it.effect("reuses one Codex skills helper per launch until it idles out", () =>
     assert.strictEqual(helpers[3]!.closed, true);
   }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
 );
+
+it.each(["openai.gpt-6.2-astra", "gpt-6-astra"])(
+  "uses medium as the Jones default effort for %s",
+  (model) => {
+    const capabilities = mapCodexModelCapabilities({
+      additionalSpeedTiers: [],
+      defaultReasoningEffort: "high",
+      description: "Astra",
+      displayName: "Astra",
+      hidden: false,
+      id: model,
+      isDefault: false,
+      model,
+      supportedReasoningEfforts: ["medium", "high", "xhigh", "max"].map((reasoningEffort) => ({
+        reasoningEffort,
+        description: reasoningEffort,
+      })),
+    });
+    const reasoning = capabilities.optionDescriptors?.find(({ id }) => id === "reasoningEffort");
+    assert.strictEqual(reasoning?.currentValue, "medium");
+    assert.deepStrictEqual(
+      reasoning?.type === "select" ? reasoning.options.map(({ id }) => id) : [],
+      ["medium", "high", "xhigh", "max"],
+    );
+    assert.strictEqual(codexDefaultReasoningEffortOverride(model), "medium");
+  },
+);
+
+it("uses medium instead of low for newly discovered Codex models when supported", () => {
+  const capabilities = mapCodexModelCapabilities({
+    additionalSpeedTiers: [],
+    defaultReasoningEffort: "low",
+    description: "Future model",
+    displayName: "Future model",
+    hidden: false,
+    id: "future-model",
+    isDefault: false,
+    model: "future-model",
+    supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({
+      reasoningEffort,
+      description: reasoningEffort,
+    })),
+  });
+  const reasoning = capabilities.optionDescriptors?.find(({ id }) => id === "reasoningEffort");
+  assert.strictEqual(reasoning?.currentValue, "medium");
+  assert.deepStrictEqual(
+    reasoning?.type === "select" ? reasoning.options.filter(({ isDefault }) => isDefault) : [],
+    [{ id: "medium", label: "Medium", isDefault: true }],
+  );
+});
+
+it("retains a low catalog default when the model does not support medium", () => {
+  const capabilities = mapCodexModelCapabilities({
+    additionalSpeedTiers: [],
+    defaultReasoningEffort: "low",
+    description: "Limited model",
+    displayName: "Limited model",
+    hidden: false,
+    id: "limited-model",
+    isDefault: false,
+    model: "limited-model",
+    supportedReasoningEfforts: [{ reasoningEffort: "low", description: "Low" }],
+  });
+  assert.strictEqual(capabilities.optionDescriptors?.[0]?.currentValue, "low");
+});
 
 it.effect("closing the provider stops a probed Codex during or after the probe", () =>
   Effect.gen(function* () {

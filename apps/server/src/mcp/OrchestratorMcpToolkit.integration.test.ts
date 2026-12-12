@@ -56,6 +56,12 @@ import {
   ThreadMetadataMcpUpdateResult,
 } from "@t3tools/contracts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
+import * as Queue from "effect/Queue";
+import * as TestClock from "effect/testing/TestClock";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";

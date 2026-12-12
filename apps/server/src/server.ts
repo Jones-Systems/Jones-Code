@@ -1107,7 +1107,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Ws.layer,
     speechStreamRouteLayer,
     SpeechSynthesisStreams.speechSynthesisAudioRouteLayer,
-  ),
+  ).pipe(Layer.provide(WorkstreamFleet.workerLayer)),
   McpGatewayHttp.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -1151,32 +1151,93 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(
       PullRequestReviewGuideService.layer.pipe(Layer.provide(PullRequestReviewGuides.layer)),
     ),
-  ),
-  // Grouped because `.pipe` is only typed up to 20 steps.
-  Layer.provide(
-    SpeechSynthesisStreams.layer.pipe(
-      Layer.provideMerge(
-        Layer.mergeAll(
-          SpeechService.layer.pipe(Layer.provide(layerServerSettings)),
-          SpeechAligner.layer.pipe(Layer.provideMerge(LocalSpeechSynthesis.layer)),
-          MathSpeech.layer,
-        ).pipe(Layer.provide(SpeechModelStore.layer)),
+    // delegate_task to a linked environment, from /mcp and the follower above.
+    Layer.provide(
+      RemoteDelegation.layer.pipe(
+        Layer.provide(CoreFollowUpOwner.layer),
+        Layer.provide(ProjectionStoreV2.layer),
       ),
     ),
-  ),
-  Layer.provide(
-    OpenRouterSignIn.layer.pipe(
-      Layer.provideMerge(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
+    // Links agents ask for: shown in a thread from /mcp, answered over WebSocket.
+    Layer.provide(PeerLinkRequests.layer),
+    Layer.provide(
+      Layer.merge(
+        ThreadMove.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+        HandoffImport.layer,
+      ).pipe(Layer.provide(HandoffGit.layer)),
     ),
-  ),
-  Layer.provide(layerServerSettings),
-  Layer.provide(PreviewAutomationBroker.layer),
-  Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
-  Layer.provide(ProviderMaintenanceRunner.layer),
-  Layer.provide(layerCommandReadiness),
-  Layer.provide(ServerHttp.layerBrowserApiCors),
-  Layer.provide(ServerHttp.layerHttpCompression),
-);
+    // Share the service so HTTP/WS clients single-flight reads and invalidate each other's cached patches.
+    Layer.provide(
+      Layer.mergeAll(layerPullRequestService, layerIssueService, layerThreadIssueService),
+    ),
+    // The same activity instance RunExecutionService reports to, by layer memoization.
+    Layer.provide(
+      ServerBrowser.layer.pipe(
+        Layer.provide(layerPreviewCompanionServices),
+        Layer.provide(Layer.merge(DesktopBrowserChannel.layer, PreviewAgentActivity.layer)),
+      ),
+    ),
+    Layer.provide(PreviewBrowser.layer),
+  )
+  .pipe(
+    Layer.provide(InstallDiagnostics.layer),
+    Layer.provide(ThreadHandoff.layer.pipe(Layer.provide(HandoffLaunch.layer))),
+    // Links to other environments, shared by Settings (WebSocket) and agents (/mcp).
+    Layer.provide(
+      Layer.mergeAll(
+        PeerForwarding.layer.pipe(Layer.provide(LinkedAttachmentSend.layer)),
+        PeerThreadRelay.layer,
+        PeerClientPairing.layer,
+        OriginRegistration.workerLayer,
+        // Jones: read-only thread-history mirrors of linked environments.
+        HistoryMirrorRegistration.layer,
+      ).pipe(
+        Layer.provideMerge(OriginRegistration.servicesLayer),
+        // Forwarded follow-ups reserve in the orchestrator's own command transaction; the same
+        // layer reference memoizes to the owner RemoteDelegation captures above.
+        Layer.provide(CoreFollowUpOwner.layer),
+        Layer.provideMerge(PeerMcpClient.layer),
+        Layer.provideMerge(PeerLinks.layer),
+        Layer.provideMerge(HistoryMirrorRegistration.signalsLayer),
+      ),
+    ),
+    Layer.provide(LinkedThreads.layer),
+    // Dictation and read-aloud: local models or the cloud, with the settings that choose between them.
+    Layer.provide(
+      SpeechSynthesisStreams.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            SpeechService.layer.pipe(Layer.provide(layerServerSettings)),
+            SpeechAligner.layer.pipe(Layer.provideMerge(LocalSpeechSynthesis.layer)),
+            MathSpeech.layer,
+          ).pipe(Layer.provide(SpeechModelStore.layer)),
+        ),
+      ),
+    ),
+    Layer.provide(
+      OpenRouterSignIn.layer.pipe(
+        Layer.provideMerge(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
+      ),
+    ),
+    Layer.provide(layerServerSettings),
+    Layer.provide(PreviewAutomationBroker.layer),
+    Layer.provide(FleetUpdates.layer.pipe(Layer.provide(JonesSourceRelation.layer))),
+    Layer.provide(layerJonesUpdates),
+    Layer.provide(ProviderAutoUpdater.layer.pipe(Layer.provide(layerServerSettings))),
+    Layer.provide(Layer.merge(layerServerSelfUpdate, ProviderMaintenanceRunner.layer)),
+    Layer.provide(layerCommandReadiness),
+    Layer.provide(ServerHttp.layerBrowserApiCors),
+    Layer.provide(ServerHttp.layerHttpCompression),
+    Layer.provide(
+      QueueCompatibility.layer.pipe(
+        Layer.provide(layerProjectCloneTracker),
+        // Jones: routes queue-dispatched threads to a clearly matching Workstream.
+        Layer.provide(WorkstreamAutoRoute.layer),
+        // Jones: records queue-dispatch provenance before the command runs.
+        Layer.provide(IngressProvenance.layer),
+      ),
+    ),
+  );
 
 const layerMakeServer = Layer.unwrap(
   Effect.gen(function* () {
@@ -1258,6 +1319,17 @@ const layerMakeServer = Layer.unwrap(
               const address = server.address;
               if (typeof address === "string" || !("port" in address)) {
                 return false;
+              }
+              // Jones: the desktop app supervises its own Tailscale Serve route.
+              if (config.mode === "desktop" && config.desktopBootstrapSecret !== undefined) {
+                yield* superviseDesktopServe({
+                  stateDir: config.stateDir,
+                  bootstrapSecret: config.desktopBootstrapSecret,
+                  localPort: address.port,
+                  localHost: loopbackUrlHostForAddress(address),
+                  servePort: config.tailscaleServePort,
+                });
+                return true;
               }
               return yield* manageTailscaleServe({
                 localPort: address.port,
@@ -1553,24 +1625,30 @@ const layerMakeServer = Layer.unwrap(
             Layer.provideMerge(McpClientOAuth.layer.pipe(Layer.provide(ServerSecretStore.layer))),
           ),
         ),
-      ),
-      Layer.provideMerge(AgentMcpServers.layer),
-      Layer.provideMerge(McpServerIcons.layer),
-      Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
-      Layer.provide(layerActivation),
-      Layer.provideMerge(
-        RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
-      ),
-      Layer.provideMerge(layerHttpServer),
-      Layer.provide(DatabaseMigrationProgress.layer),
-      Layer.provide(layerApplicationObservability),
-      Layer.provideMerge(FetchHttpClient.layer),
-      Layer.provide(VcsProcess.layer),
-      Layer.provideMerge(AgentScopeLive.layer),
-      Layer.provideMerge(layerPlatformServices),
-      Layer.provideMerge(FeatureFlags.layer),
-      Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
-    );
+        Layer.provideMerge(AgentMcpServers.layer),
+        Layer.provideMerge(McpServerIcons.layer),
+        Layer.provide(layerUpdateAdmission),
+        Layer.provide(Layer.succeed(ServerOwnership.ServerOwnershipLifetime, ownership.lifetime)),
+        Layer.provide(DependencyChanges.layer),
+        Layer.provideMerge(McpSessionRegistry.layer.pipe(Layer.provide(layerServerEnvironment))),
+        Layer.provide(layerActivation),
+        Layer.provideMerge(
+          RelayTracing.layerServerRelayBroker.pipe(Layer.provide(ManagedPolicy.layer)),
+        ),
+        Layer.provideMerge(layerHttpServer),
+      )
+      .pipe(
+        Layer.provide(DatabaseMigrationProgress.layer),
+        Layer.provide(layerApplicationObservability),
+        Layer.provideMerge(FetchHttpClient.layer),
+        Layer.provide(VcsProcess.layer),
+        Layer.provide(ProcessRunner.layer),
+        Layer.provideMerge(ProcessPlacementRuntime.layer),
+        Layer.provideMerge(Layer.merge(layerPlatformServices, FeatureFlags.layer)),
+        Layer.provide(NetService.layer),
+        Layer.provide(Layer.succeed(HeldRuntimeOwner, { token: ownership.heldRuntimeOwner })),
+        Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
+      );
   }),
 ).pipe(Layer.provide(ProcessRunner.layer));
 

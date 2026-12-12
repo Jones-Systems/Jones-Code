@@ -201,6 +201,7 @@ const make = Effect.gen(function* () {
   const taskFolders = yield* TaskFolders.TaskFolders;
   const httpClient = yield* HttpClient.HttpClient;
   const fileSystem = yield* FileSystem.FileSystem;
+  const { stateDir } = yield* ServerConfig;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const hereId = yield* ServerEnvironment.ServerEnvironment.pipe(
@@ -658,16 +659,22 @@ const make = Effect.gen(function* () {
                   Effect.provideService(Path.Path, path),
                 )
               : [];
-      const tempDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-handoff-" }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ThreadHandoffError({
-              reason: "failed",
-              message: "No temp space for the move.",
-              cause,
-            }),
-        ),
-      );
+      // Jones keeps handoff bundles under the server state directory, not the system temp folder.
+      const tempDir = yield* fileSystem
+        .makeTempDirectoryScoped({
+          directory: stateDir,
+          prefix: "t3-handoff-",
+        })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ThreadHandoffError({
+                reason: "failed",
+                message: "No temp space for the move.",
+                cause,
+              }),
+          ),
+        );
       const subagents = yield* subagentsOf(threadId);
       const checkouts = new Map<string, string>();
       for (const { child } of subagents.listed.toReversed()) {
@@ -711,8 +718,9 @@ const make = Effect.gen(function* () {
         packed === undefined
           ? undefined
           : yield* upload(scope, handoff.environmentId, packed).pipe(
-              Effect.map((attachmentId) => ({
-                attachmentId,
+              // Jones sends the signed upload token with the attachment id.
+              Effect.map((sent) => ({
+                ...sent,
                 branch: packed.branch,
                 tip: packed.tip,
                 snapshot: packed.snapshot,
@@ -1288,6 +1296,8 @@ const make = Effect.gen(function* () {
   const start_: ThreadHandoff["Service"]["start_"] = () =>
     forkParked(
       Effect.gen(function* () {
+        // Keep terminal events that arrive while the startup recovery is scanning.
+        const events = yield* threads.acquireDomainEvents;
         const snapshot = yield* projections.getShellSnapshot().pipe(Effect.option);
         // Moves a restart cut short, or that were waiting for a turn that ended meanwhile.
         yield* Effect.forEach(
@@ -1302,12 +1312,7 @@ const make = Effect.gen(function* () {
           (shell) => settle(shell.id).pipe(Effect.forkIn(handoffs)),
           { discard: true },
         );
-        // Turns that ended from the snapshot on, during that sweep included, still settle.
-        const ended = Option.match(snapshot, {
-          onNone: () => threads.streamDomainEvents,
-          onSome: ({ snapshotSequence }) => threads.streamDomainEventsFrom(snapshotSequence),
-        });
-        yield* ended.pipe(
+        yield* events.pipe(
           Stream.filter(
             (event) =>
               event.type === "run.updated" &&

@@ -43,6 +43,7 @@ import { parseGrepOutput } from "@t3tools/shared/grepOutput";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
 import { modelSelectionsEqual, trimMessageText } from "@t3tools/shared/model";
+import { normalizeProjectPathForComparison } from "@t3tools/shared/path";
 import { looksLikeInterimNarration } from "@t3tools/shared/orchestrationV2Timeline";
 import { type SelfInvocation, selfInvocationArgs } from "@t3tools/shared/nodeRuntime";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
@@ -3855,10 +3856,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         } = { openSessionConfigured: false, pending: null };
 
         const nativeLogging = options.nativeLogging?.(input.threadId);
-        const promptInactivityTimeoutMillis =
-          flavor.promptInactivityTimeout === undefined
-            ? undefined
-            : Duration.toMillis(flavor.promptInactivityTimeout);
+        const promptInactivityTimeoutMillis = resolvePromptInactivityTimeoutMillis(
+          flavor.promptInactivityTimeout,
+        );
+        const silentActiveWorkCapMillis = resolveSilentActiveWorkCapMillis(
+          promptInactivityTimeoutMillis,
+        );
         const unsettledReplyVerifyGraceMillis =
           flavor.unsettledReplyVerifyGrace === undefined
             ? undefined
@@ -10432,6 +10435,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             "method" in initialStart.failure ? initialStart.failure.method : undefined;
           if (
             input.initialNativeThreadId === undefined ||
+            !isAcpError(initialStart.failure) ||
             (failedMethod !== "session/load" && failedMethod !== "session/resume")
           ) {
             return yield* initialStart.failure;
@@ -10500,6 +10504,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               });
             }
             yield* reportStartupPhase("resume");
+            yield* admitProducer(yield* Ref.get(runtimeCallbackGeneration), threadId);
             const usedResume =
               canResumeSession && (flavor.preferResumeSession === true || !canLoadSession);
             const activatedSession = usedResume
@@ -11604,9 +11609,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const promptInactivityPaused = Effect.fn("AcpAdapterV2.promptInactivityPaused")(function* (
           context: ActiveAcpTurn,
           ignoreTool?: (tool: AcpToolCallState) => boolean,
-        ) {
-          if (openAgentRequests.size > 0) return true;
-          if ((yield* Ref.get(pendingRuntimeRequests)).size > 0) return true;
+        ): Effect.fn.Return<PromptPauseReason | undefined> {
+          // Requests and approvals wait on a person or the agent's own reply: never time out.
+          if (openAgentRequests.size > 0) return "awaiting_response";
+          if ((yield* Ref.get(pendingRuntimeRequests)).size > 0) return "awaiting_response";
           for (const tool of context.tools.values()) {
             if (ignoreTool?.(tool) === true) continue;
             const status = toolStatus(tool.status);
@@ -11652,9 +11658,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   activity.progressTokens.some(
                     (token) => previousTokens?.includes(token) !== true,
                   ));
-              if (backgroundAdvanced || (yield* promptInactivityPaused(context))) {
+              if (backgroundAdvanced) {
+                // Reported background progress is progress, so a silent stretch starts anew.
+                context.inactivitySilentWork = undefined;
                 context.lastProgressAt = now;
                 return "rearm" as const;
+              }
+              const paused = yield* promptInactivityPaused(context);
+              if (paused !== undefined) {
+                const verdict = judgePromptPause({
+                  reason: paused,
+                  now,
+                  lastProgressAt: context.lastProgressAt,
+                  silentActiveWork: context.inactivitySilentWork,
+                  capMillis: silentActiveWorkCapMillis,
+                });
+                if (!verdict.retire) {
+                  context.inactivitySilentWork = verdict.silentActiveWork;
+                  context.lastProgressAt = now;
+                  return "rearm" as const;
+                }
+                silence.activeWorkMillis = verdict.silentMillis;
               }
               context.inactivityWatchdog = undefined;
               openAgentRequests.clear();
@@ -11685,7 +11709,6 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 return "retired" as const;
               }
               const failed = recorded === "completed" ? undefined : recorded;
-              const minutes = Math.max(1, Math.round(timeoutMillis / 60_000));
               yield* finalizeTurn(
                 context,
                 "failed",
@@ -12873,17 +12896,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               released: context.foregroundIdle,
             };
             context.promptSentAt = yield* Clock.currentTimeMillis;
-            if (promptInactivityTimeoutMillis !== undefined) {
-              context.lastBackgroundProgressTokens = (yield* readPromptBackgroundActivity(
-                requestedSessionId,
-              ))?.progressTokens;
-              context.inactivityWatchdog = yield* watchPromptInactivity(
-                context,
-                promptGeneration,
-                promptInactivityTimeoutMillis,
-                promptDispatched,
-              ).pipe(Effect.forkIn(sessionScope));
-            }
+            context.lastBackgroundProgressTokens = (yield* readPromptBackgroundActivity(
+              requestedSessionId,
+            ))?.progressTokens;
+            context.inactivityWatchdog = yield* watchPromptInactivity(
+              context,
+              promptGeneration,
+              promptInactivityTimeoutMillis,
+              promptDispatched,
+            ).pipe(Effect.forkIn(sessionScope));
             const compactSession = isCompactionMessage(turnInput.message)
               ? flavor.compactSession
               : undefined;
@@ -13066,23 +13087,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     context.promptDispatched = yield* Deferred.make<void, never>();
                   }
                   context.inactivityOutcomeCheck = checkPromptOutcome;
-                  if (promptInactivityTimeoutMillis !== undefined) {
-                    const watchdog = context.inactivityWatchdog;
-                    // Replacing an unsettled prompt does not record provider progress.
-                    if (watchdog === undefined || previousPromptSettled) {
-                      if (watchdog !== undefined) {
-                        yield* Fiber.interrupt(watchdog).pipe(Effect.forkDetach, Effect.asVoid);
-                      }
-                      context.lastBackgroundProgressTokens = (yield* readPromptBackgroundActivity(
-                        context.nativeThreadId,
-                      ))?.progressTokens;
-                      context.inactivityWatchdog = yield* watchPromptInactivity(
-                        context,
-                        generation,
-                        promptInactivityTimeoutMillis,
-                        context.promptDispatched,
-                      ).pipe(Effect.forkIn(sessionScope));
+                  const watchdog = context.inactivityWatchdog;
+                  // Replacing an unsettled prompt does not record provider progress.
+                  if (watchdog === undefined || previousPromptSettled) {
+                    if (watchdog !== undefined) {
+                      yield* Fiber.interrupt(watchdog).pipe(Effect.forkDetach, Effect.asVoid);
                     }
+                    context.lastBackgroundProgressTokens = (yield* readPromptBackgroundActivity(
+                      context.nativeThreadId,
+                    ))?.progressTokens;
                     context.inactivityWatchdog = yield* watchPromptInactivity(
                       context,
                       generation,

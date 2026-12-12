@@ -129,6 +129,8 @@ export const generatedThreadTitle = (raw: string) => {
     : Effect.succeed(title);
 };
 
+const decodeRemoteRequestEvaluation = Schema.decodeUnknownEffect(RemoteRequestEvaluationResult);
+
 export function fromRunner(
   name: string,
   runner: Runner,
@@ -136,11 +138,38 @@ export function fromRunner(
     readonly timesResponse?: boolean;
     /** The runner makes the model reply in `outputSchema`, so prompts need not ask for JSON. */
     readonly enforcesOutputSchema?: boolean;
+    /** Opt in only when the runner disables task tools, including MCP and browsing. */
+    readonly remoteRequestEvaluation?: "tool-less";
   },
 ): ProviderTextGeneration {
   const run: Runner = options?.timesResponse
     ? runner
     : (request) => runner(request).pipe(timeoutResponse(request));
+
+  const evaluateRemoteRequest: ProviderTextGeneration["evaluateRemoteRequest"] = Effect.fn(
+    `${name}.evaluateRemoteRequest`,
+  )(function* (input) {
+    if (options?.remoteRequestEvaluation !== "tool-less") {
+      return yield* remoteRequestEvaluationUnsupported(name);
+    }
+    const prompt = yield* buildRemoteRequestEvaluationPrompt(input);
+    const generated = yield* run({
+      operation: "evaluateRemoteRequest",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      ...prompt,
+    });
+    return yield* decodeRemoteRequestEvaluation(generated).pipe(
+      Effect.mapError(
+        (cause) =>
+          new TextGenerationError({
+            operation: "evaluateRemoteRequest",
+            detail: `${name} returned invalid structured output.`,
+            cause,
+          }),
+      ),
+    );
+  });
 
   const generateCommitMessage: ProviderTextGeneration["generateCommitMessage"] = Effect.fn(
     `${name}.generateCommitMessage`,

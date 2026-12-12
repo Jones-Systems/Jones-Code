@@ -839,6 +839,8 @@ export interface ProviderAdapterV2TurnInput {
     /** ISO time the note was last set, retained when the note is resent. */
     readonly updatedAt?: string;
   }>;
+  /** Jones-owned recovery callbacks; user checkpoint data remains untrusted context. */
+  readonly goalContinuityContext?: GoalContinuityContext;
   /** The highest stored turn ordinal of a provider thread in an app thread, or 0. */
   readonly readLatestProviderTurnOrdinal?: (input: {
     readonly threadId: ThreadId;

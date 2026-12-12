@@ -48,7 +48,32 @@ const UNMATCHED_WAIT_CODES = {
   never_listed: "task_not_found_never_listed",
 } as const;
 
-const handlers = {
+export const handlers = {
+  t3_thread_send_receipt_lookup: lookupSendReceiptHandler,
+  t3_thread_continuity: goalContinuityHandler,
+  t3_document_sections: documentSectionsHandler,
+  t3_thread_request_fulfill: threadRequestFulfillHandler,
+  t3_thread_dependency_release: threadDependencyReleaseHandler,
+  t3_thread_request_observe: threadRequestObserveHandler,
+  t3_task_continue: taskContinueHandler,
+  task_list: taskListHandler,
+  pool_create: poolCreateHandler,
+  pool_status: poolStatusHandler,
+  pool_set_target: poolSetTargetHandler,
+  pool_drain: poolDrainHandler,
+  t3_thread_links: threadLinksHandler,
+  t3_thread_link: threadLinkHandler,
+  t3_thread_handoff: threadHandoffHandler,
+  t3_thread_goal: threadGoalHandler,
+  t3_thread_settle: McpToolAccess.actsAsCaller(
+    (input) =>
+      Effect.gen(function* () {
+        const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        return yield* service.settleThread(scope, input);
+      }),
+    { allowUnattachedConversation: true },
+  ),
   orchestrator_capabilities: McpToolAccess.reads((input) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;

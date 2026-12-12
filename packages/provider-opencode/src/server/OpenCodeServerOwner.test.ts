@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -697,6 +698,7 @@ const makeSyntheticProductionRuntime = Effect.gen(function* () {
     Effect.provide(
       OpenCodeRuntime.layer.pipe(
         Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+        Layer.provide(NodeCrypto.layerSecureRandom),
         Layer.provide(
           Layer.succeed(
             OpenCodeServerLedger.OpenCodeServerLedger,

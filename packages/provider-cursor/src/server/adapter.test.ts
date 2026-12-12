@@ -49,6 +49,7 @@ import {
   findProviderControlOutcomeUnknown,
 } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import {
+  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_SECTIONS,
@@ -67,9 +68,10 @@ import { loadCursorSdk } from "./sdk.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { CursorWorkerTimeout } from "../jones/cursorWorkerDeadlines.ts";
 
-const layerTest = Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer).pipe(
-  Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-);
+const layerTest = Layer.mergeAll(
+  IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+  McpProviderSessions.layer,
+).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 // The SDK reads CURSOR_BACKEND_URL once when it loads, before any test body runs.
 const cursorBackendUrl = await vi.hoisted(async () => {
@@ -227,7 +229,11 @@ describe("CursorAdapterV2", () => {
       ]);
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+        Layer.mergeAll(
+          NodeServices.layer,
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+          McpProviderSessions.layer,
+        ),
       ),
     ),
   );
@@ -470,7 +476,11 @@ describe("CursorAdapterV2", () => {
       assert.equal(sends, 1);
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+        Layer.mergeAll(
+          NodeServices.layer,
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+          McpProviderSessions.layer,
+        ),
       ),
     ),
   );
@@ -1349,6 +1359,12 @@ describe("CursorAdapterV2", () => {
         recovered.nativeTurnKept!({ providerThread: loadedThread, nativeTurnId });
       assert.isFalse(yield* kept("native-cursor-run-1"));
       assert.isTrue(yield* kept("native-cursor-run-2"));
+      assert.instanceOf(
+        yield* Effect.flip(kept("native-cursor-run-3")),
+        ProviderAdapter.ProviderAdapterReadThreadSnapshotError,
+      );
+      const afterLoad = yield* runFailed(4, recovered, loadedThread);
+      assert.equal(afterLoad.turn?.nativeTurnRef?.nativeId, "native-cursor-run-4");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -1555,9 +1571,9 @@ describe("CursorAdapterV2", () => {
           assert.equal(sent.includes(section.trim()), orchestration, "all orchestration sections");
         }
         return {
-          orchestration: sent.includes("## T3 Code orchestration"),
-          devices: sent.includes("## T3 Code devices"),
-          browser: sent.includes("## T3 Code browser"),
+          orchestration,
+          devices: sent.includes(T3_CODE_DEVICE_TOOL_INSTRUCTIONS),
+          browser: sent.includes(T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()),
           runtime: sent.includes("<runtime_info>"),
         };
       });
@@ -1988,6 +2004,9 @@ describe("CursorAdapterV2", () => {
           Stream.runHead,
         ),
       );
+      assert(closedTurn.type === "turn.terminal");
+      assert.equal(closedTurn.status, "cancelled");
+      assert.equal(closedTurn.evidenceKind, "provider_result");
     }).pipe(Effect.scoped, Effect.provide(layerTest)),
   );
 
@@ -2686,7 +2705,11 @@ describe("CursorAdapterV2", () => {
     }).pipe(
       Effect.scoped,
       Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+        Layer.mergeAll(
+          NodeServices.layer,
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+          McpProviderSessions.layer,
+        ),
       ),
     ),
   );
@@ -3586,7 +3609,11 @@ describe("CursorAdapterV2", () => {
     }).pipe(
       Effect.scoped,
       Effect.provide(
-        Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+        Layer.mergeAll(
+          NodeServices.layer,
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+          McpProviderSessions.layer,
+        ),
       ),
     ),
   );
@@ -3759,7 +3786,11 @@ describe("CursorAdapterV2", () => {
       }).pipe(
         Effect.scoped,
         Effect.provide(
-          Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+          Layer.mergeAll(
+            NodeServices.layer,
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+            McpProviderSessions.layer,
+          ),
         ),
       ),
   );

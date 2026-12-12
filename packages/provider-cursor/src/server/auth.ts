@@ -162,7 +162,7 @@ export const makeCursorAuth = Effect.fn("makeCursorAuth")(function* (options: Cu
         );
         return yield* restore(Fiber.await(fiber)).pipe(
           Effect.flatten,
-          Effect.onError(() => Scope.close(child, Exit.void)),
+          Effect.onError(() => child.close),
         );
       }),
     );

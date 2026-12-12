@@ -1,14 +1,43 @@
 import { dispatcherRpcHandlers } from "./jones/dispatcher/ws.ts";
 import {
-  AgentToolsListError,
-  GitCommandError,
-  OrchestrationDispatchCommandError,
-} from "@t3tools/contracts";
+  historyMirrorRpcHandlers,
+  historyMirrorSocketLayer,
+} from "./jones/historyMirror/rpcHandlers.ts";
+import { attentionInboxRpcHandlers } from "./jones/attentionInbox/ws.ts";
+import * as PersonalWorkstreams from "./jones/workstreams/personal/service.ts";
+import { WorkstreamFleetWorker } from "./jones/workstreams/personal/fleetWorker.ts";
+import * as QueueCompatibility from "./orchestration-v2/QueueCompatibility.ts";
+import * as SettlementOrigins from "./jones/settlementOrigins/SettlementOrigins.ts";
+import { withClientSettlementOrigin } from "./jones/settlementOrigins/clientIngress.ts";
+import { withOwnerSelectionIngress } from "./jones/threadConfiguration/ownerIngress.ts";
+import { QueueDispatchCommand } from "@t3tools/contracts";
+import * as RetainedWsHandlers from "./jones/ws/retainedHandlers.ts";
+import * as RepoFreshnessWs from "./jones/repoFreshness/wsHandlers.ts";
+import * as WorktreeMcpService from "./mcp/WorktreeMcpService.ts";
+import { TerminalCwdStatError } from "@t3tools/contracts";
+import { readRemoteTaskOwnerIds } from "./jones/remoteDelegation/ShellRetention.ts";
+import * as DependencyChanges from "./jones/threadResultDependencies/DependencyChanges.ts";
+import { makeDependencyStore } from "./jones/threadResultDependencies/DependencyStore.ts";
+import { makeJonesTablePresence } from "./jones/persistence/JonesTablePresence.ts";
+import { refreshItems as dependencyRefreshItems } from "./jones/orchestration/shellThreadRefresh.ts";
+import { createShellDeliveryGuard } from "./jones/orchestration/shellDelivery.ts";
+import * as ShellMaterialization from "./jones/orchestration/shellMaterialization.ts";
+import * as TokenAccountingService from "./tokenAccounting/TokenAccountingService.ts";
+import * as HostStartAdmissionBroker from "./jones/hostAdmission/HostStartAdmissionBroker.ts";
+import { EnvironmentAuthenticatedPrincipal } from "@t3tools/contracts";
+import { makeCompactVisitCompatibility } from "./jones/compactThreadVisits/compatibility.ts";
+import { AgentToolsListError, OrchestrationDispatchCommandError } from "@t3tools/contracts";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import {
+  AutoLaunchIntent,
+  autoLaunchRequest,
+  withAccountLaunchBinding,
+} from "./jones/accountRouting/accountBinding.ts";
 import {
   KEYBINDINGS_DEFAULTS_DIGEST,
   extractKeybindingOverrides,
@@ -217,6 +246,10 @@ import {
   THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
 } from "./orchestration-v2/threadHistoryPaging.ts";
 import {
+  isPublicStoredOrchestrationEvent,
+  legacyThreadMoveItem,
+  legacyThreadMoveProjection,
+  legacyThreadMoveStreamItem,
   compactThreadStreamItemForWire,
   makeLiveBodyDeduper,
   omitProjectionCheckpointFilesForWire,
@@ -1418,20 +1451,28 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     readonly acceptCompactTurnItems?: boolean;
     readonly acceptDedupedBodies?: boolean;
     readonly acceptCompactIds?: boolean;
+    readonly acceptCompactThreadVisits?: boolean;
+    readonly acceptThreadMoveEvents?: boolean;
     readonly acceptTextDeltas?: boolean;
     readonly acceptCompactItemBodies?: boolean;
     readonly acceptPrunedOffWindowMessages?: boolean;
   }) {
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
     const dedupeBodies = input.acceptDedupedBodies === true;
+    const visits = makeCompactVisitCompatibility(input.acceptCompactThreadVisits === true);
     const textDeltas = input.acceptTextDeltas === true;
     const compactItemBodies = input.acceptCompactItemBodies === true;
     const pruneOffWindowMessages =
       input.acceptBoundedSnapshot === true && input.acceptPrunedOffWindowMessages === true;
     // Replay, snapshot, and live tail share one encoder and deduper: each must see every delivered record.
+    // Jones: older clients get thread moves in their legacy shape before encoding.
     // Compact after delta encoding: a settling item's final chunk must match its full streamed text.
     const withLiveDedupe = <E, R>(stream: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>) => {
-      const withDeltas = textDeltas ? withLiveTextDeltas(stream) : stream;
+      const compatible =
+        input.acceptThreadMoveEvents === true
+          ? stream
+          : Stream.map(stream, legacyThreadMoveStreamItem);
+      const withDeltas = textDeltas ? withLiveTextDeltas(compatible) : compatible;
       const compacted = compactItemBodies
         ? Stream.map(withDeltas, compactThreadStreamItemForWire)
         : withDeltas;
@@ -1577,6 +1618,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
               projection: dedupeBodies ? dedupeSnapshotBodies(projection) : projection,
             };
           })();
+      visits.seed(snapshotItem.projection.thread);
       return initialThenLive([snapshotItem], snapshotSequence);
     });
 
@@ -1700,6 +1742,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     readonly requestCompletionMarker?: boolean;
     readonly omitIdleSubagents?: boolean;
     readonly omitOlderSettled?: boolean;
+    readonly acceptThreadRefresh?: boolean | undefined;
     readonly compactShell?: boolean;
     readonly compactIds?: boolean;
     readonly acceptShellDeltas?: boolean;
@@ -1938,9 +1981,14 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     const completionThenLive = (
       afterSequence: number,
       replayed?: ReadonlyArray<ShellApplicationEvent>,
+      // Jones: dependency refreshes follow the replay and precede the completion marker.
+      beforeMarker: Stream.Stream<OrchestrationV2ShellStreamItem> = Stream.empty,
     ) => {
       // A verified replay advances the cursor even when every event was filtered out.
-      const marker = completionMarker(replayed === undefined ? undefined : afterSequence);
+      const marker = Stream.concat(
+        beforeMarker,
+        completionMarker(replayed === undefined ? undefined : afterSequence),
+      );
       const live = liveFrom(afterSequence);
       if (!replayed?.length) return Stream.concat(marker, live);
 
@@ -2031,8 +2079,8 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
             knownProjectIdentities: input.knownProjectIdentities,
           }),
         }),
-        tail: completionThenLive(highWater, replayed),
-        enrichment: enrichmentRefreshes,
+        tail: completionThenLive(highWater, replayed, reconnectDependencies),
+        enrichment: shellRefreshes,
       });
     }).pipe(
       Effect.mapError(
@@ -2060,7 +2108,13 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
           )
         : stream;
     const deduped = (
-      input.acceptShellDeltas === true ? guarded : skipUnchangedThreadShells(guarded)
+      input.acceptShellDeltas === true
+        ? guarded.pipe(Stream.filter<OrchestrationV2ShellStreamItem>(shellDelivery.accepts))
+        : guarded.pipe(
+            Stream.filter<OrchestrationV2ShellStreamItem>(shellDelivery.accepts),
+            (merged) =>
+              skipUnchangedThreadShells(merged, { canSuppress: shellDelivery.canSuppress }),
+          )
     ).pipe(dedupeShellEnrichment);
     return applyShellStreamWireOptions(deduped, {
       compactShell: input.compactShell === true,
@@ -2089,7 +2143,7 @@ export const layerWsRpc = (
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
   serverBrowser: ServerBrowser.ServerBrowser["Service"],
   reportProfiles: ServerBrowser.ProfileReporter,
-  settingsClient: ServerSettings.SettingsClient,
+  settingsClient: ServerSettings.SettingsClient & { readonly threadMoveEvents?: boolean },
   /** Set for a socket from this machine or over Tailscale: its uploads may pass the usual cap. */
   directFileAttachments?: ExecutionEnvironmentCapabilities["fileAttachments"],
 ) =>
@@ -2611,16 +2665,13 @@ export const layerWsRpc = (
         });
 
         return {
-          environment:
-            directFileAttachments && environment.capabilities.fileAttachments !== undefined
-              ? {
-                  ...environment,
-                  capabilities: {
-                    ...environment.capabilities,
-                    fileAttachments: directFileAttachments,
-                  },
-                }
-              : environment,
+          environment: {
+            ...environment,
+            capabilities:
+              directFileAttachments && capabilities.fileAttachments !== undefined
+                ? { ...capabilities, fileAttachments: directFileAttachments }
+                : capabilities,
+          },
           auth,
           cwd: config.cwd,
           hostname: yield* HostProcess.Hostname,
@@ -2755,6 +2806,8 @@ export const layerWsRpc = (
         return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
       });
 
+      const personalWorkstreams = yield* PersonalWorkstreams.PersonalWorkstreams;
+      const workstreamFleet = yield* WorkstreamFleetWorker;
       const resolveSearchThreadInput = Effect.fn("ws.orchestrationV2.resolveSearchThreadInput")(
         function* (input: OrchestrationV2SearchThreadInput) {
           if (input.skills !== undefined) return input;
@@ -2836,58 +2889,33 @@ export const layerWsRpc = (
           hostStartAdmission.snapshot.pipe(Effect.map((value) => value ?? null)),
         [WS_METHODS.serverSetHostStartAdmissionMode]: (input) => hostStartAdmission.setMode(input),
         [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
-          Effect.annotateCurrentSpan({
-            "orchestration_v2.command_id": command.commandId,
-            "orchestration_v2.command_type": command.type,
-            "orchestration_v2.thread_id":
-              command.type === "thread.fork" || command.type === "thread.merge_back"
-                ? command.targetThreadId
-                : command.type === "delegated_task.request" ||
-                    command.type === "delegated_task.wake-policy" ||
-                    command.type === "delegated_task.completion-delivery.acknowledge" ||
-                    command.type === "delegated_task.completion-delivery.dispose" ||
-                    command.type === "thread.created.record"
-                  ? command.parentThreadId
-                  : command.threadId,
-            ...(command.type === "thread.fork" || command.type === "thread.merge_back"
-              ? { "orchestration_v2.source_thread_id": command.sourceThreadId }
-              : {}),
-          }).pipe(
-            Effect.andThen(
-              startup
-                .enqueueCommand(
-                  (command.type === "prepared-run.retry"
-                    ? threadLaunch.retryPreparation(command)
-                    : ThreadMessageIntake.dispatchCommand(
-                        ThreadManagementService.withCreationProvenance(command, {
-                          createdBy: "user",
-                          creationSource:
-                            ("creationSource" in command ? command.creationSource : undefined) ??
-                            "web",
-                        }),
-                        {
-                          managesProviders:
-                            currentSession.scopes.includes(AuthProvidersManageScope),
-                        },
-                      )
-                  ).pipe(Effect.provide(intakeContext)),
-                )
-                .pipe(
-                  Effect.tap((result) =>
-                    result.replayed ? Effect.void : recordClientCommandAnalytics(command),
-                  ),
-                  Effect.map((result) => ({ sequence: result.sequence })),
-                  Effect.mapError((cause) => {
-                    if (cause._tag === "EnvironmentAuthorizationError") return cause;
-                    const detail = userFacingDispatchErrorMessage(cause);
-                    return new OrchestrationV2DispatchCommandError({
-                      commandId: command.commandId,
-                      commandType: command.type,
-                      message: detail ?? "Failed to dispatch orchestration V2 command",
-                      ...(detail === undefined ? {} : { detail }),
-                      cause,
-                    });
-                  }),
+          isQueueDispatchCommand(command)
+            ? Effect.annotateCurrentSpan({
+                "rpc.aggregate": "orchestration",
+                "orchestration.command_id": command.commandId,
+              }).pipe(
+                Effect.andThen(
+                  startup
+                    .enqueueCommand(
+                      queueCompatibility
+                        .dispatch(command, "legacy_websocket", { session: currentSession })
+                        .pipe(withOwnerSelectionIngress),
+                    )
+                    .pipe(
+                      Effect.mapError((error) => {
+                        const cause = error.cause;
+                        return isOrchestrationDispatchCommandError(cause)
+                          ? cause
+                          : new OrchestrationDispatchCommandError({
+                              message:
+                                isQueueCompatibilityQueueCompatibilityError(error) &&
+                                error.reason === "dispatch_guard_rejected"
+                                  ? "Dispatch guard rejected."
+                                  : "Failed to dispatch orchestration command.",
+                              cause,
+                            });
+                      }),
+                    ),
                 ),
               )
             : Effect.annotateCurrentSpan({
@@ -2920,7 +2948,9 @@ export const layerWsRpc = (
                               ThreadManagementService.withCreationProvenance(command, {
                                 createdBy: "user",
                                 creationSource:
-                                  "creationSource" in command ? command.creationSource : "web",
+                                  ("creationSource" in command
+                                    ? command.creationSource
+                                    : undefined) ?? "web",
                               }),
                               {
                                 managesProviders:
@@ -3180,7 +3210,7 @@ export const layerWsRpc = (
                         }
                         const sliced = sliceProjection(records);
                         return Effect.succeed(
-                          projectThreadProjectionForWire(
+                          projectThreadForClient(
                             omitCheckpointFiles
                               ? omitProjectionCheckpointFilesForWire(sliced)
                               : sliced,
@@ -3196,7 +3226,7 @@ export const layerWsRpc = (
                     })
                     .pipe(
                       Effect.map((snapshot) => {
-                        const projected = projectThreadProjectionForWire(snapshot.projection);
+                        const projected = projectThreadForClient(snapshot.projection);
                         const bounded = buildBoundedThreadProjection({
                           projection: omitCheckpointFiles
                             ? omitProjectionCheckpointFilesForWire(projected)
@@ -3220,52 +3250,69 @@ export const layerWsRpc = (
             ),
           );
         },
-        [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) =>
-          Effect.annotateCurrentSpan({
+        [ORCHESTRATION_V2_WS_METHODS.launchThread]: (input) => {
+          const request = autoLaunchRequest(input);
+          return Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": input.commandId,
             "orchestration_v2.project_id": input.projectId,
           }).pipe(
             Effect.andThen(
               startup
                 .enqueueCommand(
-                  threadLaunch.resolveClientWorkspaceStrategy(input).pipe(
-                    Effect.tap((workspaceStrategy) =>
-                      threadLaunch.checkWorktreeBase({
-                        commandId: input.commandId,
-                        projectId: input.projectId,
-                        workspaceStrategy,
-                      }),
-                    ),
-                    Effect.flatMap((workspaceStrategy) =>
-                      ThreadMessageIntake.launchThread({
-                        commandId: input.commandId,
-                        ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-                        ...(input.reuseExistingThread === undefined
-                          ? {}
-                          : { reuseExistingThread: input.reuseExistingThread }),
-                        projectId: input.projectId,
-                        title: input.title,
-                        ...(input.generateTitle === undefined
-                          ? {}
-                          : { generateTitle: input.generateTitle }),
-                        modelSelection: input.modelSelection,
-                        runtimeMode: input.runtimeMode,
-                        interactionMode: input.interactionMode,
-                        workspaceStrategy,
-                        ...(input.group === undefined ? {} : { group: input.group }),
-                        ...(input.initialMessage === undefined
-                          ? {}
-                          : {
-                              initialMessage: {
-                                ...(input.initialMessage.messageId === undefined
-                                  ? {}
-                                  : { messageId: input.initialMessage.messageId }),
-                                text: input.initialMessage.text,
-                                attachments: input.initialMessage.attachments,
-                                ...(input.initialMessage.context === undefined
-                                  ? {}
-                                  : { context: input.initialMessage.context }),
-                              },
+                  resolveLaunchAutoAccount(input, threadLaunch, request).pipe(
+                    Effect.provide(autoLaunchContext),
+                    Effect.flatMap(({ modelSelection, binding, workspace }) =>
+                      threadLaunch.resolveClientWorkspaceStrategy(input).pipe(
+                        Effect.tap((workspaceStrategy) =>
+                          threadLaunch.checkWorktreeBase({
+                            commandId: input.commandId,
+                            projectId: input.projectId,
+                            workspaceStrategy,
+                          }),
+                        ),
+                        Effect.flatMap((workspaceStrategy) =>
+                          withAccountLaunchBinding(
+                            ThreadMessageIntake.launchThread({
+                              commandId: input.commandId,
+                              ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+                              ...(input.reuseExistingThread === undefined
+                                ? {}
+                                : { reuseExistingThread: input.reuseExistingThread }),
+                              projectId: input.projectId,
+                              title: input.title,
+                              ...(input.generateTitle === undefined
+                                ? {}
+                                : { generateTitle: input.generateTitle }),
+                              modelSelection,
+                              runtimeMode: input.runtimeMode,
+                              interactionMode: input.interactionMode,
+                              workspaceStrategy:
+                                workspaceStrategy.type === "existing_worktree" &&
+                                workspace?.worktreePath != null
+                                  ? { ...workspaceStrategy, worktreePath: workspace.worktreePath }
+                                  : workspaceStrategy,
+                              ...(input.group === undefined ? {} : { group: input.group }),
+                              ...(workspaceStrategy.type === "worktree" &&
+                              workspaceStrategy.baseFreshness === "fetch-now" &&
+                              currentSession.scopes.includes(AuthSourceControlWriteScope)
+                                ? { syncPrimaryOnFreshFetch: true as const }
+                                : {}),
+                              ...(input.initialMessage === undefined
+                                ? {}
+                                : {
+                                    initialMessage: {
+                                      ...(input.initialMessage.messageId === undefined
+                                        ? {}
+                                        : { messageId: input.initialMessage.messageId }),
+                                      text: input.initialMessage.text,
+                                      attachments: input.initialMessage.attachments,
+                                      ...(input.initialMessage.context === undefined
+                                        ? {}
+                                        : { context: input.initialMessage.context }),
+                                    },
+                                  }),
+                              createdBy: "user",
+                              creationSource: input.creationSource ?? "web",
                             }),
                             input.commandId,
                             binding,
@@ -4531,32 +4578,24 @@ export const layerWsRpc = (
             Effect.tap(() => refreshGitStatus(input.cwd)),
           ),
         [WS_METHODS.vcsRemoveWorktree]: (input) =>
-          taskFolders
-            .removeWorktree({
-              cwd: input.cwd,
-              path: input.path,
-              force: input.force === true,
-              projectCommands,
-            })
-            .pipe(
-              Effect.mapError((cause) =>
-                cause._tag === "TaskFolderError"
-                  ? new GitCommandError({
-                      operation: "TaskFolders.remove",
-                      command: "git worktree remove",
-                      cwd: input.cwd,
-                      detail: cause.detail,
-                    })
-                  : cause,
-              ),
-              // No project-root refresh here: the client awaits vcs.refreshStatus right after, and a
-              // second refresh would queue behind this one and reread an unchanged repository.
-              // Subscribers of the removed checkout learn it is no longer a repository.
-              Effect.tap(() =>
-                vcsStatusBroadcaster
-                  .refreshLocalStatus(input.path)
-                  .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
-              ),
+          taskFolders.removeForProjectFolder(input, projectCommands).pipe(
+            Effect.catchTags({
+              TaskFolderError: (cause) =>
+                Effect.fail(
+                  new GitCommandError({
+                    operation: "TaskFolders.remove",
+                    command: "git worktree remove",
+                    cwd: input.cwd,
+                    detail: cause.detail,
+                  }),
+                ),
+            }),
+            Effect.tap(() => refreshGitStatus(input.cwd)),
+            // Subscribers of the removed checkout learn it is no longer a repository.
+            Effect.tap(() =>
+              vcsStatusBroadcaster
+                .refreshLocalStatus(input.path)
+                .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
             ),
           ),
         [WS_METHODS.vcsCreateRef]: (input) =>
@@ -4725,7 +4764,8 @@ export const layerWsRpc = (
               const keybindingsChanges = omitKeybindings
                 ? Stream.empty
                 : yield* keybindings.subscribeChanges;
-              const settingsChanges = yield* serverSettings.subscribeChanges;
+              // Jones: each change arrives with the settings.json issues it was published with.
+              const settingsChanges = yield* subscribeSettingsChanges(serverSettings);
               const remoteTargets = yield* Effect.forkScoped(remoteOpenTargets.resolveTargets(), {
                 startImmediately: true,
               });

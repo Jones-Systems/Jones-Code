@@ -27,6 +27,7 @@ import { threadTitleVerdict } from "@t3tools/provider-core/server/jones/ThreadTi
 import {
   generatedThreadTitle,
   investigationUnsupported,
+  remoteRequestEvaluationUnsupported,
   timeoutResponse,
   TranscriptionPostProcessingOutput,
 } from "@t3tools/provider-core/server/textGenerationOperations";

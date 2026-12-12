@@ -16,7 +16,6 @@ import {
   type TaskFolderError,
   type Project as ProjectRecord,
   type RunId,
-  type ServerProvider,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import type { Tool } from "effect/ai";
@@ -28,7 +27,7 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
-import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
+import * as CommandReceipts from "../../../orchestration-v2/CommandReceiptStore.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
@@ -60,10 +59,19 @@ import {
   resolveRuntimeMode,
 } from "../../delegatedTaskModes.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
-import { firstLineTitle } from "../../firstLineTitle.ts";
+import { withWorkspaceModels } from "../../OrchestratorMcpService.ts";
+import { withAccountLaunchBinding } from "../../../jones/accountRouting/accountBinding.ts";
+import {
+  existingAccountRoutingWorkspaceRequired,
+  concreteLaunchSelection,
+  launchRoutingIntent,
+  localAccountRoutingRequired,
+} from "../../../jones/mcp/accountRouting.ts";
+import {
+  resolveAutoLaunchModel,
+  validateLaunchModel,
+} from "../../../jones/mcp/launchModelSelection.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
-import * as SpawnGroup from "../../spawnGroup.ts";
 import {
   loadCaller,
   newCommandId,
@@ -71,7 +79,6 @@ import {
   resolveProjectId,
   unavailable,
 } from "../../threadAccess.ts";
-import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
 
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
@@ -252,6 +259,70 @@ const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
   Effect.orElseSucceed(() => (project: ProjectRecord) => project),
 );
 
+/**
+ * The id a linked keyed launch derives from the caller's namespace and key:
+ * upstream's `launchCommandId`, so the id stays within what thread-id
+ * consumers accept.
+ */
+export const linkedLaunchCommandId = launchCommandId;
+
+/**
+ * The id earlier builds derived for a linked keyed launch. It carries
+ * percent-encoded separators and, for a client or forwarded key, runs to
+ * about 127 characters, so it is never issued for a new launch; it is only
+ * recognised on retry.
+ */
+export const legacyLinkedLaunchCommandId = (namespace: string, key: string) =>
+  CommandId.make(`mcp:launch:${encodeURIComponent(namespace)}:${encodeURIComponent(key)}`);
+
+/**
+ * Resolves the command id of a linked keyed launch. A retry of a launch that
+ * an earlier build accepted under the legacy id keeps that id, so the launch
+ * service replays it instead of creating a second thread. Every other key
+ * uses the hashed id.
+ */
+const linkedKeyedLaunchCommandId = Effect.fn("mcp.linkedKeyedLaunchCommandId")(function* (
+  namespace: string,
+  key: string,
+) {
+  const legacy = legacyLinkedLaunchCommandId(namespace, key);
+  const receipts = yield* CommandReceipts.CommandReceiptStoreV2;
+  // A failed read stops the launch: guessing could create a duplicate thread.
+  const previous = yield* receipts.getByCommandId(legacy).pipe(Effect.mapError(unavailable));
+  if (Option.isNone(previous)) return yield* linkedLaunchCommandId(namespace, key);
+  if (previous.value.status === "accepted") return legacy;
+  // Preserve the earlier refusal unless the same key already has a newer accepted identity.
+  const current = yield* linkedLaunchCommandId(namespace, key);
+  const receipt = yield* receipts.getByCommandId(current).pipe(Effect.mapError(unavailable));
+  return Option.isSome(receipt) && receipt.value.status === "accepted" ? current : legacy;
+});
+
+const linkedWorkflowRun = (
+  input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>,
+  scope: McpInvocationContext.McpInvocationScope,
+  linkOrigin: McpToolAccess.StartedModes["linkOrigin"],
+) => {
+  const client = scope.client;
+  const origin = client?.remoteOrigin;
+  const workflowRun = input.workflowRun;
+  // This is an assertion from the authenticated peer. The origin header binds it to the
+  // session, and ordinary forwarding rewrites request keys instead of passing workflow keys.
+  return workflowRun !== undefined &&
+    scope.thread === undefined &&
+    client?.linked === true &&
+    linkOrigin?.sessionId === client.sessionId &&
+    origin?.linkSessionId === client.sessionId &&
+    origin.environmentId === workflowRun.environmentId &&
+    origin.environmentId !== scope.environmentId &&
+    origin.thread === undefined &&
+    client.senderThread === undefined &&
+    input.delegatedFrom === undefined &&
+    input.clientRequestId !== undefined &&
+    /^workflow:[a-f0-9]{64}$/u.test(input.clientRequestId)
+    ? workflowRun
+    : undefined;
+};
+
 const NOTICE_WAIT_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -339,390 +410,432 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
   (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
 );
 
-const launchesThread = McpToolAccess.startsThreads(
-  (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,
-  (input, { runtimeMode, interactionMode, linkOrigin }) =>
-    Effect.gen(function* () {
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      const context = yield* readCaller();
-      const { caller } = context;
-      // A retry with the same key replays the first launch: the ids derive
-      // from the caller and the key, and the launch service replays a
-      // command it already accepted.
-      const commandId =
-        input.clientRequestId === undefined
-          ? yield* newCommandId()
-          : yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
-      const threadId = ThreadId.make(commandId);
-      const messageId = MessageId.make(commandId);
-      const attachments = input.attachments ?? [];
-      if (input.generateTitle === true && !input.message?.trim() && attachments.length === 0)
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "Title generation requires a message or attachments. No thread was created.",
+export const launchThread = Effect.fn("mcp.launchThread")(function* (
+  input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>,
+  gate: McpToolAccess.ThreadStartGate,
+) {
+  const keyedCaller = input.clientRequestId === undefined ? undefined : yield* readCaller();
+  const modes = yield* gate.start;
+  const explicitAuto =
+    input.accountRouting !== undefined ||
+    (input.modelSelection !== undefined && "family" in input.modelSelection);
+  if (explicitAuto) {
+    if (modes.linkOrigin !== undefined) return yield* localAccountRoutingRequired();
+    if (input.delegatedFrom !== undefined || input.workflowRun !== undefined)
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message: "A linked delegation or workflow launch requires a concrete modelSelection.",
+      });
+    if (input.modelSelection === undefined)
+      return yield* new OrchestratorMcpFailure({
+        code: "invalid_request",
+        message:
+          "Auto account routing requires an explicit modelSelection with a family or provider and model.",
+      });
+    if (input.scratch === true || input.workspaceStrategy?.type === "auto")
+      return yield* existingAccountRoutingWorkspaceRequired();
+  }
+  // Jones replay owns local keyed launches; linked keyed launches use upstream's hashed id
+  // below and keep their origin.
+  if (
+    keyedCaller !== undefined &&
+    input.clientRequestId !== undefined &&
+    modes.linkOrigin === undefined
+  ) {
+    return yield* ClientLaunch.launch(
+      { ...input, clientRequestId: input.clientRequestId },
+      keyedCaller,
+      modes,
+      gate,
+      input.delegatedFrom !== undefined,
+    );
+  }
+  const { runtimeMode, interactionMode, linkOrigin } = modes;
+
+  const scope = yield* McpInvocationContext.McpInvocationContext;
+  const context = yield* readCaller();
+  const { caller } = context;
+  const workflowRun = linkedWorkflowRun(input, scope, linkOrigin);
+  // A retry with the same key replays the first launch: the ids derive
+  // from the caller and the key, and the launch service replays a
+  // command it already accepted.
+  const commandId =
+    input.clientRequestId === undefined
+      ? yield* newCommandId()
+      : yield* linkedKeyedLaunchCommandId(scope.requestNamespace, input.clientRequestId);
+  const threadId = ThreadId.make(commandId);
+  const messageId = MessageId.make(commandId);
+  const attachments = input.attachments ?? [];
+  const hasMessage = Boolean(input.message?.trim()) || attachments.length > 0;
+  if (input.generateTitle === true && !hasMessage)
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "Title generation requires a message or attachments. No thread was created.",
+    });
+  const schemaProblem =
+    input.outputSchema === undefined
+      ? null
+      : outputRequestProblem(input.outputSchema, {
+          text: input.message ?? "",
+          attachments: input.attachments,
         });
-      const schemaProblem =
-        input.outputSchema === undefined
-          ? null
-          : outputRequestProblem(input.outputSchema, {
-              text: input.message ?? "",
-              attachments: input.attachments,
-            });
-      if (schemaProblem !== null || (input.outputSchema !== undefined && !input.message?.trim()))
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: schemaProblem ?? "outputSchema needs a message that asks for the result.",
-        });
-      if (attachments.some((attachment) => !Claims.attachmentIsPendingUpload(attachment)))
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "A new thread accepts only pending attachment uploads.",
-        });
-      if (
-        input.scratch === true &&
-        (input.projectId !== undefined || input.workspaceStrategy !== undefined)
-      )
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message:
-            "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
-        });
-      const projectId =
-        input.scratch === true
-          ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
-              Effect.flatMap((folders) => folders.ensureScratchProject),
-              Effect.mapError(
-                (error) =>
-                  new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: error.message,
-                  }),
-              ),
-            )).projectId
-          : yield* resolveProjectId(context, input.projectId);
-      // A retry of an accepted launch replays it: it keeps the model it started
-      // with and skips the checks only a new launch needs, which the project
-      // may no longer pass, such as a base branch deleted since.
-      const launched =
-        input.clientRequestId === undefined
-          ? null
-          : yield* context.threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
-      const launchedModel =
-        launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
-      const replaying = launchedModel !== undefined;
-      if (launched !== null && replaying && launched.projectId !== projectId)
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message: "A launch retry must use the original project.",
-        });
-      const project =
-        replaying && input.workspaceStrategy?.type !== "existing_worktree"
-          ? undefined
-          : yield* Project.ProjectService.pipe(
-              Effect.flatMap((projects) => projects.getById(projectId)),
-              Effect.mapError(unavailable),
-              Effect.flatMap(
-                Option.match({
-                  onNone: () =>
-                    Effect.fail(
-                      new OrchestratorMcpFailure({
-                        code: "invalid_request",
-                        message: "The project was not found.",
-                      }),
-                    ),
-                  onSome: Effect.succeed,
-                }),
-              ),
-            );
-      const workspaceStrategy =
-        project !== undefined && input.workspaceStrategy?.type === "existing_worktree"
-          ? {
-              ...input.workspaceStrategy,
-              worktreePath: yield* projectWorktreePath(
-                project.workspaceRoot,
-                input.workspaceStrategy.worktreePath,
-              ),
-            }
-          : input.workspaceStrategy;
-      let validatedModelSelection = input.modelSelection;
-      if (!replaying && input.modelSelection !== undefined) {
-        const requestedSelection = input.modelSelection;
-        const { instanceId, model } = requestedSelection;
-        const registry = yield* ProviderRegistry.ProviderRegistry;
-        // The thread runs in this folder, whose own provider config can add models.
-        const cwd =
-          workspaceStrategy?.type === "existing_worktree"
-            ? workspaceStrategy.worktreePath
-            : project?.workspaceRoot;
-        const validateSelection = Effect.fn("mcp.validateLaunchModelSelection")(function* (
-          providers: ReadonlyArray<ServerProvider>,
-        ): Effect.fn.Return<ModelSelection, OrchestratorMcpFailure> {
-          const provider = OrchestrationMcp.withWorkspaceModels(providers, cwd).find(
-            (candidate) => candidate.instanceId === instanceId,
-          );
-          // Checked with the same provider snapshot that validates the options below.
-          yield* refuseAgentModePick({
-            callerRuntimeMode: context.limits.runtimeMode,
-            picked: requestedSelection.options,
-            descriptors: providerOptionDescriptors(provider),
-            held:
-              caller?.modelSelection.instanceId === instanceId
-                ? caller.modelSelection.options
-                : undefined,
-          });
-          if (provider === undefined) return requestedSelection;
-          const optionCatalogModel = OrchestrationMcp.modelCatalogSwitchedByOptions(
-            provider,
-            model,
-            requestedSelection.options,
-          );
-          if (optionCatalogModel === undefined) {
-            yield* OrchestrationMcp.requireAdvertisedModel(provider, model);
-          }
-          const options = yield* OrchestrationMcp.validateModelOptions(
-            provider,
-            model,
-            requestedSelection.options,
-            optionCatalogModel,
-          );
-          return options === undefined || options === requestedSelection.options
-            ? requestedSelection
-            : { ...requestedSelection, options };
-        });
-        const checked = validateSelection(yield* registry.getProviders);
-        validatedModelSelection = yield* cwd === undefined
-          ? checked
-          : checked.pipe(
-              Effect.catchIf(
-                (error) => error.code === "model_unavailable",
-                () =>
-                  Project.ProjectService.pipe(
-                    Effect.flatMap((projects) => projects.workspaceScanDirectory(cwd)),
-                    Effect.flatMap((scanCwd) =>
-                      registry.refreshWorkspaceSnapshot({ instanceId, cwd, scanCwd }),
-                    ),
-                    Effect.flatMap(validateSelection),
-                  ),
-              ),
-            );
-      }
-      const projectSettings =
-        replaying || project === undefined
-          ? undefined
-          : yield* ServerSettings.ServerSettingsService.pipe(
-              Effect.flatMap((settings) => settings.getSettings),
-              Effect.mapError(unavailable),
-              Effect.map(
-                (settings) => resolveProjectSettings(settings, projectId, project).settings,
-              ),
-            );
-      // An outside caller that names no workspace follows the new-threads-in-a-worktree
-      // default, as the composer does.
-      const requestedStrategy =
-        workspaceStrategy === undefined &&
-        caller === undefined &&
-        project !== undefined &&
-        projectSettings !== undefined &&
-        (projectSettings.defaultThreadEnvMode ??
-          (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree"
-          ? yield* defaultWorktreeStrategy(project.workspaceRoot)
-          : workspaceStrategy;
-      // An omitted startFromOrigin follows the new-worktree setting, as the composer and
-      // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
-      const strategy =
-        projectSettings !== undefined &&
-        requestedStrategy?.type === "worktree" &&
-        requestedStrategy.startFromOrigin === undefined
-          ? {
-              ...requestedStrategy,
-              startFromOrigin: projectSettings.newWorktreesStartFromOrigin,
-            }
-          : requestedStrategy;
-      // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
-      if (!replaying && strategy?.type === "worktree")
-        yield* ThreadLaunch.ThreadLaunchService.pipe(
-          Effect.flatMap((launches) =>
-            launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
-          ),
+  if (schemaProblem !== null || (input.outputSchema !== undefined && !input.message?.trim()))
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: schemaProblem ?? "outputSchema needs a message that asks for the result.",
+    });
+  if (attachments.some((attachment) => !Claims.attachmentIsPendingUpload(attachment)))
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "A new thread accepts only pending attachment uploads.",
+    });
+  if (
+    input.scratch === true &&
+    (input.projectId !== undefined || input.workspaceStrategy !== undefined)
+  )
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message:
+        "scratch:true picks its own project and folder; omit projectId and workspaceStrategy.",
+    });
+  const projectId =
+    input.scratch === true
+      ? (yield* ManagedProjectFolders.ManagedProjectFolders.pipe(
+          Effect.flatMap((folders) => folders.ensureScratchProject),
           Effect.mapError(
             (error) =>
               new OrchestratorMcpFailure({
-                code: "invalid_request",
-                message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
+                code: "orchestration_error",
+                message: error.message,
               }),
           ),
+        )).projectId
+      : yield* resolveProjectId(context, input.projectId);
+  // A retry of an accepted launch replays it: it keeps the model it started
+  // with and skips the checks only a new launch needs, which the project
+  // may no longer pass, such as a base branch deleted since.
+  const launched =
+    input.clientRequestId === undefined
+      ? null
+      : yield* context.threads.getThreadShell(threadId).pipe(Effect.mapError(unavailable));
+  const launchedModel =
+    launched === null || launched.deletedAt !== null ? undefined : launched.modelSelection;
+  const replaying = launchedModel !== undefined;
+  if (launched !== null && replaying && launched.projectId !== projectId)
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message: "A launch retry must use the original project.",
+    });
+  const project =
+    replaying && input.workspaceStrategy?.type !== "existing_worktree"
+      ? undefined
+      : yield* Project.ProjectService.pipe(
+          Effect.flatMap((projects) => projects.getById(projectId)),
+          Effect.mapError(unavailable),
+          Effect.flatMap(
+            Option.match({
+              onNone: () =>
+                Effect.fail(
+                  new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: "The project was not found.",
+                  }),
+                ),
+              onSome: Effect.succeed,
+            }),
+          ),
         );
-      // A caller outside a thread has nothing to inherit, so it starts with the
-      // project's effective defaults, as the composer does. Its mode stays
-      // within the ceiling it was approved with.
-      const projectDefaults = caller === undefined ? projectSettings : undefined;
-      const modelSelection =
-        launchedModel ??
-        validatedModelSelection ??
-        caller?.modelSelection ??
-        (projectDefaults
-          ? resolveNewThreadModelSelection({
-              defaultSelection: projectDefaults.defaultModelSelection,
-              fallbackSelection: projectDefaults.fallbackModelSelection,
-              providers: yield* ProviderRegistry.ProviderRegistry.pipe(
-                Effect.flatMap((registry) => registry.getProviders),
-              ),
-              settings: projectDefaults,
-              projectId,
-              now: DateTime.toEpochMillis(yield* DateTime.now),
-            }).selection
-          : null) ??
-        undefined;
-      if (modelSelection === undefined)
-        return yield* new OrchestratorMcpFailure({
-          code: "invalid_request",
-          message:
-            "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
-        });
-      let startedRuntimeMode =
-        projectDefaults !== undefined && input.runtimeMode === undefined
-          ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
-              Effect.orElseSucceed(() => runtimeMode),
-            )
-          : runtimeMode;
-      if (!replaying) {
-        const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
-        startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
-          modelSelection,
-          supportedRuntimeModes: providers.find(
-            (provider) => provider.instanceId === modelSelection.instanceId,
-          )?.supportedRuntimeModes,
+  const workspaceStrategy =
+    project !== undefined && input.workspaceStrategy?.type === "existing_worktree"
+      ? {
+          ...input.workspaceStrategy,
+          worktreePath: yield* projectWorktreePath(
+            project.workspaceRoot,
+            input.workspaceStrategy.worktreePath,
+          ).pipe(
+            Effect.mapError((error) =>
+              replaying && error.code === "invalid_request"
+                ? new OrchestratorMcpFailure({
+                    code: "request_conflict",
+                    message: "A launch retry must use the original worktree.",
+                  })
+                : error,
+            ),
+          ),
+        }
+      : input.workspaceStrategy;
+  if (
+    replaying &&
+    workspaceStrategy?.type === "existing_worktree" &&
+    launched?.worktreePath !== workspaceStrategy.worktreePath
+  )
+    return yield* new OrchestratorMcpFailure({
+      code: "request_conflict",
+      message: "A launch retry must use the original worktree.",
+    });
+  const cwd =
+    workspaceStrategy?.type === "existing_worktree"
+      ? workspaceStrategy.worktreePath
+      : project?.workspaceRoot;
+  const routing = replaying
+    ? undefined
+    : yield* launchRoutingIntent(
+        input.modelSelection,
+        explicitAuto,
+        linkOrigin === undefined && input.scratch !== true,
+      );
+  const pinnedSelection = concreteLaunchSelection(input.modelSelection);
+  const validatedModelSelection =
+    !replaying && routing === undefined && pinnedSelection !== undefined
+      ? yield* validateLaunchModel(context, pinnedSelection, cwd)
+      : pinnedSelection;
+  const projectSettings =
+    replaying || project === undefined
+      ? undefined
+      : yield* ServerSettings.ServerSettingsService.pipe(
+          Effect.flatMap((settings) => settings.getSettings),
+          Effect.mapError(unavailable),
+          Effect.map((settings) => resolveProjectSettings(settings, projectId, project).settings),
+        );
+  // An outside caller that names no workspace follows the new-threads-in-a-worktree
+  // default, as the composer does.
+  const wantsDefaultWorktree =
+    workspaceStrategy === undefined &&
+    caller === undefined &&
+    project !== undefined &&
+    projectSettings !== undefined &&
+    (projectSettings.defaultThreadEnvMode ??
+      (yield* projectFileThreadEnvMode(project.workspaceRoot))) === "worktree";
+  const requestedStrategy =
+    wantsDefaultWorktree && project !== undefined && projectSettings !== undefined
+      ? yield* defaultWorktreeStrategy(
+          project.workspaceRoot,
+          projectSettings.newWorktreesStartFromOrigin,
+        )
+      : workspaceStrategy;
+  // An omitted startFromOrigin follows the new-worktree setting, as the composer and
+  // t3_worktree_handoff do. Otherwise a stale local branch silently becomes the base.
+  const strategy =
+    projectSettings !== undefined &&
+    requestedStrategy?.type === "worktree" &&
+    requestedStrategy.baseRef === undefined &&
+    requestedStrategy.startFromOrigin === undefined
+      ? {
+          ...requestedStrategy,
+          startFromOrigin: projectSettings.newWorktreesStartFromOrigin,
+        }
+      : requestedStrategy;
+  // Reject unresolved base refs and blocked branch names before accepting a launch; worktree provisioning happens later.
+  if (!replaying && strategy?.type === "worktree")
+    yield* ThreadLaunch.ThreadLaunchService.pipe(
+      Effect.flatMap((launches) =>
+        launches.checkWorktreeBase({ projectId, workspaceStrategy: strategy }),
+      ),
+      Effect.mapError(
+        (error) =>
+          new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: `${error.message} No thread was created. ${worktreeCheckHint(error, strategy)}`,
+          }),
+      ),
+    );
+  // A caller outside a thread has nothing to inherit, so it starts with the
+  // project's effective defaults, as the composer does. Its mode stays
+  // within the ceiling it was approved with.
+  const projectDefaults = caller === undefined ? projectSettings : undefined;
+  let startedRuntimeMode =
+    projectDefaults !== undefined &&
+    input.runtimeMode === undefined &&
+    !inheritsLinkedDelegationModes({
+      delegatedFrom: input.delegatedFrom,
+      linkOrigin,
+      narrowedTo: scope.client?.narrowedTo,
+    })
+      ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
+          Effect.orElseSucceed(() => runtimeMode),
+        )
+      : runtimeMode;
+  let routedSelection;
+  if (routing !== undefined) {
+    if (project === undefined || cwd === undefined) return yield* unavailable();
+    routedSelection = yield* resolveAutoLaunchModel({
+      caller: context,
+      projectId,
+      ...routing,
+      runtimeMode: startedRuntimeMode,
+      interactionMode,
+      cwd,
+      expectedWorkspace: {
+        projectRoot: project.workspaceRoot,
+        worktreePath: strategy?.type === "existing_worktree" ? strategy.worktreePath : null,
+      },
+    });
+  }
+  const modelSelection =
+    routedSelection?.modelSelection ??
+    launchedModel ??
+    validatedModelSelection ??
+    caller?.modelSelection ??
+    (projectDefaults
+      ? resolveNewThreadModelSelection({
+          defaultSelection: projectDefaults.defaultModelSelection,
+          fallbackSelection: projectDefaults.fallbackModelSelection,
+          providers: yield* ProviderRegistry.ProviderRegistry.pipe(
+            Effect.flatMap((registry) => registry.getProviders),
+          ),
+          settings: projectDefaults,
+          projectId,
+          now: DateTime.toEpochMillis(yield* DateTime.now),
+        }).selection
+      : null) ??
+    undefined;
+  if (modelSelection === undefined)
+    return yield* new OrchestratorMcpFailure({
+      code: "invalid_request",
+      message:
+        "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
+    });
+  if (!replaying && routing === undefined) {
+    const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
+    startedRuntimeMode = yield* resolveRuntimeMode(startedRuntimeMode, input.runtimeMode, {
+      modelSelection,
+      supportedRuntimeModes: providers.find(
+        (provider) => provider.instanceId === modelSelection.instanceId,
+      )?.supportedRuntimeModes,
+    });
+  }
+  const originLink = yield* claimForCaller(
+    context,
+    threadId,
+    commandId,
+    input.delegatedFrom !== undefined,
+  );
+  const result = yield* withAccountLaunchBinding(
+    ThreadMessageIntake.launchThread({
+      commandId,
+      threadId,
+      projectId,
+      title: input.title,
+      ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
+      ...(input.generateTitle === true ? {} : { titleRenamed: true }),
+      modelSelection,
+      runtimeMode: startedRuntimeMode,
+      interactionMode,
+      ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
+      workspaceStrategy:
+        strategy?.type === "existing_worktree" && routedSelection?.workspace.worktreePath != null
+          ? { ...strategy, worktreePath: routedSelection.workspace.worktreePath }
+          : (strategy ?? { type: "root" }),
+      ...(!hasMessage
+        ? {}
+        : {
+            initialMessage: {
+              messageId,
+              ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+              text: input.message ?? "",
+              attachments,
+              ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+            },
+          }),
+      createdBy: "agent",
+      creationSource: "mcp",
+      ...(linkOrigin === undefined ? {} : { linkOrigin }),
+      // Kept only alongside linkOrigin: thread.create drops it otherwise.
+      ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
+      ...(workflowRun === undefined ? {} : { workflowRun }),
+    }),
+    commandId,
+    routedSelection?.binding,
+    routedSelection?.workspace,
+  ).pipe(
+    Effect.mapError((error) => {
+      if (error._tag === "AttachmentClaimError") {
+        return new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: error.message,
         });
       }
-      const result = yield* ThreadMessageIntake.launchThread({
-        commandId,
-        threadId,
-        projectId,
-        title: firstLineTitle(input.title) ?? input.title,
-        ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
-        ...(input.generateTitle === true ? {} : { titleRenamed: true }),
-        modelSelection,
-        runtimeMode: startedRuntimeMode,
-        interactionMode,
-        // A worker gets its caller's tools as they are now; later changes stay with the caller.
-        ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
-        workspaceStrategy: strategy ?? { type: "root" },
-        // A blank message is no message: clients that fill every optional field send "".
-        ...(!input.message?.trim() && attachments.length === 0
-          ? {}
-          : {
-              initialMessage: {
-                messageId,
-                ...(caller === undefined ? {} : { senderThreadId: caller.id }),
-                text: input.message ?? "",
-                attachments,
-                ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-              },
-            }),
-        createdBy: "agent",
-        creationSource: "mcp",
-        ...(linkOrigin === undefined ? {} : { linkOrigin }),
-        // Kept only alongside linkOrigin: thread.create drops it otherwise.
-        ...(input.delegatedFrom === undefined ? {} : { delegatedFrom: input.delegatedFrom }),
-        // A link's word for it, like `delegatedFrom`: nothing else may name a run.
-        ...(linkOrigin === undefined || input.workflowRun === undefined
-          ? {}
-          : { workflowRun: input.workflowRun }),
-      }).pipe(
-        Effect.mapError((error) => {
-          if (error._tag === "AttachmentClaimError") {
-            return new OrchestratorMcpFailure({
-              code: "orchestration_error",
-              message: error.message,
-            });
-          }
-          if (error._tag === "ThreadManagementProviderInstanceDisabledError") {
-            return new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: error.message,
-            });
-          }
-          // The administrator's ceiling refuses the mode; say so rather than "unavailable".
-          if (error._tag === "ThreadLaunchError" && isAboveCeilingError(error.cause)) {
-            return new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: error.cause.message,
-            });
-          }
-          return unavailable();
-        }),
-      );
-      const thread = result.projection.thread;
-      const run = result.projection.runs.find((run) => run.userMessageId === messageId);
-      // A retry leaves the thread's group to the user. One that raced the first call only
-      // shows as resumed.
-      if (caller !== undefined && !replaying && !result.resumed)
-        yield* SpawnGroup.groupSpawnedThread(scope, context.threads, caller.id, (group) =>
-          SpawnGroup.joinSpawnGroup(context.threads, thread.id, group),
-        );
-      const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
-      if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
-        yield* notifyWhenLaunchEnds({
-          callerId: caller.id,
-          threadId: thread.id,
-          projectId: thread.projectId,
-          runId: run.id,
-          link,
+      if (error._tag === "ThreadManagementProviderInstanceDisabledError") {
+        return new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: error.message,
         });
-      return {
-        threadId: thread.id,
-        link,
-        projectId: thread.projectId,
-        modelSelection: thread.modelSelection,
-        runId: run?.id ?? null,
-        status: run?.status ?? null,
-      };
+      }
+      if (error._tag === "ThreadLaunchError" && error.conversationFailure !== undefined) {
+        return new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: error.message,
+        });
+      }
+      // The administrator's ceiling refuses the mode; say so rather than "unavailable".
+      if (error._tag === "ThreadLaunchError" && isAboveCeilingError(error.cause)) {
+        return new OrchestratorMcpFailure({
+          code: "invalid_request",
+          message: error.cause.message,
+        });
+      }
+      return unavailable();
     }),
-  // The launched thread carries the caller's link, if it has one.
-  "stamped",
-);
+  );
+  const thread = result.projection.thread;
+  const run = result.projection.runs.find((run) => run.userMessageId === messageId);
+  const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
+  if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
+    yield* notifyWhenLaunchEnds({
+      callerId: caller.id,
+      threadId: thread.id,
+      projectId: thread.projectId,
+      runId: run.id,
+      link,
+    });
+  return {
+    ...(originLink === undefined ? {} : { originLink }),
+    threadId: thread.id,
+    link,
+    projectId: thread.projectId,
+    modelSelection: thread.modelSelection,
+    runId: run?.id ?? null,
+    status: run?.status ?? null,
+  };
+});
 
-export const layer = McpToolAccess.toLayer(ProjectToolkit, {
-  t3_thread_launch: McpToolAccess.afterForwarding(
-    launchesThread,
-    (input, environmentId, launched) =>
-      Effect.gen(function* () {
-        const { scope, threads, caller } = yield* loadCaller();
-        const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
-        if (input.notifyOnCompletion === true && caller !== undefined && launched.runId !== null)
-          yield* notifyWhenLaunchEnds(
-            {
-              callerId: caller.id,
-              threadId: launched.threadId,
-              projectId: launched.projectId,
-              runId: launched.runId,
-              link: launched.link,
-            },
-            environmentId,
-          );
-        // A task or a workflow step there belongs to its run here, not to a group.
-        if (
-          caller === undefined ||
-          Option.isNone(forwarding) ||
-          input.delegatedFrom !== undefined ||
-          input.workflowRun !== undefined
-        )
-          return launched;
-        // The machine there refuses while its Thread groups is off, and an older one has no such tool.
-        yield* SpawnGroup.groupSpawnedThread(
-          scope,
-          threads,
-          caller.id,
-          (group) =>
-            forwarding.value.call(scope, ThreadToolkit.tools.t3_thread_group, environmentId, {
-              threadId: launched.threadId,
-              action: "group",
-              group,
-            }),
-          `${environmentId}:${launched.threadId}`,
-        );
-        return launched;
-      }).pipe(Effect.orElseSucceed(() => launched)),
+const handlers = (
+  launchLanes: KeyedLock.KeyedLock<CommandId>,
+): McpToolAccess.Handlers<typeof ProjectToolkit.tools> => ({
+  t3_thread_launch: McpToolAccess.startsOrContinuesThreads(
+    (input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>) => input,
+    (input, gate) =>
+      input.clientRequestId === undefined
+        ? launchThread(input, gate)
+        : Effect.gen(function* () {
+            const scope = yield* McpInvocationContext.McpInvocationContext;
+            const { commandId } = clientLaunchIds(
+              callerKeyNamespace(scope),
+              input.clientRequestId!,
+            );
+            // Replay the winner of a concurrent admission before looking at mutable usage.
+            return yield* launchLanes.withLock(commandId, launchThread(input, gate));
+          }),
+    // The launched thread carries the caller's link, if it has one.
+    "stamped",
+    (input) =>
+      input.accountRouting === undefined &&
+      (input.modelSelection === undefined || "instanceId" in input.modelSelection)
+        ? Effect.void
+        : Effect.fail(localAccountRoutingRequired()),
+  ),
+  // Jones hook: capability checks precede every launch-state read or fence write.
+  t3_thread_launch_lookup: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const caller = yield* readCaller();
+      return yield* ClientLaunch.lookupForCaller(caller, input.clientRequestId);
+    }),
+  ),
+  t3_thread_launch_fence: McpToolAccess.writesWithCapability((input) =>
+    Effect.gen(function* () {
+      const caller = yield* readCaller();
+      return yield* ClientLaunch.fenceForCaller(caller, input.clientRequestId);
+    }),
   ),
   t3_thread_import: McpToolAccess.startsThreads(
     (input) => input,

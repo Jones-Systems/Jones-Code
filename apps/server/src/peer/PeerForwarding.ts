@@ -87,11 +87,14 @@ export class PeerForwarding extends Context.Service<
   }
 >()("t3/peer/PeerForwarding") {}
 
-/** What an agent hears when it names another machine while a managed policy turns links off. */
+/**
+ * What an agent hears when it names another machine while links are off here: the Jones
+ * Linked environments setting is off, or a managed policy turns links off.
+ */
 export const linkedEnvironmentsOff = new OrchestratorMcpFailure({
   code: "capability_denied",
   message:
-    "Linked environments is turned off on this machine by its organization's policy, so no tool can act on another machine. Leave out environmentId to work here.",
+    "Linked environments is off on this machine, so no tool can act on another machine. Leave out environmentId to work here; the user can turn it on in Settings → Labs unless an organization policy turns it off.",
 });
 
 /** The linked environment a call names, or nothing when it names this one. */
@@ -235,10 +238,12 @@ const make = Effect.gen(function* () {
     }
   });
 
-  // While a policy turns links off, agents start nothing over them. Tasks already running there
-  // keep following through readThread, waitForThread and interruptThread, so they still finish.
-  const requireEnabled =
-    links.disabled === undefined ? Effect.void : Effect.fail(linkedEnvironmentsOff);
+  // While links are off here (the Jones setting, or a policy), agents start nothing over them.
+  // Tasks already running there keep following through readThread, waitForThread and
+  // interruptThread, so they still finish.
+  const requireEnabled = links.enabled.pipe(
+    Effect.flatMap((enabled) => (enabled ? Effect.void : Effect.fail(linkedEnvironmentsOff))),
+  );
 
   // Older peers page some cursorless reads forward; ask for the newest page, as a read here gets.
   const newestPage = (toolName: string, params: unknown) => {

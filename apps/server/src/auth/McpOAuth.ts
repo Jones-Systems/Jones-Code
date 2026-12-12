@@ -270,6 +270,9 @@ export const redirectForError = (error: McpOAuthRedirectError, issuer: string) =
     iss: issuer,
   });
 
+const LINKS_OFF_THERE =
+  'Linked environments is off on that machine. Turn it on in its Settings → Labs, or without a desktop, set "linkedEnvironmentsEnabled": true in userdata/settings.json in its T3 home (~/.t3 by default).';
+
 const make = Effect.gen(function* () {
   const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -277,6 +280,16 @@ const make = Effect.gen(function* () {
   const digester = yield* Digest.Digest;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
+  // Jones keeps the Linked environments setting gate alongside upstream's managed-policy limit:
+  // a peer link signs in only while the setting is on and no policy turns links off.
+  const linksEnabled = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.linkedEnvironmentsEnabled),
+    Effect.orElseSucceed(() => false),
+  );
+  const linksOffReason: Effect.Effect<string | undefined> =
+    linksDisabled !== undefined
+      ? Effect.succeed(linksDisabled)
+      : linksEnabled.pipe(Effect.map((enabled) => (enabled ? undefined : LINKS_OFF_THERE)));
   const signer = yield* PayloadSigner.fromSecret(
     yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32).pipe(Effect.orDie),
   );
@@ -355,10 +368,11 @@ const make = Effect.gen(function* () {
       }
       // RFC 7591 allows ignoring unsupported registration options; all clients use public PKCE.
       const peerLink = metadata.software_id === MCP_PEER_LINK_SOFTWARE_ID;
-      if (peerLink && linksDisabled !== undefined) {
+      const linksOff = peerLink ? yield* linksOffReason : undefined;
+      if (linksOff !== undefined) {
         return yield* new AuthMcpRegistrationError({
           error: "invalid_client_metadata",
-          error_description: linksDisabled,
+          error_description: linksOff,
         });
       }
       const clientId = yield* signClientId(name, redirectUris, peerLink);
@@ -389,8 +403,9 @@ const make = Effect.gen(function* () {
         description: "This sign-in link names an unknown app. Start the sign-in again from it.",
       });
     }
-    if (client.peerLink && linksDisabled !== undefined) {
-      return yield* new McpOAuthPageError({ description: linksDisabled });
+    const linksOff = client.peerLink ? yield* linksOffReason : undefined;
+    if (linksOff !== undefined) {
+      return yield* new McpOAuthPageError({ description: linksOff });
     }
     const redirectUri = request.redirect_uri;
     if (
@@ -477,8 +492,9 @@ const make = Effect.gen(function* () {
   });
 
   const approve: McpOAuth["Service"]["approve"] = Effect.fn("McpOAuth.approve")(function* (input) {
-    if (input.authorization.client.peerLink && linksDisabled !== undefined) {
-      return yield* new McpOAuthPageError({ description: linksDisabled });
+    const linksOff = input.authorization.client.peerLink ? yield* linksOffReason : undefined;
+    if (linksOff !== undefined) {
+      return yield* new McpOAuthPageError({ description: linksOff });
     }
     const { decision } = input;
     // Read before the approver is checked: "revoke all others" then ends this sign-in whether
@@ -575,7 +591,7 @@ const make = Effect.gen(function* () {
         pending.resource !== urls.resource ||
         !sameResource(urls, token.resource) ||
         !(yield* pkceVerifies(verifier, pending.codeChallenge)) ||
-        (pending.peerLink && linksDisabled !== undefined)
+        (pending.peerLink && (yield* linksOffReason) !== undefined)
       ) {
         return yield* fail("invalid_grant", "The authorization code is invalid or expired.");
       }

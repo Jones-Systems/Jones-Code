@@ -307,6 +307,8 @@ const makeLaptop = (
   taskFolder?: TaskFolder,
   // Runs after each settle reads a thread's turns, before it acts on them.
   afterSettleReadsTurns?: Effect.Effect<void>,
+  // Jones: holds the startup recovery scan before it reads the shell snapshot.
+  pauseStartupScan?: Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
     const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
@@ -372,6 +374,15 @@ const makeLaptop = (
               });
             }),
           ).pipe(Layer.provide(HandoffGit.layer));
+    const projectionStore = Context.get(core, ProjectionStore.ProjectionStoreV2);
+    const handoffProjections: typeof projectionStore =
+      pauseStartupScan === undefined
+        ? projectionStore
+        : {
+            ...projectionStore,
+            getShellSnapshot: (options) =>
+              pauseStartupScan.pipe(Effect.andThen(projectionStore.getShellSnapshot(options))),
+          };
     const threadsHere =
       afterSettleReadsTurns === undefined
         ? Layer.empty
@@ -1530,6 +1541,103 @@ it.live(
         expect((yield* Ref.get(turns)).at(-1)?.text).toContain("SELF_HANDOFF_CONTINUE");
       }),
     ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a restart does not settle turns that ended before it", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { laptopRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const releases = yield* Queue.unbounded<void>();
+      const a = yield* makeLaptop(laptopRepo, turns, Queue.take(releases));
+      // History from before the restart: one finished turn, no move.
+      yield* Queue.offer(releases, undefined);
+      yield* seedThread(a, laptopRepo);
+      // A finished turn writes two terminal run updates; both belong to the history.
+      yield* a.orchestrator.streamStoredEvents.pipe(
+        Stream.filter(
+          (stored) =>
+            stored.event.type === "run.updated" && stored.event.payload.status === "completed",
+        ),
+        Stream.take(2),
+        Stream.runDrain,
+        Effect.orDie,
+      );
+
+      let turnEnded = false;
+      const settles = yield* Queue.unbounded<{ readonly afterNewTurn: boolean }>();
+      const tracer = Tracer.make({
+        span: (options) => {
+          if (options.name === "ThreadHandoff.settle") {
+            Queue.offerUnsafe(settles, { afterNewTurn: turnEnded });
+          }
+          return new Tracer.NativeSpan(options);
+        },
+      });
+      yield* a.handoff.start_().pipe(Effect.withTracer(tracer));
+      yield* a.orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:send:after-restart"),
+        threadId,
+        messageId: MessageId.make("message:after-restart"),
+        text: "One more turn after the restart.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      yield* until(a.orchestrator, threadId, (projection) =>
+        projection.runs.some((run) => run.status === "running"),
+      );
+      turnEnded = true;
+      yield* Queue.offer(releases, undefined);
+      yield* idle(a.orchestrator, threadId);
+      // Only the turn that ended after start_ should be settled, not the replayed history.
+      expect(yield* Queue.take(settles)).toEqual({ afterNewTurn: true });
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a turn ending during the startup scan still reaches the move worker", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { laptopRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const scanStarted = yield* Deferred.make<void>();
+      const resumeScan = yield* Deferred.make<void>();
+      const a = yield* makeLaptop(
+        laptopRepo,
+        turns,
+        undefined,
+        undefined,
+        undefined,
+        Deferred.succeed(scanStarted, undefined).pipe(Effect.andThen(Deferred.await(resumeScan))),
+      );
+      const settled = yield* Deferred.make<void>();
+      const tracer = Tracer.make({
+        span: (options) => {
+          if (options.name === "ThreadHandoff.settle") {
+            Deferred.doneUnsafe(settled, Effect.void);
+          }
+          return new Tracer.NativeSpan(options);
+        },
+      });
+      yield* a.handoff.start_().pipe(Effect.withTracer(tracer));
+      yield* Deferred.await(scanStarted);
+      yield* seedThread(a, laptopRepo);
+      yield* a.orchestrator.streamStoredEvents.pipe(
+        Stream.filter(
+          (stored) =>
+            stored.event.type === "run.updated" && stored.event.payload.status === "completed",
+        ),
+        Stream.take(2),
+        Stream.runDrain,
+        Effect.orDie,
+      );
+      yield* Deferred.succeed(resumeScan, undefined);
+      yield* Deferred.await(settled).pipe(Effect.timeout("5 seconds"));
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
 );
 
 it.live("a move accepted while startup recovery runs departs when its turn ends", () =>

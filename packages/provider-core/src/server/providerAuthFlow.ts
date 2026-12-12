@@ -77,11 +77,14 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
   readonly describeFailure?: (error: ProviderSetupError) => string;
   readonly timeoutMs?: number;
 }) {
-  const failureMessage = (cause: Cause.Cause<ProviderSetupError>) => {
+  const failureMessage = (
+    cause: Cause.Cause<ProviderSetupError>,
+    fallback = "Sign-in failed. Start again.",
+  ) => {
     const error = Cause.findErrorOption(cause);
     return Option.isSome(error) && isSetupError(error.value)
       ? (options.describeFailure?.(error.value) ?? error.value.detail)
-      : "Sign-in failed. Start again.";
+      : fallback;
   };
   const scope = yield* Scope.Scope;
   const random = yield* SecureRandom.SecureRandom;
@@ -261,7 +264,7 @@ export const make = Effect.fn("ProviderAuthFlow.make")(function* (options: {
           );
           return yield* restore(Fiber.await(fiber)).pipe(
             Effect.flatten,
-            Effect.onError(() => Scope.close(child, Exit.void)),
+            Effect.onError(() => child.close),
           );
         }),
       ),

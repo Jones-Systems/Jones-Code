@@ -345,10 +345,10 @@ export const make = Effect.gen(function* () {
 
     let worktreeBaseRef = freshness?.status === "selected" ? freshness.startRef : baseRef;
     let baseRefName = baseRef;
-    let startedFromOrigin = false;
+    let startedFromOrigin = freshness?.status === "selected";
     // Set when a repository the project only contains could not get its worktree.
     let leftOutDetail: string | undefined;
-    if (startFromOrigin && projectIsRepository) {
+    if (startFromOrigin && projectIsRepository && !startedFromOrigin) {
       const resolvedRemoteBase = yield* gitWorkflow
         .fetchWorktreeBaseCommit({ cwd: projectCwd, refName: baseRef })
         .pipe(
@@ -432,31 +432,33 @@ export const make = Effect.gen(function* () {
             }).pipe(Effect.as({ status: "failed", detail } as const));
           });
 
-        const createdTaskFolder = worktree.taskFolder;
-        const removeCreatedWorktree = Effect.suspend(
-          (): Effect.Effect<unknown, GitCommandError | TaskFolderError> =>
-            createdTaskFolder === null
-              ? gitWorkflow
-                  .removeWorktree({ cwd: projectCwd, path: worktreePath, force: true })
-                  .pipe(
-                    Effect.andThen(
-                      Effect.suspend(() =>
-                        gitWorkflow.deleteLocalBranch({
-                          cwd: projectCwd,
-                          refName: worktree.refName,
-                          force: true,
-                        }),
-                      ),
-                    ),
-                  )
-              : taskFolders.remove({
-                  root: createdTaskFolder,
-                  force: true,
-                  forget: true,
-                  projectCommands: projectCommandsNow,
-                  deleteBranch: worktree.refName,
-                }),
-        ).pipe(withRepositoryHooksNow, Effect.ignoreCause({ log: true }));
+        let bindingIssued = false;
+        const removeCreatedWorktree = Effect.gen(function* () {
+          if (bindingIssued) return;
+          if (worktree.taskFolder === null) {
+            yield* taskFolders.removeForProjectFolder(
+              { cwd: projectCwd, path: worktreePath, force: false },
+              "request-not-permitted",
+            );
+            yield* gitWorkflow.deleteLocalBranch({
+              cwd: projectCwd,
+              refName: worktree.refName,
+              force: false,
+            });
+          } else {
+            const { kept } = yield* taskFolders.remove({
+              root: worktree.taskFolder,
+              force: false,
+              forget: true,
+              projectCommands: "request-not-permitted",
+            });
+            if (kept.length > 0)
+              yield* Effect.logWarning("Failed handoff retained task folder members", {
+                root: worktree.taskFolder,
+                kept,
+              });
+          }
+        }).pipe(withRepositoryHooksNow, Effect.ignoreCause({ log: true }));
 
         const recheckAndBind = Effect.gen(function* () {
           yield* beforeWrite;
@@ -1019,6 +1021,20 @@ export const make = Effect.gen(function* () {
               .readHandoff(binding.ownerThreadId)
               .pipe(asOperationFailed("Unable to read handoff status"));
       const result: WorktreeMcpStatusResult = {
+        ...(yield* retirementOutcome(scope.thread.threadId)),
+        ...(binding === null || recorded === null
+          ? {}
+          : {
+              conversation: {
+                state: binding.state,
+                directory: binding.path,
+                ownerThreadId: binding.ownerThreadId,
+                recordedCommit: recorded.commit,
+                baseRef: recorded.baseRef,
+                sourcePolicy: "broker-only" as const,
+                handoffPhase: handoff?.phase ?? null,
+              },
+            }),
         attached: worktreePath !== null,
         worktreePath,
         branch: checkedOutBranch ?? recordedBranch,

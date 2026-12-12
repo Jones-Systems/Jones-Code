@@ -874,7 +874,13 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
         const spawned: { exit?: Effect.Effect<number> } = {};
         return yield* startServerAttempt(input, spawned).pipe(
           Effect.provideService(Scope.Scope, attemptScope),
-          Effect.onError((cause) => Scope.close(attemptScope, Exit.failCause(cause))),
+          Effect.onExit((exit) =>
+            Exit.isSuccess(exit)
+              ? Effect.void
+              : retireFailedAttempt === undefined
+                ? Scope.close(attemptScope, exit)
+                : retireFailedAttempt({ scope: attemptScope, exit: spawned.exit }),
+          ),
         );
       });
       if (retireFailedAttempt !== undefined) {

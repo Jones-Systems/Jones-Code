@@ -1,3 +1,5 @@
+import * as OpenCodeCreationPolicy from "./jones/OpenCodeCreationPolicy.ts";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- Exercise HTTP authentication with the real SDK.
 import * as NodeHttp from "node:http";
 import * as ChildProcess from "effect/process/ChildProcess";
@@ -115,9 +117,10 @@ function asyncEventStream() {
 
 const OPENCODE_TEST_SETTINGS = Schema.decodeSync(OpenCodeSettings)({});
 
-const layerSession = Layer.merge(IdAllocator.layer, McpProviderSessions.layer).pipe(
-  Layer.provide(NodeCrypto.layerSecureRandom),
-);
+const layerSession = Layer.merge(
+  IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+  McpProviderSessions.layer,
+).pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 function runtimePolicy(
   runtimeMode: ProviderAdapter.ProviderAdapterV2RuntimePolicy["runtimeMode"],
@@ -422,7 +425,14 @@ describe("OpenCodeAdapterV2", () => {
           assert.include(ended, { promptDropped: true });
           assert.include(ended.providerTurn, { status: "failed", promptDropped: true });
         }
-      }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+            McpProviderSessions.layer,
+          ),
+        ),
+      ),
   );
 
   it.effect("cleans abandoned native descendants before registering their root thread", () =>
@@ -466,7 +476,14 @@ describe("OpenCodeAdapterV2", () => {
             .pipe(Effect.exit),
         ),
       );
-    }).pipe(Effect.provide(Layer.merge(IdAllocator.layer, McpProviderSessions.layer))),
+    }).pipe(
+      Effect.provide(
+        Layer.merge(
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+          McpProviderSessions.layer,
+        ),
+      ),
+    ),
   );
 
   it.effect.each([
@@ -4391,6 +4408,128 @@ describe("OpenCodeAdapterV2", () => {
               promptAsync: async () => ({ data: true }),
             },
           },
+        );
+        const events = yield* harness.runtime.events.pipe(Stream.runCollect, Effect.forkScoped);
+        yield* harness.startTurn();
+        yield* Effect.promise(() =>
+          nativeEvents.push({
+            type: "message.part.updated",
+            properties: {
+              part: {
+                id: "part-buffered-exit",
+                sessionID: nativeSessionId,
+                messageID: "message-buffered-exit",
+                type: kind,
+                text: "Answer preserved",
+                time: { start: DateTime.toEpochMillis(harness.now) },
+              },
+            },
+          }),
+        );
+        yield* Effect.promise(() =>
+          nativeEvents.push({
+            type: "message.part.delta",
+            properties: {
+              sessionID: nativeSessionId,
+              messageID: "message-buffered-exit",
+              partID: "part-buffered-exit",
+              field: "text",
+              delta: " across provider exit.",
+            },
+          }),
+        );
+        nativeEvents.close();
+        const received = Array.from(yield* Fiber.join(events));
+        const itemType = kind === "text" ? "assistant_message" : "reasoning";
+        const items = received.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === itemType
+            ? [event.turnItem]
+            : [],
+        );
+        const first = items[0]!;
+        const last = items.at(-1)!;
+        assert.equal(first.status, "running");
+        assert.equal(last.status, "completed");
+        if (last.type !== "assistant_message" && last.type !== "reasoning") {
+          return assert.fail("Expected buffered text or reasoning item");
+        }
+        assert.equal(last.text, "Answer preserved across provider exit.");
+        assert.isFalse(last.streaming);
+        assert.equal(last.id, first.id);
+        assert.equal(last.providerTurnId, first.providerTurnId);
+        assert.equal(last.runId, harness.runId);
+        assert.lengthOf(
+          items.filter((item) => item.status === "completed"),
+          1,
+        );
+        const completionIndex = received.findIndex(
+          (event) => event.type === "turn_item.updated" && event.turnItem === last,
+        );
+        const terminalIndex = received.findIndex((event) => event.type === "turn.terminal");
+        assert.isTrue(completionIndex < terminalIndex);
+        const terminal = received[terminalIndex];
+        assert.equal(terminal?.type === "turn.terminal" ? terminal.status : undefined, "failed");
+        assert.equal(
+          terminal?.type === "turn.terminal" ? terminal.evidenceKind : undefined,
+          "local_failure",
+        );
+        if (terminal?.type === "turn.terminal") {
+          assert.equal(terminal.providerTurn?.id, last.providerTurnId);
+          assert.equal(terminal.providerTurn?.status, "failed");
+          assert.isNotNull(terminal.providerTurn?.completedAt);
+        }
+        if (kind === "text") {
+          const message = received.findLast((event) => event.type === "message.updated");
+          assert.equal(
+            message?.type === "message.updated" ? message.message.text : undefined,
+            last.text,
+          );
+          assert.equal(
+            message?.type === "message.updated" ? message.message.streaming : undefined,
+            false,
+          );
+        }
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+            McpProviderSessions.layer,
+          ),
+        ),
+        Effect.scoped,
+      ),
+  );
+
+  it.effect("reports an unanswered session abort as an interrupt timeout", () =>
+    Effect.gen(function* () {
+      const events = asyncEventStream();
+      const abortCalled = promiseGate<void>();
+      let abortCalls = 0;
+      const harness = yield* makeOpenCodeRuntimeHarness("abort-timeout", "root", {
+        event: {
+          subscribe: async (_input: unknown, options: { signal?: AbortSignal }) => {
+            options.signal?.addEventListener("abort", () => events.close(), { once: true });
+            return { stream: events.stream };
+          },
+        },
+        session: {
+          create: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+          get: async () => ({ data: { id: "root", time: { created: 1, updated: 1 } } }),
+          promptAsync: async () => ({ data: true }),
+          status: async () => ({ data: { root: { type: "busy" } } }),
+          messages: async () => ({ data: [] }),
+          children: async () => ({ data: [] }),
+          abort: async (_input: unknown, options?: { readonly signal?: AbortSignal }) => {
+            // Only the Stop request hangs; session teardown still gets an answer.
+            if (++abortCalls > 1) return { data: true };
+            abortCalled.resolve();
+            await new Promise<void>((_resolve, reject) =>
+              options?.signal?.addEventListener("abort", () => reject(options.signal!.reason), {
+                once: true,
+              }),
+            );
+            return { data: true };
+          },
         },
         mcp: { add: async () => ({ data: true }) },
       });
@@ -4600,9 +4739,11 @@ describe("OpenCodeAdapterV2", () => {
     }).pipe(
       Effect.scoped,
       Effect.provide(
-        Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, TestProviderHost.layer()).pipe(
-          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-        ),
+        Layer.mergeAll(
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+          McpProviderSessions.layer,
+          TestProviderHost.layer(),
+        ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
       ),
     ),
   );
@@ -5009,9 +5150,11 @@ it.live.each([true, false])("opens an authenticated OpenCode session (external=%
   }).pipe(
     Effect.scoped,
     Effect.provide(
-      Layer.mergeAll(TestProviderHost.layer(), IdAllocator.layer, McpProviderSessions.layer).pipe(
-        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
+      Layer.mergeAll(
+        TestProviderHost.layer(),
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
+        McpProviderSessions.layer,
+      ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
     ),
   ),
 );
@@ -5139,7 +5282,7 @@ it.effect(
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
-          IdAllocator.layer,
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
           McpProviderSessions.layer,
           TestProviderHost.layer({ cwd: "/workspace" }).pipe(Layer.provide(NodeServices.layer)),
           NodeServices.layer,

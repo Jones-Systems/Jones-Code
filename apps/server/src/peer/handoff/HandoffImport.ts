@@ -41,7 +41,10 @@ export class HandoffImport extends Context.Service<
       readonly handoffId: string;
       readonly uploadOwner: string;
       readonly fenced: boolean;
-      readonly bundle: NonNullable<OrchestratorMcpThreadImportInput["bundle"]>;
+      // Jones forwards the bundle's signed upload token with it.
+      readonly bundle: NonNullable<OrchestratorMcpThreadImportInput["bundle"]> & {
+        readonly uploadToken: string;
+      };
       readonly subagentBranches?: OrchestratorMcpThreadImportInput["subagentBranches"];
     }) => Effect.Effect<ThreadImportService.ImportedWorkspace, OrchestratorMcpFailure>;
   }

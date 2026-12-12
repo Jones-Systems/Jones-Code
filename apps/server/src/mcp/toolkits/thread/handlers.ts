@@ -17,6 +17,8 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as ThreadSelfConfiguration from "../../../jones/threadConfiguration/ThreadSelfConfiguration.ts";
+import type { ProjectionRecordField } from "../../../orchestration-v2/ProjectionStore.ts";
 import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { bottomOfPinnedRunOrderKey } from "@t3tools/shared/jones/pinOrder";
@@ -163,11 +165,16 @@ export function normalizeAnswerKeys(
   return changed ? normalized : answers;
 }
 
-const readQuestion = Effect.fn("mcp.readQuestion")(function* (input: {
-  threadId?: ThreadId | undefined;
-  requestId: RuntimeRequestId;
-}) {
-  const context = yield* readThread(input.threadId, ["runtimeRequests", "turnItems"]);
+const readQuestion = Effect.fn("mcp.readQuestion")(function* (
+  input: {
+    threadId?: ThreadId | undefined;
+    requestId: RuntimeRequestId;
+  },
+  writable = false,
+) {
+  const context = yield* writable
+    ? readMessageWritableThread(input.threadId, ["runtimeRequests", "turnItems"])
+    : readThread(input.threadId, ["runtimeRequests", "turnItems"]);
   const request = context.projection.runtimeRequests.find(
     (request) => request.id === input.requestId && request.kind === "user_input",
   );
@@ -425,10 +432,14 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
         const answers = yield* required(input.answers, "answers");
-        const { threads, projection, item } = yield* readQuestion({
-          threadId: input.threadId,
-          requestId,
-        });
+        const { threads, projection, caller, item } = yield* readQuestion(
+          {
+            threadId: input.threadId,
+            requestId,
+          },
+          true,
+        );
+        const binding = yield* LinkedQuestionAnswerCommand;
         const questionIds = new Set(item.questions.map((question) => question.id));
         const result = yield* threads
           .dispatch({
@@ -440,6 +451,7 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
             answers: normalizeAnswerKeys(answers, questionIds),
             createdBy: "agent",
             creationSource: "mcp",
+            ...(caller === undefined ? {} : { senderThreadId: caller.id }),
           })
           .pipe(Effect.mapError(dispatchFailure));
         return { sequence: result.sequence };
