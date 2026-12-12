@@ -13,6 +13,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as P from "@t3tools/contracts/jones/workstreamsPersonal";
+import * as TestClock from "effect/testing/TestClock";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import { layerCallingEnvironment } from "../../peerTransport/CallingEnvironment.testkit.ts";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Exit from "effect/Exit";
@@ -145,6 +149,167 @@ it.effect(
     }).pipe(Effect.provide(fixture)),
 );
 
+const resolvedFleetLink = (id: EnvironmentId): PeerLinks.ResolvedPeerLink => ({
+  generation: "generation",
+  url: "https://peer.invalid",
+  token: "synthetic",
+  capabilities: { repositoryIdentity: false, workstreamsPersonalFleet: { version: 1 } },
+  link: {
+    environmentId: id,
+    label: id,
+    urls: ["https://peer.invalid"],
+    access: "auto",
+    linkedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
+    expiresAt: DateTime.makeUnsafe("2999-01-01T00:00:00.000Z"),
+    lastReachedAt: null,
+    lastError: null,
+  },
+});
+
+it.effect("backs off idle fleet reads, wakes on designation and resolves once per enrollment", () =>
+  Effect.gen(function* () {
+    const service = yield* Personal.PersonalWorkstreams;
+    const peer = EnvironmentId.make("sleeping-peer");
+    let reads = 0;
+    let resolves = 0;
+    let handshakes = 0;
+    const dependencies = Layer.mergeAll(
+      Layer.succeed(Personal.PersonalWorkstreams, {
+        ...service,
+        currentFleetMembers: Effect.suspend(() => {
+          reads++;
+          return service.currentFleetMembers;
+        }),
+      }),
+      Layer.mock(PeerLinks.PeerLinks)({
+        currentGeneration: () => Effect.succeedSome("generation"),
+        resolve: (id) =>
+          Effect.sync(() => {
+            resolves++;
+            return resolvedFleetLink(id);
+          }),
+        recordOutcome: () => Effect.void,
+      }),
+      layerCallingEnvironment,
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.suspend(() => {
+            handshakes++;
+            return Effect.fail(
+              new HttpClientError.HttpClientError({
+                reason: new HttpClientError.TransportError({ request, cause: "ECONNRESET" }),
+              }),
+            );
+          }),
+        ),
+      ),
+    );
+    const ctx = yield* Layer.build(
+      FleetWorker.workerLayer.pipe(
+        Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(dependencies))),
+      ),
+    );
+    yield* TestClock.adjust("2 minutes");
+    assert.equal(reads, 5);
+    yield* TestClock.adjust("3 minutes");
+    assert.equal(reads, 7);
+    assert.equal(resolves, 0);
+    const worker = Context.get(ctx, FleetWorker.WorkstreamFleetWorker);
+    yield* worker.manage({ kind: "designate", peerEnvironmentIds: [peer] });
+    yield* TestClock.adjust(0);
+    assert.equal(handshakes, 1);
+    assert.equal(resolves, 1);
+    yield* TestClock.adjust("15 seconds");
+    assert.equal(handshakes, 3);
+    yield* TestClock.adjust("19 seconds");
+    assert.equal(handshakes, 3);
+    yield* TestClock.adjust("1 second");
+    assert.equal(handshakes, 4);
+    assert.equal(resolves, 4);
+  }).pipe(Effect.provide(fixture)),
+);
+
+it.effect(
+  "isolates a sleeping peer, wakes for new operations and retries unknown writes by reading",
+  () =>
+    Effect.gen(function* () {
+      const service = yield* Personal.PersonalWorkstreams;
+      const asleep = EnvironmentId.make("asleep");
+      const awake = EnvironmentId.make("awake");
+      const failure = new OrchestratorMcpFailure({
+        code: "orchestration_error",
+        message: "Synthetic lost route",
+      });
+      let probes = 0;
+      let reads = 0;
+      let writes = 0;
+      let remote: P.PersonalWorkstream | null = null;
+      const worker = yield* FleetWorker.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(PeerLinks.PeerLinks)({
+              currentGeneration: () => Effect.succeedSome("generation"),
+              resolve: (id) => Effect.succeed(resolvedFleetLink(id)),
+            }),
+            Layer.mock(PeerMcpClient.PeerMcpClient)({
+              call: (input) =>
+                Effect.gen(function* () {
+                  if (input.environmentId === asleep) {
+                    probes++;
+                    return yield* failure;
+                  }
+                  switch (input.tool) {
+                    case "t3_workstream_fleet_enroll":
+                      return { environmentId: awake, state: "approved" };
+                    case "t3_workstream_definitions_list":
+                      return { workstreams: [] };
+                    case "t3_workstream_definition_read":
+                      reads++;
+                      return {
+                        workstream: remote,
+                        lastRequestId: remote ? "new-group" : null,
+                        lastOrdinal: null,
+                      };
+                    case "t3_workstream_definition_apply":
+                      writes++;
+                      remote = (yield* decodePeerApply(input.arguments).pipe(Effect.orDie))
+                        .candidate;
+                      return yield* failure;
+                    default:
+                      return yield* Effect.die("Unexpected fleet call");
+                  }
+                }).pipe(Effect.map((value) => value as typeof input.success.Type)),
+            }),
+          ),
+        ),
+      );
+      yield* worker.manage({ kind: "designate", peerEnvironmentIds: [asleep, awake] });
+      yield* Effect.forkScoped(worker.run);
+      yield* TestClock.adjust("35 seconds");
+      assert.equal(probes, 4);
+      yield* service.requestOperation({
+        requestId: "new-group",
+        workstreamId: "group",
+        expected: null,
+        action: { kind: "create", name: "Group", orderKey: "n" },
+      });
+      yield* TestClock.adjust(0);
+      assert.equal(probes, 5);
+      assert.equal(writes, 1);
+      const states = Effect.map(service.pendingOperations, (ops) =>
+        ops[0]?.peers.map((leg) => leg.state),
+      );
+      assert.deepEqual(yield* states, ["blocked", "unknown"]);
+      yield* TestClock.adjust("5 seconds");
+      assert.deepEqual(yield* states, ["blocked", "delivered"]);
+      yield* TestClock.adjust("10 seconds");
+      assert.equal(probes, 7);
+      assert.equal(reads, 2);
+      assert.equal(writes, 1);
+    }).pipe(Effect.provide(fixture)),
+);
+
 it.effect(
   "a returning fleet recovers a lost close receipt and retains a peer's active assignment on cancellation",
   () =>
@@ -215,26 +380,7 @@ it.effect(
           Layer.mergeAll(
             Layer.mock(PeerLinks.PeerLinks)({
               currentGeneration: () => Effect.succeedSome("generation"),
-              resolve: (id) =>
-                Effect.succeed({
-                  generation: "generation",
-                  url: "http://127.0.0.1:12345",
-                  token: "synthetic",
-                  capabilities: {
-                    repositoryIdentity: false,
-                    workstreamsPersonalFleet: { version: 1 },
-                  },
-                  link: {
-                    environmentId: id,
-                    label: id,
-                    urls: ["http://127.0.0.1:12345"],
-                    access: "auto",
-                    linkedAt: DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"),
-                    expiresAt: DateTime.makeUnsafe("2999-01-01T00:00:00.000Z"),
-                    lastReachedAt: null,
-                    lastError: null,
-                  },
-                }),
+              resolve: (id) => Effect.succeed(resolvedFleetLink(id)),
             }),
             Layer.mock(PeerMcpClient.PeerMcpClient)({
               call: (input) =>

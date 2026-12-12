@@ -15,6 +15,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../../../config.ts";
@@ -94,6 +95,7 @@ export class PersonalWorkstreams extends Context.Service<
       input: Protocol.FleetPeerApplyDefinition,
       peer: FleetPeer,
     ) => WorkstreamEffect<typeof Protocol.FleetPeerApplyResult.Type>;
+    readonly subscribeFleetWork: Effect.Effect<Effect.Effect<void>, never, Scope.Scope>;
     readonly pendingOperations: WorkstreamEffect<readonly StoredWorkstreamOperation[]>;
     readonly currentFleetMembers: WorkstreamEffect<{
       readonly authorityId: EnvironmentId;
@@ -217,6 +219,8 @@ const make = Effect.gen(function* () {
   const environmentId = yield* (yield* ServerEnvironment.ServerEnvironmentIdentity)
     .getEnvironmentId;
   const invalidations = yield* PubSub.sliding<void>(1);
+  // Wake only on new fleet intent. Delivery receipts must not trigger their own retry.
+  const fleetWork = yield* PubSub.sliding<void>(1);
   const autoRoute = yield* AutoRouteStore.make;
   const fleet = makeWorkstreamFleetStore(sql);
   const fleetObservationKey = (value: string) =>
@@ -376,7 +380,7 @@ const make = Effect.gen(function* () {
     return { outcome: "applied", workstream: w, sequence: yield* sequence() };
   });
   // The mask spans commit and publication: request cancellation cannot hide a durable write.
-  const write = <A, E>(body: Effect.Effect<A, E>) =>
+  const write = <A, E>(body: Effect.Effect<A, E>, wakeFleet = false) =>
     Effect.uninterruptible(
       sql
         .withTransaction(
@@ -387,14 +391,17 @@ const make = Effect.gen(function* () {
           }),
         )
         .pipe(
-          Effect.flatMap(({ result, changed }) =>
-            changed
-              ? PubSub.publish(invalidations, undefined).pipe(Effect.as(result))
-              : Effect.succeed(result),
-          ),
+          Effect.flatMap(({ result, changed }) => {
+            if (!changed) return Effect.succeed(result);
+            const notify = PubSub.publish(invalidations, undefined);
+            return (
+              wakeFleet ? Effect.andThen(notify, PubSub.publish(fleetWork, undefined)) : notify
+            ).pipe(Effect.as(result));
+          }),
           Effect.mapError(storage),
         ),
     );
+  const writeFleetIntent = <A, E>(body: Effect.Effect<A, E>) => write(body, true);
   const fleetSnapshot = Effect.gen(function* () {
     const binding = yield* fleet.binding;
     if (!binding) return undefined;
@@ -578,7 +585,7 @@ const make = Effect.gen(function* () {
       // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
       Effect.mapError(() => new P.WorkstreamsPersonalError({ code: "invalid_request" })),
     );
-    return yield* write(
+    return yield* writeFleetIntent(
       Effect.gen(function* () {
         const binding = yield* requireAuthority;
         const inputJson = canonicalJson(valid);
@@ -704,7 +711,7 @@ const make = Effect.gen(function* () {
   });
   const designateFleet = Effect.fn("PersonalWorkstreams.designateFleet")(
     (members: readonly WorkstreamFleetMember[] = []) =>
-      write(
+      writeFleetIntent(
         Effect.gen(function* () {
           const existing = yield* fleetSnapshot;
           if (existing?.role === "authority") return existing;
@@ -721,7 +728,7 @@ const make = Effect.gen(function* () {
   );
   const changeRoster = Effect.fn("PersonalWorkstreams.changeRoster")(
     (id: EnvironmentId, revision: number, generation: string | null) =>
-      write(
+      writeFleetIntent(
         Effect.gen(function* () {
           const binding = yield* requireAuthority;
           if (binding.rosterRevision !== revision || id === environmentId)
@@ -738,7 +745,7 @@ const make = Effect.gen(function* () {
   );
   const cancelOperation = Effect.fn("PersonalWorkstreams.cancelOperation")(
     (input: CancelPersonalWorkstreamOperationInput) =>
-      write(
+      writeFleetIntent(
         Effect.gen(function* () {
           const binding = yield* requireAuthority;
           const inputJson = canonicalJson({ kind: "cancel", ...input });
@@ -803,7 +810,7 @@ const make = Effect.gen(function* () {
   );
   const resolveOperation = Effect.fn("PersonalWorkstreams.resolveOperation")(
     (input: ResolvePersonalWorkstreamConflictInput) =>
-      write(
+      writeFleetIntent(
         Effect.gen(function* () {
           const binding = yield* requireAuthority;
           const inputJson = canonicalJson({ kind: "resolve", ...input });
@@ -1306,6 +1313,7 @@ const make = Effect.gen(function* () {
     readPeerDefinitions,
     applyPeerDefinition,
     changeRoster,
+    subscribeFleetWork: PubSub.subscribe(fleetWork).pipe(Effect.map((sub) => PubSub.take(sub))),
     pendingOperations: fleet.active.pipe(
       Effect.map((operations) => operations.filter((operation) => operation.status === "pending")),
       Effect.mapError(storage),
