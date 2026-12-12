@@ -558,6 +558,7 @@
         "apps/server/src/jones/workspaceLifecycle/NativeStart.test.ts",
         "apps/server/src/jones/workspaceLifecycle/RuntimeIntegration.test.ts",
         "apps/server/src/jones/workspaceLifecycle/WorkspaceLifecycle.test.ts",
+        "apps/server/src/jones/workspaceRetirement/AgentRetirement.test.ts",
         "apps/server/src/jones/workspaceRetirement/ClaimReconciliation.test.ts",
         "apps/server/src/jones/workspaceRetirement/OwnerAction.test.ts",
         "apps/server/src/jones/workspaceRetirement/ProjectScriptObservation.test.ts",
@@ -573,6 +574,8 @@
         "apps/server/src/orchestration-v2/RunMetrics.test.ts",
         "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
         "apps/server/src/orchestration-v2/ThreadSettlementService.test.ts",
+        "apps/server/src/project/ProjectService.test.ts",
+        "apps/server/src/jones/scheduledTasks/scheduledDispatchReliability.test.ts",
         "apps/server/src/project/ProjectSetupScriptRunner.test.ts",
         "apps/server/src/scheduledTasks/ScheduledTaskService.test.ts",
         "apps/server/src/scheduledTasks/ScheduledTaskService.webhook.test.ts",
@@ -597,7 +600,7 @@
         "apps/server/src/jones/workspaceRetirement/TargetPresence.node-test.mjs",
         "apps/server/src/jones/workspaceRetirement/TargetPresence.test.ts"
       ],
-      "scope": "C7 durable settlement intents and script completion, live-duty exclusion, common-store reservation, shared unforced retirement with a durable per-path disposal journal, additive settings, target proposals, exact-path owner action and sparse outcomes. Existing native deletion admission remains the authorization owner; readiness grants no deletion authority. Source and sequential Node fixture evidence are separate from configured Effect, browser, typecheck, lint and platform qualification. Bounded restart recovery re-drives only never-issued intents bound to their original native incarnation; running scripts retain duty until exact holder absence or actual completion. Manual unsettle and next-turn recreation retain their existing owners."
+      "scope": "Owner-confirmed single-checkout MCP retirement and native receipt readback, bound scheduler writes, project registration claims through settings and event commit (the shared ProjectService test exercises the real settings and event sink), C7 durable settlement intents and script completion, live-duty exclusion, common-store reservation, shared unforced retirement with a durable per-path disposal journal, additive settings, target proposals, exact-path owner action and sparse outcomes. Existing native deletion admission remains the authorization owner; readiness grants no deletion authority. Source and sequential Node fixture evidence are separate from configured Effect, browser, typecheck, lint and platform qualification. Bounded restart recovery re-drives only never-issued intents bound to their original native incarnation; running scripts retain duty until exact holder absence or actual completion. Manual unsettle and next-turn recreation retain their existing owners."
     },
     {
       "id": "workspace-retirement-qualification",
@@ -621,7 +624,7 @@
         "apps/server/src/jones/workspaceRetirement/Qualification.node-test.mjs",
         "apps/server/src/jones/workspaceRetirement/ReftableObservation.node-test.mjs"
       ],
-      "scope": "C1 candidate-scoped qualification observes files/reftable backends, all candidate-local reflogs, current root-ref tips and the three local ref namespaces; aggregate 1 MiB/1,000-tip discovery retains the 50-orphan guard. Bounded sequential reftable observation accounts for every active table, block and record before resolving exact-key tombstones and endpoints; no copied view, common or sibling reflog scan is used. Protection-first ignored classification, explicit bounded C2 content proof and participant guard; pinned A1 WSQ/DV corpus executes real disposable Git recipes. Automatic project/setup completion is metadata-only, proof deferred, one 64 KiB/100 ms killed-and-reaped sink attempt, with no manufactured allocation obligation. Accepted shared ProjectSetupScriptRunner edit observes actual terminal outcomes without changing ordinary idle-close behavior; source implementation stays in Jones modules. Darwin descriptor proof uses optional system Python; Linux uses native Node descriptors. Native process adapters expose partial/unavailable coverage; no retirement execution, release, installation or runtime adoption."
+      "scope": "Exact owner approval covers a bounded linked Git directory inventory. Candidate-scoped qualification observes files/reftable backends, all candidate-local reflogs, current root-ref tips and the three local ref namespaces; aggregate 1 MiB/1,000-tip discovery retains the 50-orphan guard. Bounded sequential reftable observation accounts for every active table, block and record before resolving exact-key tombstones and endpoints; no copied view, common or sibling reflog scan is used. Protection-first ignored classification, explicit bounded C2 content proof and participant guard; pinned A1 WSQ/DV corpus executes real disposable Git recipes. Automatic project/setup completion is metadata-only, proof deferred, one 64 KiB/100 ms killed-and-reaped sink attempt, with no manufactured allocation obligation. Accepted shared ProjectSetupScriptRunner edit observes actual terminal outcomes without changing ordinary idle-close behavior; source implementation stays in Jones modules. Darwin descriptor proof uses optional system Python; Linux uses native Node descriptors. Native process adapters expose partial/unavailable coverage; no retirement execution, release, installation or runtime adoption."
     },
     {
       "id": "pending-control-items",

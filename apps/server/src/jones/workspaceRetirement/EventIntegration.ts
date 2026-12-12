@@ -1,15 +1,21 @@
 import * as Schema from "effect/Schema";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Registration claims use the same per-acquisition native nonce as ordinary workspace duties.
+import * as NodeCrypto from "node:crypto";
 import {
+  DutyHolderJson,
   DutyIdentityJson,
   NativeDutyOwnerJson,
   QueuedHolderJson,
   SettlementHolderJson,
 } from "./DurableCodecs.ts";
 import type { RecordedEvent } from "../../orchestration-v2/RecordedTypes.ts";
+import type { UnsequencedProjectEvent } from "../../persistence/OrchestrationEventStore.ts";
+import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
+import { nativePid } from "./Reservation.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import type * as SqlClient from "effect/sql/SqlClient";
-import { RetirementError, settlementClaimId } from "./Receipts.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import { assertWritable, RetirementError, settlementClaimId, Receipts, layer } from "./Receipts.ts";
 import { dutyIdentity } from "./DutyIdentity.ts";
 import { unresolvedOwner } from "./NativeDutyOwner.ts";
 
@@ -20,6 +26,40 @@ const encodeSettlementHolder = Schema.encodeEffect(SettlementHolderJson);
 const encodeNativeDutyOwner = Schema.encodeEffect(NativeDutyOwnerJson);
 
 const compiledMain3acaCodec35 = Schema.encodeEffect(QueuedHolderJson);
+
+const encodeRegistration = Schema.encodeEffect(DutyHolderJson);
+
+// Settings owns a separate writer lock and can itself enter SQLite. Do not
+// hold a SQL transaction while waiting for that lock. Claim each new binding
+// first, then keep it until the project projection commits or the write fails.
+export const withProjectRegistration = Effect.fn("WorkspaceRetirement.withProjectRegistration")(
+  function* <A, E>(
+    sql: SqlClient.SqlClient,
+    event: UnsequencedProjectEvent,
+    write: Effect.Effect<A, E>,
+  ) {
+    if (event.type === "project.deleted") return yield* write;
+    const paths = new Set((event.payload.trackedFolders ?? []).map((folder) => folder.path));
+    if (event.payload.workspaceRoot !== undefined) paths.add(event.payload.workspaceRoot);
+    if (!paths.size || !(yield* makeJonesTablePresence(sql)("jones_workspace_retirement_state")))
+      return yield* write;
+    const store = yield* Receipts.pipe(
+      Effect.provide(layer),
+      Effect.provideService(SqlClient.SqlClient, sql),
+    );
+    const kind = "project-registration";
+    const owner = event.payload.projectId;
+    for (const worktree of paths) {
+      const id = NodeCrypto.randomUUID();
+      const holder = yield* encodeRegistration({ serverPid: nativePid, nonce: id, kind, owner });
+      yield* Effect.acquireRelease(store.claim({ id, worktree, kind, owner, holder }), () =>
+        store.releaseClaim(id).pipe(Effect.orDie),
+      );
+    }
+    return yield* write;
+  },
+  Effect.scoped,
+);
 
 export const events = Effect.fn("WorkspaceRetirement.admitRecordedEvents")(function* (
   sql: SqlClient.SqlClient,
@@ -51,12 +91,7 @@ export const events = Effect.fn("WorkspaceRetirement.admitRecordedEvents")(funct
       ...new Set([prior?.worktreePath, nextPath].filter((p): p is string => typeof p === "string")),
     ];
     // Binding changes, queue delivery, restore and owner metadata writes all conflict in this same transaction.
-    for (const worktree of paths) {
-      const retiring =
-        yield* sql`SELECT 1 FROM jones_workspace_retirement_state WHERE worktree=${worktree} AND state='retiring'`;
-      if (retiring.length)
-        return yield* new RetirementError({ reason: "retiring", target: worktree });
-    }
+    for (const worktree of paths) yield* assertWritable(sql, worktree);
     if (event.type === "thread.created" || Object.hasOwn(payload, "worktreePath"))
       batchPaths.set(event.threadId, nextPath ?? null);
     if (

@@ -347,6 +347,14 @@ const readers: ReadonlyArray<Reader> = [
     proof: "persistence/EventLogPruning.test.ts (high-water readers)",
   },
   {
+    file: "workspaceRetirement/EventIntegration.ts",
+    classification: "unaffected",
+    after:
+      "OrchestrationEventStore supplies only the UnsequencedProjectEvent type. Admission uses the pending event, current projections and duty records without reading event history.",
+    proof:
+      "workspaceRetirement/EventIntegration.ts (withProjectRegistration and events), workspaceRetirement/AgentRetirement.test.ts (project registration through commit or rollback)",
+  },
+  {
     file: "dispatcher/DispatcherSlotService.ts",
     classification: "tolerate",
     after:

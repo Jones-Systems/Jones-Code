@@ -20,6 +20,7 @@ import { RetirementError } from "./Receipts.ts";
 import { TargetObservation, presenceOutcome } from "./TargetPresence.ts";
 import { evaluate } from "./Runtime.ts";
 import { holdsAbsentCheckout } from "./InterruptedRetirement.ts";
+import type { QualificationResult } from "./Qualification.ts";
 
 const compiledMain3acaCodec22 = Schema.is(ServerSettingsError);
 
@@ -30,6 +31,13 @@ const compiledMain3acaCodec20 = Schema.is(RetirementError);
 export interface OwnerActionOptions {
   /** Bytes a checkout occupies, or null when it cannot be measured. */
   readonly measure?: (worktreePath: string) => Effect.Effect<number | null>;
+  readonly exact?: {
+    readonly receiptId: string;
+    readonly branch: string;
+    readonly approvalCurrent: Effect.Effect<boolean>;
+    readonly revalidate: Effect.Effect<void, RetirementError>;
+    readonly proposed: (qualification: QualificationResult) => void;
+  };
 }
 
 const heldEntry = (input: {
@@ -141,7 +149,7 @@ export const make = Effect.gen(function* () {
         ).values(),
       ];
       if (
-        input.action === "retire" &&
+        (input.action === "retire" || options?.exact !== undefined) &&
         (selected.length !== 1 || selected[0]?.worktreePath !== input.worktreePath)
       )
         return yield* refused("binding_changed");
@@ -174,6 +182,7 @@ export const make = Effect.gen(function* () {
           );
           // An interrupted retirement whose checkout is gone is settled by evaluation, not reported absent.
           const interrupted =
+            !options?.exact &&
             (presence.status === "absent_unregistered" ||
               presence.status === "absent_registered") &&
             (yield* holdsAbsentCheckout(item.worktreePath).pipe(Effect.provide(context)));
@@ -207,6 +216,10 @@ export const make = Effect.gen(function* () {
           const revalidate = Effect.gen(function* () {
             const fresh = yield* projections.getThread(item.threadId);
             if (
+              (options?.exact &&
+                (thread.worktreePath !== item.worktreePath ||
+                  thread.branch !== options.exact.branch ||
+                  fresh.projectId !== thread.projectId)) ||
               fresh.worktreePath !== thread.worktreePath ||
               fresh.branch !== thread.branch ||
               DateTime.toEpochMillis(fresh.updatedAt) !== DateTime.toEpochMillis(thread.updatedAt)
@@ -215,6 +228,7 @@ export const make = Effect.gen(function* () {
                 target: item.worktreePath,
                 reason: "binding_changed",
               });
+            if (options?.exact) yield* options.exact.revalidate;
           }).pipe(
             Effect.mapError((cause) =>
               compiledMain3acaCodec20(cause)
@@ -232,6 +246,7 @@ export const make = Effect.gen(function* () {
             threadId: item.threadId,
             rules,
             cause: "owner_action",
+            ...(options?.exact ? { exact: options.exact } : {}),
             execute: input.action === "retire",
             ...(input.action === "retire"
               ? {
@@ -243,7 +258,7 @@ export const make = Effect.gen(function* () {
               : {}),
             admit: withOperation(
               {
-                id: `retire:${item.threadId}`,
+                id: options?.exact?.receiptId ?? `retire:${item.threadId}`,
                 kind: "preservation",
                 threadId: item.threadId,
                 worktree: item.worktreePath,
@@ -252,7 +267,7 @@ export const make = Effect.gen(function* () {
                 check: revalidate,
               },
               beforeCleanup({
-                id: `retire:${item.threadId}`,
+                id: options?.exact?.receiptId ?? `retire:${item.threadId}`,
                 threadId: item.threadId,
                 boundary: "cleanup",
               }),
@@ -299,6 +314,8 @@ export const make = Effect.gen(function* () {
               });
             }),
           );
+          if (result.state === "proposed" && "qualification" in result && result.qualification)
+            options?.exact?.proposed(result.qualification);
           return {
             kind: "worktree",
             outcome:

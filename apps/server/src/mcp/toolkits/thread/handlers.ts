@@ -1,3 +1,4 @@
+import { isRetirementQuestion } from "../../../jones/workspaceRetirement/AgentProposal.ts";
 import { toMcpFailure } from "../../../jones/threadConfiguration/tools.ts";
 import * as JonesPinPlacement from "../../../jones/mcp/pinPlacement/pinPlacement.ts";
 import * as SelfSettlementCaller from "../../../jones/mcp/SelfSettlementCaller.ts";
@@ -431,6 +432,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
     writesThread((input) =>
       Effect.gen(function* () {
         const requestId = yield* required(input.requestId, "requestId");
+        if (isRetirementQuestion(requestId))
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: "Only the owner can answer a checkout retirement question in the app.",
+          });
         const answers = yield* required(input.answers, "answers");
         const { threads, projection, caller, item } = yield* readQuestion(
           {

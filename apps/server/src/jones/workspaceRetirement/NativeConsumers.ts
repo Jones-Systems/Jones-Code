@@ -3,7 +3,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
-import { inside, nativePlatform, subprocessTimeout } from "./Filesystem.ts";
+import { dependsOnCheckout, inside, nativePlatform, subprocessTimeout } from "./Filesystem.ts";
 import type { Probe } from "./ConsumerProbe.ts";
 
 export interface ServiceIO {
@@ -267,13 +267,93 @@ function projectServices(target: string, capture: ServiceCapture): Probe {
     ],
   };
 }
+
+// The serialized argv[] field has no reliable argument boundaries. A space
+// can separate words in a symlink name or start the next option. Check every
+// plausible absolute path up to each boundary, or hold on excessive ambiguity.
+function appendCommandPaths(line: string, paths: string[]) {
+  if (line.length > 65536) throw new Error("bound_exceeded");
+  let remaining = 512;
+  // Even " ; " can be literal filename text. Enumerate across possible field
+  // separators as well as up to them, retaining the original spelling.
+  for (const start of line.matchAll(/(?:^|[\s\0"'{};=:])\//gu)) {
+    const tail = line.slice(start.index + start[0].length - 1);
+    for (const end of tail.matchAll(/[\s\0"'{};=:]|$/gu)) {
+      if (--remaining < 0) throw new Error("bound_exceeded");
+      paths.push(tail.slice(0, end.index));
+    }
+  }
+}
+
+// Keep the ordinary cached projection textual. Exact retirement checks the
+// current dependencies of the same projected fields, including links which
+// traverse a deletion root and resolve back outside it.
+async function exactServices(
+  target: string,
+  admin: string,
+  platform: NodeJS.Platform,
+  capture: ServiceCapture,
+) {
+  const probe = projectServices(target, capture);
+  if (probe.paths.length || !capture.ok) return probe;
+  const seen = new Set<string>();
+  const deadline = performance.now() + 5000;
+  try {
+    for (const projection of capture.projections) {
+      if (!projection.trim() || projection.includes("\ufffd"))
+        throw new Error("incomplete_projection");
+      for (const line of projection.split("\n")) {
+        // Directory and unit paths (and launchd's individual arguments)
+        // can contain spaces. ExecStart also carries serialized argv entries.
+        const field =
+          platform === "linux"
+            ? /^(WorkingDirectory|RootDirectory|FragmentPath)=(.*)$/u.exec(line)
+            : null;
+        const value = field ? field[2]! : line;
+        if (field && value && !value.startsWith("/")) throw new Error("unresolved_path");
+        const paths = field ? [value] : [value, ...value.split(/[\s\0"'{};=]+/u)];
+        if (platform === "linux" && line.startsWith("ExecStart=")) {
+          appendCommandPaths(line, paths);
+          // Also check the trimmed program spelling and reject relative programs.
+          for (const match of line.matchAll(/(?:^|[\s{;])path=([^;{}]*)/gu)) {
+            const program = match[1]!.trim();
+            if (!program.startsWith("/")) throw new Error("unresolved_path");
+            paths.push(program);
+          }
+        } else if (platform === "darwin" && value.includes("=/")) {
+          paths.push(value.slice(value.indexOf("=/") + 1));
+        }
+        for (const path of paths) {
+          if (!path.startsWith("/") || seen.has(path)) continue;
+          if (seen.size >= 10000 || performance.now() > deadline || path.includes("\\"))
+            throw new Error("unresolved_path");
+          seen.add(path);
+          if (await dependsOnCheckout(path, [target, admin])) return { ...probe, paths: [target] };
+        }
+      }
+    }
+    if (performance.now() > deadline) throw new Error("bound_exceeded");
+    return probe;
+  } catch {
+    return {
+      ...probe,
+      status: "partial" as const,
+      limits: [...probe.limits, "service_path_unresolved"],
+    };
+  }
+}
+
 const epochNow = () => DateTime.toEpochMillis(DateTime.nowUnsafe());
 export async function nativeServices(
   target: string,
   platform: NodeJS.Platform = nativePlatform,
   io: ServiceIO = nativeIO,
+  admin?: string,
 ): Promise<Probe> {
-  return projectServices(target, await captureServices(platform, io, (io.now ?? epochNow)()));
+  const capture = await captureServices(platform, io, (io.now ?? epochNow)());
+  return admin === undefined
+    ? projectServices(target, capture)
+    : exactServices(target, admin, platform, capture);
 }
 export const SERVICE_PROJECTION_REUSE_MS = 30000;
 // One service-manager capture serves every target for a bounded window. observedAt stays the
@@ -305,24 +385,54 @@ export const sharedNativeServices = cachedNativeServices();
 export const nativeWorkloads = Effect.fn("WorkspaceRetirement.nativeWorkloads")(function* (
   sql: SqlClient.SqlClient,
   worktree: string,
+  admin?: string,
 ) {
+  const roots = admin === undefined ? [worktree] : [worktree, admin];
   // Read identifiers/status/bindings only: no prompts, transcript or task payload is loaded.
-  const runs = yield* sql<{
-    run_id: string;
-  }>`SELECT r.run_id FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id WHERE json_extract(t.payload_json,'$.worktreePath')=${worktree} AND r.status NOT IN ('completed','failed','interrupted','cancelled','rolled_back') LIMIT 201`;
-  const tasks = yield* sql<{
-    task_id: string;
-  }>`SELECT s.task_id FROM scheduled_tasks s LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id=s.thread_id WHERE (s.enabled=1 OR s.last_run_status='running' OR EXISTS (SELECT 1 FROM jones_scheduled_webhook_pending_runs p WHERE p.task_id=s.task_id)) AND (json_extract(s.workspace_strategy_json,'$.worktreePath')=${worktree} OR json_extract(t.payload_json,'$.worktreePath')=${worktree}) LIMIT 201`;
-  const pending = yield* sql<{
-    delivery_id: string;
-  }>`SELECT delivery_id FROM scheduled_task_webhook_pending WHERE state IN ('pending','dispatching','running') AND json_extract(task_json,'$.workspaceStrategy.type')='existing_worktree' AND json_extract(task_json,'$.workspaceStrategy.worktreePath')=${worktree} LIMIT 201`;
+  // Bound the number of distinct bindings to resolve. A truncated inventory
+  // or an unreadable alias cannot establish that the checkout is unused.
+  const runs = yield* sql<{ path: string | null }>`
+    SELECT DISTINCT json_extract(t.payload_json,'$.worktreePath') AS path
+    FROM orchestration_v2_projection_runs r JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
+    WHERE r.status NOT IN ('completed','failed','interrupted','cancelled','rolled_back') LIMIT 201`;
+  const tasks = yield* sql<{ path: string | null; thread_path: string | null }>`
+    SELECT DISTINCT json_extract(s.workspace_strategy_json,'$.worktreePath') AS path,
+      json_extract(t.payload_json,'$.worktreePath') AS thread_path
+    FROM scheduled_tasks s LEFT JOIN orchestration_v2_projection_threads t ON t.thread_id=s.thread_id
+    WHERE s.enabled=1 OR s.last_run_status='running'
+      OR EXISTS (SELECT 1 FROM jones_scheduled_webhook_pending_runs p WHERE p.task_id=s.task_id)
+    LIMIT 201`;
+  // A queued delivery retains its own binding after the schedule changes.
+  const pending = yield* sql<{ path: string | null; thread_path: string | null }>`
+    SELECT DISTINCT json_extract(p.task_json,'$.workspaceStrategy.worktreePath') AS path,
+      json_extract(t.payload_json,'$.worktreePath') AS thread_path
+    FROM scheduled_task_webhook_pending p LEFT JOIN orchestration_v2_projection_threads t
+      ON t.thread_id=json_extract(p.task_json,'$.threadId')
+    WHERE p.state IN ('pending','dispatching','running') LIMIT 201`;
+  const paths = new Set([
+    ...runs.map((row) => row.path),
+    ...tasks.flatMap((task) => [task.path, task.thread_path]),
+    ...pending.flatMap((task) => [task.path, task.thread_path]),
+  ]);
+  let used = false;
+  let partial = runs.length > 200 || tasks.length > 200 || pending.length > 200;
+  for (const path of paths) {
+    if (path === null) continue;
+    if (typeof path !== "string") {
+      partial = true;
+      continue;
+    }
+    const depends = yield* Effect.promise(() => dependsOnCheckout(path, roots).catch(() => null));
+    if (depends === null) partial = true;
+    if (depends) {
+      used = true;
+      break;
+    }
+  }
   return {
     observedAt: DateTime.toEpochMillis(DateTime.nowUnsafe()),
-    status:
-      runs.length > 200 || tasks.length > 200 || pending.length > 200
-        ? ("partial" as const)
-        : ("complete" as const),
-    paths: runs.length || tasks.length || pending.length ? [worktree] : [],
+    status: partial ? ("partial" as const) : ("complete" as const),
+    paths: used ? [worktree] : [],
     limits: [
       "Jones-owned bound runs, queued turns, schedules and pending webhook deliveries; native processes and services are observed separately",
     ],

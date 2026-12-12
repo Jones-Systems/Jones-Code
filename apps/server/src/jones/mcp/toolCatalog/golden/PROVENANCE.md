@@ -24,10 +24,10 @@ one tool, sorted by name:
 ## Provenance
 
 Generated on 2026-12-12 by the write mode of `ToolCatalog.golden.test.ts`
-from the merge of `8d78d0a854` into `a3d924fd2a`. The only change from
-`8d78d0a854` is the optional `receiptVersion` selector in the input schema
-of `t3_thread_send_receipt_lookup`. All tool names and visibility rules
-are unchanged.
+from the merge of `e218ab9f88` into `5bf159b64f`. The 182 tools include
+`t3_worktree_retirement` for #970, the only addition to main. The catalog
+retains the optional `receiptVersion` selector on `t3_thread_send_receipt_lookup`
+from #1638 and all existing visibility rules.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

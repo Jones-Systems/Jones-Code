@@ -3189,8 +3189,12 @@ const layerBase: Layer.Layer<
             if (Option.isSome(yield* commandReceipts.getByCommandId(input.commandId))) {
               return yield* usedByThreadCommand(input.commandId);
             }
-            yield* beforeCommit;
-            return yield* commitProjectEvent(input);
+            if (beforeCommit === Effect.void) return yield* commitProjectEvent(input);
+            return yield* RetirementEvents.withProjectRegistration(
+              sql,
+              input.event,
+              beforeCommit.pipe(Effect.andThen(commitProjectEvent(input))),
+            );
           }),
         );
       },

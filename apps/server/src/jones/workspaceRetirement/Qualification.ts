@@ -1,13 +1,16 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Read-only Git/filesystem qualification adapter; exclusion and removal belong to J3.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import { deletionInventory, ignoredRoots } from "./CheckoutInventory.ts";
 import {
   canonical,
+  dependsOnCheckout,
   exists,
   fdPath,
   git,
   inside,
   openAbsolute,
+  physicalPath,
   readBounded,
   sha256,
   snapshot,
@@ -35,6 +38,8 @@ import {
 
 export interface QualificationInput {
   worktree: string;
+  /** A thread proposal cannot authorize a different branch or standing disposal exceptions. */
+  exactBranch?: string;
   expected: Binding;
   projectRoots: readonly string[];
   durableRepositories: readonly string[];
@@ -136,6 +141,7 @@ async function candidateReflog(
   current: Binding,
   g: (args: string[]) => Promise<Buffer>,
   remaining: () => number,
+  exact: boolean,
 ): Promise<string[]> {
   let bytesRead = 0;
   const read = async (path: string) => {
@@ -203,6 +209,8 @@ async function candidateReflog(
   }
   for (const tip of roots) add(tip);
   if (backend === "files") {
+    const original = NodePath.join(current.git_dir, "ORIG_HEAD");
+    if (exact && (await exists(original))) add((await read(original)).toString().trim());
     const logs = NodePath.join(current.git_dir, "logs");
     if (!(await exists(logs))) return [...tips].sort();
     let entries = 0;
@@ -284,12 +292,102 @@ export interface QualificationResult {
   consumers?: ReturnType<typeof consumerDecision>;
   capturedConfig?: Record<string, string>;
   sparsePatterns?: string;
+  adminDigest?: string;
+  checkoutDigest?: string;
   fingerprint?: string;
   observationMs: number;
   observationFailure?: { stage: ObservationStage; errorClass: ObservationErrorClass };
   details?: ReasonDetail[];
   lineageObservation?: Awaited<ReturnType<typeof completionLineage>>;
 }
+function parseRegistrations(bytes: Buffer) {
+  return bytes
+    .toString()
+    .split("\0\0")
+    .filter(Boolean)
+    .map((block) =>
+      Object.fromEntries(
+        block
+          .split("\0")
+          .filter(Boolean)
+          .map((field) => {
+            const index = field.indexOf(" ");
+            return index < 0 ? [field, true] : [field.slice(0, index), field.slice(index + 1)];
+          }),
+      ),
+    );
+}
+
+// A porcelain path alone does not establish which admin entry Git will remove.
+// Refuse alternative spellings and relative links when exact reciprocity is unproved.
+async function exactRegistration(
+  bound: Binding,
+  branch: string,
+  head: string,
+  registrations: ReturnType<typeof parseRegistrations>,
+) {
+  const matching = [];
+  for (const row of registrations) {
+    if (typeof row.worktree !== "string") return false;
+    if (row.branch === branch || (await physicalPath(row.worktree)) === bound.path)
+      matching.push(row);
+  }
+  const [own] = matching;
+  if (
+    matching.length !== 1 ||
+    own?.worktree !== bound.path ||
+    own.branch !== branch ||
+    own.HEAD !== head ||
+    Object.hasOwn(own, "locked") ||
+    Object.hasOwn(own, "prunable") ||
+    Object.hasOwn(own, "detached") ||
+    bound.git_dir !== NodePath.join(bound.git_common_dir, "worktrees", bound.admin_id)
+  )
+    return false;
+  const link = NodePath.join(bound.path, ".git");
+  return (
+    (await readBounded(link, 65536)).equals(Buffer.from("gitdir: " + bound.git_dir + "\n")) &&
+    (await readBounded(NodePath.join(bound.git_dir, "gitdir"), 65536)).equals(
+      Buffer.from(link + "\n"),
+    )
+  );
+}
+
+export async function registrationMatches(
+  projectRoot: string,
+  bound: Binding,
+  qualification: QualificationResult,
+  expected: "present" | "absent",
+) {
+  const common = await git(projectRoot, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+  ]);
+  if ((await NodeFSP.realpath(common.toString().replace(/\n$/u, ""))) !== bound.git_common_dir)
+    return false;
+  const registrations = parseRegistrations(
+    await git(projectRoot, ["worktree", "list", "--porcelain", "-z"]),
+  );
+  const { branch, head } = qualification;
+  if (!branch || !head) return false;
+  if (expected === "absent") {
+    if ((await exists(bound.git_dir)) || (await exists(bound.path))) return false;
+    for (const row of registrations)
+      if (
+        typeof row.worktree !== "string" ||
+        row.branch === branch ||
+        (await physicalPath(row.worktree)) === bound.path
+      )
+        return false;
+    return true;
+  }
+  return (
+    canonical(await binding(bound.path)) === canonical(bound) &&
+    (await exactRegistration(bound, branch, head, registrations))
+  );
+}
+
 export async function qualify(input: QualificationInput): Promise<QualificationResult> {
   const started = performance.now(),
     reasons = new Set<string>(),
@@ -416,6 +514,8 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
         ignored: result.ignored,
         capturedConfig: result.capturedConfig,
         sparsePatterns: result.sparsePatterns,
+        adminDigest: result.adminDigest,
+        checkoutDigest: result.checkoutDigest,
         reasons: result.reasons,
         level: result.level,
         processBasis: result.consumers?.coverage.process?.processPolicy?.basisDigest,
@@ -442,32 +542,19 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
       return finish();
     }
     stage = "registration";
-    const registrations = (await g(["worktree", "list", "--porcelain", "-z"]))
-      .toString()
-      .split("\0\0")
-      .filter(Boolean)
-      .map((block) =>
-        Object.fromEntries(
-          block
-            .split("\0")
-            .filter(Boolean)
-            .map((field) => {
-              const index = field.indexOf(" ");
-              return index < 0 ? [field, true] : [field.slice(0, index), field.slice(index + 1)];
-            }),
-        ),
-      );
+    const registrations = parseRegistrations(await g(["worktree", "list", "--porcelain", "-z"]));
     const own = registrations.find((row) => row.worktree === current.path);
     if (!own) reasons.add("identity_mismatch");
     if (own?.locked) reasons.add("locked");
-    // A registered project root is never retired, including through a symlinked spelling.
-    const projectRoots = await Promise.all(
-      input.projectRoots.map(async (root) => {
-        const resolved = NodePath.resolve(root);
-        return [resolved, await NodeFSP.realpath(resolved).catch(() => resolved)];
-      }),
-    );
-    if (projectRoots.flat().some((root) => inside(root, current.path))) reasons.add("project_root");
+    // Exact removal also consumes the linked administrative directory.
+    const protectedRoots =
+      input.exactBranch === undefined ? [current.path] : [current.path, current.git_dir];
+    for (const root of input.projectRoots) {
+      if (await dependsOnCheckout(root, protectedRoots)) {
+        reasons.add("project_root");
+        break;
+      }
+    }
     stage = "head";
     result.head = (await g(["rev-parse", "HEAD"])).toString().trim();
     result.branch =
@@ -479,6 +566,16 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
       )
         .toString()
         .replace(/\r?\n$/u, "") || null;
+    if (input.exactBranch !== undefined) {
+      if (
+        current.path !== input.worktree ||
+        result.branch !== `refs/heads/${input.exactBranch}` ||
+        !(await exactRegistration(current, result.branch, result.head, registrations))
+      )
+        reasons.add("binding_changed");
+      if (!result.branch || ["refs/heads/main", "refs/heads/master"].includes(result.branch))
+        reasons.add("protected_branch");
+    }
     stage = "tracked_status";
     const status = (
       await g([
@@ -509,6 +606,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
       }
     }
     result.untrackedPaths = untracked;
+    if (input.exactBranch !== undefined && untracked.length) reasons.add("untracked");
     if (untracked.length > 10000) reasons.add("untracked_paths_bound");
     if (
       untracked.some(
@@ -519,32 +617,67 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     )
       reasons.add("untracked");
     stage = "index_flags";
-    const flags = (await g(["ls-files", "-v", "-z"]))
-      .toString()
+    const flaggedIndex = await g(["ls-files", "-v", "-z"]);
+    const listing = flaggedIndex.toString();
+    const flags = listing
       .split("\0")
       .filter((line) => line && (line[0] === line[0]!.toLowerCase() || line[0] === "S"));
-    if (flags.length > 2000) reasons.add("index_flags");
+    let symlinksDisabled: boolean | undefined;
+    if (
+      flags.length > 2000 ||
+      !flaggedIndex.equals(Buffer.from(listing)) ||
+      (listing.length > 0 && !listing.endsWith("\0"))
+    )
+      reasons.add("index_flags");
     else
       for (const entry of flags) {
         const path = entry.slice(2);
-        if (!(await exists(NodePath.join(current.path, path)))) {
+        if (!/^[hSs] /u.test(entry) || !path) {
+          reasons.add("index_flags");
+          continue;
+        }
+        // "--" alone still interprets pathspec magic. Require exactly one
+        // stage-zero record, including the original name and NUL terminator.
+        const stageBytes = await g([
+          "--literal-pathspecs",
+          "ls-files",
+          "--stage",
+          "-z",
+          "--",
+          path,
+        ]);
+        const header = /^(100644|100755|120000) ([a-f0-9]{40}|[a-f0-9]{64}) 0\t/u.exec(
+          stageBytes.toString(),
+        );
+        if (!header || !stageBytes.equals(Buffer.from(header[0] + path + "\0"))) {
+          reasons.add("index_flags");
+          continue;
+        }
+        const absolute = NodePath.join(current.path, path);
+        if (!(await exists(absolute))) {
           if (entry[0] !== "S") reasons.add("index_flags");
           continue;
         }
-        const object = (await g(["ls-files", "-s", "--", path]))
-          .toString()
-          .match(/^(\d+) ([a-f0-9]+) 0\t/);
-        if (!object) {
+        const stat = await NodeFSP.lstat(absolute);
+        const link = header[1] === "120000";
+        let matches = link
+          ? stat.isSymbolicLink()
+          : stat.isFile() && Boolean(stat.mode & 0o100) === (header[1] === "100755");
+        // Legacy cleanup also recognizes Git's plain-file checkout of link text.
+        // Exact proposals require the indexed type even with core.symlinks disabled.
+        if (input.exactBranch === undefined && link && stat.isFile() && !(stat.mode & 0o100)) {
+          symlinksDisabled ??= (
+            await g(["config", "--type=bool", "--default=true", "core.symlinks"])
+          ).equals(Buffer.from("false\n"));
+          matches = symlinksDisabled;
+        }
+        if (!matches) {
           reasons.add("index_flags");
           continue;
         }
         // A tracked symlink's blob records its link text, never the referent.
-        const content = await readBounded(
-          NodePath.join(current.path, path),
-          16 * 1024 * 1024,
-          object[1] === "120000",
-        );
-        if (!content.equals(await g(["cat-file", "blob", object[2]!]))) reasons.add("index_flags");
+        const content = await readBounded(absolute, 16 * 1024 * 1024, stat.isSymbolicLink());
+        if (!content.equals(await g(["cat-file", "blob", header[2]!]))) reasons.add("index_flags");
       }
     stage = "operation_state";
     for (const file of [
@@ -580,7 +713,12 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     }
     result.level = other.length ? "contained" : "branch-retained";
     stage = "candidate_reflog";
-    const tips = await candidateReflog(current, g, () => 60000 - (performance.now() - started));
+    const tips = await candidateReflog(
+      current,
+      g,
+      () => 60000 - (performance.now() - started),
+      input.exactBranch !== undefined,
+    );
     stage = "reflog_containment";
     const orphan: string[] = [];
     for (const tip of tips)
@@ -649,13 +787,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     if (input.nativeRecreation === "unsupported") reasons.add("native_recreation_unsupported");
     if (input.nativeRecreation === "unknown") unknown.add("native_evidence_unavailable");
     stage = "ignored_content";
-    const ignoredRaw = (
-      await g(["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"])
-    )
-      .toString()
-      .split("\0")
-      .filter(Boolean)
-      .map((p) => NodePath.join(current.path, p.replace(/\/$/, "")));
+    const ignoredRaw = await ignoredRoots(current.path, g);
     if (ignoredRaw.length > 1000000) throw new Error("bound_exceeded");
     result.ignored = [];
     for (const root of ignoredRaw) {
@@ -672,6 +804,11 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
         registered: input.registeredStores,
       });
       result.ignored.push(classified);
+      if (
+        input.exactBranch !== undefined &&
+        (classified.basis !== "attested_content" || !classified.manifestSha256)
+      )
+        reasons.add("unattested_ignored");
       if (classified.reason)
         (classified.outcome === "unknown" ? unknown : reasons).add(classified.reason);
     }
@@ -707,20 +844,31 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     if (await exists(NodePath.join(current.path, ".t3/setup-unfinalized")))
       reasons.add("setup_unfinalized");
     if ((await outputObligations(current.path)).length) reasons.add("obligation");
-    result.consumers = consumerDecision(current.path, input.consumers);
-    result.consumers.holds.forEach((reason) => reasons.add(reason));
     // Consumers are observed under the requested spelling, which may traverse a symlink
     // (macOS /var, /tmp, or a linked T3 home) to the canonical binding path.
-    if (input.worktree !== current.path)
-      consumerDecision(input.worktree, input.consumers).holds.forEach((reason) =>
-        reasons.add(reason),
-      );
+    result.consumers = consumerDecision(
+      input.worktree === current.path ? protectedRoots : [...protectedRoots, input.worktree],
+      input.consumers,
+    );
+    result.consumers.holds.forEach((reason) => reasons.add(reason));
     result.consumers.unknown.forEach((reason) => unknown.add(reason));
     stage = "identity_recheck";
+    if (input.exactBranch !== undefined && !reasons.size && !unknown.size)
+      Object.assign(
+        result,
+        await deletionInventory(current, result, input.attestations, index, started + 60000),
+      );
     if (canonical(await binding(current.path)) !== canonical(current))
       reasons.add("identity_mismatch");
     return finish();
   } catch (cause) {
+    if (
+      cause instanceof Error &&
+      ["unaccounted_admin_entry", "unaccounted_checkout_entry"].includes(cause.message)
+    ) {
+      reasons.add(cause.message);
+      return finish();
+    }
     result.observationFailure = { stage, errorClass: errorClass(cause) };
     unknown.add("observation_failed");
     unknown.add(
@@ -751,6 +899,8 @@ export async function finalCheck(
       ignored: r.ignored,
       capturedConfig: r.capturedConfig,
       sparsePatterns: r.sparsePatterns,
+      adminDigest: r.adminDigest,
+      checkoutDigest: r.checkoutDigest,
       processBasis: r.consumers?.coverage.process?.processPolicy?.basisDigest,
     });
   const admissible =

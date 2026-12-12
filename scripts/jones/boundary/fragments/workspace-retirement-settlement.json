@@ -2,6 +2,10 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "workspace-retirement-settlement",
   "jonesOwnedPaths": [
+    "apps/server/src/jones/mcp/storageCleanup/retirement.ts",
+    "apps/server/src/jones/workspaceRetirement/AgentProposal.ts",
+    "apps/server/src/jones/workspaceRetirement/AgentRetirement.ts",
+    "apps/server/src/jones/workspaceRetirement/AgentRetirement.test.ts",
     "apps/server/src/jones/workspaceRetirement/ClaimReconciliation.test.ts",
     "apps/server/src/jones/workspaceRetirement/ClaimReconciliation.ts",
     "apps/server/src/jones/workspaceRetirement/CrossRuntime.source-test.mjs",
@@ -63,6 +67,18 @@
   "hookPaths": [],
   "tombstones": [],
   "allowedImports": [
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/handlers.ts",
+      "to": "apps/server/src/jones/workspaceRetirement/AgentProposal.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/McpHttpServer.ts",
+      "to": "apps/server/src/jones/mcp/storageCleanup/retirement.ts"
+    },
+    {
+      "from": "apps/server/src/storageCleanup.ts",
+      "to": "apps/server/src/jones/workspaceRetirement/AgentRetirement.ts"
+    },
     {
       "from": "apps/server/src/mcp/WorktreeMcpService.ts",
       "to": "apps/server/src/jones/workspaceRetirement/Outcome.ts"

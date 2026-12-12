@@ -51,10 +51,11 @@ export interface ConsumerEvidence {
   process: Probe;
 }
 export function consumerDecision(
-  target: string,
+  target: string | readonly string[],
   evidence: ConsumerEvidence,
   now = DateTime.toEpochMillis(DateTime.nowUnsafe()),
 ) {
+  const roots = typeof target === "string" ? [target] : target;
   const holds: string[] = [],
     unknown: string[] = [],
     coverage: Record<
@@ -84,7 +85,7 @@ export function consumerDecision(
             ? "incomplete_" + name + "_coverage"
             : null,
     };
-    if (probe.paths.some((p: string) => inside(p, target)))
+    if (probe.paths.some((p: string) => roots.some((root) => inside(p, root))))
       holds.push(name === "obligations" ? "obligation" : "active_consumer");
     if (effectiveStatus !== "complete" || !Number.isFinite(ageMs) || ageMs < 0 || ageMs > 120000)
       unknown.push("consumer_evidence_unavailable");
@@ -143,15 +144,18 @@ async function runningPids(pids: readonly string[]): Promise<ReadonlySet<string>
   return running;
 }
 function argvUses(bytes: string, target: string) {
-  return bytes
-    .split(/[\0\s"']+/)
-    .some(
-      (arg) =>
-        arg === target ||
-        arg.startsWith(target + NodePath.sep) ||
-        arg.includes("=" + target + NodePath.sep) ||
-        arg.endsWith("=" + target),
-    );
+  // A root can itself contain whitespace. Test argument boundaries around
+  // its full spelling, including option assignments and descendants.
+  if (!target) return false;
+  for (let at = bytes.indexOf(target); at >= 0; at = bytes.indexOf(target, at + 1)) {
+    const end = at + target.length;
+    if (
+      (at === 0 || /[\0\s"'=]/u.test(bytes[at - 1]!)) &&
+      (end === bytes.length || bytes[end] === NodePath.sep || /[\0\s"']/u.test(bytes[end]!))
+    )
+      return true;
+  }
+  return false;
 }
 async function procText(path: string, limit: number) {
   const file = await NodeFSP.open(path, "r");
@@ -233,7 +237,10 @@ export async function processProbe(
   target: string,
   platform: NodeJS.Platform = nativePlatform,
   io: ProcessProbeIO = nativeProcessIO,
+  admin?: string,
 ): Promise<Probe> {
+  const roots = admin === undefined ? [target] : [target, admin];
+  const protectedPath = (path: string) => roots.some((root) => inside(path, root));
   const now = io.now ?? (() => performance.now());
   const started = now();
   const observedAt = DateTime.toEpochMillis(DateTime.nowUnsafe()),
@@ -340,7 +347,7 @@ export async function processProbe(
             stage = name === "cwd" ? "linux_cwd" : "linux_exe";
             try {
               const p = await io.readlink(base + "/" + name);
-              if (inside(p, target)) paths.add(p);
+              if (protectedPath(p)) paths.add(p);
             } catch (cause) {
               gap(stage, cause, true);
             }
@@ -352,12 +359,12 @@ export async function processProbe(
               const text = await io.read(base + "/" + name, cap);
               if (text.length > cap) throw Error("bound_exceeded");
               if (name === "cmdline") {
-                if (argvUses(text, target)) paths.add(target);
+                for (const root of roots) if (argvUses(text, root)) paths.add(root);
               } else
                 for (const line of text.split("\n"))
                   if (/^[\da-f]+-[\da-f]+\s+\S*x\S*\s/.test(line)) {
                     const p = line.match(/\s(\/.*)$/)?.[1];
-                    if (p && inside(p, target)) paths.add(p);
+                    if (p && protectedPath(p)) paths.add(p);
                   }
             } catch (cause) {
               gap(stage, cause);
@@ -471,8 +478,7 @@ export async function processProbe(
           const reported = new Set<string>();
           for (const line of output.split("\n"))
             if (line.startsWith("p")) reported.add(line.slice(1));
-            else if (line.startsWith("n") && inside(line.slice(1), target))
-              paths.add(line.slice(1));
+            else if (line.startsWith("n") && protectedPath(line.slice(1))) paths.add(line.slice(1));
           if (exitOne) {
             const unreported = selected.filter((pid) => !reported.has(pid));
             if (!unreported.length) {
@@ -496,7 +502,7 @@ export async function processProbe(
             await vanished(stage, selected);
             output = "";
           }
-          if (argvUses(output, target)) paths.add(target);
+          for (const root of roots) if (argvUses(output, root)) paths.add(root);
         } catch (cause) {
           record(stage, processErrorCategory(cause));
           complete = false;

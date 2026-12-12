@@ -3,7 +3,14 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import * as NodeChildProcess from "node:child_process";
-import { binding, attest, contentManifest, type Attestation } from "./OutputAttestation.ts";
+import {
+  binding,
+  attest,
+  contentManifest,
+  incarnation,
+  type Attestation,
+} from "./OutputAttestation.ts";
+import type { RetirementReceipt } from "./Receipts.ts";
 import * as DateTime from "effect/DateTime";
 import { canonical, nativePlatform } from "./Filesystem.ts";
 import { participantGuard } from "./ParticipantGuard.ts";
@@ -56,6 +63,28 @@ export function completeConsumers(
     process: probe(),
   };
 }
+export async function exactIntent(
+  input: QualificationInput,
+  id = "retirement:held",
+): Promise<RetirementReceipt> {
+  return {
+    schema: "worktree-retirement/v1",
+    id,
+    cause: "owner_action",
+    state: "intent",
+    binding: input.expected,
+    incarnation: incarnation(input.expected),
+    qualification: await qualify({ ...input, exactBranch: "task" }),
+    coverage: {},
+    preservationRefs: [],
+    journal: id,
+    disposed: [],
+    reasons: [],
+    limits: [],
+    bytes: { logical: null, allocated: null, statvfs_delta: null },
+  };
+}
+
 interface ConformanceFixture {
   base: string;
   repo: string;
@@ -99,27 +128,33 @@ export async function acquireFixture(): Promise<ConformanceFixture> {
     throw cause;
   }
 }
-export async function fixture<T>(run: (f: ConformanceFixture) => Promise<T>) {
+export async function ownedFixture() {
   const f = await acquireFixture();
   const owner = await NodeFSP.lstat(f.base);
-  try {
-    return await run(f);
-  } finally {
+  const release = async () => {
     const current = await NodeFSP.lstat(f.base);
     if (current.isSymbolicLink() || current.dev !== owner.dev || current.ino !== owner.ino)
-      // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
       throw new Error("fixture_owner_changed:" + f.base);
     await NodeFSP.rm(f.base, { recursive: true, force: true });
     try {
       await NodeFSP.lstat(f.base);
-      // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
       throw new Error("fixture_cleanup_unproved:" + f.base);
     } catch (cause) {
-      // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
       if ((cause as NodeJS.ErrnoException).code !== "ENOENT") throw cause;
     }
+  };
+  return { ...f, release };
+}
+
+export async function fixture<T>(run: (f: ConformanceFixture) => Promise<T>) {
+  const f = await ownedFixture();
+  try {
+    return await run(f);
+  } finally {
+    await f.release();
   }
 }
+
 export async function executeRecipe(recipe: Recipe) {
   return fixture(async ({ base, repo, worktree, input }) => {
     const g = (args: string[]) => command(worktree, args);

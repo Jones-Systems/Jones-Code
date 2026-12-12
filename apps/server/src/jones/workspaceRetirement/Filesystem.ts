@@ -26,6 +26,75 @@ export function canonical(value: unknown): string {
 }
 export const inside = (path: string, root: string) =>
   path === root || path.startsWith(root + NodePath.sep);
+// Only a genuinely absent component may be projected from its existing parent.
+// A dangling link, loop, unreadable ancestor or noncanonical input is uncertain.
+export async function physicalPath(path: string): Promise<string> {
+  if (!NodePath.isAbsolute(path) || NodePath.normalize(path) !== path || path.includes("\ufffd"))
+    throw new Error("identity_mismatch");
+  // lstat follows a final symlink with a trailing slash. Inspect the link itself
+  // so a dangling alias cannot look like an absent, projectable component.
+  let existing = NodePath.resolve(path);
+  while (!(await exists(existing))) {
+    const parent = NodePath.dirname(existing);
+    if (parent === existing) throw new Error("identity_mismatch");
+    existing = parent;
+  }
+  return NodePath.join(await NodeFSP.realpath(existing), NodePath.relative(existing, path));
+}
+
+// A link under the checkout can point back out. Neither the stored spelling
+// nor realpath alone records that removing the link would break the binding.
+export async function dependsOnCheckout(path: string, roots: readonly string[]): Promise<boolean> {
+  const protectedPath = (value: string) => roots.some((root) => inside(value, root));
+  if (protectedPath(path)) return true;
+  const physical = await physicalPath(path);
+  if (protectedPath(physical)) return true;
+  const pending = path.split(NodePath.sep).reverse();
+  let current = NodePath.parse(path).root;
+  let links = 0;
+  let steps = 0;
+  while (pending.length) {
+    if (++steps > 1024) throw new Error("bound_exceeded");
+    const part = pending.pop()!;
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      current = NodePath.dirname(current);
+      continue;
+    }
+    const next = NodePath.join(current, part);
+    if (protectedPath(next)) return true;
+    const stat = await NodeFSP.lstat(next, { bigint: true }).catch(
+      (cause: NodeJS.ErrnoException) => {
+        if (cause.code !== "ENOENT") throw cause;
+        return null;
+      },
+    );
+    if (!stat) {
+      // physicalPath has already rejected dangling links and loops. Only
+      // a missing suffix of the original spelling may be projected.
+      current = NodePath.join(next, ...pending.reverse());
+      break;
+    }
+    if (!stat.isSymbolicLink()) {
+      current = next;
+      continue;
+    }
+    if (++links > 40) throw new Error("bound_exceeded");
+    const link = await NodeFSP.readlink(next);
+    if (
+      link.includes("\ufffd") ||
+      snapshot(stat) !== snapshot(await NodeFSP.lstat(next, { bigint: true }))
+    )
+      throw new Error("identity_mismatch");
+    // Expand one link at a time, including links embedded in another link's
+    // target. Resolving ".." before this step could skip a dependency.
+    if (NodePath.isAbsolute(link)) current = NodePath.parse(link).root;
+    pending.push(...link.split(NodePath.sep).reverse());
+  }
+  if (current !== physical || (links && (await physicalPath(path)) !== physical))
+    throw new Error("identity_mismatch");
+  return false;
+}
 export const snapshot = (s: NodeFS.BigIntStats) =>
   [s.dev, s.ino, s.mode, s.size, s.mtimeNs, s.ctimeNs].join(":");
 /**

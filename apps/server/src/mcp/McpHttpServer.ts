@@ -82,6 +82,7 @@ import { ProviderUsageLimitsHandlersLive } from "../jones/mcp/providerUsageLimit
 import { ProviderUsageLimitsToolkit } from "../jones/mcp/providerUsageLimits/tools.ts";
 import { StorageCleanupReportHandlersLive } from "../jones/mcp/storageCleanup/handlers.ts";
 import { StorageCleanupReportToolkit } from "../jones/mcp/storageCleanup/tools.ts";
+import * as CheckoutRetirement from "../jones/mcp/storageCleanup/retirement.ts";
 import { FleetCheckpointHandlersLive } from "../jones/mcp/fleetCheckpoint/handlers.ts";
 import { FleetCheckpointToolkit } from "../jones/mcp/fleetCheckpoint/tools.ts";
 import * as ProcessRunner from "../processRunner.ts";
@@ -1864,6 +1865,7 @@ export const layerTools = Layer.mergeAll(
   OrganizationMetadataRegistrationLive,
   ProviderUsageLimitsRegistrationLive,
   layerStorageCleanupReportToolkit,
+  toolkitRegistration(CheckoutRetirement.toolkit, CheckoutRetirement.handlers),
   layerHostStartAdmissionToolkit,
   SettlementRestoreRegistrationLive,
   toolkitRegistration(RemoteAdmissionCancel.toolkit, RemoteAdmissionCancel.handlers),
