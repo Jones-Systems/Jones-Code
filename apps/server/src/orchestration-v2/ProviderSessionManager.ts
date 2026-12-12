@@ -2,7 +2,9 @@ import * as RetirementAdmission from "../jones/providerRetirement/admissionWait.
 import {
   belongsToReleasedTask,
   makeProviderSessionClosures,
-  matchesReleasedTask,
+  identifyReleasedTask,
+  identifyReleasedExecution,
+  ownsMuseParent,
   releasedTaskOutcome,
   type ReleasedNativeTask,
   matchesProviderSessionCredentials,
@@ -56,7 +58,6 @@ import {
   ModelSelection,
   type OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
-  type OrchestrationV2ExecutionNode,
   OrchestrationV2ProviderSession,
   type OrchestrationV2PromptSuggestion,
   type OrchestrationV2RestartCancelledBackgroundWork as Work,
@@ -2220,7 +2221,6 @@ export const layerWithOptions = (
       });
 
       type ChildProjection = NonNullable<Effect.Success<ReturnType<typeof readReleasedChild>>>;
-      type TaskNode = OrchestrationV2ExecutionNode;
       // Codex starts each resumed turn with a new root derived from its native
       // turn ID. Two live turns can have the same timestamp.
       const isUnwrittenCodexRoot = (
@@ -2300,6 +2300,7 @@ export const layerWithOptions = (
       // ownership of a rebound child, a queued member or an app-owned delegation.
       const releasedTreeEvents = Effect.fn("ProviderSessionManager.releasedTreeEvents")(function* (
         initial: ReleasedNativeTask,
+        parentRun: OrchestrationV2Run | undefined,
         released: ReleasedProviderThread,
         captured: ReadonlyMap<ProviderThreadId, ReleasedProviderThread>,
         releasedAt: DateTime.Utc,
@@ -2312,36 +2313,34 @@ export const layerWithOptions = (
           parentProviderId: ProviderThreadId | null;
         }> = [{ records: initial, parentProviderId: released.providerThreadId }];
         const visited = new Set<ThreadId>([initial.task.threadId]);
-        for (const { records, parentProviderId } of pending) {
-          if (!matchesReleasedTask(records, released, parentProviderId, releasedAt)) continue;
+        for (const { records: candidate, parentProviderId } of pending) {
+          const records = identifyReleasedTask(candidate, released, parentProviderId, releasedAt);
+          if (records === undefined) continue;
           const { task, node, item } = records;
-          const outcome = releasedTaskOutcome(records, now);
           const childId = task.childThreadId;
           // Muse writes the parent provider ID on transcript-only tasks. Codex
           // writes the child's provider ID on both the task and the parent's item.
           const linkedId =
             task.providerThreadId === parentProviderId ? null : task.providerThreadId;
-          const child =
-            childId === null || visited.has(childId)
-              ? null
-              : yield* readReleasedChild(childId, task, linkedId);
-          const roots = new Map<TaskNode["id"], TaskNode>();
-          if (childId !== null) {
-            if (child === null || !ownsChild(child, task, linkedId, released, captured)) continue;
-            for (const root of child.nodes) {
-              if (
-                root.kind === "root_turn" &&
-                root.runId === null &&
-                root.rootNodeId === root.id &&
-                root.providerThreadId === linkedId &&
-                (linkedId !== null || root.providerTurnId === null) &&
-                root.nativeItemRef?.driver === task.driver &&
-                root.nativeItemRef.nativeId === task.nativeTaskRef?.nativeId &&
-                root.startedAt !== null &&
-                belongsToReleasedTask(task, root.startedAt, releasedAt)
-              )
-                roots.set(root.id, root);
-            }
+          if (childId !== null && visited.has(childId)) continue;
+          const child = childId === null ? null : yield* readReleasedChild(childId, task, linkedId);
+          if (
+            childId !== null &&
+            child === null &&
+            (parentRun === undefined ||
+              parentRun.id !== task.runId ||
+              parentRun.rootNodeId !== task.parentNodeId ||
+              !ownsMuseParent(records, released.providerThreadId, idAllocator.derive))
+          )
+            continue;
+          if (child !== null && !ownsChild(child, task, linkedId, released, captured)) continue;
+          const {
+            roots,
+            nodes,
+            turn: currentTurn,
+            commands,
+          } = identifyReleasedExecution(records, child, linkedId, releasedAt);
+          if (child !== null) {
             // Claude creates the fork and parent node, then the task, then the
             // transcript root. An empty fork is distinct from a conflicting root.
             if (
@@ -2365,13 +2364,14 @@ export const layerWithOptions = (
               )
             )
               continue;
-            visited.add(childId);
+            visited.add(child.thread.id);
           }
+          const outcome = releasedTaskOutcome(records, currentTurn, now);
           events.push(
             ...(yield* endOrphanedNativeSubagent({
               projection: {
                 subagents: [task],
-                nodes: node === undefined || node.runId !== task.runId ? [] : [node],
+                nodes: node === undefined ? [] : [node],
                 turnItems: item === undefined ? [] : [item],
               },
               subagentId: task.id,
@@ -2388,7 +2388,6 @@ export const layerWithOptions = (
           const scope = { threadId, providerInstanceId, occurredAt: now };
           const allocateEventId = () => idAllocator.allocate.event({ threadId, providerSessionId });
           const owned = new Map(roots);
-          const nodes = new Map(child.nodes.map((entry) => [entry.id, entry]));
           for (const entry of child.nodes) {
             const root = roots.get(entry.rootNodeId);
             if (root === undefined) continue;
@@ -2401,7 +2400,8 @@ export const layerWithOptions = (
                   entry.kind !== "assistant_message" &&
                   entry.kind !== "reasoning") ||
                 entry.startedAt === null ||
-                !belongsToReleasedTask(task, entry.startedAt, releasedAt)
+                (!belongsToReleasedTask(task, entry.startedAt, releasedAt) &&
+                  !commands.has(entry.id))
               )
                 continue;
               owned.set(entry.id, entry);
@@ -2452,7 +2452,8 @@ export const layerWithOptions = (
               (work.type !== "assistant_message" &&
                 work.type !== "reasoning" &&
                 !releasedToolCallTypes.includes(work.type)) ||
-              !belongsToReleasedTask(task, work.startedAt ?? work.updatedAt, releasedAt)
+              (!belongsToReleasedTask(task, work.startedAt ?? work.updatedAt, releasedAt) &&
+                commands.get(owner.id) !== work.id)
             )
               continue;
             events.push({
@@ -2472,21 +2473,7 @@ export const layerWithOptions = (
 
           const items = taskItems(child.turnItems);
           for (const nested of child.subagents) {
-            if (
-              nested.runId !== null ||
-              nested.childThreadId === null ||
-              nested.startedAt === null ||
-              !roots.has(nested.parentNodeId)
-            )
-              continue;
-            const nestedNode = nodes.get(nested.id);
-            if (
-              nestedNode === undefined ||
-              nestedNode.providerTurnId !== roots.get(nested.parentNodeId)?.providerTurnId ||
-              nestedNode.rootNodeId !== nested.parentNodeId ||
-              nestedNode.parentNodeId !== nested.parentNodeId
-            )
-              continue;
+            if (nested.runId !== null || nested.childThreadId === null) continue;
             const member = task.workflow?.agents.find(
               (agent) => agent.childThreadId === nested.childThreadId,
             );
@@ -2499,7 +2486,8 @@ export const layerWithOptions = (
             pending.push({
               records: {
                 task: nested,
-                node: nestedNode,
+                node: nodes.get(nested.id),
+                parentRoots: roots,
                 item: items.get(nested.id),
                 ...(member === undefined ? {} : { member }),
               },
@@ -2564,6 +2552,7 @@ export const layerWithOptions = (
             continue;
           const events = yield* releasedTreeEvents(
             { task, item, node: nodesById.get(task.id) },
+            run,
             released,
             captured,
             releasedAt,

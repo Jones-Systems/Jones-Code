@@ -5348,6 +5348,518 @@ it.effect("draining a failed stream alone cannot end native work with an empty r
   }),
 );
 
+// Replay adapter writes one at a time so release can fall between any two of them.
+const openNativePrefix = Effect.gen(function* () {
+  const ids = yield* IdAllocator.IdAllocatorV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const store = yield* ProjectionStore.ProjectionStoreV2;
+  const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const session = yield* openSessionWithBackgroundCommand("native-prefix");
+  const { threadId, providerSessionId, providerThreads } = session;
+  const provider = providerThreads[0]!;
+  const runId = yield* seedBackgroundRuns(threadId, provider.id);
+  const { thread, subagents } = yield* store.getThreadRecords(threadId, ["subagents"]);
+  const agent = subagents[0]!;
+  const now = yield* DateTime.now;
+  type Row = {
+    [
+      K in
+        | "thread.created"
+        | "node.updated"
+        | "provider-thread.updated"
+        | "provider-turn.updated"
+        | "subagent.updated"
+        | "turn-item.updated"
+    ]: Pick<Extract<OrchestrationV2DomainEvent, { type: K }>, "type" | "payload">;
+  };
+  const write = (id: ThreadId, row: Row[keyof Row]) =>
+    Effect.gen(function* () {
+      const eventId = yield* ids.allocate.event({ threadId: id });
+      yield* sink.write({
+        events: [{ ...row, id: eventId, threadId: id, occurredAt: yield* DateTime.now }],
+      });
+    });
+
+  const child = (
+    parent: OrchestrationV2AppThread,
+    name: string,
+    parentNodeId: NodeId,
+    parentTurnId: ProviderTurnId,
+    ordinal = 1,
+    startedAt = now,
+  ) => {
+    const driver = CODEX_DRIVER;
+    const nativeItemId = parent === thread ? "background-agent" : name;
+    const nativeTaskRef = { driver, nativeId: nativeItemId, strength: "strong" } as const;
+    const id = ids.derive.nodeFromProviderItem({ driver, nativeItemId });
+    const childThreadId = ids.derive.subagentThread({ driver, nativeThreadId: name });
+    const owner = makeProviderThread({
+      idAllocator: ids,
+      threadId: childThreadId,
+      nativeThreadId: name,
+      providerSessionId,
+      now,
+    });
+    const fork = makeSubagentChildThread({
+      parentThread: parent,
+      childThreadId,
+      parentNodeId: id,
+      activeProviderThreadId: owner.id,
+      providerInstanceId: agent.providerInstanceId,
+      modelSelection,
+      title: name,
+      now,
+      createdBy: "agent",
+      creationSource: "provider",
+    });
+    const task = {
+      ...agent,
+      id,
+      threadId: parent.id,
+      runId: parent === thread ? runId : null,
+      parentNodeId,
+      childThreadId,
+      providerThreadId: owner.id,
+      nativeTaskRef,
+      startedAt,
+      updatedAt: startedAt,
+    };
+    const node = {
+      id,
+      threadId: parent.id,
+      runId: task.runId,
+      parentNodeId,
+      rootNodeId: parentNodeId,
+      kind: "subagent",
+      status: "running",
+      countsForRun: false,
+      providerThreadId: owner.id,
+      providerTurnId: parentTurnId,
+      nativeItemRef: nativeTaskRef,
+      runtimeRequestId: null,
+      checkpointScopeId: null,
+      startedAt,
+      completedAt: null,
+    } as const;
+    const item = {
+      id: ids.derive.turnItemFromProviderItem({ driver, nativeItemId }),
+      threadId: parent.id,
+      runId: task.runId,
+      nodeId: id,
+      providerThreadId: owner.id,
+      providerTurnId: parentTurnId,
+      nativeItemRef: nativeTaskRef,
+      parentItemId: null,
+      ordinal: 101,
+      status: "running",
+      title: name,
+      startedAt,
+      completedAt: null,
+      updatedAt: startedAt,
+      type: "subagent",
+      subagentId: id,
+      origin: "provider_native",
+      driver,
+      providerInstanceId: agent.providerInstanceId,
+      childThreadId,
+      prompt: task.prompt,
+      result: null,
+    } as const;
+    const nativeTurnId = name + "-turn-" + ordinal;
+    const rootId = ids.derive.nodeFromProviderItem({
+      driver,
+      nativeItemId: (ordinal === 1 ? nativeItemId : nativeTurnId) + ":thread-root",
+    });
+    const turn = {
+      id: ids.derive.providerTurn({ driver, nativeTurnId }),
+      providerThreadId: owner.id,
+      nodeId: rootId,
+      runAttemptId: null,
+      nativeTurnRef: { driver, nativeId: nativeTurnId, strength: "strong" },
+      ordinal,
+      status: "running",
+      startedAt,
+      completedAt: null,
+    } as const;
+    const root = {
+      ...node,
+      id: rootId,
+      threadId: childThreadId,
+      runId: null,
+      parentNodeId: null,
+      rootNodeId: rootId,
+      kind: "root_turn",
+      providerTurnId: turn.id,
+    } as const;
+    const start = Effect.gen(function* () {
+      if (ordinal === 1) {
+        yield* write(childThreadId, { type: "thread.created", payload: fork });
+        yield* write(parent.id, { type: "node.updated", payload: node });
+        yield* write(childThreadId, {
+          type: "node.updated",
+          payload: { ...root, providerTurnId: null },
+        });
+        yield* write(childThreadId, { type: "provider-thread.updated", payload: owner });
+      }
+      yield* write(parent.id, { type: "subagent.updated", payload: task });
+      yield* write(parent.id, { type: "turn-item.updated", payload: item });
+      yield* write(childThreadId, {
+        type: "provider-thread.updated",
+        payload: { ...owner, status: "active", updatedAt: startedAt },
+      });
+      yield* write(childThreadId, { type: "provider-turn.updated", payload: turn });
+      yield* write(childThreadId, { type: "node.updated", payload: root });
+    });
+    const finish = (completedAt: DateTime.Utc, cut: "turn" | "root" | "node" | "item" = "item") =>
+      Effect.gen(function* () {
+        const end = { status: "completed", completedAt } as const;
+        yield* write(childThreadId, {
+          type: "provider-turn.updated",
+          payload: { ...turn, ...end },
+        });
+        if (cut === "turn") return;
+        yield* write(childThreadId, { type: "node.updated", payload: { ...root, ...end } });
+        if (cut === "root") return;
+        yield* write(childThreadId, {
+          type: "provider-thread.updated",
+          payload: { ...owner, updatedAt: completedAt },
+        });
+        yield* write(parent.id, { type: "node.updated", payload: { ...node, ...end } });
+        if (cut === "node") return;
+        yield* write(parent.id, {
+          type: "subagent.updated",
+          payload: { ...task, ...end, updatedAt: completedAt },
+        });
+        yield* write(parent.id, {
+          type: "turn-item.updated",
+          payload: { ...item, ...end, updatedAt: completedAt },
+        });
+      });
+    return { task, item, node, root, turn, fork, owner, start, finish };
+  };
+  const parentTurnId = ProviderTurnId.make("root-provider-turn");
+  const first = child(thread, "child", agent.parentNodeId, parentTurnId);
+  const read = (id: ThreadId) =>
+    store.getThreadRecords(id, ["subagents", "nodes", "providerTurns", "turnItems"]);
+  return {
+    ids,
+    thread,
+    agent,
+    provider,
+    now,
+    write,
+    read,
+    child,
+    first,
+    parentTurnId,
+    close: manager.close(providerSessionId),
+  };
+});
+
+it.effect.each(["task", "node", "item", "other child", "other turn", "other run"] as const)(
+  "native prefix: Muse reveals a session after the root stopped adopting children (%s)",
+  (cut) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const { ids, thread, provider, first, write, read, close, now } = yield* openNativePrefix;
+        const driver = ProviderDriverKind.make("muse");
+        const providerThreadId = provider.id;
+        const providerInstanceId = provider.providerInstanceId;
+        yield* write(thread.id, {
+          type: "provider-thread.updated",
+          payload: { ...provider, driver },
+        });
+        const oldRef = { driver, nativeId: "agent", strength: "strong" } as const;
+        const ref = { ...oldRef, nativeId: "late-session" };
+        const childThreadId = ids.derive.subagentThread({
+          driver,
+          providerInstanceId,
+          nativeThreadId: cut === "other child" ? "wrong" : ref.nativeId,
+        });
+        const shared = { driver, providerThreadId, childThreadId };
+        const task = { ...first.task, ...shared, nativeTaskRef: ref };
+        const node = { ...first.node, providerThreadId, nativeItemRef: oldRef };
+        const item = {
+          ...first.item,
+          driver,
+          providerThreadId,
+          childThreadId: null,
+          nativeItemRef: oldRef,
+        };
+        yield* write(thread.id, {
+          type: "subagent.updated",
+          payload: { ...task, childThreadId: null, nativeTaskRef: oldRef },
+        });
+        yield* write(thread.id, { type: "node.updated", payload: node });
+        yield* write(thread.id, { type: "turn-item.updated", payload: item });
+        yield* TestClock.adjust(10);
+        // The run still accepts the parent updates after rejecting app_thread.created.
+        const updatedAt = DateTime.add(now, { milliseconds: 10 });
+        yield* write(thread.id, { type: "subagent.updated", payload: { ...task, updatedAt } });
+        if (cut !== "task")
+          yield* write(thread.id, {
+            type: "node.updated",
+            payload: { ...node, nativeItemRef: ref },
+          });
+        if (cut !== "task" && cut !== "node")
+          yield* write(thread.id, {
+            type: "turn-item.updated",
+            payload: {
+              ...item,
+              ...shared,
+              nativeItemRef: ref,
+              updatedAt,
+              providerTurnId:
+                cut === "other turn" ? ProviderTurnId.make("other") : item.providerTurnId,
+              runId: cut === "other run" ? RunId.make("other") : item.runId,
+            },
+          });
+        yield* close;
+        const after = yield* read(thread.id);
+        const expected = cut.startsWith("other") ? "running" : "interrupted";
+        assert.equal(after.subagents[0]?.status, expected);
+        assert.equal(after.nodes.find((n) => n.id === node.id)?.status, expected);
+        assert.equal(after.turnItems.find((i) => i.id === item.id)?.status, expected);
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    }),
+);
+
+it.effect.each(["turn", "root", "node"] as const)(
+  "native prefix: Codex result survives a close after the terminal %s write",
+  (cut) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const { thread, first, write, read, close } = yield* openNativePrefix;
+        yield* first.start;
+        yield* TestClock.adjust(1000);
+        const completedAt = yield* DateTime.now;
+        const answer = { result: "exact child answer", updatedAt: completedAt };
+        yield* write(thread.id, {
+          type: "subagent.updated",
+          payload: { ...first.task, ...answer },
+        });
+        yield* write(thread.id, {
+          type: "turn-item.updated",
+          payload: { ...first.item, ...answer },
+        });
+        yield* first.finish(completedAt, cut);
+        yield* TestClock.adjust(200);
+        yield* close;
+        const parent = yield* read(thread.id);
+        const child = yield* read(first.fork.id);
+        for (const row of [
+          parent.subagents[0],
+          parent.nodes.find((n) => n.id === first.node.id),
+          parent.turnItems.find((i) => i.id === first.item.id),
+          child.nodes[0],
+          child.providerTurns[0],
+        ]) {
+          assert.equal(row?.status, "completed");
+          assert.deepEqual(row?.completedAt, completedAt);
+        }
+        assert.equal(parent.subagents[0]?.result, answer.result);
+        assert.equal(parent.turnItems.find((i) => i.type === "subagent")?.result, answer.result);
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    }),
+);
+
+it.effect.each(["task", "item", "root", "other session", "other root"] as const)(
+  "native prefix: Codex reopens a grandchild under the resumed child (%s)",
+  (cut) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const { thread, first, child, agent, parentTurnId, now, write, read, close } =
+          yield* openNativePrefix;
+        yield* first.start;
+        const prior = child(first.fork, "leaf", first.root.id, first.turn.id);
+        yield* prior.start;
+        yield* prior.finish(now);
+        yield* first.finish(now);
+        yield* TestClock.adjust(1000);
+        const startedAt = yield* DateTime.now;
+        const next = child(thread, "child", agent.parentNodeId, parentTurnId, 2, startedAt);
+        yield* next.start;
+        const leaf = child(first.fork, "leaf", next.root.id, next.turn.id, 2, startedAt);
+        if (cut === "task" || cut === "item") {
+          yield* write(first.fork.id, { type: "subagent.updated", payload: leaf.task });
+          if (cut === "item")
+            yield* write(first.fork.id, { type: "turn-item.updated", payload: leaf.item });
+        } else yield* leaf.start;
+        if (cut === "other session")
+          yield* write(leaf.fork.id, {
+            type: "provider-thread.updated",
+            payload: { ...leaf.owner, providerSessionId: ProviderSessionId.make("replacement") },
+          });
+        if (cut === "other root")
+          yield* write(first.fork.id, {
+            type: "node.updated",
+            payload: {
+              ...prior.node,
+              rootNodeId: NodeId.make("another"),
+              status: "completed",
+              completedAt: now,
+            },
+          });
+        yield* close;
+        const parent = yield* read(thread.id);
+        const middle = yield* read(first.fork.id);
+        const last = yield* read(leaf.fork.id);
+        const expected = cut.startsWith("other") ? "running" : "interrupted";
+        assert.equal(parent.subagents[0]?.status, "interrupted");
+        assert.equal(middle.subagents[0]?.status, expected);
+        assert.equal(middle.turnItems[0]?.status, cut === "task" ? "completed" : expected);
+        const previousNode = middle.nodes.find((n) => n.id === prior.node.id);
+        assert.equal(previousNode?.status, "completed");
+        assert.deepEqual(previousNode?.completedAt, now);
+        assert.equal(previousNode?.parentNodeId, first.root.id);
+        assert.equal(last.nodes.find((n) => n.id === prior.root.id)?.status, "completed");
+        assert.equal(last.providerTurns.find((t) => t.id === prior.turn.id)?.status, "completed");
+        if (cut !== "task" && cut !== "item") {
+          assert.equal(last.nodes.find((n) => n.id === leaf.root.id)?.status, expected);
+          assert.equal(last.providerTurns.find((t) => t.id === leaf.turn.id)?.status, expected);
+        }
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    }),
+);
+
+it.effect.each(["task", "turn", "root"] as const)(
+  "native prefix: a same-second Codex resume does not inherit the previous answer (%s)",
+  (cut) =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const { thread, first, child, agent, parentTurnId, now, write, read, close } =
+          yield* openNativePrefix;
+        yield* first.start;
+        yield* first.finish(now);
+        const next = child(thread, "child", agent.parentNodeId, parentTurnId, 2, now);
+        if (cut === "root") yield* next.start;
+        else {
+          yield* write(thread.id, { type: "subagent.updated", payload: next.task });
+          if (cut === "turn") {
+            yield* write(thread.id, { type: "turn-item.updated", payload: next.item });
+            yield* write(first.fork.id, {
+              type: "provider-thread.updated",
+              payload: { ...next.owner, status: "active" },
+            });
+            yield* write(first.fork.id, { type: "provider-turn.updated", payload: next.turn });
+          }
+        }
+        yield* TestClock.adjust(50);
+        yield* close;
+        const parent = yield* read(thread.id);
+        const after = yield* read(first.fork.id);
+        assert.equal(parent.subagents[0]?.status, "interrupted");
+        assert.equal(
+          parent.turnItems.find((i) => i.id === next.item.id)?.status,
+          cut === "task" ? "completed" : "interrupted",
+        );
+        assert.equal(parent.nodes.find((n) => n.id === first.node.id)?.status, "completed");
+        assert.equal(after.nodes.find((n) => n.id === first.root.id)?.status, "completed");
+        assert.equal(after.providerTurns.find((t) => t.id === first.turn.id)?.status, "completed");
+        if (cut !== "task")
+          assert.equal(
+            after.providerTurns.find((t) => t.id === next.turn.id)?.status,
+            "interrupted",
+          );
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    }),
+);
+
+it.effect(
+  "native prefix: only the completed Codex turn's same-second background command ends",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const { first, ids, write, read, close, child, thread, agent, parentTurnId } =
+          yield* openNativePrefix;
+        yield* first.start;
+        yield* TestClock.adjust(1000);
+        const completedAt = yield* DateTime.now;
+        const cases = [
+          ["command", 830],
+          ["next second", 1000],
+          ["other turn", 300],
+          ["after release", 1500],
+          ["wrong item", 40],
+        ] as const;
+        for (const [name, ms] of cases) {
+          const startedAt = DateTime.add(completedAt, { milliseconds: ms });
+          const driver = CODEX_DRIVER;
+          const id = ids.derive.nodeFromProviderItem({ driver, nativeItemId: name });
+          const nativeItemRef = { driver, nativeId: name, strength: "strong" } as const;
+          const providerTurnId =
+            name === "other turn" ? ProviderTurnId.make("other") : first.turn.id;
+          const common = { nativeItemRef, providerTurnId, startedAt };
+          yield* write(first.fork.id, {
+            type: "node.updated",
+            payload: {
+              ...first.root,
+              ...common,
+              id,
+              parentNodeId: first.root.id,
+              kind: "tool_call",
+            },
+          });
+          yield* write(first.fork.id, {
+            type: "turn-item.updated",
+            payload: {
+              ...common,
+              id: ids.derive.turnItemFromProviderItem({ driver, nativeItemId: name }),
+              threadId: first.fork.id,
+              runId: null,
+              nodeId: id,
+              providerThreadId: first.owner.id,
+              nativeItemRef:
+                name === "wrong item" ? { ...nativeItemRef, nativeId: "another" } : nativeItemRef,
+              parentItemId: null,
+              ordinal: 102,
+              status: "running",
+              title: name,
+              completedAt: null,
+              updatedAt: startedAt,
+              type: "command_execution",
+              input: "sleep 5",
+            },
+          });
+        }
+        yield* first.finish(completedAt);
+        // A separate later turn in this projection must not mask the completed one
+        // or inherit its outcome, even if its native task reference is identical.
+        const later = child(
+          thread,
+          "child",
+          agent.parentNodeId,
+          parentTurnId,
+          2,
+          DateTime.add(completedAt, { seconds: 1 }),
+        );
+        yield* write(first.fork.id, { type: "provider-turn.updated", payload: later.turn });
+        yield* write(first.fork.id, { type: "node.updated", payload: later.root });
+        yield* TestClock.adjust(1200);
+        yield* close;
+        const after = yield* read(first.fork.id);
+        for (const [name] of cases) {
+          const expected = name === "command" ? "interrupted" : "running";
+          assert.equal(after.turnItems.find((i) => i.title === name)?.status, expected, name);
+          assert.equal(
+            after.nodes.find((n) => n.nativeItemRef?.nativeId === name)?.status,
+            expected,
+            name,
+          );
+        }
+        assert.equal(after.providerTurns[0]?.status, "completed");
+        assert.equal(after.providerTurns.find((t) => t.id === later.turn.id)?.status, "running");
+        assert.equal(after.nodes.find((n) => n.id === later.root.id)?.status, "running");
+        assert.deepEqual(after.nodes.find((n) => n.id === first.root.id)?.completedAt, completedAt);
+      }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+    }),
+);
+
 const seedCodexDescendants = (
   thread: OrchestrationV2AppThread,
   providerSessionId: ProviderSessionId,
@@ -5512,6 +6024,10 @@ const workflowMembers = [
   "coordinator-failed",
   "node-completed",
   "leaf-completed",
+  "starting",
+  "starting-wrong-root",
+  "starting-wrong-member",
+  "starting-queued",
 ] as const;
 const nativeWorkflow = workflowMembers.map((label, index) => ({
   index,
@@ -5545,6 +6061,7 @@ const seedWorkflowMembers = (
             ? null
             : now;
       const completedAt = status === "completed" ? now : null;
+      const starting = member.label.startsWith("starting");
       const node = { ...root, status, startedAt, completedAt, nativeItemRef: ref } as const;
       // The coordinator publishes its snapshot, then each member node, leaf root and task.
       const terminalNode = { ...node, status: "completed", completedAt: now } as const;
@@ -5596,6 +6113,10 @@ const seedWorkflowMembers = (
               id: memberRootId,
               rootNodeId: memberRootId,
               nativeItemRef: member.label === "different-root" ? root.nativeItemRef : ref,
+              startedAt:
+                member.label === "starting-wrong-root"
+                  ? DateTime.add(now, { milliseconds: 1 })
+                  : startedAt,
             },
           },
           {
@@ -5613,8 +6134,8 @@ const seedWorkflowMembers = (
               origin: member.label === "app-owned" ? "app_owned" : "provider_native",
               childThreadId: memberThread.id,
               nativeTaskRef: ref,
-              status,
-              startedAt,
+              status: starting ? "pending" : status,
+              startedAt: starting ? null : startedAt,
               completedAt,
               result: status === "completed" ? "done" : null,
             },
@@ -5736,7 +6257,18 @@ it.effect.each([
                             completedAt: DateTime.toEpochMillis(now),
                             result: "recorded by coordinator",
                           }
-                        : member,
+                        : member.label.startsWith("starting")
+                          ? {
+                              ...member,
+                              state:
+                                member.label === "starting-queued"
+                                  ? ("queued" as const)
+                                  : ("running" as const),
+                              startedAt:
+                                DateTime.toEpochMillis(now) +
+                                (member.label === "starting-wrong-member" ? 1 : 0),
+                            }
+                          : member,
                     ),
                 },
               }),
@@ -6076,12 +6608,14 @@ it.effect.each([
             ? member.label === "coordinator-failed"
               ? "failed"
               : "completed"
-            : member.label === "running"
+            : member.label === "running" || member.label === "starting"
               ? "interrupted"
               : member.state === "queued"
                 ? "pending"
                 : member.state;
-          assert.equal(nested?.status, expectedMember, member.label);
+          const stillQueued = member.label.startsWith("starting-");
+          assert.equal(nested?.status, stillQueued ? "pending" : expectedMember, member.label);
+          if (member.label === "starting") assert.deepEqual(nested?.startedAt, now);
           assert.equal(
             nested?.result,
             recorded ? "recorded by coordinator" : member.state === "completed" ? "done" : null,

@@ -2,13 +2,16 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ExecutionNode,
   OrchestrationV2Subagent,
+  OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
   OrchestrationV2WorkflowAgent,
   OrchestrationV2ProviderThread,
+  OrchestrationV2ProviderTurn,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
 } from "@t3tools/contracts";
+import type { IdAllocatorV2Derive } from "@t3tools/provider-core/server/IdAllocator";
 import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -20,16 +23,23 @@ import * as Scope from "effect/Scope";
 import { PROVIDER_SCOPE_CLOSE_TIMEOUT_MS } from "../cloud/shutdownBudget.ts";
 
 type Task = OrchestrationV2Subagent;
+type Node = OrchestrationV2ExecutionNode;
+type Roots = ReadonlyMap<Node["id"], Node>;
 type TaskItem = Extract<OrchestrationV2TurnItem, { type: "subagent" }>;
 
 export interface ReleasedNativeTask {
   readonly task: Task;
-  readonly node: OrchestrationV2ExecutionNode | undefined;
+  readonly node: Node | undefined;
+  readonly parentRoots?: Roots;
   readonly item: TaskItem | undefined;
   readonly member?: OrchestrationV2WorkflowAgent;
 }
 
-export function releasedTaskOutcome({ task, member, node }: ReleasedNativeTask, now: DateTime.Utc) {
+export function releasedTaskOutcome(
+  { task, member, node }: ReleasedNativeTask,
+  turn: OrchestrationV2ProviderTurn | undefined,
+  now: DateTime.Utc,
+) {
   const { status, completedAt, result } = task;
   if (
     status === "completed" ||
@@ -38,6 +48,11 @@ export function releasedTaskOutcome({ task, member, node }: ReleasedNativeTask, 
     status === "interrupted"
   )
     return { status, completedAt: completedAt ?? now, result } as const;
+  // Codex publishes the answer on the running task, then ends the child turn,
+  // root and parent node before updating the task and its item.
+  if (turn?.completedAt != null && turn.status !== "running" && turn.status !== "pending") {
+    return { status: turn.status, completedAt: turn.completedAt, result } as const;
+  }
   // Claude publishes the coordinator snapshot before the member node, leaf root and task.
   // A Stop can turn a failed workflow tick into a cancelled member.
   if (member?.state === "completed" || member?.state === "failed") {
@@ -65,14 +80,52 @@ export const belongsToReleasedTask = (
 const sameTime = (a: DateTime.Utc | null, b: DateTime.Utc | null) =>
   a !== null && b !== null && DateTime.toEpochMillis(a) === DateTime.toEpochMillis(b);
 
-// The task is the durable link. An item and node may lag it by one adapter publication.
-// Never treat a missing row as a wildcard for an unrelated live row.
-export function matchesReleasedTask(
-  { task, node, item, member }: ReleasedNativeTask,
+// A Codex resume moves the task onto the new parent run or runless root.
+// The previous parent node stays terminal until the new child turn ends.
+function previousCodexNode(
+  task: Task,
+  node: Node,
+  parentProviderId: ProviderThreadId | null,
+  parentRoots: Roots | undefined,
+) {
+  if (
+    task.driver !== "codex" ||
+    task.childThreadId === null ||
+    task.providerThreadId === null ||
+    task.providerThreadId === parentProviderId ||
+    node.providerThreadId !== task.providerThreadId ||
+    node.nativeItemRef?.driver !== task.driver ||
+    node.nativeItemRef.nativeId === null ||
+    node.nativeItemRef.nativeId !== task.nativeTaskRef?.nativeId ||
+    node.status !== "completed" ||
+    node.completedAt === null ||
+    task.startedAt === null ||
+    DateTime.isGreaterThan(node.completedAt, task.startedAt)
+  )
+    return false;
+  if (parentRoots === undefined)
+    return task.runId !== null && node.runId !== null && node.runId !== task.runId;
+  const previous = parentRoots.get(node.rootNodeId);
+  return (
+    previous !== undefined &&
+    previous.status === "completed" &&
+    previous.completedAt !== null &&
+    DateTime.isLessThanOrEqualTo(previous.completedAt, task.startedAt) &&
+    previous.id === node.parentNodeId &&
+    previous.providerTurnId === node.providerTurnId &&
+    node.runId === null
+  );
+}
+
+// Validate the durable task and each present parent-side row independently.
+// Return only the node of this execution, never an earlier completed snapshot.
+export function identifyReleasedTask(
+  records: ReleasedNativeTask,
   owner: Pick<OrchestrationV2ProviderThread, "driver" | "providerInstanceId">,
   parentProviderId: ProviderThreadId | null,
   releasedAt: DateTime.Utc,
-) {
+): ReleasedNativeTask | undefined {
+  const { task, node, item, member, parentRoots } = records;
   if (
     task.origin !== "provider_native" ||
     task.remoteChild !== undefined ||
@@ -84,26 +137,17 @@ export function matchesReleasedTask(
       task.providerThreadId !== parentProviderId) ||
     DateTime.isGreaterThan(task.startedAt ?? task.updatedAt, releasedAt)
   )
-    return false;
-
-  if (
-    member !== undefined &&
-    (member.state === "queued" ||
-      member.childThreadId !== task.childThreadId ||
-      task.providerThreadId !== null ||
-      task.startedAt === null ||
-      task.nativeTaskRef?.nativeId !== `${task.threadId}:agent:${member.index}` ||
-      (member.startedAt !== undefined &&
-        member.startedAt !== DateTime.toEpochMillis(task.startedAt)) ||
-      (member.completedAt !== undefined &&
-        member.completedAt < DateTime.toEpochMillis(task.startedAt)) ||
+    return;
+  const parent = parentRoots?.get(task.parentNodeId);
+  if (parentRoots !== undefined) {
+    if (
+      parent === undefined ||
       node === undefined ||
-      node.nativeItemRef?.driver !== task.driver ||
-      node.nativeItemRef.nativeId !== task.nativeTaskRef.nativeId ||
-      !sameTime(node.startedAt, task.startedAt))
-  )
-    return false;
-
+      (item !== undefined && item.providerTurnId !== parent.providerTurnId) ||
+      (task.startedAt === null && member === undefined)
+    )
+      return;
+  }
   if (node !== undefined) {
     if (
       node.kind !== "subagent" ||
@@ -111,31 +155,50 @@ export function matchesReleasedTask(
         node.providerThreadId !== task.providerThreadId) ||
       (node.startedAt !== null && !belongsToReleasedTask(task, node.startedAt, releasedAt))
     )
-      return false;
-    // A Codex resume moves the task and item onto the new run. Its node keeps the
-    // prior result until the new turn ends. Leave that completed snapshot untouched.
-    if (
-      node.runId !== task.runId &&
-      !(
-        task.driver === "codex" &&
-        task.childThreadId !== null &&
-        task.providerThreadId !== null &&
-        task.providerThreadId !== parentProviderId &&
-        task.runId !== null &&
-        node.runId !== null &&
-        node.providerThreadId === task.providerThreadId &&
-        node.nativeItemRef?.driver === task.driver &&
-        node.nativeItemRef.nativeId !== null &&
-        node.nativeItemRef.nativeId === task.nativeTaskRef?.nativeId &&
-        node.status === "completed" &&
-        node.completedAt !== null &&
-        task.startedAt !== null &&
-        DateTime.isLessThanOrEqualTo(node.completedAt, task.startedAt)
-      )
+      return;
+    if (node.runId !== task.runId || node.parentNodeId !== task.parentNodeId) {
+      if (!previousCodexNode(task, node, parentProviderId, parentRoots)) return;
+      records = { ...records, node: undefined };
+    } else if (
+      parentRoots !== undefined &&
+      (node.rootNodeId !== task.parentNodeId || node.providerTurnId !== parent?.providerTurnId)
     )
-      return false;
+      return;
   }
+  if (member !== undefined) {
+    // Claude publishes the coordinator snapshot and both nodes before replacing
+    // a queued member task. Its leaf must independently corroborate this start.
+    const start = task.startedAt ?? node?.startedAt;
+    if (
+      task.driver !== "claudeAgent" ||
+      member.state === "queued" ||
+      member.childThreadId !== task.childThreadId ||
+      task.providerThreadId !== null ||
+      start == null ||
+      node === undefined ||
+      task.nativeTaskRef?.nativeId !== `${task.threadId}:agent:${member.index}` ||
+      (member.startedAt !== undefined && member.startedAt !== DateTime.toEpochMillis(start)) ||
+      (member.completedAt !== undefined && member.completedAt < DateTime.toEpochMillis(start)) ||
+      node.nativeItemRef?.driver !== task.driver ||
+      node.nativeItemRef.nativeId !== task.nativeTaskRef.nativeId ||
+      !sameTime(node.startedAt, start)
+    )
+      return;
+    if (task.startedAt === null) {
+      if (task.status !== "pending" || node.status !== member.state) return;
+      records = { ...records, task: { ...task, startedAt: start } };
+    }
+  }
+  return matchesTaskItem(task, node, item, parentProviderId, releasedAt) ? records : undefined;
+}
 
+function matchesTaskItem(
+  task: Task,
+  node: Node | undefined,
+  item: TaskItem | undefined,
+  parentProviderId: ProviderThreadId | null,
+  releasedAt: DateTime.Utc,
+) {
   if (item === undefined) return true;
   if (
     item.origin !== "provider_native" ||
@@ -176,6 +239,176 @@ export function matchesReleasedTask(
     sameTime(item.startedAt, task.startedAt) &&
     sameTime(node.startedAt, task.startedAt) &&
     DateTime.isLessThanOrEqualTo(item.updatedAt, task.updatedAt)
+  );
+}
+
+// After the root ends, routing can reject Muse's new transcript fork while
+// accepting its parent updates. The native session identifies the intended fork
+// and the launch run and turn identify the parent. A conflicting fork still wins.
+export function ownsMuseParent(
+  { task, node, item }: ReleasedNativeTask,
+  parentProviderId: ProviderThreadId,
+  derive: IdAllocatorV2Derive,
+) {
+  const { driver, providerInstanceId, nativeTaskRef } = task;
+  return (
+    driver === "muse" &&
+    task.runId !== null &&
+    task.providerThreadId === parentProviderId &&
+    nativeTaskRef?.driver === driver &&
+    nativeTaskRef.nativeId !== null &&
+    task.childThreadId ===
+      derive.subagentThread({
+        driver,
+        providerInstanceId,
+        nativeThreadId: nativeTaskRef.nativeId,
+      }) &&
+    node !== undefined &&
+    node.providerThreadId === parentProviderId &&
+    node.providerTurnId !== null &&
+    node.rootNodeId === task.parentNodeId &&
+    node.nativeItemRef?.driver === driver &&
+    sameTime(node.startedAt, task.startedAt) &&
+    (node.nativeItemRef.nativeId === nativeTaskRef.nativeId ||
+      (item?.childThreadId === null &&
+        node.nativeItemRef.nativeId === item.nativeItemRef?.nativeId)) &&
+    (item === undefined ||
+      (item.providerTurnId === node.providerTurnId && sameTime(item.startedAt, task.startedAt)))
+  );
+}
+
+type ChildRecords = Pick<OrchestrationV2ThreadProjection, "nodes" | "providerTurns" | "turnItems">;
+
+// Historical roots prove ancestry. Only the task's own execution can supply
+// its current outcome or extend ownership to a retained background command.
+export function identifyReleasedExecution(
+  records: ReleasedNativeTask,
+  child: ChildRecords | null,
+  linkedId: ProviderThreadId | null,
+  releasedAt: DateTime.Utc,
+) {
+  const { task, member, node } = records;
+  const roots = new Map<Node["id"], Node>();
+  const nodes = new Map<Node["id"], Node>();
+  for (const root of child?.nodes ?? []) {
+    nodes.set(root.id, root);
+    if (
+      root.kind === "root_turn" &&
+      root.runId === null &&
+      root.rootNodeId === root.id &&
+      root.providerThreadId === linkedId &&
+      (linkedId !== null || root.providerTurnId === null) &&
+      root.nativeItemRef?.driver === task.driver &&
+      root.nativeItemRef.nativeId === task.nativeTaskRef?.nativeId &&
+      root.startedAt !== null &&
+      belongsToReleasedTask(task, root.startedAt, releasedAt) &&
+      (member === undefined ||
+        (sameTime(task.startedAt, root.startedAt) &&
+          (task.status !== "pending" || root.status === node?.status)))
+    )
+      roots.set(root.id, root);
+  }
+  const turn = currentCodexTurn(records, roots, child?.providerTurns ?? [], releasedAt);
+  const commands = new Map<Node["id"], OrchestrationV2TurnItem["id"]>();
+  if (
+    turn?.status === "completed" &&
+    task.status === "completed" &&
+    task.completedAt !== null &&
+    sameTime(turn.completedAt, task.completedAt)
+  ) {
+    for (const item of child?.turnItems ?? []) {
+      if (item.type !== "command_execution" || item.nodeId === null) continue;
+      const entry = nodes.get(item.nodeId);
+      if (
+        entry !== undefined &&
+        retainedCodexCommand(turn, entry, item, task.completedAt, releasedAt)
+      )
+        commands.set(entry.id, item.id);
+    }
+  }
+  return { roots, nodes, turn, commands };
+}
+
+// Only a joined runless turn can supply an outcome ahead of the task. A resume
+// may still expose the old root and parent node, even within the same second.
+function currentCodexTurn(
+  { task, node }: ReleasedNativeTask,
+  roots: Roots,
+  turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
+  releasedAt: DateTime.Utc,
+) {
+  if (task.driver !== "codex" || task.providerThreadId === null) return;
+  let current: OrchestrationV2ProviderTurn | undefined;
+  for (const turn of turns) {
+    if (
+      turn.providerThreadId !== task.providerThreadId ||
+      turn.runAttemptId !== null ||
+      !sameTime(turn.startedAt, task.startedAt)
+    )
+      continue;
+    if (current === undefined || turn.ordinal > current.ordinal) current = turn;
+  }
+  if (
+    current === undefined ||
+    current.nativeTurnRef?.driver !== task.driver ||
+    current.nativeTurnRef.nativeId === null
+  )
+    return;
+  const root = roots.get(current.nodeId);
+  if (
+    root === undefined ||
+    root.providerTurnId !== current.id ||
+    !sameTime(root.startedAt, current.startedAt)
+  )
+    return;
+  if (current.completedAt !== null) {
+    if (
+      task.startedAt === null ||
+      DateTime.isLessThan(current.completedAt, task.startedAt) ||
+      DateTime.isGreaterThan(current.completedAt, releasedAt) ||
+      (root.completedAt !== null &&
+        (root.status !== current.status || !sameTime(root.completedAt, current.completedAt)))
+    )
+      return;
+    // Reopening clears the result. At equal second-resolution timestamps a
+    // completed prior node and root alone cannot certify that new execution.
+    if (
+      task.completedAt === null &&
+      task.result === null &&
+      root.completedAt !== null &&
+      (node === undefined || node.completedAt !== null) &&
+      sameTime(current.completedAt, task.startedAt)
+    )
+      return;
+  }
+  return current;
+}
+
+// Codex turns use Unix seconds, while command positions use the local clock.
+// Only the exact turn's paired command may cross the rounded completion time.
+function retainedCodexCommand(
+  turn: OrchestrationV2ProviderTurn,
+  node: Node,
+  item: OrchestrationV2TurnItem,
+  completedAt: DateTime.Utc,
+  releasedAt: DateTime.Utc,
+) {
+  const start = node.startedAt;
+  return (
+    node.kind === "tool_call" &&
+    node.rootNodeId === turn.nodeId &&
+    node.parentNodeId === turn.nodeId &&
+    node.providerTurnId === turn.id &&
+    node.nativeItemRef?.driver === "codex" &&
+    node.nativeItemRef.nativeId !== null &&
+    item.providerThreadId === turn.providerThreadId &&
+    item.providerTurnId === turn.id &&
+    item.nativeItemRef?.driver === "codex" &&
+    item.nativeItemRef.nativeId === node.nativeItemRef.nativeId &&
+    start !== null &&
+    sameTime(start, item.startedAt) &&
+    DateTime.isLessThanOrEqualTo(start, releasedAt) &&
+    Math.floor(DateTime.toEpochMillis(start) / 1000) * 1000 === DateTime.toEpochMillis(completedAt)
   );
 }
 
