@@ -1,6 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { Atom } from "effect/reactivity";
-import { createContext, use, useCallback, useRef } from "react";
+import { createContext, use, useRef } from "react";
 
 /**
  * True while a chat should hold its transcript where it is: a pop-out pane the user is not
@@ -19,14 +19,11 @@ export const ThreadUpdatesHeldContext = createContext(false);
 export function useHoldableAtomValue<A>(atom: Atom.Atom<A>): A {
   const held = use(ThreadUpdatesHeldContext);
   const shown = useRef<{ readonly atom: Atom.Atom<A>; readonly value: A } | null>(null);
-  const select = useCallback(
-    (value: A): A => {
-      const last = shown.current;
-      if (held && last !== null && last.atom === atom) return last.value;
-      shown.current = { atom, value };
-      return value;
-    },
-    [held, atom],
-  );
+  const select = (value: A): A => {
+    const last = shown.current;
+    if (held && last !== null && last.atom === atom) return last.value;
+    shown.current = { atom, value };
+    return value;
+  };
   return useAtomValue(atom, select);
 }
