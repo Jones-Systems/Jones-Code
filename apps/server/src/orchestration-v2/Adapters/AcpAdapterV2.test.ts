@@ -698,8 +698,14 @@ const makePromptInactivityHarness = Effect.fnUntraced(function* (input: {
     inactivityChecks,
     providerThread,
     startTurn,
-    replace: () =>
-      runtime.ensureThread({ threadId, modelSelection, runtimePolicy, forceNewNativeThread: true }),
+    /** A forced new thread reuses its own live process, so only another thread spawns a replacement. */
+    replace: (replacementThreadId: ThreadId = threadId) =>
+      runtime.ensureThread({
+        threadId: replacementThreadId,
+        modelSelection,
+        runtimePolicy,
+        forceNewNativeThread: true,
+      }),
     /** A turn still running makes the next start fail, without waiting on time. */
     nextTurnRejected: (ordinal: number) =>
       startTurn(ordinal).pipe(
@@ -6206,7 +6212,9 @@ describe("AcpAdapterV2", () => {
                     ),
                 },
         });
-        const replacement = yield* Effect.result(harness.replace());
+        const replacement = yield* Effect.result(
+          harness.replace(ThreadId.make("thread-acp-replacement-candidate")),
+        );
         if (replacement._tag !== "Failure") return assert.fail("committed a dead candidate");
         assert.deepInclude(replacement.failure.cause, { _tag: "AcpProcessExitedError", code: 19 });
         yield* harness.startTurn(1);

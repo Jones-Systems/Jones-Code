@@ -256,7 +256,11 @@ describe("Antigravity usage limits", () => {
     it.effect("reports a missing credential without identity or windows", () =>
       Effect.gen(function* () {
         if (yield* HostProcess.isWindows) return;
-        const limits = yield* probeWith({ signedIn: false, script: "exit 9" });
+        // Without a profile token the CLI's own sign-in decides, and a signed-out CLI says so.
+        const limits = yield* probeWith({
+          signedIn: false,
+          script: "echo 'Error: Please sign in to view account usage.' >&2; exit 1",
+        });
         expect(limits.unavailable?.reason).toBe("unsupported");
         expect(limits.credentialFingerprint).toBeUndefined();
         expect(limits.windows).toEqual([]);
