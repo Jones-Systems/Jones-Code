@@ -2522,11 +2522,21 @@ def database_unlink(pair, identity, target):
         os.fsync(descriptor)
     finally: os.close(descriptor)
 
-def database_retirement_command(execute, snapshots, plan_sha=None):
+def database_retirement_command(execute, snapshots, plan_sha=None, *, automatic=False):
     result = {'protocol': 1, 'operation': 'database-retirement'}
     affected = False
     try:
         selection = database_selection(snapshots)
+        if automatic:
+            # The operator's database digest binds files across generations. Startup
+            # must also prove eligibility under each inspection and execution lock.
+            retention = install_retention_plan()
+            if retention['mode'] != 'retire':
+                raise SelectionRefused('Automatic install retirement is no longer enabled.')
+            eligible = set(retention['databaseCandidates'])
+            for snapshot in snapshots:
+                if snapshot not in eligible:
+                    raise SelectionRefused('Snapshot ' + snapshot + ' is no longer eligible for automatic retirement.')
         active, _ = database_read(manifest_path)
         directory, records, scratches = database_records()
         matches = [(p, r) for p, r in records.items() if [(s['store'], s['transactionId']) for s in r['plan']['snapshots']] == selection]
@@ -2786,7 +2796,8 @@ def install_retention_plan(in_progress=None, retiring=None):
         return (anchor_at is not None and identifier != anchor and identifier not in material and receipt.get('phase') == 'launched'
                 and receipt.get('recoveryReserveCleanup') != 'held' and launched_at[identifier] < anchor_at)
     for identifier in sorted(pairless):
-        if not superseded(identifier): raise RuntimeError('Completed manual receipt lacks its recovery pair; preserved.')
+        if not superseded(identifier):
+            raise RuntimeError('Completed manual receipt ' + identifier + ' lacks its recovery pair. Recovery material preserved.')
     retired_bundle = {'manual-' + value['transactionId']: value['bundleRetirementSha256'] for value in snapshots}
     claims, protected = {}, [value for value in protected_apps if isinstance(value, str)]
     for identifier, record in records.items():
@@ -3846,6 +3857,7 @@ parser.add_argument('--plan-sha256')
 parser.add_argument('--manifest-sha256')
 parser.add_argument('--manual-plan')
 parser.add_argument('--snapshot', action='append')
+parser.add_argument('--automatic-install-retention', action='store_true')
 parser.add_argument('--require-clone', action='store_true')
 parser.add_argument('--fix', action='store_true')
 parser.add_argument('arguments', nargs=argparse.REMAINDER)
@@ -3878,9 +3890,10 @@ if settlement is not None:
         parser.error('Manual settlement apply requires the inspected proof digest.')
 database_action = args.inspect_database_retirement or args.retire_database_snapshots
 if args.snapshot is not None and not database_action: parser.error('--snapshot requires a database retirement action')
+if args.automatic_install_retention and not database_action: parser.error('--automatic-install-retention requires a database retirement action')
 if database_action:
     if not args.snapshot: parser.error('--snapshot is required for database retirement')
-    allowed = {'manifest', 'snapshot', 'inspect_database_retirement', 'retire_database_snapshots', 'plan_sha256'}
+    allowed = {'manifest', 'snapshot', 'inspect_database_retirement', 'retire_database_snapshots', 'plan_sha256', 'automatic_install_retention'}
     if any(value not in (None, False, []) for key, value in vars(args).items() if key not in allowed): parser.error('unrelated flags are not allowed for database retirement')
     if args.retire_database_snapshots and not database_hex(args.plan_sha256): parser.error('--retire-database-snapshots requires --plan-sha256 with 64 lowercase hex characters')
     if args.inspect_database_retirement and args.plan_sha256 is not None: parser.error('--plan-sha256 requires --retire-database-snapshots')
@@ -3986,7 +3999,7 @@ with os.fdopen(descriptor, 'r' if readonly_lock else 'r+', encoding='utf8') as l
         print(json.dumps(manual_settlement(settlement, args.manual_plan, args.plan_sha256)))
         raise SystemExit(0)
     if database_action:
-        print(json.dumps(database_retirement_command(args.retire_database_snapshots, args.snapshot, args.plan_sha256)))
+        print(json.dumps(database_retirement_command(args.retire_database_snapshots, args.snapshot, args.plan_sha256, automatic=args.automatic_install_retention)))
         raise SystemExit(0)
     if args.settle_interrupted_activation:
         print(json.dumps(settle_interrupted_activation(args.settle_interrupted_activation)))

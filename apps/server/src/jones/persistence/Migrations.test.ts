@@ -524,6 +524,7 @@ it.effect(
           [189, "DispatcherFailover"],
           [190, "UsageLimitRecovery"],
           [191, "HistoryMirrorControlPlane"],
+          [192, "UnreleasedWorkspaceClaims"],
           [193, "LinkedSendOrigins"],
         ],
       );
@@ -798,6 +799,7 @@ it.effect("migration 107 backfills only complete attributable native settlement 
       [189, "DispatcherFailover"],
       [190, "UsageLimitRecovery"],
       [191, "HistoryMirrorControlPlane"],
+      [192, "UnreleasedWorkspaceClaims"],
       [193, "LinkedSendOrigins"],
     ]);
     const proofs = yield* sql<{

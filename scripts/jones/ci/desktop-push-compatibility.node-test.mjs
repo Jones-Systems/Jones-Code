@@ -371,6 +371,10 @@ const identity = { id: 1394424242, full_name: repository };
 const now = Date.parse("2026-11-28T17:48:35Z");
 const anchor = "2026-11-28T17:48:33Z";
 const pickerPath = ".github/workflows/jones-packaged-picker.yml";
+const pickerWorkflow = await NodeFSP.readFile(
+  new URL(`../../../${pickerPath}`, import.meta.url),
+  "utf8",
+);
 const pushId = 46171687590;
 const nightlyId = 46172446676;
 const pickerId = 46172398688;
@@ -593,9 +597,8 @@ NodeTest.test(
 
 NodeTest.test(
   "deduped nightly picker cannot enter the push concurrency group or native path",
-  async () => {
-    const yaml = await NodeFSP.readFile(new URL(`../../../${pickerPath}`, import.meta.url), "utf8");
-    const group = yaml.match(/\n  group: (.*)\n/)[1];
+  () => {
+    const group = pickerWorkflow.match(/\n  group: (.*)\n/)[1];
     const evaluate = (event) =>
       group.replace(/\$\{\{(.*?)\}\}/g, (_, text) =>
         expression(text, {
@@ -606,10 +609,10 @@ NodeTest.test(
     NodeAssert.equal(evaluate("push"), `jones-packaged-picker-workflow_run-${source}`);
     NodeAssert.notEqual(evaluate("push"), evaluate("schedule"));
     NodeAssert.match(
-      yaml,
+      pickerWorkflow,
       /format\('Jones packaged picker · push \{0\}\/\{1\}', github\.event\.workflow_run\.id, github\.event\.workflow_run\.run_attempt\)/,
     );
-    const locate = yaml.split("  locate:\n")[1].split("\n  picker:\n")[0];
+    const locate = pickerWorkflow.split("  locate:\n")[1].split("\n  picker:\n")[0];
     const steps = locate.split("      - name: ");
     for (const name of [
       "Setup Vite+",
@@ -624,6 +627,34 @@ NodeTest.test(
       NodeAssert.equal(canRun(""), true, name);
     }
     NodeAssert.match(locate, /applicable: \$\{\{ steps\.producer\.outputs\.applicable \}\}/);
-    NodeAssert.match(yaml, /if: needs\.locate\.outputs\.applicable == 'true'/);
   },
 );
+
+NodeTest.test("native picker requires a successful selection even when the PR gate skips", () => {
+  const picker = pickerWorkflow.split("\n  picker:\n")[1];
+  NodeAssert.match(picker, /^    needs: locate$/m);
+  const condition = picker.match(/\n    if: (?:>-\n)?([\s\S]*?)\n    runs-on:/)[1].trim();
+  const hasStatusCheck = /\b(?:success|failure|cancelled|always)\(\)/.test(condition);
+  const canRun = (gate, result, applicable, cancelled = false) => {
+    // Actions applies implicit success() across the entire needs chain without a status check.
+    if (!hasStatusCheck && (gate !== "success" || result !== "success")) return false;
+    return expression(
+      condition,
+      {},
+      {
+        cancelled: () => cancelled,
+        needs: { locate: { result, outputs: { applicable } } },
+      },
+    );
+  };
+  NodeAssert.equal(canRun("skipped", "success", "true"), true, "push or scheduled DMG");
+  NodeAssert.equal(canRun("success", "success", "true"), true, "eligible PR");
+  NodeAssert.equal(canRun("success", "skipped", ""), false, "PR gate declined the build");
+  NodeAssert.equal(canRun("success", "success", "false"), false, "inapplicable PR");
+  NodeAssert.equal(canRun("skipped", "success", ""), false, "duplicate nightly or missing output");
+  NodeAssert.equal(canRun("skipped", "failure", ""), false, "no DMG");
+  for (const result of ["failure", "cancelled", "skipped"]) {
+    NodeAssert.equal(canRun("skipped", result, "true"), false, result);
+  }
+  NodeAssert.equal(canRun("skipped", "success", "true", true), false, "workflow cancelled");
+});

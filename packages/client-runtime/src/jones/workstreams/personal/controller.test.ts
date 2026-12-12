@@ -1133,6 +1133,69 @@ describe("personal Workstreams controller", () => {
 });
 
 describe("bridged clients", () => {
+  it("clears only healed repair failures when another client synchronizes the server", async () => {
+    const first = definition({ id: "first", rev: 2 });
+    const second = definition({ id: "second", rev: 2 });
+    const stale = snapshot("a", [definition({ id: "first" })], 3);
+    const source = snapshot("b", [first, second]);
+    const denied = vi.fn(async () => {
+      throw new Error("repair denied");
+    });
+    const original = harness({ put: denied });
+    let server = stale;
+    const observed: Array<string | undefined> = [];
+    const peer = harness({
+      put: async (_connection, workstream) => {
+        server = {
+          ...server,
+          sequence: server.sequence + 1,
+          workstreams: [...server.workstreams.filter((w) => w.id !== workstream.id), workstream],
+        };
+        original.frames[0]!.emit(server);
+        observed.push(status());
+        return { outcome: "applied", workstream, sequence: server.sequence };
+      },
+    });
+    const status = () => original.read().environments[0]?.status;
+    const connections = [connection("a"), connection("b", { writable: false })];
+    original.controller.setEnvironments(connections);
+    original.frames[0]!.emit(stale);
+    original.frames[1]!.emit(source);
+    await flush();
+    expect(status()).toBe("sync_failed");
+    original.frames[0]!.emit(snapshot("a", [first, second], 2));
+    original.frames[0]!.emit(stale);
+    expect(status()).toBe("sync_failed");
+    peer.controller.setEnvironments(connections);
+    peer.frames[0]!.emit(stale);
+    peer.frames[1]!.emit(source);
+    await flush();
+    expect(observed).toEqual(["sync_failed", "ready"]);
+    expect(status()).toBe("ready");
+    expect(denied).toHaveBeenCalledTimes(2);
+    expect(original.frames).toHaveLength(2);
+    original.close();
+    peer.close();
+  });
+
+  it("does not revive a healed warning on late failure or clear a subscription error", async () => {
+    const attempt = deferred<PersonalPutResult>();
+    const h = harness({ put: () => attempt.promise });
+    h.controller.setEnvironments([connection("a"), connection("b", { writable: false })]);
+    h.frames[0]!.emit(snapshot("a"));
+    h.frames[1]!.emit(snapshot("b", [definition()]));
+    await flush();
+    const healed = snapshot("a", [definition({ rev: 2 })], 1);
+    h.frames[0]!.emit(healed);
+    attempt.reject(new Error("late failure"));
+    await flush();
+    expect(h.read().environments[0]?.status).toBe("ready");
+    h.frames[0]!.error(new Error("subscription failed"));
+    h.frames[0]!.emit(healed);
+    expect(h.read().environments[0]?.status).toBe("sync_failed");
+    h.close();
+  });
+
   it("two clients repair equal-tuple divergent servers to one unchanged canonical winner", async () => {
     const a = definition({ name: "Alpha" });
     const b = definition({ name: "Zulu" });

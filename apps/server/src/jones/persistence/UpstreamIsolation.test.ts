@@ -483,6 +483,7 @@ it.effect(
         [189, "DispatcherFailover"],
         [190, "UsageLimitRecovery"],
         [191, "HistoryMirrorControlPlane"],
+        [192, "UnreleasedWorkspaceClaims"],
         [193, "LinkedSendOrigins"],
       ]);
       assert.deepStrictEqual(

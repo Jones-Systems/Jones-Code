@@ -4,6 +4,7 @@ import { RightPanelSheet } from "../RightPanelSheet";
 import { RightPanelTabs, type RightPanelTabsProps } from "../RightPanelTabs";
 
 type ChatRightPanelProps = Omit<RightPanelTabsProps, "mode" | "inlineSize" | "maximized"> & {
+  readonly contained?: boolean;
   readonly sheet: boolean;
   readonly maximized: boolean;
   readonly workspaceLayoutElement: HTMLElement | null;
@@ -19,6 +20,7 @@ type ChatRightPanelProps = Omit<RightPanelTabsProps, "mode" | "inlineSize" | "ma
  */
 export function ChatRightPanel(props: ChatRightPanelProps) {
   const {
+    contained,
     sheet,
     workspaceLayoutElement,
     widthStorageKey,
@@ -35,6 +37,14 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
       widthStorageKey,
     }),
   );
+  if (contained) {
+    // Use the tab strip without a window titlebar or a modal sheet over the other panes.
+    return tabs.open ? (
+      <div data-jones-popout-panel="">
+        <RightPanelTabs {...tabs} mode="sheet" inlineSize={inlineSize} />
+      </div>
+    ) : null;
+  }
   if (!sheet) {
     return <RightPanelTabs {...tabs} mode="inline" maximized={maximized} inlineSize={inlineSize} />;
   }

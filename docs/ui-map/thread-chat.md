@@ -79,6 +79,25 @@ verification used an isolated component harness with reused dependencies;
 full app navigation and packaged native clients remain unverified. No sidebar
 behavior, telemetry collection, or provider configuration changed.
 
+### Thread controls in Focus Mode gutters
+
+Open a thread from its pop-out menu or the command palette, or drag a thread
+or Workstream into a gutter. In a live pane, click the title to reveal the
+thread in the sidebar, double-click to rename it, or use the chevron for
+thread actions. The project button starts a thread in that project. Details,
+the terminal drawer and the right panel belong to the displayed thread.
+Open in main and Close pop-out remain at the end of the bar.
+
+Toggle Details in the header or use the thread details shortcut in that pane.
+The card takes space beside the conversation. In a narrow pane it scrolls
+above the conversation. Editing, clicking elsewhere and resizing keep it open.
+Toggle it again to reclaim the space. Each slot remembers the open thread for
+the current session. The main thread keeps its own setting.
+
+[Workspace browser coverage](../../apps/web/src/jones/popoutThreads/PopoutWorkspace.browser.test.tsx)
+uses synthetic threads and checks both gutters. It does not exercise native
+window dragging or a packaged desktop client.
+
 ### Expected thread responses
 
 When a goal and background work coexist, the background-work banner and its
