@@ -24069,6 +24069,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandType: command.type,
           acceptedAt,
           ...(usageLimitClaim === undefined ? {} : { usageLimitClaim }),
+          ...(command.type === "thread.auto-settle" &&
+          command.pullRequestSettlementSequence !== undefined
+            ? { pullRequestSettlementSequence: command.pullRequestSettlementSequence }
+            : {}),
           ...(command.type === "thread.auto-settle" ||
           (command.type === "thread.settle" &&
             (command.guard !== undefined || command.expectedLatestRunId !== undefined))

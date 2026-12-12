@@ -411,6 +411,7 @@ export const make = Effect.gen(function* () {
         !resolveAutoSettlement({ ...input, thread: current })?.byPullRequest
       )
         return false;
+      // Settlement candidates omit provider goals regardless of the latest run's status.
       // A queued or rolled-back latest run hides work from earlier runs too.
       // Later summaries still omit follow-ups bound to a rewound run.
       const latestRolledBack = current.status === "rolled_back";
@@ -425,7 +426,7 @@ export const make = Effect.gen(function* () {
           current.id,
           hidesBackgroundWork
             ? ["subagents", "providerThreads", "turnItems", "runs"]
-            : ["subagents", "runs"],
+            : ["subagents", "providerThreads", "runs"],
           {
             omitSettledSubagents: true,
             omitSettledSubagentRecords: true,
@@ -516,20 +517,22 @@ export const make = Effect.gen(function* () {
         );
       });
       if (hasHiddenDelegate) return false;
-      if (!hidesBackgroundWork) return true;
       const activeProvider = records.thread.activeProviderThreadId;
-      return !(
+      if (
         records.providerThreads.some(
           (provider) =>
             (activeProvider === null || provider.id === activeProvider) &&
-            provider.pendingBackgroundTasks?.some((task) => task.kind === "monitor"),
-        ) ||
-        records.turnItems.some(
-          (item) =>
-            item.type === "command_execution" &&
-            item.monitor === true &&
-            (item.runId === null || !rolledBack.has(item.runId)),
+            ((provider.goal != null && provider.goal.status !== "complete") ||
+              provider.pendingBackgroundTasks?.some((task) => task.kind === "monitor")),
         )
+      )
+        return false;
+      if (!hidesBackgroundWork) return true;
+      return !records.turnItems.some(
+        (item) =>
+          item.type === "command_execution" &&
+          item.monitor === true &&
+          (item.runId === null || !rolledBack.has(item.runId)),
       );
     },
   );
@@ -607,6 +610,11 @@ export const make = Effect.gen(function* () {
         }
         // A terminal still running a program keeps its thread open; a later sweep settles it.
         if (yield* terminals.hasActiveSubprocess({ threadId: thread.id })) return null;
+        // Capture before the final reads so a same-millisecond write during or after them
+        // invalidates this decision in the settlement transaction.
+        const pullRequestSettlementSequence = prDecision
+          ? yield* orchestrator.getThreadEventSequence(thread.id).pipe(backgroundRead)
+          : undefined;
         if (prDecision && !(yield* pullRequestStillSettles(prDecision))) return null;
         const uuid = yield* random.uuidV4();
         yield* orchestrator.dispatch({
@@ -614,6 +622,7 @@ export const make = Effect.gen(function* () {
           commandId: CommandId.make(`server:auto-settle:${thread.id}:${uuid}`),
           threadId: thread.id,
           snapshotAt: thread.updatedAt,
+          ...(pullRequestSettlementSequence === undefined ? {} : { pullRequestSettlementSequence }),
           ...(settledAt === undefined ? {} : { settledAt }),
         });
         return null;

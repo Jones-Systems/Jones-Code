@@ -520,6 +520,7 @@ export interface EventSinkV2Shape {
     };
     readonly usageLimitClaim?: UsageLimitClaim;
     readonly automaticSettlement?: true;
+    readonly pullRequestSettlementSequence?: number;
     readonly usageLimitChoice?: true;
     readonly queueAdvanceRevalidate?: Effect.Effect<void, EventSinkWriteError>;
     readonly steerFollowUpOfRunId?: RunId;
@@ -2259,6 +2260,16 @@ const layerBase: Layer.Layer<
             );
           });
           if (input.automaticSettlement === true) {
+            if (
+              input.pullRequestSettlementSequence !== undefined &&
+              (yield* eventStore.latestSequence({ threadId: input.threadId })) !==
+                input.pullRequestSettlementSequence
+            )
+              return yield* new EventSinkWriteError({
+                commandId: input.commandId,
+                eventCount: input.events.length,
+                cause: "The thread changed before pull request settlement.",
+              });
             const hold = yield* usageRecovery.store.getOpenForThread(input.threadId);
             if (hold !== null)
               return yield* new EventSinkWriteError({

@@ -450,8 +450,12 @@ export type LegacyFailureDeleteCommand = Extract<
 export type RecordedServerCommand =
   | Exclude<
       OrchestrationV2ServerCommand,
-      { readonly type: "prepared-run.progress" | "message.dispatch" }
+      { readonly type: "prepared-run.progress" | "message.dispatch" | "thread.auto-settle" }
     >
+  | (Extract<OrchestrationV2ServerCommand, { readonly type: "thread.auto-settle" }> & {
+      /** Server-only precondition for a PR decision. Inactivity and delegated settlement omit it. */
+      readonly pullRequestSettlementSequence?: number;
+    })
   | (Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }> & {
       readonly legacyBootstrap?: OrchestrationV2LegacyBootstrapPolicy;
       readonly workspaceRunSetupScript?: boolean;
