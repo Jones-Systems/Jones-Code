@@ -66,6 +66,7 @@ vi.mock("../../components/ChatView", async () => {
     useReportFocusRightPanel({ enabled: main, occupied: panelOpen, maximized: false });
     return (
       <section
+        className="flex min-h-0 min-w-0 flex-1 flex-col"
         data-testid="chat"
         data-thread-id={props.threadId}
         data-embedded={String(!main)}
@@ -366,6 +367,8 @@ it("gives the pane the main chat's top bar, with its own sidebar, details, open 
   );
   await showSidebar.click();
   await expect.poll(() => rail()).not.toBeNull();
+  const workspace = pane()!.querySelector<HTMLElement>("[data-jones-popout-workspace]")!;
+  expect(workspace.getBoundingClientRect().width).toBe(body()!.getBoundingClientRect().width);
 });
 
 it("switches only the gutter's thread when a row is picked, and the main view stays put", async () => {
