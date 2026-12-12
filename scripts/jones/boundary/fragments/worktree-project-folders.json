@@ -6,7 +6,7 @@
     "apps/server/src/jones/git/worktreeFolders.ts",
     "apps/server/src/jones/git/worktreeFolders.test.ts"
   ],
-  "hookPaths": [],
+  "hookPaths": ["apps/server/src/vcs/worktreeCheckoutCache.ts"],
   "tombstones": [],
   "allowedImports": [
     {

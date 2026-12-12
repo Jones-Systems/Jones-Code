@@ -5,14 +5,19 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import * as CheckoutCloner from "../../vcs/CheckoutCloner.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
+import { makeGitVcsDriverCore } from "../../vcs/GitVcsDriverCore.ts";
+import { makeWorktreeCheckoutCache } from "../../vcs/worktreeCheckoutCache.ts";
 import { makeClassifyManagedWorktreePath } from "../../worktreesDirectory.ts";
 import { allocateManagedWorktree } from "./managedWorktreeDestination.ts";
 import { worktreeBranchFolder, worktreeProjectFolder } from "./worktreeFolders.ts";
@@ -182,14 +187,21 @@ describe("managed worktree folders on disk", () => {
           "branch",
           path,
           commonDir,
+          Effect.succeed(commonDir),
         ).pipe(Effect.flip);
         assert.equal(refused.operation, "GitVcsDriver.createWorktree.destination");
         const slot = path.join(disk, "project");
         yield* fs.makeDirectory(slot);
         NodeFS.symlinkSync(path.join(root, "absent"), path.join(slot, "branch"), "junction");
-        yield* allocateManagedWorktree(cwd, disk, "project", "branch", path, commonDir).pipe(
-          Effect.flip,
-        );
+        yield* allocateManagedWorktree(
+          cwd,
+          disk,
+          "project",
+          "branch",
+          path,
+          commonDir,
+          Effect.succeed(commonDir),
+        ).pipe(Effect.flip);
 
         for (const worktreesDirectory of [
           disk,
@@ -306,7 +318,7 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.effect.each(["moved", "unchanged"] as const)(
+  it.effect.each(["moved", "dirty", "unchanged"] as const)(
     "cancels a paused hook with a %s managed registration",
     (mode) =>
       Effect.gen(function* () {
@@ -343,18 +355,20 @@ process.stderr.write("Updating files:  50% (1/1000)\\n");
         if (mode === "moved") {
           yield* fs.rename(original, moved);
           yield* git(cwd, ["worktree", "repair", moved]);
-          yield* fs.writeFileString(path.join(moved, "keep"), "local work");
         }
+        const checkout = mode === "moved" ? moved : original;
+        if (mode !== "unchanged")
+          yield* fs.writeFileString(path.join(checkout, "keep"), "local work");
         const list = git(cwd, ["worktree", "list", "--porcelain", "-z"]);
         const before = yield* list;
-        assert.include(before.split("\0"), `worktree ${mode === "moved" ? moved : original}`);
+        assert.include(before.split("\0"), `worktree ${checkout}`);
         assert.match(before, /locked t3-create-/);
         yield* Fiber.interrupt(creation);
-        assert.isFalse(yield* fs.exists(original));
-        if (mode === "moved") {
+        assert.equal(yield* fs.exists(original), mode === "dirty");
+        if (mode !== "unchanged") {
           assert.equal(yield* list, before);
-          assert.equal(yield* fs.readFileString(path.join(moved, "keep")), "local work");
-          assert.equal(yield* git(moved, ["branch", "--show-current"]), "paused");
+          assert.equal(yield* fs.readFileString(path.join(checkout, "keep")), "local work");
+          assert.equal(yield* git(checkout, ["branch", "--show-current"]), "paused");
         } else {
           assert.notInclude(yield* list, original);
           assert.equal(yield* git(cwd, ["branch", "--list", "paused"]), "");
@@ -457,6 +471,196 @@ process.exitCode = ${mode === "failed-hook" ? 1 : 0};
           assert.equal(error.operation, "GitVcsDriver.createWorktree.preparationJournal");
         }
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect.each([
+    "success",
+    "clean",
+    "lock",
+    "relocked",
+    "files",
+    "index",
+    "moved",
+    "interrupt",
+  ] as const)("guards managed cache rollback during population (%s)", (mode) =>
+    Effect.gen(function* () {
+      const { fs, path, root, config, driver, git, repository } = yield* fixture();
+      const cwd = yield* repository(path.join(root, "repo"));
+      const moved = path.join(root, "moved");
+      const list = git(cwd, ["worktree", "list", "--porcelain", "-z"]);
+      let before = "";
+      let checkout = "";
+      const clone = (source: string, destination: string) =>
+        Effect.gen(function* () {
+          checkout = path.dirname(destination);
+          if (mode === "lock" || mode === "relocked") {
+            const reason = (yield* list)
+              .split("\0")
+              .find((field) => field.startsWith("locked t3-create-"));
+            assert.isDefined(reason);
+            yield* git(cwd, ["worktree", "unlock", checkout]);
+            yield* git(cwd, [
+              "worktree",
+              "lock",
+              "--reason",
+              mode === "lock" ? "user-kept" : reason.slice(7),
+              checkout,
+            ]);
+          }
+          if (mode === "moved") {
+            yield* fs.rename(checkout, moved);
+            yield* git(cwd, ["worktree", "repair", moved]);
+            checkout = moved;
+          }
+          if (mode === "index") yield* git(checkout, ["read-tree", "HEAD"]);
+          if (mode === "files" || mode === "moved" || mode === "interrupt")
+            yield* fs.writeFileString(path.join(checkout, "keep"), "local work");
+          before = yield* list;
+          // The synthetic file stays read-only. Linking preserves nanosecond mtimes for the index.
+          if (mode === "success") return yield* fs.link(source, destination);
+          if (mode === "interrupt") return yield* Effect.interrupt;
+          return yield* new CheckoutCloner.CheckoutCloneError({ source, destination });
+        }).pipe(
+          Effect.mapError(
+            (cause) => new CheckoutCloner.CheckoutCloneError({ source, destination, cause }),
+          ),
+        );
+      const cache = yield* makeWorktreeCheckoutCache({
+        cacheDir: config.worktreeCheckoutCacheDir,
+        execute: driver.execute,
+      }).pipe(Effect.provideService(CheckoutCloner.CheckoutCloner, clone));
+      assert.isDefined(cache);
+      yield* cache.build(cwd, 0);
+      const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const attempts: string[] = [];
+      const spawner = ChildProcessSpawner.make((command) => {
+        if (ChildProcess.isStandardCommand(command)) {
+          const args = command.args.map(String);
+          const index = args.indexOf("worktree");
+          if (
+            index >= 0 &&
+            !args.includes("-h") &&
+            ["add", "remove", "unlock"].includes(args[index + 1]!)
+          )
+            attempts.push(args[index + 1]!);
+        }
+        return delegate.spawn(command);
+      });
+      const fast = yield* makeGitVcsDriverCore().pipe(
+        Effect.provideService(ServerConfig.ServerConfig, config),
+        Effect.provideService(CheckoutCloner.CheckoutCloner, clone),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      const result = yield* fast
+        .createWorktree(
+          { cwd, path: null, refName: "main", newRefName: "cached" },
+          { fastCheckout: true },
+        )
+        .pipe(Effect.exit);
+      // A cold cache or an unsupported cloner must never silently pass this test.
+      assert.include(before, "branch refs/heads/cached");
+      if (mode === "clean" || mode === "success") {
+        assert.isTrue(Exit.isSuccess(result));
+        assert.deepEqual(
+          attempts,
+          mode === "clean" ? ["add", "unlock", "remove", "add", "unlock"] : ["add", "unlock"],
+        );
+        assert.equal(yield* fs.readFileString(path.join(checkout, "README.md")), "synthetic\n");
+        assert.notInclude(yield* list, "locked");
+        return;
+      }
+      assert.equal(yield* list, before);
+      assert.isTrue(Exit.isFailure(result));
+      assert.deepEqual(attempts, ["add"]);
+      if (mode === "lock") assert.include(before, "locked user-kept");
+      else assert.match(before, /locked t3-create-/);
+      if (mode === "index") assert.equal(yield* git(checkout, ["ls-files"]), "README.md");
+      if (mode === "files" || mode === "moved" || mode === "interrupt")
+        assert.equal(yield* fs.readFileString(path.join(checkout, "keep")), "local work");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect.each(["unchanged", "foreign", "switched"] as const)(
+    "rechecks an existing branch after an asynchronous claim (%s)",
+    (mode) =>
+      Effect.gen(function* () {
+        const { fs, path, root, driver, git, repository } = yield* fixture();
+        const cwd = yield* repository(path.join(root, "project"));
+        yield* fs.writeFileString(path.join(cwd, ".gitmodules"), "");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-qm", "submodule probe"]);
+        yield* git(cwd, ["branch", "existing"]);
+        const other = path.join(root, "other");
+        yield* git(cwd, ["worktree", "add", "-b", "other", other, "main"]);
+        let setup = false;
+        let claimed = "";
+        const result = yield* driver
+          .createWorktree(
+            { cwd, path: null, refName: "existing" },
+            {
+              submodules: "none",
+              progress: {
+                onWorktreeClaimed: (checkout) =>
+                  Effect.gen(function* () {
+                    claimed = checkout;
+                    yield* Effect.yieldNow;
+                    if (mode === "foreign")
+                      yield* fs.copyFile(path.join(other, ".git"), path.join(checkout, ".git"));
+                    if (mode === "switched") yield* git(checkout, ["switch", "-c", "switched"]);
+                  }).pipe(Effect.orDie),
+                onSubmodulesDisabled: () =>
+                  Effect.sync(() => {
+                    setup = true;
+                  }),
+              },
+            },
+          )
+          .pipe(Effect.result);
+        assert.isNotEmpty(claimed);
+        assert.equal(setup, mode === "unchanged");
+        assert.equal(result._tag, mode === "unchanged" ? "Success" : "Failure");
+        assert.equal(yield* git(other, ["branch", "--show-current"]), "other");
+        assert.include(yield* git(cwd, ["worktree", "list", "--porcelain"]), claimed);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("preserves both branches when a failed add redirects the project cwd", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, driver, git, repository } = yield* fixture();
+      const a = yield* repository(path.join(root, "a"));
+      const b = yield* repository(path.join(root, "b"));
+      const alias = path.join(root, "project");
+      NodeFS.symlinkSync(a, alias, "junction");
+      yield* git(b, ["branch", "canary"]);
+      const before = yield* git(b, ["show-ref"]);
+      const moved = path.join(root, "moved");
+      const hook = path.join(a, ".git", "hooks", "post-checkout");
+      yield* fs.writeFileString(
+        hook,
+        `#!/usr/bin/env node
+const fs = require("node:fs");
+const checkout = process.cwd();
+process.chdir(${JSON.stringify(root)});
+fs.renameSync(checkout, ${JSON.stringify(moved)});
+fs.renameSync(${JSON.stringify(alias)}, "old-alias");
+fs.symlinkSync(${JSON.stringify(b)}, ${JSON.stringify(alias)}, "junction");
+process.exitCode = 1;
+`,
+      );
+      yield* fs.chmod(hook, 0o755);
+      yield* driver
+        .createWorktree({
+          cwd: alias,
+          path: null,
+          refName: "main",
+          newRefName: "canary",
+        })
+        .pipe(Effect.flip);
+      assert.equal(yield* fs.realPath(alias), b);
+      assert.equal(yield* git(b, ["show-ref"]), before);
+      assert.match(yield* git(a, ["worktree", "list", "--porcelain"]), /locked t3-create-/);
+      assert.equal(yield* fs.readFileString(path.join(moved, "README.md")), "synthetic\n");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("gives same-named projects separate folders and keeps earlier checkouts managed", () =>
