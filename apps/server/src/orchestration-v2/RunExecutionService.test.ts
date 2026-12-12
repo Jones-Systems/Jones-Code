@@ -3176,46 +3176,81 @@ it.effect("ends a running root command when the provider stream fails mid-turn",
   }),
 );
 
-it.effect("fails the run when a released session's interrupt exits interrupted", () =>
-  Effect.gen(function* () {
-    const now = yield* DateTime.now;
-    const key = "released-session-interrupted-interrupt";
-    const { observed, finalEvents } = yield* captureRootRunTermination({
-      key,
-      shouldFinalizeRun: () => Effect.succeed(true),
-      events: (ids) =>
-        Stream.make({
-          type: "provider_turn.updated" as const,
-          driver,
-          providerTurn: {
-            id: ids.rootProviderTurnId,
-            providerThreadId: ids.providerThreadId,
-            nodeId: ids.rootNodeId,
-            runAttemptId: ids.attemptId,
-            nativeTurnRef: null,
-            ordinal: 1,
-            status: "running" as const,
-            startedAt: now,
-            completedAt: null,
-          },
-        }).pipe(
-          Stream.concat(
-            Stream.fail(
-              new ProviderAdapter.ProviderAdapterEventStreamError({
-                driver,
-                providerSessionId: ProviderSessionId.make(`session:${key}`),
-                raisedByT3: true,
-                cause: "Provider sign-in changed.",
-              }),
+it.effect(
+  "fails the run but leaves native work for the closer when interrupt fails during sign-out",
+  () =>
+    Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const key = "released-session-interrupted-interrupt";
+      const ids = backgroundScenarioIds(key);
+      const child = {
+        ids,
+        driver,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        childThreadId: ids.childThreadId,
+        status: "running",
+      } as const;
+      const interrupted = yield* Ref.make(false);
+      const { observed, finalEvents } = yield* captureRootRunTermination({
+        key,
+        backgroundTasksEndWithProcess: true,
+        shouldFinalizeRun: () => Effect.succeed(true),
+        events: () =>
+          Stream.make(
+            {
+              type: "provider_turn.updated" as const,
+              driver,
+              providerTurn: {
+                id: ids.rootProviderTurnId,
+                providerThreadId: ids.providerThreadId,
+                nodeId: ids.rootNodeId,
+                runAttemptId: ids.attemptId,
+                nativeTurnRef: null,
+                ordinal: 1,
+                status: "running" as const,
+                startedAt: now,
+                completedAt: null,
+              },
+            },
+            childThreadCreatedEvent(ids),
+            { type: "subagent.updated", driver, subagent: makeRunOwnedSubagentFixture(child) },
+            { type: "node.updated", driver, node: makeRunOwnedSubagentNodeFixture(child) },
+            { type: "node.updated", driver, node: makeRunOwnedSubagentChildNodeFixture(child) },
+            {
+              type: "turn_item.updated",
+              driver,
+              turnItem: makeRunOwnedSubagentTurnItemFixture(child),
+            },
+            childBackgroundTurnItemEvent(ids, "running", 1),
+          ).pipe(
+            Stream.concat(
+              Stream.fail(
+                new ProviderAdapter.ProviderAdapterEventStreamError({
+                  driver,
+                  providerSessionId: ProviderSessionId.make(`session:${key}`),
+                  raisedByT3: true,
+                  cause: "Provider sign-in changed.",
+                }),
+              ),
             ),
           ),
+        // An ACP session whose scope is already closing interrupts the join.
+        interruptTurn: () => Ref.set(interrupted, true).pipe(Effect.andThen(Effect.interrupt)),
+      });
+      assert.isTrue(yield* Ref.get(interrupted));
+      assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
+      assert.isTrue(finalEvents.some((event) => event.type === "run.updated"));
+      assert.deepEqual(
+        finalEvents.filter(
+          (event) =>
+            event.threadId === ids.childThreadId ||
+            event.nodeId === ids.subagentNodeId ||
+            event.type === "subagent.updated" ||
+            (event.type === "turn-item.updated" && event.payload.type === "subagent"),
         ),
-      // An ACP session whose scope is already closing interrupts the join.
-      interruptTurn: () => Effect.interrupt,
-    });
-    assert.deepEqual(observed, ["run:failed", "pull-requests-refreshed"]);
-    assert.isTrue(finalEvents.some((event) => event.type === "run.updated"));
-  }),
+        [],
+      );
+    }),
 );
 
 it.effect.each([

@@ -2064,6 +2064,14 @@ export const layerWithOptions = (
                   .map(({ taskId, runId, attemptId }) => ({ taskId, runId, attemptId }))
               : [];
           const now = yield* DateTime.now;
+          // A provider-thread update also selects that conversation on the server and
+          // replaying clients. Preserve the current selection in the same writer batch.
+          const appThread =
+            providerThread.appThreadId === null
+              ? null
+              : providerThread.appThreadId === threadId
+                ? projection.thread
+                : yield* projectionStore.findThread(providerThread.appThreadId);
           const { committed } = yield* eventSink.writeIfProviderThreadUnchanged({
             expected: providerThread,
             events: [
@@ -2088,6 +2096,20 @@ export const layerWithOptions = (
                   updatedAt: now,
                 },
               },
+              ...(appThread !== null && appThread.activeProviderThreadId !== providerThread.id
+                ? [
+                    {
+                      id: yield* idAllocator.allocate.event({
+                        threadId: appThread.id,
+                        providerSessionId,
+                      }),
+                      type: "thread.metadata-updated" as const,
+                      threadId: appThread.id,
+                      occurredAt: now,
+                      payload: appThread,
+                    },
+                  ]
+                : []),
             ],
           });
           if (committed) return tasks.filter(fromReleasedSession);
@@ -2165,6 +2187,105 @@ export const layerWithOptions = (
           openToolCalls: pending.length,
         });
       });
+
+      // Claude and Cursor project a transcript under the parent task without a provider
+      // thread. A later independent session or a different fork breaks that ownership.
+      const endReleasedTranscript = Effect.fn("ProviderSessionManager.endReleasedTranscript")(
+        function* (
+          child: ProjectionStore.ProjectionRecords<"providerThreads" | "nodes" | "turnItems">,
+          task: OrchestrationV2Subagent,
+          providerSessionId: ProviderSessionId,
+          releasedAt: DateTime.Utc,
+          now: DateTime.Utc,
+        ) {
+          const { thread } = child;
+          if (
+            thread.lineage.relationshipToParent !== "subagent" ||
+            thread.lineage.parentThreadId !== task.threadId ||
+            thread.forkedFrom?.type !== "node" ||
+            thread.forkedFrom.nodeId !== task.id ||
+            thread.creationSource !== "provider" ||
+            thread.providerInstanceId !== task.providerInstanceId ||
+            thread.activeProviderThreadId !== null ||
+            child.providerThreads.some((provider) => provider.appThreadId === thread.id) ||
+            task.nativeTaskRef?.driver !== task.driver
+          )
+            return undefined;
+
+          const nodes = child.nodes.filter(
+            (node) =>
+              node.runId === null &&
+              node.providerThreadId === null &&
+              node.providerTurnId === null &&
+              node.startedAt !== null &&
+              DateTime.isLessThanOrEqualTo(node.startedAt, releasedAt),
+          );
+          const root = nodes.find(
+            (node) =>
+              node.kind === "root_turn" &&
+              node.rootNodeId === node.id &&
+              node.nativeItemRef?.driver === task.driver &&
+              node.nativeItemRef.nativeId === task.nativeTaskRef?.nativeId,
+          );
+          if (root === undefined) return undefined;
+
+          const events: Array<OrchestrationV2DomainEvent> = [];
+          const scope = {
+            threadId: thread.id,
+            providerInstanceId: task.providerInstanceId,
+            occurredAt: now,
+          };
+          const allocateEventId = () =>
+            idAllocator.allocate.event({ threadId: thread.id, providerSessionId });
+          const owned = new Set([root.id]);
+          for (const node of nodes) {
+            if (
+              node.id !== root.id &&
+              (node.rootNodeId !== root.id ||
+                (node.kind !== "tool_call" &&
+                  node.kind !== "assistant_message" &&
+                  node.kind !== "reasoning"))
+            )
+              continue;
+            owned.add(node.id);
+            if (!isOrchestrationV2WorkActive(node.status)) continue;
+            events.push({
+              ...scope,
+              id: yield* allocateEventId(),
+              type: "node.updated",
+              nodeId: node.id,
+              payload: { ...node, status: "interrupted", completedAt: now },
+            });
+          }
+          for (const item of child.turnItems) {
+            if (
+              item.nodeId === null ||
+              !owned.has(item.nodeId) ||
+              item.providerThreadId !== null ||
+              item.providerTurnId !== null ||
+              (item.type !== "assistant_message" &&
+                item.type !== "reasoning" &&
+                !releasedToolCallTypes.includes(item.type)) ||
+              DateTime.isGreaterThan(item.startedAt ?? item.updatedAt, releasedAt)
+            )
+              continue;
+            events.push({
+              ...scope,
+              id: yield* allocateEventId(),
+              type: "turn-item.updated",
+              nodeId: item.nodeId,
+              payload: {
+                ...item,
+                ...("streaming" in item ? { streaming: false } : {}),
+                status: "interrupted",
+                completedAt: now,
+                updatedAt: now,
+              },
+            });
+          }
+          return events;
+        },
+      );
 
       // Background native subagents die with the process too, often after their run completed,
       // so run finalization does not end them. One started or resumed after the release belongs
@@ -2266,45 +2387,63 @@ export const layerWithOptions = (
                     ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
                   }),
                 );
-              // The child can resume independently of its completed parent.
-              if (
-                child === null ||
-                !child.providerThreads.some(
-                  (thread) =>
-                    thread.id === subagent.providerThreadId &&
-                    thread.appThreadId === subagent.childThreadId &&
-                    thread.providerInstanceId === subagent.providerInstanceId &&
-                    thread.driver === driver &&
-                    thread.providerSessionId === providerSessionId,
-                )
-              ) {
+              if (child === null) {
                 unconfirmedChildren.add(subagent.id);
                 continue;
               }
-              events.push(
-                ...(yield* endRunlessRootTurns({
-                  threadId: subagent.childThreadId,
-                  providerInstanceId: subagent.providerInstanceId,
-                  projection: {
-                    ...child,
-                    nodes: child.nodes.filter(
-                      (node) =>
-                        node.providerThreadId === subagent.providerThreadId &&
-                        node.startedAt !== null &&
-                        DateTime.isLessThanOrEqualTo(node.startedAt, releasedAt),
-                    ),
-                    turnItems: child.turnItems.filter(
-                      (item) =>
-                        item.type !== "subagent" ||
-                        (item.origin === "provider_native" && item.remoteChild === undefined),
-                    ),
-                  },
-                  status: "interrupted",
+              if (subagent.providerThreadId === null) {
+                const transcript = yield* endReleasedTranscript(
+                  child,
+                  subagent,
+                  providerSessionId,
+                  releasedAt,
                   now,
-                  emitted: events,
-                  allocateEventId,
-                })),
-              );
+                );
+                if (transcript === undefined) {
+                  unconfirmedChildren.add(subagent.id);
+                  continue;
+                }
+                events.push(...transcript);
+              } else {
+                // The child can resume independently of its completed parent.
+                if (
+                  !child.providerThreads.some(
+                    (thread) =>
+                      thread.id === subagent.providerThreadId &&
+                      thread.appThreadId === subagent.childThreadId &&
+                      thread.providerInstanceId === subagent.providerInstanceId &&
+                      thread.driver === driver &&
+                      thread.providerSessionId === providerSessionId,
+                  )
+                ) {
+                  unconfirmedChildren.add(subagent.id);
+                  continue;
+                }
+                events.push(
+                  ...(yield* endRunlessRootTurns({
+                    threadId: subagent.childThreadId,
+                    providerInstanceId: subagent.providerInstanceId,
+                    projection: {
+                      ...child,
+                      nodes: child.nodes.filter(
+                        (node) =>
+                          node.providerThreadId === subagent.providerThreadId &&
+                          node.startedAt !== null &&
+                          DateTime.isLessThanOrEqualTo(node.startedAt, releasedAt),
+                      ),
+                      turnItems: child.turnItems.filter(
+                        (item) =>
+                          item.type !== "subagent" ||
+                          (item.origin === "provider_native" && item.remoteChild === undefined),
+                      ),
+                    },
+                    status: "interrupted",
+                    now,
+                    emitted: events,
+                    allocateEventId,
+                  })),
+                );
+              }
             }
             // A late update from the dead session's queued events or a resume rejects only this write.
             yield* eventSink.writeIfSubagentUnchanged({ expected: subagent, events });

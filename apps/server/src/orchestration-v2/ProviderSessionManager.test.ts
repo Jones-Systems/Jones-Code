@@ -67,6 +67,7 @@ import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import { makeSubagentChildThread } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
@@ -5208,6 +5209,12 @@ it.effect.each(["failed", "timed out", "rebound"] as const)(
 
         // A terminal from an already admitted event wins while finalization is still blocked.
         const now = yield* DateTime.now;
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const selected = fixture.providerThreads[1]!.id;
+        assert.equal(
+          (yield* store.getThreadRecords(threadId, [])).thread.activeProviderThreadId,
+          selected,
+        );
         yield* fixture.writeToolCall({
           ...fixture.seededToolCalls.cutOff,
           status: "completed",
@@ -5224,6 +5231,10 @@ it.effect.each(["failed", "timed out", "rebound"] as const)(
           Stream.runHead,
         );
         assert.deepStrictEqual(yield* rosters, [[], ["dev-server"]]);
+        assert.equal(
+          (yield* store.getThreadRecords(threadId, [])).thread.activeProviderThreadId,
+          selected,
+        );
         assert.equal(yield* nativeSubagentStatus, "interrupted");
         assert.deepStrictEqual(yield* toolCalls, {
           cutOff: "completed",
@@ -5335,9 +5346,16 @@ it.effect("draining a failed stream alone cannot end native work with an empty r
   }),
 );
 
-it.effect.each(["original", "replacement"] as const)(
-  "native close only settles a completed root's child on its original session (%s)",
-  (owner) =>
+it.effect.each([
+  { driver: "codex", owner: "original" },
+  { driver: "codex", owner: "replacement" },
+  { driver: "claudeAgent", owner: "original" },
+  { driver: "cursor", owner: "original" },
+  { driver: "claudeAgent", owner: "replacement" },
+  { driver: "cursor", owner: "another task" },
+] as const)(
+  "native close only settles a completed root's child on its original session ($driver, $owner)",
+  ({ driver: kind, owner }) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       yield* Effect.gen(function* () {
@@ -5349,11 +5367,19 @@ it.effect.each(["original", "replacement"] as const)(
           threadId,
           providerSessionId,
           providerThreads,
+          writeProviderThread,
           writeToolCall,
           nativeSubagentStatus,
         } = yield* openSessionWithBackgroundCommand(`native-child-${owner}`);
         const now = yield* DateTime.now;
-        const agent = (yield* store.getThreadRecords(threadId, ["subagents"])).subagents[0]!;
+        const driver = ProviderDriverKind.make(kind);
+        const transcript = kind !== "codex";
+        const { thread, subagents } = yield* store.getThreadRecords(threadId, ["subagents"]);
+        const agent = subagents[0]!;
+        const nativeTaskRef = { driver, nativeId: "background-agent", strength: "strong" } as const;
+        if (transcript) {
+          yield* writeProviderThread({ ...providerThreads[0]!, driver });
+        }
         const runId = yield* seedBackgroundRuns(threadId, providerThreads[0]!.id);
         const childThreadId = ThreadId.make("native-child");
         const child = makeProviderThread({
@@ -5364,28 +5390,57 @@ it.effect.each(["original", "replacement"] as const)(
           now,
         });
         const childNodeId = NodeId.make("native-child-root");
+        const childProviderId = transcript ? null : child.id;
+        const childThread = makeSubagentChildThread({
+          parentThread: thread,
+          childThreadId,
+          parentNodeId: owner === "another task" ? NodeId.make("different-task") : agent.id,
+          activeProviderThreadId: childProviderId,
+          providerInstanceId: agent.providerInstanceId,
+          modelSelection,
+          title: "Child",
+          now,
+          createdBy: "agent",
+          creationSource: "provider",
+        });
+        const root = {
+          id: childNodeId,
+          threadId: childThreadId,
+          runId: null,
+          parentNodeId: null,
+          rootNodeId: childNodeId,
+          kind: "root_turn",
+          status: "running",
+          countsForRun: false,
+          providerThreadId: childProviderId,
+          providerTurnId: null,
+          nativeItemRef: nativeTaskRef,
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt: now,
+          completedAt: null,
+        } as const;
         yield* sink.write({
           events: [
-            yield* makeThreadCreatedEvent({ idAllocator, threadId: childThreadId, now }),
             {
               id: yield* idAllocator.allocate.event({ threadId: childThreadId }),
-              type: "provider-thread.updated",
+              type: "thread.created",
               threadId: childThreadId,
               occurredAt: now,
-              payload: {
-                ...child,
-                providerSessionId:
-                  owner === "replacement"
-                    ? ProviderSessionId.make("replacement")
-                    : providerSessionId,
-              },
+              payload: childThread,
             },
             {
               id: yield* idAllocator.allocate.event({ threadId }),
               type: "subagent.updated",
               threadId,
               occurredAt: now,
-              payload: { ...agent, childThreadId, providerThreadId: child.id },
+              payload: {
+                ...agent,
+                driver,
+                nativeTaskRef,
+                childThreadId,
+                providerThreadId: childProviderId,
+              },
             },
             {
               id: yield* idAllocator.allocate.event({ threadId: childThreadId }),
@@ -5393,28 +5448,81 @@ it.effect.each(["original", "replacement"] as const)(
               threadId: childThreadId,
               nodeId: childNodeId,
               occurredAt: now,
-              payload: {
-                id: childNodeId,
-                threadId: childThreadId,
-                runId: null,
-                parentNodeId: null,
-                rootNodeId: childNodeId,
-                kind: "root_turn",
-                status: "running",
-                countsForRun: false,
-                providerThreadId: child.id,
-                providerTurnId: null,
-                nativeItemRef: null,
-                runtimeRequestId: null,
-                checkpointScopeId: null,
-                startedAt: now,
-                completedAt: null,
-              },
+              payload: root,
             },
           ],
         });
+        if (!transcript || owner === "replacement") {
+          yield* sink.write({
+            events: [
+              {
+                id: yield* idAllocator.allocate.event({ threadId: childThreadId }),
+                type: "provider-thread.updated",
+                threadId: childThreadId,
+                occurredAt: now,
+                payload: {
+                  ...child,
+                  driver,
+                  providerSessionId:
+                    owner === "replacement"
+                      ? ProviderSessionId.make("replacement")
+                      : providerSessionId,
+                },
+              },
+            ],
+          });
+        }
+        if (transcript) {
+          // Claude and Cursor attach tools to their own runless node below the transcript root.
+          const nodeId = NodeId.make("native-child-tool");
+          const nativeItemRef = { ...nativeTaskRef, nativeId: "child-tool" };
+          const scope = { threadId: childThreadId, nodeId, driver, occurredAt: now };
+          yield* sink.write({
+            events: [
+              {
+                ...scope,
+                id: yield* idAllocator.allocate.event(scope),
+                type: "node.updated",
+                payload: {
+                  ...root,
+                  id: nodeId,
+                  parentNodeId: childNodeId,
+                  kind: "tool_call",
+                  nativeItemRef,
+                },
+              },
+              {
+                ...scope,
+                id: yield* idAllocator.allocate.event(scope),
+                type: "turn-item.updated",
+                payload: {
+                  id: idAllocator.derive.turnItemFromProviderItem({
+                    driver,
+                    nativeItemId: nativeItemRef.nativeId,
+                  }),
+                  threadId: childThreadId,
+                  runId: null,
+                  nodeId,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef,
+                  parentItemId: null,
+                  ordinal: 101,
+                  status: "running",
+                  title: null,
+                  startedAt: now,
+                  completedAt: null,
+                  updatedAt: now,
+                  type: "dynamic_tool",
+                  toolName: "read",
+                  input: {},
+                },
+              },
+            ],
+          });
+        }
         const itemId = idAllocator.derive.turnItemFromProviderItem({
-          driver: CODEX_DRIVER,
+          driver,
           nativeItemId: "native-child-item",
         });
         yield* writeToolCall({
@@ -5424,7 +5532,7 @@ it.effect.each(["original", "replacement"] as const)(
           nodeId: agent.id,
           providerThreadId: providerThreads[0]!.id,
           providerTurnId: null,
-          nativeItemRef: null,
+          nativeItemRef: nativeTaskRef,
           parentItemId: null,
           ordinal: 3,
           status: "running",
@@ -5435,7 +5543,7 @@ it.effect.each(["original", "replacement"] as const)(
           type: "subagent",
           subagentId: agent.id,
           origin: "provider_native",
-          driver: CODEX_DRIVER,
+          driver,
           providerInstanceId: modelSelection.instanceId,
           childThreadId,
           prompt: agent.prompt,
@@ -5450,12 +5558,69 @@ it.effect.each(["original", "replacement"] as const)(
         );
         assert.equal(yield* nativeSubagentStatus, expected);
         assert.equal(parent.turnItems.find((item) => item.id === itemId)?.status, expected);
-        assert.equal(
-          (yield* store.getThreadRecords(childThreadId, ["nodes"])).nodes[0]?.status,
-          expected,
+        const after = yield* store.getThreadRecords(childThreadId, ["nodes", "turnItems"]);
+        assert.deepStrictEqual(
+          after.nodes.map((node) => node.status),
+          transcript ? [expected, expected] : [expected],
+        );
+        assert.deepStrictEqual(
+          after.turnItems.map((item) => item.status),
+          transcript ? [expected] : [],
         );
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
     }),
+);
+
+it.effect("a native close leaves local and remote app-owned tasks on the same run alone", () =>
+  Effect.gen(function* () {
+    const state = yield* Ref.make(emptyState);
+    yield* Effect.gen(function* () {
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const store = yield* ProjectionStore.ProjectionStoreV2;
+      const ids = yield* IdAllocator.IdAllocatorV2;
+      const { threadId, providerSessionId, providerThreads } =
+        yield* openSessionWithBackgroundCommand("native-close-delegations");
+      yield* seedBackgroundRuns(threadId, providerThreads[0]!.id);
+      const { subagents } = yield* store.getThreadRecords(threadId, ["subagents"]);
+      const agent = subagents[0]!;
+      for (const target of [
+        { childThreadId: ThreadId.make("local-child") },
+        {
+          childThreadId: null,
+          remoteChild: {
+            environmentId: EnvironmentId.make("remote"),
+            threadId: ThreadId.make("remote-child"),
+            label: "Remote",
+          },
+        },
+      ]) {
+        yield* sink.write({
+          events: [
+            {
+              id: yield* ids.allocate.event({ threadId }),
+              type: "subagent.updated",
+              threadId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...agent,
+                ...target,
+                id: NodeId.make(target.childThreadId ?? "remote-child"),
+                origin: "app_owned",
+                nativeTaskRef: null,
+              },
+            },
+          ],
+        });
+      }
+      yield* manager.close(providerSessionId);
+      const after = yield* store.getThreadRecords(threadId, ["subagents"]);
+      assert.equal(after.subagents.length, 3);
+      for (const task of after.subagents) {
+        assert.equal(task.status, task.id === agent.id ? "interrupted" : "running");
+      }
+    }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
+  }),
 );
 
 it.effect("keeps unresolved Cursor shell evidence when a live session is released", () =>
