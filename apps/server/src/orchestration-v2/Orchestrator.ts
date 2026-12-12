@@ -21859,8 +21859,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = yield* DateTime.now;
     // A wake whose run ended before this acceptance landed, still unread, stays undelivered
     // so it is offered again; that run's end already passed the reopen of accepted wakes.
+    // Jones: a mailbox record has already proved its steer's outcome, and an unconfirmed record
+    // is how such an unread wake settles, so only a native acceptance waits for the reoffer.
     const hostRunId =
-      projection.messages.find((message) => message.id === command.messageId)?.runId ?? null;
+      command.type === "notification.delivery.accept"
+        ? (projection.messages.find((message) => message.id === command.messageId)?.runId ?? null)
+        : null;
     const readHost = <A, E>(effect: Effect.Effect<A, E>) =>
       effect.pipe(
         Effect.mapError(

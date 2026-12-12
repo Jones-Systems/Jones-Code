@@ -2341,6 +2341,10 @@ export function threadShellFromProjection(
     ...(projection.thread.delegatedFrom === undefined
       ? {}
       : { delegatedFrom: projection.thread.delegatedFrom }),
+    ...(projection.thread.workflowRun === undefined
+      ? {}
+      : { workflowRun: projection.thread.workflowRun }),
+    ...(projection.thread.handoff === undefined ? {} : { handoff: projection.thread.handoff }),
     ...(runtimeIdentity === undefined ? {} : { runtimeIdentity }),
     ...(latestRunProviderSettlement === undefined ? {} : { latestRunProviderSettlement }),
     latestRunId: latestRun?.id ?? null,
@@ -2701,6 +2705,10 @@ function shellFromState(input: {
     ...(input.state.thread.delegatedFrom === undefined
       ? {}
       : { delegatedFrom: input.state.thread.delegatedFrom }),
+    ...(input.state.thread.workflowRun === undefined
+      ? {}
+      : { workflowRun: input.state.thread.workflowRun }),
+    ...(input.state.thread.handoff === undefined ? {} : { handoff: input.state.thread.handoff }),
     ...(input.state.latestRunProviderSettlement === undefined
       ? {}
       : { latestRunProviderSettlement: input.state.latestRunProviderSettlement }),

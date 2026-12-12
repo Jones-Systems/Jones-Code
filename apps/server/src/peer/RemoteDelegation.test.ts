@@ -1539,8 +1539,9 @@ it.effect("a task delegated to the box wakes the laptop's parent when it ends th
       });
       // Three thin Shell lookups revalidate the caller; one payload lookup validates this delivery.
       // Reviewed raw-SQL hashes are independent of the builder and every observed query. The shell
-      // hash moved with upstream's scheduled-task filter on the user-authored message subquery.
-      const shellDigest = "4c8c0f21e516e1bd539b6033577cd699479d6638fa92c7bc432a8bb24ddd15c0";
+      // hash moved with upstream's scheduled-task filter on the user-authored message subquery,
+      // then with upstream's live-item secret-request read through active_run_idx.
+      const shellDigest = "e38f89ef0cfd03054d29530b0cfbe7c82740de51c0c13305c4f6467882db6498";
       const payloadDigest = "d4a13a6526b48adeb6863f36f7d3cb010b032dd94f39902d9b063bc60a03ded8";
       const shellParameters = [
         "/compact",
