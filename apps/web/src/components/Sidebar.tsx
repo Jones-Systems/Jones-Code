@@ -36,7 +36,11 @@ import {
 } from "../jones/settlementRestore/threadMenu";
 import { useSearchQueryHistoryStore } from "../searchQueryHistoryStore";
 import { attachSidebarTree } from "../lib/sidebarTree";
-import { type EnvironmentId, type ScopedProjectRef } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  type KeybindingCommand,
+  type ScopedProjectRef,
+} from "@t3tools/contracts";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { registerThreadTitleSidebar } from "../jones/threadTitleDrag/threadTitleDrag";
 import {
@@ -276,6 +280,7 @@ import {
   buildDraftActionMenuItems,
   buildGroupMenuItems,
   buildSidebarThreadMenuItems,
+  buildThreadActionMenuItems,
   canMarkLatestRunUnread,
   joinMenuGroups,
   isThreadTriageAction,
@@ -1269,6 +1274,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     unpinThread,
     confirmAndUnpinThread,
     requestThreadGroupUnpinConfirmation,
+    setThreadAutoSettle,
     turnThreadIntoProject,
     reorderPinnedThread,
     reorderActiveThread,
@@ -4020,60 +4026,79 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         );
         // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
         const wasPoppedOut = isThreadPoppedOut(threadRef);
+        const sharedMenuState = {
+          canOperate,
+          canTriage: threadTriagePermitted(threadRef.environmentId),
+          environmentAccessStatus: environmentAccess.status,
+          assignmentItems: assignmentMenu?.items,
+          branch: thread.branch ?? null,
+          // An archived project is not a filter choice.
+          projectFilter:
+            threadProjectGroup && !threadProjectGroup.archived
+              ? {
+                  label: threadProjectGroup.displayName,
+                  isActive: projectScopeKeys.includes(threadProjectGroup.projectKey),
+                }
+              : null,
+          isPinned,
+          isSettled,
+          isSnoozed,
+          canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
+          isRegeneratingTitle,
+          isRunning: !threadRuntimeCanArchive(thread.runtime),
+          hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
+          canShareWithGuest: appAtomRegistry.get(canShareWithGuestAtom(threadRef.environmentId)),
+          canMoveWorkspace: canMoveThreadWorkspace(thread),
+          canContinueElsewhere:
+            threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
+          canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+          canRename: !fromSearch,
+          canPopout: threadPopoutWindowsEnabled && threadPopoutsSupported,
+          isPoppedOut: wasPoppedOut,
+          ...(threadKey === routeThreadKey
+            ? {
+                shortcutLabel: (command: KeybindingCommand) =>
+                  shortcutLabelForCommand(keybindings, command),
+              }
+            : {}),
+          snoozePresets,
+        };
+        const capabilities = serverConfigs.get(thread.environmentId)?.environment.capabilities;
+        const headerGroups = headerActions ? joinableGroups([thread]) : null;
+        // Jones: the chat header keeps the full thread menu (Find, Auto-settle, New thread on
+        // branch, Project settings); sidebar rows use the trimmed Organize and Hand off menu.
+        const menuItems = headerActions
+          ? buildThreadActionMenuItems({
+              ...sharedMenuState,
+              canFind: headerActions.onFind !== undefined,
+              ...(headerGroups ? { grouped: !!thread.group, groups: headerGroups } : {}),
+              autoSettleEnabled: thread.autoSettleDisabledAt == null,
+              supports: {
+                settlement: capabilities?.threadSettlement === true,
+                autoSettleOptOut: capabilities?.threadAutoSettleOptOut === true,
+                snooze: capabilities?.threadSnooze === true,
+                pinning: capabilities?.threadPinning === true,
+                titleRegeneration: capabilities?.threadTitleRegeneration === true,
+              },
+            })
+          : buildSidebarThreadMenuItems({
+              ...sharedMenuState,
+              ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
+                ? { grouped: !!thread.group }
+                : {}),
+              supports: {
+                settlement: configLoaded,
+                snooze: configLoaded,
+                pinning: configLoaded,
+                titleRegeneration: configLoaded,
+              },
+              confirmsDelete: confirmThreadDelete,
+            });
         const clicked = await settlePromise(() =>
           showThreadContextMenu(
             api.contextMenu,
             threadRef,
-            withThreadSettlementRestore(
-              buildSidebarThreadMenuItems({
-                canOperate,
-                canTriage: threadTriagePermitted(threadRef.environmentId),
-                environmentAccessStatus: environmentAccess.status,
-                assignmentItems: assignmentMenu?.items,
-                ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
-                  ? { grouped: !!thread.group }
-                  : {}),
-                branch: thread.branch ?? null,
-                // An archived project is not a filter choice.
-                projectFilter:
-                  threadProjectGroup && !threadProjectGroup.archived
-                    ? {
-                        label: threadProjectGroup.displayName,
-                        isActive: projectScopeKeys.includes(threadProjectGroup.projectKey),
-                      }
-                    : null,
-                isPinned,
-                isSettled,
-                isSnoozed,
-                canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
-                isRegeneratingTitle,
-                isRunning: !threadRuntimeCanArchive(thread.runtime),
-                hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
-                canShareWithGuest: appAtomRegistry.get(
-                  canShareWithGuestAtom(threadRef.environmentId),
-                ),
-                canMoveWorkspace: canMoveThreadWorkspace(thread),
-                canContinueElsewhere:
-                  threadCanStartHandoff(thread.handoff) &&
-                  readCanMoveThreads(threadRef.environmentId),
-                canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-                canRename: !fromSearch,
-                canPopout: threadPopoutWindowsEnabled && threadPopoutsSupported,
-                isPoppedOut: wasPoppedOut,
-                ...(threadKey === routeThreadKey
-                  ? { shortcutLabel: (command) => shortcutLabelForCommand(keybindings, command) }
-                  : {}),
-                supports: {
-                  settlement: configLoaded,
-                  snooze: configLoaded,
-                  pinning: configLoaded,
-                  titleRegeneration: configLoaded,
-                },
-                snoozePresets,
-                confirmsDelete: confirmThreadDelete,
-              }),
-              { threadRef, isSettled, canOperate },
-            ),
+            withThreadSettlementRestore(menuItems, { threadRef, isSettled, canOperate }),
             position,
             source,
           ),
@@ -4119,7 +4144,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           if (preset) attemptSnooze(threadRef, preset);
           return;
         }
+        if (clicked.value.startsWith("group:")) {
+          // Read again: a group can be renamed or removed while the menu is open.
+          const groupId = clicked.value.slice("group:".length);
+          const group = joinableGroups([thread])?.find((candidate) => candidate.id === groupId);
+          if (group) void setThreadGroups([{ thread, group }]);
+          return;
+        }
         switch (clicked.value) {
+          case "find":
+            headerActions?.onFind?.(threadRef);
+            return;
           case "filter-by-project":
             if (threadProjectGroup) {
               setProjectScopeKeys(
@@ -4129,6 +4164,53 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               );
             }
             return;
+          case "project-settings":
+            if (threadProjectGroup)
+              openProjectSettings(threadProjectGroup, {
+                environmentId: threadRef.environmentId,
+                projectId: thread.projectId,
+              });
+            return;
+          case "new-thread-on-branch": {
+            if (isMobile) setOpenMobile(false);
+            const result = await settlePromise(() =>
+              handleNewThread(scopeProjectRef(thread.environmentId, thread.projectId), {
+                branch: thread.branch,
+                worktreePath: thread.worktreePath,
+                envMode: thread.worktreePath ? "worktree" : "local",
+                startFromOrigin: false,
+              }),
+            );
+            if (result._tag === "Failure") {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt`Could not create thread`,
+                  description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+                }),
+              );
+            }
+            return;
+          }
+          case "auto-settle:enabled":
+          case "auto-settle:disabled": {
+            const result = await setThreadAutoSettle(
+              threadRef,
+              clicked.value === "auto-settle:enabled",
+            );
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              const error = squashAtomCommandFailure(result);
+              toastManager.add(
+                stackedThreadToast({
+                  type: "error",
+                  title: gt`Failed to update auto-settle`,
+                  description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+                }),
+              );
+            }
+            return;
+          }
           case "group":
             openThreadGroupDialog({ kind: "add", threads: [thread] });
             return;

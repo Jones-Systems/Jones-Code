@@ -1686,7 +1686,16 @@ describe("sidebar thread group collapse", () => {
     ]);
     vi.mocked(useServerConfigs).mockReturnValue(
       new Map([
-        [proj.environmentId, { environment: { environmentId: proj.environmentId } } as never],
+        [
+          proj.environmentId,
+          {
+            // Jones gates settle and snooze actions on the advertised capabilities.
+            environment: {
+              environmentId: proj.environmentId,
+              capabilities: { threadSettlement: true, threadSnooze: true },
+            },
+          } as never,
+        ],
       ]),
     );
     vi.mocked(useThreadRouteTarget).mockReturnValue(null);
