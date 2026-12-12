@@ -3123,6 +3123,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const runtimeTeardownState = yield* Ref.make<AcpRuntimeTeardownState>({ _tag: "Idle" });
         const runtimeCallbackGeneration = yield* Ref.make(0);
         const runtimeCallbackGenerationCounter = yield* Ref.make(0);
+        let terminatedGeneration: number | undefined;
+        const currentRuntimeTerminated = () =>
+          terminatedGeneration === Ref.getUnsafe(runtimeCallbackGeneration);
         const sessionEventProducer = ProviderEventOrigin.makeProviderEventProducer({
           driver,
           instanceId: options.instanceId,
@@ -3265,7 +3268,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               if ((yield* Ref.get(runtimeTeardownState))._tag !== "Idle") {
                 return Option.none<A>();
               }
-              if ((yield* Ref.get(runtimeCallbackGeneration)) !== generation) {
+              if (
+                generation === terminatedGeneration ||
+                (yield* Ref.get(runtimeCallbackGeneration)) !== generation
+              ) {
                 return Option.none<A>();
               }
               return Option.some(
@@ -3526,6 +3532,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
         const detachBackgroundCommands = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
           yield* Ref.update(detachedBackgroundCommands, (current) => {
+            if (currentRuntimeTerminated()) return current;
             const next = new Map(current);
             for (const taskId of context.backgroundCommands.keys()) next.set(taskId, context);
             const ended = [...next].filter(([taskId, turn]) => {
@@ -3541,6 +3548,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           });
           if (context.unawaitedToolCallIds.size > 0) {
             yield* Ref.update(detachedUnawaitedTools, (current) => {
+              if (currentRuntimeTerminated()) return current;
               const next = new Map(current);
               for (const toolCallId of context.unawaitedToolCallIds) {
                 if (context.tools.has(toolCallId)) next.set(toolCallId, context);
@@ -3621,6 +3629,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const producer = (yield* AcpEventProducerContext) ?? sessionEventProducer.origin;
           yield* Queue.offer(events, ProviderEventOrigin.stampProviderEvent(event, { producer }));
         });
+        // A replacement can retire the native producer before the pump reads the
+        // session's exit projections. Keep native updates and transcript flushes scoped.
+        const emitExitStatus = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+          currentRuntimeTerminated()
+            ? emitProviderEvent(event).pipe(
+                Effect.provideService(AcpEventProducerContext, sessionEventProducer.origin),
+              )
+            : emitProviderEvent(event);
         const withModelContextWindow = Effect.fnUntraced(function* (
           sessionId: string,
           usage: ThreadTokenUsageSnapshot,
@@ -3748,13 +3764,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           const active = yield* Ref.get(activeTurn);
           const owners = new Map(yield* Ref.getAndSet(detachedUnawaitedTools, new Map()));
-          if (active !== null) {
+          // A failing turn projects its own tools. Completion skips released
+          // commands and can suspend before they transfer to the detached maps.
+          if (
+            active !== null &&
+            (terminalStatus === "interrupted" || active.finalizedStatus === "completed")
+          ) {
             for (const toolCallId of active.unawaitedToolCallIds) owners.set(toolCallId, active);
           }
-          for (const [taskId, owner] of yield* Ref.getAndSet(
-            detachedBackgroundCommands,
-            new Map(),
-          )) {
+          const commands = new Map(yield* Ref.getAndSet(detachedBackgroundCommands, new Map()));
+          if (active?.finalizedStatus === "completed") {
+            for (const taskId of active.backgroundCommands.keys()) commands.set(taskId, active);
+          }
+          for (const [taskId, owner] of commands) {
             const toolCallId = owner.toolCallIdsByBackgroundTaskId.get(taskId);
             if (toolCallId !== undefined) owners.set(toolCallId, owner);
           }
@@ -3762,7 +3784,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const tool = owner.tools.get(toolCallId);
             const status = tool === undefined ? undefined : toolStatus(tool.status);
             if (tool !== undefined && (status === "pending" || status === "running"))
-              yield* emitTool(owner, tool, terminalStatus);
+              yield* emitTool(owner, tool, terminalStatus, undefined, emitExitStatus);
           }
         });
         const clearTerminatedBackgroundWork = Effect.fnUntraced(function* () {
@@ -3792,71 +3814,59 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           );
           yield* terminalizeCarryoverSubagents(previousCarryover, "failed");
         });
-        const handleRuntimeTerminationAtGeneration = (runtimeGeneration: number) =>
+        // The failed RPC and the native callback race for the same generation's permit.
+        // Whichever arrives first retires its work before publishing the terminal.
+        const settleTerminatedRuntime = Effect.fnUntraced(function* (
+          generation: number,
+          error: EffectAcpErrors.AcpError,
+        ) {
+          terminatedGeneration = generation;
+          yield* requireRuntimeRestart;
+          yield* quarantineNativeTransportAtGeneration(generation);
+          openAgentRequests.clear();
+          const context = yield* Ref.get(activeTurn);
+          // Releasing request holds must not let a deferred finalize complete a dead turn.
+          if (context !== null) context.backgroundFinalizeGeneration += 1;
+          agentWork = null;
+          rootForegroundWork = undefined;
+          for (const child of nativeChildren.values()) {
+            if (
+              child.subagent === undefined ||
+              acpSubagentStatusIsTerminal(child.subagent.task.status)
+            )
+              continue;
+            child.result = null;
+            yield* publishNativeChildStatus(child, "failed");
+          }
+          nativeChildren.clear();
+          yield* clearTerminatedBackgroundWork();
+          if (context === null || context.finalized) return;
+          if (!context.interrupted) {
+            if (context.promptSettled && flavor.toolOutlivesPrompt !== undefined) {
+              for (const tool of context.tools.values()) {
+                const status = toolStatus(tool.status);
+                if (status === "pending" || status === "running" || status === "waiting") {
+                  yield* emitTool(context, tool, "failed");
+                }
+              }
+            } else {
+              yield* terminalizeOpenForegroundTools(context, "failed");
+            }
+          }
+          yield* terminalizeOpenSubagents(context, "failed");
+          yield* finalizeTurn(
+            context,
+            "failed",
+            makeProviderFailure({ class: "transport_error", cause: error }),
+          );
+        });
+        const handleRuntimeTerminationAtGeneration = (
+          generation: number,
+          error: EffectAcpErrors.AcpError,
+        ) =>
           runRuntimeCallbackAtGeneration(
-            runtimeGeneration,
-            Effect.gen(function* () {
-              yield* requireRuntimeRestart;
-              if (!followsAgentWorkState) {
-                // An open prompt fails with its transport. A turn held open after the prompt
-                // settled (running tool, pending request, or open reply) has no prompt to fail it.
-                const held = yield* Ref.get(activeTurn);
-                const failHeldTurn =
-                  flavor.toolOutlivesPrompt !== undefined &&
-                  held !== null &&
-                  held.promptSettled &&
-                  !held.finalized &&
-                  (hasDeferredBackgroundWork(held) || held.replyOpen);
-                if (failHeldTurn) {
-                  // Releasing the request hold below would let a sleeping deferred finalize
-                  // complete this turn before it is failed, so stale that timer first.
-                  held.backgroundFinalizeGeneration += 1;
-                }
-                yield* clearTerminatedBackgroundWork();
-                if (!failHeldTurn) return;
-                for (const tool of held.tools.values()) {
-                  const status = toolStatus(tool.status);
-                  if (status === "pending" || status === "running" || status === "waiting") {
-                    yield* emitTool(held, tool, "failed");
-                  }
-                }
-                yield* terminalizeOpenSubagents(held, "failed");
-                yield* finalizeTurn(
-                  held,
-                  "failed",
-                  makeProviderFailure({ class: "transport_error" }),
-                );
-                return;
-              }
-              agentWork = { sessionUpdate: "state_update", state: "idle", stopReason: "error" };
-              for (const child of nativeChildren.values()) {
-                if (child.status !== "running") continue;
-                child.status = "failed";
-                child.result = null;
-              }
-              for (const child of nativeChildren.values()) {
-                if (
-                  child.subagent === undefined ||
-                  acpSubagentStatusIsTerminal(child.subagent.task.status)
-                )
-                  continue;
-                child.result = null;
-                yield* publishNativeChildStatus(child, "failed");
-              }
-              yield* clearTerminatedBackgroundWork();
-              const context = yield* Ref.get(activeTurn);
-              if (context !== null) {
-                if (!context.finalized && !context.interrupted) {
-                  yield* terminalizeOpenForegroundTools(context, "failed");
-                  yield* terminalizeOpenSubagents(context, "failed");
-                }
-                yield* finalizeTurn(
-                  context,
-                  "failed",
-                  makeProviderFailure({ class: "transport_error" }),
-                );
-              }
-            }),
+            generation,
+            settleTerminatedRuntime(generation, error),
           ).pipe(Effect.asVoid);
         // A tool-call notification that was dropped may have named a path, so the calls it
         // could describe are recorded before the next message is read.
@@ -3878,8 +3888,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           agentRequests: Set<string>,
           mcpContext: AcpMcpContext,
           resumeSessionId?: string,
-          onTermination: AcpAdapterV2RuntimeInput["onTermination"] = () =>
-            handleRuntimeTerminationAtGeneration(runtimeGeneration),
+          onTermination: AcpAdapterV2RuntimeInput["onTermination"] = (error) =>
+            handleRuntimeTerminationAtGeneration(runtimeGeneration, error),
         ): AcpAdapterV2RuntimeInput => {
           return {
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
@@ -6336,6 +6346,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           incoming: AcpToolCallState,
           projectedStatus?: ProjectedToolStatus,
           rawPayload?: unknown,
+          emitStatus?: typeof emitProviderEvent,
         ) => Effect.Effect<void> = () => Effect.void;
 
         const markAwaitingBackgroundHydration =
@@ -6389,6 +6400,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           incoming: AcpToolCallState,
           projectedStatus?: ProjectedToolStatus,
           rawPayload?: unknown,
+          emitStatus: typeof emitProviderEvent = emitProviderEvent,
         ) {
           const previous = context.tools.get(incoming.toolCallId);
           const merged = mergeToolCallState(previous, incoming);
@@ -6609,7 +6621,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context.toolStartedAt.set(toolCall.toolCallId, startedAt);
           const completedAt = completedAtForStatus(status, now);
           const title = toolCall.title ?? null;
-          yield* emitProviderEvent({
+          yield* emitStatus({
             type: "node.updated",
             driver,
             node: {
@@ -6864,7 +6876,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               input,
               ...(output === undefined ? {} : { output }),
             };
-            yield* emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
+            yield* emitStatus({ type: "turn_item.updated", driver, turnItem });
             yield* rearmDeferredFinalize(context);
             return;
           } else {
@@ -6884,7 +6896,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               inputVariant,
             });
           }
-          yield* emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
+          yield* emitStatus({ type: "turn_item.updated", driver, turnItem });
           if (
             projectedStatus === undefined &&
             flavor.subagentsOutlivingPrompt !== undefined &&
@@ -8683,6 +8695,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           subagent: ActiveAcpSubagent,
           status: OrchestrationV2Subagent["status"],
           resultOverride?: string | null,
+          emitStatus: typeof emitProviderEvent = emitProviderEvent,
         ) {
           if (acpSubagentStatusIsTerminal(status)) {
             yield* stopSubagentTranscriptFollower(subagent);
@@ -8702,7 +8715,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const parentProviderThreadId = subagent.parentProviderThreadId;
           const result = subagent.task.result;
           const completedAt = subagent.task.completedAt;
-          yield* emitProviderEvent({
+          yield* emitStatus({
             type: "node.updated",
             driver,
             node: {
@@ -8723,7 +8736,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               completedAt,
             },
           });
-          yield* emitProviderEvent({
+          yield* emitStatus({
             type: "node.updated",
             driver,
             node: {
@@ -8744,12 +8757,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               completedAt,
             },
           });
-          yield* emitProviderEvent({
+          yield* emitStatus({
             type: "subagent.updated",
             driver,
             subagent: subagent.task,
           });
-          yield* emitProviderEvent({
+          yield* emitStatus({
             type: "turn_item.updated",
             driver,
             turnItem: {
@@ -8992,7 +9005,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }
               continue;
             }
-            yield* projectCarryoverSubagentStatus(subagent, status);
+            yield* projectCarryoverSubagentStatus(subagent, status, undefined, emitExitStatus);
           }
         });
 
@@ -9756,10 +9769,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           runtimeScope = yield* Scope.make();
           const mcpContext = yield* readMcpContext(threadId);
           runtimeMcpBridge = yield* makeRuntimeMcpBridge(mcpContext, runtimeScope);
-          const runtimeGeneration =
-            runtimeLifecycle === undefined || runtimeScopeFirstOpen
-              ? yield* Ref.get(runtimeCallbackGeneration)
-              : yield* advanceRuntimeCallbackGeneration;
+          const runtimeGeneration = runtimeScopeFirstOpen
+            ? yield* Ref.get(runtimeCallbackGeneration)
+            : yield* advanceRuntimeCallbackGeneration;
           yield* reserveProducer(runtimeGeneration, threadId);
           producerAtGeneration(runtimeGeneration);
           openAgentRequests = new Set();
@@ -9824,7 +9836,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               candidateLifecycle,
               (current): readonly [Effect.Effect<void>, CandidateLifecycle] => {
                 if (current._tag === "Committed") {
-                  return [handleRuntimeTerminationAtGeneration(replacementGeneration), current];
+                  return [
+                    handleRuntimeTerminationAtGeneration(replacementGeneration, error),
+                    current,
+                  ];
                 }
                 return [
                   Effect.void,
@@ -9880,12 +9895,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ),
             ),
           );
-          if (Exit.isFailure(replacementExit)) {
+          const retireCandidate = Effect.gen(function* () {
             callbackProducers.get(replacementGeneration)?.retire();
             callbackProducers.delete(replacementGeneration);
-            yield* runtimeCallbackPermit.withPermit(
-              quarantineNativeTransportAtGeneration(replacementGeneration),
-            );
+            yield* quarantineNativeTransportAtGeneration(replacementGeneration);
+          });
+          if (Exit.isFailure(replacementExit)) {
+            yield* runtimeCallbackPermit.withPermit(retireCandidate);
             yield* Scope.close(replacementScope, Exit.void).pipe(Effect.ignore);
             return yield* Effect.failCause(replacementExit.cause);
           }
@@ -9905,15 +9921,24 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       scope: replacementScope,
                     },
                   );
-                  const lifecycle = yield* Ref.modify(
-                    candidateLifecycle,
-                    (current): readonly [CandidateLifecycle, CandidateLifecycle] =>
+                  // Check native death and commit without yielding. Its notification can
+                  // still be waiting to run, or be interrupted by closing the candidate.
+                  const failure = yield* Ref.modify(candidateLifecycle, (current) => {
+                    const error =
                       current._tag === "Terminated"
-                        ? [current, current]
-                        : [{ _tag: "Committed" }, { _tag: "Committed" }],
-                  );
-                  if (lifecycle._tag === "Terminated") {
-                    return yield* lifecycle.error;
+                        ? current.error
+                        : (replacementExit.value.replacementRuntime.getTerminationError?.() ??
+                          (reservations.get(replacementGeneration)?.exited
+                            ? bindingFailure("The replacement ACP producer exited during startup.")
+                            : undefined));
+                    return [
+                      error,
+                      error === undefined ? ({ _tag: "Committed" } as const) : current,
+                    ] as const;
+                  });
+                  if (failure !== undefined) {
+                    yield* retireCandidate;
+                    return yield* failure;
                   }
                   yield* quarantineNativeTransportAtGeneration(previousGeneration);
                   runtime = replacementExit.value.replacementRuntime;
@@ -10701,20 +10726,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           });
         });
 
-        const finalizeTurn = Effect.fnUntraced(function* (
+        const prepareTurnFinalization = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
-          status: "completed" | "interrupted" | "failed" | "cancelled",
-          failure?: OrchestrationV2ProviderFailure,
-          options?: {
-            readonly childTurnsContinue?: boolean;
-            readonly threadDisposition?: "reusable" | "broken";
-          },
-        ): Effect.fn.Return<void> {
-          if (context.finalized) return;
-          const settledStatus = context.interrupted ? "interrupted" : status;
-          const threadDisposition = options?.threadDisposition ?? "reusable";
-          context.finalizedStatus = settledStatus;
-          context.finalized = true;
+          settledStatus: NonNullable<ActiveAcpTurn["finalizedStatus"]>,
+        ) {
           const watchdog = context.inactivityWatchdog;
           context.inactivityWatchdog = undefined;
           if (watchdog !== undefined) {
@@ -10822,7 +10837,26 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         turnTokenUsage: { ...settledTurn.turnTokenUsage, models: [executedModel] },
                       }),
                 };
-          yield* emitProviderEvent({
+          return { settledStatus, directStopQuarantine, now, turn };
+        });
+
+        type FinalizeTurnOptions = {
+          readonly childTurnsContinue?: boolean;
+          readonly threadDisposition?: "reusable" | "broken";
+        };
+
+        // Only in-memory projections and ownership transfers belong in the masked commit.
+        const publishTurnTerminal = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          prepared: Effect.Success<ReturnType<typeof prepareTurnFinalization>>,
+          failure: OrchestrationV2ProviderFailure | undefined,
+          options: FinalizeTurnOptions | undefined,
+        ) {
+          const { settledStatus, directStopQuarantine, now, turn } = prepared;
+          const threadDisposition = options?.threadDisposition ?? "reusable";
+          const emitStatus =
+            failure?.class === "transport_error" ? emitExitStatus : emitProviderEvent;
+          yield* emitStatus({
             type: "provider_turn.updated",
             driver,
             threadId: context.input.threadId,
@@ -10860,7 +10894,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               (followsAgentWorkState &&
                 rootSessionId !== null &&
                 hasWorkingDescendant(rootSessionId)));
-          yield* emitProviderEvent(
+          yield* emitStatus(
             settledStatus === "failed"
               ? {
                   type: "turn.terminal",
@@ -10907,31 +10941,58 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               });
             }
           }
-          yield* Ref.set(activeTurn, null);
-          yield* reportRuntimeGone;
           if (settledStatus === "completed" && !directStopQuarantine) {
             yield* detachBackgroundCommands(context);
           }
+          yield* Ref.set(activeTurn, null);
+          yield* reportRuntimeGone;
           steerInjections.clear();
+          if (settledStatus !== "completed") {
+            yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
+            return null;
+          }
           if (
             postSettleContinuationEnabled &&
-            settledStatus === "completed" &&
             !directStopQuarantine &&
             (yield* Ref.get(runningBackgroundTaskIds)).size === 0 &&
             (yield* Ref.get(wakeBuffer)).some((notification) =>
               acpPostSettleContinuationOfferEvidence(notification, flavor),
             )
           ) {
-            const sessionId = yield* Ref.get(activeSessionId);
-            if (sessionId !== null) {
-              yield* offerContinuationRun(sessionId);
-            }
+            return yield* Ref.get(activeSessionId);
           }
-          if (settledStatus !== "completed") {
-            yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
-          }
-          yield* Deferred.succeed(context.completed, undefined).pipe(Effect.ignore);
+          return null;
         });
+
+        const finalizeTurn = (
+          context: ActiveAcpTurn,
+          status: NonNullable<ActiveAcpTurn["finalizedStatus"]>,
+          failure?: OrchestrationV2ProviderFailure,
+          options?: FinalizeTurnOptions,
+        ): Effect.Effect<void> =>
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              if (context.finalized) return;
+              const settledStatus = context.interrupted ? "interrupted" : status;
+              context.finalizedStatus = settledStatus;
+              context.finalized = true;
+              // Native teardown can interrupt the reader holding the callback permit.
+              // Return its claim before the termination callback gets the permit.
+              const prepared = yield* restore(prepareTurnFinalization(context, settledStatus)).pipe(
+                Effect.onInterrupt(() =>
+                  Effect.sync(() => {
+                    context.finalized = false;
+                    context.finalizedStatus = null;
+                  }),
+                ),
+              );
+              const wakeSession = yield* publishTurnTerminal(context, prepared, failure, options);
+              const wake = wakeSession === null ? Effect.void : offerContinuationRun(wakeSession);
+              yield* restore(wake).pipe(
+                Effect.ensuring(Deferred.succeed(context.completed, undefined)),
+              );
+            }),
+          );
 
         scheduleDeferredFinalize = Effect.fn("scheduleDeferredFinalize")(function* (context) {
           if (!defersFinalizeForBackgroundWork) return;
@@ -11313,13 +11374,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const restartRuntimeAfterTeardownIfRequired = Effect.fnUntraced(function* (
           threadId: ThreadId | null,
         ) {
-          const restartRequired = yield* Ref.get(runtimeRestartRequired);
-          if (!restartRequired) return false;
+          // An idle agent can die between turns while its callback is still queued.
+          const termination = runtime.getTerminationError?.();
+          if (termination !== undefined) {
+            yield* handleRuntimeTerminationAtGeneration(
+              yield* Ref.get(runtimeCallbackGeneration),
+              termination,
+            );
+          }
+          if (!(yield* Ref.get(runtimeRestartRequired))) return false;
           yield* reportStartupPhase("launch");
           yield* restartAcpRuntime(threadId).pipe(
             Effect.onError(() => reportStartupPhase(undefined)),
           );
-          yield* Ref.set(runtimeRestartRequired, false);
+          // The new generation can exit while its handlers are being registered.
+          yield* Ref.update(runtimeRestartRequired, currentRuntimeTerminated);
           yield* Ref.set(activeSessionId, null);
           yield* Ref.set(activeSessionSetup, null);
           yield* resetPublishedCatalogKey;
@@ -11726,6 +11795,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       Result.isSuccess(error) &&
                       error.success._tag === "AcpRequestError" &&
                       error.success.code === -32800);
+                  const termination =
+                    runtime.getTerminationError?.() ??
+                    (Result.isSuccess(error) &&
+                    (error.success._tag === "AcpProcessExitedError" ||
+                      error.success._tag === "AcpInputStreamEndedError")
+                      ? error.success
+                      : undefined);
+                  if (termination !== undefined) {
+                    if (interrupted) context.interrupted = true;
+                    return yield* settleTerminatedRuntime(settle.generation, termination);
+                  }
                   const failure = Cause.squash(cause);
                   // A resumed prompt stands in for an outcome failure, which always restarts.
                   if (
@@ -12007,33 +12087,37 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               pendingPromptSteers: [],
               completedPreSteerReply: null,
             };
-            const carryover = yield* Ref.getAndSet(carryoverSubagents, null);
-            let rehydratedCarryoverSubagents: ReadonlyArray<ActiveAcpSubagent> = [];
-            if (carryover !== null && carryover.sessionId === requestedSessionId) {
-              rehydratedCarryoverSubagents = carryover.subagents;
-              for (const subagent of carryover.subagents) {
-                const nativeId = subagent.task.nativeTaskRef?.nativeId ?? null;
-                if (nativeId !== null) {
-                  context.subagents.set(nativeId, subagent);
+            // Leave carryover with the session until admission wins the same permit as exit.
+            const carryover = yield* runtimeCallbackPermit.withPermit(
+              Effect.gen(function* () {
+                if (currentRuntimeTerminated())
+                  return yield* bindingFailure("The ACP turn lost its captured native producer.");
+                const previous = yield* Ref.getAndSet(carryoverSubagents, null);
+                if (previous?.sessionId === requestedSessionId) {
+                  for (const subagent of previous.subagents) {
+                    const nativeId = subagent.task.nativeTaskRef?.nativeId;
+                    if (nativeId != null) context.subagents.set(nativeId, subagent);
+                    if (subagent.childSessionId !== null) {
+                      context.subagentsBySessionId.set(subagent.childSessionId, subagent);
+                    }
+                  }
                 }
-                if (subagent.childSessionId !== null) {
-                  context.subagentsBySessionId.set(subagent.childSessionId, subagent);
-                }
-              }
-            } else if (carryover !== null) {
+                yield* Ref.set(activeTurn, context);
+                yield* Ref.set(stoppedRunQuarantine, false);
+                yield* emitProviderEvent({
+                  type: "provider_turn.updated",
+                  driver,
+                  threadId: turnInput.threadId,
+                  providerTurn: providerTurnPayload(context, "running", null),
+                });
+                return previous;
+              }).pipe(Effect.uninterruptible),
+            );
+            if (carryover !== null && carryover.sessionId !== requestedSessionId) {
               yield* Effect.forEach(carryover.subagents, stopSubagentTranscriptFollower, {
                 discard: true,
               });
             }
-            yield* Ref.set(activeTurn, context);
-            yield* Ref.set(stoppedRunQuarantine, false);
-            const runningTurn = providerTurnPayload(context, "running", null);
-            yield* emitProviderEvent({
-              type: "provider_turn.updated",
-              driver,
-              threadId: turnInput.threadId,
-              providerTurn: runningTurn,
-            });
             // ACP reports no goal state: a native /goal runs for as long as the prompt that set it.
             const goalCommand =
               (yield* readCapabilities).turns.supportsNativeGoals === true
@@ -12096,7 +12180,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             // Every attach ends the deferred-terminal contract, but only the
             // queued provider continuation owns wake traffic. A user turn may
             // start before that continuation and must leave its buffer intact.
-            yield* projectDeferredCarryoverTerminals(rehydratedCarryoverSubagents);
+            if (carryover?.sessionId === requestedSessionId) {
+              yield* projectDeferredCarryoverTerminals(carryover.subagents);
+            }
             // Retain projected terminals during wake drain so monotonic guards reject replayed spawns.
             if (isContinuationTurn) {
               yield* Ref.set(continuationRequested, false);
@@ -12115,7 +12201,26 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* runtimeCallbackPermit.withPermit(
                   Effect.gen(function* () {
                     const liveWork = agentWork;
-                    yield* Effect.forEach(yield* takeWakeBuffer, handleSessionUpdate, {
+                    const buffered = yield* takeWakeBuffer;
+                    // Dispatch can outlive the agent that offered this wake. A fresh
+                    // agent received no prompt and owes us no idle notification.
+                    if (
+                      !continuationWasRequested &&
+                      liveWork === null &&
+                      buffered.length === 0 &&
+                      agentRequests.size === 0
+                    ) {
+                      return yield* finalizeTurn(
+                        context,
+                        "failed",
+                        makeProviderFailure({
+                          class: "transport_error",
+                          message:
+                            "The ACP agent no longer has work to resume for this continuation.",
+                        }),
+                      );
+                    }
+                    yield* Effect.forEach(buffered, handleSessionUpdate, {
                       discard: true,
                     });
                     agentWork = liveWork;
