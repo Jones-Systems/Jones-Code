@@ -56,17 +56,15 @@ import { makeRuntimeStopMethods } from "../runtime/RuntimeStopSqlite.ts";
 import { withOwnerSelectionIngress } from "../threadConfiguration/ownerIngress.ts";
 
 const makeQueuedProviderFixture = ({
-  cwd,
   driver,
   modelSelection,
   declineSteer = false,
 }: {
   readonly declineSteer?: boolean;
-  readonly cwd: string;
   readonly driver: ProviderDriverKind;
   readonly modelSelection: { readonly instanceId: ProviderInstanceId; readonly model: string };
 }) =>
-  Effect.gen(function* () {
+  Effect.sync(() => {
     const instanceId = modelSelection.instanceId;
     const eventsByThread = new Map<ThreadId, Queue.Queue<ProviderAdapter.ProviderAdapterV2Event>>();
     const emitForThread = (threadId: ThreadId, event: ProviderAdapter.ProviderAdapterV2Event) =>
@@ -87,6 +85,10 @@ const makeQueuedProviderFixture = ({
       planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
       openSession: (input) =>
         Effect.gen(function* () {
+          // For threads without an explicit worktree the replay harness supplies a fresh Git workspace.
+          const { cwd } = input.runtimePolicy;
+          if (cwd === null || cwd === process.cwd())
+            return yield* Effect.die("Expected an isolated replay workspace");
           const now = yield* DateTime.now;
           const lifecycle = input.runtimeLifecycle;
           if (lifecycle === undefined)
@@ -215,7 +217,6 @@ it.effect("replay start requires the original worker claim and accepted command 
       const driver = ProviderDriverKind.make("codex");
       const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test-model" };
       const { adapter, started } = yield* makeQueuedProviderFixture({
-        cwd,
         driver,
         modelSelection,
       });
@@ -272,6 +273,7 @@ it.effect("replay start requires the original worker claim and accepted command 
         );
         yield* worker.drain();
         assert.lengthOf(started, 1);
+        assert.equal(started[0]!.runtimePolicy.cwd, cwd);
         assert.equal(started[0]!.runId, run.id);
         assert.equal(started[0]!.attemptId, run.activeAttemptId);
         const completed = yield* outbox.get(pending[0]!.id);
@@ -329,12 +331,10 @@ it.effect.each([
   "queue action $action accepts only its planned inputs ($intervening)",
   ({ action, intervening }) =>
     Effect.gen(function* () {
-      const cwd = yield* checkpointWorkspace("queue-action-stop");
       const threadId = ThreadId.make("thread:queue-action-stop");
       const driver = ProviderDriverKind.make("codex");
       const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test-model" };
       const { adapter, steered } = yield* makeQueuedProviderFixture({
-        cwd,
         driver,
         modelSelection,
       });
@@ -355,7 +355,7 @@ it.effect.each([
           runtimeMode: "full-access",
           interactionMode: "default",
           branch: null,
-          worktreePath: cwd,
+          worktreePath: null,
           createdBy: "user",
           creationSource: "web",
         });
@@ -839,9 +839,7 @@ it.effect.each(batchScenarios)(
         const driver = ProviderDriverKind.make("codex");
         const instanceId = ProviderInstanceId.make("codex");
         const modelSelection = { instanceId, model: "test-model" };
-        const cwd = yield* checkpointWorkspace("queued-steer-batch");
         const { adapter, started, steered } = yield* makeQueuedProviderFixture({
-          cwd,
           driver,
           modelSelection,
           declineSteer,
@@ -864,7 +862,7 @@ it.effect.each(batchScenarios)(
             runtimeMode: "full-access",
             interactionMode: "default",
             branch: null,
-            worktreePath: cwd,
+            worktreePath: null,
             createdBy: "user",
             creationSource: "web",
           });
@@ -1924,9 +1922,8 @@ it.effect.each(["codex", "cursor"] as const)(
         const driver = ProviderDriverKind.make(driverName);
         const instanceId = ProviderInstanceId.make(driverName);
         const modelSelection = { instanceId, model: "test-model" };
-        const cwd = yield* checkpointWorkspace(`monitor-queue-optout-${driverName}`);
         const { adapter, emitForThread, started, steered, interrupted } =
-          yield* makeQueuedProviderFixture({ cwd, driver, modelSelection });
+          yield* makeQueuedProviderFixture({ driver, modelSelection });
         const database = SqlitePersistence.layerMemory;
         yield* Effect.gen(function* () {
           const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -1947,7 +1944,7 @@ it.effect.each(["codex", "cursor"] as const)(
               runtimeMode: "full-access",
               interactionMode: "default",
               branch: null,
-              worktreePath: cwd,
+              worktreePath: null,
               createdBy: "user",
               creationSource: "web",
             });
