@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
-import { decodeLinkedThreadSurface } from "./linkedThreadSurface";
+import { parseRemoteFileHref } from "./jones/remoteFileLinks/remoteFileLink";
 import { createMemoryStorage, resolveStorage } from "./lib/storage";
 import { randomUUID } from "./lib/utils";
 import { decodeThreadSurface, type RightPanelSurface } from "./rightPanelStore";

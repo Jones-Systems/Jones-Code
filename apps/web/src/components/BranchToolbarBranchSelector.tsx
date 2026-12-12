@@ -65,6 +65,7 @@ import {
   resolveDefaultWorktreeBaseBranch,
   resolveDraftEnvModeAfterBranchChange,
   resolveEffectiveEnvMode,
+  resolveAutomaticWorktreeBaseBranch,
   resolveEnvironmentSelectionAfterBranchChange,
   sanitizeNewRefName,
   shouldIncludeBranchPickerItem,
@@ -290,7 +291,7 @@ export function BranchToolbarBranchSelector({
           input: { cwd: branchCwd },
         }),
   );
-  const projectStatusQuery = useEnvironmentQuery(
+  const projectStatusQuery = useEnvironmentSubscription(
     activeProjectCwd !== null && (isBranchMenuOpen || activeProjectCwd === branchCwd)
       ? vcsEnvironment.status({ environmentId, input: { cwd: activeProjectCwd } })
       : null,

@@ -35,6 +35,7 @@ const fixture = vi.hoisted(() => ({
     bracketedPaste?: "start" | "continue" | "end" | "abort";
   }>,
   messages: [] as string[],
+  surfaceText: [] as string[],
   resets: [] as string[],
   sharedGrids: [] as Array<{ cols: number; rows: number } | null>,
   resetSessions: () => {},
@@ -87,10 +88,11 @@ const fixture = vi.hoisted(() => ({
 }));
 
 // Every other surface method is a no-op; `then` stays undefined so awaiting the surface resolves to it.
-const createFakeSurface = (): object =>
+const fakeSurface = (getText: () => string): object =>
   new Proxy(
     {
       input: document.createElement("textarea"),
+      getText,
       write: (data: string) => fixture.messages.push(data),
       resetAndWrite: (data: string) => fixture.resets.push(data),
       setSharedGrid: (grid: { cols: number; rows: number } | null) =>
@@ -116,7 +118,7 @@ vi.mock("~/terminal/ghostty/surface", () => ({
         fixture.pendingSurfaces.push(() => {
           fixture.typeIntoSurface = options.onData;
           fixture.pressKey = options.beforeKey ?? null;
-          resolve(createFakeSurface());
+          resolve(fakeSurface(() => fixture.surfaceText[surfaceIndex] ?? ""));
         });
       }),
   },
@@ -391,6 +393,7 @@ function setup(originalStatus: "starting" | "running" | "exited" = "exited") {
   fixture.writes = [];
   fixture.writeFramings = [];
   fixture.messages = [];
+  fixture.surfaceText = [];
   fixture.resets = [];
   fixture.sharedGrids = [];
   fixture.surfaceOptions = [];

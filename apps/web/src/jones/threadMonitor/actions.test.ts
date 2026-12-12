@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { CommandId, type EnvironmentId, MessageId } from "@t3tools/contracts";
 import { describe, expect, it, vi, beforeEach } from "vite-plus/test";
 import { AsyncResult } from "effect/reactivity";

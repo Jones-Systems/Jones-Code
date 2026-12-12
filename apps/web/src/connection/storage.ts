@@ -946,7 +946,9 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
     function* (transform, sshTunnelClaim) {
       yield* lock.withPermits(1)(
         Effect.gen(function* () {
-          const next = transform(yield* loadUnlocked(true));
+          const previous = yield* loadUnlocked(true);
+          const next = transform(previous);
+          if (beforeWrite !== undefined) yield* beforeWrite(previous, next);
           yield* backend.write(yield* encodeCatalog(next), sshTunnelClaim);
           yield* Ref.set(state, Option.some(next));
         }),
@@ -1122,12 +1124,18 @@ export const layer = Layer.effectContext(
         Effect.map((document) => document.pinnedEnvironmentIds),
         Effect.mapError((cause) => persistenceError("list-pinned-targets", cause)),
       ),
+      listCompatibilityHints: hints.read,
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
       setCompatibilityHint: Effect.fn(
         "Persistence.ConnectionRegistrationStore.setCompatibilityHint",
       )(function (environmentId, routeBinding, kind) {
         return hints.set(environmentId, routeBinding, kind).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("Could not save historical connection compatibility hints.", {
+              cause,
+            }),
+          ),
           Effect.mapError(
             () =>
               new Persistence.ConnectionPersistenceError({

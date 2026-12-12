@@ -37,7 +37,10 @@ const SIDE_CHAT_PANE_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "rightPanel.close",
   "rightPanel.toggleMaximized",
 ]);
-/** A side chat's own commands, run from anywhere in its pane: its find, copy, and queue. */
+/**
+ * A side chat's own commands, run from anywhere in its pane: its find, copy, and queue, and the
+ * Thread Details popover its host may give it.
+ */
 const SIDE_CHAT_OWN_COMMANDS: ReadonlySet<KeybindingCommand> = new Set([
   "chat.find",
   "thread.copyReference",
@@ -241,11 +244,8 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
   });
   const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent, pane: HTMLElement) => {
     if (event.defaultPrevented || isCommandPaletteOpen()) return;
-    if (
-      !isOwnBarePage(pane, event.target) &&
-      (sideChatOwnerFor(event.target) !== pane || !isSideChatCommandTarget(event.target))
-    )
-      return;
+    const ownBarePage = isOwnBarePage(pane, event.target);
+    if (!ownBarePage && sideChatOwnerFor(event.target) !== pane) return;
     const command = resolveChatShortcutCommand(event, input.keybindings, input.scriptKeybindings, {
       matchCommand: (candidate) =>
         SIDE_CHAT_OWN_COMMANDS.has(candidate) ||
@@ -258,7 +258,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
       command === "threadPanel.toggle" &&
       event.target instanceof Element &&
       event.target.closest("[data-side-chat-details]") !== null;
-    if (!inOwnDetails && !isSideChatCommandTarget(event.target)) return;
+    if (!ownBarePage && !inOwnDetails && !isSideChatCommandTarget(event.target)) return;
     let run: ChatShortcutHandler | undefined;
     // A thread pop-out is the only chat in its window, so its stop shortcut stops its thread.
     // Escape still closes find or an open layer first.

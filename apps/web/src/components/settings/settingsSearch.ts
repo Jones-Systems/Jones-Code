@@ -642,13 +642,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta folders project tree classic sidebar")],
   },
   {
-    id: "thread-groups",
-    title: msg("Thread groups"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("beta group related threads sidebar machines")],
-  },
-  {
     id: "boring-sidebar-multiline",
     title: msg("Two-line folder rows"),
     to: "/settings/labs",
@@ -2000,8 +1993,15 @@ export function searchSettings(
       const fields = [
         title,
         displayedTitle,
-        normalizeSearchText(translate(SETTINGS_SECTION_LABELS[item.to])),
-        normalizeSearchText(displayedNavLabel),
+        ...[...sectionLabels].flatMap((label) => {
+          const sourceLabel = mFallback(label);
+          const translated = translate(label);
+          const source = normalizeSearchText(sourceLabel);
+          return translated === sourceLabel ? [source] : [source, normalizeSearchText(translated)];
+        }),
+        ...(category
+          ? [normalizeSearchText(category), normalizeSearchText(translate(category))]
+          : []),
         ...(item.searchTerms ?? []).map((term) => normalizeSearchText(mFallback(term))),
         ...(item.searchTerms ?? []).map((term) => normalizeSearchText(translate(term))),
       ];

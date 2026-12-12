@@ -27,7 +27,7 @@ import { AsyncResult } from "effect/reactivity";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { m } from "../i18n/messages";
 import { gitEnvironment } from "./git";
-import { useEnvironmentQuery, useEnvironmentSubscription } from "./query";
+import { useEnvironmentQuery } from "./query";
 import { readEnvironmentScope, useEnvironmentScope } from "./session";
 import { sourceControlEnvironment } from "./sourceControl";
 import { useAtomCommand } from "./use-atom-command";

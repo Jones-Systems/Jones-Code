@@ -54,7 +54,8 @@ vi.mock("../components/ThreadGroupDialog", () => ({
   ungrouped: vi.fn(),
   useSetThreadGroups: () => vi.fn(),
 }));
-vi.mock("react", () => ({
+vi.mock("react", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("react")>()),
   useCallback: (callback: unknown) => callback,
   useMemo: (factory: () => unknown) => factory(),
 }));
@@ -215,7 +216,7 @@ vi.mock("./useThreadActions", () => ({
 }));
 
 import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
-import { useThreadActionMenu } from "./useThreadActionMenu";
+import { useThreadActionMenu, type ThreadActionMenuSelection } from "./useThreadActionMenu";
 
 const target = {
   environmentId: EnvironmentId.make("secondary"),

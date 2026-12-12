@@ -420,6 +420,20 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
   },
 );
 
+it("alerts on the parent when its delegated subagent asks for approval", async () => {
+  await using app = setup();
+  state.inApp = true;
+  focused = true;
+  app.setEnvironmentIds(["one"]);
+  app.start();
+  registry.set(subagentRequestsAtom, new Map([["thread", "approval"]]));
+  registry.set(subagentRequestsAtom, new Map([["thread", "approval"]]));
+  expect(state.toast).toHaveBeenCalledTimes(1);
+  expect(state.toast).toHaveBeenLastCalledWith(
+    expect.objectContaining({ title: "Approval needed", description: "Test thread" }),
+  );
+});
+
 it("closes a completion notification once the thread is read on another client", async () => {
   await using app = setup();
   app.start();

@@ -1436,6 +1436,32 @@ const CHAT_MARKDOWN_COMPONENTS = {
     if (citation) {
       return <AssistantCitationEmbed citation={citation} leading={leading} trailing={trailing} />;
     }
+    const remoteFile = href ? parseRemoteFileHref(href) : null;
+    if (remoteFile && href) {
+      const written = hastPlainTextDeep(node);
+      const label = (written !== href && written) || remoteFileName(remoteFile.absolutePath);
+      return threadRef ? (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <button
+                type="button"
+                className="chat-markdown-file-link cursor-pointer text-primary hover:underline"
+                onClick={() => {
+                  useRightPanelStore.getState().openRemoteFile(threadRef, href);
+                  onOpenFilePanel?.();
+                }}
+              >
+                {label}
+              </button>
+            }
+          />
+          <TooltipPopup>{remoteFile.absolutePath}</TooltipPopup>
+        </Tooltip>
+      ) : (
+        <span>{label}</span>
+      );
+    }
     const threadLink = href ? parseChatThreadLinkHref(href, environmentId) : null;
     if (threadLink) {
       const written = hastPlainTextDeep(node);

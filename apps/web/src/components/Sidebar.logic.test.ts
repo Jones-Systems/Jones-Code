@@ -1311,7 +1311,7 @@ describe("Working shelf (beta)", () => {
           activeOrder: originalOrder,
           pinnedKeysById: keysById,
           activeKeysById: keysById,
-          reorderableKeys: writable,
+          reorderableKeys: writable.draggableThreadKeys,
         });
         const assignments =
           plan.kind === "move-active" || plan.kind === "reorder-pinned"

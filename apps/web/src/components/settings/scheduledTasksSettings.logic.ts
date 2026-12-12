@@ -389,6 +389,41 @@ export function taskToDraft(task: ScheduledTask): DraftState {
   };
 }
 
+export function worktreeStrategyFromDraft(
+  draft: Pick<DraftState, "baseRef" | "startFromOrigin">,
+): Extract<OrchestrationV2ThreadLaunchWorkspaceStrategy, { type: "worktree" }> {
+  const baseRef = draft.baseRef.trim();
+  return {
+    type: "worktree",
+    ...(baseRef ? { baseRef } : {}),
+    startFromOrigin: draft.startFromOrigin,
+  };
+}
+
+export function workspaceStrategyFromDraft(
+  draft: Pick<
+    DraftState,
+    "workspaceMode" | "baseRef" | "autoBranch" | "startFromOrigin" | "existingWorktreePath"
+  >,
+): OrchestrationV2ThreadLaunchWorkspaceStrategy {
+  switch (draft.workspaceMode) {
+    case "auto": {
+      const baseRef = draft.baseRef.trim();
+      return {
+        type: "auto",
+        ...(baseRef ? { baseRef } : {}),
+        ...(draft.autoBranch === undefined ? {} : { branch: draft.autoBranch }),
+      };
+    }
+    case "root":
+      return { type: "root" };
+    case "existing_worktree":
+      return { type: "existing_worktree", worktreePath: draft.existingWorktreePath.trim() };
+    case "worktree":
+      return worktreeStrategyFromDraft(draft);
+  }
+}
+
 /** Leaves the thread but keeps the mode. Matches MCP: new threads stay out of the shared checkout. */
 export function unbindDraftFromThread(draft: DraftState): DraftState {
   if (!draft.threadId) return draft;

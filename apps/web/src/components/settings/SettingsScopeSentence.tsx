@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { fileDisplayName, foldSearchText } from "@t3tools/shared/path";
-import { CheckIcon, ChevronDownIcon, FolderIcon, LayersIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, ChevronRightIcon, FolderIcon, LayersIcon } from "lucide-react";
 import { Fragment, useState, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 
@@ -165,6 +165,8 @@ interface ScopeOption {
   secondary?: string;
   icon?: ReactNode;
   offline?: boolean;
+  /** Hidden (archived) projects fold under a toggle at the end of the list. */
+  archived?: boolean;
   pin?: {
     readonly name: string;
     readonly pinned: boolean;
@@ -240,19 +242,60 @@ function ScopeMenu({
   searchLabel: string;
   onChange: (next: string) => void;
 }) {
+  const gt = useGT();
   const [open, setOpen] = useState(false);
   const [popupMounted, setPopupMounted] = useState(false);
   const hasPopupContent = open || popupMounted;
   const [query, setQuery] = useState("");
+  const [showArchived, setShowArchived] = useState(false);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const combobox = useVirtualizedCombobox();
   const rawOptions = hasPopupContent ? getOptions() : EMPTY_SCOPE_OPTIONS;
-  const orderedOptions = useOrderWhileOpen(rawOptions, getScopeOptionValue, hasPopupContent);
+  const allOrderedOptions = useOrderWhileOpen(rawOptions, getScopeOptionValue, hasPopupContent);
   const pinShortcutLabel = hasPopupContent
     ? shortcutLabelForCommand(keybindings, "thread.pin")
     : null;
   const useCombobox = optionValues.length > 6;
   const Trigger = useCombobox ? ComboboxTrigger : MenuTrigger;
+  const needle = hasPopupContent && useCombobox ? foldSearchText(query.trim()) : "";
+  // Hidden projects stay folded unless asked for, selected, or searched.
+  const archivedOptions = allOrderedOptions.filter((option) => option.archived === true);
+  const selectedIsArchived = archivedOptions.some((option) => option.value === value);
+  const archivedExpanded = showArchived || selectedIsArchived || needle.length > 0;
+  const orderedOptions =
+    archivedOptions.length === 0
+      ? allOrderedOptions
+      : [
+          ...allOrderedOptions.filter((option) => option.archived !== true),
+          ...(archivedExpanded ? archivedOptions : []),
+        ];
+  const archivedToggle =
+    archivedOptions.length > 0 && needle.length === 0 ? (
+      <div className="border-t border-border/60 px-1.5 py-1">
+        <button
+          type="button"
+          className="flex w-full items-center gap-1.5 rounded-sm px-1.5 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={(event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            setShowArchived((current) => !current);
+          }}
+          aria-expanded={archivedExpanded}
+        >
+          {archivedExpanded ? (
+            <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden />
+          ) : (
+            <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden />
+          )}
+          <span>
+            {archivedExpanded
+              ? gt`Hide hidden projects (${{ count: archivedOptions.length }})`
+              : gt`Hidden projects (${{ count: archivedOptions.length }})`}
+          </span>
+        </button>
+      </div>
+    ) : null;
   const trigger = (
     <Trigger
       aria-label={`${ariaLabel}: ${label}`}
@@ -295,7 +338,6 @@ function ScopeMenu({
           return allOption ? breakOptionIndex + 1 : breakOptionIndex;
         })()
       : -1;
-    const needle = hasPopupContent ? foldSearchText(query.trim()) : "";
     const filteredValues =
       !hasPopupContent || needle.length === 0
         ? choiceValues
@@ -410,14 +452,11 @@ function ScopeMenu({
               );
             }}
           />
+          {archivedToggle}
         </ComboboxPopup>
       </Combobox>
     );
   }
-  const archivedExpanded = showArchived || selectedIsArchived;
-  const visibleMenuChoices = archivedExpanded
-    ? [...activeChoices, ...archivedOptions]
-    : activeChoices;
   return (
     <Menu
       open={open}
@@ -476,32 +515,7 @@ function ScopeMenu({
               );
             })}
           </MenuRadioGroup>
-          {archivedOptions.length > 0 ? (
-            <div className="border-t border-border/60 px-1.5 py-1">
-              <button
-                type="button"
-                className="flex w-full items-center gap-1.5 rounded-sm px-1.5 py-1 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setShowArchived((current) => !current);
-                }}
-                aria-expanded={archivedExpanded}
-              >
-                {archivedExpanded ? (
-                  <ChevronDownIcon className="size-3.5 shrink-0" aria-hidden />
-                ) : (
-                  <ChevronRightIcon className="size-3.5 shrink-0" aria-hidden />
-                )}
-                <span>
-                  {archivedExpanded
-                    ? gt`Hide hidden projects (${{ count: archivedOptions.length }})`
-                    : gt`Hidden projects (${{ count: archivedOptions.length }})`}
-                </span>
-              </button>
-            </div>
-          ) : null}
+          {archivedToggle}
         </div>
       </MenuPopup>
     </Menu>
@@ -686,6 +700,7 @@ function ProjectScopeMenu({ value, groups, environments, onChange }: SettingsSco
                 defer={filteredGroups.length > 6}
               />
             ),
+            archived: group.archived,
           };
         });
       }}

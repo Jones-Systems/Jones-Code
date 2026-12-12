@@ -1,6 +1,7 @@
 import ChatMarkdown from "./ChatMarkdown";
 import type { MarkdownExtensions } from "~/markdown/wordsHast";
 import { isUserAuthoredReviewComment } from "@t3tools/shared/reviewCommentFormat";
+import { isThreadContextAvailable } from "@t3tools/shared/composerContextReferences";
 import { ReadOnlySourcePreview } from "./files/AttachmentFilePreview";
 import type {
   ChatAttachment,

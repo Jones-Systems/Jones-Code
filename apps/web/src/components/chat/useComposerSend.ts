@@ -1195,9 +1195,7 @@ export function useComposerSend(input: ComposerSendInput) {
       }).finally(() => {
         sendInFlightRef.current = false;
       });
-      if (status._tag === "Success" && !("omitted" in status.value) && !status.value.isRepo) {
-        projectIsGitRepo = false;
-      }
+      if (!isCurrentRouteThread()) return;
       if (
         composerDraftContentChanged(
           draftBeforeStatus,
@@ -1207,7 +1205,9 @@ export function useComposerSend(input: ComposerSendInput) {
         reportDraftChangedBeforeSend();
         return;
       }
-      if (status._tag === "Success" && !status.value.isRepo) projectIsGitRepo = false;
+      if (status._tag === "Success" && !("omitted" in status.value) && !status.value.isRepo) {
+        projectIsGitRepo = false;
+      }
     }
     const {
       shouldStartConversation,
@@ -2089,7 +2089,7 @@ export function useComposerSend(input: ComposerSendInput) {
                       title: activeThread.title,
                     },
                   }),
-              ...(baseBranchForWorktree
+              ...(worktreePreparation
                 ? {
                     prepareWorktree: worktreePreparation,
                     runSetupScript: true,

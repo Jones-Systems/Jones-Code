@@ -8,7 +8,7 @@ import { useEnvironmentsWithScope } from "../state/session";
 
 export type AddProjectTarget = Pick<
   EnvironmentOption,
-  "environmentId" | "label" | "displayLabel" | "machine"
+  "environmentId" | "label" | "displayLabel" | "pinned" | "machine"
 >;
 
 /**
@@ -38,6 +38,7 @@ export function useAddProjectTargets(
     .map((environment) => ({
       environmentId: environment.environmentId,
       label: environment.label,
+      displayLabel: environment.displayLabel,
       pinned: environment.pinned,
       machine: resolveEnvironmentMachineKind(environment.serverConfig),
     }))

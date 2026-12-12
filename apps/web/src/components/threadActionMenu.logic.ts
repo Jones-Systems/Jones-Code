@@ -3,7 +3,6 @@ import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled"
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../i18n/messages";
-
 import type { EnvironmentScopeAccess } from "../state/session";
 
 export type ThreadActionMenuId =
@@ -11,6 +10,7 @@ export type ThreadActionMenuId =
   | "find"
   | "popout"
   | "new-thread-on-branch"
+  | "filter-by-project"
   | "turn-into-project"
   | "project-settings"
   | "pin"
@@ -24,6 +24,8 @@ export type ThreadActionMenuId =
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
+  | "assign-thread"
+  | `assign-workstream:${string}`
   | GroupMenuId
   | "rename"
   | "regenerate-title"
@@ -106,10 +108,12 @@ export function buildDraftActionMenuItems(
 }
 
 export interface ThreadActionMenuState {
+  /** Jones Workstreams: the "Assign thread" submenu's entries. */
   readonly assignmentItems?: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> | undefined;
   readonly canOperate: boolean;
   /** Settle, snooze and their undo stay available until the host denies the operate scope. */
   readonly canTriage?: boolean;
+  /** Explains, as a disabled first entry, why a read-only menu cannot change the thread. */
   readonly environmentAccessStatus?: EnvironmentScopeAccess["status"];
   readonly canFind?: boolean;
   /** Labs pop-out windows are on and this surface can open one. */
@@ -121,6 +125,10 @@ export interface ThreadActionMenuState {
   /** The groups this thread can join. */
   readonly groups?: ReadonlyArray<ThreadGroup>;
   readonly branch: string | null;
+  readonly projectFilter?: {
+    readonly label: string;
+    readonly isActive: boolean;
+  } | null;
   readonly isPinned: boolean;
   readonly isSettled: boolean;
   readonly autoSettleEnabled: boolean;
@@ -249,6 +257,79 @@ export function buildGroupMenuItems(
         ]
       : []),
   ];
+}
+
+const ENVIRONMENT_ACCESS_LABELS = {
+  checking: "Checking access to this environment…",
+  check_failed: "Couldn't check access to this environment. Refresh to retry.",
+  signed_out: "Sign in to this environment to change threads.",
+  scope_missing: "This connection can't change threads.",
+} as const;
+
+/** Jones: a disabled first entry that says why this menu cannot change the thread. */
+function environmentAccessItems(
+  state: Pick<ThreadActionMenuState, "canOperate" | "environmentAccessStatus">,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  return !state.canOperate &&
+    state.environmentAccessStatus &&
+    state.environmentAccessStatus !== "granted"
+    ? [
+        {
+          id: "environment-access-status",
+          label: ENVIRONMENT_ACCESS_LABELS[state.environmentAccessStatus],
+          disabled: true,
+        },
+      ]
+    : [];
+}
+
+/** Jones: stops the thread's run and releases its result dependencies. */
+function stopThreadItem(
+  state: Pick<ThreadActionMenuState, "canOperate">,
+  icon?: string,
+): ContextMenuItem<ThreadActionMenuId> {
+  return {
+    id: "stop-thread",
+    label: "Stop thread",
+    ...(icon ? { icon } : {}),
+    // Result dependencies can still need releasing without a live provider session.
+    disabled: !state.canOperate,
+  };
+}
+
+/** Jones Workstreams: the "Assign thread" submenu. */
+function assignThreadItems(
+  state: Pick<ThreadActionMenuState, "assignmentItems">,
+  icon?: string,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  return state.assignmentItems
+    ? [
+        {
+          id: "assign-thread",
+          label: "Assign thread",
+          ...(icon ? { icon } : {}),
+          children: state.assignmentItems,
+        },
+      ]
+    : [];
+}
+
+function projectFilterItems(
+  state: Pick<ThreadActionMenuState, "projectFilter">,
+  resolve: MessageResolver,
+  icon?: string,
+): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  return state.projectFilter
+    ? [
+        {
+          id: "filter-by-project",
+          label: state.projectFilter.isActive
+            ? resolve(msg("Show all projects"))
+            : resolve(msg`Filter by ${{ project: state.projectFilter.label }}`),
+          ...(icon ? { icon } : {}),
+        },
+      ]
+    : [];
 }
 
 /** Thread actions whose keyboard shortcut runs the same action on the open thread. */
@@ -419,6 +500,7 @@ export function buildSidebarThreadMenuItems(
     ...(state.hasCompletedRun && !state.isRunning
       ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")) }]
       : []),
+    stopThreadItem(state),
   ];
   const organize: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...(state.grouped !== undefined
@@ -467,6 +549,7 @@ export function buildSidebarThreadMenuItems(
       : []),
   ];
   const groupedItems = joinMenuGroups([
+    environmentAccessItems(state),
     status,
     [
       {
@@ -485,6 +568,8 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
+      ...projectFilterItems(state, resolve),
+      ...assignThreadItems(state),
       ...submenuOrSingle(
         {
           id: "organize",
@@ -536,38 +621,23 @@ export function buildSidebarThreadMenuItems(
   return state.canOperate ? items : lockForReadOnly(items, state.canTriage === true);
 }
 
+/**
+ * The thread header menu. Jones keeps its recorded order (access status, read and triage state,
+ * Workstream assignment, Stop thread, then transfer and edit actions), with upstream's Labs
+ * window pop-out beside the gutter pop-outs, thread groups when enabled, and shortcut hints.
+ */
 export function buildThreadActionMenuItems(
   state: ThreadActionMenuState,
   resolve: MessageResolver = m,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
+  const assignment = assignThreadItems(state, "folder");
+  const groupItems =
+    state.grouped !== undefined
+      ? buildGroupMenuItems({ grouped: state.grouped, groups: state.groups ?? [] }, resolve)
+      : [];
+  const organizeLead = [...assignment, ...groupItems];
   const menuItems: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
-    ...(state.canFind
-      ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
-      : []),
-    ...(state.canPopout
-      ? [
-          state.isPoppedOut
-            ? {
-                id: "popout" as const,
-                label: resolve(msg("Return to main window")),
-                icon: "square-arrow-down-left",
-              }
-            : {
-                id: "popout" as const,
-                label: resolve(msg("Pop out into window")),
-                icon: "square-arrow-out-up-right",
-              },
-        ]
-      : []),
-    ...(state.branch
-      ? [
-          {
-            id: "environment-access-status" as const,
-            label: accessLabels[state.environmentAccessStatus],
-            disabled: true,
-          },
-        ]
-      : []),
+    ...environmentAccessItems(state),
     ...(state.hasCompletedRun && !state.isRunning
       ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")), icon: "mail-open" }]
       : []),
@@ -589,25 +659,17 @@ export function buildThreadActionMenuItems(
             : { id: "settle" as const, label: resolve(msg("Settle thread")), icon: "circle-check" },
         ]
       : []),
-    ...(state.assignmentItems
-      ? [
-          {
-            id: "assign-thread" as const,
-            label: "Assign thread",
-            icon: "folder",
-            separatorBefore: true,
-            children: state.assignmentItems,
-          },
-        ]
-      : []),
+    ...organizeLead.map((item, index) => (index === 0 ? { ...item, separatorBefore: true } : item)),
     ...(state.supports.titleRegeneration
       ? [
           {
             id: "regenerate-title" as const,
-            label: state.isRegeneratingTitle ? "Regenerating…" : "Regenerate title",
+            label: state.isRegeneratingTitle
+              ? resolve(msg("Regenerating…"))
+              : resolve(msg("Regenerate title")),
             icon: "refresh-cw",
             disabled: state.isRegeneratingTitle,
-            separatorBefore: !state.assignmentItems,
+            separatorBefore: organizeLead.length === 0,
           },
         ]
       : []),
@@ -616,36 +678,30 @@ export function buildThreadActionMenuItems(
           state.isSnoozed
             ? {
                 id: "unsnooze" as const,
-                label: "Wake thread",
+                label: resolve(msg("Wake thread")),
                 icon: "clock",
-                separatorBefore: !state.supports.titleRegeneration && !state.assignmentItems,
+                separatorBefore: !state.supports.titleRegeneration && organizeLead.length === 0,
               }
             : {
                 id: "snooze" as const,
                 label: resolve(msg({ context: "verb, snooze the thread" })`Snooze`),
                 icon: "clock",
                 disabled: !state.canSnoozeNow,
+                separatorBefore: !state.supports.titleRegeneration && organizeLead.length === 0,
                 children: snoozeChildren(state.snoozePresets, resolve),
               },
         ]
       : []),
-    ...(state.grouped !== undefined
-      ? buildGroupMenuItems({ grouped: state.grouped, groups: state.groups ?? [] }, resolve)
-      : []),
     {
-      id: "stop-thread",
-      label: "Stop thread",
-      icon: "square",
-      // Result dependencies can still need releasing without a live provider session.
-      disabled: !state.canOperate,
+      ...stopThreadItem(state, "square"),
       separatorBefore:
-        !state.supports.titleRegeneration && !state.assignmentItems && !state.supports.snooze,
+        !state.supports.titleRegeneration && organizeLead.length === 0 && !state.supports.snooze,
     },
     ...(state.branch
       ? [
           {
             id: "new-thread-on-branch" as const,
-            label: `New thread on ${state.branch}`,
+            label: resolve(msg`New thread on ${{ branch: state.branch }}`),
             icon: "message-square-plus",
             separatorBefore: true,
           },
@@ -670,10 +726,19 @@ export function buildThreadActionMenuItems(
             id: "continue-elsewhere" as const,
             label: resolve(msg("Continue on another machine…")),
             icon: "monitor-up",
+            // A move waits for nothing: the server refuses one while a turn runs.
             disabled: state.isRunning,
           },
         ]
       : []),
+    {
+      id: "rename",
+      label: resolve(msg("Rename thread")),
+      icon: "pencil",
+      disabled: state.canRename === false,
+      separatorBefore: !state.branch,
+    },
+    ...projectFilterItems(state, resolve, "folder-tree"),
     ...(state.canTurnIntoProject
       ? [
           {
@@ -706,7 +771,23 @@ export function buildThreadActionMenuItems(
         ]
       : []),
     ...(state.canFind
-      ? [{ id: "find" as const, label: "Find in thread", icon: "text-search" }]
+      ? [{ id: "find" as const, label: resolve(msg("Find in thread")), icon: "text-search" }]
+      : []),
+    // Labs OS-window pop-out. Jones's gutter pop-outs ("Open in Left/Right Gutter") follow it.
+    ...(state.canPopout
+      ? [
+          state.isPoppedOut
+            ? {
+                id: "popout" as const,
+                label: resolve(msg("Return to main window")),
+                icon: "square-arrow-down-left",
+              }
+            : {
+                id: "popout" as const,
+                label: resolve(msg("Pop out into window")),
+                icon: "square-arrow-out-up-right",
+              },
+        ]
       : []),
     {
       id: "copy",

@@ -70,9 +70,8 @@ import { markdownProseDirection } from "~/textDirection";
 import { trimMessageText } from "@t3tools/shared/model";
 import { formatShortcutKeyParts, formatShortcutLabel } from "../../keybindings";
 import { Button, InlineButton } from "../ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { Kbd, KbdGroup } from "../ui/kbd";
-import { toastManager } from "../ui/toast";
-import { m } from "../../i18n/messages";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { AssistantCitationChip } from "./AssistantCitationChip";
@@ -266,12 +265,6 @@ export function QueuedRunsControl({
 
   const canReorder = workflow?.canReorder === true;
   const activeRun = workflow?.activeRun ?? null;
-  const canSendRun = (startsOwnTurn: boolean, stopBlocksPromotion = false) =>
-    !props.workspaceMissing &&
-    (workflow?.canSendNow === true ||
-      (workflow?.canPromoteToSteer === true &&
-        !stopBlocksPromotion &&
-        (!startsOwnTurn || workflow.promoteSkipsCompaction === true)));
   const queuedImageUrlById = new Map(
     queuedImageAttachmentUrls.flatMap((url, index) => {
       const resource = queuedImageAttachmentResources[index];
@@ -301,46 +294,52 @@ export function QueuedRunsControl({
   });
   const queueBusy = busyRunId !== null || batch.pending || removals.busy;
   const removalBlocked = busyRunId !== null || batch.pending;
-  // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
-  const canSteerRun = (freshContext: boolean) =>
+  // A message that starts its own turn may skip compaction, but not steer into a turn.
+  const canSteerRun = (startsOwnTurn: boolean) =>
     workflow?.canPromoteToSteer === true &&
-    (!freshContext || workflow.promoteSkipsCompaction === true);
-  const canDispatchRun = (freshContext: boolean, stopBlocksPromotion = false) =>
+    (!startsOwnTurn || workflow.promoteSkipsCompaction === true);
+  const canDispatchRun = (startsOwnTurn: boolean, stopBlocksPromotion = false) =>
     !props.workspaceMissing &&
     canDispatchQueuedRun({
       busy: liveQuestion || queueBusy,
       importedHistory: importedEligible,
       canStart: workflow?.canSendNow === true,
-      canSteer: !stopBlocksPromotion && canSteerRun(freshContext),
+      canSteer: !stopBlocksPromotion && canSteerRun(startsOwnTurn),
       queuedRunStart: serverConfig?.environment.capabilities.queuedRunStart,
     });
   const items = [
-    ...queued.map(({ run, text, attachments, context, message }, serverIndex) => ({
-      key: run.id,
-      message,
-      runId: run.id,
-      messageId: run.userMessageId,
-      startsOwnTurn: queued[serverIndex]!.startsOwnTurn,
-      stopBlocksPromotion: queued[serverIndex]!.stopBlocksPromotion,
-      serverIndex,
-      text,
-      // A guest's message keeps the guest's words; the owner can cancel it, not rewrite it.
-      editable: context?.guest === undefined,
-      attachments,
-      thumbnails: attachments.filter(isImageAttachment).map<ChatImageAttachment>((attachment) => {
-        const previewUrl = queuedImageUrlById.get(attachment.id);
-        return {
-          ...attachment,
-          type: "image",
-          ...(previewUrl ? { previewUrl } : {}),
-        };
+    ...queued.map(
+      (
+        { run, text, attachments, context, message, startsOwnTurn, stopBlocksPromotion },
+        serverIndex,
+      ) => ({
+        key: run.id,
+        message,
+        runId: run.id,
+        messageId: run.userMessageId,
+        startsOwnTurn,
+        stopBlocksPromotion,
+        serverIndex,
+        text,
+        // A guest's message keeps the guest's words; the owner can cancel it, not rewrite it.
+        editable: context?.guest === undefined,
+        attachments,
+        thumbnails: attachments.filter(isImageAttachment).map<ChatImageAttachment>((attachment) => {
+          const previewUrl = queuedImageUrlById.get(attachment.id);
+          return {
+            ...attachment,
+            type: "image",
+            ...(previewUrl ? { previewUrl } : {}),
+          };
+        }),
+        pending: false,
       }),
     ),
     ...optimisticQueued.map((message) => ({
       key: message.id,
       message: undefined,
       runId: null,
-      messageId: null,
+      messageId: message.id,
       startsOwnTurn: false,
       stopBlocksPromotion: false,
       serverIndex: null,
@@ -380,10 +379,14 @@ export function QueuedRunsControl({
   };
 
   const sendQueuedMessage = async (queuedRunId: RunId) => {
-    const startsOwnTurn = queued.some(
-      (entry) => entry.run.id === queuedRunId && entry.startsOwnTurn,
-    );
-    if (!canSendRun(startsOwnTurn) || steerInFlightRef.current) return;
+    const message = queued.find(({ run }) => run.id === queuedRunId);
+    if (
+      !message ||
+      !canDispatchRun(message.startsOwnTurn, message.stopBlocksPromotion) ||
+      steerInFlightRef.current ||
+      removals.isBusy()
+    )
+      return;
     steerInFlightRef.current = true;
     setBusyRunId(queuedRunId);
     await (async () => {
@@ -412,7 +415,7 @@ export function QueuedRunsControl({
       // so it cannot fall through to submit the composer draft or insert a line break.
       if (
         next.run.id === props.editingRunId ||
-        !canSendRun(next.startsOwnTurn, next.stopBlocksPromotion)
+        !canDispatchRun(next.startsOwnTurn, next.stopBlocksPromotion)
       ) {
         return true;
       }
@@ -504,6 +507,10 @@ export function QueuedRunsControl({
                   replaceComposerContextReferences(item.text, (reference) => reference.label),
                 ),
               );
+          const rowRunId = item.runId;
+          const rowServerIndex = item.serverIndex;
+          const rowDraggable =
+            rowRunId !== null && rowServerIndex !== null && canReorder && !queueBusy;
           const isEditing = item.runId !== null && item.runId === props.editingRunId;
           // The server decides on the agent's text, and a goal command can stop the turn.
           const sentText = { text: item.message?.text ?? item.text, attachments: item.attachments };
@@ -567,55 +574,71 @@ export function QueuedRunsControl({
                 onOpenThread={props.onOpenThread}
                 onImageExpand={props.onImageExpand}
               >
-                {canSendRun(item.startsOwnTurn, item.stopBlocksPromotion) && !isEditing ? (
-                  <>
-                    <SharedTooltipTrigger
-                      render={<span className="flex shrink-0" />}
-                      label={
-                        item.serverIndex === 0 && steerShortcutLabel
-                          ? workflow?.canSendNow
-                            ? gt`Start a turn with this message (${{ shortcut: steerShortcutLabel }})`
-                            : workflow?.promoteSkipsCompaction
-                              ? gt`Skip compaction and send this message (${{ shortcut: steerShortcutLabel }})`
-                              : movesCommandFirst
-                                ? gt`Move this command to the front of the queue (${{ shortcut: steerShortcutLabel }})`
-                                : gt`Send into the current turn (${{ shortcut: steerShortcutLabel }})`
-                          : workflow?.canSendNow
-                            ? gt`Start a turn with this message`
-                            : workflow?.promoteSkipsCompaction
-                              ? gt`Skip compaction and send this message`
-                              : movesCommandFirst
-                                ? gt`Move this command to the front of the queue`
-                                : gt`Send into the current turn`
+                {canReorder && rowRunId !== null && rowServerIndex !== null ? (
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label="Reorder queued message (drag, or press the arrow keys)"
+                    className="cursor-grab active:cursor-grabbing disabled:cursor-default"
+                    disabled={queueBusy}
+                    onPointerDown={() => {
+                      dragArmedRunIdRef.current = rowRunId;
+                    }}
+                    onKeyDown={(event) => {
+                      if (queueBusy || steerInFlightRef.current || removals.isBusy()) return;
+                      if (event.key === "ArrowUp" && rowServerIndex > 0) {
+                        event.preventDefault();
+                        void move(rowRunId, queued[rowServerIndex - 1]?.run.id ?? null);
                       }
-                    >
-                      <Button
-                        size="xs"
-                        variant="ghost-muted"
-                        disabled={item.runId === null || busyRunId !== null}
-                        onClick={() => {
-                          if (item.runId !== null) {
-                            void sendQueuedMessage(item.runId);
-                          }
-                        }}
-                      >
-                        <ArrowUpIcon />
-                        <T>Send now</T>
-                        {item.serverIndex === 0 && steerShortcutKeyParts ? (
-                          <span aria-hidden className="inline-flex pointer-coarse:hidden">
-                            <KbdGroup>
-                              {steerShortcutKeyParts.map((part, index) => (
-                                <Kbd
-                                  key={index === steerShortcutKeyParts.length - 1 ? "key" : part}
-                                >
-                                  {part === "Enter" ? "\u21b5" : part}
-                                </Kbd>
-                              ))}
-                            </KbdGroup>
-                          </span>
-                        ) : null}
-                      </Button>
-                    </SharedTooltipTrigger>
+                      if (event.key === "ArrowDown" && rowServerIndex < queued.length - 1) {
+                        event.preventDefault();
+                        void move(rowRunId, queued[rowServerIndex + 2]?.run.id ?? null);
+                      }
+                    }}
+                  >
+                    <GripVerticalIcon />
+                  </Button>
+                ) : null}
+                {(workflow?.canSendNow ||
+                  (!item.stopBlocksPromotion && canSteerRun(item.startsOwnTurn))) &&
+                !isEditing ? (
+                  <>
+                    <Tooltip>
+                      <TooltipTrigger render={<span className="flex shrink-0" />}>
+                        <Button
+                          size="xs"
+                          variant="ghost-muted"
+                          disabled={item.runId === null || !canDispatchRun(item.startsOwnTurn)}
+                          onClick={() => {
+                            if (item.runId !== null) {
+                              void sendQueuedMessage(item.runId);
+                            }
+                          }}
+                        >
+                          <ArrowUpIcon />
+                          {workflow?.canSendNow ? "Send now" : "Steer"}
+                          {item.serverIndex === 0 && steerShortcutKeyParts ? (
+                            <span aria-hidden className="inline-flex pointer-coarse:hidden">
+                              <KbdGroup>
+                                {steerShortcutKeyParts.map((part, index) => (
+                                  <Kbd
+                                    key={index === steerShortcutKeyParts.length - 1 ? "key" : part}
+                                  >
+                                    {part === "Enter" ? "\u21b5" : part}
+                                  </Kbd>
+                                ))}
+                              </KbdGroup>
+                            </span>
+                          ) : null}
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipPopup>
+                        {steerHint}
+                        {item.serverIndex === 0 && steerShortcutLabel
+                          ? ` (${steerShortcutLabel})`
+                          : null}
+                      </TooltipPopup>
+                    </Tooltip>
                   </>
                 ) : null}
                 {importedEligible &&

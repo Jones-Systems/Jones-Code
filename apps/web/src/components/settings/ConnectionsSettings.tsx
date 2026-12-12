@@ -24,6 +24,7 @@ import {
   EnvironmentId,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
+import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { orderPinnedEnvironmentsFirst } from "@t3tools/client-runtime/state/presentation";
 import {
   isAtomCommandInterrupted,
@@ -1348,6 +1349,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                     <EllipsisIcon className="size-3.5" />
                   </MenuTrigger>
                   <MenuPopup align="end">
+                    <DeviceDisplayNameEditor environmentId={accessEnvironmentId} />
                     {accessEnvironment ? (
                       <MenuItem
                         onClick={() =>

@@ -27,7 +27,7 @@ import {
   SelectSeparator,
   SelectValue,
 } from "./ui/select";
-import { Tooltip, TooltipTrigger, TooltipPopup } from "./ui/tooltip";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 
 interface BranchToolbarEnvironmentSelectorProps {
   autoEnvironmentLabel?: string | undefined;
@@ -94,15 +94,10 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
           label={activeEnvironment?.label}
           className="size-3 shrink-0"
         />
-        <ComposerContextLabel>{activeDisplayLabel ?? "Run on"}</ComposerContextLabel>
+        <ComposerContextLabel>{activeDisplayLabel ?? gt`Run on`}</ComposerContextLabel>
       </span>
     );
-    return (
-      <Tooltip>
-        <TooltipTrigger render={lockedRow} />
-        <TooltipPopup>{activeDisplayLabel ?? "Run on"}</TooltipPopup>
-      </Tooltip>
-    );
+    return <SharedTooltipTrigger render={lockedRow} label={activeDisplayLabel ?? gt`Run on`} />;
   }
 
   return (
@@ -134,7 +129,7 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
         }
         label={
           <>
-            {autoEnvironmentLabel ?? activeEnvironment?.label ?? gt`Run on`}
+            {autoEnvironmentLabel ?? activeDisplayLabel ?? gt`Run on`}
             {shortcutLabel ? ` · ${shortcutLabel}` : null}
           </>
         }
@@ -144,6 +139,7 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
         ) : (
           <EnvironmentMachineIcon
             kind={activeEnvironment?.machine ?? "server"}
+            label={activeEnvironment?.label}
             className="size-3 shrink-0"
           />
         )}
@@ -198,10 +194,14 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
                   }
                 >
                   <span className="flex w-full min-w-0 items-center gap-1.5">
-                    <EnvironmentMachineIcon kind={env.machine} className="size-3 shrink-0" />
-                    <span className="min-w-0 flex-1 truncate">{env.label}</span>
+                    <EnvironmentMachineIcon
+                      kind={env.machine}
+                      label={env.label}
+                      className="size-3 shrink-0"
+                    />
+                    <span className="min-w-0 flex-1 truncate">{env.displayLabel ?? env.label}</span>
                     <ProjectPinButton
-                      name={env.label}
+                      name={env.displayLabel ?? env.label}
                       pinned={env.pinned === true}
                       shortcutLabel={pinShortcutLabel}
                       onToggle={() => setEnvironmentPinned(env.environmentId, !env.pinned)}

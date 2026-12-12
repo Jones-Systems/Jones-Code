@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   EnvironmentId,
@@ -311,6 +312,7 @@ it("isolates pending sidebar commits and preserves permission and delegated visi
     catalogValueAtom,
     connectionPhaseAtom: () => Atom.make(undefined),
     hiddenThreadTagsAtom: () => Atom.make(null),
+    threadGroupsEnabledAtom: () => Atom.make(false),
   });
   registry.set(snapshotAtom(A), snapshot(WIRES));
   registry.set(snapshotAtom(B), snapshot(WIRES));

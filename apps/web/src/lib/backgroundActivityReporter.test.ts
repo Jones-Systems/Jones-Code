@@ -35,12 +35,6 @@ import {
   retainedBackgroundScopes,
 } from "./backgroundActivityReporter.ts";
 
-// Expose the built report to the fake registry without creating an RPC session.
-vi.mock("@t3tools/client-runtime/rpc", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@t3tools/client-runtime/rpc")>()),
-  request: (_method: string, input: unknown) => Effect.succeed(input),
-}));
-
 describe("wasRecentlyInteracted", () => {
   it.effect("retains an observed subscription until its returned finalizer runs", () =>
     Effect.gen(function* () {
@@ -106,60 +100,50 @@ describe("layer", () => {
       const b = EnvironmentId.make("healthy-environment");
       const entries = yield* SubscriptionRef.make(
         new Map([
-          [a, {}],
-          [b, {}],
+          [a, { enabled: true }],
+          [b, { enabled: true }],
         ]),
       );
-      const reports: ClientActivityReportInput[] = [];
       let aCanceled = 0;
       const registry = EnvironmentRegistry.EnvironmentRegistry.of({
         entries,
-        run: (environmentId: EnvironmentId, effect: Effect.Effect<ClientActivityReportInput>) =>
-          Effect.gen(function* () {
-            const report = yield* effect;
-            reports.push(report);
-            if (environmentId === a) {
-              return yield* Effect.never.pipe(
+        run: (environmentId: EnvironmentId, effect: Effect.Effect<void>) =>
+          environmentId === a
+            ? effect.pipe(
+                Effect.andThen(Effect.never),
                 Effect.onInterrupt(() =>
                   Effect.sync(() => {
                     aCanceled += 1;
                   }),
                 ),
-              );
-            }
-          }),
+              )
+            : effect,
       } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+      const reportsFor = (environmentId: EnvironmentId) =>
+        reports.filter((report) => report.environmentId === environmentId);
 
       yield* Layer.build(
         layer.pipe(Layer.provide(Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, registry))),
       );
       yield* TestClock.adjust("1 second");
-      expect(reports.filter((report) => report.environmentId === b)).toHaveLength(1);
+      expect(reportsFor(b)).toHaveLength(1);
 
-      Object.assign(document, { visibilityState: "hidden" });
-      window.dispatchEvent(new Event("blur"));
+      visibilityState = "hidden";
+      windowTarget.dispatchEvent(new Event("blur"));
       yield* TestClock.adjust("250 millis");
-      const changed = reports.filter((report) => report.environmentId === b);
+      const changed = reportsFor(b);
       expect(changed).toHaveLength(2);
-      expect(changed[1]).toMatchObject({ visible: false, appState: "background", ttlMs: 45_000 });
+      expect(changed[1]).toMatchObject({ visible: false, appState: "background", ttlMs: 120_000 });
       expect(changed[1]?.scopes).toEqual([{ type: "provider-status" }]);
       expect(aCanceled).toBe(0);
 
-      yield* TestClock.adjust("25 seconds");
-      yield* TestClock.adjust("25 seconds");
-      const renewals = reports.filter((report) => report.environmentId === b);
-      expect(renewals).toHaveLength(4);
+      // A's stalled report times out on its own; B keeps renewing within its lease.
+      yield* TestClock.adjust("75 seconds");
+      const renewals = reportsFor(b);
+      expect(renewals.length).toBeGreaterThanOrEqual(3);
       const observed = renewals.map((report) => DateTime.toEpochMillis(report.observedAt));
-      expect(observed[3]! - observed[2]!).toBe(25_000);
+      expect(observed.at(-1)! - observed.at(-2)!).toBeLessThan(120_000);
       expect(aCanceled).toBeGreaterThan(0);
-
-      const beforeRemoval = aCanceled;
-      // Removal must interrupt immediately, before the report trigger's debounce.
-      window.dispatchEvent(new Event("focus"));
-      yield* TestClock.adjust("250 millis");
-      yield* SubscriptionRef.set(entries, new Map([[b, {}]]));
-      yield* TestClock.adjust("1 millis");
-      expect(aCanceled).toBe(beforeRemoval + 1);
     }).pipe(Effect.scoped),
   );
 

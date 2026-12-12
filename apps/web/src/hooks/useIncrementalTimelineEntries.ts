@@ -35,13 +35,16 @@ function sameInput(left: TimelineEntriesInput, right: TimelineEntriesInput): boo
       a.length === b.length &&
       a.every((row, index) => shallow(row, b[index])));
   return (
-    left.visibleTurnItems === right.visibleTurnItems &&
-    sameOptionalArray(left.optimisticMessages, right.optimisticMessages) &&
-    sameOptionalArray(left.anchoredMessages, right.anchoredMessages) &&
-    sameOptionalMap(left.attachmentUrlById, right.attachmentUrlById) &&
-    left.attempts === right.attempts &&
-    left.nodes === right.nodes &&
-    left.plans === right.plans
+    shallow(left.visibleTurnItems, right.visibleTurnItems) &&
+    (sameOptionalArray(left.optimisticMessages, right.optimisticMessages) ||
+      sameMessages(left.optimisticMessages, right.optimisticMessages)) &&
+    (sameOptionalArray(left.anchoredMessages, right.anchoredMessages) ||
+      sameMessages(left.anchoredMessages, right.anchoredMessages)) &&
+    (sameOptionalMap(left.attachmentUrlById, right.attachmentUrlById) ||
+      shallow(left.attachmentUrlById, right.attachmentUrlById)) &&
+    shallow(left.attempts, right.attempts) &&
+    shallow(left.nodes, right.nodes) &&
+    shallow(left.plans, right.plans)
   );
 }
 

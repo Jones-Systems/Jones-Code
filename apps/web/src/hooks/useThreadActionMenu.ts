@@ -1,3 +1,9 @@
+import { openOwnedThreadMenu } from "../jones/workstreams/threadMenuBridge";
+import { SETTLEMENT_RESTORE_MENU_ID } from "../jones/settlementRestore/menu";
+import {
+  undoSettleFromMenu,
+  withThreadSettlementRestore,
+} from "../jones/settlementRestore/threadMenu";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -68,7 +74,6 @@ import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
-import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 export type ThreadActionMenuSelection = ThreadActionMenuId | typeof SETTLEMENT_RESTORE_MENU_ID;
 
@@ -115,6 +120,9 @@ export function useThreadActionMenu(input: {
     markThreadUnread,
     turnThreadIntoProject,
   } = useThreadActions();
+  const stopThread = useOrchestrationCommand(threadEnvironment.interruptTurn, {
+    reportFailure: false,
+  });
   const setThreadGroups = useSetThreadGroups();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,

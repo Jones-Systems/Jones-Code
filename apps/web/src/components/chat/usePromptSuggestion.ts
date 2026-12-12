@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react";
 import type { Thread } from "../../types";
 import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
-import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentSubscription } from "../../state/query";
 import { offeredPromptSuggestion } from "@t3tools/client-runtime/state/thread-activity-announcement";
 
 // Dismissed suggestions, keyed by environment and run, shared by every mounted composer and kept
@@ -37,7 +37,7 @@ export function usePromptSuggestion(
 ): { readonly suggestion: string | null; readonly dismiss: () => void } {
   // Older servers decode the missing setting as false, so true also proves the method exists.
   const enabled = useServerConfigs().get(environmentId)?.settings.promptSuggestionsEnabled === true;
-  const { data } = useEnvironmentQuery(
+  const { data } = useEnvironmentSubscription(
     // A local draft has no run, and so no suggestion, until its first send.
     enabled && thread?.latestRun
       ? orchestrationEnvironment.v2.promptSuggestion({

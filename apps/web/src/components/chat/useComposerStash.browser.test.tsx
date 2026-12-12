@@ -64,6 +64,7 @@ it("keeps the draft when stashing while a pasted image is still compressing", as
   const promptRef = { current: "Describe this screenshot" };
   const input = {
     environmentId,
+    linkedEnvironments: new Map(),
     composerDraftTarget: target,
     promptRef,
     readAttachmentDraft: () => ({ images: [], files: [] }),
@@ -123,6 +124,7 @@ it("stashes a side chat's prompt when Mod+S is pressed inside its pane", async (
   const promptRef = { current: "Side chat question" };
   const input = {
     environmentId,
+    linkedEnvironments: new Map(),
     composerDraftTarget: target,
     promptRef,
     readAttachmentDraft: () => ({ images: [], files: [] }),

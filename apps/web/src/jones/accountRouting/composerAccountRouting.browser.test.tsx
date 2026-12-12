@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 // The picker model list is virtualized and needs the app's layout styles.
 import "~/index.css";
 import "~/components/ChatView";

@@ -1,15 +1,23 @@
 import { create } from "zustand";
 
 export type SnoozeChoice = { readonly snoozedUntil: string };
-type Request = { readonly resolve: (choice: SnoozeChoice | null) => void };
+export type CustomSnoozeSubject = "threads" | "workstream";
+type Request = {
+  readonly subject: CustomSnoozeSubject;
+  readonly resolve: (choice: SnoozeChoice | null) => void;
+};
 
 export const useCustomSnoozeRequest = create<{ request: Request | null }>(() => ({
   request: null,
 }));
 
-export function requestCustomSnooze(): Promise<SnoozeChoice | null> {
+export function requestCustomSnooze(
+  subject: CustomSnoozeSubject = "threads",
+): Promise<SnoozeChoice | null> {
   useCustomSnoozeRequest.getState().request?.resolve(null);
-  return new Promise((resolve) => useCustomSnoozeRequest.setState({ request: { resolve } }));
+  return new Promise((resolve) =>
+    useCustomSnoozeRequest.setState({ request: { resolve, subject } }),
+  );
 }
 
 export function finishCustomSnooze(choice: SnoozeChoice | null) {
