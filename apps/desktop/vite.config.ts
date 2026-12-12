@@ -1,3 +1,4 @@
+import { localVitestWorkers } from "../../scripts/jones/ci/local-vitest-workers.ts";
 import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import "vite-plus/test/config";
@@ -304,6 +305,7 @@ export default defineConfig({
     },
   ],
   test: {
+    ...localVitestWorkers(),
     // The Windows lane runs workspace suites concurrently; filesystem-heavy
     // desktop integration tests can exceed Vitest's 5 second default there.
     testTimeout: 15_000,

@@ -746,6 +746,11 @@
       "scope": "Twenty-three public-source checkout bootstraps are byte-bound to the canonical anonymous Git helper. Exact event merge commits and explicit Preview heads retain depth, full branch/tag history, sparse selection and classifier inputs. Empty-workspace, ref and repository guards precede Git. The ref guard explicitly exits on invalid input in Apple Bash 3.2 and Linux Bash. Global, system and injected config, prompts and helpers are disabled. Synthetic unmapped gitlinks remain in the tested index on success and injected fetch/checkout failures. Metadata-only assertions verify checkout credential state is absent, native failure status is preserved, and the source stays intact. Separate API credentials and workflow triggers retain their existing behavior."
     },
     {
+      "id": "local-vitest-workers",
+      "tests": ["scripts/jones/ci/local-vitest-workers.node-test.mjs"],
+      "scope": "Local Vitest file runs share a worker default based on available parallelism and recent host load. Preserve CI, overrides, serial files and consistent worker counts across projects."
+    },
+    {
       "id": "server-result-cache",
       "tests": [
         "scripts/jones/ci/server-result-cache.node-test.mjs",
