@@ -6,6 +6,7 @@ import {
   identifyReleasedExecution,
   isDerivedCodexTurn,
   ownsMuseParent,
+  releasedParentTurnIds,
   releasedTaskOutcome,
   type ReleasedNativeTask,
   matchesProviderSessionCredentials,
@@ -2344,6 +2345,7 @@ export const layerWithOptions = (
             continue;
           if (child !== null && !ownsChildSession(child, task, linkedId, released, captured))
             continue;
+          const providerTurnIds = releasedParentTurnIds(records, child);
           const execution = identifyReleasedExecution(
             records,
             child,
@@ -2351,6 +2353,11 @@ export const layerWithOptions = (
             parentProviderId,
             releasedAt,
             idAllocator.derive,
+            providerTurnIds.length === 0
+              ? []
+              : (yield* projectionStore.getThreadRecords(task.threadId, ["providerTurns"], {
+                  providerTurnIds,
+                })).providerTurns,
           );
           if (execution === undefined) continue;
           const { roots, nodes, turn: currentTurn, commands } = execution;

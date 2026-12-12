@@ -24,12 +24,15 @@ import { PROVIDER_SCOPE_CLOSE_TIMEOUT_MS } from "../cloud/shutdownBudget.ts";
 
 type Task = OrchestrationV2Subagent;
 type Node = OrchestrationV2ExecutionNode;
+type Turn = OrchestrationV2ProviderTurn;
 type Roots = ReadonlyMap<Node["id"], Node>;
 type TaskItem = Extract<OrchestrationV2TurnItem, { type: "subagent" }>;
 
 export interface ReleasedNativeTask {
   readonly task: Task;
   readonly node: Node | undefined;
+  /** Evidence of a Codex resume only. It must never receive the new outcome. */
+  readonly previousNode?: Node;
   readonly parentRoots?: Roots;
   readonly item: TaskItem | undefined;
   readonly member?: OrchestrationV2WorkflowAgent;
@@ -118,7 +121,7 @@ function previousCodexNode(
 }
 
 // Validate the durable task and each present parent-side row independently.
-// Return only the node of this execution, never an earlier completed snapshot.
+// Keep an earlier completed snapshot separate from the node we may end.
 export function identifyReleasedTask(
   records: ReleasedNativeTask,
   owner: Pick<OrchestrationV2ProviderThread, "driver" | "providerInstanceId">,
@@ -158,7 +161,7 @@ export function identifyReleasedTask(
       return;
     if (node.runId !== task.runId || node.parentNodeId !== task.parentNodeId) {
       if (!previousCodexNode(task, node, parentProviderId, parentRoots)) return;
-      records = { ...records, node: undefined };
+      records = { ...records, previousNode: node, node: undefined };
     } else if (
       parentRoots !== undefined &&
       (node.rootNodeId !== task.parentNodeId || node.providerTurnId !== parent?.providerTurnId)
@@ -303,11 +306,69 @@ export function isDerivedCodexTurn(
   );
 }
 
+// Codex registers the provider fork once per adapter. Only a move to another
+// parent turn needs the parent's persisted turns to corroborate that registration.
+export function releasedParentTurnIds(
+  { task, node, previousNode, item }: ReleasedNativeTask,
+  child: ChildRecords | null,
+) {
+  if (child === null || task.driver !== "codex") return [];
+  const fork = child.thread.forkedFrom;
+  if (fork?.type !== "node" || fork.nodeId === task.id) return [];
+  const provider = child.providerThreads.find((entry) => entry.id === task.providerThreadId);
+  const registrationId = provider?.forkedFrom?.providerTurnId;
+  const parentId = item?.providerTurnId ?? node?.providerTurnId;
+  if (registrationId == null || parentId == null || registrationId === parentId) return [];
+  const previousId = previousNode?.providerTurnId;
+  return previousId == null ? [registrationId, parentId] : [registrationId, previousId, parentId];
+}
+
+const codexSecond = (time: DateTime.Utc) => Math.floor(DateTime.toEpochMillis(time) / 1000) * 1000;
+
+const matchesTerminalTurn = (node: Node, turn: Turn) =>
+  node.status === turn.status &&
+  sameTime(node.startedAt, turn.startedAt) &&
+  sameTime(node.completedAt, turn.completedAt);
+
+// The fork belongs to the parent active when this adapter registered the child.
+// Later parents replace the task and item at start, but the node only at the end.
+function matchesCodexParentMove(
+  parentTurns: ReadonlyArray<Turn>,
+  provider: OrchestrationV2ProviderThread,
+  task: Task,
+  parentId: TaskItem["providerTurnId"] | undefined,
+  witness: Node,
+  previous: boolean,
+) {
+  const registration = parentTurns.find(
+    (entry) => entry.id === provider.forkedFrom?.providerTurnId,
+  );
+  const parent = parentTurns.find((entry) => entry.id === parentId);
+  const owner = parentTurns.find((entry) => entry.id === witness.providerTurnId);
+  return (
+    registration !== undefined &&
+    registration.providerThreadId === provider.forkedFrom?.providerThreadId &&
+    registration.startedAt !== null &&
+    DateTime.isLessThanOrEqualTo(registration.startedAt, provider.createdAt) &&
+    (registration.completedAt === null ||
+      DateTime.toEpochMillis(registration.completedAt) >= codexSecond(provider.createdAt)) &&
+    parent?.providerThreadId === registration.providerThreadId &&
+    parent.nodeId === task.parentNodeId &&
+    parent.ordinal > registration.ordinal &&
+    owner?.providerThreadId === registration.providerThreadId &&
+    owner.nodeId === witness.parentNodeId &&
+    owner.ordinal >= registration.ordinal &&
+    (!previous || owner.ordinal < parent.ordinal)
+  );
+}
+
 function ownsReleasedFork(
-  { task, node, item }: ReleasedNativeTask,
+  { task, node, previousNode, item }: ReleasedNativeTask,
   child: ChildRecords,
   parentProviderId: ProviderThreadId | null,
-  turn: OrchestrationV2ProviderTurn | undefined,
+  turn: Turn | undefined,
+  prior: Turn | undefined,
+  parentTurns: ReadonlyArray<Turn>,
   derive: IdAllocatorV2Derive,
 ) {
   const fork = child.thread.forkedFrom;
@@ -322,6 +383,7 @@ function ownsReleasedFork(
   const provider = child.providerThreads.find((entry) => entry.id === task.providerThreadId);
   const nativeThreadId = provider?.nativeThreadRef?.nativeId;
   const nativeItemId = task.nativeTaskRef?.nativeId;
+  const witness = node ?? previousNode;
   if (
     provider?.nativeThreadRef?.driver !== driver ||
     nativeThreadId == null ||
@@ -329,21 +391,43 @@ function ownsReleasedFork(
     child.thread.id !== derive.subagentThread({ driver, nativeThreadId }) ||
     provider.forkedFrom?.providerThreadId !== parentProviderId ||
     provider.forkedFrom.providerTurnId === undefined ||
-    node?.providerThreadId !== provider.id ||
-    node.providerTurnId !== provider.forkedFrom.providerTurnId ||
-    node.nativeItemRef?.driver !== driver ||
-    node.nativeItemRef.nativeId === null ||
+    witness?.providerThreadId !== provider.id ||
+    witness.providerTurnId === null ||
+    witness.nativeItemRef?.driver !== driver ||
+    witness.nativeItemRef.nativeId === null ||
     nativeItemId == null ||
     !nativeItemId.endsWith(`:${nativeThreadId}`) ||
-    (node.nativeItemRef.nativeId !== nativeItemId &&
-      `${node.nativeItemRef.nativeId}:${nativeThreadId}` !== nativeItemId) ||
+    (witness.nativeItemRef.nativeId !== nativeItemId &&
+      `${witness.nativeItemRef.nativeId}:${nativeThreadId}` !== nativeItemId) ||
     task.id !== derive.nodeFromProviderItem({ driver, nativeItemId }) ||
     (item !== undefined &&
       (item.providerThreadId !== provider.id ||
-        item.providerTurnId !== node.providerTurnId ||
+        item.providerTurnId === null ||
+        (node !== undefined && item.providerTurnId !== node.providerTurnId) ||
         item.id !== derive.turnItemFromProviderItem({ driver, nativeItemId })))
   )
     return false;
+  const registrationId = provider.forkedFrom.providerTurnId;
+  const parentId = item?.providerTurnId ?? node?.providerTurnId;
+  if (previousNode !== undefined || parentId !== registrationId) {
+    // An unrelated fork cannot be explained by an earlier turn of another activity.
+    if (
+      prior === undefined ||
+      witness.nativeItemRef.nativeId !== nativeItemId ||
+      witness.rootNodeId !== witness.parentNodeId ||
+      (!matchesTerminalTurn(witness, prior) &&
+        (previousNode !== undefined || !matchesTerminalTurn(witness, turn))) ||
+      !matchesCodexParentMove(
+        parentTurns,
+        provider,
+        task,
+        parentId,
+        witness,
+        previousNode !== undefined,
+      )
+    )
+      return false;
+  }
   return child.nodes.some((root) => {
     const original = root.nativeItemRef?.nativeId;
     return (
@@ -368,6 +452,7 @@ export function identifyReleasedExecution(
   parentProviderId: ProviderThreadId | null,
   releasedAt: DateTime.Utc,
   derive: IdAllocatorV2Derive,
+  parentTurns: ReadonlyArray<Turn>,
 ) {
   const { task, member, node } = records;
   const roots = new Map<Node["id"], Node>();
@@ -391,32 +476,39 @@ export function identifyReleasedExecution(
       roots.set(root.id, root);
   }
   const turn = currentCodexTurn(records, roots, child?.providerTurns ?? [], releasedAt);
-  if (child !== null && !ownsReleasedFork(records, child, parentProviderId, turn, derive)) return;
-  const commands = new Map<Node["id"], OrchestrationV2TurnItem["id"]>();
+  const completed = new Map<Turn["id"], Turn>();
+  let prior: Turn | undefined;
+  if (child !== null && turn !== undefined) {
+    for (const entry of child.providerTurns) {
+      const root = roots.get(entry.nodeId);
+      if (
+        entry.providerThreadId === turn.providerThreadId &&
+        entry.runAttemptId === null &&
+        entry.status === "completed" &&
+        entry.startedAt !== null &&
+        entry.completedAt !== null &&
+        DateTime.isLessThanOrEqualTo(entry.startedAt, entry.completedAt) &&
+        (entry.id === turn.id
+          ? task.status === "completed" && sameTime(entry.completedAt, task.completedAt)
+          : entry.ordinal < turn.ordinal &&
+            turn.startedAt !== null &&
+            DateTime.isLessThanOrEqualTo(entry.completedAt, turn.startedAt)) &&
+        root?.providerTurnId === entry.id &&
+        matchesTerminalTurn(root, entry) &&
+        isDerivedCodexTurn(task, entry, derive)
+      ) {
+        completed.set(entry.id, entry);
+        if (entry.ordinal === turn.ordinal - 1) prior = entry;
+      }
+    }
+  }
   if (
     child !== null &&
-    turn?.status === "completed" &&
-    task.status === "completed" &&
-    task.completedAt !== null &&
-    sameTime(turn.completedAt, task.completedAt)
-  ) {
-    const completed = new Map([[turn.id, turn]]);
-    for (const prior of child.providerTurns) {
-      const root = roots.get(prior.nodeId);
-      if (
-        prior.ordinal < turn.ordinal &&
-        prior.providerThreadId === turn.providerThreadId &&
-        prior.runAttemptId === null &&
-        prior.status === "completed" &&
-        sameTime(prior.completedAt, task.completedAt) &&
-        root?.providerTurnId === prior.id &&
-        root.status === "completed" &&
-        sameTime(root.startedAt, prior.startedAt) &&
-        sameTime(root.completedAt, prior.completedAt) &&
-        isDerivedCodexTurn(task, prior, derive)
-      )
-        completed.set(prior.id, prior);
-    }
+    !ownsReleasedFork(records, child, parentProviderId, turn, prior, parentTurns, derive)
+  )
+    return;
+  const commands = new Map<Node["id"], OrchestrationV2TurnItem["id"]>();
+  if (child !== null && completed.size > 0) {
     for (const item of child.turnItems) {
       if (item.type !== "command_execution" || item.nodeId === null || item.providerTurnId === null)
         continue;
@@ -425,7 +517,7 @@ export function identifyReleasedExecution(
       if (
         entry !== undefined &&
         owner !== undefined &&
-        retainedCodexCommand(owner, entry, item, task.completedAt, releasedAt)
+        retainedCodexCommand(owner, entry, item, releasedAt)
       )
         commands.set(entry.id, item.id);
     }
@@ -494,7 +586,6 @@ function retainedCodexCommand(
   turn: OrchestrationV2ProviderTurn,
   node: Node,
   item: OrchestrationV2TurnItem,
-  completedAt: DateTime.Utc,
   releasedAt: DateTime.Utc,
 ) {
   const start = node.startedAt;
@@ -512,7 +603,8 @@ function retainedCodexCommand(
     start !== null &&
     sameTime(start, item.startedAt) &&
     DateTime.isLessThanOrEqualTo(start, releasedAt) &&
-    Math.floor(DateTime.toEpochMillis(start) / 1000) * 1000 === DateTime.toEpochMillis(completedAt)
+    turn.completedAt !== null &&
+    codexSecond(start) === DateTime.toEpochMillis(turn.completedAt)
   );
 }
 
