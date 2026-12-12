@@ -6,6 +6,12 @@ const decodeObservation = Schema.decodeSync(PullRequestCheckObservation);
 const isObservation = Schema.is(PullRequestCheckObservation);
 const decodeChecks = Schema.decodeSync(PullRequestChecks);
 
+it("decodes checks from older servers and preserves optional watch keys", () => {
+  const row = { name: "test", status: "failure", description: null, url: null } as const;
+  const checks = [row, { ...row, jonesWatchKey: "check:10:1:test" }];
+  assert.deepEqual(decodeChecks({ state: "open", checks }).checks, checks);
+});
+
 it("preserves unknown and partial evidence across the optional wire extension", () => {
   const value = {
     headSha: "head",
