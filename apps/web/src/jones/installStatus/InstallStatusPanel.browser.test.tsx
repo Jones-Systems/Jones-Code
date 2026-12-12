@@ -379,12 +379,14 @@ async function technicalDetails(screen: Screen, label: string) {
 async function copyDiagnostic(screen: Screen, mode: "labeled" | "icon") {
   const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
   try {
-    const copy = screen.container.querySelector<HTMLButtonElement>(
-      `[data-copy-install-status="${mode}"]`,
-    )!;
-    expect(copy).toBeTruthy();
-    await userEvent.click(copy);
-    await expect.poll(() => copy.getAttribute("aria-label")).toBe("Copied");
+    const copyLabel = /^(Copy status|Copied)$/;
+    const copy = screen
+      .getByRole("button", { name: copyLabel })
+      .filter({ hasText: mode === "labeled" ? copyLabel : /^$/ });
+    await expect.element(copy).toHaveAttribute("data-copy-install-status", mode);
+    await copy.click();
+    await expect.element(copy).toHaveAttribute("aria-label", "Copied");
+    expect(clipboard).toHaveBeenCalledTimes(1);
     const output = clipboard.mock.calls.at(-1)?.[0];
     expect(output).toContain("# Jones Code Install Status");
     expect(output).not.toContain("recoveryToken");
