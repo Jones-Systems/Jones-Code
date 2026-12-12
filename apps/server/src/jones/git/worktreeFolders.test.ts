@@ -1,3 +1,5 @@
+// @effect-diagnostics nodeBuiltinImport:off -- Directory junctions allow this fixture without Windows symlink privileges.
+import * as NodeFS from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -10,6 +12,7 @@ import * as ServerConfig from "../../config.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import { makeClassifyManagedWorktreePath } from "../../worktreesDirectory.ts";
+import { allocateManagedWorktree } from "./managedWorktreeDestination.ts";
 import { worktreeBranchFolder, worktreeProjectFolder } from "./worktreeFolders.ts";
 
 describe("worktreeProjectFolder", () => {
@@ -58,42 +61,243 @@ describe("worktreeBranchFolder", () => {
 });
 
 describe("managed worktree folders on disk", () => {
+  const fixture = Effect.fn("worktreeFolders.test.fixture")(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const root = yield* fs.realPath(
+      yield* fs.makeTempDirectoryScoped({ prefix: "jones-worktree-folders-" }),
+    );
+    const configLayer = ServerConfig.layerTest(root, path.join(root, "state"));
+    const config = yield* ServerConfig.ServerConfig.pipe(Effect.provide(configLayer));
+    const driver = yield* GitVcsDriver.GitVcsDriver.pipe(
+      Effect.provide(
+        GitVcsDriver.layer.pipe(
+          Layer.provide(configLayer),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    );
+    const classify = yield* makeClassifyManagedWorktreePath.pipe(
+      Effect.provideService(ServerConfig.ServerConfig, config),
+      Effect.provide(ServerSettings.layerTest()),
+    );
+    const git = (cwd: string, args: ReadonlyArray<string>) =>
+      driver
+        .execute({ operation: "worktreeFolders.test", cwd, args })
+        .pipe(Effect.map((result) => result.stdout.trim()));
+    const repository = Effect.fn("worktreeFolders.test.repository")(function* (cwd: string) {
+      yield* fs.makeDirectory(cwd, { recursive: true });
+      yield* git(cwd, ["init", "-q", "-b", "main"]);
+      yield* git(cwd, ["config", "user.name", "Synthetic Fixture"]);
+      yield* git(cwd, ["config", "user.email", "fixture@example.invalid"]);
+      yield* git(cwd, ["config", "commit.gpgsign", "false"]);
+      yield* fs.writeFileString(path.join(cwd, "README.md"), "synthetic\n");
+      yield* git(cwd, ["add", "."]);
+      yield* git(cwd, ["commit", "-qm", "synthetic base"]);
+      return cwd;
+    });
+    return { fs, path, root, config, driver, classify, git, repository };
+  });
+
+  it.effect.each(["ordinary", "observed"] as const)(
+    "uses Git's physical path for %s creation through an aliased root",
+    (mode) =>
+      Effect.gen(function* () {
+        const { fs, path, root, driver, git, repository } = yield* fixture();
+        const cwd = yield* repository(path.join(root, "project"));
+        const disk = path.join(root, "disk");
+        const alias = path.join(root, "alias");
+        yield* fs.makeDirectory(disk);
+        NodeFS.symlinkSync(disk, alias, "junction");
+        const missing = mode === "ordinary" ? ["missing", "managed"] : [];
+        const claimed: string[] = [];
+        const journal: string[] = [];
+        const created = yield* driver.createWorktree(
+          { cwd, path: null, refName: "main", newRefName: "feature" },
+          {
+            worktreesDirectory: path.join(alias, ...missing),
+            progress: { onWorktreeClaimed: (value) => Effect.sync(() => void claimed.push(value)) },
+            ...(mode === "observed"
+              ? {
+                  legacyPreparation: {
+                    beforeEffect: (step) => Effect.sync(() => void journal.push(step.worktreePath)),
+                    afterEffect: (_step, outcome, material) =>
+                      Effect.sync(() => {
+                        journal.push(outcome);
+                        if (material)
+                          journal.push(material.path, material.realPath, material.registeredPath);
+                      }),
+                  },
+                }
+              : {}),
+          },
+        );
+        const physical = yield* fs.realPath(created.worktree.path);
+        assert.equal(
+          path.dirname(physical),
+          path.join(disk, ...missing, worktreeProjectFolder(cwd, path)),
+        );
+        const registration = yield* git(cwd, ["worktree", "list", "--porcelain", "-z"]);
+        assert.include(registration.split("\0"), `worktree ${physical}`);
+        assert.equal(created.worktree.path, physical);
+        assert.deepEqual(claimed, [physical]);
+        if (mode === "observed")
+          assert.deepEqual(journal, [physical, "settled_success", physical, physical, physical]);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "refuses unverified roots and redirected generated folders before creating a branch",
+    () =>
+      Effect.gen(function* () {
+        const { fs, path, root, driver, git, repository } = yield* fixture();
+        const cwd = yield* repository(path.join(root, "project"));
+        const disk = path.join(root, "disk");
+        const outside = path.join(root, "outside");
+        const dangling = path.join(root, "dangling");
+        const drive = path.join(root, "drive");
+        yield* fs.makeDirectory(disk);
+        yield* fs.makeDirectory(outside);
+        NodeFS.symlinkSync(path.parse(root).root, drive, "junction");
+        NodeFS.symlinkSync(path.join(root, "absent"), dangling, "junction");
+        NodeFS.symlinkSync(outside, path.join(disk, worktreeProjectFolder(cwd, path)), "junction");
+
+        // Even a regression here must never ask Git to write to an actual filesystem root.
+        const refused = yield* allocateManagedWorktree(cwd, drive, "project", "branch", path).pipe(
+          Effect.flip,
+        );
+        assert.equal(refused.operation, "GitVcsDriver.createWorktree.destination");
+        const slot = path.join(disk, "project");
+        yield* fs.makeDirectory(slot);
+        NodeFS.symlinkSync(path.join(root, "absent"), path.join(slot, "branch"), "junction");
+        yield* allocateManagedWorktree(cwd, disk, "project", "branch", path).pipe(Effect.flip);
+
+        for (const worktreesDirectory of [
+          disk,
+          path.join(dangling, "missing"),
+          path.join(cwd, "README.md"),
+        ]) {
+          const error = yield* driver
+            .createWorktree(
+              { cwd, path: null, refName: "main", newRefName: "unsafe" },
+              { worktreesDirectory },
+            )
+            .pipe(Effect.flip);
+          assert.equal(error.operation, "GitVcsDriver.createWorktree.destination");
+        }
+        assert.equal(yield* git(cwd, ["branch", "--list", "unsafe"]), "");
+        assert.deepEqual(yield* fs.readDirectory(outside), []);
+        assert.isFalse(yield* fs.exists(path.join(root, "absent")));
+
+        const alias = path.join(root, "explicit");
+        NodeFS.symlinkSync(outside, alias, "junction");
+        const requested = path.join(alias, "reserved");
+        const created = yield* driver.createWorktree(
+          { cwd, path: requested, refName: "main", newRefName: "reserved" },
+          { worktreesDirectory: dangling },
+        );
+        assert.equal(created.worktree.path, requested);
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("rejects a root replaced at the same path during the observed add intent", () =>
+    Effect.gen(function* () {
+      const { fs, path, root, driver, git, repository } = yield* fixture();
+      const cwd = yield* repository(path.join(root, "project"));
+      const disk = path.join(root, "disk");
+      yield* fs.makeDirectory(disk);
+      const error = yield* driver
+        .createWorktree(
+          { cwd, path: null, refName: "main", newRefName: "swapped" },
+          {
+            worktreesDirectory: disk,
+            legacyPreparation: {
+              beforeEffect: () =>
+                Effect.sync(() => {
+                  NodeFS.renameSync(disk, path.join(root, "retained"));
+                  NodeFS.mkdirSync(disk);
+                }),
+              afterEffect: () => Effect.die("Git must not have run"),
+            },
+          },
+        )
+        .pipe(Effect.flip);
+      assert.equal(error.operation, "GitVcsDriver.createWorktree.preparationJournal");
+      assert.deepEqual(yield* fs.readDirectory(disk), []);
+      assert.equal(yield* git(cwd, ["branch", "--list", "swapped"]), "");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect.each(["ordinary", "failed-hook", "sparse", "observed"] as const)(
+    "retains an uncertain %s checkout without handing it to caller cleanup",
+    (mode) =>
+      Effect.gen(function* () {
+        const { fs, path, root, driver, git, repository } = yield* fixture();
+        const cwd = yield* repository(path.join(root, "project"));
+        const disk = path.join(root, "disk");
+        const alias = path.join(root, "alias");
+        yield* fs.makeDirectory(disk);
+        NodeFS.symlinkSync(disk, alias, "junction");
+        if (mode === "sparse") {
+          yield* fs.writeFileString(
+            path.join(cwd, "t3.json"),
+            '{"worktreeSparsePatternsPath":"patterns"}',
+          );
+          yield* fs.writeFileString(path.join(cwd, "patterns"), "/*\n");
+          yield* git(cwd, ["add", "."]);
+          yield* git(cwd, ["commit", "-qm", "sparse fixture"]);
+        }
+        const hook = path.join(cwd, ".git", "hooks", "post-checkout");
+        yield* fs.writeFileString(
+          hook,
+          `#!/usr/bin/env node
+require("node:fs").renameSync(${JSON.stringify(alias)}, ${JSON.stringify(path.join(root, "old-alias"))});
+process.exitCode = ${mode === "failed-hook" ? 1 : 0};
+`,
+        );
+        yield* fs.chmod(hook, 0o755);
+        const outcomes: string[] = [];
+        const error = yield* driver
+          .createWorktree(
+            { cwd, path: null, refName: "main", newRefName: "retained" },
+            {
+              worktreesDirectory: alias,
+              progress: { onWorktreeClaimed: () => Effect.die("Unexpected claim") },
+              ...(mode === "observed"
+                ? {
+                    legacyPreparation: {
+                      beforeEffect: () => Effect.void,
+                      afterEffect: (_step, outcome, claim) =>
+                        Effect.sync(() => {
+                          outcomes.push(outcome);
+                          assert.isDefined(claim);
+                        }),
+                    },
+                  }
+                : {}),
+            },
+          )
+          .pipe(Effect.flip);
+        const [checkout] = (yield* driver.listWorktreePaths(cwd)).filter((value) => value !== cwd);
+        assert.isDefined(checkout);
+        assert.equal(yield* git(checkout, ["branch", "--show-current"]), "retained");
+        if (mode === "observed") {
+          assert.deepEqual(outcomes, ["failed_or_unknown"]);
+        } else {
+          if (mode === "failed-hook") {
+            assert.equal(error.operation, "GitVcsDriver.createWorktree");
+          } else {
+            assert.equal(error.operation, "GitVcsDriver.createWorktree.registration");
+            assert.include(error.detail, checkout);
+          }
+          assert.match(yield* git(cwd, ["worktree", "list", "--porcelain"]), /locked t3-create-/);
+        }
+      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect("gives same-named projects separate folders and keeps earlier checkouts managed", () =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.realPath(
-        yield* fs.makeTempDirectoryScoped({ prefix: "jones-worktree-folders-" }),
-      );
-      const configLayer = ServerConfig.layerTest(root, path.join(root, "state"));
-      const config = yield* ServerConfig.ServerConfig.pipe(Effect.provide(configLayer));
-      const driver = yield* GitVcsDriver.GitVcsDriver.pipe(
-        Effect.provide(
-          GitVcsDriver.layer.pipe(
-            Layer.provide(configLayer),
-            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-          ),
-        ),
-      );
-      const classify = yield* makeClassifyManagedWorktreePath.pipe(
-        Effect.provideService(ServerConfig.ServerConfig, config),
-        Effect.provide(ServerSettings.layerTest()),
-      );
-      const git = (cwd: string, args: ReadonlyArray<string>) =>
-        driver
-          .execute({ operation: "worktreeFolders.test", cwd, args })
-          .pipe(Effect.map((result) => result.stdout.trim()));
-      const repository = Effect.fn("worktreeFolders.test.repository")(function* (cwd: string) {
-        yield* fs.makeDirectory(cwd, { recursive: true });
-        yield* git(cwd, ["init", "-q", "-b", "main"]);
-        yield* git(cwd, ["config", "user.name", "Synthetic Fixture"]);
-        yield* git(cwd, ["config", "user.email", "fixture@example.invalid"]);
-        yield* git(cwd, ["config", "commit.gpgsign", "false"]);
-        yield* fs.writeFileString(path.join(cwd, "README.md"), "synthetic\n");
-        yield* git(cwd, ["add", "."]);
-        yield* git(cwd, ["commit", "-qm", "synthetic base"]);
-        return cwd;
-      });
+      const { path, root, config, driver, classify, git, repository } = yield* fixture();
       const a = yield* repository(path.join(root, "a", "app"));
       const b = yield* repository(path.join(root, "b", "app"));
 
