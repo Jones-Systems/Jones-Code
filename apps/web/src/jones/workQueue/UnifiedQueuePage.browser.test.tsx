@@ -30,6 +30,9 @@ import {
   personalWorkstreamsController,
 } from "../../state/workstreamsPersonal";
 
+// These fixtures supply their own sources. Local discovery would retry on the prompt clock.
+vi.mock(import("~/localEnvironment"), () => ({ isLocalEnvironmentDisabled: () => true }));
+
 const fixture = vi.hoisted(() => ({
   environments: [
     {
@@ -170,6 +173,9 @@ describe("Prompts environment composition", () => {
   let originals: typeof fixture.environments;
 
   async function setupFixture1() {
+    const { classList } = document.body;
+    const alreadyDisabled = classList.contains("no-transitions");
+    classList.add("no-transitions");
     const stack = new AsyncDisposableStack();
     renderDisposables = stack;
     stack.defer(async () => {
@@ -177,6 +183,7 @@ describe("Prompts environment composition", () => {
       container.remove();
       fixture.environments = originals;
       vi.unstubAllGlobals();
+      if (!alreadyDisabled) classList.remove("no-transitions");
     });
     try {
       originals = structuredClone(fixture.environments);
@@ -382,6 +389,17 @@ describe("Prompts environment composition", () => {
     await scope("Alpha");
   }
 
+  async function selectUnassignedThread() {
+    await renderSent();
+    const filter = root.getByRole("button", { name: "Unassigned", exact: true });
+    const row = root.getByRole("button", { name: /unassigned-thread/ });
+    for (const target of [filter, row]) {
+      await expect.element(target).toBeVisible();
+      await expect.element(target).toBeEnabled();
+      await act(() => (target.element() as HTMLButtonElement).click());
+    }
+  }
+
   it("filters on live receipt membership and confirms assignment in the selected detail", async () => {
     await using _fixture = await setupFixture1();
     using workstreams = sentAssignmentFixture();
@@ -430,9 +448,7 @@ describe("Prompts environment composition", () => {
     async (clock) => {
       await using _fixture = await setupFixture1();
       using workstreams = sentAssignmentFixture();
-      await renderSent();
-      await root.getByRole("button", { name: "Unassigned", exact: true }).click();
-      await root.getByRole("button", { name: /unassigned-thread/ }).click();
+      await selectUnassignedThread();
       await root.getByRole("button", { name: "Assign Workstream" }).click();
       const option = page.getByRole("menuitem", { name: "Local Workstream" });
       await expect.element(option).toBeVisible();
@@ -454,9 +470,7 @@ describe("Prompts environment composition", () => {
     const bounds = { requestedAtMs: now, receivedAtMs: now };
     recordServerClock(alpha, { ...bounds, serverTimeMs: now });
     try {
-      await renderSent();
-      await root.getByRole("button", { name: "Unassigned", exact: true }).click();
-      await root.getByRole("button", { name: /unassigned-thread/ }).click();
+      await selectUnassignedThread();
       await root.getByRole("button", { name: "Assign Workstream" }).click();
       const option = page.getByRole("menuitem", { name: "Local Workstream" });
       await expect.element(option).toBeVisible();
@@ -471,9 +485,7 @@ describe("Prompts environment composition", () => {
   it("keeps a concurrent manual winner without replaying the assignment", async () => {
     await using _fixture = await setupFixture1();
     using workstreams = sentAssignmentFixture(true);
-    await renderSent();
-    await root.getByRole("button", { name: "Unassigned", exact: true }).click();
-    await root.getByRole("button", { name: /unassigned-thread/ }).click();
+    await selectUnassignedThread();
     await root.getByRole("button", { name: "Assign Workstream" }).click();
     await page.getByRole("menuitem", { name: "Local Workstream" }).click();
     await expect
@@ -490,9 +502,7 @@ describe("Prompts environment composition", () => {
     using assign = vi.spyOn(personalWorkstreamsController, "assign").mockImplementationOnce(() => {
       throw new Error("Assignment could not start");
     });
-    await renderSent();
-    await root.getByRole("button", { name: "Unassigned", exact: true }).click();
-    await root.getByRole("button", { name: /unassigned-thread/ }).click();
+    await selectUnassignedThread();
     const trigger = root.getByRole("button", { name: "Assign Workstream" });
     await trigger.click();
     await page.getByRole("menuitem", { name: "Local Workstream" }).click();
@@ -1259,7 +1269,10 @@ describe("Prompts environment composition", () => {
     return [...container.querySelectorAll(`ul[aria-label^="${list}:"] li`)];
   }
   async function advance(ms: number) {
-    await act(() => vi.advanceTimersByTimeAsync(ms));
+    // Let each second's reads settle before the next tick without nesting browser timers.
+    for (let remaining = ms; remaining > 0; remaining -= 1_000) {
+      await act(() => vi.advanceTimersByTimeAsync(Math.min(1_000, remaining)));
+    }
   }
 
   it("withdraws text and original transcript when an unsuccessful poll spans retention", async () => {

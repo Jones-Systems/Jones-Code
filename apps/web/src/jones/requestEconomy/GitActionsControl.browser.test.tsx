@@ -223,8 +223,12 @@ function setup(): Disposable {
       if (state.draft && input.branch) state.draft = { ...state.draft, branch: input.branch };
     },
   });
+  const { classList } = document.body;
+  const alreadyDisabled = classList.contains("no-transitions");
+  classList.add("no-transitions");
   return {
     [Symbol.dispose]() {
+      if (!alreadyDisabled) classList.remove("no-transitions");
       useComposerDraftStore.setState({
         getDraftSession,
         getDraftThreadByRef,
@@ -235,13 +239,19 @@ function setup(): Disposable {
 }
 
 function renderControl() {
-  return renderUi(control());
+  return renderUi(control(), { router: false });
 }
 const commits = () => state.actions.length;
 
 async function openCommitDialog() {
-  await userEvent.click(button("Git action options"));
-  await userEvent.click(page.getByRole("menuitem", { name: "Commit" }));
+  const trigger = button("Git action options");
+  await expect.element(trigger).toBeVisible();
+  await expect.element(trigger).toBeEnabled();
+  await act(() => (trigger.element() as HTMLButtonElement).click());
+  const commit = page.getByRole("menuitem", { name: "Commit" });
+  await expect.element(commit).toBeVisible();
+  await expect.element(commit).toBeEnabled();
+  await act(() => (commit.element() as HTMLElement).click());
   await expect.element(page.getByRole("dialog", { name: "Commit changes" })).toBeVisible();
 }
 
@@ -257,7 +267,7 @@ describe("Git action targets across thread navigation", () => {
 
   it("runs a retained PR toast in the thread that produced it", async () => {
     using _state = setup();
-    await using screen = await renderUi(control("first", "/first"));
+    await using screen = await renderUi(control("first", "/first"), { router: false });
     await userEvent.click(quickAction());
     await vi.waitFor(() => expect(state.toasts.some((toast) => toast.actionProps)).toBe(true));
     const toast = state.toasts.find((toast) => toast.actionProps)!;
@@ -330,7 +340,9 @@ describe("Git actions while thread details load", () => {
     using _state = setup();
     state.scopes.add(AuthOrchestrationOperateScope);
     await using _screen = await renderControl();
-    await openCommitDialog();
+    await userEvent.click(button("Git action options"));
+    await userEvent.click(page.getByRole("menuitem", { name: "Commit" }));
+    await expect.element(page.getByRole("dialog", { name: "Commit changes" })).toBeVisible();
     revokeTaskGrantOnClick(button("Commit on new branch"));
 
     await userEvent.click(button("Commit on new branch"));

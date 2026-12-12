@@ -15,7 +15,7 @@ import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { act, fakeTimers, render } from "../../../test/render";
+import { act, fakeTimers, render, type Screen } from "../../../test/render";
 import { FastBolt } from "../../components/chat/EffortGlyph";
 import { DispatcherSidebarCard } from "./DispatcherSidebarCard";
 import type { DispatcherHost } from "./model";
@@ -114,6 +114,13 @@ const host = (
   ...extra,
 });
 
+async function openHosts(screen: Screen) {
+  const trigger = screen.getByRole("button", { name: "Dispatcher hosts" });
+  await expect.element(trigger).toBeVisible();
+  await expect.element(trigger).toBeEnabled();
+  await act(() => (trigger.element() as HTMLButtonElement).click());
+}
+
 function useFixture() {
   const previous = localStorage.getItem(key);
   localStorage.removeItem(key);
@@ -123,8 +130,12 @@ function useFixture() {
   open.mockReset();
   vi.mocked(retryDispatcherSlot).mockReset();
   vi.mocked(readObservedDispatcherSlot).mockReset().mockReturnValue(undefined);
+  const { classList } = document.body;
+  const alreadyDisabled = classList.contains("no-transitions");
+  classList.add("no-transitions");
   return {
     [Symbol.dispose]() {
+      if (!alreadyDisabled) classList.remove("no-transitions");
       if (previous === null) localStorage.removeItem(key);
       else localStorage.setItem(key, previous);
     },
@@ -252,7 +263,7 @@ it("recovers a failure directly and replays the same request on the original hos
   rotate.mockRejectedValueOnce(new Error("lost connection"));
   await using screen = await render(card());
   await expect.element(screen.getByText(/Mac mini \(2\) · Sol/)).toBeVisible();
-  await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
+  await openHosts(screen);
   await userEvent.click(page.getByRole("button", { name: /MacBook Pro Needs reset/ }));
   await userEvent.click(screen.getByRole("button", { name: "Start new dispatcher thread" }));
   await expect.element(screen.getByText(/rotation.*unconfirmed/i)).toBeVisible();
@@ -277,7 +288,7 @@ it("keeps another host rotatable while an offline host holds an unconfirmed rota
   });
   rotate.mockRejectedValueOnce(new Error("lost connection"));
   await using screen = await render(card());
-  await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
+  await openHosts(screen);
   await userEvent.click(page.getByRole("button", { name: /MacBook Pro Needs reset/ }));
   await userEvent.click(screen.getByRole("button", { name: "Start new dispatcher thread" }));
   await expect.element(screen.getByText(/rotation on MacBook Pro.*unconfirmed/i)).toBeVisible();
@@ -486,7 +497,7 @@ it("catches up a partitioned host at the same revision and increments only on a 
     { environmentId: laptop, input: winning },
     expect.anything(),
   );
-  await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
+  await openHosts(screen);
   await userEvent.click(page.getByRole("button", { name: "Move MacBook Pro up" }));
   await expect.poll(() => [...peers.values()].map(({ revision }) => revision)).toEqual([8, 8]);
   expect(JSON.parse(localStorage.getItem(key)!)).toMatchObject({
@@ -557,7 +568,7 @@ it("keeps a priority edit made before any host answered over an older remote rev
     isReady: true,
   });
   await using screen = await render(card());
-  await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
+  await openHosts(screen);
   await userEvent.click(page.getByRole("button", { name: "Move Mac mini (2) up" }));
   answer.resolve();
   await expect.poll(() => peers.get(laptop)?.revision).toBe(6);
@@ -572,7 +583,7 @@ it("migrates a legacy order, explains an unregistered host, and links to connect
   using _fixture = useFixture();
   localStorage.setItem(key, JSON.stringify([laptop, mini]));
   await using screen = await render(card());
-  await userEvent.click(screen.getByRole("button", { name: "Dispatcher hosts" }));
+  await openHosts(screen);
   await expect.element(page.getByText("Not connected on this device")).toBeVisible();
   await expect
     .element(page.getByRole("link", { name: "Connect", exact: true }))

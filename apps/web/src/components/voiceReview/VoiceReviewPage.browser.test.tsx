@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { EnvironmentId, type VoiceReviewDraft } from "@t3tools/contracts";
+import { PENDING_READ_INTERVAL_MS } from "@t3tools/client-runtime/jones/prompt-sync";
 import { voiceReviewRecentFixture } from "@t3tools/client-runtime/voice-review/fixtures";
 import type { PersonalEnvironmentState } from "@t3tools/client-runtime/jones/workstreams/personal";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -14,6 +15,9 @@ import {
 import { RoutingDiagnostics } from "./RoutingDiagnostics";
 import { ReviewTimeContext, ReviewTimeStore } from "../../jones/workQueue/reviewTime";
 import type { VoiceReviewTransport } from "./voiceReviewActions";
+
+// These fixtures supply their own sources. Local discovery would retry on the prompt clock.
+vi.mock(import("~/localEnvironment"), () => ({ isLocalEnvironmentDisabled: () => true }));
 
 const voice = vi.hoisted(() => ({
   list: vi.fn(),
@@ -114,6 +118,13 @@ function setupVoiceFixture(): Disposable {
       voice.environments = [];
     },
   };
+}
+
+async function advancePendingClock(ms: number) {
+  // Settle each pending read before the next poll without nesting a long chain of browser timers.
+  for (let remaining = ms; remaining > 0; remaining -= PENDING_READ_INTERVAL_MS) {
+    await act(() => vi.advanceTimersByTimeAsync(Math.min(PENDING_READ_INTERVAL_MS, remaining)));
+  }
 }
 
 function input(textarea: HTMLTextAreaElement, text: string) {
@@ -814,7 +825,7 @@ describe("Pending inline composition", () => {
         .mockRejectedValueOnce(new Error("timeout"))
         .mockResolvedValue({ drafts: [editing] });
       for (const delay of [3_000, 30_000]) {
-        await act(() => vi.advanceTimersByTimeAsync(delay));
+        await advancePendingClock(delay);
         expect(text().readOnly).toBe(true);
         expect(text().value).toBe("");
         expect(remove.element().getAttribute("aria-disabled")).toBe("true");
@@ -883,7 +894,7 @@ describe("Pending inline composition", () => {
     expect(row()?.textContent).toContain(RELEASED_WAITING_LABEL);
     expect(screen.container.textContent).not.toContain(secret);
     expect(counts).toHaveBeenLastCalledWith({ count: 1, qualifier: "" });
-    await act(() => vi.advanceTimersByTimeAsync(RELEASED_WAIT_MS - 3_000));
+    await advancePendingClock(RELEASED_WAIT_MS - 3_000);
     expect(row()?.textContent).toContain(RELEASED_WAITING_LABEL);
     await act(() => (document.activeElement as HTMLElement | null)?.blur());
     await act(() => vi.advanceTimersByTimeAsync(4_000));
@@ -924,7 +935,7 @@ describe("Pending inline composition", () => {
         .querySelector<HTMLButtonElement>('button[aria-label="Send now to Review fixture"]')!
         .click(),
     );
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    await advancePendingClock(30_000);
     expect(row()?.textContent).toContain(RELEASED_WAITING_LABEL);
     expect(row()?.textContent).not.toContain(secret);
     const names = [...row()!.querySelectorAll("[aria-label]")].map((element) =>

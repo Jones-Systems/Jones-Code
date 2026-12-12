@@ -254,25 +254,27 @@ const inbox = (entries: SettlementEntry[], acknowledged: string[] = []) =>
   JSON.stringify({ version: 1, entries, acknowledged });
 let storage: MemoryStorage;
 let events: EventTarget;
-let root: Screen;
-let container: HTMLDivElement;
-let mounted: boolean;
+let root: Screen | undefined;
 let registry: AtomRegistry.AtomRegistry;
 
 async function render() {
-  await act(async () => {
-    await root.rerender(
-      <StrictMode>
-        <RegistryContext.Provider value={registry}>
-          <ToastProvider>
-            <SettlementNotificationCoordinator />
-          </ToastProvider>
-        </RegistryContext.Provider>
-      </StrictMode>,
-    );
-  });
-  mounted = true;
+  root = await renderTest(
+    <StrictMode>
+      <RegistryContext.Provider value={registry}>
+        <ToastProvider>
+          <SettlementNotificationCoordinator />
+        </ToastProvider>
+      </RegistryContext.Provider>
+    </StrictMode>,
+  );
 }
+
+async function unmount() {
+  const screen = root;
+  root = undefined;
+  await screen?.[Symbol.asyncDispose]();
+}
+
 async function publish(entries: SettlementEntry[], acknowledged: string[] = []) {
   const otherTab = createLocalStorageSettlementStore(() => storage, events as unknown as Window);
   await act(async () => {
@@ -296,21 +298,17 @@ const toastTitles = (text: string) =>
   );
 
 async function setupTest(): Promise<AsyncDisposable> {
-  let initialized = false;
-  let ownedContainer: HTMLDivElement | undefined;
+  const { classList } = document.body;
+  const alreadyDisabled = classList.contains("no-transitions");
+  classList.add("no-transitions");
   async function cleanup() {
-    const screen = initialized ? root : undefined;
     try {
-      if (mounted) await act(async () => screen?.unmount());
-      registry.dispose();
+      await unmount();
     } finally {
-      try {
-        await screen?.[Symbol.asyncDispose]();
-      } finally {
-        ownedContainer?.remove();
-        vi.restoreAllMocks();
-        vi.unstubAllGlobals();
-      }
+      registry.dispose();
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+      if (!alreadyDisabled) classList.remove("no-transitions");
     }
   }
   try {
@@ -333,12 +331,6 @@ async function setupTest(): Promise<AsyncDisposable> {
     const store = createLocalStorageSettlementStore(() => storage, events as unknown as Window);
     await store.saveInbox(inbox([entry("a")]));
     state.controller = createSettlementNotificationController({ store });
-    ownedContainer = container = document.createElement("div");
-    document.body.append(container);
-    root = await renderTest(null, { container });
-    initialized = true;
-    mounted = false;
-
     return { [Symbol.asyncDispose]: cleanup };
   } catch (error) {
     await cleanup();
@@ -513,10 +505,8 @@ describe("persistent settlement notification", () => {
     await act(async () => {
       await state.controller!.flush();
     });
-    await act(async () => root.unmount());
-    mounted = false;
+    await unmount();
     state.controller = createSettlementNotificationController({ store });
-    root = await renderTest(null, { container });
     await render();
     await act(async () => {
       await state.controller!.flush();
@@ -953,10 +943,8 @@ describe("persistent settlement notification", () => {
     const saved = JSON.parse((await other.loadInbox())!);
     expect(saved.acknowledged).toContain(entry("a").id);
     expect(saved.acknowledged).not.toContain(entry("b").id);
-    await act(async () => root.unmount());
-    mounted = false;
+    await unmount();
     state.controller = createSettlementNotificationController({ store: other });
-    root = await renderTest(null, { container });
     await render();
     await expect.poll(() => document.body.textContent).toContain("Thread b");
     expect(document.body.textContent).not.toContain("Thread a");
@@ -1072,9 +1060,7 @@ describe("persistent settlement notification", () => {
   it("mirrors another tab's acknowledgement and restores undismissed entries after remount", async () => {
     await using _fixture = await setupTest();
     await render();
-    await act(async () => root.unmount());
-    mounted = false;
-    root = await renderTest(null, { container });
+    await unmount();
     await render();
     expect(button("Thread a")).toBeTruthy();
     await publish([], [entry("a").id]);
@@ -1125,10 +1111,8 @@ describe("persistent settlement notification", () => {
     });
     expect(notices()).toHaveLength(1);
     expect(document.body.textContent).toContain("Deliver the separate project slice");
-    await act(async () => root.unmount());
-    mounted = false;
+    await unmount();
     state.controller = createSettlementNotificationController({ store });
-    root = await renderTest(null, { container });
     await render();
     await expect.poll(() => notices().length).toBe(1);
     expect(button("agent")).toBeTruthy();

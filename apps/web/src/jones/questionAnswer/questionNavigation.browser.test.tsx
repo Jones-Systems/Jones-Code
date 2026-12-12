@@ -138,10 +138,10 @@ async function openThreads(threadA: FakeThread, threadB: FakeThread) {
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
-  await page.viewport(1400, 900);
+  if (innerWidth !== 1400 || innerHeight !== 900) await page.viewport(1400, 900);
   const router = getRouter(createMemoryHistory({ initialEntries: [path(threadA.id)] }));
   await router.load();
-  stack.use(await render(<AppRoot router={router} />, { router: false }));
+  stack.use(await render(<AppRoot router={router} />, { router: false, locale: false }));
   await refreshFakeShell();
   const resources = stack.move();
   return { router, [Symbol.asyncDispose]: () => resources.disposeAsync() };
