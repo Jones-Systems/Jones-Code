@@ -6,7 +6,7 @@ import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { jonesCandidateHandle, type JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";
 import { withQualifiedRuntimeLock } from "../../cloud/qualifiedRuntime.ts";
-import { preparationLifecycle } from "./lifecycle.ts";
+import { preparationLifecycle, readTerminalRelease } from "./lifecycle.ts";
 import { PREPARATION_LOCK, preparationJobLock } from "./protocol.ts";
 import { sweepPreparationLeftovers } from "./sweep.ts";
 import {
@@ -217,6 +217,7 @@ async function setup(base: string, installedSource: string) {
   const apply = (proof: string) => recoverNativeEffects(input, "apply", proof, dependencies);
   return {
     base,
+    jobDir,
     input,
     dependencies,
     candidate,
@@ -227,6 +228,13 @@ async function setup(base: string, installedSource: string) {
     payload,
     cache,
     handle,
+    sweep: () =>
+      sweepPreparationLeftovers({
+        baseDir: base,
+        cacheRoot: cache,
+        keepJob: NodeCrypto.randomUUID(),
+        mountInventory: async () => [],
+      }),
     passes: () => passes,
     write,
   };
@@ -373,39 +381,96 @@ it("keeps recovered job scratch if the native journal or its proof changes", asy
   fixture(async (f) => {
     const inspected = await f.inspect();
     await f.apply(String(inspected.proofSha256));
-    const job = NodePath.join(f.base, "runtime", "jones-preparation", "jobs", jobId);
-    const sweep = () =>
-      sweepPreparationLeftovers({
-        baseDir: f.base,
-        cacheRoot: f.cache,
-        keepJob: NodeCrypto.randomUUID(),
-        mountInventory: async () => [],
-      });
     for (const path of [f.effects, inspected.proofPath]) {
       const original = await NodeFSP.readFile(path);
       const changed = { ...JSON.parse(original.toString()), device: "/dev/disk901" };
       await f.write(path, changed);
-      expect((await sweep()).retainedJobIds).toContain(jobId);
-      expect((await NodeFSP.lstat(job)).isDirectory()).toBe(true);
+      expect((await f.sweep()).retainedJobIds).toContain(jobId);
+      expect((await NodeFSP.lstat(f.jobDir)).isDirectory()).toBe(true);
       await NodeFSP.writeFile(path, original);
     }
-    expect((await sweep()).removedJobIds).toContain(jobId);
+    expect((await f.sweep()).removedJobIds).toContain(jobId);
     expect(await NodeFSP.readFile(inspected.proofPath, "utf8")).toContain(
       String(inspected.proofSha256),
     );
   }));
 
+async function interruptRecovery(
+  f: Awaited<ReturnType<typeof setup>>,
+  phase: "proof-durable" | "release-prepared" | "release-durable",
+) {
+  const { proofSha256, proofPath } = await f.inspect();
+  const proof = String(proofSha256);
+  f.dependencies.checkpoint = async (at) => {
+    if (at === phase) throw new Error("simulated crash");
+  };
+  await expect(f.apply(proof)).rejects.toThrow("simulated crash");
+  delete f.dependencies.checkpoint;
+  return { proof, proofPath };
+}
+
+function absentWorker() {
+  return vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+    if (Math.abs(pid) !== worker.pid || signal !== 0) throw new Error("Unexpected process probe");
+    throw Object.assign(new Error("Synthetic worker exited"), { code: "ESRCH" });
+  });
+}
+
+it.each([
+  ["proof-durable", "transfer"],
+  ["proof-durable", "clean"],
+  ["release-prepared", "transfer"],
+  ["release-prepared", "clean"],
+] as const)(
+  "keeps interrupted recovery at %s held through a sweep with a restored %s journal",
+  async (cut, phase) =>
+    fixture(async (f) => {
+      using _gone = absentWorker();
+      const { proof, proofPath } = await interruptRecovery(f, cut);
+      await f.write(f.effects, { schema: 1, jobId, pid: worker.pid, phase });
+      const files = [
+        NodePath.join(f.jobDir, "request.json"),
+        NodePath.join(f.jobDir, "result.json"),
+        f.lifecycle,
+        f.effects,
+        proofPath,
+        ...(cut === "release-prepared" ? [`${f.lifecycle}.recovery-${proof}.partial`] : []),
+      ];
+      const snapshot = () => Promise.all(files.map((file) => NodeFSP.readFile(file)));
+      const before = await snapshot();
+      const supervisor = makePreparationSupervisor({
+        baseDir: f.base,
+        cacheRoot: f.cache,
+        command: { file: "unused", args: [] },
+      });
+      expect(await f.sweep()).toMatchObject({
+        removed: 0,
+        failed: 0,
+        removedJobIds: [],
+        retainedJobIds: [jobId],
+      });
+      expect(await supervisor.unreleasedJobs!()).toEqual([jobId]);
+      expect(await readTerminalRelease(f.base, jobId)).toBe(false);
+      const passes = f.passes();
+      await expect(f.apply(proof)).rejects.toThrow("unproved");
+      expect(f.passes()).toBe(passes);
+      expect(await snapshot()).toEqual(before);
+    }),
+);
+
 it.each(["proof-durable", "release-prepared", "release-durable"] as const)(
   "retries a crash at %s with the same exact proof",
   async (phase) =>
     fixture(async (f) => {
-      const proof = String((await f.inspect()).proofSha256);
-      f.dependencies.checkpoint = async (at) => {
-        if (at === phase) throw new Error("simulated crash");
-      };
-      await expect(f.apply(proof)).rejects.toThrow("simulated crash");
-      delete f.dependencies.checkpoint;
+      using _gone = absentWorker();
+      const { proof } = await interruptRecovery(f, phase);
+      if (phase !== "release-durable") {
+        expect((await f.sweep()).retainedJobIds).toContain(jobId);
+        expect(await preparationLifecycle(f.base, jobId).release()).toBe("cleanup-unconfirmed");
+      }
       expect((await f.apply(proof)).state).toBe("released");
+      expect(await readTerminalRelease(f.base, jobId)).toBe(true);
+      expect((await f.sweep()).removedJobIds).toContain(jobId);
     }),
 );
 

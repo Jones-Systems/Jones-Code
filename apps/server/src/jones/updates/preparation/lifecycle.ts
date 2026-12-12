@@ -9,6 +9,7 @@ import {
   type PreparationJob,
 } from "./protocol.ts";
 import {
+  checkPreparationHistory,
   readReleaseEvidence,
   readReleasedLedger,
   releasedLedgerContains,
@@ -121,6 +122,12 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
   const directory = NodePath.join(baseDir, "runtime", "jones-preparation", "lifecycle");
   const launchFile = NodePath.join(directory, `${jobId}.json`);
   const effectFile = NodePath.join(directory, `${jobId}.effects.json`);
+  const recoveryFile = NodePath.join(
+    baseDir,
+    "runtime",
+    "jones-preparation-recovery",
+    `${jobId}.json`,
+  );
   const save = async (file: string, value: Launch | Effects) => {
     await makePrivateDirectory(directory, { recursive: true });
     await writeDurableJson(file, value, LIMIT);
@@ -197,6 +204,7 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
     ): Promise<PreparationRelease> =>
       ordered(async () => {
         try {
+          await checkPreparationHistory(baseDir);
           if (await missing(launchFile))
             return (await readTerminalRelease(baseDir, jobId)) ? "released" : "unknown";
           const raw = (await readBoundedJson(launchFile, LIMIT)) as Launch;
@@ -209,11 +217,12 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
           )
             return "unknown";
           if (raw.state === "not-started") {
-            // Only the job-lock owner can use a reservation as proof. A worker identity
-            // or even an incomplete effect record conflicts with the pre-spawn state.
+            // Only the job-lock owner can use a reservation as proof. Even incomplete
+            // worker or recovery evidence conflicts with the pre-spawn state.
             return Object.keys(raw).length === 4 &&
               raw.worker === undefined &&
-              (await missing(effectFile))
+              (await missing(effectFile)) &&
+              (await missing(recoveryFile))
               ? "not-started"
               : "unknown";
           }
@@ -250,6 +259,9 @@ export function preparationLifecycle(baseDir: string, jobId: string) {
                 Object.keys(boundEffects).length !== 4))
           )
             return "cleanup-unconfirmed";
+          // Recovery writes its proof before replacing the launch under this same job lock.
+          // Only recovery may finish that transition, even if an older safe journal resurfaces.
+          if (!(await missing(recoveryFile))) return "unknown";
           // The worker may have exited after publishing its effects but before syncing the rename.
           await syncDirectory(directory);
           // Only the parent/job-lock owner calls release after the entire captured group is absent.

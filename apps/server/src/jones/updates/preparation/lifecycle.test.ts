@@ -150,3 +150,25 @@ it("holds a never-started record contradicted by worker effect evidence", async 
     await NodeFSP.rename(`${effects}.partial`, effects);
     expect(await lifecycle.release(() => true)).toBe("unknown");
   }));
+
+it("requires an unambiguous absence of recovery proof before ordinary release", async () =>
+  fixture(async (base) => {
+    const lifecycle = preparationLifecycle(base, jobId);
+    const launch = await lifecycle.reserve("stage");
+    const recovery = NodePath.join(base, "runtime", "jones-preparation-recovery");
+    const proof = NodePath.join(recovery, `${jobId}.json`);
+    await NodeFSP.mkdir(recovery, { mode: 0o700 });
+    await NodeFSP.writeFile(proof, "{", { mode: 0o600 });
+    expect(await lifecycle.release(() => true)).toBe("unknown");
+    await NodeFSP.unlink(proof);
+    await launch.started(worker);
+    await lifecycle.effects(worker.pid, "clean");
+    await NodeFSP.symlink("missing-proof", proof);
+    expect(await lifecycle.release(() => true)).toBe("unknown");
+    await NodeFSP.rename(recovery, recovery + "-original");
+    await NodeFSP.symlink("missing-directory", recovery);
+    expect(await lifecycle.release(() => true)).toBe("unknown");
+    await NodeFSP.unlink(recovery);
+    expect(await lifecycle.release(() => true)).toBe("released");
+    expect(await readTerminalRelease(base, jobId)).toBe(true);
+  }));
