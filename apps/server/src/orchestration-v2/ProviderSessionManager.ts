@@ -3789,15 +3789,19 @@ export const layerWithOptions = (
           ),
         );
 
-      const validateProviderEvent = Effect.fn("ProviderSessionManager.validateProviderEvent")(
-        (runtime: ProviderAdapterV2SessionRuntime, event: ProviderAdapter.ProviderAdapterV2Event) =>
-          Effect.gen(function* () {
-            const current = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
-            if (!drainingRuntimes.has(runtime) && current?.runtime !== runtime) return false;
-            yield* ProviderEventOrigin.revalidateProviderEventOrigin(event, runtime);
-            const latest = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
-            return drainingRuntimes.has(runtime) || latest?.runtime === runtime;
-          }).pipe(Effect.catchCause(() => Effect.succeed(false))),
+      // The pump and each subscriber filter every event. Origin failures already carry a span.
+      const validateProviderEvent = Effect.fnUntraced(
+        function* (
+          runtime: ProviderAdapterV2SessionRuntime,
+          event: ProviderAdapter.ProviderAdapterV2Event,
+        ) {
+          const current = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
+          if (!drainingRuntimes.has(runtime) && current?.runtime !== runtime) return false;
+          yield* ProviderEventOrigin.revalidateProviderEventOrigin(event, runtime);
+          const latest = (yield* Ref.get(sessions)).get(sessionKey(runtime.providerSessionId));
+          return drainingRuntimes.has(runtime) || latest?.runtime === runtime;
+        },
+        Effect.catchCause(() => Effect.succeed(false)),
       );
 
       const makeEventSubscription = Effect.fn("ProviderSessionManager.makeEventSubscription")(

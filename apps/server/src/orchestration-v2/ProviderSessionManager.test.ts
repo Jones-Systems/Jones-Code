@@ -47,6 +47,7 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as Tracer from "effect/Tracer";
 import * as ProviderAuthFlow from "@t3tools/provider-core/server/providerAuthFlow";
 import type * as AcpSchema from "effect-acp/compat";
 import { TestClock } from "effect/testing";
@@ -9827,6 +9828,19 @@ it.effect.each(["enqueue-to-pump", "publication-to-take"] as const)(
       const paused = yield* Deferred.make<void>();
       const resume = yield* Deferred.make<void>();
       const markerAtPump = yield* Deferred.make<void>();
+      const validationSpans: Tracer.Span[] = [];
+      const tracer = Tracer.make({
+        span(options) {
+          const span = new Tracer.NativeSpan(options);
+          if (
+            span.name === "ProviderSessionManager.validateProviderEvent" ||
+            span.name === "ProviderEventOrigin.revalidateProviderEventOrigin"
+          ) {
+            validationSpans.push(span);
+          }
+          return span;
+        },
+      });
       let pausedFirst = false;
       yield* Effect.gen(function* () {
         const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -9931,6 +9945,20 @@ it.effect.each(["enqueue-to-pump", "publication-to-take"] as const)(
               }),
           }),
         ),
+        Effect.withTracer(tracer),
+        Effect.withTracerEnabled(true),
+      );
+      assert.deepStrictEqual(
+        validationSpans.map((span) => span.name),
+        ["ProviderEventOrigin.revalidateProviderEventOrigin"],
+      );
+      const status = validationSpans[0]!.status;
+      if (status._tag !== "Ended" || !Exit.isFailure(status.exit)) {
+        assert.fail("Expected a failed span for the retired producer");
+      }
+      assert.instanceOf(
+        Cause.squash(status.exit.cause),
+        ProviderEventOrigin.ProviderEventOriginStaleError,
       );
     }),
 );
