@@ -812,6 +812,45 @@ it.effect("an owner approval cannot dispatch a changed project, model, or queue 
   }).pipe(Effect.provide(fixture(() => Effect.succeed(hold)))),
 );
 
+it.effect.each(["disconnect", "handler defect"] as const)(
+  "a send interrupted by a %s leaves a closed, unreplayed claim without a restart",
+  (reason) =>
+    Effect.gen(function* () {
+      const intake = yield* Intake.RemoteAdmissionIntake;
+      yield* enable(intake);
+      const started = yield* Deferred.make<void>();
+      const crash = yield* Deferred.make<void>();
+      let calls = 0;
+      intake.register(
+        "t3_thread_send",
+        () =>
+          Effect.gen(function* () {
+            calls++;
+            yield* Deferred.succeed(started, undefined);
+            yield* Deferred.await(crash);
+            return yield* Effect.die("synthetic dispatch defect");
+          }),
+        target,
+      );
+      const params = { threadId: "destination", clientRequestId: "lost", message: "Synthetic" };
+      const send = intake.invoke("t3_thread_send", params, invocation);
+      const caller = yield* send.pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      const claim = (yield* intake.snapshot()).pending[0]!;
+      expect(intake.isLiveClaim(claim.id)).toBe(true);
+      if (reason === "disconnect") yield* Fiber.interrupt(caller);
+      else yield* Deferred.succeed(crash, undefined);
+      expect(Exit.isFailure(yield* Fiber.await(caller))).toBe(true);
+      expect(intake.isLiveClaim(claim.id)).toBe(false);
+      expect(yield* admissionState(claim.id)).toMatchObject({
+        status: "dispatched",
+        results: [{ ok: false, value: { code: "orchestration_error" } }],
+      });
+      expect((yield* send.pipe(Effect.asVoid, Effect.flip)).code).toBe("orchestration_error");
+      expect(calls).toBe(1);
+    }).pipe(Effect.provide(fixture(() => Effect.succeed(pass)))),
+);
+
 it.effect("a handler interrupted after claiming is never blindly dispatched again", () =>
   Effect.gen(function* () {
     const intake = yield* Intake.RemoteAdmissionIntake;
