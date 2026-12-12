@@ -8,10 +8,12 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -215,11 +217,24 @@ describe("checked owner production acquisition composition", () => {
     () =>
       fixture((input) =>
         Effect.gen(function* () {
-          const owner = yield* Ownership.acquireServerOwnership(input.statePath);
           const lockPath = NodePath.join(input.stateDir, "server-owner.sqlite");
+          const lockLost = yield* Deferred.make<void>();
+          const logger = Logger.make(({ logLevel, message }) => {
+            if (
+              logLevel === "Error" &&
+              String(message).includes(`${lockPath} was deleted or replaced`)
+            ) {
+              Deferred.doneUnsafe(lockLost, Exit.void);
+            }
+          });
+          const owner = yield* Ownership.acquireServerOwnership(input.statePath).pipe(
+            Effect.withLogger(logger),
+          );
           NodeFS.renameSync(lockPath, `${lockPath}.retained`);
           NodeFS.writeFileSync(lockPath, "");
           yield* TestClock.adjust("5 seconds");
+          // The clock starts the async stat. The monitor logs lock loss after revoking ownership.
+          yield* Deferred.await(lockLost);
           NodeFS.renameSync(lockPath, `${lockPath}.replacement`);
           NodeFS.renameSync(`${lockPath}.retained`, lockPath);
           NodeAssert.throws(() => owner.lifetime.assertCurrent());
