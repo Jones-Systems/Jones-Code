@@ -2,7 +2,7 @@ import { T, useGT } from "gt-react";
 import { useClientSettings } from "../../hooks/useSettings";
 import "../../jones/sidebarAppearance/sidebarAppearance.workstreams.css";
 import { pickSnoozePreset, resolveSnoozePresets, type SnoozePreset } from "../Sidebar.snooze";
-import { requestCustomSnooze } from "../CustomSnoozeDialog";
+import { requestCustomSnooze } from "../customSnoozeDialogStore";
 import {
   useEffect,
   useEffectEvent,

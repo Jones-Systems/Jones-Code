@@ -517,6 +517,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
     "ClaudeTextGeneration",
     <S extends Schema.Top>(request: TextGenerationOperations.Request<S>) =>
       Effect.scoped(runClaudeJson(request)),
-    { remoteRequestEvaluation: "tool-less" },
+    // Jones: tool-less remote request evaluation; upstream: the runner enforces the schema.
+    { remoteRequestEvaluation: "tool-less", enforcesOutputSchema: true },
   );
 });

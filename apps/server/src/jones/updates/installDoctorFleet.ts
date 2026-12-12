@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Reads the private plan journal, the linked-environment table and volume capacity, read-only.
+// oxlint-disable effecttsgo/node-builtin-import -- Reads the private plan journal, the linked-environment table and volume capacity, read-only.
 // `t3 jones install doctor --fleet`: a read-only preflight of the Laptop and every follower it
 // would act on. Followers are probed only through their public descriptor and the existing
 // authenticated fleet status read; nothing here writes to a host or bypasses its auth.
@@ -975,6 +975,7 @@ export function followerTargets(
   return [...targets.values()];
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class FleetCredentialsError extends Error {}
 
 /**
@@ -1141,6 +1142,7 @@ export interface FixtureContext {
   readonly usernames: ReadonlyArray<string>;
 }
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class FixtureLeakError extends Error {}
 
 /** Free text from hosts can carry thread or message text, paths or credentials; it is dropped. */

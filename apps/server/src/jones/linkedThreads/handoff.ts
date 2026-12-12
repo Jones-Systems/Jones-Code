@@ -115,6 +115,7 @@ const make = Effect.gen(function* () {
       const shell = yield* caller.threads.getThreadShell(destination.threadId).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new OrchestratorMcpFailure({
               code: "thread_not_found",
               message: "The receiving thread was not found.",

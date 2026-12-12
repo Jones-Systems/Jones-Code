@@ -260,9 +260,11 @@ export function makeLaunchEvidenceReader(
       });
       // Sequential reads retain the caller's SQL transaction; do not parallelize its connection.
       const hashed = yield* readPath(ids.hashed).pipe(
+        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
         Effect.mapError(() => new RecoveryUnavailable({})),
       );
       const legacy = yield* readPath(ids.legacy).pipe(
+        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
         Effect.mapError(() => new RecoveryUnavailable({})),
       );
       const live = options?.claimClosed ? false : liveClaim(record.id);
@@ -284,6 +286,7 @@ export function makeLaunchEvidenceReader(
         legacy,
       } satisfies LaunchEvidenceInput;
     },
+    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
     Effect.mapError(() => new RecoveryUnavailable({})),
   );
 }
@@ -373,6 +376,7 @@ export function makeKeyedLaunchResultReader(
         legacy,
       }).result;
     },
+    // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
     Effect.mapError(() => new RecoveryUnavailable({})),
   );
 }

@@ -23,14 +23,18 @@ import type {
   McpInvocationScope,
   McpThreadInvocationScope,
 } from "../../mcp/McpInvocationContext.ts";
-import { liveThreadShell, idleThreadProjection } from "../../mcp/McpToolAccess.testkit.ts";
+import {
+  idleThreadProjection,
+  liveThreadShell,
+  liveThreadsLayer,
+} from "../../mcp/McpToolAccess.testkit.ts";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
+import { layerWorkspace } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import * as Forwarding from "../../peer/PeerForwarding.ts";
 import * as Links from "../../peer/PeerLinks.ts";
 import * as Peers from "../../peer/PeerMcpClient.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
-import * as ProjectService from "../../project/ProjectService.ts";
 import { forwardedRequestId } from "../mcp/callerKeyNamespace.ts";
 import { makeRemoteSendReceiptStore } from "../orchestration/RemoteSendReceiptStore.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
@@ -153,19 +157,32 @@ const fixture = Effect.gen(function* () {
       assert.isTrue(Object.is(invocation.success, OrchestratorMcpThreadSendReceiptLookupResult));
       return (yield* decodeReply(peer.reply).pipe(Effect.mapError(() => failure))) as never;
     });
+  const unexpected = () => Effect.die("Receipt lookup must not resolve or mutate a link");
   const layer = Forwarding.layer.pipe(
+    Layer.updateService(Threads.ThreadManagementService, (threads) => ({
+      ...threads,
+      getThreadShell: () => Effect.succeed(peer.caller),
+      getThreadRecords: () => Effect.succeed(idleThreadProjection(peer.caller)),
+    })),
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(Threads.ThreadManagementService)({
-          getThreadShell: () => Effect.succeed(peer.caller),
-          getThreadRecords: () => Effect.succeed(idleThreadProjection(peer.caller)),
-        }),
-        Layer.mock(Links.PeerLinks)({
+        liveThreadsLayer,
+        layerWorkspace,
+        Layer.succeed(Links.PeerLinks, {
           enabled: Effect.succeed(true),
           currentGeneration: () => peer.generation,
+          list: Effect.succeed([]),
+          names: Effect.succeed([]),
+          link: unexpected,
+          linkUnlessLinked: unexpected,
+          describe: unexpected,
+          get: unexpected,
+          unlink: unexpected,
+          resolve: unexpected,
+          recordOutcome: unexpected,
+          recordExpiry: unexpected,
         }),
-        Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
-        Layer.mock(Peers.PeerMcpClient)({ call }),
+        Layer.succeed(Peers.PeerMcpClient, { call }),
         Layer.succeed(SqlClient.SqlClient, sql),
         NodeCrypto.layer,
       ),

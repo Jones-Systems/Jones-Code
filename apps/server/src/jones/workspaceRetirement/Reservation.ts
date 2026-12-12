@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- C4 common-store protocol is shared with V3, independent of Jones' database.
+// oxlint-disable effecttsgo/node-builtin-import -- C4 common-store protocol is shared with V3, independent of Jones' database.
 import * as NodeProcess from "node:process";
 import * as NodeOS from "node:os";
 import * as NodeFSP from "node:fs/promises";

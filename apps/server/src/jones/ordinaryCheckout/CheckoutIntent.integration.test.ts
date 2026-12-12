@@ -137,6 +137,7 @@ const files = Layer.effect(
           Effect.provideService(SqlClient.SqlClient, sql),
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
               new Workspace.NativeWorkspaceError({
                 code: "unavailable",
                 message: "Synthetic observation unavailable",

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off preferSchemaOverJson:off - Exercises generated host JavaScript with deterministic ps observations and an isolated in-memory filesystem.
+// oxlint-disable effecttsgo/node-builtin-import -- Exercises generated host JavaScript with deterministic ps observations and an isolated in-memory filesystem.
 import { describe, expect, it } from "vite-plus/test";
 import * as NodePath from "node:path";
 import * as NodeVM from "node:vm";

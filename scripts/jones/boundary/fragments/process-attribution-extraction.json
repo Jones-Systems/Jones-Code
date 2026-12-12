@@ -73,6 +73,10 @@
     {
       "from": "apps/server/src/server.ts",
       "to": "apps/server/src/jones/resourceTelemetry/ProcessAttribution.ts"
+    },
+    {
+      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "to": "apps/server/src/jones/resourceTelemetry/ProcessAttribution.ts"
     }
   ]
 }

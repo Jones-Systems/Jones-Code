@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Verify release of the exact fixture listener, never scan ports.
 import * as NodeNet from "node:net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";

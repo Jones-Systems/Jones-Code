@@ -1,5 +1,5 @@
 // The detached launcher must load this recovery boundary using Node built-ins only.
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import {
   makePrivateDirectory,
   makePrivateTempDirectory,
@@ -134,7 +134,7 @@ function sampleCopyConcurrency(cap: number) {
   const selected = new Promise<number>((resolve) => {
     try {
       const before = NodeOS.cpus();
-      // @effect-diagnostics-next-line globalTimers:off - The detached launcher must use Node built-ins and cannot load Effect.
+      // oxlint-disable-next-line effecttsgo/global-timers -- The detached launcher must use Node built-ins and cannot load Effect.
       timer = setTimeout(() => {
         try {
           const after = NodeOS.cpus();
@@ -685,7 +685,7 @@ export async function retainQualifiedAdvancedStateThroughCleanup(
     schema: 1,
     updateId,
     reason: "unproven-writer",
-    // @effect-diagnostics-next-line globalDate:off - The detached launcher cannot load Effect.
+    // oxlint-disable-next-line effecttsgo/global-date -- The detached launcher cannot load Effect.
     recordedAt: new Date().toISOString(),
   };
   await writeJournal(path, record);

@@ -235,6 +235,10 @@
     {
       "from": "apps/server/src/peer/PeerForwarding.test.ts",
       "to": "apps/server/src/jones/remoteDelegation/RemoteDelegation.testkit.ts"
+    },
+    {
+      "from": "apps/server/src/mcp/toolkits/thread/handlers.test.ts",
+      "to": "apps/server/src/jones/remoteAdmissionIntegration/QuestionAnswerCommand.ts"
     }
   ]
 }

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic native acquisition and inode replacement fixtures retain the original SQLite handle.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic native acquisition and inode replacement fixtures retain the original SQLite handle.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";

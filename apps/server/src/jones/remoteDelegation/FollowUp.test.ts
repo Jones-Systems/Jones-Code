@@ -24,6 +24,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { OrchestratorToolkit } from "../../mcp/toolkits/orchestrator/tools.ts";
+import { layerWorkspace } from "../../orchestration-v2/ProviderTurnStartService.testkit.ts";
 import * as Threads from "../../orchestration-v2/ThreadManagementService.ts";
 import { OrchestratorProjectionError } from "../../orchestration-v2/Orchestrator.ts";
 import * as Links from "../../peer/PeerLinks.ts";
@@ -589,21 +590,24 @@ const forwardingFixture = Effect.gen(function* () {
     }),
     Layer.succeed(Links.PeerLinks, f.linkService),
     Layer.succeed(FollowUp.FollowUpCommandOwner, f.commandOwner),
-    Layer.mock(Peers.PeerMcpClient)({ call }),
-    Layer.mock(ProjectService.ProjectService)({
-      // Context enrichment runs after the wait check and before follow-up preparation.
-      getById: () =>
-        Effect.sync(() => {
-          if (finishDuringContext) f.setChildFinished(true);
-          return Option.none();
-        }),
-    }),
+    Layer.succeed(Peers.PeerMcpClient, { call }),
+    layerWorkspace,
     DependencyChanges.layer,
     NodeCrypto.layer,
   );
-  const forwarding = yield* Forwarding.PeerForwarding.pipe(
-    Effect.provide(Forwarding.layer.pipe(Layer.provide(ports))),
+  const forwardingLayer = Forwarding.layer.pipe(
+    Layer.updateService(ProjectService.ProjectService, (projects) => ({
+      ...projects,
+      // Context enrichment runs after the wait check and before follow-up preparation.
+      getById: (id, options) =>
+        Effect.suspend(() => {
+          if (finishDuringContext) f.setChildFinished(true);
+          return projects.getById(id, options);
+        }),
+    })),
+    Layer.provide(ports),
   );
+  const forwarding = yield* Forwarding.PeerForwarding.pipe(Effect.provide(forwardingLayer));
   const other = ThreadId.make("other");
   const send = (
     caller: typeof f.input.scope,

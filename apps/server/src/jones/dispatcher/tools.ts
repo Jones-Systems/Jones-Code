@@ -50,7 +50,7 @@ const dispatcherGetHandler = McpToolAccess.reads(() =>
 );
 
 const dispatcherRotateHandler = McpToolAccess.writesEnvironment(
-  (input: typeof DispatcherRotateInput.Type) =>
+  (input: DispatcherRotateInput) =>
     DispatcherSlotService.pipe(
       Effect.flatMap((service) => service.rotate(input)),
       Effect.mapError(

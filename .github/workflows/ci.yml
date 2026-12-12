@@ -303,8 +303,12 @@ jobs:
       - name: Check generated Expo GraphQL operations
         run: vp run --filter t3 generate --check
 
+      # Format, lint and type errors in one pass, with the Effect rules. Only the
+      # Effect build of Oxlint knows the `effecttsgo` plugin the lint config names,
+      # so this runs through `effect-tsgo`. The Typecheck job runs marketing's
+      # `astro check` and the verified Effect TSRS typecheck.
       - name: Check
-        run: vp check
+        run: vp exec effect-tsgo vp check
 
       - name: Capture formatting repair patch
         if: failure()

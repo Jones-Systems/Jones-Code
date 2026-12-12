@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Fail-closed native consumer preflight and exact producer binding.
+// oxlint-disable effecttsgo/node-builtin-import -- Fail-closed native consumer preflight and exact producer binding.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { afterEach, beforeAll, expect, it } from "vite-plus/test";

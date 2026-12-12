@@ -23,8 +23,10 @@ one tool, sorted by name:
 
 ## Provenance
 
-Generated on 2026-12-12 using the write mode of `ToolCatalog.golden.test.ts`
-from `7b53b43384` plus the linked SEND receipt change.
+Generated on 2026-12-12 by the write mode of `ToolCatalog.golden.test.ts`
+from the merge of `3a5e6e2ed8` into `96dc0c81de`. The catalog adds
+`t3_thread_send_receipt` for ordinary linked sends and preserves every
+registration from `3a5e6e2ed8`, including the `t3_thread_launch` input schema.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

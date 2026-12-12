@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert } from "@effect/vitest";
 import {
   CheckpointScopeId,
@@ -58,6 +59,11 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderControlTerminalDrain } from "@t3tools/provider-core/server/jones/providerControlOutcome";
 import * as ProviderEventOrigin from "@t3tools/provider-core/server/jones/ProviderEventOrigin";
+
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
 
 const isProviderEventPublishError = Schema.is(ProviderEventIngestor.ProviderEventPublishError);
 const isProviderEventNormalizeError = Schema.is(ProviderEventIngestor.ProviderEventNormalizeError);
@@ -261,7 +267,7 @@ export const historyScenario = ({
     }),
     stores,
     sinkLayer,
-    IdAllocator.layer,
+    layerIdAllocatorWithRandom,
     ThreadCommandExecutor.layer,
     Layer.mock(GitVcsDriver.GitVcsDriver)({
       resolveBranchName: () => Effect.die("Unexpected Git access"),

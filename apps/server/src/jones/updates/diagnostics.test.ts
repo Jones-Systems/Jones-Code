@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - Tests write synthetic native journals under one owned fixture directory.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Tests write synthetic native journals under one owned fixture directory.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

@@ -153,11 +153,11 @@ export const interruptedRetirement = Effect.fn("WorkspaceRetirement.interruptedR
 
 /** Whether an interrupted intent receipt holds this absent checkout; unreadable storage reads as no. */
 export const holdsAbsentCheckout = (worktree: string) =>
-  Receipts.pipe(
-    Effect.provide(layer),
-    Effect.flatMap((store) =>
-      interruptedCheckoutAbsent(worktree).pipe(Effect.provideService(Receipts, store)),
-    ),
+  Effect.provideServiceEffect(
+    interruptedCheckoutAbsent(worktree),
+    Receipts,
+    Receipts.pipe(Effect.provide(layer)),
+  ).pipe(
     Effect.map((stale) => stale !== null),
     Effect.orElseSucceed(() => false),
   );

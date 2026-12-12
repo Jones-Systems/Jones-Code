@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Pure identity hashing pins the same ID on both environments.
+// oxlint-disable effecttsgo/node-builtin-import -- Pure identity hashing pins the same ID on both environments.
 import * as NodeCrypto from "node:crypto";
 import type { LinkedThreadKind, ThreadEndpointRef } from "@t3tools/contracts/jones/linkedThreads";
 

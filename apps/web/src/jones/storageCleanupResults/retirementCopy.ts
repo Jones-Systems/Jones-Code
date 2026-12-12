@@ -152,7 +152,9 @@ type RetirementSelection = {
 /** The sentence the Retire confirmation shows. Falls back to the original text without a preserve plan. */
 export function retireConfirmation(input: RetirementSelection) {
   const copy = proposalCopy(input.recoverability);
-  const covered = `${input.coveredPaths.length ? input.coveredPaths.join("\n") : "No local content selected."}`;
+  const covered = input.coveredPaths.length
+    ? input.coveredPaths.join("\n")
+    : "No local content selected.";
   if (copy?.kind === "preserve")
     return `Retire ${input.path}?
 ${copy.lines.join("\n")}

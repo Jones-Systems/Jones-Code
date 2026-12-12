@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic protocol files are removed by their creating fixture.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic protocol files are removed by their creating fixture.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";

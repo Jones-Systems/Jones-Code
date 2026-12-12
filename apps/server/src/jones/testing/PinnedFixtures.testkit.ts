@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Pinned fixture digests are SHA-256.
+// oxlint-disable effecttsgo/node-builtin-import -- Pinned fixture digests are SHA-256.
 import * as NodeCrypto from "node:crypto";
 
 /**

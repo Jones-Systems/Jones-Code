@@ -1,5 +1,6 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 // These synthetic recovery fixtures check native file identities and durability operations.
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import { assert, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as NodeChildProcess from "node:child_process";

@@ -294,6 +294,7 @@ it.effect("observes only completed Git fetches for the requested remote and cove
     }).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provideService(HostProcess.Environment, {
+        // oxlint-disable-next-line effecttsgo/process-env-in-effect -- legacy Jones code reads the host environment directly
         PATH: process.env.PATH,
         HOME: scratch,
         GIT_CONFIG_NOSYSTEM: "1",

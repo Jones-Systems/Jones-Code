@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The dev runner's environment policy is synchronous and resolves real filesystem paths before any Effect runtime serves the child process.
+// oxlint-disable effecttsgo/node-builtin-import -- The dev runner's environment policy is synchronous and resolves real filesystem paths before any Effect runtime serves the child process.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

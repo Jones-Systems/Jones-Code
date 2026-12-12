@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as Orchestrator from "../../orchestration-v2/Orchestrator.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -49,6 +50,7 @@ const withPeer = (seen: Seen[], mode: "old" | "held" | "lost" | "answered" | "re
     Layer.provide(Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone })),
     Layer.provide(
       Layer.mock(Links.PeerLinks)({
+        disabled: undefined,
         enabled: Effect.succeed(true),
         get: () => Effect.succeedNone,
         currentGeneration: () => Effect.succeedSome("original-link"),

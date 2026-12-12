@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - constructs the synthetic fleet identity hash.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- constructs the synthetic fleet identity hash.
 import * as NodeCrypto from "node:crypto";
 
 import * as ClaudeSdk from "@anthropic-ai/claude-agent-sdk";

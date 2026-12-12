@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Check the server composition without starting a runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- Check the server composition without starting a runtime.
 import * as NodeFS from "node:fs";
 import { assert, describe, it } from "@effect/vitest";
 

@@ -20,6 +20,8 @@ import {
   fetchThreadRegistryWorkstreams,
   fetchVoiceReviewDiagnostics,
   correctThreadRegistryAssociation,
+  fetchVoiceReviewHoldSettings,
+  updateVoiceReviewHoldSettings,
 } from "./voice-review.ts";
 
 const target = new RelayConnectionTarget({
@@ -150,6 +152,87 @@ it.effect("distinguishes unsupported reviewed send from draft errors and invalid
     expect(
       yield* probe(Response.json({ ...options, can_send_without_workstream: 0 })).pipe(Effect.flip),
     ).toMatchObject({ _tag: "RemoteEnvironmentAuthInvalidJsonError" });
+  }),
+);
+
+it.effect("reads review time as unsupported on old servers and sends strict updates", () =>
+  Effect.gen(function* () {
+    const input = { prepared, signer: Option.none<ManagedRelayDpopSigner["Service"]>() };
+    const view = { source_id: "microphone", hold_seconds: 30, revision: 1 };
+    const probe = (response: Response) =>
+      fetchVoiceReviewHoldSettings(input).pipe(
+        Effect.provide(layerRemoteHttpClient(async () => response)),
+      );
+    expect(yield* probe(Response.json(view))).toEqual(view);
+    expect(yield* probe(Response.json(null))).toBeNull();
+    expect(yield* probe(new Response("Missing", { status: 404 }))).toBeNull();
+    expect(
+      yield* probe(
+        new Response("<!doctype html>", {
+          headers: {
+            "content-type": "text/html",
+            "cache-control": "no-store",
+            "x-content-type-options": "nosniff",
+          },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      yield* probe(Response.json({ _tag: "VoiceReviewNotConfiguredError" }, { status: 503 })).pipe(
+        Effect.flip,
+      ),
+    ).toMatchObject({ _tag: "VoiceReviewNotConfiguredError" });
+
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const saved = yield* updateVoiceReviewHoldSettings({
+      ...input,
+      payload: { hold_seconds: 12, expected_revision: 1 },
+    }).pipe(
+      Effect.provide(
+        layerRemoteHttpClient(async (url, init) => {
+          calls.push({ url: String(url), init });
+          return Response.json({ ...view, hold_seconds: 12, revision: 2 });
+        }),
+      ),
+    );
+    expect(saved).toEqual({ ...view, hold_seconds: 12, revision: 2 });
+    expect(
+      calls.map(({ url, init }) => [
+        url,
+        init?.method,
+        JSON.parse(new TextDecoder().decode(init?.body as Uint8Array)),
+      ]),
+    ).toEqual([
+      [
+        "https://fixture.test/api/voice-review/settings",
+        "PUT",
+        { hold_seconds: 12, expected_revision: 1 },
+      ],
+    ]);
+    const conflict = yield* updateVoiceReviewHoldSettings({
+      ...input,
+      payload: { hold_seconds: 12, expected_revision: 1 },
+    }).pipe(
+      Effect.provide(
+        layerRemoteHttpClient(async () =>
+          Response.json({ _tag: "VoiceReviewConflictError" }, { status: 409 }),
+        ),
+      ),
+      Effect.flip,
+    );
+    expect(conflict).toMatchObject({ _tag: "VoiceReviewConflictError" });
+    const invalid = yield* updateVoiceReviewHoldSettings({
+      ...input,
+      payload: { hold_seconds: 45, expected_revision: 1 },
+    }).pipe(
+      Effect.provide(
+        layerRemoteHttpClient(async () => {
+          throw new Error("no request expected");
+        }),
+      ),
+      Effect.flip,
+    );
+    expect(invalid).toMatchObject({ _tag: "VoiceReviewNotDispatchedError" });
   }),
 );
 

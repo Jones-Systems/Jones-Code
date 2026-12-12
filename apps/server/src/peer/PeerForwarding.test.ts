@@ -744,78 +744,78 @@ it.effect("an agent here works on a linked environment's threads within its own 
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a policy lock stops existing links from reading threads or probing peers", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const seen = yield* Ref.make<Seen>(nothingSeen);
-      const linkSession = yield* Ref.make("");
-      const b = yield* serveBox(seen, linkSession);
-      const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
-      yield* linkTo(Context.get(linking, PeerLinks.PeerLinks), b);
-      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+it.effect(
+  "a policy turning links off stops existing ones from reading threads or probing peers",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const seen = yield* Ref.make<Seen>(nothingSeen);
+        const linkSession = yield* Ref.make("");
+        const b = yield* serveBox(seen, linkSession);
+        const linking = yield* Layer.build(layerLinkingEnvironment(laptop));
+        yield* linkTo(Context.get(linking, PeerLinks.PeerLinks), b);
+        yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
 
-      const readThread = Effect.gen(function* () {
-        const forwarding = yield* PeerForwarding.PeerForwarding;
-        return yield* forwarding.readThread(
-          {
-            environmentId: laptop.environmentId,
-            requestNamespace: "client:test",
-            thread: undefined,
-            client: { sessionId: "test", label: "Test", access: "full-access" },
-            capabilities: new Set(["orchestration"]),
-            issuedAt: 1,
-          },
-          box.environmentId,
-          { threadId: boxThread },
-        );
-      }).pipe(
-        Effect.provide(
-          PeerForwarding.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                Layer.mock(ThreadManagement.ThreadManagementService)({}),
-                // Jones forwarding looks projects up; a locked or unlinked read never reaches it.
-                Layer.mock(ProjectService.ProjectService)({}),
+        const readThread = Effect.gen(function* () {
+          const forwarding = yield* PeerForwarding.PeerForwarding;
+          return yield* forwarding.readThread(
+            {
+              environmentId: laptop.environmentId,
+              requestNamespace: "client:test",
+              thread: undefined,
+              client: { sessionId: "test", label: "Test", access: "full-access" },
+              capabilities: new Set(["orchestration"]),
+              issuedAt: 1,
+            },
+            box.environmentId,
+            { threadId: boxThread },
+          );
+        }).pipe(
+          Effect.provide(
+            PeerForwarding.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.mock(ThreadManagement.ThreadManagementService)({}),
+                  // Jones forwarding looks projects up; a locked or unlinked read never reaches it.
+                  Layer.mock(ProjectService.ProjectService)({}),
+                ),
               ),
             ),
           ),
-        ),
-      );
-      yield* Context.get(linking, ServerSettings.ServerSettingsService).updateSettings({
-        linkedEnvironmentsEnabled: false,
-      });
-      yield* readThread.pipe(Effect.provideContext(linking));
+        );
+        yield* readThread.pipe(Effect.provideContext(linking));
 
-      const policy = {
-        organization: "Example Corp",
-        lockedSettings: ["linkedEnvironmentsEnabled"],
-      };
-      const locked = yield* Layer.build(
-        layerLinkingEnvironment(
-          laptop,
-          Layer.succeed(
-            ServerSecretStore.ServerSecretStore,
-            Context.get(linking, ServerSecretStore.ServerSecretStore),
+        const policy = {
+          organization: "Example Corp",
+          lockedSettings: [],
+          limits: { linkedEnvironments: false },
+        };
+        const locked = yield* Layer.build(
+          layerLinkingEnvironment(
+            laptop,
+            Layer.succeed(
+              ServerSecretStore.ServerSecretStore,
+              Context.get(linking, ServerSecretStore.ServerSecretStore),
+            ),
+            Layer.succeed(SqlClient.SqlClient, Context.get(linking, SqlClient.SqlClient)),
+            ServerSettings.layerTest({}, policy),
           ),
-          Layer.succeed(SqlClient.SqlClient, Context.get(linking, SqlClient.SqlClient)),
-          ServerSettings.layerTest({ linkedEnvironmentsEnabled: false }, policy),
-        ),
-      );
-      yield* Ref.set(b.probes, 0);
-      yield* Ref.set(b.bearers, []);
-      const read = yield* readThread.pipe(Effect.provideContext(locked), Effect.result);
-      const links = yield* Context.get(locked, PeerLinks.PeerLinks).list;
-      const message = managedPolicyDeniedMessage(policy.organization, "linked environments");
-      expect.soft(read).toMatchObject({ _tag: "Failure", failure: { message } });
-      expect
-        .soft(links)
-        .toMatchObject([
-          { environmentId: box.environmentId, status: "unreachable", lastError: message },
-        ]);
-      expect.soft(yield* Ref.get(b.probes)).toBe(0);
-      expect(yield* Ref.get(b.bearers)).toHaveLength(0);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+        );
+        yield* Ref.set(b.probes, 0);
+        yield* Ref.set(b.bearers, []);
+        const read = yield* readThread.pipe(Effect.provideContext(locked), Effect.result);
+        const links = yield* Context.get(locked, PeerLinks.PeerLinks).list;
+        const message = managedPolicyDeniedMessage(policy.organization, "linked environments");
+        expect.soft(read).toMatchObject({ _tag: "Failure", failure: { message } });
+        expect
+          .soft(links)
+          .toMatchObject([
+            { environmentId: box.environmentId, status: "unreachable", lastError: message },
+          ]);
+        expect.soft(yield* Ref.get(b.probes)).toBe(0);
+        expect(yield* Ref.get(b.bearers)).toHaveLength(0);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("authenticates the origin of a forwarded wait for an accepted SEND", () =>
@@ -1344,6 +1344,7 @@ it.effect(
           Layer.provide(Sqlite.layerMemory),
           Layer.provide(
             Layer.mock(PeerLinks.PeerLinks)({
+              disabled: undefined,
               enabled: Effect.succeed(true),
               currentGeneration: () => Effect.succeedSome("original-link"),
             }),
@@ -1469,7 +1470,12 @@ it.effect("keeps an older peer's linked task wait independent of unrelated work"
     Effect.provide(
       PeerForwarding.layer.pipe(
         Layer.provide(NodeCrypto.layer),
-        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(false) })),
+        Layer.provide(
+          Layer.mock(PeerLinks.PeerLinks)({
+            disabled: "Linked environments is turned off by policy.",
+            enabled: Effect.succeed(false),
+          }),
+        ),
         Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
         Layer.provide(
           Layer.mock(ThreadManagement.ThreadManagementService)({

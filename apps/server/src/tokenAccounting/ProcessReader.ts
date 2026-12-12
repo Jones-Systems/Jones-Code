@@ -1,5 +1,5 @@
 // Native spawn captures only this adapter's child; the narrow runtime is injectable for synthetic checks.
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 import * as NodeChildProcess from "node:child_process";
 import * as NodeTimers from "node:timers";
 
@@ -104,7 +104,7 @@ const nativeRuntime: ProcessReaderRuntime = {
   },
   deadline: (milliseconds, callback) => {
     // This native callback deadline covers verification and shares the captured-child cleanup seam.
-    // @effect-diagnostics-next-line globalTimers:off
+    // oxlint-disable-next-line effecttsgo/global-timers -- deliberate host timer outside the Effect clock
     const timer = NodeTimers.setTimeout(callback, milliseconds);
     timer.unref();
     return () => {

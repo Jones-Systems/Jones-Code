@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Compare physical checkout and index identities with nanosecond timestamps.
+// oxlint-disable effecttsgo/node-builtin-import -- Compare physical checkout and index identities with nanosecond timestamps.
 import * as NodeFSP from "node:fs/promises";
 
 import type { RepoFreshnessBlocker } from "@t3tools/contracts/jones/repoFreshness";
@@ -63,11 +63,13 @@ const stamp = (value: Awaited<ReturnType<typeof stat>>) =>
 
 export const captureRepoFreshnessCheckout = Effect.fn("GitVcsDriver.captureRepoFreshnessCheckout")(
   function* (workspaceRoot: string, location: Location, path: Path.Path) {
+    // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
     return yield* Effect.tryPromise(async () => {
       const { cwd, gitDir, gitCommonDir } = location;
       if (!path.isAbsolute(workspaceRoot) || (await NodeFSP.realpath(workspaceRoot)) !== cwd)
         return null;
       const marker = path.join(cwd, ".git");
+      // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- legacy Jones code awaits a small fixed set of promises
       const [root, dotGit, admin, common] = await Promise.all(
         [cwd, marker, gitDir, gitCommonDir].map(stat),
       );
@@ -94,6 +96,7 @@ export const captureRepoFreshnessCheckout = Effect.fn("GitVcsDriver.captureRepoF
 );
 
 const indexState = (location: Location, path: Path.Path) =>
+  // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
   Effect.tryPromise(async () => {
     const { gitDir, gitCommonDir } = location;
     const busy = [
@@ -122,7 +125,9 @@ const indexState = (location: Location, path: Path.Path) =>
       path.join(gitCommonDir, "shallow"),
     ];
     const [markers, state] = await Promise.all([
+      // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- legacy Jones code awaits a small fixed set of promises
       Promise.all(busy.map(stat)),
+      // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- legacy Jones code awaits a small fixed set of promises
       Promise.all(files.map(stat)),
     ]);
     if (markers.some((value) => value !== null)) return { reason: "checkout-busy" } as const;
@@ -149,8 +154,10 @@ const safeReadConfig = [
 ];
 
 const hasCheckoutHooks = (directory: string, path: Path.Path) =>
+  // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- legacy Jones code keeps the default UnknownError mapping
   Effect.tryPromise(async () => {
     const hooks = ["reference-transaction", "post-index-change", "post-merge"];
+    // oxlint-disable-next-line effecttsgo/promise-all-in-effect -- legacy Jones code awaits a small fixed set of promises
     const entries = await Promise.all(hooks.map((hook) => stat(path.join(directory, hook))));
     return entries.some((entry) => entry !== null);
   }).pipe(Effect.orElseSucceed(() => true));

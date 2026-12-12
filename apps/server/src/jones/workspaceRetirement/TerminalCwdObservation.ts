@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Metadata-only observation of the exact owned PTY; deadline termination drains its worker.
+// oxlint-disable effecttsgo/node-builtin-import -- Metadata-only observation of the exact owned PTY; deadline termination drains its worker.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeWorkerThreads from "node:worker_threads";
 import * as NodePerfHooks from "node:perf_hooks";

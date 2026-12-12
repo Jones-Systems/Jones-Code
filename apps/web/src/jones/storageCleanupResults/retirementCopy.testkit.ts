@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Pure retirement copy cases also run without installed dependencies.
 import * as NodeAssert from "node:assert/strict";
 import type { WorkspaceRetirementOutcome } from "@t3tools/contracts";
 import {

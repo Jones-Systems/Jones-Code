@@ -57,6 +57,18 @@
     {
       "from": "apps/server/src/mcp/OrchestratorMcpService.ts",
       "to": "packages/shared/src/jones/threadAttention.ts"
+    },
+    {
+      "from": "apps/web/src/components/ChatView.tsx",
+      "to": "packages/shared/src/jones/threadAttention.ts"
+    },
+    {
+      "from": "apps/web/src/components/chat/ThreadSubagentsPanel.tsx",
+      "to": "packages/shared/src/jones/threadAttention.ts"
+    },
+    {
+      "from": "packages/client-runtime/src/state/steadyShells.ts",
+      "to": "packages/shared/src/jones/threadAttention.ts"
     }
   ]
 }
