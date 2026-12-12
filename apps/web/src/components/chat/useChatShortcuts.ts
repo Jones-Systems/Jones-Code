@@ -213,18 +213,26 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
   });
   const handleSideChatShortcut = useEffectEvent((event: KeyboardEvent, pane: HTMLElement) => {
     if (event.defaultPrevented || isCommandPaletteOpen()) return;
-    if (sideChatOwnerFor(event.target) !== pane) return;
+    const owner = sideChatOwnerFor(event.target);
+    const ownsPanel = owner?.closest("[data-jones-popout-slot]") === pane;
+    if (owner !== pane && !ownsPanel) return;
     const command = resolveChatShortcutCommand(event, input.keybindings, input.scriptKeybindings, {
       context: input.getShortcutContext(event.target),
     });
     if (!isSideChatCommandTarget(event.target)) return;
     let run: ChatShortcutHandler | undefined;
+    // A nested side chat keeps its own composer and delegates panel chords to this gutter.
     const popoutControl =
-      pane.hasAttribute("data-jones-popout-slot") &&
+      ownsPanel &&
       (command === "rightPanel.toggle" ||
         command === "rightPanel.close" ||
-        command === "terminal.toggle");
-    if (popoutControl && document.querySelector(OPEN_LAYER)) return;
+        (owner === pane && command === "terminal.toggle"));
+    if (!popoutControl && owner !== pane) return;
+    if (
+      popoutControl &&
+      (isRightPanelShortcutBlockedByContextMenu(command) || document.querySelector(OPEN_LAYER))
+    )
+      return;
     if (command && (SIDE_CHAT_OWN_COMMANDS.has(command) || popoutControl))
       run = input.commands[command];
     else if (

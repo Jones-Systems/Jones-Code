@@ -4775,7 +4775,7 @@ export default function ChatView(props: ChatViewProps) {
           </ThreadFindCanvas>
         </div>
 
-        {ownsPanels ? (
+        {!embedded || (popout && terminalUiState.terminalOpen) ? (
           <ChatTerminalDrawers
             activeThreadKey={activeThreadKey}
             activeTerminalOpen={Boolean(terminalUiState.terminalOpen)}

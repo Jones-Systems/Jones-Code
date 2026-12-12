@@ -3,7 +3,6 @@
   "feature": "jones-popout-threads",
   "jonesOwnedPaths": ["apps/web/src/jones/popoutThreads/"],
   "hookPaths": [
-    "apps/web/src/components/chat/ChatRightPanel.tsx",
     "apps/web/src/components/chat/ThreadDetailsCard.tsx",
     "apps/web/src/components/chat/useChatShortcuts.ts",
     "apps/web/src/lib/sideChatPane.ts"

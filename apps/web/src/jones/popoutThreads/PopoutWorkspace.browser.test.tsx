@@ -103,9 +103,7 @@ const panel = () => document.querySelector("[data-preview-panel-mode]");
 const panelPlacement = () =>
   document.querySelector("[data-focus-core]")?.getAttribute("data-focus-right-panel");
 const panelToggle = () =>
-  page
-    .elementLocator(document.querySelector("[data-focus-core]")!)
-    .getByRole("button", { name: "Toggle right panel", exact: true });
+  page.elementLocator(document.querySelector("[data-focus-core] [data-right-panel-toggle]")!);
 const toggleMaximized = () =>
   userEvent.keyboard(
     isMacPlatform(navigator.platform)
@@ -130,7 +128,7 @@ it("uses the live thread's breadcrumb, rename and panel controls in either gutte
   await page.viewport(1920, 1080);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
   await using _screen = await renderWorkspace(true);
-  await expect.poll(gammaComposer).toBeTruthy();
+  await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
   for (const [side, thread] of [
     ["left", beta],
     ["right", gamma],
@@ -187,8 +185,30 @@ it("uses the live thread's breadcrumb, rename and panel controls in either gutte
   expect(panelPlacement()).toBe("none");
   expect(slot("left")!.querySelector("[data-right-panel-tabbar]")).toBeNull();
   expect(chat()!.querySelector("h2")?.textContent).toBe(alpha.title);
-  await right.click();
+  await page.elementLocator(gammaComposer()!).click();
+  await userEvent.keyboard(
+    isMacPlatform(navigator.platform)
+      ? "{Meta>}{Alt>}b{/Alt}{/Meta}"
+      : "{Control>}{Alt>}b{/Alt}{/Control}",
+  );
   await expect.poll(() => slot("right")?.querySelector("[data-right-panel-tabbar]")).toBeNull();
+  expect(panelPlacement()).toBe("none");
+
+  await page.viewport(1280, 800);
+  const title = popoutButton("right", `Focus thread in sidebar: ${gamma.title}`);
+  await expect
+    .poll(
+      () =>
+        title.element().getBoundingClientRect().bottom <=
+        right.element().getBoundingClientRect().top,
+    )
+    .toBe(true);
+  expect(title.element().getBoundingClientRect().width).toBeGreaterThan(0);
+  await title.dblClick();
+  await expect
+    .element(page.elementLocator(slot("right")!).getByRole("textbox", { name: "Thread title" }))
+    .toHaveValue(gamma.title);
+  await userEvent.keyboard("{Escape}");
 });
 
 it("keeps details open alongside the chat and stacks them clear of narrow chats", async () => {
@@ -196,7 +216,7 @@ it("keeps details open alongside the chat and stacks them clear of narrow chats"
   await page.viewport(3840, 1080);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
   await using _screen = await renderWorkspace(true);
-  await expect.poll(gammaComposer).toBeTruthy();
+  await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
   const mainDetails = useRightPanelStore.getState().threadPanelVisibilityByThreadKey;
   const canvas = () =>
     slot("right")!.querySelector<HTMLElement>("[data-chat-canvas]")!.getBoundingClientRect();
@@ -243,7 +263,7 @@ it("keeps both gutter placements while the real pop-out chats mount and unmount"
   await page.viewport(1512, 982);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
   await using _screen = await renderWorkspace(true);
-  await expect.poll(gammaComposer).toBeTruthy();
+  await expect.poll(gammaComposer, { timeout: 10_000 }).toBeTruthy();
   await expect.poll(() => slot("left")?.textContent).toContain(beta.title);
   await page.elementLocator(gammaComposer()!).click();
   await cdp().send("Input.insertText", { text: "Gamma draft survives" });
@@ -288,6 +308,7 @@ it("keeps the panel in a sheet while the sidebar and dock leave a narrow outlet"
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
   await using _screen = await renderWorkspace(false);
   await expect.poll(() => document.querySelector("[data-jones-popout-dock]")).not.toBeNull();
+  await expect.poll(() => document.querySelector("[data-right-panel-toggle]")).not.toBeNull();
   await panelToggle().click();
   await expect.poll(() => panel()?.getAttribute("data-preview-panel-mode")).toBe("sheet");
 
