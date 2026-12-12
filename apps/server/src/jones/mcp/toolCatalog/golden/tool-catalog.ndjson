@@ -125,7 +125,7 @@
 {"enabledWhen":"always","inputSchemaSha256":"c98ed255a5d2710f2c20d310c666b34106113b5a124cea719208f5e9a30edefb","name":"t3_thread_handoff"}
 {"enabledWhen":"linkedCallersOnly","inputSchemaSha256":"c0348b142386c9eb98b0875d9e2069ffcde482edf55aedf23bd5f473a67616cc","name":"t3_thread_import"}
 {"enabledWhen":"always","inputSchemaSha256":"8ad9ec3e908cb460beb5e0c22eea93e900fbb8ccff0833476fd7d08d981455ef","name":"t3_thread_interrupt"}
-{"enabledWhen":"always","inputSchemaSha256":"0aad7268dd2c6b8f797067898040e272382fafa3e7cf6270ddcd4453e7ce78f8","name":"t3_thread_launch"}
+{"enabledWhen":"always","inputSchemaSha256":"4559c221d3cbaa29bf27886d34af570a3828f93bf3c3519122fb995767138813","name":"t3_thread_launch"}
 {"enabledWhen":"always","inputSchemaSha256":"f8bd84bacac400129ec8ffc6f1d3dbf290f4df524ea4ac79a8e8a1614e71865b","name":"t3_thread_launch_fence"}
 {"enabledWhen":"always","inputSchemaSha256":"f8bd84bacac400129ec8ffc6f1d3dbf290f4df524ea4ac79a8e8a1614e71865b","name":"t3_thread_launch_lookup"}
 {"enabledWhen":"always","inputSchemaSha256":"a30043d828c7afc43ee0245f79684443892c873afe8c0f55e74ffa7ed796efb5","name":"t3_thread_link"}
