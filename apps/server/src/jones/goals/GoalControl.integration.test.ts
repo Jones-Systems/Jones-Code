@@ -172,11 +172,13 @@ function fixtureLayer(status: "paused" | "blocked" = "paused") {
   let closed: Queue.Queue<void>;
   let captures: Queue.Queue<void>;
   let attempts: Queue.Queue<void>;
+  let observations: Queue.Queue<void>;
   const signals = Layer.effectDiscard(
     Effect.gen(function* () {
       closed = yield* Queue.unbounded<void>();
       captures = yield* Queue.unbounded<void>();
       attempts = yield* Queue.unbounded<void>();
+      observations = yield* Queue.unbounded<void>();
     }),
   );
   let runtime = {
@@ -226,7 +228,8 @@ function fixtureLayer(status: "paused" | "blocked" = "paused") {
     EventSink.EventSinkV2,
     Effect.gen(function* () {
       const sink = yield* EventSink.EventSinkV2;
-      // Observe resource lifetime only; all subscription, replay, and event values are real.
+      // Track reader lifetime and let tests pause subscription or event consumption.
+      // The real sink still supplies registration, replay, and every event.
       const stream = ((input: Parameters<typeof sink.stream>[0]) =>
         Stream.unwrap(
           Effect.sync(() => {
@@ -267,7 +270,9 @@ function fixtureLayer(status: "paused" | "blocked" = "paused") {
                     outcome: "unknown" as const,
                     reason: "dispatch_readback_unresolved",
                   })
-                : starts.observe(id, request),
+                : starts
+                    .observe(id, request)
+                    .pipe(Effect.tap(() => Queue.offer(observations, undefined))),
             ),
           ),
         start: (input) =>
@@ -302,6 +307,7 @@ function fixtureLayer(status: "paused" | "blocked" = "paused") {
     waitClosed: Effect.suspend(() => Queue.take(closed)),
     waitCapture: Effect.suspend(() => Queue.take(captures)),
     waitAttempt: Effect.suspend(() => Queue.take(attempts)),
+    waitObservation: Effect.suspend(() => Queue.take(observations)),
     readers: () => readers,
     afterRegistration: (effect: Effect.Effect<void>) => {
       afterRegistration = effect;
@@ -1103,7 +1109,7 @@ it.effect("a racing owner admission cannot bypass the real guard", () => {
   }).pipe(Effect.scoped, Effect.provide(fixture.layer));
 });
 
-it.effect("persisted server result wakes preserve the intent through their own run", () => {
+const resumeAfterResultWake = (kind: "background_task" | "command") => {
   const fixture = fixtureLayer();
   return Effect.gen(function* () {
     const f = yield* setup;
@@ -1138,7 +1144,7 @@ it.effect("persisted server result wakes preserve the intent through their own r
             createdBy: "agent",
             creationSource: "server",
             notification: {
-              source: { kind: "background_task" },
+              source: { kind },
               outcome: "completed",
               summary: "Result",
             },
@@ -1147,7 +1153,12 @@ it.effect("persisted server result wakes preserve the intent through their own r
       ],
     });
     yield* f.complete();
-    yield* fixture.waitCapture;
+    expect(
+      yield* Effect.raceFirst(
+        fixture.waitCapture.pipe(Effect.as("captured")),
+        fixture.waitClosed.pipe(Effect.as("closed")),
+      ),
+    ).toBe("captured");
     expect(fixture.starts()).toBe(0);
     const mark = yield* f.sink.latestSequence({ threadId });
     yield* f.sink.write({
@@ -1166,7 +1177,11 @@ it.effect("persisted server result wakes preserve the intent through their own r
     yield* fixture.waitClosed;
     expect(fixture.starts()).toBe(1);
   }).pipe(Effect.scoped, Effect.provide(fixture.layer));
-});
+};
+it.effect.each(["background_task", "command"] as const)(
+  "persisted server %s result wakes preserve the intent through their own run",
+  resumeAfterResultWake,
+);
 
 it.effect("duplicate requests and terminal updates produce one correlated start", () => {
   const fixture = fixtureLayer();
@@ -1221,40 +1236,68 @@ it.effect("application scope closure releases a still-armed subscription", () =>
   );
 });
 
-it.effect("caps only proved rejected admissions at three attempts", () => {
-  const fixture = fixtureLayer();
-  return Effect.gen(function* () {
-    const f = yield* setup;
-    yield* f.service.execute(scope, f.input);
-    // Persist a proved no-effect refusal at the admission boundary. The actual start
-    // service and guard read the real immutable command receipt on every attempt.
-    fixture.beforeStart((input) =>
-      f.sink
-        .commitRejectedCommand({
-          commandId: CommandId.make(`goal:${input.requestId}`),
-          threadId,
-          commandType: "message.dispatch",
-          rejectedAt: f.now,
-          error: "synthetic no-effect refusal",
-        })
-        .pipe(Effect.orDie, Effect.asVoid),
-    );
-    yield* f.complete();
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      yield* fixture.waitAttempt;
-      yield* f.receipt();
-      expect(fixture.starts()).toBe(attempt);
-      if (attempt < 3) yield* f.tick();
-    }
-    yield* fixture.waitClosed;
-    expect(yield* f.receipt()).toMatchObject({
-      outcome: "stale",
-      reason: "resume_discarded_dispatch_attempts_exhausted",
-    });
-    expect(fixture.readers()).toBe(0);
-    expect(fixture.starts()).toBe(3);
-  }).pipe(Effect.scoped, Effect.provide(fixture.layer));
-});
+it.effect.each([
+  { via: "direct", lostAt: 0 },
+  { via: "event", lostAt: 1 },
+  { via: "public read", lostAt: 1 },
+  { via: "public read", lostAt: 3 },
+])(
+  "caps proved rejections at three attempts via $via (lost attempt $lostAt)",
+  ({ via, lostAt }) => {
+    const fixture = fixtureLayer();
+    return Effect.gen(function* () {
+      const f = yield* setup;
+      yield* f.service.execute(scope, f.input);
+      // Persist a proved no-effect refusal at the admission boundary. The actual start
+      // service and guard read the real immutable command receipt on every attempt.
+      fixture.beforeStart((input) =>
+        f.sink
+          .commitRejectedCommand({
+            commandId: CommandId.make(`goal:${input.requestId}`),
+            threadId,
+            commandType: "message.dispatch",
+            rejectedAt: f.now,
+            error: "synthetic no-effect refusal",
+          })
+          .pipe(Effect.orDie, Effect.asVoid),
+      );
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        fixture.lose(attempt === lostAt);
+        if (attempt === 1) yield* f.complete();
+        else yield* f.tick();
+        yield* fixture.waitAttempt;
+        const receipt = yield* f.receipt();
+        if (attempt === lostAt) {
+          expect(receipt.outcome).toBe("unknown");
+          fixture.lose(false);
+          if (via === "public read") {
+            const mark = yield* f.sink.latestSequence({ threadId });
+            expect(yield* f.receipt({ action: "read" })).toMatchObject({ outcome: "observed" });
+            expect(yield* f.sink.latestSequence({ threadId })).toBe(mark);
+          } else {
+            yield* f.tick();
+            yield* fixture.waitObservation;
+          }
+        }
+        if (attempt < 3) {
+          expect(yield* f.receipt()).toMatchObject({
+            outcome: "busy",
+            reason: "resume_armed_session_local_until_idle",
+          });
+        }
+        expect(fixture.starts()).toBe(attempt);
+      }
+      expect(yield* f.receipt()).toMatchObject({
+        outcome: "stale",
+        reason: "resume_discarded_dispatch_attempts_exhausted",
+      });
+      yield* fixture.waitClosed;
+      expect(fixture.readers()).toBe(0);
+      expect(fixture.starts()).toBe(3);
+      expect(fixture.observations()).toBe(lostAt === 0 ? 0 : 1);
+    }).pipe(Effect.scoped, Effect.provide(fixture.layer));
+  },
+);
 
 it.effect("captured capability and mode ceilings remain enforced after the caller ends", () => {
   const fixture = fixtureLayer();

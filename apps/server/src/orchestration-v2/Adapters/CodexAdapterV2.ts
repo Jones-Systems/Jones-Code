@@ -1742,6 +1742,8 @@ interface QueuedCodexRootStop {
 }
 
 interface ActiveCodexTurnContext {
+  /** Keep a rejected native successor addressable for Stop, never for steering. */
+  readonly rejectedSuccessor?: true;
   sourceHandoffTerminal?: (completed: boolean) => void;
   promptPending?: boolean;
   /**
@@ -5161,6 +5163,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         const registerRootTurn = Effect.fn("CodexAdapterV2.registerRootTurn")(function* (input: {
           readonly turnInput: ProviderAdapter.ProviderAdapterV2TurnInput;
+          readonly continuationAllowed?: boolean;
           readonly hasPrompt?: boolean;
           readonly nativeTurnId: string;
           readonly startedAt: DateTime.Utc;
@@ -5186,6 +5189,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             nativeTurnId: input.nativeTurnId,
           });
           const context: ActiveCodexTurnContext = {
+            ...(input.continuationAllowed === false ? { rejectedSuccessor: true } : {}),
             ...(input.waitForNativeStart ? { nativeStartReady: yield* Deferred.make<void>() } : {}),
             ...(input.hasPrompt ? { promptPending: true } : {}),
             input: input.turnInput,
@@ -8278,6 +8282,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   capacityByTurn.set(payload.turn.id, successor);
                   yield* registerRootTurn({
                     turnInput: successor.input,
+                    continuationAllowed,
                     nativeTurnId: payload.turn.id,
                     startedAt: codexTimestamp(payload.turn.startedAt),
                   });
@@ -8328,7 +8333,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               !hasGoalStop(payload.threadId)
             ) {
               const continuity = yield* bindContinuity(goalHold.context.input, producer);
-              goalHolds.delete(payload.threadId);
+              // Steers read the hold outside the terminalization permit. Keep it visible
+              // until the successor is registered and the run points to its new turn.
               yield* emitProviderEvent({
                 type: "provider_turn.updated",
                 driver: CODEX_PROVIDER,
@@ -8339,6 +8345,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (yield* nativeSuccessorAdmitted(goalHold.context.input, producer)) &&
                 (continuity === undefined || (yield* continuity.checkContinuation));
               const next = yield* registerRootTurn({
+                continuationAllowed,
                 turnInput: {
                   ...goalHold.context.input,
                   providerTurnOrdinal: goalHold.completedTurn.ordinal + 1,
@@ -8370,6 +8377,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               goalRun.push(next);
               continuedRuns.set(goalHold.context.providerTurnId, goalRun);
               continuedRuns.set(next.providerTurnId, goalRun);
+              goalHolds.delete(payload.threadId);
               yield* Deferred.succeed(goalHold.next, next);
               if (!continuationAllowed)
                 yield* (
@@ -13503,7 +13511,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     continuedFrom = activeTurn;
                     activeTurn = yield* Deferred.await(activeTurn.capacityRetryPending);
                   }
-                  if (activeTurn === undefined) {
+                  if (activeTurn === undefined || activeTurn.rejectedSuccessor) {
                     return yield* new GoalNotificationNotDelivered();
                   }
                   if (

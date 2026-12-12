@@ -808,6 +808,12 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   const writable = readyForWrite.pipe(
     Effect.mapError((error) => new Workflows.WorkflowInputError({ problem: error.message })),
   );
+  // Refuse during startup before waiting for the reload lock. Once inside, select the engine
+  // again and keep it through the run insert and dispatch, so validation sees the new run.
+  const dispatch = <A, E, E2>(
+    select: Effect.Effect<Workflows.Workflows["Service"], E>,
+    start: (live: Workflows.Workflows["Service"]) => Effect.Effect<A, E2>,
+  ) => Effect.andThen(select, lock.withPermits(1)(Effect.flatMap(select, start)));
   // A watcher outlives the engine it began on: each reload hands it the next one's stream.
   const followed = <A>(pick: (service: Workflows.Workflows["Service"]) => Stream.Stream<A>) =>
     SubscriptionRef.changes(state).pipe(
@@ -817,7 +823,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     );
   const service = Workflows.Workflows.of({
     start: Effect.fn("Workflows.start")(function* (...input) {
-      return yield* (yield* writable).start(...input);
+      return yield* dispatch(writable, (live) => live.start(...input));
     }),
     signal: Effect.fn("Workflows.signal")(function* (...input) {
       return yield* (yield* writable).signal(...input);
@@ -863,7 +869,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     unfinished: Effect.flatMap(current, (live) => live.unfinished),
     hooks: Effect.flatMap(current, (live) => live.hooks),
     deliver: Effect.fn("Workflows.deliver")(function* (...input) {
-      return yield* (yield* readyForWrite).deliver(...input);
+      return yield* dispatch(readyForWrite, (live) => live.deliver(...input));
     }),
     stored: Effect.fn("Workflows.stored")(function* (...input) {
       return yield* (yield* current).stored(...input);

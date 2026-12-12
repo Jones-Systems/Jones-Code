@@ -516,7 +516,7 @@ export const probeStartAdmission = Effect.fn("ProviderTurnStartService.probeStar
     )
       return false;
     const environmentId = yield* environment.getEnvironmentId;
-    const requirement = yield* goalContinuity.requirementFor(environmentId, threadId);
+    const requirement = yield* goalContinuity.requirementFor(environmentId, threadId, "probe");
     const owner =
       provider.nativeThreadRef?.nativeId == null
         ? null

@@ -360,7 +360,7 @@
     {
       "from": "apps/server/src/workflows/WorkflowRuntime.ts",
       "expression": "url",
-      "sourceSha256": "c1dc073d89748e8c959ded537fcd724c99036c0faea5645044f7858dd6d60372",
+      "sourceSha256": "747f3e2d93b98a5d88572fb2c8e771b9514a15b582470c214bb9956600bb9038",
       "reason": "The workflow definition loader imports local files from the configured workflows directory with a reload query. Runtime workflow definitions are outside the source tree. The boundary check does not evaluate the definition, permission, or loader behavior.",
       "anchors": [
         {

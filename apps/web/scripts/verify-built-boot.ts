@@ -5,6 +5,9 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import { chromium } from "playwright";
+import { guardLaptopTests } from "../../../scripts/jones/laptop-test-guard.ts";
+
+guardLaptopTests("playwright");
 
 const distDir = NodeURL.fileURLToPath(new URL("../dist/", import.meta.url));
 const origin = "http://t3-boot.test";

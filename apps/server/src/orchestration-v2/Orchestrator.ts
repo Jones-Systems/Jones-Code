@@ -80,6 +80,7 @@ import {
   restartHoldsEndedBy,
 } from "../jones/orchestration/QueueHold.ts";
 import {
+  checkoutFailedBeforeStart,
   readAutomaticQueueHolds,
   WORKSPACE_PREPARATION_INPUT,
 } from "../jones/orchestration/QueueHoldProvenance.ts";
@@ -3506,6 +3507,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly failedRunId?: RunId;
     readonly endedRunId?: RunId;
     readonly queuedRunId?: RunId;
+    readonly recoveringQueue?: boolean;
     /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
     readonly latestRunEnded?: boolean;
     readonly restoredSteerSourceRunId?: RunId;
@@ -3675,16 +3677,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         options?.latestRunEnded === true && failedRun?.status === "failed"
           ? failedRun.id
           : options?.failedRunId;
-      const failureClass =
-        failedRun && failedRunId !== undefined && failedRun.id === failedRunId
-          ? latestRootProviderFailure(failedRun, projection.turnItems)?.class
-          : undefined;
-      const worktreeMissing =
-        endedRunId !== undefined &&
-        failedRun?.id === endedRunId &&
-        failedRun.startedAt === null &&
-        failedRun.workspacePreparation?.type === "worktree" &&
-        projection.thread.worktreePath === null;
+      const handlingFailure = failedRunId !== undefined && failedRun?.id === failedRunId;
+      // Recovery can see checkout loss before the run-end subscriber commits the hold.
+      const failure =
+        handlingFailure || options?.recoveringQueue === true
+          ? latestRootProviderFailure(failedRun, projection.turnItems)
+          : null;
+      const workspaceUnavailable =
+        checkoutFailedBeforeStart(failedRun, failure) ||
+        (endedRunId !== undefined &&
+          failedRun?.id === endedRunId &&
+          failedRun.startedAt === null &&
+          failedRun.workspacePreparation?.type === "worktree" &&
+          projection.thread.worktreePath === null);
       const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
       const instanceDisabled = instanceDisabledForProject(
         settings,
@@ -3692,10 +3697,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         queuedRun.providerInstanceId,
       );
       const providerFailed =
-        failureClass !== undefined &&
-        failureClass !== "validation_error" &&
+        handlingFailure &&
+        failure !== null &&
+        failure.class !== "validation_error" &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
-      if (worktreeMissing || instanceDisabled || providerFailed) {
+      if (workspaceUnavailable || instanceDisabled || providerFailed) {
         if (options?.reviewed !== undefined)
           return yield* new OrchestratorDispatchError({
             commandId: options.reviewed.commandId,
@@ -3704,7 +3710,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         // Buffered provider notifications replay output rather than starting a prompt.
         const wakes =
-          worktreeMissing || instanceDisabled
+          workspaceUnavailable || instanceDisabled
             ? []
             : queuedRunsInDeliveryOrder(projection).filter((run) => {
                 const message = projection.messages.find(
@@ -5363,7 +5369,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const threadId of threadIds) {
       const resumedThread = yield* Effect.gen(function* () {
         if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
-        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+        yield* threadDispatch.withLock(
+          threadId,
+          startNextQueuedRun(threadId, { recoveringQueue: true }),
+        );
         return true;
       }).pipe(
         Effect.catch((cause) =>
@@ -5718,28 +5727,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     const delivery = cohort?.delivery;
     const deliveryRun = completionDeliveryRun(input.projection, delivery);
-    const removesQueuedMembers =
-      input.stoppedTaskIds !== undefined &&
-      delivery != null &&
-      deliveryRun?.status === "queued" &&
-      deliveryRun.userMessageId === delivery.messageId &&
-      delivery.taskIds.some(disposesTask);
     const keptDelivery =
       keepsResults &&
       delivery != null &&
       (input.stoppedTaskIds === undefined || delivery.taskIds.some((id) => !disposesTask(id)))
         ? delivery
         : null;
-    // An unadmitted delivery loses its stopped members as acknowledgement does. A held
-    // start-refusal reservation moves its survivors to a fresh key so the hold follows them.
-    const removesUnadmittedMembers =
+    // A mixed wake can outlive a scoped Stop. Keep its claims current even during startup
+    // so a later refusal can reserve the survivors against the original admitted message.
+    const removesStoppedMembers =
       keptDelivery !== null &&
       input.stoppedTaskIds !== undefined &&
-      deliveryRun === undefined &&
       keptDelivery.taskIds.some(disposesTask);
+    // Only a held, unadmitted reservation needs a fresh key for the hold to follow.
     const rekeysHeldDelivery =
-      keptDelivery !== null &&
-      removesUnadmittedMembers &&
+      removesStoppedMembers &&
+      deliveryRun === undefined &&
       Option.isSome(startRefusals) &&
       (yield* startRefusals.value
         .canRekey({
@@ -5770,18 +5773,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         })
         .pipe(mapDispatchError(input.command));
     });
-    const retainedDelivery =
-      keptDelivery === null
-        ? null
-        : rekeysHeldDelivery
-          ? {
-              generation,
-              messageId: yield* allocateMessageId,
-              taskIds: keptDelivery.taskIds.filter((id) => !disposesTask(id)),
-            }
-          : removesQueuedMembers || removesUnadmittedMembers
-            ? { ...keptDelivery, taskIds: keptDelivery.taskIds.filter((id) => !disposesTask(id)) }
-            : keptDelivery;
+    const retainedDelivery = removesStoppedMembers
+      ? {
+          ...keptDelivery,
+          ...(rekeysHeldDelivery ? { generation, messageId: yield* allocateMessageId } : {}),
+          taskIds: keptDelivery.taskIds.filter((id) => !disposesTask(id)),
+        }
+      : keptDelivery;
     const successor =
       pendingSiblings.length === 0
         ? null
@@ -5855,8 +5853,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
       });
     }
-    if (removesQueuedMembers && retainedDelivery !== null) {
-      const message = completionDeliveryMessage(input.projection, delivery);
+    if (
+      removesStoppedMembers &&
+      deliveryRun?.status === "queued" &&
+      deliveryRun.userMessageId === keptDelivery.messageId &&
+      retainedDelivery !== null
+    ) {
+      const message = completionDeliveryMessage(input.projection, keptDelivery);
       if (message !== undefined) {
         yield* emitEvent({
           type: "message.updated",
@@ -5870,7 +5873,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             text: delegatedCompletionWakeDetail(retainedDelivery.taskIds, tasks),
             delegatedCompletion: {
               parentRunId: parentRun.id,
-              generation: delivery.generation,
+              generation: keptDelivery.generation,
               taskIds: retainedDelivery.taskIds,
             },
             updatedAt: input.now,

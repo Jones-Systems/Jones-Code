@@ -219,9 +219,14 @@ it.effect("read-only lookup uses only authenticated namespace and absence remain
     assert.equal(accepted.outcome, "accepted");
     assert.equal(accepted.sent?.messageId, f.sent.messageId);
     assert.equal(accepted.sent?.runId, f.sent.runId);
-    assert.equal(f.operations(), 0);
     const stale = { ...f.scope, client: { ...f.scope.client!, sessionId: "different-session" } };
-    assert.equal((yield* f.service.lookup(stale, input).pipe(Effect.result))._tag, "Failure");
+    const absent = yield* Ingress.make({});
+    for (const lookup of [f.service.lookup(stale, input), absent.lookup(f.scope, input)]) {
+      const failure = yield* lookup.pipe(Effect.flip);
+      assert.equal(failure.code, "capability_denied");
+      assert.include(failure.message, "original send outcome is unknown");
+    }
+    assert.equal(f.operations(), 0);
     assert.equal(f.lookups.length, 2);
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );

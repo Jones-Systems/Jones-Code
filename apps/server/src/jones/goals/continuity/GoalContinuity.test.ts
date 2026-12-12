@@ -1064,8 +1064,15 @@ it.effect(
         Effect.provide(Layer.fresh(Continuity.layer)),
       );
       expect(rebuilt).not.toBe(service);
+      const sql = yield* SqlClient.SqlClient;
+      const receipts = sql`SELECT * FROM jones_goal_continuity_receipts ORDER BY kind,receipt_key`;
+      const before = yield* receipts;
+      const probe = yield* rebuilt.requirementFor(owner.environmentId, owner.threadId, "probe");
+      expect(probe.outcome === "hold" && probe.reason).toBe("delivery_unknown");
+      expect(yield* receipts).toEqual(before);
       const requirement = yield* rebuilt.requirementFor(owner.environmentId, owner.threadId);
       expect(requirement.outcome === "hold" && requirement.reason).toBe("delivery_unknown");
+      expect(yield* receipts).not.toEqual(before);
       expect(yield* rebuilt.markDispatching(ticket)).toEqual({
         outcome: "refused",
         reason: "binding_mismatch",
@@ -1076,7 +1083,6 @@ it.effect(
           evidence: { outcome: "unknown", cause: "reconstruction" },
         }),
       ).toEqual({ outcome: "refused", reason: "permit_revoked" });
-      const sql = yield* SqlClient.SqlClient;
       yield* sql`UPDATE jones_goal_continuity SET current_record=0 WHERE thread_id=${owner.threadId}`;
       const missing = yield* rebuilt.requirementFor(owner.environmentId, owner.threadId);
       expect(missing.outcome === "hold" && missing.reason).toBe("delivery_unknown");

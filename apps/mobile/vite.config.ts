@@ -1,9 +1,12 @@
+import { guardLaptopTests } from "../../scripts/jones/laptop-test-guard.ts";
 import { typecheckTask } from "../../scripts/jones/tsrs/task-cache.ts";
 import packageJson from "./package.json" with { type: "json" };
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
 import { defineConfig, normalizePath } from "vite-plus";
 import "vite-plus/test/config";
+
+guardLaptopTests("vite");
 
 const reactTests = [
   "src/jones/usage/AntigravityLimits.test.tsx",
