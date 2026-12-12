@@ -1,12 +1,7 @@
 import { expect, it } from "@effect/vitest";
-import {
-  MessageId,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  type OrchestrationV2ConversationMessage,
-  type OrchestrationV2Run,
-} from "@t3tools/contracts";
+import type { OrchestrationV2ConversationMessage, OrchestrationV2Run } from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import { hasPendingChildRuns, latestTerminalResultRun } from "./ChildProgress.ts";
 
