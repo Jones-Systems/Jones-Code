@@ -803,12 +803,18 @@ describe("persistent settlement notification", () => {
     expect(workstream.getBoundingClientRect().left).toBeGreaterThan(
       button(a.title).getBoundingClientRect().right,
     );
+    const dismiss = button(`Clear ${a.title} from settled threads`);
     expect(workstream.nextElementSibling).toBe(chevron);
-    expect(chevron.getBoundingClientRect().right).toBeCloseTo(
+    expect(chevron.nextElementSibling).toBe(dismiss);
+    expect(chevron.getBoundingClientRect().right).toBeLessThanOrEqual(
+      dismiss.getBoundingClientRect().left,
+    );
+    expect(dismiss.getBoundingClientRect().right).toBeCloseTo(
       button(a.title).parentElement!.getBoundingClientRect().right,
       0,
     );
-    expect(button(c.title).parentElement!.querySelectorAll("button")).toHaveLength(1);
+    // Only the title button and the row's far-right dismiss X: no Workstream or chevron.
+    expect(button(c.title).parentElement!.querySelectorAll("button")).toHaveLength(2);
     await act(async () => workstream.click());
     expect(state.focusWorkstream).toHaveBeenCalledExactlyOnceWith("saved-workstream");
     expect(chevron.getAttribute("aria-expanded")).toBe("true");
@@ -951,6 +957,49 @@ describe("persistent settlement notification", () => {
     await render();
     await expect.poll(() => document.body.textContent).toContain("Thread b");
     expect(document.body.textContent).not.toContain("Thread a");
+  });
+
+  it("clears one aggregate row from its hover X and acknowledges only that entry", async () => {
+    await using _fixture = await setupTest();
+    storage.clear();
+    await publish([entry("a"), { ...entry("b"), projectRemaining: ["Second task"] }, entry("c")]);
+    await render();
+    await act(async () => button("Show settled threads").click());
+    const rowB = button("Thread b").closest<HTMLElement>('[data-slot="settlement-row"]')!;
+    const dismissB = button("Clear Thread b from settled threads");
+    expect(rowB.contains(dismissB)).toBe(true);
+    expect(rowB.lastElementChild).not.toBe(dismissB);
+    expect(dismissB.parentElement!.lastElementChild).toBe(dismissB);
+    expect(getComputedStyle(dismissB).opacity).toBe("0");
+    await userEvent.hover(rowB);
+    await expect.poll(() => getComputedStyle(dismissB).opacity).toBe("1");
+    await act(async () => dismissB.click());
+    expect(document.body.textContent).not.toContain("Thread b");
+    expect(button("Thread a")).toBeTruthy();
+    expect(button("Thread c")).toBeTruthy();
+    expect(notices()).toHaveLength(1);
+    expect(toastTitles("2 threads settled")).toHaveLength(1);
+    expect(state.navigate).not.toHaveBeenCalled();
+    expect(
+      state
+        .controller!.getSnapshot()
+        .visible.map(({ id }) => id)
+        .sort(),
+    ).toEqual([entry("a").id, entry("c").id].sort());
+    const other = createLocalStorageSettlementStore(() => storage, events as unknown as Window);
+    await expect
+      .poll(async () => JSON.parse((await other.loadInbox())!).acknowledged)
+      .toContain(entry("b").id);
+    const saved = JSON.parse((await other.loadInbox())!);
+    expect(saved.acknowledged).not.toContain(entry("a").id);
+    expect(saved.acknowledged).not.toContain(entry("c").id);
+    await act(async () => button("Clear Thread a from settled threads").click());
+    expect(toastTitles("Thread settled")).toHaveLength(1);
+    expect(button("Thread c")).toBeTruthy();
+    expect(
+      document.querySelector('[data-slot="settlement-row-dismiss"]'),
+      "a single notice keeps its own close button instead of a row X",
+    ).toBeNull();
   });
 
   it("recreates externally removed toasts without acknowledging entries", async () => {

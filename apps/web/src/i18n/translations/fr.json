@@ -23449,6 +23449,7 @@
   "8545499f6f537764": "Reset Workstream routing to default",
   "ed08b8eb78b72fce": ["Show remaining work for ", ["title"]],
   "18c9b45aa07c77d7": ["Hide remaining work for ", ["title"]],
+  "35fa0ac390d58638": ["Retirer ", ["title"], " des fils clos"],
   "1f95094b3f8c339e": "Saved in this browser profile only. Presets keep thread title brightness. Card size applies to thread cards only.",
   "572643d588a26fbf": ["Reset ", ["label"]],
   "6678463e6bc5cb51": "Workstream icon fit",

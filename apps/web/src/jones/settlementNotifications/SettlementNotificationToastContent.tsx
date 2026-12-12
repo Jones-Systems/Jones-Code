@@ -11,7 +11,7 @@ import {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { ChevronDownIcon, ChevronUpIcon, FolderCodeIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronUpIcon, FolderCodeIcon, XIcon } from "lucide-react";
 import { useGT } from "gt-react";
 import { useLayoutEffect, useState } from "react";
 
@@ -262,6 +262,7 @@ export function SettlementNotificationToastContent({
   onOpen,
   collapsedIds,
   onCollapsedChange,
+  onDismiss,
   hideInlineWorkstream = false,
   singleRowRef,
 }: {
@@ -269,6 +270,8 @@ export function SettlementNotificationToastContent({
   collapsedIds: ReadonlySet<string>;
   onCollapsedChange: (ids: Set<string>) => void;
   onOpen: (entry: SettlementEntry) => void;
+  /** Acknowledges one entry; rows show a hover close button only when provided. */
+  onDismiss?: ((entry: SettlementEntry) => void) | undefined;
   hideInlineWorkstream?: boolean;
   singleRowRef?: (node: HTMLDivElement | null) => void;
 }) {
@@ -318,6 +321,7 @@ export function SettlementNotificationToastContent({
                 ? undefined
                 : () => onOpen(entry)
             }
+            onDismiss={onDismiss ? () => onDismiss(entry) : undefined}
             rowRef={index === 0 ? singleRowRef : undefined}
           />
         );
@@ -334,6 +338,7 @@ function SettlementRow({
   onToggle,
   onOpen,
   onOpenFilePanel,
+  onDismiss,
   rowRef,
 }: {
   entry: SettlementEntry;
@@ -343,6 +348,7 @@ function SettlementRow({
   onToggle: () => void;
   onOpen: () => void;
   onOpenFilePanel: (() => void) | undefined;
+  onDismiss: (() => void) | undefined;
   rowRef?: ((node: HTMLDivElement | null) => void) | undefined;
 }) {
   const gt = useGT();
@@ -356,7 +362,11 @@ function SettlementRow({
   return (
     <li
       data-slot="settlement-row"
-      className={cn("min-w-0 shrink-0", hasNotes && "cursor-pointer rounded-sm hover:bg-muted/40")}
+      className={cn(
+        "group/settlement-row min-w-0 shrink-0",
+        (hasNotes || onDismiss) && "rounded-sm hover:bg-muted/40",
+        hasNotes && "cursor-pointer",
+      )}
       onClick={
         hasNotes
           ? (event) => {
@@ -428,6 +438,23 @@ function SettlementRow({
             ) : (
               <ChevronUpIcon aria-hidden className="size-3.5" />
             )}
+          </button>
+        ) : null}
+        {onDismiss ? (
+          <button
+            type="button"
+            data-slot="settlement-row-dismiss"
+            className={cn(
+              "shrink-0 rounded-sm p-0.5 text-muted-foreground opacity-0 hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring group-hover/settlement-row:opacity-100 pointer-coarse:opacity-100",
+              !workstream && !hasNotes && "ml-auto",
+            )}
+            aria-label={gt`Clear ${{ title }} from settled threads`}
+            onClick={(event) => {
+              event.stopPropagation();
+              onDismiss();
+            }}
+          >
+            <XIcon aria-hidden className="size-3.5" />
           </button>
         ) : null}
       </div>
