@@ -2072,6 +2072,131 @@ it.live.each([
     }).pipe(Effect.scoped),
 );
 
+// Jones: the session store's connection bookkeeping waits for the single SQLite writer, so this
+// case needs the real store behind this file's /ws harness.
+it.live("upgrades an authenticated socket while the SQLite writer is busy", () =>
+  Effect.gen(function* () {
+    const authenticated = yield* Deferred.make<AuthSessionId>();
+    const services = Layer.mergeAll(
+      layerUnusedConfigRpcServices,
+      Layer.mock(ServerBrowser.ServerBrowser)({
+        profileReporter: Effect.succeed(() => Effect.void),
+      }),
+      Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+        authenticateWebSocketUpgrade: () =>
+          Effect.map(Deferred.await(authenticated), (sessionId) => ({
+            sessionId,
+            subject: "one-time-token",
+            method: "bearer-access-token" as const,
+            scopes: [],
+          })),
+      }),
+      SessionStore.layer.pipe(
+        Layer.provide(ServerSecretStore.layer),
+        Layer.provide(
+          Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+            getEnvironmentId: Effect.succeed(EnvironmentId.make("busy-writer-upgrade")),
+          }),
+        ),
+      ),
+      Layer.mock(AnalyticsService.AnalyticsService)({ recordOwners: () => Effect.void }),
+      Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: process.cwd(),
+      }),
+      Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+      Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+      Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+      Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+      Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+      Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+      Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+      Layer.mock(VcsProcess.VcsProcess)({
+        run: (input) =>
+          Effect.fail(
+            new VcsProcessSpawnError({
+              operation: input.operation,
+              command: input.command,
+              cwd: input.cwd,
+              cause: "No VCS commands in the busy writer fixture",
+            }),
+          ),
+      }),
+      ProviderInstallationGate.layer,
+      FetchHttpClient.layer,
+    );
+    const context = yield* Layer.build(
+      HttpRouter.serve(Ws.layer, { disableListenLog: true }).pipe(
+        Layer.provideMerge(
+          NodeHttpServer.layer(NodeHttp.createServer, { host: "127.0.0.1", port: 0 }),
+        ),
+        Layer.provideMerge(services),
+        Layer.provideMerge(layerConfigSources),
+      ),
+    );
+    const sessions = Context.get(context, SessionStore.SessionStore);
+    const sql = Context.get(context, SqlClient.SqlClient);
+    const changes = yield* Queue.unbounded<SessionStore.SessionCredentialChange>();
+    yield* sessions.streamChanges.pipe(
+      Stream.runForEach((change) => Queue.offer(changes, change)),
+      Effect.forkScoped({ startImmediately: true }),
+    );
+    const issued = yield* sessions.issue({
+      subject: "one-time-token",
+      method: "bearer-access-token",
+    });
+    yield* Deferred.succeed(authenticated, issued.sessionId);
+    const presence = Effect.gen(function* () {
+      while (true) {
+        const change = yield* Queue.take(changes);
+        if (
+          change.type === "clientUpserted" &&
+          change.clientSession.sessionId === issued.sessionId &&
+          change.clientSession.lastConnectedAt !== null
+        ) {
+          return change.clientSession;
+        }
+      }
+    });
+
+    const held = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const writer = yield* sql
+      .withTransaction(
+        Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      )
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(held);
+
+    const server = Context.get(context, HttpServer.HttpServer);
+    const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+    const socket = yield* Effect.acquireRelease(
+      Effect.sync(
+        () =>
+          new WebSocket(
+            `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}&clientSurface=mobile`,
+            { origin: "t3code://app" },
+          ),
+      ),
+      (socket) => Effect.sync(() => socket.terminate()),
+    );
+    // The upgrade completes while the writer is still held.
+    yield* Effect.callback<void, Error>((resume) => {
+      socket.once("open", () => resume(Effect.void));
+      socket.once("error", (error) => resume(Effect.fail(error)));
+    }).pipe(Effect.timeout("5 seconds"));
+
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(writer);
+    const connected = yield* presence;
+    assert.isTrue(connected.connected);
+    assert.strictEqual(connected.client.surface, "mobile");
+
+    socket.close();
+    const disconnected = yield* presence;
+    assert.isFalse(disconnected.connected);
+  }).pipe(Effect.scoped),
+);
+
 it.effect.each([
   "pending",
   "cached",

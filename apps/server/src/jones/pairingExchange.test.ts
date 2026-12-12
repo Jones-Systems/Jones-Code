@@ -111,7 +111,19 @@ it.effect(
       const sessions = yield* SessionStore.SessionStore;
       const sql = yield* SqlClient.SqlClient;
       const previous = yield* sessions.issue({ client });
+      // The connect's presence update is published after markConnected returns.
+      const connected = yield* sessions.streamChanges.pipe(
+        Stream.filter(
+          (change) =>
+            change.type === "clientUpserted" &&
+            change.clientSession.sessionId === previous.sessionId &&
+            change.clientSession.connected,
+        ),
+        Stream.runHead,
+        Effect.forkChild({ startImmediately: true }),
+      );
       yield* sessions.markConnected(previous.sessionId);
+      yield* Fiber.join(connected);
       const grant = yield* auth.createPairingLink();
       const pullChanges = yield* Stream.toPull(sessions.streamChanges);
       const firstChanges = yield* pullChanges.pipe(Effect.forkChild({ startImmediately: true }));

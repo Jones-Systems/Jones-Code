@@ -7625,6 +7625,22 @@
         "node scripts/jones/check-boundary.ts --strict",
         "vp lint apps/server/src/jones/simulation/"
       ]
+    },
+    {
+      "id": "jones-connection-setup-latency",
+      "tests": [
+        "apps/server/src/jones/auth/connectionBookkeeping.test.ts",
+        "apps/server/src/jones/auth/SessionPresentation.test.ts",
+        "apps/server/src/auth/SessionStore.test.ts",
+        "apps/server/src/ws.test.ts"
+      ],
+      "commands": [
+        "vp test run apps/server/src/jones/auth/connectionBookkeeping.test.ts apps/server/src/jones/auth/SessionPresentation.test.ts apps/server/src/auth/SessionStore.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp test run apps/server/src/ws.test.ts --maxWorkers=1 --no-file-parallelism",
+        "vp run --filter t3 typecheck",
+        "node scripts/jones/check-boundary.ts --strict",
+        "vp lint apps/server/src/jones/auth/ apps/server/src/auth/SessionStore.ts apps/server/src/ws.ts"
+      ]
     }
   ]
 }

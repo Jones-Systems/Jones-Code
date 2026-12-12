@@ -5102,16 +5102,14 @@ export const layer = Layer.unwrap(
           ];
         }
         const clientAnalyticsProps = readClientAnalyticsProps(request);
-        yield* sessions
-          .recordClientConnection(session.sessionId, {
-            ...(clientAnalyticsProps.surface === undefined
-              ? {}
-              : { surface: clientAnalyticsProps.surface }),
-            ...(clientAnalyticsProps.appVersion === undefined
-              ? {}
-              : { appVersion: clientAnalyticsProps.appVersion }),
-          })
-          .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
+        const clientPresentation = {
+          ...(clientAnalyticsProps.surface === undefined
+            ? {}
+            : { surface: clientAnalyticsProps.surface }),
+          ...(clientAnalyticsProps.appVersion === undefined
+            ? {}
+            : { appVersion: clientAnalyticsProps.appVersion }),
+        };
         yield* analytics.recordOwners(readClientOwners(request), "client");
         const reportProfiles = yield* serverBrowser.profileReporter;
         const ackWindow = parseSocketAckWindow(
@@ -5236,7 +5234,10 @@ export const layer = Layer.unwrap(
           ),
         );
         return yield* Effect.acquireUseRelease(
-          sessions.markConnected(session.sessionId),
+          // Jones: counts the socket without waiting for the database; its client hints and
+          // presence are written after the upgrade. awaitInvalidation below still closes the
+          // socket when its session is revoked or expires.
+          sessions.markConnected(session.sessionId, clientPresentation),
           () =>
             Effect.raceFirst(
               framedRpcWebSocketHttpEffect,
