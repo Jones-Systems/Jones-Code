@@ -23,6 +23,10 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import * as SchemaParser from "effect/SchemaParser";
+import type {
+  pullRequestSettlement,
+  PullRequestSettlement,
+} from "../jones/orchestration/PullRequestSettlement.ts";
 
 const legacyOwnedTerminalControlShape = Schema.Struct({
   version: Schema.Literal(1),
@@ -453,8 +457,8 @@ export type RecordedServerCommand =
       { readonly type: "prepared-run.progress" | "message.dispatch" | "thread.auto-settle" }
     >
   | (Extract<OrchestrationV2ServerCommand, { readonly type: "thread.auto-settle" }> & {
-      /** Server-only precondition for a PR decision. Inactivity and delegated settlement omit it. */
-      readonly pullRequestSettlementSequence?: number;
+      /** Only the settlement service supplies a revalidated decision and its sequence guard. */
+      readonly [pullRequestSettlement]?: PullRequestSettlement;
     })
   | (Extract<OrchestrationV2ServerCommand, { readonly type: "message.dispatch" }> & {
       readonly legacyBootstrap?: OrchestrationV2LegacyBootstrapPolicy;
