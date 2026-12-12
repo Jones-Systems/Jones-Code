@@ -11,12 +11,15 @@ import {
   fetchThreadRegistrySnapshotPages,
   fetchThreadRegistryWorkstreams,
   fetchVoiceReviewDiagnostics,
+  fetchVoiceReviewHoldSettings,
+  updateVoiceReviewHoldSettings,
   correctThreadRegistryAssociation,
   VoiceReviewNotDispatchedError,
 } from "@t3tools/client-runtime/voice-review";
 import type {
   EnvironmentId,
   VoiceReviewAction,
+  VoiceReviewHoldSettingsPayload,
   VoiceReviewMutationPayload,
   VoiceReviewSendReviewedPayload,
   ThreadRegistryAssociationPayload,
@@ -107,6 +110,42 @@ const association = createEnvironmentCommand(connectionAtomRuntime, {
     return yield* correctThreadRegistryAssociation({ ...(yield* requestContext), payload });
   }),
 });
+
+const holdSettings = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "web-voice-review:hold-settings",
+  execute: Effect.fn("web-voice-review:hold-settings")(function* () {
+    return yield* fetchVoiceReviewHoldSettings(yield* requestContext);
+  }),
+});
+const updateHoldSettings = createEnvironmentCommand(connectionAtomRuntime, {
+  label: "web-voice-review:update-hold-settings",
+  execute: Effect.fn("web-voice-review:update-hold-settings")(function* (
+    payload: VoiceReviewHoldSettingsPayload,
+  ) {
+    return yield* updateVoiceReviewHoldSettings({ ...(yield* requestContext), payload });
+  }),
+});
+
+/** Review time for one environment's configured prompt source; null means the server predates it. */
+export function useVoiceReviewHoldSettings(environmentId: EnvironmentId) {
+  const runRead = useAtomCommand(holdSettings, { reportFailure: false, reportDefect: false });
+  const runUpdate = useAtomCommand(updateHoldSettings, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  return {
+    read: async () => {
+      const result = await runRead({ environmentId, input: undefined });
+      if (result._tag === "Failure") throw Cause.squash(result.cause);
+      return result.value;
+    },
+    update: async (payload: VoiceReviewHoldSettingsPayload) => {
+      const result = await runUpdate({ environmentId, input: payload });
+      if (result._tag === "Failure") throw Cause.squash(result.cause);
+      return result.value;
+    },
+  };
+}
 
 export function useVoiceReview(environmentId: EnvironmentId) {
   const runList = useAtomCommand(list, { reportFailure: false, reportDefect: false });

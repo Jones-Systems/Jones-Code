@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Writer fixtures use a per-test temporary directory and check repository files exist.
+// oxlint-disable effecttsgo/node-builtin-import -- Writer fixtures use a per-test temporary directory and check repository files exist.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

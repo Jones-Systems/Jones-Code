@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic staging roots under the user's cache.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic staging roots under the user's cache.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";

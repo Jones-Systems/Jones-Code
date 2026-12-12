@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Only the synthetic fixture's owned directories are moved to simulate native removal and lost replies.
+// oxlint-disable effecttsgo/node-builtin-import -- Only the synthetic fixture's owned directories are moved to simulate native removal and lost replies.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -6,7 +6,6 @@ import {
   AuthAdministrativeScopes,
   AuthSessionId,
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
@@ -155,15 +154,16 @@ const setup = Effect.gen(function* () {
       processes: async () => completeConsumers().process,
       workloads: () => Effect.succeed(completeConsumers().workloads),
     }),
-    Layer.mock(Settings.ServerSettingsService)({
-      getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
-    }),
+    Settings.layerTest(),
+    // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- The pre-sync fixture binds the project only to its disposable repository.
     Layer.mock(Projects.ProjectStoreV2)({
       get: () => Effect.succeedSome({ workspaceRoot: repo } as never),
     }),
+    // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Simulate losing the initiating session without starting a provider.
     Layer.mock(Sessions.ProviderSessionManagerV2)({
       isMcpCallerAttached: () => Effect.succeed(state.attached),
     }),
+    // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Inject mismatched prompts, bindings and pending cards that normal commands cannot create.
     Layer.mock(Projections.ProjectionStoreV2)({
       getThread: () => Effect.succeed(thread as never),
       getThreadShell: () => Effect.succeed(thread as never),
@@ -230,6 +230,7 @@ const setup = Effect.gen(function* () {
         );
       },
     }),
+    // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Capture and replay the synthetic question without delivering it to an owner.
     Layer.mock(Orchestrator.OrchestratorV2)({
       remoteSendReceipts: {
         available: Effect.succeed(false),
@@ -251,6 +252,7 @@ const setup = Effect.gen(function* () {
           return {} as never;
         }),
     }),
+    // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Simulate partial effects and lost replies without invoking removal.
     Layer.mock(Git.GitVcsDriver)({
       execute: ({ args }) =>
         Effect.gen(function* () {

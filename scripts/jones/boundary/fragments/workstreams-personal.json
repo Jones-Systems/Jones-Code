@@ -1088,6 +1088,14 @@
     {
       "from": "packages/contracts/src/composerContext.ts",
       "to": "packages/contracts/src/jones/workstreamsPersonal.ts"
+    },
+    {
+      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "to": "apps/server/src/jones/workstreams/personal/service.ts"
+    },
+    {
+      "from": "apps/server/integration/wireTransferBenchmark.integration.test.ts",
+      "to": "apps/server/src/jones/workstreams/personal/fleetWorker.ts"
     }
   ]
 }

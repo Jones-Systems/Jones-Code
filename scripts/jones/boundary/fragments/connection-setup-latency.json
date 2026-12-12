@@ -1,0 +1,16 @@
+{
+  "schema": "jones.boundary-fragment/v1",
+  "feature": "connection-setup-latency",
+  "jonesOwnedPaths": [
+    "apps/server/src/jones/auth/connectionBookkeeping.ts",
+    "apps/server/src/jones/auth/connectionBookkeeping.test.ts"
+  ],
+  "hookPaths": [],
+  "tombstones": [],
+  "allowedImports": [
+    {
+      "from": "apps/server/src/auth/SessionStore.ts",
+      "to": "apps/server/src/jones/auth/connectionBookkeeping.ts"
+    }
+  ]
+}

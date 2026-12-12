@@ -14,6 +14,7 @@ import * as HttpBody from "effect/http/HttpBody";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../../mcp/McpInvocationContext.ts";
 import * as PeerLinks from "../../peer/PeerLinks.ts";
 import type { PeerCallLimits, PeerMcpClient } from "../../peer/PeerMcpClient.ts";
@@ -187,7 +188,7 @@ const fromLinkError = (error: PeerLinkError) =>
 const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({
   code: "orchestration_error",
   message:
-    "The linked environment has Linked environments turned off. Turn it on in its Settings → Labs.",
+    "The linked environment has linked environments turned off. A managed policy there may turn them off, or it may run an older Jones Code version: update it.",
 });
 
 /** JSON-RPC invalid params: how Effect's MCP server refuses a tools/call before any handler. */
@@ -283,6 +284,7 @@ export const readEnvelope = Effect.fn("PeerMcpTransport.readEnvelope")(function*
 export const make = Effect.gen(function* () {
   const links = yield* PeerLinks.PeerLinks;
   const httpClient = yield* HttpClient.HttpClient;
+  const environment = yield* ServerEnvironment.ServerEnvironment;
   const ids = yield* Ref.make(0);
   const nextId = Ref.getAndUpdate(ids, (current) => current + 1);
   interface SessionEntry {
@@ -560,6 +562,10 @@ export const make = Effect.gen(function* () {
           ...(input.origin === undefined
             ? {}
             : { [LINKED_MESSAGE_ORIGIN_HEADER]: encodeLinkedMessageOrigin(input.origin) }),
+          // The peer keeps the name this environment paired with; this one follows a rename.
+          [McpInvocationContext.LINK_LABEL_HEADER]: encodeURIComponent(
+            `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${(yield* environment.getDescriptor).label}`.toWellFormed(),
+          ),
           "mcp-session-id": session.id,
           "mcp-protocol-version": PROTOCOL_VERSION,
         };
@@ -642,6 +648,7 @@ export const make = Effect.gen(function* () {
         ).pipe(
           Effect.mapError(
             () =>
+              // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
               new OrchestratorMcpFailure({
                 code: "orchestration_error",
                 message:

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as ProjectCloneTracker from "../../../../../project/ProjectCloneTracker.ts";
 import * as PeerLinks from "../../../../../peer/PeerLinks.ts";
 import * as PeerLinkRequests from "../../../../../peer/PeerLinkRequests.ts";
@@ -122,7 +123,7 @@ const layerStubServices = (onAttachment: (attach: TurnAttachment) => void) =>
       register: () => {},
     }),
     Layer.mock(ProjectService.ProjectService)({}),
-    Layer.succeed(DocumentText.DocumentText, { ensure: () => Effect.sync(() => undefined) }),
+    Layer.succeed(DocumentText.DocumentText, { ensure: () => Effect.undefined }),
     Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
     // Listing tools never invokes the pull request or theme handlers.
     Layer.mock(PullRequestService.PullRequestService)({}),

@@ -39,6 +39,8 @@ export interface TaskFoldersTestState {
   onLayoutCommand?: Effect.Effect<void>;
   /** Runs in place of forgetting a task folder's record. */
   onForget?: Effect.Effect<void, TaskFolderError>;
+  /** Folders of other registered projects. */
+  otherProjectRoots?: ReadonlyArray<string>;
 }
 
 /**
@@ -72,6 +74,8 @@ export const layerTaskFoldersWithGit = (
             Effect.map((commit) => commit !== null),
           ),
         currentBranch: (cwd) => succeeds(cwd, ["symbolic-ref", "--short", "--quiet", "HEAD"]),
+        // Removing a plain worktree resolves the repository that owns it.
+        repositoryRoot: (cwd) => succeeds(cwd, ["rev-parse", "--show-toplevel"]),
       });
     }),
   );
@@ -131,19 +135,20 @@ export const layerTaskFoldersWithGit = (
         Layer.mock(ProjectStore.ProjectStoreV2)({
           get: () => Effect.succeedSome(project()),
           listShells: () =>
-            Effect.succeed(
-              [state.workspaceRoot, ...(state.additionalProjectRoots ?? [])].map(
-                (workspaceRoot, index) => ({
-                  ...project(),
-                  id:
-                    index === 0
-                      ? taskFoldersTestProjectId
-                      : ProjectId.make(`project:other-${index}`),
-                  workspaceRoot,
-                  repositoryIdentity: null,
-                  trackedFolders: index === 0 ? state.trackedFolders : [],
-                }),
-              ),
+            Effect.sync(() =>
+              [
+                state.workspaceRoot,
+                ...(state.additionalProjectRoots ?? []),
+                ...(state.otherProjectRoots ?? []),
+              ].map((workspaceRoot, index) => ({
+                ...project(),
+                id:
+                  index === 0 ? taskFoldersTestProjectId : ProjectId.make(`project:other-${index}`),
+                title: workspaceRoot.split(/[\\/]/).at(-1)!,
+                workspaceRoot,
+                repositoryIdentity: null,
+                trackedFolders: index === 0 ? state.trackedFolders : [],
+              })),
             ),
           findActiveByWorkspaceRoot: (workspaceRoot) =>
             Effect.succeed(

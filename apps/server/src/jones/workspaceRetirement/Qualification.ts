@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Read-only Git/filesystem qualification adapter; exclusion and removal belong to J3.
+// oxlint-disable effecttsgo/node-builtin-import -- Read-only Git/filesystem qualification adapter; exclusion and removal belong to J3.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import {
@@ -93,6 +93,7 @@ type ObservationErrorClass =
   | "native_read"
   | "native_command"
   | "unexpected";
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class ObservationError extends Error {
   readonly errorClass: ObservationErrorClass;
   constructor(errorClass: ObservationErrorClass) {

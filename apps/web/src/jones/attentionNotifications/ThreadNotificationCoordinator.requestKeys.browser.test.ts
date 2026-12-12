@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 // A Jones-owned companion to the coordinator's own browser test. It reuses that test's harness
 // shape (a fake shell stream and Notification) to check what the attention stack relies on: a
 // desktop notification is identified by its request, and closes when the request resolves.

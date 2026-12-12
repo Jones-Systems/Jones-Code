@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - runs before `vp i`, so only Node built-ins exist.
+// oxlint-disable effecttsgo/node-builtin-import -- runs before `vp i`, so only Node built-ins exist.
 import * as NodePath from "node:path";
 import { runSetupWorktree } from "./jones/worktree-setup/setup.ts";
 

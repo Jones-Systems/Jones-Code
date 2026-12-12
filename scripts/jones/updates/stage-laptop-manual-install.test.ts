@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic app and helper fixtures; nothing is stopped, installed or launched.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic app and helper fixtures; nothing is stopped, installed or launched.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Explicit composition ports keep native adapters in production.
 import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import type { JonesUpdateProvenance } from "@t3tools/contracts/jones/jonesUpdates";
 import {

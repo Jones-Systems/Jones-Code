@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synthetic native fixtures use Node filesystem and process APIs.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic native fixtures use Node filesystem and process APIs.
 import { assert, it } from "@effect/vitest";
 import { onTestFinished, vi } from "vite-plus/test";
 import type { JonesStagedArtifact } from "@t3tools/shared/jones/jonesActions";

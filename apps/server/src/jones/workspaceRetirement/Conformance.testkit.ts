@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Disposable repositories exercise the real adapters without provider or app state.
+// oxlint-disable effecttsgo/node-builtin-import -- Disposable repositories exercise the real adapters without provider or app state.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";

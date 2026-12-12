@@ -757,7 +757,8 @@ describe("QueuedRunsControl selected run start", () => {
     expect(sendButton(screen.container).disabled).toBe(true);
     await act(() => {
       sendButton(screen.container).click();
-      expect(ref.current?.steerNext(false)).toBe(false);
+      // The shortcut stays with the queued head so it cannot submit the composer draft.
+      expect(ref.current?.steerNext(false)).toBe(true);
     });
     expect(state.promote).not.toHaveBeenCalled();
   });
@@ -841,7 +842,8 @@ describe("QueuedRunsControl selected run start", () => {
     ).toBe(true);
     await act(() => {
       sendButton(screen.container).click();
-      expect(ref.current?.steerNext(false)).toBe(false);
+      // The shortcut stays with the queued head so it cannot submit the composer draft.
+      expect(ref.current?.steerNext(false)).toBe(true);
     });
     expect(state.promote).not.toHaveBeenCalled();
   });
@@ -1079,4 +1081,26 @@ it("shares the hover tooltip between Remove and Edit and keeps it when Edit is d
   await act(() => vi.advanceTimersByTime(100));
   expect(page.getByText("Edit in the composer").element()).toBeVisible();
   expect(page.getByText("Remove from queue").query()).toBeNull();
+});
+
+it("shows a queued code fragment with its first line's indentation", async () => {
+  setup();
+  const fragment = "  retries: 3\n  timeout: 30";
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: false,
+    queuedRuns: [
+      {
+        run: { id: RunId.make("run:indented"), userMessageId: "message:indented" },
+        text: fragment,
+        attachments: [],
+        stopBlocksPromotion: false,
+      },
+    ],
+  };
+  await using _screen = await renderQueue();
+
+  const bubble = page.getByText("retries: 3", { exact: false });
+  await expect.element(bubble).toBeVisible();
+  expect(bubble.element().textContent).toBe(fragment);
 });

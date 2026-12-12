@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Native coordinator supplies clocks and validates captured worker exit evidence.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Native coordinator supplies clocks and validates captured worker exit evidence.
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import * as NodeCrypto from "node:crypto";

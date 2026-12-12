@@ -116,6 +116,7 @@ export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIn
       const encoded = yield* encodeSendInput(input).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new OrchestratorMcpFailure({
               code: "invalid_request",
               message: "The send input does not match the attachment and message contract.",

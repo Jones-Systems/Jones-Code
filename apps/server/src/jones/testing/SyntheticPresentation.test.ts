@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Outbox from "../../orchestration-v2/EffectOutbox.ts";
 import * as EventSink from "../../orchestration-v2/EventSink.ts";
@@ -29,6 +30,8 @@ import * as Auth from "../../auth/EnvironmentAuth.ts";
 import * as Background from "../../background/BackgroundPolicy.ts";
 import * as External from "../../process/externalLauncher.ts";
 import * as Git from "../../vcs/GitVcsDriver.ts";
+import * as GitWorkflow from "../../git/GitWorkflowService.ts";
+import * as DirectEndpoints from "../../environment/DirectEndpoints.ts";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -759,6 +762,9 @@ it.effect.each([
             Layer.mock(Auth.EnvironmentAuth)({}),
             Layer.mock(External.ExternalLauncher)({}),
             Layer.mock(Git.GitVcsDriver)({}),
+            // Startup reads these only for auto-pull and Serve, which this fixture leaves off.
+            Layer.mock(GitWorkflow.GitWorkflowService)({}),
+            Layer.mock(DirectEndpoints.DirectEndpoints)({}),
             Layer.mock(HttpServer.HttpServer)({
               address: NetAddress.inetAddressFromIpStringUnsafe("127.0.0.1", 5511),
             }),

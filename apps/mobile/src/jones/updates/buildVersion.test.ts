@@ -6,7 +6,7 @@ import { mobileJonesBuildDescription, mobileJonesBuildRef } from "./buildVersion
 
 const installed = "0.0.45-preview.20261020.100.1";
 const offered = "0.0.45-preview.20261020.101.1";
-const environment = Schema.decodeUnknownSync(ExecutionEnvironmentDescriptor)({
+const environment = Schema.decodeSync(ExecutionEnvironmentDescriptor)({
   environmentId: EnvironmentId.make("mobile-build-test"),
   label: "Synthetic host",
   platform: { os: "linux", arch: "x64" },

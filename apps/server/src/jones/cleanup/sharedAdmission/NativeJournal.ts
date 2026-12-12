@@ -1,6 +1,6 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The retained pin compares bigint birthtimeNs, dev/inode, links and canonical no-follow metadata; FileSystem.Info exposes Date birthtime.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The retained pin compares bigint birthtimeNs, dev/inode, links and canonical no-follow metadata; FileSystem.Info exposes Date birthtime.
 import * as NodeFS from "node:fs";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Native pin validation retains synchronous host-coordinate semantics without adding a new requirement to the existing adapter facade.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Native pin validation retains synchronous host-coordinate semantics without adding a new requirement to the existing adapter facade.
 import * as NodePath from "node:path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

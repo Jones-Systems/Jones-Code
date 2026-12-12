@@ -59,6 +59,7 @@ export const layer = (configuration: Configuration) =>
         execute: Effect.fn("FleetCheckpoint.execute")(function* (action, caller, raw) {
           if (!configured) return yield* new CheckpointError({ reason: "unavailable" });
           const input: FleetCheckpointInput = yield* decodeInput(raw).pipe(
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             Effect.mapError(() => new CheckpointError({ reason: "invalid-request" })),
           );
           yield* Effect.try({

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off -- A test-owned loopback proxy; it never leaves 127.0.0.1, and its delay rule is a plain timer.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- A test-owned loopback proxy; it never leaves 127.0.0.1, and its delay rule is a plain timer.
 import * as NodeHttp from "node:http";
 
 /**

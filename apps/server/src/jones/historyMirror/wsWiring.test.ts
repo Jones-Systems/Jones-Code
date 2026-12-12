@@ -1,8 +1,9 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 // Settings → Connections reaches the history mirror over /ws. These tests drive the real Ws.layer
 // with the mirror provided the way server.ts provides it: to the route layers, not to
 // HttpRouter.serve. A per-socket `Effect.serviceOption(HistoryMirror)` cannot see a service that
 // only the route layer's construction received, and its `R = never` hides that from the compiler.
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Binds the /ws server to a loopback port.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Binds the /ws server to a loopback port.
 import * as NodeHttp from "node:http";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -162,7 +163,7 @@ import * as HistoryMirrorRegistration from "./registration.ts";
 const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
   Layer.mock(WorkstreamFleetWorker)({}),
-  Layer.succeed(BuiltInDrivers.SourceControlDrivers, []),
+  Layer.mock(BuiltInDrivers.SourceControlDrivers)({ kinds: [], loaded: () => [] }),
   Layer.mock(DocumentText.DocumentText)({}),
   Layer.mock(ShellMaterialization.ShellMaterialization)({}),
   Layer.mock(PeerLinks.PeerLinks)({}),
@@ -183,7 +184,10 @@ const layerUnusedWsServices = Layer.mergeAll(
   Layer.mock(AgentSessionImporter.AgentSessionImporter)({}),
   Layer.mock(AgentSessionScanner.AgentSessionScanner)({}),
   Layer.mock(AnalyticsService.AnalyticsService)({}),
-  Layer.mock(AntigravityInstallation.AntigravityInstallation)({ managedDirectory: "/unused" }),
+  Layer.mock(AntigravityInstallation.AntigravityInstallation)({
+    managedDirectory: "/unused",
+    supported: true,
+  }),
   Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
   Layer.mock(CheckpointDiffQuery.CheckpointDiffQuery)({}),
   Layer.mock(NativeChildWorkQuery.NativeChildWorkQuery)({}),

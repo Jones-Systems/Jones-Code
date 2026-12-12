@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Canonical checkout identity is evaluated on the receiving host.
+// oxlint-disable effecttsgo/node-builtin-import -- Canonical checkout identity is evaluated on the receiving host.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeCrypto from "node:crypto";

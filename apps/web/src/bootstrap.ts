@@ -5,8 +5,14 @@ import { chunkLoadState, handleChunkLoadErrors } from "./lib/chunkReloadGuard";
 
 handleChunkLoadErrors();
 
-// Bundled dev can move UI code into shared chunks. Load it only after this
-// entry runs the React refresh preamble, and catch failures before React mounts.
+// Safari has no Symbol.dispose, so a lowered `using` finds no disposer there and throws.
+for (const name of ["dispose", "asyncDispose"] as const) {
+  if (!(name in Symbol)) {
+    Object.defineProperty(Symbol, name, { value: Symbol.for(`Symbol.${name}`) });
+  }
+}
+
+// Shared dev chunks need the React refresh preamble first. Catch failures before React mounts.
 const standaloneQueue =
   !isElectron &&
   typeof window !== "undefined" &&

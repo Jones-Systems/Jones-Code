@@ -4,6 +4,7 @@ export const CHUNK_BYTES = 256 * 1024;
 export const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
 const encoder = new TextEncoder();
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class CompanionFrameError extends Error {
   readonly code: 4413 | 4426;
   constructor(code: 4413 | 4426) {

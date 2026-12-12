@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Packaged bootstrap must bind Electron storage before any asynchronous initialization.
+// oxlint-disable effecttsgo/node-builtin-import -- Packaged bootstrap must bind Electron storage before any asynchronous initialization.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import {

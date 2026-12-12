@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
@@ -100,7 +101,7 @@ const serviceLayer = (
       Layer.mergeAll(
         Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
         Layer.mock(ThreadManagementService.ThreadManagementService)({
-          readRemoteTaskObservation: () => Effect.sync(() => undefined),
+          readRemoteTaskObservation: () => Effect.undefined,
           ...management,
         }),
         Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
@@ -508,12 +509,15 @@ describe("MCP task read selection", () => {
           turnItemTypes: ["assistant_message", "error", "system_notice", "run_interrupt_result"],
         },
       };
-      assert.deepEqual(
-        calls,
-        Array.from({ length: expectedReads }, () => [expectedTaskRead, control, resultRead]).flat(),
-      );
+      // The transcript is read only to derive a finished run's result, so a run still waiting
+      // for input never reads it.
+      const transcriptReads = waitingForInput ? 0 : 1;
+      assert.deepEqual(calls, [
+        ...Array.from({ length: expectedReads }, () => [expectedTaskRead, control]).flat(),
+        ...Array.from({ length: transcriptReads }, () => resultRead),
+      ]);
       assert.equal(controlReads, expectedReads);
-      assert.equal(resultReads, expectedReads);
+      assert.equal(resultReads, transcriptReads);
     }),
   );
 
@@ -575,6 +579,16 @@ describe("MCP task read selection", () => {
         }).pipe(Effect.provide(layer));
         assert.deepEqual(calls, [expectedTaskRead]);
         const resultRunIds = [followupId, originalId];
+        const resultRead: ReadCall = {
+          threadId: childId,
+          fields: ["messages", "turnItems"],
+          options: {
+            messageRoles: ["assistant"],
+            messageRunIds: resultRunIds,
+            turnItemRunIds: resultRunIds,
+            turnItemTypes: ["assistant_message", "error", "system_notice", "run_interrupt_result"],
+          },
+        };
         assert.deepEqual(childCalls, [
           {
             threadId: childId,
@@ -594,21 +608,8 @@ describe("MCP task read selection", () => {
               omitSettledSubagents: true,
             },
           },
-          {
-            threadId: childId,
-            fields: ["messages", "turnItems"],
-            options: {
-              messageRoles: ["assistant"],
-              messageRunIds: resultRunIds,
-              turnItemRunIds: resultRunIds,
-              turnItemTypes: [
-                "assistant_message",
-                "error",
-                "system_notice",
-                "run_interrupt_result",
-              ],
-            },
-          },
+          // A running follow-up has no result to derive yet, so its transcript stays unread.
+          ...(followupStatus === "completed" ? [resultRead] : []),
         ]);
         assert.equal(result.childRunId, originalId);
         assert.equal(result.status, followupStatus);

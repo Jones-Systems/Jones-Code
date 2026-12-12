@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- This native CLI hashes fixed source files and constructs the canonical guard's explicit path policy without an Effect runtime.
+// oxlint-disable effecttsgo/node-builtin-import -- This native CLI hashes fixed source files and constructs the canonical guard's explicit path policy without an Effect runtime.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -71,6 +71,7 @@ export const reasonNames = [
 ] as const;
 export type HealthReason = (typeof reasonNames)[number];
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 export class HealthInputError extends Error {
   readonly reason: HealthReason;
   constructor(reason: HealthReason) {

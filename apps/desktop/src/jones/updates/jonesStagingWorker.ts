@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Forked Node-mode child; no Effect runtime.
+// oxlint-disable effecttsgo/global-timers -- Forked Node-mode child; no Effect runtime.
 // Runs one staging job in a separate low-priority process group so archive hashing, extraction
 // and payload removal never block Electron's main process.
 import * as NodeOS from "node:os";

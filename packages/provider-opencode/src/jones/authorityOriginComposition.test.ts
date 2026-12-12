@@ -78,7 +78,7 @@ const authority = (isCurrent: Effect.Effect<boolean>): Policy.OpenCodeQualifiedA
   authorizeConsumption: () => Effect.void,
 });
 const services = Layer.mergeAll(
-  IdAllocator.layer,
+  IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
   McpProviderSessions.layer,
   ProviderLatestVersions.layer,
   TestProviderHost.layer({ cwd, runBackgroundWork: false }),
@@ -216,6 +216,7 @@ describe("OpenCode authority composition", () => {
         Runtime.layer.pipe(
           Layer.provide(Layer.succeed(Ledger.OpenCodeServerLedger, { track: unused })),
           Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner)),
+          Layer.provide(NodeCrypto.layerSecureRandom),
         ),
       ),
       Effect.provideService(HostProcess.Platform, "linux"),
@@ -372,6 +373,7 @@ describe("OpenCode session authority and captured origins", () => {
               client: {},
             } as unknown as V2Server.OpenCode2Connection),
           forget: Effect.void,
+          closeIdle: Effect.void,
           connections: Stream.empty,
         }),
       );
@@ -522,6 +524,7 @@ describe("OpenCode session authority and captured origins", () => {
                     return use(v2Connection);
                   },
                   forget: Effect.void,
+                  closeIdle: Effect.void,
                   connections: Stream.empty,
                 }),
               )

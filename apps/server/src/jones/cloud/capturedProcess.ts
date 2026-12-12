@@ -1,5 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off
-// @effect-diagnostics globalTimers:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
+// oxlint-disable effecttsgo/global-timers -- deliberate host timer outside the Effect clock
 import * as NodeChildProcess from "node:child_process";
 
 const TERMINATE_GRACE_MS = 2_000;

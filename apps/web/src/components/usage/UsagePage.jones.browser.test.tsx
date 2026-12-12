@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import {
   EnvironmentId,
   UsageDay,
@@ -155,6 +156,7 @@ const environments = [
   {
     environmentId: EnvironmentId.make("test-environment"),
     label: "Test environment",
+    pinned: false,
     isPending: false,
     canReadDiagnostics: true,
     accessRequests: [],

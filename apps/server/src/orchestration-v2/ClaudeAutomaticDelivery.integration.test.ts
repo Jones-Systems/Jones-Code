@@ -11,7 +11,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   type RunId,
-  ScheduledTaskUpsertInput,
+  ScheduledTaskId,
   ThreadId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadProjection,
@@ -29,35 +29,29 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
-import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
-import * as SecretRequests from "../secrets/SecretRequests.ts";
-import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
-import * as Scheduler from "../scheduling/Scheduler.ts";
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ClaudeAdapterV2 from "./Adapters/ClaudeAdapterV2.ts";
-import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
-import * as ThreadLaunchService from "./ThreadLaunchService.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 
+// Upstream's allocator draws ids from SecureRandom.
+const layerIdAllocatorWithRandom = IdAllocator.layer.pipe(
+  Layer.provide(NodeCrypto.layerSecureRandom),
+);
+
 const sessionId = "automatic-delivery-session";
 const settings = Schema.decodeSync(ClaudeSettings)({});
-const decodeScheduledTask = Schema.decodeEffect(ScheduledTaskUpsertInput);
 const refusal =
   "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed.";
 const statusIds = ["status-1", "status-2", "status-3", "status-4"];
@@ -176,7 +170,7 @@ it.effect.each(deliveries)(
       const sdkMessages = yield* Queue.unbounded<SDKMessage, Cause.Done>();
       const offers: SDKUserMessage[] = [];
       const nativeQueue: SDKUserMessage[] = [];
-      // @effect-diagnostics-next-line abortControllerInEffect:off - The fake SDK interrupts its batch independently of the test fiber.
+      // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- The fake SDK interrupts its batch independently of the test fiber.
       const batchAbort = new AbortController();
       const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
         instanceId: modelSelection.instanceId,
@@ -349,53 +343,19 @@ it.effect.each(deliveries)(
           yield* orchestrator.dispatch(command);
           yield* orchestrator.recoverDelegatedTasks;
         } else if (delivery === "scheduled message") {
-          yield* Effect.gen(function* () {
-            const service = yield* ScheduledTaskService.ScheduledTaskService;
-            const { task } = yield* service.upsert(
-              yield* decodeScheduledTask({
-                title: "Status check",
-                prompt: "Check the four tasks.",
-                enabled: true,
-                schedule: { type: "interval", everyMs: 60_000 },
-                projectId,
-                threadId,
-                workspaceStrategy: { type: "root" },
-                modelSelection,
-                runtimeMode: "full-access",
-                interactionMode: "default",
-              }),
-            );
-            const ran = yield* service.runNow({ id: task.id });
-            assert.equal(ran.task.lastRunStatus, "succeeded");
-          }).pipe(
-            Effect.provide(
-              ScheduledTaskService.layer.pipe(
-                Layer.provide(ThreadManagementService.layer),
-                Layer.provide(ServerSettings.layerTest()),
-                Layer.provide(
-                  Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
-                    ensureTranscript: () =>
-                      Effect.succeed({ importedThreadCount: 0, importedMessageCount: 0 }),
-                  }),
-                ),
-                Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
-                Layer.provide(ManagedPolicy.layerTest()),
-                Layer.provide(
-                  Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
-                    namedProjectsRoot: "/projects",
-                    isScratchProject: () => Effect.succeed(false),
-                  }),
-                ),
-                Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-                Layer.provide(
-                  CommandReceiptStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
-                ),
-                Layer.provide(
-                  Layer.mergeAll(NodeCrypto.layer, Scheduler.layer, SqlitePersistence.layerMemory),
-                ),
-              ),
-            ),
-          );
+          const threads = yield* ThreadManagementService.ThreadManagementService;
+          yield* threads.sendToThread({
+            projectId,
+            commandId: CommandId.make("scheduled-run"),
+            threadId,
+            messageId,
+            scheduledTaskId: ScheduledTaskId.make("scheduled-task:status-check"),
+            text: "Check the four tasks.",
+            attachments: [],
+            mode: "queue",
+            createdBy: "user",
+            creationSource: "web",
+          });
         } else if (delivery === "user steering") {
           yield* orchestrator.dispatch({
             type: "message.dispatch",
@@ -594,20 +554,22 @@ it.effect.each(deliveries)(
         assert.equal(offers.length, discardedWake ? 3 : 2);
       }).pipe(
         Effect.provide(
-          ProviderReplayHarness.layerWithRegistry(
+          ProviderReplayHarness.layerWithRegistryAndServices(
             { name: "claude-automatic-delivery" },
             ProviderAdapterRegistry.layerSingle(adapter),
-            { runEffectWorker: false, runContinuationWorker: discardedWake || unconfirmedWake },
+            {
+              runEffectWorker: false,
+              runContinuationWorker: discardedWake || unconfirmedWake,
+              // A scheduled run sends through the real thread service.
+              useProductionThreadManagement: delivery === "scheduled message",
+            },
           ),
         ),
       );
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
+        Layer.mergeAll(layerIdAllocatorWithRandom, McpProviderSessions.layer).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
       ),
     ),
@@ -724,7 +686,7 @@ it.effect("applies an effort change to the running Claude query without waiting 
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         McpProviderSessions.layer,
         NodeServices.layer,
         NodeCrypto.layer,
@@ -862,7 +824,7 @@ const renamedClaudeSessionTitles = (options: { readonly renameDuringStartup: boo
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         McpProviderSessions.layer,
         NodeServices.layer,
         NodeCrypto.layer,
@@ -1193,11 +1155,8 @@ const laterWakeAfterCancellation = (cancel: (typeof cancelCommands)[number]) =>
     );
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(
-        IdAllocator.layer,
-        McpProviderSessions.layer,
-        NodeServices.layer,
-        NodeCrypto.layer,
+      Layer.mergeAll(layerIdAllocatorWithRandom, McpProviderSessions.layer).pipe(
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
       ),
     ),
   );
@@ -2086,7 +2045,7 @@ it.effect.each([
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        IdAllocator.layer,
+        layerIdAllocatorWithRandom,
         McpProviderSessions.layer,
         NodeServices.layer,
         NodeCrypto.layer,
@@ -2158,7 +2117,11 @@ const exitWhileIdle = (options: {
           return ProviderAdapterRegistry.layerSingle(adapter);
         }),
       ).pipe(
-        Layer.provide(Layer.mergeAll(IdAllocator.layer, NodeServices.layer, NodeCrypto.layer)),
+        Layer.provide(
+          layerIdAllocatorWithRandom.pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
       );
       yield* Effect.gen(function* () {
         const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -2341,11 +2304,8 @@ const exitWhileIdle = (options: {
       );
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
+        Layer.mergeAll(layerIdAllocatorWithRandom, McpProviderSessions.layer).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         ),
       ),
     ),
