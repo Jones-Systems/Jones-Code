@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
 import { AsyncResult } from "effect/reactivity";
 import * as DateTime from "effect/DateTime";
+import * as Option from "effect/Option";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { makeThreadFixture, makeThreadProjectionFixture } from "../../test-fixtures";
@@ -26,7 +27,10 @@ const ports = vi.hoisted(() => ({
 }));
 vi.mock("../../rpc/atomRegistry", () => ({
   appAtomRegistry: {
-    get: () => ports.inputs,
+    get: (atom: unknown) =>
+      atom === "detail"
+        ? { status: "empty", data: Option.none(), error: Option.none() }
+        : ports.inputs,
     mount: () => () => undefined,
     subscribe: (_atom: unknown, listener: () => void) => {
       ports.listeners.add(listener);
@@ -311,6 +315,90 @@ describe("authenticated publisher replay into recreated peers", () => {
       expect(peer.quick).toBeNull();
       expect(peer.drafts.size).toBe(0);
       expect(monitorStore.viewState.editor).toBeNull();
+    },
+  );
+
+  it.each(["detail", "back", "recreated quick", "recreated detail"])(
+    "recovers an expired Done editor only when still wanted after disabling a machine (%s)",
+    async (scenario) => {
+      using _timers = fakeTimers();
+      const now = Date.parse("2026-10-28T12:00:00Z");
+      vi.setSystemTime(now);
+      const input = registerInput(`suspended-${scenario.replace(" ", "-")}`, {
+        ...makeThreadFixture().source,
+        status: "completed",
+        latestRunCompletedAt: DateTime.makeUnsafe(now),
+      });
+      const requests: ThreadMonitorPeerIntent[] = [];
+      const dispatch = async (value: ThreadMonitorPeerIntent) => {
+        requests.push(value);
+        intent(value);
+      };
+      let peer = new MonitorPeerStore(dispatch);
+      const { threadMonitor, intent } = nativeMonitor(true, (frame) => peer.receive(frame));
+      using _bridge = stubGlobal("desktopBridge", { threadMonitor });
+      await using _publisher = await renderPublisher();
+      await flush();
+      const row = [...peer.rows.values()][0]!;
+      const key = monitorThreadKey(row);
+      const quick = scenario === "recreated quick";
+      await using screen = await render(<MonitorUI store={peer} />, { router: false });
+      await flush();
+      const reply = () =>
+        screen.container.querySelector<HTMLTextAreaElement>("[data-monitor-reply] textarea")!.value;
+      await act(() => {
+        peer.setExpanded(true);
+        if (quick) peer.setQuick(key);
+        else peer.select(row);
+        peer.edit({ ...peer.draft(row), revision: 1, text: "unfinished" });
+      });
+      await flush();
+      expect(monitorStore.viewState.editor).toMatchObject({ ref: refOf(row), quick });
+      expect(reply()).toBe("unfinished");
+      vi.setSystemTime(now + THREAD_MONITOR_LIMITS.doneWindowMs);
+      updateInputs([]);
+      await flush();
+      expect(peer.rows.size).toBe(0);
+      expect(reply()).toBe("");
+      expect(monitorStore.viewState.editor?.ref).toEqual(refOf(row));
+
+      if (scenario === "back") {
+        await screen.getByRole("button", { name: "Threads", exact: true }).click();
+        await flush();
+        expect(monitorStore.viewState.editor).toBeNull();
+      }
+      const recreated = scenario.startsWith("recreated");
+      if (recreated) {
+        requests.length = 0;
+        peer = new MonitorPeerStore(dispatch);
+        peer.receive({ type: "reset", publisherGeneration: row.publisherGeneration });
+        await screen.rerender(<MonitorUI key="replacement" store={peer} />);
+        intent({ type: "ready" });
+        await flush();
+        expect(peer.drafts.size).toBe(0);
+        expect(peer.quick).toBeNull();
+        expect(peer.selection).toBeNull();
+        expect(requests.filter((request) => request.type === "requestSnapshot")).toHaveLength(1);
+      }
+      requests.length = 0;
+      updateInputs([input]);
+      await flush();
+      expect(peer.counts.done).toBe(0);
+      expect(requests.filter((request) => request.type === "requestSnapshot")).toHaveLength(
+        recreated ? 1 : 0,
+      );
+      if (scenario === "back") {
+        expect(peer.selection).toBeNull();
+        expect(peer.rows.size).toBe(0);
+        expect(reply()).toBe("");
+      } else {
+        expect(peer.rows.has(key)).toBe(true);
+        if (quick) expect(peer.quick).toBe(key);
+        else expect(peer.selection).toMatchObject(refOf(row));
+        expect(reply()).toBe("unfinished");
+      }
+      await screen.unmount();
+      await act(() => monitorStore.retire(row.environmentId));
     },
   );
 

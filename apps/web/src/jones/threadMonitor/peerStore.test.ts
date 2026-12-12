@@ -190,6 +190,53 @@ describe("monitor peer atomic snapshots and retirement", () => {
     expect(peer.quick).toBeNull();
     expect(peer.collapsed.done).toBe(true);
   });
+  it.each(["retired", "different epoch", "reset"])(
+    "does not replay an editor into a replacement machine (%s)",
+    (scenario) => {
+      const { peer, intents } = setup();
+      const row = testRow();
+      for (const frame of monitorSnapshot({
+        publisherGeneration: "generation",
+        revision: 1,
+        environments: [],
+        rows: [],
+        counts: emptyCounts(),
+      }))
+        peer.receive(frame);
+      peer.receive({
+        type: "viewState",
+        state: {
+          ...emptyMonitorViewState("generation"),
+          revision: 1,
+          editor: {
+            ref: refOf(row),
+            quick: true,
+            focused: true,
+            selectionStart: 1,
+            selectionEnd: 1,
+          },
+        },
+      });
+      if (scenario === "retired")
+        peer.receive({ ...testEnvironment, type: "invalidateEnvironment", requestId: "retire" });
+      if (scenario === "reset") {
+        peer.receive({ type: "reset", publisherGeneration: "next" });
+        peer.receive({ type: "reset", publisherGeneration: "generation" });
+      }
+      intents.length = 0;
+      const env =
+        scenario === "reset" ? testEnvironment : { ...testEnvironment, environmentEpoch: 1 };
+      snapshot(peer, [{ ...row, environmentEpoch: env.environmentEpoch }], env);
+      expect(peer.quick).toBeNull();
+      expect(peer.viewState?.editor ?? null).toBeNull();
+      expect(
+        intents.filter(
+          (intent) => intent.type === "requestSnapshot" && !intent.restoreIdentityReplay,
+        ),
+      ).toEqual([]);
+    },
+  );
+
   it("commits complete snapshots only, retains complete counts and refuses old epoch data", () => {
     const { peer, intents } = setup();
     const rows = Array.from({ length: 140 }, (_, index) =>
