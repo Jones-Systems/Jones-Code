@@ -1,8 +1,17 @@
 import { assert, it } from "@effect/vitest";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CommandId, NodeId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import * as TestClock from "effect/testing/TestClock";
+import type * as Tracer from "effect/Tracer";
+import createIntents from "../persistence/Migrations/117_JonesRemoteDelegationIntents.ts";
+import indexTasks from "../persistence/Migrations/195_JonesRemoteDelegationTaskIndex.ts";
 import * as Store from "./IntentStore.ts";
 import type { LinkedMessageOrigin } from "../peerTransport/LinkedMessageOrigin.ts";
 import { commandId, envelope, layer } from "./RemoteDelegation.testkit.ts";
@@ -281,6 +290,89 @@ const followUpEnvelope = (id: CommandId, title?: string): Store.FollowUpEnvelope
     },
   },
 });
+
+const readerLayer = Layer.unwrap(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "jones-intent-reader-" });
+    const filename = path.join(directory, "intents.sqlite");
+    return NodeSqliteClient.layer({
+      filename,
+      readerWorker: true,
+      readerFailureMode: "fail",
+      writerWorker: true,
+    });
+  }),
+).pipe(Layer.provide(NodeServices.layer));
+
+it.effect(
+  "task lookups search the upgraded ledger on a reader and see uncommitted reservations",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`PRAGMA journal_mode = WAL`;
+      yield* createIntents;
+      const launches = yield* Store.make;
+      const followUps = yield* Store.makeFollowUps;
+      const followUpId = CommandId.make("follow-up");
+      const taskId = NodeId.make("shared-task");
+      yield* launches.prepare(commandId, {}, envelope);
+      yield* launches.recorded(commandId, taskId);
+      yield* followUps.prepare(followUpId, {}, followUpEnvelope(followUpId));
+      yield* followUps.reserved(followUpId, taskId);
+      const unbound = CommandId.make("unbound");
+      yield* launches.prepare(
+        unbound,
+        {},
+        { ...envelope, request: { ...envelope.request, commandId: unbound } },
+      );
+      const rows = sql`SELECT * FROM jones_remote_delegation_intents ORDER BY command_id`;
+      const before = yield* rows;
+      yield* indexTasks;
+      assert.deepEqual(yield* rows, before);
+
+      const reads: Array<{ query: string; params: ReadonlyArray<unknown>; span: Tracer.Span }> = [];
+      const capture: Statement.Transformer = (statement, _sql, _fiber, span) => {
+        const [query, params] = statement.compile();
+        reads.push({ query, params, span });
+        return Effect.succeed(statement);
+      };
+      yield* Effect.gen(function* () {
+        assert.equal((yield* launches.byTask(taskId))?.commandId, commandId);
+        assert.equal((yield* followUps.byTask(taskId))?.commandId, followUpId);
+        assert.isFalse(yield* followUps.isRecordedTask(taskId));
+      }).pipe(
+        Effect.provideService(Statement.SpanPropagationEnabled, true),
+        Effect.provideService(Statement.CurrentTransformer, capture),
+      );
+      const plans = yield* Effect.forEach(reads, ({ query, params }) =>
+        sql
+          .unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params)
+          .pipe(Effect.map((plan) => plan.map(({ detail }) => detail).join("\n"))),
+      );
+      assert.lengthOf(plans, 3);
+      for (const plan of plans) {
+        assert.match(
+          plan,
+          /SEARCH jones_remote_delegation_intents USING INDEX jones_remote_delegation_by_task \(task_id=\?\)/,
+        );
+      }
+      for (const { span } of reads) assert.equal(span.attributes.get("db.connection"), "reader");
+
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* followUps.finish(followUpId, "recorded");
+          assert.isTrue(yield* followUps.isRecordedTask(taskId));
+          assert.equal((yield* followUps.byTask(taskId))?.status, "recorded");
+          const newTask = NodeId.make("new-task");
+          assert.isUndefined(yield* launches.byTask(newTask));
+          yield* launches.reserved(unbound, newTask);
+          assert.equal((yield* launches.byTask(newTask))?.commandId, unbound);
+        }),
+      );
+    }).pipe(Effect.provide(readerLayer)),
+);
 
 it.effect.each([
   { kind: "launch", status: "recorded" },
