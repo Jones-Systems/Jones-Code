@@ -13,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as Tracer from "effect/Tracer";
 
@@ -596,6 +597,134 @@ it.effect("starts staggered checks for registered opt-ins without a status or re
       expect(checked.filter(({ target }) => target === off)).toHaveLength(2);
       expect(synced).not.toContain(off);
     }).pipe(Effect.provide(RepoFreshness.layer.pipe(Layer.provide(layers))));
+  }),
+);
+
+it.effect("counts interval pulls toward checkout cadence without creating activity", () =>
+  Effect.gen(function* () {
+    const id = ProjectId.make("a");
+    let row: OrchestrationProjectShell = {
+      id,
+      title: id,
+      workspaceRoot: "/first",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-01-01T00:00:00Z",
+      updatedAt: "2026-01-01T00:00:00Z",
+    };
+    let lists = 0;
+    let resolutions = 0;
+    let checks = 0;
+    const inspected: string[] = [];
+    const inspecting = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    let holdInspection = false;
+    const layers = Layer.mergeAll(
+      ServerSettings.ServerSettingsService.layerTest({
+        projectSettingsOverrides: {
+          [id]: { defaultAutoPull: true, repoFreshnessCadenceSeconds: 120 },
+        },
+      }),
+      Layer.mock(ProjectStore.ProjectStoreV2)({
+        listShells: () =>
+          Effect.sync(() => {
+            lists++;
+            return [row];
+          }),
+        getShell: () => Effect.succeedSome(row),
+      }),
+      Layer.mock(GitVcsDriver.GitVcsDriver)({
+        resolveRepoFreshnessRemote: (cwd) => {
+          resolutions++;
+          return Effect.succeed({
+            identity: "shared",
+            checkoutIdentity: cwd,
+            isPrimaryCheckout: true,
+            remoteName: "origin",
+            check: Effect.sync(() => {
+              checks++;
+              return { remoteName: "origin", branchName: "main", commitSha: "a".repeat(40) };
+            }),
+            updateCheckout: (_verified, authorize) =>
+              Effect.gen(function* () {
+                expect(yield* authorize).toBeNull();
+                return { status: "already-current" } as const;
+              }),
+            inspectCheckout: () =>
+              Effect.gen(function* () {
+                if (holdInspection) {
+                  yield* Deferred.succeed(inspecting, undefined);
+                  yield* Deferred.await(release);
+                }
+                inspected.push(cwd);
+                return { aheadCount: 0, behindCount: 0, behindSinceMs: null, blocker: null };
+              }),
+          });
+        },
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* RepoFreshness.RepoFreshness;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const pull = () => service.refresh(id, { automaticPullRoot: row.workspaceRoot });
+      yield* pull();
+      yield* TestClock.adjust("30 seconds");
+      expect({ resolutions, checks, inspected }).toEqual({
+        resolutions: 2,
+        checks: 1,
+        inspected: ["/first"],
+      });
+      yield* pull();
+      yield* TestClock.adjust("115 seconds");
+      expect({ resolutions, checks, inspected }).toEqual({
+        resolutions: 4,
+        checks: 2,
+        inspected: ["/first", "/first"],
+      });
+      // Cross the existing deadline while the next interval pull holds the project lock.
+      holdInspection = true;
+      const pending = yield* pull().pipe(Effect.forkScoped);
+      yield* Deferred.await(inspecting);
+      yield* TestClock.adjust("5 seconds");
+      holdInspection = false;
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(pending);
+      yield* TestClock.adjust("110 seconds");
+      expect(checks).toBe(3);
+      expect(inspected).toHaveLength(3);
+      yield* TestClock.adjust("5 seconds");
+      expect(checks).toBe(4);
+      expect(inspected).toHaveLength(4);
+
+      const stale = pull();
+      row = { ...row, workspaceRoot: "/second" };
+      expect((yield* stale).checkout).toEqual({ status: "skipped", reason: "target-changed" });
+      yield* TestClock.adjust("30 seconds");
+      expect(inspected).toEqual(["/first", "/first", "/first", "/first", "/second"]);
+      expect(checks).toBe(4);
+
+      yield* settings.updateSettings({
+        projectSettingsOverrides: {
+          [id]: { defaultAutoPull: true, repoFreshnessCadenceSeconds: 0 },
+        },
+      });
+      yield* pull();
+      expect(yield* Stream.runHead(service.health)).toMatchObject({
+        value: [{ projectId: id, checking: false }],
+      });
+      const beforeIdle = lists;
+      yield* TestClock.adjust("330 seconds");
+      expect(lists).toBe(beforeIdle);
+      expect(checks).toBe(5);
+      expect(inspected).toHaveLength(6);
+      yield* settings.updateSettings({
+        projectSettingsOverrides: { [id]: { defaultAutoPull: false } },
+      });
+      expect((yield* pull()).checkout).toEqual({ status: "skipped", reason: "auto-pull-disabled" });
+      expect(checks).toBe(5);
+      row = { ...row, archivedAt: "2026-01-02T00:00:00Z" };
+      expect(yield* Stream.runHead(service.health)).toEqual(Option.some([]));
+    }).pipe(Effect.provide(RepoFreshness.layer.pipe(Layer.provideMerge(layers))));
   }),
 );
 

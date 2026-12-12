@@ -752,9 +752,9 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
             project.archivedAt == null &&
             resolveProjectSettings(settings, project.id).settings.defaultAutoPull,
         ),
-        ({ id }) =>
+        ({ id, workspaceRoot }) =>
           repoFreshness.value
-            .refresh(id)
+            .refresh(id, { automaticPullRoot: workspaceRoot })
             .pipe(Effect.provideService(GitVcsDriver.BackgroundGitWork, true)),
         { concurrency: 2, discard: true },
       );
