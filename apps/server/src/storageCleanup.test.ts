@@ -488,18 +488,20 @@ const cleanupFixture = (
           text.includes("FROM orchestration_v2_projection_threads") &&
           text.includes("json_extract(payload_json,'$.worktreePath')")
         ) {
-          const worktreePath = argumentsList[1];
+          const [, requestedPath, canonicalPath] = argumentsList;
           return Effect.suspend(() =>
             synchronizeSettlementFacts.pipe(
               Effect.as(
                 candidates
                   .filter(
                     (thread) =>
-                      thread.worktreePath === worktreePath &&
+                      (thread.worktreePath === requestedPath ||
+                        thread.worktreePath === canonicalPath) &&
                       (!text.includes("deleted_at IS NULL") || thread.deletedAt === null),
                   )
                   .map((thread) => ({
                     thread_id: thread.id,
+                    worktree_path: thread.worktreePath,
                     payload_json: JSON.stringify(thread),
                   })),
               ),
