@@ -146,14 +146,17 @@ stream, which stops when the last consumer unmounts; hidden mounted routes still
 count. A registry-local cache retains state and its replay cursor for five idle
 minutes so back navigation can resume without another snapshot download.
 
-The desktop app adds one consumer: a
-[keep-alive](../../apps/web/src/state/threads.ts) mounts every thread whose
-session is starting or running, in each enabled environment. Opening a running
-thread then needs no replay. The shell and detail streams are independent, so
-the shell can report a stop before the detail loads or catches up. A stopped
-thread stays mounted until its own stream is live and shows the stop, and the
-stream then closes and saves the settled state.
-Web and mobile do not keep threads alive.
+Each desktop renderer shares [three automatic keep-alive slots](../../apps/web/src/jones/desktopKeepAlive/selection.ts)
+across the enabled primary and local WSL backends. Shell reordering leaves the
+selected threads in place. The shell can report a stop before detail catches up,
+so a stopping thread still occupies its slot until its detail stream confirms
+the stop, reports deletion or fails. Removing an environment releases its slots.
+
+This limit applies only to speculative mounts. Open views, pending sends and
+approval cards retain their own subscriptions. Shell summaries report activity
+and pending requests independently of detail. Opening an unselected thread
+resumes from cache or loads a snapshot. Remote connections, browser clients
+and mobile skip automatic keep-alives.
 
 Retain state and cursor together only after an update finishes. Cancellation must
 not advance the cached cursor beyond the applied data, and an old scope must not

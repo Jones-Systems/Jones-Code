@@ -32,6 +32,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../connection/catalog";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
+import { type KeptThreads, selectDesktopKeepAlives } from "../jones/desktopKeepAlive/selection";
 import { environmentPresentations } from "./presentation";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { serverEnvironment } from "./server";
@@ -126,8 +127,6 @@ export function useThreadBackgroundWorkFreshness(
 const isRunning = (status: string) =>
   status === "preparing" || status === "queued" || status === "starting" || status === "running";
 
-type KeptThreads = ReadonlyMap<EnvironmentId, ReadonlySet<ThreadId>>;
-
 function isDetailDone<E>(result: AsyncResult.AsyncResult<EnvironmentThreadState, E>): boolean {
   if (!AsyncResult.isSuccess(result)) return true;
   const { status, data, error } = result.value;
@@ -140,8 +139,7 @@ function isDetailDone<E>(result: AsyncResult.AsyncResult<EnvironmentThreadState,
 
 /**
  * Keep-alive only targets desktop-managed local backends (primary and local WSL):
- * local loopback streams preserve instant thread switches without burning wire
- * bandwidth on remote, relay, or SSH-tunnel environments.
+ * remote, relay, and SSH-tunnel environments never spend bandwidth on it.
  */
 export function localKeepAliveEnvironmentIds(
   catalog: EnvironmentCatalogState,
@@ -172,7 +170,7 @@ export function createLocalKeepAliveEnvironmentIdsAtom(
   }).pipe(Atom.withLabel("web-local-keep-alive-environment-ids"));
 }
 
-/** Keeps stopped threads mounted until their independent detail stream is live and also reports stopped. */
+/** Keeps a bounded set of local details warm, including stops still catching up. */
 export function createRunningThreadKeepAliveAtom<E>(input: {
   readonly environmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
   readonly threadsAtom: (
@@ -186,32 +184,38 @@ export function createRunningThreadKeepAliveAtom<E>(input: {
   const runningThreadIdsAtom = Atom.family((environmentId: EnvironmentId) => {
     let previous: ReadonlyArray<ThreadId> = [];
     return Atom.make((get) => {
-      const running = get(input.threadsAtom(environmentId)).flatMap((thread) =>
-        isRunning(thread.status) ? [thread.id] : [],
-      );
+      const running: ThreadId[] = [];
+      for (const thread of get(input.threadsAtom(environmentId))) {
+        if (isRunning(thread.status)) running.push(thread.id);
+      }
       if (arrayElementsEqual(previous, running)) return previous;
       previous = running;
       return running;
     }).pipe(Atom.withLabel(`web-running-thread-ids:${environmentId}`));
   });
 
-  return Atom.make((get): KeptThreads => {
+  const selection = Atom.make((get): KeptThreads => {
     const previous = Option.getOrUndefined(get.self<KeptThreads>());
-    const kept = new Map<EnvironmentId, ReadonlySet<ThreadId>>();
+    const running = new Map<EnvironmentId, ReadonlyArray<ThreadId>>();
     for (const environmentId of get(input.environmentIdsAtom)) {
-      const threadIds = new Set(get(runningThreadIdsAtom(environmentId)));
-      for (const threadId of previous?.get(environmentId) ?? []) {
-        if (threadIds.has(threadId)) continue;
-        const stateAtom = input.stateAtom(environmentId, threadId);
-        // A get dependency would hold stopped streams open until another change rebuilds this atom.
-        if (isDetailDone(get.once(stateAtom))) continue;
-        threadIds.add(threadId);
-        get.subscribe(stateAtom, (state) => {
-          if (isDetailDone(state)) get.refreshSelf();
-        });
-      }
+      running.set(environmentId, get(runningThreadIdsAtom(environmentId)));
+    }
+    return selectDesktopKeepAlives(running, previous, (environmentId, threadId) => {
+      const stateAtom = input.stateAtom(environmentId, threadId);
+      // A get dependency would hold stopped streams open until another change rebuilds this atom.
+      if (isDetailDone(get.once(stateAtom))) return false;
+      get.subscribe(stateAtom, (state) => {
+        if (isDetailDone(state)) get.refreshSelf();
+      });
+      return true;
+    });
+  });
+
+  // A shell reorder can change candidate order without changing any subscriptions.
+  return Atom.make((get) => {
+    const kept = get(selection);
+    for (const [environmentId, threadIds] of kept) {
       for (const threadId of threadIds) get.mount(input.stateAtom(environmentId, threadId));
-      kept.set(environmentId, threadIds);
     }
     return kept;
   }).pipe(Atom.withLabel("web-running-thread-keep-alive"));

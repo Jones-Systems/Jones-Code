@@ -4930,6 +4930,14 @@
       "scope": "Jones code opens environment subscriptions through a live-subscription adapter that maps never-completing streams to connecting, live or failed states with no waiting flag, and rejects completion options at the type level. Two lint rules keep Jones modules on the adapter and reject waiting gates read from open raw subscriptions. The plugin index registers them."
     },
     {
+      "id": "desktop-thread-keep-alive",
+      "tests": [
+        "apps/web/src/jones/desktopKeepAlive/selection.test.ts",
+        "apps/web/src/state/threads.test.ts"
+      ],
+      "scope": "Each desktop renderer keeps up to three local thread details warm across backends. Shell ordering leaves selections stable, stopping streams count until drained and explicit subscribers retain independent access."
+    },
+    {
       "id": "open-stream-loading-gates",
       "tests": [
         "apps/mobile/src/state/projectClones.test.ts",
