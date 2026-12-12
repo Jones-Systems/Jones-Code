@@ -4,7 +4,6 @@ import {
   makeProviderSessionClosures,
   identifyReleasedTask,
   identifyReleasedExecution,
-  isDerivedCodexTurn,
   ownsMuseParent,
   releasedParentTurnIds,
   releasedTaskOutcome,
@@ -2243,20 +2242,6 @@ export const layerWithOptions = (
       });
 
       type ChildProjection = NonNullable<Effect.Success<ReturnType<typeof readReleasedChild>>>;
-      // Codex starts each resumed turn with a new root derived from its native
-      // turn ID. Two live turns can have the same timestamp.
-      const isUnwrittenCodexRoot = (
-        task: OrchestrationV2Subagent,
-        turn: ChildProjection["providerTurns"][number],
-      ) => {
-        return (
-          turn.ordinal > 1 &&
-          task.startedAt !== null &&
-          turn.startedAt !== null &&
-          DateTime.toEpochMillis(task.startedAt) === DateTime.toEpochMillis(turn.startedAt) &&
-          isDerivedCodexTurn(task, turn, idAllocator.derive)
-        );
-      };
 
       const ownsChildSession = (
         child: ChildProjection,
@@ -2366,6 +2351,7 @@ export const layerWithOptions = (
             // transcript root. An empty fork is distinct from a conflicting root.
             if (
               roots.size === 0 &&
+              execution.unwrittenTurnId === undefined &&
               !(
                 task.driver === "claudeAgent" &&
                 linkedId === null &&
@@ -2449,10 +2435,10 @@ export const layerWithOptions = (
             )
               continue;
             const root = roots.get(turn.nodeId);
-            // Codex publishes the runless provider turn immediately before its root.
+            // Only the validated running turn can precede its own root.
             if (
               root === undefined
-                ? nodes.has(turn.nodeId) || !isUnwrittenCodexRoot(task, turn)
+                ? turn.id !== execution.unwrittenTurnId
                 : root.providerTurnId !== null && root.providerTurnId !== turn.id
             )
               continue;

@@ -297,7 +297,7 @@ type ChildRecords = Pick<
 
 // The first turn's root comes from the spawn item. Later turns, including
 // those observed by a fresh adapter, use the native turn ID instead.
-export function isDerivedCodexTurn(
+function isDerivedCodexTurn(
   task: Task,
   turn: OrchestrationV2ProviderTurn,
   derive: IdAllocatorV2Derive,
@@ -316,22 +316,31 @@ export function isDerivedCodexTurn(
   );
 }
 
-// The original fork identifies the task even during partial writes. When only
-// the parent turn changed, the shared run cannot resolve conflicting turn IDs.
-function ownsOriginalFork({ task, previousNode }: ReleasedNativeTask, child: ChildRecords) {
+// The app fork identifies the original task. Even without a restart, Codex
+// can retain that task across runs and /goal turns.
+function ownsOriginalParent(
+  { task, node, previousNode, item }: ReleasedNativeTask,
+  child: ChildRecords,
+) {
   const fork = child.thread.forkedFrom;
-  return (
-    fork?.type === "node" &&
-    fork.nodeId === task.id &&
-    (task.runId === null || previousNode?.runId !== task.runId)
-  );
+  if (fork?.type !== "node" || fork.nodeId !== task.id) return false;
+  if (task.driver !== "codex" || task.runId === null) return true;
+  const parentId = item?.providerTurnId ?? node?.providerTurnId;
+  if (parentId == null) return true;
+  const provider = child.providerThreads.find((entry) => entry.id === task.providerThreadId);
+  const registrationId = provider?.forkedFrom?.providerTurnId;
+  // Older projections lack a registration turn. Preserve their partial-start
+  // recovery unless the item and node explicitly name different turns.
+  if (registrationId == null)
+    return previousNode === undefined || previousNode.providerTurnId === parentId;
+  return previousNode === undefined && registrationId === parentId;
 }
 
 // Codex registers the provider fork once per adapter. Only a move to another
 // parent turn needs the parent's persisted turns to corroborate that registration.
 export function releasedParentTurnIds(records: ReleasedNativeTask, child: ChildRecords | null) {
   const { task, node, previousNode, item } = records;
-  if (child === null || task.driver !== "codex" || ownsOriginalFork(records, child)) return [];
+  if (child === null || task.driver !== "codex" || ownsOriginalParent(records, child)) return [];
   const provider = child.providerThreads.find((entry) => entry.id === task.providerThreadId);
   const registrationId = provider?.forkedFrom?.providerTurnId;
   const parentId = item?.providerTurnId ?? node?.providerTurnId;
@@ -429,7 +438,7 @@ function ownsResumedCodexFork(
     // An unrelated fork cannot be explained by an earlier turn of another activity.
     if (
       prior === undefined ||
-      (previousNode !== undefined && !sameTime(item?.startedAt ?? null, task.startedAt)) ||
+      (item !== undefined && !sameTime(item.startedAt, task.startedAt)) ||
       witness.nativeItemRef.nativeId !== nativeItemId ||
       witness.rootNodeId !== witness.parentNodeId ||
       (!matchesTerminalTurn(witness, prior) &&
@@ -492,13 +501,15 @@ export function identifyReleasedExecution(
     )
       roots.set(root.id, root);
   }
-  const verifyResume = child !== null && !ownsOriginalFork(records, child);
+  const verifyResume = child !== null && !ownsOriginalParent(records, child);
   const turn = currentCodexTurn(
     records,
     roots,
+    nodes,
     child?.providerTurns ?? [],
     releasedAt,
-    verifyResume ? records.previousNode : undefined,
+    verifyResume,
+    derive,
   );
   const completed = new Map<Turn["id"], Turn>();
   let prior: Turn | undefined;
@@ -546,17 +557,27 @@ export function identifyReleasedExecution(
         commands.set(entry.id, item.id);
     }
   }
-  return { roots, nodes, turn, commands };
+  // A turn without its root can be interrupted, but cannot supply an outcome.
+  const unwritten = turn !== undefined && !nodes.has(turn.nodeId);
+  return {
+    roots,
+    nodes,
+    commands,
+    turn: unwritten ? undefined : turn,
+    unwrittenTurnId: unwritten ? turn.id : undefined,
+  };
 }
 
-// Only a joined runless turn can supply an outcome ahead of the task. A resume
-// may still expose the old root and parent node, even within the same second.
+// Only a joined runless turn can supply an outcome ahead of the task. A running
+// turn can prove a start one write earlier, before its derived root exists.
 function currentCodexTurn(
-  { task, node }: ReleasedNativeTask,
+  { task, node, previousNode }: ReleasedNativeTask,
   roots: Roots,
+  nodes: Roots,
   turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
   releasedAt: DateTime.Utc,
-  previousNode: Node | undefined,
+  verifyResume: boolean,
+  derive: IdAllocatorV2Derive,
 ) {
   if (task.driver !== "codex" || task.providerThreadId === null) return;
   let current: OrchestrationV2ProviderTurn | undefined;
@@ -564,7 +585,10 @@ function currentCodexTurn(
     if (
       turn.providerThreadId !== task.providerThreadId ||
       turn.runAttemptId !== null ||
-      !sameTime(turn.startedAt, task.startedAt)
+      !sameTime(turn.startedAt, task.startedAt) ||
+      (turn.status === "running" &&
+        !nodes.has(turn.nodeId) &&
+        !isDerivedCodexTurn(task, turn, derive))
     )
       continue;
     if (current === undefined || turn.ordinal > current.ordinal) current = turn;
@@ -576,12 +600,19 @@ function currentCodexTurn(
   )
     return;
   const root = roots.get(current.nodeId);
-  if (
-    root === undefined ||
-    root.providerTurnId !== current.id ||
-    !sameTime(root.startedAt, current.startedAt)
-  )
+  if (root === undefined) {
+    if (
+      !nodes.has(current.nodeId) &&
+      (verifyResume || roots.size > 0) &&
+      current.ordinal > 1 &&
+      current.status === "running" &&
+      current.completedAt === null &&
+      task.status === "running"
+    )
+      return current;
     return;
+  }
+  if (root.providerTurnId !== current.id || !sameTime(root.startedAt, current.startedAt)) return;
   if (current.completedAt !== null) {
     if (
       task.startedAt === null ||
@@ -591,18 +622,24 @@ function currentCodexTurn(
         (root.status !== current.status || !sameTime(root.completedAt, current.completedAt)))
     )
       return;
-    // Reopening clears the result. Keep a same-second candidate only if the
-    // old node cannot be its own terminal snapshot. ownsResumedCodexFork must
-    // still join that node to the preceding child ordinal and earlier parent.
+    // A cleared answer can expose the preceding completed turn in the same
+    // second. A verified move must distinguish the old node from this outcome,
+    // or already have published this failure/interruption on the new parent.
     if (
       task.completedAt === null &&
       task.result === null &&
       root.completedAt !== null &&
       (node === undefined || node.completedAt !== null) &&
-      sameTime(current.completedAt, task.startedAt) &&
-      (previousNode === undefined || matchesTerminalTurn(previousNode, current))
-    )
-      return;
+      sameTime(current.completedAt, task.startedAt)
+    ) {
+      const distinctOutcome =
+        previousNode !== undefined
+          ? !matchesTerminalTurn(previousNode, current)
+          : node !== undefined &&
+            (current.status === "failed" || current.status === "interrupted") &&
+            matchesTerminalTurn(node, current);
+      if (!verifyResume || !distinctOutcome) return;
+    }
   }
   return current;
 }
