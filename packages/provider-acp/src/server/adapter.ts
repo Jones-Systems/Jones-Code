@@ -3629,6 +3629,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const producer = (yield* AcpEventProducerContext) ?? sessionEventProducer.origin;
           yield* Queue.offer(events, ProviderEventOrigin.stampProviderEvent(event, { producer }));
         });
+        // A replacement can retire the native producer before the pump reads the
+        // session's exit projections. Keep native updates and transcript flushes scoped.
+        const emitExitStatus = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+          currentRuntimeTerminated()
+            ? emitProviderEvent(event).pipe(
+                Effect.provideService(AcpEventProducerContext, sessionEventProducer.origin),
+              )
+            : emitProviderEvent(event);
         const withModelContextWindow = Effect.fnUntraced(function* (
           sessionId: string,
           usage: ThreadTokenUsageSnapshot,
@@ -3776,7 +3784,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const tool = owner.tools.get(toolCallId);
             const status = tool === undefined ? undefined : toolStatus(tool.status);
             if (tool !== undefined && (status === "pending" || status === "running"))
-              yield* emitTool(owner, tool, terminalStatus);
+              yield* emitTool(owner, tool, terminalStatus, undefined, emitExitStatus);
           }
         });
         const clearTerminatedBackgroundWork = Effect.fnUntraced(function* () {
@@ -6338,6 +6346,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           incoming: AcpToolCallState,
           projectedStatus?: ProjectedToolStatus,
           rawPayload?: unknown,
+          emitStatus?: typeof emitProviderEvent,
         ) => Effect.Effect<void> = () => Effect.void;
 
         const markAwaitingBackgroundHydration =
@@ -6391,6 +6400,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           incoming: AcpToolCallState,
           projectedStatus?: ProjectedToolStatus,
           rawPayload?: unknown,
+          emitStatus: typeof emitProviderEvent = emitProviderEvent,
         ) {
           const previous = context.tools.get(incoming.toolCallId);
           const merged = mergeToolCallState(previous, incoming);
@@ -6611,7 +6621,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context.toolStartedAt.set(toolCall.toolCallId, startedAt);
           const completedAt = completedAtForStatus(status, now);
           const title = toolCall.title ?? null;
-          yield* emitProviderEvent({
+          yield* emitStatus({
             type: "node.updated",
             driver,
             node: {
@@ -6866,7 +6876,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               input,
               ...(output === undefined ? {} : { output }),
             };
-            yield* emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
+            yield* emitStatus({ type: "turn_item.updated", driver, turnItem });
             yield* rearmDeferredFinalize(context);
             return;
           } else {
@@ -6886,7 +6896,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               inputVariant,
             });
           }
-          yield* emitProviderEvent({ type: "turn_item.updated", driver, turnItem });
+          yield* emitStatus({ type: "turn_item.updated", driver, turnItem });
           if (
             projectedStatus === undefined &&
             flavor.subagentsOutlivingPrompt !== undefined &&
@@ -8685,6 +8695,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           subagent: ActiveAcpSubagent,
           status: OrchestrationV2Subagent["status"],
           resultOverride?: string | null,
+          emitStatus: typeof emitProviderEvent = emitProviderEvent,
         ) {
           if (acpSubagentStatusIsTerminal(status)) {
             yield* stopSubagentTranscriptFollower(subagent);
@@ -8704,7 +8715,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const parentProviderThreadId = subagent.parentProviderThreadId;
           const result = subagent.task.result;
           const completedAt = subagent.task.completedAt;
-          yield* emitProviderEvent({
+          yield* emitStatus({
             type: "node.updated",
             driver,
             node: {
@@ -8725,7 +8736,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               completedAt,
             },
           });
-          yield* emitProviderEvent({
+          yield* emitStatus({
             type: "node.updated",
             driver,
             node: {
@@ -8746,12 +8757,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               completedAt,
             },
           });
-          yield* emitProviderEvent({
+          yield* emitStatus({
             type: "subagent.updated",
             driver,
             subagent: subagent.task,
           });
-          yield* emitProviderEvent({
+          yield* emitStatus({
             type: "turn_item.updated",
             driver,
             turnItem: {
@@ -8994,7 +9005,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               }
               continue;
             }
-            yield* projectCarryoverSubagentStatus(subagent, status);
+            yield* projectCarryoverSubagentStatus(subagent, status, undefined, emitExitStatus);
           }
         });
 
@@ -10715,20 +10726,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           });
         });
 
-        const finalizeTurn = Effect.fnUntraced(function* (
+        const prepareTurnFinalization = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
-          status: "completed" | "interrupted" | "failed" | "cancelled",
-          failure?: OrchestrationV2ProviderFailure,
-          options?: {
-            readonly childTurnsContinue?: boolean;
-            readonly threadDisposition?: "reusable" | "broken";
-          },
-        ): Effect.fn.Return<void> {
-          if (context.finalized) return;
-          const settledStatus = context.interrupted ? "interrupted" : status;
-          const threadDisposition = options?.threadDisposition ?? "reusable";
-          context.finalizedStatus = settledStatus;
-          context.finalized = true;
+          settledStatus: NonNullable<ActiveAcpTurn["finalizedStatus"]>,
+        ) {
           const watchdog = context.inactivityWatchdog;
           context.inactivityWatchdog = undefined;
           if (watchdog !== undefined) {
@@ -10836,7 +10837,26 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         turnTokenUsage: { ...settledTurn.turnTokenUsage, models: [executedModel] },
                       }),
                 };
-          yield* emitProviderEvent({
+          return { settledStatus, directStopQuarantine, now, turn };
+        });
+
+        type FinalizeTurnOptions = {
+          readonly childTurnsContinue?: boolean;
+          readonly threadDisposition?: "reusable" | "broken";
+        };
+
+        // Only in-memory projections and ownership transfers belong in the masked commit.
+        const publishTurnTerminal = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          prepared: Effect.Success<ReturnType<typeof prepareTurnFinalization>>,
+          failure: OrchestrationV2ProviderFailure | undefined,
+          options: FinalizeTurnOptions | undefined,
+        ) {
+          const { settledStatus, directStopQuarantine, now, turn } = prepared;
+          const threadDisposition = options?.threadDisposition ?? "reusable";
+          const emitStatus =
+            failure?.class === "transport_error" ? emitExitStatus : emitProviderEvent;
+          yield* emitStatus({
             type: "provider_turn.updated",
             driver,
             threadId: context.input.threadId,
@@ -10874,7 +10894,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               (followsAgentWorkState &&
                 rootSessionId !== null &&
                 hasWorkingDescendant(rootSessionId)));
-          yield* emitProviderEvent(
+          yield* emitStatus(
             settledStatus === "failed"
               ? {
                   type: "turn.terminal",
@@ -10927,25 +10947,52 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* Ref.set(activeTurn, null);
           yield* reportRuntimeGone;
           steerInjections.clear();
+          if (settledStatus !== "completed") {
+            yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
+            return null;
+          }
           if (
             postSettleContinuationEnabled &&
-            settledStatus === "completed" &&
             !directStopQuarantine &&
             (yield* Ref.get(runningBackgroundTaskIds)).size === 0 &&
             (yield* Ref.get(wakeBuffer)).some((notification) =>
               acpPostSettleContinuationOfferEvidence(notification, flavor),
             )
           ) {
-            const sessionId = yield* Ref.get(activeSessionId);
-            if (sessionId !== null) {
-              yield* offerContinuationRun(sessionId);
-            }
+            return yield* Ref.get(activeSessionId);
           }
-          if (settledStatus !== "completed") {
-            yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
-          }
-          yield* Deferred.succeed(context.completed, undefined).pipe(Effect.ignore);
+          return null;
         });
+
+        const finalizeTurn = (
+          context: ActiveAcpTurn,
+          status: NonNullable<ActiveAcpTurn["finalizedStatus"]>,
+          failure?: OrchestrationV2ProviderFailure,
+          options?: FinalizeTurnOptions,
+        ): Effect.Effect<void> =>
+          Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              if (context.finalized) return;
+              const settledStatus = context.interrupted ? "interrupted" : status;
+              context.finalizedStatus = settledStatus;
+              context.finalized = true;
+              // Native teardown can interrupt the reader holding the callback permit.
+              // Return its claim before the termination callback gets the permit.
+              const prepared = yield* restore(prepareTurnFinalization(context, settledStatus)).pipe(
+                Effect.onInterrupt(() =>
+                  Effect.sync(() => {
+                    context.finalized = false;
+                    context.finalizedStatus = null;
+                  }),
+                ),
+              );
+              const wakeSession = yield* publishTurnTerminal(context, prepared, failure, options);
+              const wake = wakeSession === null ? Effect.void : offerContinuationRun(wakeSession);
+              yield* restore(wake).pipe(
+                Effect.ensuring(Deferred.succeed(context.completed, undefined)),
+              );
+            }),
+          );
 
         scheduleDeferredFinalize = Effect.fn("scheduleDeferredFinalize")(function* (context) {
           if (!defersFinalizeForBackgroundWork) return;
@@ -12040,30 +12087,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               pendingPromptSteers: [],
               completedPreSteerReply: null,
             };
-            const carryover = yield* Ref.getAndSet(carryoverSubagents, null);
-            let rehydratedCarryoverSubagents: ReadonlyArray<ActiveAcpSubagent> = [];
-            if (carryover !== null && carryover.sessionId === requestedSessionId) {
-              rehydratedCarryoverSubagents = carryover.subagents;
-              for (const subagent of carryover.subagents) {
-                const nativeId = subagent.task.nativeTaskRef?.nativeId ?? null;
-                if (nativeId !== null) {
-                  context.subagents.set(nativeId, subagent);
-                }
-                if (subagent.childSessionId !== null) {
-                  context.subagentsBySessionId.set(subagent.childSessionId, subagent);
-                }
-              }
-            } else if (carryover !== null) {
-              yield* Effect.forEach(carryover.subagents, stopSubagentTranscriptFollower, {
-                discard: true,
-              });
-            }
-            // Termination may have won the permit while admission was in flight.
-            // Either reject the start or install a turn the termination handler can settle.
-            yield* runtimeCallbackPermit.withPermit(
+            // Leave carryover with the session until admission wins the same permit as exit.
+            const carryover = yield* runtimeCallbackPermit.withPermit(
               Effect.gen(function* () {
                 if (currentRuntimeTerminated())
                   return yield* bindingFailure("The ACP turn lost its captured native producer.");
+                const previous = yield* Ref.getAndSet(carryoverSubagents, null);
+                if (previous?.sessionId === requestedSessionId) {
+                  for (const subagent of previous.subagents) {
+                    const nativeId = subagent.task.nativeTaskRef?.nativeId;
+                    if (nativeId != null) context.subagents.set(nativeId, subagent);
+                    if (subagent.childSessionId !== null) {
+                      context.subagentsBySessionId.set(subagent.childSessionId, subagent);
+                    }
+                  }
+                }
                 yield* Ref.set(activeTurn, context);
                 yield* Ref.set(stoppedRunQuarantine, false);
                 yield* emitProviderEvent({
@@ -12072,8 +12110,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   threadId: turnInput.threadId,
                   providerTurn: providerTurnPayload(context, "running", null),
                 });
-              }),
+                return previous;
+              }).pipe(Effect.uninterruptible),
             );
+            if (carryover !== null && carryover.sessionId !== requestedSessionId) {
+              yield* Effect.forEach(carryover.subagents, stopSubagentTranscriptFollower, {
+                discard: true,
+              });
+            }
             // ACP reports no goal state: a native /goal runs for as long as the prompt that set it.
             const goalCommand =
               (yield* readCapabilities).turns.supportsNativeGoals === true
@@ -12136,7 +12180,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             // Every attach ends the deferred-terminal contract, but only the
             // queued provider continuation owns wake traffic. A user turn may
             // start before that continuation and must leave its buffer intact.
-            yield* projectDeferredCarryoverTerminals(rehydratedCarryoverSubagents);
+            if (carryover?.sessionId === requestedSessionId) {
+              yield* projectDeferredCarryoverTerminals(carryover.subagents);
+            }
             // Retain projected terminals during wake drain so monotonic guards reject replayed spawns.
             if (isContinuationTurn) {
               yield* Ref.set(continuationRequested, false);

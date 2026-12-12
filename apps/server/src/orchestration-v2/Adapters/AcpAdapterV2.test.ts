@@ -5741,46 +5741,102 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  const makeFailingSpawner = Effect.fnUntraced(function* (
+    side: "reader" | "writer",
+    broken: Deferred.Deferred<void>,
+  ) {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const failure = PlatformError.systemError({
+      _tag: "Unknown",
+      module: "ChildProcess",
+      method: side,
+    });
+    let first = true;
+    return ChildProcessSpawner.make((command) =>
+      spawner.spawn(command).pipe(
+        Effect.map((child) => {
+          if (!first) return child;
+          first = false;
+          return side === "reader"
+            ? {
+                ...child,
+                stdout: child.stdout.pipe(
+                  Stream.mergeEffect(
+                    Deferred.await(broken).pipe(Effect.andThen(Effect.fail(failure))),
+                  ),
+                ),
+              }
+            : {
+                ...child,
+                stdin: Sink.mapInputEffect(child.stdin, (chunk: Uint8Array) =>
+                  Deferred.isDone(broken).pipe(
+                    Effect.flatMap((fail) => (fail ? Effect.fail(failure) : Effect.succeed(chunk))),
+                  ),
+                ),
+              };
+        }),
+      ),
+    );
+  });
+
+  it.live("settles Claude idle once when writer teardown interrupts the protocol reader", () =>
+    Effect.gen(function* () {
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const finalizing = yield* Deferred.make<void>();
+      const interrupted = yield* Deferred.make<void>();
+      const terminated = yield* Deferred.make<void>();
+      const failingSpawner = yield* makeFailingSpawner("writer", finalizing);
+      const harness = yield* makePromptInactivityHarness({
+        followAgentWorkState: true,
+        environment: () => ({ T3_ACP_EMIT_V2_FIDELITY: "1" }),
+        wrapTermination: (notify) => (error) =>
+          notify(error).pipe(
+            Effect.andThen(Deferred.succeed(terminated, undefined)),
+            Effect.asVoid,
+          ),
+      }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, failingSpawner),
+        Effect.provideService(McpProviderSessions.McpProviderSessions, {
+          ...sessions,
+          clearToolResults: (threadId) =>
+            Deferred.succeed(finalizing, undefined).pipe(
+              Effect.flatMap((claimed) =>
+                claimed
+                  ? Effect.never.pipe(
+                      Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+                    )
+                  : sessions.clearToolResults(threadId),
+              ),
+            ),
+        }),
+      );
+      yield* harness.startTurn(1);
+      yield* Deferred.await(finalizing);
+      yield* harness.natives[0]!.notify("_test/write", {});
+      yield* Deferred.await(terminated).pipe(Effect.timeout("2 seconds"));
+      assert.isTrue(yield* Deferred.isDone(interrupted), "native teardown interrupted the reader");
+      const terminal = yield* harness.terminals(1).pipe(Effect.timeoutOption("2 seconds"));
+      if (Option.isNone(terminal))
+        return assert.fail("termination completed without a turn terminal");
+      const [failed] = terminal.value;
+      if (failed?.status !== "failed") return assert.fail("expected a failed turn");
+      assert.equal(failed.runOrdinal, 1);
+      assert.equal(failed.failure.class, "transport_error");
+      yield* harness.startTurn(2);
+      const [next] = yield* harness.terminals(1);
+      assert.equal(next?.runOrdinal, 2);
+      assert.equal(next?.status, "completed");
+      assert.lengthOf(harness.natives, 2);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.live.each(["reader", "writer"] as const)(
     "replaces a dead ACP %s while its termination callback is blocked",
     (side) =>
       Effect.gen(function* () {
-        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
         const broken = yield* Deferred.make<void>();
         const terminated = yield* Deferred.make<EffectAcpErrors.AcpError>();
-        const failure = PlatformError.systemError({
-          _tag: "Unknown",
-          module: "ChildProcess",
-          method: side,
-        });
-        let first = true;
-        const failingSpawner = ChildProcessSpawner.make((command) =>
-          spawner.spawn(command).pipe(
-            Effect.map((child) => {
-              if (!first) return child;
-              first = false;
-              return side === "reader"
-                ? {
-                    ...child,
-                    stdout: child.stdout.pipe(
-                      Stream.mergeEffect(
-                        Deferred.await(broken).pipe(Effect.andThen(Effect.fail(failure))),
-                      ),
-                    ),
-                  }
-                : {
-                    ...child,
-                    stdin: Sink.mapInputEffect(child.stdin, (chunk: Uint8Array) =>
-                      Deferred.isDone(broken).pipe(
-                        Effect.flatMap((fail) =>
-                          fail ? Effect.fail(failure) : Effect.succeed(chunk),
-                        ),
-                      ),
-                    ),
-                  };
-            }),
-          ),
-        );
+        const failingSpawner = yield* makeFailingSpawner(side, broken);
         const harness = yield* makePromptInactivityHarness({
           environment: (ordinal) =>
             ordinal === 1 ? { T3_ACP_EMIT_TRACKED_TOOL_CALL_KIND_THEN_HANG: "execute" } : {},
