@@ -143,7 +143,7 @@ export function WorkstreamGutterPane(props: {
         dropScope={dropScope}
         projectId={controller.projectId}
         title={activeThreadRef !== null ? controller.title : (workstream?.name ?? gt`Workstream`)}
-        headerRef={controller.headerRef}
+        mountHeader={live ? controller.mountHeader : undefined}
         leading={
           workstream === null ? undefined : (
             <div
@@ -168,9 +168,6 @@ export function WorkstreamGutterPane(props: {
               />
             </div>
           )
-        }
-        details={
-          live ? { open: controller.detailsOpen, handle: controller.detailsHandle } : undefined
         }
         drop={drop}
         onOpenInMain={live ? controller.openInMain : undefined}

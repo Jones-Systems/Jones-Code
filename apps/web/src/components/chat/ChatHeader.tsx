@@ -70,6 +70,7 @@ interface ChatHeaderProps {
   } | null;
   onOpenThread: (threadId: ThreadId) => void;
   rightPanelOpen: boolean;
+  showHostStatus?: boolean;
   titlebarControlsElement?: HTMLDivElement | null;
   onNewThreadInProject: () => void;
   onOpenProjectSettings?: (() => void) | undefined;
@@ -95,6 +96,7 @@ export const ChatHeader = memo(function ChatHeader({
   parentThreadLink,
   onOpenThread,
   rightPanelOpen,
+  showHostStatus = true,
   titlebarControlsElement = null,
   onNewThreadInProject,
   onOpenProjectSettings,
@@ -444,7 +446,7 @@ export const ChatHeader = memo(function ChatHeader({
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
-      <GlobalHostStatusIndicators />
+      {showHostStatus ? <GlobalHostStatusIndicators /> : null}
     </div>
   );
 });

@@ -36,3 +36,115 @@ html[data-theme-id]
 .wco [data-jones-popout-header] {
   padding-inline-end: var(--jones-popout-header-end, var(--workspace-native-controls-inset));
 }
+
+/* Keep the title usable even when native window controls and the rail share a small gutter. */
+[data-jones-popout-slot] {
+  container: popout-pane / inline-size;
+}
+
+@container popout-pane (width < 25rem) {
+  [data-jones-popout-header]:has([data-jones-popout-chat-header]) {
+    flex-wrap: wrap;
+    height: auto;
+    row-gap: 0;
+    padding-block: 0.375rem;
+  }
+
+  [data-jones-popout-chat-header] > div:has(> nav) {
+    flex-basis: 60%;
+    min-height: 2rem;
+  }
+
+  [data-jones-popout-chat-header] > [data-panel-layout-controls] {
+    margin-inline-start: auto;
+  }
+
+  [data-jones-popout-header] [data-panel-layout-controls] {
+    height: 2rem;
+  }
+}
+
+/* The header spans the Workstream rail as well as the live chat. Measure the space left after
+ * the window insets, rail switcher and pop-out controls have taken their share. */
+[data-jones-popout-chat-header] > div:has(> nav) {
+  container-type: inline-size;
+}
+
+@container (inline-size < 20rem) {
+  [data-jones-popout-chat-header] nav ol {
+    column-gap: 0.25rem;
+
+    > li:not([aria-current="page"]):not([aria-hidden="true"]) {
+      flex-shrink: 1000;
+      min-inline-size: 0.875rem;
+    }
+
+    > [aria-current="page"] {
+      flex: 1 1 auto;
+      min-inline-size: 0;
+    }
+  }
+}
+
+/* Measure the chat after any Workstream rail. The dock never sits over the canvas, so the
+ * timeline, composer and find bar all measure the space that is actually available. */
+[data-jones-popout-body] {
+  container: popout-body / inline-size;
+}
+
+[data-jones-popout-layout] {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+[data-jones-popout-details] {
+  width: calc(var(--thread-details-panel-width) + 1.5rem);
+  flex: none;
+  padding: 0.75rem;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  justify-items: stretch;
+  align-items: start;
+}
+
+[data-jones-popout-details]:empty {
+  display: none;
+}
+
+/* Preserve a usable chat width plus the normal card and its insets. */
+@container popout-body (width < 42rem) {
+  [data-jones-popout-layout] {
+    flex-direction: column;
+  }
+
+  [data-jones-popout-details] {
+    order: -1;
+    width: 100%;
+    max-height: 40%;
+    padding-block-start: 0.25rem;
+  }
+}
+
+[data-jones-popout-chat] {
+  container: popout-chat / inline-size;
+}
+
+[data-jones-popout-panel] {
+  flex: 0 0 45%;
+  min-width: 0;
+  min-height: 0;
+  border-inline-start: 1px solid var(--border);
+}
+
+@container popout-chat (width < 50rem) {
+  [data-jones-popout-workspace] {
+    flex-direction: column;
+  }
+
+  [data-jones-popout-panel] {
+    border-inline-start: 0;
+    border-block-start: 1px solid var(--border);
+  }
+}
