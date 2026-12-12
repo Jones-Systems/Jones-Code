@@ -622,6 +622,7 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
     const flags = listing
       .split("\0")
       .filter((line) => line && (line[0] === line[0]!.toLowerCase() || line[0] === "S"));
+    let symlinksDisabled: boolean | undefined;
     if (
       flags.length > 2000 ||
       !flaggedIndex.equals(Buffer.from(listing)) ||
@@ -659,15 +660,23 @@ export async function qualify(input: QualificationInput): Promise<QualificationR
         }
         const stat = await NodeFSP.lstat(absolute);
         const link = header[1] === "120000";
-        const matches = link
+        let matches = link
           ? stat.isSymbolicLink()
           : stat.isFile() && Boolean(stat.mode & 0o100) === (header[1] === "100755");
+        // Legacy cleanup also recognizes Git's plain-file checkout of link text.
+        // Exact proposals require the indexed type even with core.symlinks disabled.
+        if (input.exactBranch === undefined && link && stat.isFile() && !(stat.mode & 0o100)) {
+          symlinksDisabled ??= (
+            await g(["config", "--type=bool", "--default=true", "core.symlinks"])
+          ).equals(Buffer.from("false\n"));
+          matches = symlinksDisabled;
+        }
         if (!matches) {
           reasons.add("index_flags");
           continue;
         }
         // A tracked symlink's blob records its link text, never the referent.
-        const content = await readBounded(absolute, 16 * 1024 * 1024, link);
+        const content = await readBounded(absolute, 16 * 1024 * 1024, stat.isSymbolicLink());
         if (!content.equals(await g(["cat-file", "blob", header[2]!]))) reasons.add("index_flags");
       }
     stage = "operation_state";

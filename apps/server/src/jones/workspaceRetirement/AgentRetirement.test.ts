@@ -40,6 +40,7 @@ import { NativeObservations, nativeProcesses } from "./NativeObservations.ts";
 import { nativeServices, nativeWorkloads } from "./NativeConsumers.ts";
 import { attest } from "./OutputAttestation.ts";
 import * as OwnerAction from "./OwnerAction.ts";
+import { qualify } from "./Qualification.ts";
 import * as Removal from "./ReadOnlyRemoval.ts";
 import * as Receipts from "./Receipts.ts";
 import { finishInterrupted } from "./RetirementExecutor.ts";
@@ -1023,6 +1024,38 @@ it.effect(
         await NodeFSP.unlink(NodePath.join(f.worktree, ".gitignore"));
       });
       expect((yield* f.propose()).state).toBe("proposed");
+    }),
+);
+
+it.effect.each(["--assume-unchanged", "--skip-worktree"] as const)(
+  "accepts a plain file for a flagged link only in legacy cleanup with symlinks disabled (%s)",
+  (flag) =>
+    Effect.gen(function* () {
+      const f = yield* setup;
+      const name = ":(literal)tracked";
+      const path = NodePath.join(f.worktree, name);
+      yield* Effect.promise(async () => {
+        await NodeFSP.symlink("tracked", path);
+        await command(f.worktree, ["add", "."]);
+        await command(f.worktree, ["commit", "-m", "Tracked link"]);
+        await command(f.worktree, ["update-index", flag, "--", name]);
+        expect((await qualify({ ...f.input, exactBranch: "task" })).outcome).toBe("retirable");
+        await NodeFSP.unlink(path);
+        await NodeFSP.writeFile(path, "tracked");
+        expect((await qualify(f.input)).reasons).toContain("index_flags");
+        await command(f.worktree, ["config", "core.symlinks", "false"]);
+        expect((await qualify(f.input)).outcome).toBe("retirable");
+      });
+      expect(yield* f.propose()).toMatchObject({ state: "refused", reasons: ["index_flags"] });
+      expect(f.requests.size).toBe(0);
+      expect(f.calls).toEqual([]);
+      yield* Effect.promise(async () => {
+        await NodeFSP.writeFile(path, "changed");
+        expect((await qualify(f.input)).reasons).toContain("index_flags");
+        await NodeFSP.writeFile(path, "tracked");
+        await NodeFSP.chmod(path, 0o755);
+        expect((await qualify(f.input)).reasons).toContain("index_flags");
+      });
     }),
 );
 
