@@ -153,6 +153,16 @@ export class MonitorPeerStore {
       this.publishExpanded();
     }
   }
+  // Disabling a saved machine removes its rows without retiring its lifetime.
+  // Keep the last editor identity, but no editable row, until that lifetime returns.
+  private suspendedQuickEditor() {
+    const editor = this.viewState?.editor;
+    return editor?.quick &&
+      this.accepts(editor.ref) &&
+      !this.environments.has(editor.ref.environmentId)
+      ? editor
+      : null;
+  }
   accepts(ref: ThreadMonitorLifetime) {
     return (
       ref.publisherGeneration === this.generation && !this.retired.has(monitorLifetimeKey(ref))
@@ -273,8 +283,19 @@ export class MonitorPeerStore {
         }
         for (const ref of chunk.removed) rows.delete(monitorThreadKey(ref));
       }
+      const suspended = this.suspendedQuickEditor();
       this.environments = environments;
       this.rows = rows;
+      if (
+        suspended &&
+        !this.selection &&
+        this.quick === null &&
+        this.live(suspended.ref) &&
+        rows.has(monitorThreadKey(suspended.ref))
+      ) {
+        // Restore the draft without stealing focus or reverting other local UI changes.
+        this.quick = monitorThreadKey(suspended.ref);
+      }
       this.counts = frame.counts;
       this.countsReady = true;
       this.viewRevision = frame.revision;
@@ -379,6 +400,7 @@ export class MonitorPeerStore {
   updateViewState(state: Omit<ThreadMonitorViewState, "revision">) {
     if (
       state.publisherGeneration !== this.generation ||
+      (state.editor === null && this.suspendedQuickEditor() !== null) ||
       (state.editor !== null && !this.live(state.editor.ref))
     )
       return;

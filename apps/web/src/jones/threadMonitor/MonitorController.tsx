@@ -128,6 +128,7 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
     let initialized = false;
     let queue = Promise.resolve();
     let displayRevision = 0;
+    let invalidation = 0;
     let theme: ThreadMonitorTheme | null = null;
     let scheduled: ReturnType<typeof setTimeout> | null = null;
     let retry: ReturnType<typeof setTimeout> | null = null;
@@ -165,6 +166,7 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
     let delivered: { revision: number; view: ReturnType<typeof readView> } | null = null;
     // Compare inside the queue: the preceding view may still be in flight or fail.
     const sendView = async (replay: boolean) => {
+      const beforeSend = invalidation;
       const revision = monitorStore.snapshotRevision;
       if (!replay && delivered?.revision === revision) return;
       const view = readView();
@@ -185,7 +187,12 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
         if (!alive || !accepts(frame)) return;
         await bridge.publish(frame);
       }
-      if (alive && view.environments.every((env) => monitorStore.fence.accepts(env)))
+      // Retirement also clears peer counts when this view already omitted the machine.
+      if (
+        alive &&
+        beforeSend === invalidation &&
+        view.environments.every((env) => monitorStore.fence.accepts(env))
+      )
         delivered = { revision, view };
     };
     const sendVisibleView = async () => {
@@ -212,8 +219,8 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
       }, 16);
     };
     const list = observeMonitorList(scheduleView);
-    const fullReplay = (restoreIdentityReplay = false) =>
-      enqueue(async () => {
+    const fullReplay = async (restoreIdentityReplay = false) => {
+      const replay = async () => {
         if (!alive || !initialized) return;
         list.refresh();
         const frames: ThreadMonitorPublisherFrame[] = [];
@@ -243,7 +250,14 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
         });
         await sendView(true);
         for (const frame of frames) await sendFrame(frame);
-      });
+      };
+      try {
+        await enqueue(replay);
+      } catch {
+        // Rebuild once from current state. A new peer can have no other updates to wake it.
+        if (alive) await enqueue(replay);
+      }
+    };
     const actions = new MonitorActionController(router, publish);
     const unsubscribe = bridge.onIntent((intent) => {
       if (intent.type === "ready" || intent.type === "requestSnapshot") {
@@ -312,6 +326,7 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
     monitorStore.bindInvalidator(
       (frame) => {
         list.invalidate();
+        invalidation = invalidation + 1;
         delivered = null;
         return bridge.invalidateEnvironment(frame);
       },

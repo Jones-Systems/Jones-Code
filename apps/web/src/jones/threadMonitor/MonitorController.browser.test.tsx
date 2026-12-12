@@ -234,6 +234,7 @@ describe("authenticated publisher replay into recreated peers", () => {
       const requests: ThreadMonitorPeerIntent[] = [];
       let peer = new MonitorPeerStore(async (value) => {
         requests.push(value);
+        if (value.type === "setViewState" || value.type === "editDraft") intent(value);
       });
       const { threadMonitor, views, state, visibility, intent } = nativeMonitor(true, (frame) =>
         peer.receive(frame),
@@ -259,6 +260,12 @@ describe("authenticated publisher replay into recreated peers", () => {
       await flush();
       expect(peer.quick).toBe(monitorThreadKey(row));
       expect(peer.draft(row)).toEqual(draft);
+      await using screen = await render(<MonitorUI store={peer} />, { router: false });
+      await flush();
+      const reply = screen.container.querySelector<HTMLTextAreaElement>(
+        "[data-monitor-reply] textarea",
+      )!;
+      expect(reply.value).toBe("unsent");
       requests.length = 0;
       await act(() => visibility({ ...state, visible: false }));
       const done = { ...input, threads: [completed] };
@@ -275,6 +282,8 @@ describe("authenticated publisher replay into recreated peers", () => {
         expect(views.at(-1)).toMatchObject({ environments: [], upserts: [] });
         expect(peer.environments.size).toBe(0);
         expect(peer.rows.size).toBe(0);
+        expect(reply.value).toBe("");
+        expect(monitorStore.viewState.editor?.ref).toEqual(refOf(row));
         intent({ type: "requestSnapshot" });
         await flush();
         expect(views.at(-1)).toMatchObject({ environments: [], upserts: [] });
@@ -282,6 +291,9 @@ describe("authenticated publisher replay into recreated peers", () => {
         await flush();
       }
       expect(requests.filter((request) => request.type === "requestSnapshot")).toEqual([]);
+      expect(peer.quick).toBe(monitorThreadKey(row));
+      expect(reply.value).toBe("unsent");
+      await screen.unmount();
       // A recreated peer cannot fall back to any rows or drafts that it kept locally.
       peer = new MonitorPeerStore(async () => undefined);
       peer.receive({ type: "reset", publisherGeneration: row.publisherGeneration });
@@ -295,8 +307,73 @@ describe("authenticated publisher replay into recreated peers", () => {
       expect(peer.quick).toBe(monitorThreadKey(row));
       expect(peer.draft(row)).toEqual(draft);
       await monitorStore.retire(row.environmentId);
+      peer.receive({ ...refOf(row), type: "invalidateEnvironment", requestId: "retired" });
+      expect(peer.quick).toBeNull();
+      expect(peer.drafts.size).toBe(0);
+      expect(monitorStore.viewState.editor).toBeNull();
     },
   );
+
+  it("replaces counts after retirement races an identical in-flight view", async () => {
+    using _timers = fakeTimers();
+    const input = registerInput("retiring", makeThreadFixture().source);
+    const peer = new MonitorPeerStore(async () => undefined);
+    const pending = Promise.withResolvers<void>();
+    const { threadMonitor, views } = nativeMonitor(true, (frame) => peer.receive(frame));
+    const publish = threadMonitor.publish;
+    threadMonitor.publish = async (frame) => {
+      await publish(frame);
+      if (frame.type === "view" && frame.revision === 2) await pending.promise;
+    };
+    using _bridge = stubGlobal("desktopBridge", { threadMonitor });
+    await using _publisher = await renderPublisher();
+    await flush();
+    updateInputs([]);
+    await flush();
+    expect(views.at(-1)?.environments).toEqual([]);
+    expect(peer.countsReady).toBe(true);
+    await monitorStore.retire(input.environment.environmentId);
+    peer.receive({ ...input.environment, type: "invalidateEnvironment", requestId: "retire" });
+    expect(peer.countsReady).toBe(false);
+    pending.resolve();
+    await flush();
+    expect(views).toHaveLength(3);
+    expect(peer.countsReady).toBe(true);
+  });
+
+  it("retries a recreated peer's full replay once even with no shell changes", async () => {
+    using _timers = fakeTimers();
+    registerInput("recreated", makeThreadFixture().source);
+    let peer: MonitorPeerStore | undefined;
+    let failures = 0;
+    const attempts: number[] = [];
+    const { threadMonitor, intent } = nativeMonitor(true, (frame) => {
+      if (frame.type === "view") {
+        attempts.push(frame.revision);
+        if (failures > 0) {
+          failures -= 1;
+          throw new Error("Lost snapshot");
+        }
+      }
+      peer?.receive(frame);
+    });
+    using _bridge = stubGlobal("desktopBridge", { threadMonitor });
+    await using _publisher = await renderPublisher();
+    await flush();
+    peer = new MonitorPeerStore(async () => undefined);
+    peer.receive({ type: "reset", publisherGeneration: monitorStore.fence.publisherGeneration });
+    expect(peer.countsReady).toBe(false);
+    failures = 1;
+    intent({ type: "ready" });
+    await flush();
+    expect(attempts).toEqual([1, 2, 3]);
+    expect(peer.countsReady).toBe(true);
+    expect(peer.viewState).not.toBeNull();
+    failures = 3;
+    intent({ type: "requestSnapshot" });
+    await flush(1_000);
+    expect(attempts).toEqual([1, 2, 3, 4, 5]);
+  });
 
   it("retries a failed approval view once without a new shell and cancels retries on teardown", async () => {
     using _timers = fakeTimers();
