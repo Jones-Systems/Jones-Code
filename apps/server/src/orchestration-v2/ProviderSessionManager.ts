@@ -7,7 +7,7 @@ import {
   ownsMuseParent,
   releasedParentTurnIds,
   releasedTaskOutcome,
-  terminalFollowsTask,
+  verifyReleasedExecution,
   type ReleasedNativeTask,
   matchesProviderSessionCredentials,
   type CredentialBinding,
@@ -2332,7 +2332,7 @@ export const layerWithOptions = (
           if (child !== null && !ownsChildSession(child, task, linkedId, released, captured))
             continue;
           const providerTurnIds = releasedParentTurnIds(records, child);
-          const execution = identifyReleasedExecution(
+          const projected = identifyReleasedExecution(
             records,
             child,
             linkedId,
@@ -2345,12 +2345,8 @@ export const layerWithOptions = (
                   providerTurnIds,
                 })).providerTurns,
           );
+          const execution = yield* verifyReleasedExecution(task, projected, eventStore.read);
           if (execution === undefined) continue;
-          if (
-            execution.checkTerminalOrder !== undefined &&
-            !(yield* terminalFollowsTask(task, execution.checkTerminalOrder, eventStore.read))
-          )
-            continue;
           const { roots, nodes, turn: currentTurn, commands } = execution;
           if (child !== null) {
             // Claude creates the fork and parent node, then the task, then the
@@ -2413,7 +2409,12 @@ export const layerWithOptions = (
                   entry.kind !== "assistant_message" &&
                   entry.kind !== "reasoning") ||
                 entry.startedAt === null ||
-                (!belongsToReleasedTask(task, entry.startedAt, releasedAt) &&
+                (!belongsToReleasedTask(
+                  task,
+                  entry.startedAt,
+                  releasedAt,
+                  entry.kind === "tool_call" ? root : undefined,
+                ) &&
                   !commands.has(entry.id))
               )
                 continue;
@@ -2465,7 +2466,12 @@ export const layerWithOptions = (
               (work.type !== "assistant_message" &&
                 work.type !== "reasoning" &&
                 !releasedToolCallTypes.includes(work.type)) ||
-              (!belongsToReleasedTask(task, work.startedAt ?? work.updatedAt, releasedAt) &&
+              (!belongsToReleasedTask(
+                task,
+                work.startedAt ?? work.updatedAt,
+                releasedAt,
+                owner.kind === "tool_call" ? roots.get(owner.rootNodeId) : undefined,
+              ) &&
                 commands.get(owner.id) !== work.id)
             )
               continue;

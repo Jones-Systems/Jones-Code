@@ -5996,9 +5996,28 @@ it.effect.each([
   ["interacted", "run", 4, "before root", "running", "valid", "failed"],
   ["interacted", "goal", 4, "node", "interrupted", "valid", "interrupted"],
   ["interacted", "run", 4, "running", "running", "wrong fork", "failed"],
+  // A terminal predecessor also survives a move to a different parent.
+  ["spawn", "run", 3, "before root", "running", "valid", "failed", "move"],
+  ["spawn", "goal", 3, "running", "running", "valid", "interrupted", "move"],
+  ["spawn", "run", 3, "root", "failed", "valid", "interrupted", "move"],
+  ["spawn", "run", 3, "running", "running", "wrong prior", "failed", "move"],
+  ["spawn", "goal", 3, "running", "running", "reversed parents", "interrupted", "move"],
+  ["interacted", "goal", 4, "before root", "running", "valid", "interrupted", "move"],
+  ["interacted", "run", 4, "running", "running", "valid", "failed", "move"],
+  ["interacted", "goal", 4, "turn", "failed", "valid", "failed", "move"],
+  ["interacted", "run", 4, "idle", "interrupted", "valid", "failed", "move"],
+  ["interacted", "run", 4, "running", "running", "wrong prior", "interrupted", "move"],
+  // The original adapter can reopen under its original registration turn, too.
+  ["spawn", "run", 2, "turn", "failed", "valid", "completed"],
+  ["spawn", "run", 2, "root", "failed", "valid", "completed"],
+  ["spawn", "run", 2, "idle", "interrupted", "valid", "completed"],
+  ["spawn", "run", 2, "node", "failed", "valid", "completed"],
+  ["spawn", "run", 2, "root", "failed", "valid", "interrupted"],
+  ["spawn", "run", 2, "root", "failed", "missing terminal event", "completed"],
+  ["spawn", "run", 2, "root", "failed", "contradictory terminal", "completed"],
 ] as const)(
   "native prefix: Codex keeps the registration fork (%s, %s, turn %i, %s, %s, %s) [case %#]",
-  ([activity, mode, ordinal, cut, status, evidence, repeatAfter]) =>
+  ([activity, mode, ordinal, cut, status, evidence, priorStatus, move]) =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
       yield* Effect.gen(function* () {
@@ -6006,8 +6025,9 @@ it.effect.each([
         const registrationIndex = activity === "spawn" ? 1 : 2;
         const noTurn = cut === "task only" || cut === "reopen" || cut === "active";
         const beforeRoot = cut === "before root" || evidence === "missing terminal root";
-        const parentOrdinal = (index: number) =>
-          repeatAfter && index === ordinal ? index - 1 : index;
+        const repeat = priorStatus !== undefined && move !== "move";
+        const priorFailed = priorStatus !== undefined && priorStatus !== "completed";
+        const parentOrdinal = (index: number) => (repeat && index === ordinal ? index - 1 : index);
         const runOrdinal = (index: number) =>
           mode === "goal"
             ? Math.min(parentOrdinal(index), registrationIndex)
@@ -6064,14 +6084,20 @@ it.effect.each([
         );
         let previous = registration;
         for (let index = registrationIndex + 1; index <= ordinal; index++) {
-          const prior = index === ordinal && repeatAfter ? repeatAfter : "completed";
+          const prior = index === ordinal && priorStatus ? priorStatus : "completed";
           const at = yield* DateTime.now;
-          if (index === ordinal && repeatAfter && (cut === "task" || cut === "item"))
+          if (index === ordinal && priorFailed) {
+            yield* previous.command("in turn", at);
             yield* previous.command("failed command", DateTime.add(at, { milliseconds: 40 }));
+          }
           yield* previous.finish(at, "item", prior === "completed" ? "prior" : null, prior);
           // At reopen only the new task and item exist. All child rows can still
           // describe earlier executions, even with identical rounded timestamps.
-          if (repeatAfter ? index < ordinal || (mode === "run" && cut === "running") : !noTurn)
+          if (
+            repeat
+              ? index < ordinal || ordinal === 2 || (mode === "run" && cut === "running")
+              : !noTurn
+          )
             yield* TestClock.adjust(1000);
           if (index < ordinal) previous = yield* start(index, registration.owner);
         }
@@ -6094,10 +6120,12 @@ it.effect.each([
             type: "node.updated",
             payload: { ...next.root, providerTurnId: previous.turn.id },
           });
-        if (evidence === "missing terminal event") {
+        if (evidence === "missing terminal event" || evidence === "contradictory terminal") {
           // A projection can outlive the event needed to order a same-second end.
           const store = yield* ProjectionStore.ProjectionStoreV2;
           const threadId = next.fork.id;
+          if (evidence === "contradictory terminal")
+            yield* next.finish(completedAt, "turn", null, "interrupted");
           yield* store.apply({
             id: yield* ids.allocate.event({ threadId }),
             threadId,
@@ -6117,7 +6145,7 @@ it.effect.each([
         if (evidence === "replayed terminal")
           yield* write(previous.fork.id, {
             type: "provider-turn.updated",
-            payload: { ...previous.turn, status: repeatAfter, completedAt },
+            payload: { ...previous.turn, status: priorStatus, completedAt },
           });
         if (evidence === "wrong fork")
           yield* write(next.fork.id, {
@@ -6141,7 +6169,7 @@ it.effect.each([
             type: "node.updated",
             payload: {
               ...previous.root,
-              status: repeatAfter ?? "completed",
+              status: priorStatus ?? "completed",
               completedAt: previous.task.startedAt,
               providerTurnId: next.turn.id,
             },
@@ -6152,7 +6180,7 @@ it.effect.each([
             payload: {
               ...next.item,
               ...answer,
-              providerTurnId: (repeatAfter ? registration : previous).item.providerTurnId,
+              providerTurnId: (repeat ? registration : previous).item.providerTurnId,
             },
           });
         yield* TestClock.adjust(100);
@@ -6170,7 +6198,7 @@ it.effect.each([
           assert.deepEqual(row?.completedAt, end);
         }
         if (cut === "task only") {
-          assert.equal(item?.status, repeatAfter);
+          assert.equal(item?.status, priorStatus);
           assert.deepEqual(item?.completedAt, previous.task.startedAt);
         }
         assert.equal(task?.result, answer.result);
@@ -6179,7 +6207,7 @@ it.effect.each([
         const priorNode = cut !== "node" && cut !== "task" && cut !== "item";
         assert.equal(node?.providerTurnId, (priorNode ? previous : next).item.providerTurnId);
         assert.equal(node?.parentNodeId, (priorNode ? previous : next).task.parentNodeId);
-        assert.equal(node?.status, priorNode ? (repeatAfter ?? "completed") : status);
+        assert.equal(node?.status, priorNode ? (priorStatus ?? "completed") : status);
         assert.deepEqual(node?.completedAt, priorNode ? previous.task.startedAt : completedAt);
         if (activity === "interacted")
           assert.equal(
@@ -6191,7 +6219,7 @@ it.effect.each([
           after.nodes.find((row) => row.id === previous.root.id),
           after.providerTurns.find((row) => row.id === previous.turn.id),
         ]) {
-          assert.equal(row?.status, repeatAfter ?? "completed");
+          assert.equal(row?.status, priorStatus ?? "completed");
           assert.deepEqual(row?.completedAt, previous.task.startedAt);
         }
         const root = after.nodes.find((row) => row.id === next.root.id);
@@ -6206,12 +6234,20 @@ it.effect.each([
             refused ? (status === "running" ? null : completedAt) : end,
           );
         }
+        // The registration can itself be the interrupted predecessor. Its
+        // rounded end still bounds commands when the reopened task has no end.
+        const registrationCompleted = registration !== previous || !priorFailed;
         for (const row of [
           after.turnItems.find((i) => i.title === "retained"),
           after.nodes.find((n) => n.nativeItemRef?.nativeId === "retained"),
         ])
-          assert.equal(row?.status, refused ? "running" : "interrupted");
-        if (repeatAfter && (cut === "task" || cut === "item")) {
+          assert.equal(row?.status, refused || !registrationCompleted ? "running" : "interrupted");
+        if (priorFailed) {
+          for (const row of [
+            after.turnItems.find((i) => i.title === "in turn"),
+            after.nodes.find((n) => n.nativeItemRef?.nativeId === "in turn"),
+          ])
+            assert.equal(row?.status, refused ? "running" : "interrupted");
           for (const row of [
             after.turnItems.find((i) => i.title === "failed command"),
             after.nodes.find((n) => n.nativeItemRef?.nativeId === "failed command"),
@@ -6282,7 +6318,7 @@ it.effect.each(["task", "item", "root", "other session", "other root"] as const)
     }),
 );
 
-it.effect.each(["task", "turn", "root"] as const)(
+it.effect.each(["task", "reopen", "replay", "replay only", "turn", "root"] as const)(
   "native prefix: a same-second Codex resume does not inherit the previous answer (%s)",
   (cut) =>
     Effect.gen(function* () {
@@ -6291,10 +6327,28 @@ it.effect.each(["task", "turn", "root"] as const)(
         const { thread, first, child, agent, parentTurnId, now, write, read, close } =
           yield* openNativePrefix;
         yield* first.start;
-        yield* first.finish(now);
+        if (cut === "replay only") {
+          // The first terminal event was pruned. The old start still precedes
+          // the reopen even though the only retained end comes after it.
+          const end = { status: "completed", completedAt: now } as const;
+          yield* write(first.fork.id, { type: "node.updated", payload: { ...first.root, ...end } });
+          yield* write(thread.id, { type: "node.updated", payload: { ...first.node, ...end } });
+          yield* write(thread.id, { type: "subagent.updated", payload: { ...first.task, ...end } });
+          yield* write(thread.id, {
+            type: "turn-item.updated",
+            payload: { ...first.item, ...end },
+          });
+        } else yield* first.finish(now);
         const next = child(thread, "child", agent.parentNodeId, parentTurnId, 2, now);
         if (cut === "root") yield* next.start;
-        else {
+        else if (cut === "reopen" || cut === "replay" || cut === "replay only") {
+          yield* next.reopen;
+          if (cut !== "reopen")
+            yield* write(first.fork.id, {
+              type: "provider-turn.updated",
+              payload: { ...first.turn, status: "completed", completedAt: now },
+            });
+        } else {
           yield* write(thread.id, { type: "subagent.updated", payload: next.task });
           if (cut === "turn") {
             yield* write(thread.id, { type: "turn-item.updated", payload: next.item });
@@ -6309,19 +6363,25 @@ it.effect.each(["task", "turn", "root"] as const)(
         yield* close;
         const parent = yield* read(thread.id);
         const after = yield* read(first.fork.id);
-        assert.equal(parent.subagents[0]?.status, "interrupted");
+        const expected = cut === "replay only" ? "running" : "interrupted";
+        assert.equal(parent.subagents[0]?.status, expected);
+        assert.deepEqual(
+          parent.subagents[0]?.completedAt,
+          expected === "running" ? null : yield* DateTime.now,
+        );
         assert.equal(
           parent.turnItems.find((i) => i.id === next.item.id)?.status,
-          cut === "task" ? "completed" : "interrupted",
+          cut === "task" ? "completed" : expected,
         );
         assert.equal(parent.nodes.find((n) => n.id === first.node.id)?.status, "completed");
         assert.equal(after.nodes.find((n) => n.id === first.root.id)?.status, "completed");
         assert.equal(after.providerTurns.find((t) => t.id === first.turn.id)?.status, "completed");
-        if (cut !== "task")
+        if (cut === "turn" || cut === "root")
           assert.equal(
             after.providerTurns.find((t) => t.id === next.turn.id)?.status,
             "interrupted",
           );
+        else assert.isUndefined(after.providerTurns.find((t) => t.id === next.turn.id));
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
     }),
 );

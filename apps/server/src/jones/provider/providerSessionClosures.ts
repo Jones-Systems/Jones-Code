@@ -78,12 +78,20 @@ export const belongsToReleasedTask = (
   task: Task,
   startedAt: DateTime.Utc,
   releasedAt: DateTime.Utc,
+  toolRoot?: Node,
 ) =>
   DateTime.isLessThanOrEqualTo(startedAt, releasedAt) &&
-  (task.completedAt === null || DateTime.isLessThanOrEqualTo(startedAt, task.completedAt));
+  (task.completedAt === null || DateTime.isLessThanOrEqualTo(startedAt, task.completedAt)) &&
+  // Reopening the task clears its end, but cannot extend an older child turn.
+  (task.driver !== "codex" ||
+    toolRoot?.completedAt == null ||
+    DateTime.isLessThanOrEqualTo(startedAt, toolRoot.completedAt));
 
 const sameTime = (a: DateTime.Utc | null, b: DateTime.Utc | null) =>
   a !== null && b !== null && DateTime.toEpochMillis(a) === DateTime.toEpochMillis(b);
+
+const isCodexTerminal = (status: Node["status"] | Turn["status"]) =>
+  status === "completed" || status === "failed" || status === "interrupted";
 
 // The previous parent node stays terminal until the new child turn ends.
 function previousCodexNode(
@@ -101,7 +109,7 @@ function previousCodexNode(
     node.nativeItemRef?.driver !== task.driver ||
     node.nativeItemRef.nativeId === null ||
     node.nativeItemRef.nativeId !== task.nativeTaskRef?.nativeId ||
-    node.status !== "completed" ||
+    !isCodexTerminal(node.status) ||
     node.completedAt === null ||
     task.startedAt === null ||
     DateTime.isGreaterThan(node.completedAt, task.startedAt)
@@ -126,7 +134,7 @@ function previousCodexNode(
 }
 
 // Validate the durable task and each present parent-side row independently.
-// Keep an earlier completed snapshot separate from the node we may end.
+// Keep an earlier terminal snapshot separate from the node we may end.
 export function identifyReleasedTask(
   records: ReleasedNativeTask,
   owner: Pick<OrchestrationV2ProviderThread, "driver" | "providerInstanceId">,
@@ -507,7 +515,7 @@ export function identifyReleasedExecution(
       roots.set(root.id, root);
   }
   const verifyResume = child !== null && !ownsOriginalParent(records, child);
-  const candidate = currentCodexTurn(
+  const turn = currentCodexTurn(
     records,
     roots,
     nodes,
@@ -518,16 +526,15 @@ export function identifyReleasedExecution(
   );
   // At reopen the old terminal rows can be identical to a new answerless
   // outcome, down to the second. A different previous parent node proves the
-  // move. Otherwise a resumed fork also needs the order of the durable writes.
+  // move. Otherwise even the original fork needs the order of the durable writes.
   const ambiguous =
-    candidate !== undefined &&
+    turn !== undefined &&
     task.completedAt === null &&
     task.result === null &&
-    sameTime(candidate.completedAt, task.startedAt) &&
-    roots.get(candidate.nodeId)?.completedAt != null &&
+    sameTime(turn.completedAt, task.startedAt) &&
+    roots.get(turn.nodeId)?.completedAt != null &&
     (node === undefined || node.completedAt !== null) &&
-    (!verifyResume || previousNode === undefined || matchesTerminalTurn(previousNode, candidate));
-  const turn = ambiguous && !verifyResume ? undefined : candidate;
+    (!verifyResume || previousNode === undefined || matchesTerminalTurn(previousNode, turn));
   const completed = new Map<Turn["id"], Turn>();
   let prior: Turn | undefined;
   if (child !== null && turn !== undefined) {
@@ -536,14 +543,13 @@ export function identifyReleasedExecution(
       if (
         entry.providerThreadId === turn.providerThreadId &&
         entry.runAttemptId === null &&
-        (entry.status === "completed" ||
-          entry.status === "failed" ||
-          entry.status === "interrupted") &&
+        isCodexTerminal(entry.status) &&
         entry.startedAt !== null &&
         entry.completedAt !== null &&
         DateTime.isLessThanOrEqualTo(entry.startedAt, entry.completedAt) &&
         (entry.id === turn.id
-          ? task.status === "completed" && sameTime(entry.completedAt, task.completedAt)
+          ? (task.status === "completed" && sameTime(entry.completedAt, task.completedAt)) ||
+            (task.status === "running" && task.completedAt === null)
           : entry.ordinal < turn.ordinal &&
             turn.startedAt !== null &&
             DateTime.isLessThanOrEqualTo(entry.completedAt, turn.startedAt)) &&
@@ -561,6 +567,15 @@ export function identifyReleasedExecution(
   if (
     verifyResume &&
     !ownsResumedCodexFork(records, child, parentProviderId, turn, prior, parentTurns, derive)
+  )
+    return;
+  // Legacy and nested forks may have no registration turn to verify. An
+  // unsuccessful predecessor still needs the exact preceding child turn and root.
+  if (
+    !verifyResume &&
+    previousNode !== undefined &&
+    previousNode.status !== "completed" &&
+    (prior === undefined || !matchesTerminalTurn(previousNode, prior))
   )
     return;
   const commands = new Map<Node["id"], OrchestrationV2TurnItem["id"]>();
@@ -585,7 +600,7 @@ export function identifyReleasedExecution(
     nodes,
     commands,
     turn: unwritten ? undefined : turn,
-    checkTerminalOrder: ambiguous ? turn : undefined,
+    checkTerminalOrder: ambiguous ? { turn, originalParent: !verifyResume } : undefined,
     unwrittenTurnId: unwritten ? turn.id : undefined,
   };
 }
@@ -649,12 +664,11 @@ function currentCodexTurn(
 }
 
 // The task ID survives a reopen, the child turn ID does not. Compare the
-// latest task write with the first terminal for that exact turn across both
-// streams. A replay cannot move the original end past a later reopen.
-export const terminalFollowsTask = Effect.fn("ProviderSessionClosures.terminalFollowsTask")(
+// current stretch of task updates with the first start and end of that turn.
+export const verifyReleasedExecution = Effect.fn("ProviderSessionClosures.verifyReleasedExecution")(
   function* <E>(
     task: Task,
-    turn: Turn,
+    execution: ReturnType<typeof identifyReleasedExecution>,
     read: (input: {
       threadId: Task["threadId"];
       eventType: "subagent.updated" | "provider-turn.updated";
@@ -663,52 +677,73 @@ export const terminalFollowsTask = Effect.fn("ProviderSessionClosures.terminalFo
       E
     >,
   ) {
-    if (task.childThreadId === null) return false;
-    const latest = yield* read({ threadId: task.threadId, eventType: "subagent.updated" }).pipe(
-      Stream.filter(
-        ({ event }) => event.type === "subagent.updated" && event.payload.id === task.id,
+    if (execution?.checkTerminalOrder === undefined) return execution;
+    if (task.childThreadId === null) return;
+    const { turn, originalParent } = execution.checkTerminalOrder;
+    const updates = yield* read({ threadId: task.threadId, eventType: "subagent.updated" }).pipe(
+      Stream.runFold(
+        (): { first: number; last: number; task: Task } | undefined => undefined,
+        (active, { event, sequence }) => {
+          if (event.type !== "subagent.updated" || event.payload.id !== task.id) return active;
+          const row = event.payload;
+          if (
+            row.status !== task.status ||
+            row.childThreadId !== task.childThreadId ||
+            row.providerThreadId !== task.providerThreadId ||
+            row.runId !== task.runId ||
+            row.parentNodeId !== task.parentNodeId ||
+            !sameTime(row.startedAt, task.startedAt)
+          )
+            return;
+          return { first: active?.first ?? sequence, last: sequence, task: row };
+        },
       ),
-      Stream.runLast,
     );
-    if (Option.isNone(latest)) return false;
-    const { event } = latest.value;
-    if (
-      event.type !== "subagent.updated" ||
-      event.payload.status !== task.status ||
-      event.payload.childThreadId !== task.childThreadId ||
-      event.payload.providerThreadId !== task.providerThreadId ||
-      event.payload.runId !== task.runId ||
-      event.payload.parentNodeId !== task.parentNodeId ||
-      !sameTime(event.payload.startedAt, task.startedAt) ||
-      !sameTime(event.payload.updatedAt, task.updatedAt)
-    )
-      return false;
-    const terminal = yield* read({
+    if (updates === undefined || !sameTime(updates.task.updatedAt, task.updatedAt)) return;
+    const history = yield* read({
       threadId: task.childThreadId,
       eventType: "provider-turn.updated",
     }).pipe(
       Stream.filter(
-        ({ event }) =>
-          event.type === "provider-turn.updated" &&
-          event.payload.id === turn.id &&
-          event.payload.completedAt !== null,
+        ({ event }) => event.type === "provider-turn.updated" && event.payload.id === turn.id,
       ),
-      Stream.runHead,
+      Stream.takeUntil(
+        ({ event }) => event.type === "provider-turn.updated" && event.payload.completedAt !== null,
+      ),
+      Stream.runCollect,
     );
-    // Projections can outlive the events. Missing or inconsistent history
-    // cannot prove that this execution ended.
-    if (Option.isNone(terminal) || latest.value.sequence >= terminal.value.sequence) return false;
-    const end = terminal.value.event;
-    return (
-      end.type === "provider-turn.updated" &&
-      end.payload.providerThreadId === turn.providerThreadId &&
-      end.payload.nodeId === turn.nodeId &&
-      end.payload.ordinal === turn.ordinal &&
-      end.payload.runAttemptId === null &&
-      end.payload.status === turn.status &&
-      sameTime(end.payload.startedAt, turn.startedAt) &&
-      sameTime(end.payload.completedAt, turn.completedAt)
-    );
+    const start = history[0];
+    const end = history.at(-1);
+    const matches = (row: Turn) =>
+      row.providerThreadId === turn.providerThreadId &&
+      row.nodeId === turn.nodeId &&
+      row.ordinal === turn.ordinal &&
+      row.runAttemptId === null &&
+      row.nativeTurnRef?.driver === task.driver &&
+      row.nativeTurnRef.nativeId === turn.nativeTurnRef?.nativeId &&
+      sameTime(row.startedAt, turn.startedAt);
+    if (
+      end?.event.type !== "provider-turn.updated" ||
+      !matches(end.event.payload) ||
+      end.event.payload.status !== turn.status ||
+      !sameTime(end.event.payload.completedAt, turn.completedAt)
+    )
+      return;
+    if (end.sequence < updates.first) {
+      // Before the new turn exists only the original fork independently
+      // identifies the reopened task. Never copy the previous outcome onto it.
+      return originalParent ? { ...execution, turn: undefined } : undefined;
+    }
+    // Pruning can leave a terminal replay without its original start or end.
+    if (
+      start?.event.type === "provider-turn.updated" &&
+      matches(start.event.payload) &&
+      start.event.payload.status === "running" &&
+      start.event.payload.completedAt === null &&
+      updates.first < start.sequence &&
+      updates.last < end.sequence
+    )
+      return execution;
   },
 );
 
