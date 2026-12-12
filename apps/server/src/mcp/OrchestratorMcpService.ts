@@ -131,7 +131,7 @@ import {
   type OrchestratorMcpThreadReadResult,
   type OrchestratorMcpThreadRun,
   type OrchestratorMcpThreadSendResult,
-  type OrchestratorMcpThreadSendReceiptLookupResult,
+  type PeerSendReceiptResult,
   type OrchestratorMcpThreadSettleInput,
   type OrchestratorMcpThreadSettleResult,
   type OrchestratorMcpThreadTimelineItem,
@@ -385,7 +385,7 @@ export interface OrchestratorMcpServiceShape {
   readonly lookupSendReceipt: (
     scope: McpInvocationScope,
     input: SendIngress.ReceiptLookupInput,
-  ) => Effect.Effect<OrchestratorMcpThreadSendReceiptLookupResult, OrchestratorMcpFailure>;
+  ) => Effect.Effect<PeerSendReceiptResult, OrchestratorMcpFailure>;
   readonly waitForThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadWaitInput,

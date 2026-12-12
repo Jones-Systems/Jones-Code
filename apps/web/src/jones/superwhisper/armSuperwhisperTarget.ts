@@ -1,5 +1,9 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { getSuperwhisperTargetKey, type SuperwhisperTarget } from "@t3tools/contracts";
+import {
+  getSuperwhisperTargetKey,
+  type SuperwhisperArmStatus,
+  type SuperwhisperTarget,
+} from "@t3tools/contracts";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg } from "gt-react";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
@@ -8,20 +12,50 @@ import { m } from "../../i18n/messages";
 import { notifySuperwhisperArmEnded } from "./superwhisperPresentation";
 import { getDesktopSuperwhisperBridge, useSuperwhisperStore } from "./superwhisperStore";
 
-const armingTargets = new Set<string>();
+// The desktop can announce the cancellable arm before its setup call returns.
+export function receiveSuperwhisperArm(arm: SuperwhisperArmStatus, snapshot = false) {
+  const store = useSuperwhisperStore.getState();
+  store.upsertArm(arm, snapshot);
+  const key = getSuperwhisperTargetKey(arm.target);
+  const current = useSuperwhisperStore.getState();
+  const pending = current.pendingByTarget[key];
+  if (!pending || current.armIdByTargetKey[key] !== arm.armId) return;
+  if (pending.phase === "cancel-requested" && arm.state !== "delivering") {
+    void cancelSuperwhisperArm(arm.armId);
+  } else if (pending.phase === "starting") {
+    store.clearPending(key, pending.id);
+  }
+}
+
+export function toggleSuperwhisperTarget(target: SuperwhisperTarget, router: AnyRouter) {
+  const key = getSuperwhisperTargetKey(target);
+  const store = useSuperwhisperStore.getState();
+  const pending = store.pendingByTarget[key];
+  if (pending) {
+    if (pending.phase === "starting") {
+      store.setPending(key, { ...pending, phase: "cancel-requested" });
+    }
+    return;
+  }
+  const armId = store.armIdByTargetKey[key];
+  if (armId) void cancelSuperwhisperArm(armId);
+  else void armSuperwhisperTarget(target, router);
+}
 
 export async function armSuperwhisperTarget(target: SuperwhisperTarget, router?: AnyRouter) {
   const bridge = getDesktopSuperwhisperBridge();
   if (!bridge) return;
   const targetKey = getSuperwhisperTargetKey(target);
-  if (armingTargets.has(targetKey)) return;
-  armingTargets.add(targetKey);
+  const store = useSuperwhisperStore.getState();
+  if (store.pendingByTarget[targetKey] || store.armIdByTargetKey[targetKey]) return;
+  const id = Symbol();
+  store.setPending(targetKey, { id, phase: "starting" });
   try {
     if (target.kind === "draft") {
       useComposerDraftStore.getState().retainDraftThread(DraftId.make(target.draftId));
     }
     const arm = await bridge.arm({ target, modeProfile: "auto" });
-    useSuperwhisperStore.getState().upsertArm(arm, true);
+    receiveSuperwhisperArm(arm, true);
     notifySuperwhisperArmEnded(arm, router);
   } catch (error) {
     toastManager.add(
@@ -32,16 +66,21 @@ export async function armSuperwhisperTarget(target: SuperwhisperTarget, router?:
       }),
     );
   } finally {
-    armingTargets.delete(targetKey);
+    store.clearPending(targetKey, id);
   }
 }
 
 export async function cancelSuperwhisperArm(armId: string) {
   const bridge = getDesktopSuperwhisperBridge();
-  if (!bridge) return;
+  const store = useSuperwhisperStore.getState();
+  const arm = store.armsById[armId];
+  if (!bridge || !arm || arm.state === "delivering") return;
+  const key = getSuperwhisperTargetKey(arm.target);
+  if (store.pendingByTarget[key]?.phase === "cancelling") return;
+  const id = Symbol();
+  store.setPending(key, { id, phase: "cancelling" });
   try {
     const result = await bridge.cancel({ armId });
-    const store = useSuperwhisperStore.getState();
     if (result.arm) store.upsertArm(result.arm);
     else store.removeArm(armId);
   } catch (error) {
@@ -52,5 +91,7 @@ export async function cancelSuperwhisperArm(armId: string) {
         description: thrownErrorMessage(error, m) ?? undefined,
       }),
     );
+  } finally {
+    store.clearPending(key, id);
   }
 }
