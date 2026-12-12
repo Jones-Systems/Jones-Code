@@ -109,6 +109,19 @@ it("refuses already-running downloads from host proof or conservative full commi
   expect(refusal({ ...state, stagedAlreadyRunning: true }, "stale")).toContain(
     "current update status",
   );
+  expect(refusal({ ...state, phase: "preparing", stagedHandle: "changed" })).toBe(
+    "An update operation is already in progress.",
+  );
+  const follower = { ...state, policy: { role: "follower" as const, leaderSource: installed.sha } };
+  expect(refusal(follower)).toBe(
+    "This host follows its laptop and uses the last laptop source it recorded: aaaaaaa.",
+  );
+  expect(
+    refusal({
+      ...follower,
+      capability: { ...state.capability, install: false, reason: "bootstrap-required" },
+    }),
+  ).toBe("Installing needs a qualified launcher on this host first.");
   expect(
     refusal({
       ...state,

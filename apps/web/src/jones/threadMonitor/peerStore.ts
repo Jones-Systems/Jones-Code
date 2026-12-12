@@ -1,9 +1,11 @@
 import { randomUUID } from "../../lib/utils";
 import {
   acceptMonitorChunk,
+  clearAcceptedMonitorDraft,
   monitorDraftKey,
   monitorLifetimeKey,
   monitorThreadKey,
+  sameMonitorLifetime,
   type MonitorChunkState,
 } from "@t3tools/client-runtime/jones/thread-monitor";
 import {
@@ -23,7 +25,16 @@ import type {
   ThreadMonitorRow,
   ThreadMonitorViewState,
 } from "@t3tools/contracts/jones/desktopThreadMonitor";
-import { emptyCounts, refOf, type MonitorSelection, type MonitorActionIdentity } from "./store";
+import {
+  countRows,
+  emptyCounts,
+  identityOf,
+  readDraft,
+  refOf,
+  sameThread,
+  type MonitorSelection,
+  type MonitorActionIdentity,
+} from "./store";
 
 import { clearedMonitorViewState } from "./viewState";
 
@@ -188,22 +199,16 @@ export class MonitorPeerStore {
       const environment = this.environments.get(frame.environmentId);
       if (environment?.environmentEpoch === frame.environmentEpoch)
         this.environments.delete(frame.environmentId);
-      for (const [key, row] of this.rows)
-        if (monitorLifetimeKey(row) === monitorLifetimeKey(frame)) this.rows.delete(key);
-      for (const [key, draft] of this.drafts)
-        if (monitorLifetimeKey(draft) === monitorLifetimeKey(frame)) this.drafts.delete(key);
-      for (const [key, result] of this.results)
-        if (monitorLifetimeKey(result) === monitorLifetimeKey(frame)) this.results.delete(key);
-      for (const [key, action] of this.actions)
-        if (monitorLifetimeKey(action) === monitorLifetimeKey(frame)) this.actions.delete(key);
-      if (this.selection && monitorLifetimeKey(this.selection) === monitorLifetimeKey(frame)) {
+      for (const entries of [this.rows, this.drafts, this.results, this.actions]) {
+        for (const [key, entry] of entries)
+          if (sameMonitorLifetime(entry, frame)) entries.delete(key);
+      }
+      if (this.selection && sameMonitorLifetime(this.selection, frame)) {
         this.selection = null;
         this.detail = null;
       }
       this.countsReady = false;
-      this.counts = emptyCounts();
-      for (const row of this.rows.values())
-        this.counts = { ...this.counts, [row.group]: this.counts[row.group] + 1 };
+      this.counts = countRows(this.rows.values());
       this.error = null;
       this.changed();
       return;
@@ -222,7 +227,7 @@ export class MonitorPeerStore {
         state.editor &&
         !state.editor.quick &&
         this.replayDetail &&
-        monitorThreadKey(this.replayDetail) === monitorThreadKey(state.editor.ref)
+        sameThread(this.replayDetail, state.editor.ref)
       ) {
         this.selection = {
           ...refOf(this.replayDetail),
@@ -310,8 +315,7 @@ export class MonitorPeerStore {
         !selection ||
         !this.live(frame.detail) ||
         frame.detail.selectionId !== selection.selectionId ||
-        selection.environmentId !== frame.detail.environmentId ||
-        selection.threadId !== frame.detail.threadId ||
+        !sameThread(selection, frame.detail) ||
         selection.environmentEpoch !== frame.detail.environmentEpoch ||
         (this.detail && frame.detail.revision <= this.detail.revision)
       )
@@ -325,8 +329,7 @@ export class MonitorPeerStore {
       if (
         prior &&
         (prior.commandId !== frame.commandId ||
-          prior.environmentId !== frame.environmentId ||
-          prior.threadId !== frame.threadId ||
+          !sameThread(prior, frame) ||
           prior.environmentEpoch !== frame.environmentEpoch)
       )
         return;
@@ -334,8 +337,8 @@ export class MonitorPeerStore {
       if (
         identity &&
         (identity.commandId !== frame.commandId ||
-          monitorLifetimeKey(identity) !== monitorLifetimeKey(frame) ||
-          monitorThreadKey(identity) !== monitorThreadKey(frame) ||
+          !sameMonitorLifetime(identity, frame) ||
+          identity.threadId !== frame.threadId ||
           (frame.restoreIdentity !== undefined &&
             (identity.type !== "restore" ||
               (identity.settleCommandId !== undefined &&
@@ -360,18 +363,15 @@ export class MonitorPeerStore {
         return;
       }
       this.results.set(frame.actionId, frame);
-      if (frame.status === "accepted" && frame.submittedDraftRevision !== undefined) {
-        const action = this.actions.get(frame.actionId);
-        const key = monitorDraftKey(
-          frame,
-          action?.type === "respondToUserInput" ? action.requestId : null,
-        );
-        const draft =
-          action && (action.type === "send" || action.type === "respondToUserInput")
-            ? this.drafts.get(key)
-            : undefined;
-        if (draft?.revision === frame.submittedDraftRevision)
-          this.drafts.set(key, { ...draft, revision: draft.revision + 1, text: "", answers: {} });
+      if (
+        frame.status === "accepted" &&
+        frame.submittedDraftRevision !== undefined &&
+        (identity?.type === "send" || identity?.type === "respondToUserInput")
+      ) {
+        const key = monitorDraftKey(frame, identity.type === "send" ? null : identity.requestId);
+        const draft = this.drafts.get(key);
+        if (draft)
+          this.drafts.set(key, clearAcceptedMonitorDraft(draft, frame.submittedDraftRevision));
       }
       this.changed();
     }
@@ -396,16 +396,7 @@ export class MonitorPeerStore {
     this.changed();
   }
   draft(ref: ThreadMonitorRow, requestId: ThreadMonitorDraft["requestId"] = null) {
-    return (
-      this.drafts.get(monitorDraftKey(ref, requestId)) ?? {
-        ...refOf(ref),
-        revision: 0,
-        kind: requestId === null ? ("reply" as const) : ("decision" as const),
-        requestId,
-        text: "",
-        answers: {},
-      }
-    );
+    return readDraft(this.drafts, ref, requestId);
   }
   edit(draft: ThreadMonitorDraft) {
     if (!this.live(draft)) return;
@@ -436,55 +427,31 @@ export class MonitorPeerStore {
   }
   action(action: ThreadMonitorAction) {
     if (!this.live(action)) return;
+    const report = (status: ThreadMonitorActionResult["status"], reason: string) => {
+      this.results.set(action.actionId, {
+        ...refOf(action),
+        type: "actionResult",
+        actionId: action.actionId,
+        commandId: action.commandId,
+        status,
+        reason,
+      });
+      this.changed();
+    };
     try {
       decodeThreadMonitorFrame({ schemaVersion: DESKTOP_THREAD_MONITOR_PROTOCOL, payload: action });
     } catch {
-      this.results.set(action.actionId, {
-        ...refOf(action),
-        type: "actionResult",
-        actionId: action.actionId,
-        commandId: action.commandId,
-        status: "unavailable",
-        reason:
-          "This action exceeds the monitor’s supported bounds. Your draft is kept; open the thread in Jones Code.",
-      });
-      this.changed();
+      report(
+        "unavailable",
+        "This action exceeds the monitor’s supported bounds. Your draft is kept; open the thread in Jones Code.",
+      );
       return;
     }
-    this.actions.set(action.actionId, {
-      ...refOf(action),
-      type: action.type,
-      actionId: action.actionId,
-      commandId: action.commandId,
-      ...("messageId" in action && action.messageId !== undefined
-        ? { messageId: action.messageId }
-        : {}),
-      ...("requestId" in action ? { requestId: action.requestId } : {}),
-      ...("draftRevision" in action && action.draftRevision !== undefined
-        ? { draftRevision: action.draftRevision }
-        : {}),
-      ...(action.type === "restore" ? { settleCommandId: action.settleCommandId } : {}),
-    });
-    this.results.set(action.actionId, {
-      ...refOf(action),
-      type: "actionResult",
-      actionId: action.actionId,
-      commandId: action.commandId,
-      status: "pending",
-      reason: "Awaiting command acceptance",
-    });
-    this.changed();
+    this.actions.set(action.actionId, identityOf(action));
+    report("pending", "Awaiting command acceptance");
     void this.dispatch(action).catch(() => {
-      if (!this.live(action)) return;
-      this.results.set(action.actionId, {
-        ...refOf(action),
-        type: "actionResult",
-        actionId: action.actionId,
-        commandId: action.commandId,
-        status: "unknown",
-        reason: "Delivery is unknown. Reconcile this exact command; do not resend.",
-      });
-      this.changed();
+      if (this.live(action))
+        report("unknown", "Delivery is unknown. Reconcile this exact command; do not resend.");
     });
   }
 }

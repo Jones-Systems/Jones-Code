@@ -22,24 +22,20 @@ export function orderDispatcherHosts(
   primary: EnvironmentId | null,
   preference: readonly string[],
 ): readonly DispatcherHost[] {
-  const ids = [
-    ...new Set([
-      ...preference,
-      ...(primary ? [primary] : []),
-      ...hosts.map((host) => host.environmentId),
-    ]),
-  ];
   const byId = new Map(hosts.map((host) => [host.environmentId, host]));
-  return ids.map(
-    (id) =>
-      byId.get(EnvironmentId.make(id)) ?? {
-        environmentId: EnvironmentId.make(id),
+  const ids = new Set([...preference, ...(primary ? [primary] : []), ...byId.keys()]);
+  return Array.from(ids, (id) => {
+    const environmentId = EnvironmentId.make(id);
+    return (
+      byId.get(environmentId) ?? {
+        environmentId,
         label: id,
         available: false,
         canRotate: false,
         readiness: "not_connected",
-      },
-  );
+      }
+    );
+  });
 }
 
 type UsableDispatcherHost = DispatcherHost & { readonly slot: DispatcherSlotState };
@@ -113,12 +109,7 @@ export function dispatcherPresentation(
       const failure = dispatcherSlotFailure(slot);
       return {
         tone: "issue",
-        label:
-          failure === "needs_checkout"
-            ? msg`Needs checkout`
-            : failure === "run_failed"
-              ? msg`Failure`
-              : msg`Needs reset`,
+        label: failure === "run_failed" ? msg`Failure` : readinessText[failure ?? "needs_reset"],
       };
     }
     default:

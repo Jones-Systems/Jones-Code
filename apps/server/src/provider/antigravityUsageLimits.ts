@@ -1,10 +1,7 @@
-import type {
-  AntigravitySettings,
-  ServerProviderUsageLimits,
-  ServerProviderUsageWindow,
-} from "@t3tools/contracts";
+import type { ServerProviderUsageLimits, ServerProviderUsageWindow } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -22,6 +19,10 @@ import {
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
 
+import {
+  antigravityUsageFingerprint,
+  type AntigravityUsageIdentityScope,
+} from "../jones/provider/antigravityUsageIdentity.ts";
 import {
   antigravityUsageEnvironment,
   resolveAntigravityCaBundle,
@@ -113,7 +114,7 @@ function antigravityUsageOutputToLimits(
 
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
   readonly profileDirectory: string;
-  readonly authMethod: AntigravitySettings["authMethod"];
+  readonly auth: AntigravityUsageIdentityScope;
   readonly environment: NodeJS.ProcessEnv;
   /** The executable sessions use, held for the duration of the read. */
   readonly executable: Effect.Effect<
@@ -124,6 +125,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const digest = yield* Digest.Digest;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const caBundlePath = yield* resolveAntigravityCaBundle(
     yield* HostProcess.Platform,
@@ -131,46 +133,19 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   );
   const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token");
   const usageHome = path.join(input.profileDirectory, "usage-home");
-  const usageTokenPath = path.join(
-    usageHome,
-    ".gemini",
-    "antigravity-cli",
-    "antigravity-oauth-token",
-  );
+  const usageTokenPath = (home: string) =>
+    path.join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  const clear = fs.remove(usageTokenPath(usageHome), { force: true }).pipe(Effect.ignore);
 
-  const read = Effect.gen(function* () {
-    const checkedAt = DateTime.formatIso(yield* DateTime.now);
-    // API-key and Agent Platform sign-ins have no account quota.
-    if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
-      return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
-    }
-    if (!(yield* fs.exists(tokenPath))) {
-      yield* fs.remove(usageTokenPath, { force: true });
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: SIGN_IN_MESSAGE,
-      });
-    }
-    const executable = yield* input.executable;
-    if (
-      executable.version !== null &&
-      compareSemverVersions(executable.version, ANTIGRAVITY_USAGE_MIN_VERSION) < 0
-    ) {
-      return makeUnavailableUsageLimits({
-        checkedAt,
-        reason: "unsupported",
-        message: UPDATE_MESSAGE,
-      });
-    }
-    // Copy each time so the read follows the instance's current sign-in, not an older account.
-    yield* fs.makeDirectory(path.dirname(usageTokenPath), { recursive: true, mode: 0o700 });
-    yield* fs.copyFile(tokenPath, usageTokenPath);
-    yield* fs.chmod(usageTokenPath, 0o600);
+  const runUsage = Effect.fn("AntigravityUsage.run")(function* (
+    executablePath: string,
+    home: string,
+    checkedAt: string,
+  ) {
     const child = yield* spawner.spawn(
-      ChildProcess.make(executable.executablePath, ["usage", "--json"], {
-        cwd: usageHome,
-        env: antigravityUsageEnvironment(input.environment, usageHome, caBundlePath),
+      ChildProcess.make(executablePath, ["usage", "--json"], {
+        cwd: home,
+        env: antigravityUsageEnvironment(input.environment, home, caBundlePath),
         extendEnv: false,
         shell: false,
         stdin: "ignore",
@@ -184,14 +159,18 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       ],
       { concurrency: "unbounded" },
     );
-    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
-    if (/please sign in/i.test(stderr.text)) {
+    if (
+      /please sign in|\binvalid_grant\b|token (?:has been )?(?:expired or )?revoked/i.test(
+        stderr.text,
+      )
+    ) {
       return makeUnavailableUsageLimits({
         checkedAt,
         reason: "unsupported",
         message: SIGN_IN_MESSAGE,
       });
     }
+    if (Number(exitCode) === 0) return antigravityUsageOutputToLimits(stdout.text, checkedAt);
     // A PATH or custom executable has no known version until it rejects the subcommand.
     if (/unexpected argument "usage"/.test(stderr.text)) {
       return makeUnavailableUsageLimits({
@@ -209,6 +188,61 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     );
   });
 
+  const read = Effect.gen(function* () {
+    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const signInRequired = makeUnavailableUsageLimits({
+      checkedAt,
+      reason: "unsupported",
+      message: SIGN_IN_MESSAGE,
+    });
+    const failed = makeUnavailableUsageLimits({
+      checkedAt,
+      reason: "probeFailed",
+      message: FAILED_MESSAGE,
+    });
+    if (input.auth.authMethod !== "oauth-personal" && input.auth.authMethod !== "oauth-business") {
+      return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
+    }
+    yield* clear;
+    if (!(yield* fs.exists(tokenPath))) return signInRequired;
+    const executable = yield* input.executable;
+    if (
+      executable.version !== null &&
+      compareSemverVersions(executable.version, ANTIGRAVITY_USAGE_MIN_VERSION) < 0
+    ) {
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: UPDATE_MESSAGE,
+      });
+    }
+    // Each CLI gets a private copy that it may refresh without changing the account sampled by another probe.
+    yield* fs.makeDirectory(usageHome, { recursive: true, mode: 0o700 });
+    const home = yield* fs.makeTempDirectoryScoped({ directory: usageHome, prefix: "probe-" });
+    const copyPath = usageTokenPath(home);
+    yield* fs.makeDirectory(path.dirname(copyPath), { recursive: true, mode: 0o700 });
+    yield* fs.copyFile(tokenPath, copyPath);
+    yield* fs.chmod(copyPath, 0o600);
+    const snapshot = yield* fs.readFileString(copyPath);
+    const credentialFingerprint = yield* antigravityUsageFingerprint(snapshot, input.auth);
+    const limits = yield* runUsage(executable.executablePath, home, checkedAt).pipe(
+      Effect.orElseSucceed(() => failed),
+    );
+    if (limits.unavailable?.reason === "unsupported") return limits;
+
+    // A sign-in may also change outside the app. A renewal of the same verified account is safe.
+    if (!(yield* fs.exists(tokenPath))) return signInRequired;
+    const current = yield* fs.readFileString(tokenPath);
+    if (
+      current !== snapshot &&
+      (!credentialFingerprint ||
+        credentialFingerprint !== (yield* antigravityUsageFingerprint(current, input.auth)))
+    ) {
+      return failed;
+    }
+    return credentialFingerprint ? { ...limits, credentialFingerprint } : limits;
+  });
+
   return {
     probe: read.pipe(
       Effect.scoped,
@@ -222,8 +256,9 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           }),
         ),
       ),
+      Effect.provideService(Digest.Digest, digest),
     ),
-    // Sign-out removes the copied credential with the instance's own.
-    clear: fs.remove(usageTokenPath, { force: true }).pipe(Effect.ignore),
+    // Remove copies left by versions that put the token directly in usage-home.
+    clear,
   };
 });

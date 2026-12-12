@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import {
+  assertReceivingRuntime,
   historicalQualificationClosureKnown,
   assertStrictHistoricalResult,
   assertStrictHistoricalResults,
@@ -10,6 +11,19 @@ import {
 } from "./qualify-historical.mjs";
 import { preparationPins } from "./historical-preparation.mjs";
 import { migrationRestoreSchema, nativeBackupSchema } from "./migration-restore.mjs";
+
+NodeTest.test(
+  "strict qualification accepts the checkout's Node and refuses a different binding",
+  () => {
+    const runtime = { executablePath: process.execPath, nodeVersion: process.versions.node };
+    assertReceivingRuntime(runtime);
+    NodeAssert.throws(
+      () => assertReceivingRuntime({ ...runtime, nodeVersion: "26.12.1" }),
+      /receiving Node pin differs/,
+    );
+    NodeAssert.throws(() => assertReceivingRuntime({ ...runtime, executablePath: "/other/node" }));
+  },
+);
 
 const candidate = { sourceRevision: "synthetic-candidate" };
 const parent = "/synthetic/owned/sources";

@@ -8,6 +8,7 @@ import {
   expandProviderModelCapabilities,
   resolveEnvironmentMachineKind,
   ServerConfigProviderStatusDeltasPayload,
+  ServerConfigProviderStatusesPayload,
   ServerProvider,
   serverProviderDeltas,
   ServerProviders,
@@ -30,6 +31,44 @@ const baseProviderSnapshot = {
 };
 
 describe("provider status deltas", () => {
+  it("round-trips Antigravity quota identity on snapshots and deltas, including its removal", () => {
+    const base = decodeServerProvider({
+      ...baseProviderSnapshot,
+      instanceId: "antigravity",
+      driver: "antigravity",
+      usageLimits: {
+        checkedAt: baseProviderSnapshot.checkedAt,
+        windows: [{ id: "gemini-5h", kind: "session", label: "Gemini", usedPercent: 60 }],
+      },
+    });
+    const identified: ServerProvider = {
+      ...base,
+      usageLimits: { ...base.usageLimits!, credentialFingerprint: "antigravity:v1:synthetic" },
+    };
+    const signedOut = decodeServerProvider({
+      ...base,
+      auth: { status: "unauthenticated" },
+      usageLimits: undefined,
+    });
+    const snapshotCodec = Schema.toCodecJson(ServerConfigProviderStatusesPayload);
+    const deltaCodec = Schema.toCodecJson(ServerConfigProviderStatusDeltasPayload);
+    for (const [before, after] of [
+      [base, identified],
+      [identified, base],
+      [identified, signedOut],
+    ] as const) {
+      const snapshot = Schema.encodeSync(snapshotCodec)({ providers: [after] });
+      expect(
+        Schema.decodeUnknownSync(snapshotCodec)(JSON.parse(JSON.stringify(snapshot))).providers,
+      ).toEqual([after]);
+      const delta = Schema.encodeSync(deltaCodec)({
+        providers: serverProviderDeltas([before], [after]),
+      });
+      const received = Schema.decodeUnknownSync(deltaCodec)(JSON.parse(JSON.stringify(delta)));
+      expect(applyServerProviderDeltas([before], received.providers)).toEqual([after]);
+    }
+  });
+
   it("send a provider's lists only when they change and rebuild the full list", () => {
     const codex = decodeServerProvider({
       ...baseProviderSnapshot,

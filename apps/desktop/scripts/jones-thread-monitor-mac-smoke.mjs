@@ -8,6 +8,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 import * as NodeTimersPromises from "node:timers/promises";
+import { guardLaptopTests } from "../../../scripts/jones/laptop-test-guard.ts";
 import { createScenarioContext, assertLoopbackEndpoint } from "./ui-evidence/scenario-api.mjs";
 import { waitForMainPage } from "./ui-evidence/main-window.mjs";
 const repo = NodeURL.fileURLToPath(new URL("../../../", import.meta.url));
@@ -61,6 +62,79 @@ export function monitorRouteMatches(href, environmentId, threadId) {
   const route = path.split("/").filter(Boolean).map(decodeURIComponent);
   return route.at(-2) === environmentId && route.at(-1) === threadId;
 }
+
+const onboardingPhase = "Provider-free onboarding";
+const onboardingStages = new Set([
+  "renderer-readiness",
+  "welcome-heading",
+  "project-import-opt-out",
+  "start-action",
+  "welcome-dismissal",
+  "welcome-route-exit",
+  "backend-topology",
+  "environment-descriptor",
+  "database-file",
+  "dock-presence",
+]);
+
+export function describeSmokeFailure(phase, error, stage) {
+  // Third-party errors can contain launch environments and URLs. Retain only bounded reasons.
+  return {
+    phase,
+    ...(phase === onboardingPhase && onboardingStages.has(stage) ? { stage } : {}),
+    reason:
+      error instanceof SmokeFailure
+        ? error.message
+        : `Failed during ${phase}; prerequisite/behavior not proved (raw error suppressed)`,
+  };
+}
+
+export async function runOnboardingStep({ main, ctx, root, step, onStage, stat = NodeFSP.stat }) {
+  let localEnvironmentId;
+  await step(
+    onboardingPhase,
+    "Existing first-run UI helper; one private loopback backend",
+    async () => {
+      onStage("renderer-readiness");
+      await main.waitForFunction(
+        () =>
+          /^Welcome to /.test(document.querySelector("h1")?.textContent ?? "") ||
+          !!document.querySelector('[data-testid="composer-editor"]') ||
+          document.querySelector("aside"),
+      );
+      await ctx.completeOnboarding(onStage);
+      onStage("backend-topology");
+      const endpoint = await ctx.topology();
+      assertLoopbackEndpoint(endpoint.httpBaseUrl, ["http:"]);
+      onStage("environment-descriptor");
+      localEnvironmentId = await main.evaluate(async (base) => {
+        const response = await fetch(new URL("/.well-known/t3/environment", base), {
+          signal: AbortSignal.timeout(15_000),
+          credentials: "omit",
+        });
+        if (!response.ok) throw new Error("Private environment descriptor unavailable");
+        return (await response.json()).environmentId;
+      }, endpoint.httpBaseUrl);
+      check(
+        typeof localEnvironmentId === "string" && localEnvironmentId.length > 0,
+        "Private backend did not return an environment identity",
+      );
+      onStage("database-file");
+      const database = NodePath.join(root, "server/userdata/statev2.sqlite");
+      check(
+        (await stat(database)).isFile(),
+        "Private synthetic database was not created at the documented server path",
+      );
+      const inode = (await stat(database)).ino;
+      // step() still checks the Dock under this phase after the action returns.
+      onStage("dock-presence");
+      return { endpoint, environmentId: localEnvironmentId, database, inode };
+    },
+  );
+  onStage(undefined);
+  return localEnvironmentId;
+}
+
 async function until(read, accepts, reason, limit = timeout) {
   const deadline = performance.now() + limit;
   while (performance.now() < deadline) {
@@ -107,6 +181,7 @@ async function nativeState(handle) {
   }));
 }
 export async function runSmoke() {
+  guardLaptopTests("playwright");
   const evidenceRoot = NodePath.join(repo, "artifacts/thread-monitor-mac");
   await NodeFSP.mkdir(evidenceRoot, {
     recursive: true,
@@ -141,6 +216,7 @@ export async function runSmoke() {
     peerWindow,
     runningWork,
     phase = "prerequisites";
+  let onboardingStage;
   let stopping = false;
   const abort = new AbortController();
   const signals = new Map();
@@ -485,45 +561,15 @@ export async function runSmoke() {
         },
         theme: "dark",
       });
-      let localEnvironmentId;
-      await step(
-        "Provider-free onboarding",
-        "Existing first-run UI helper; one private loopback backend",
-        async () => {
-          await main.waitForFunction(
-            () =>
-              /^Welcome to /.test(document.querySelector("h1")?.textContent ?? "") ||
-              !!document.querySelector('[data-testid="composer-editor"]') ||
-              document.querySelector("aside"),
-          );
-          await ctx.completeOnboarding();
-          const endpoint = await ctx.topology();
-          assertLoopbackEndpoint(endpoint.httpBaseUrl, ["http:"]);
-          localEnvironmentId = await main.evaluate(async (base) => {
-            const response = await fetch(new URL("/.well-known/t3/environment", base), {
-              signal: AbortSignal.timeout(15_000),
-              credentials: "omit",
-            });
-            if (!response.ok) throw new Error("Private environment descriptor unavailable");
-            return (await response.json()).environmentId;
-          }, endpoint.httpBaseUrl);
-          check(
-            typeof localEnvironmentId === "string" && localEnvironmentId.length > 0,
-            "Private backend did not return an environment identity",
-          );
-          const database = NodePath.join(root, "server/userdata/statev2.sqlite");
-          check(
-            (await NodeFSP.stat(database)).isFile(),
-            "Private synthetic database was not created at the documented server path",
-          );
-          return {
-            endpoint,
-            environmentId: localEnvironmentId,
-            database,
-            inode: (await NodeFSP.stat(database)).ino,
-          };
+      const localEnvironmentId = await runOnboardingStep({
+        main,
+        ctx,
+        root,
+        step,
+        onStage: (stage) => {
+          onboardingStage = stage;
         },
-      );
+      });
       peer = await discoverPeer(app);
       peer.setDefaultTimeout(30_000);
       peerWindow = await app.browserWindow(peer);
@@ -865,14 +911,7 @@ export async function runSmoke() {
     ]);
   } catch (error) {
     result.status = "failed";
-    // Third-party errors can contain launch environments and URLs; retain only our bounded reasons.
-    result.failure = {
-      phase,
-      reason:
-        error instanceof SmokeFailure
-          ? error.message
-          : `Failed during ${phase}; prerequisite/behavior not proved (raw error suppressed)`,
-    };
+    result.failure = describeSmokeFailure(phase, error, onboardingStage);
   } finally {
     try {
       await stop();
@@ -929,6 +968,7 @@ export async function runSmoke() {
   console.log(
     `Native macOS thread monitor smoke: ${result.status}; ${NodePath.relative(repo, output)}/result.json`,
   );
+  if (result.failure?.stage) console.log(`Onboarding stage: ${result.failure.stage}`);
   if (result.failure) console.log(result.failure.reason);
   if (result.status !== "passed") process.exitCode = 1;
   return result;

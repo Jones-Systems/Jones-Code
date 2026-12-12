@@ -2,10 +2,18 @@
   "schema": "jones.boundary-fragment/v1",
   "feature": "usage",
   "jonesOwnedPaths": [
+    "apps/mobile/src/jones/usage/AntigravityLimits.test.tsx",
+    "apps/server/src/jones/provider/antigravityUsageIdentity.ts",
+    "apps/server/src/jones/provider/antigravityUsageIdentity.test.ts",
+    "packages/shared/src/jones/antigravityLimitPresentation.fixture.ts",
+    "packages/shared/src/jones/antigravityLimitSamples.ts",
     "apps/web/src/jones/usage/",
     "apps/web/src/components/usage/UsagePage.jones.test.tsx"
   ],
   "hookPaths": [
+    "apps/server/src/provider/AntigravityProvider.ts",
+    "apps/server/src/provider/antigravityUsageLimits.ts",
+    "packages/shared/src/usageLimits.ts",
     "apps/web/src/components/usage/UsagePage.tsx",
     "apps/web/src/components/usage/UsageModelDialog.tsx"
   ],
@@ -17,6 +25,18 @@
     "apps/web/src/components/usage/usageDateRange.test.ts"
   ],
   "allowedImports": [
+    {
+      "from": "apps/server/src/provider/AntigravityProvider.ts",
+      "to": "apps/server/src/jones/provider/antigravityUsageIdentity.ts"
+    },
+    {
+      "from": "apps/server/src/provider/antigravityUsageLimits.ts",
+      "to": "apps/server/src/jones/provider/antigravityUsageIdentity.ts"
+    },
+    {
+      "from": "packages/shared/src/usageLimits.ts",
+      "to": "packages/shared/src/jones/antigravityLimitSamples.ts"
+    },
     {
       "from": "apps/web/src/components/usage/UsagePage.tsx",
       "to": "apps/web/src/jones/usage/UsageModelRow.tsx"

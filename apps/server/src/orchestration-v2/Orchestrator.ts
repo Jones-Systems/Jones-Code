@@ -80,6 +80,7 @@ import {
   restartHoldsEndedBy,
 } from "../jones/orchestration/QueueHold.ts";
 import {
+  checkoutFailedBeforeStart,
   readAutomaticQueueHolds,
   WORKSPACE_PREPARATION_INPUT,
 } from "../jones/orchestration/QueueHoldProvenance.ts";
@@ -2500,7 +2501,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
     for (const probe of probes) {
       // A failed probe cannot confirm that the work ended.
-      if (yield* probe.pipe(Effect.catchCause(() => Effect.succeed(true)))) return true;
+      const pending = yield* probe.pipe(
+        Effect.catchCause(() => Effect.succeed("unavailable" as const)),
+      );
+      if (pending) return pending;
     }
     return false;
   });
@@ -3455,6 +3459,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly failedRunId?: RunId;
     readonly endedRunId?: RunId;
     readonly queuedRunId?: RunId;
+    readonly recoveringQueue?: boolean;
     /** Treat the latest executed run as the one that just ended, as its run-end handler would. */
     readonly latestRunEnded?: boolean;
     readonly restoredSteerSourceRunId?: RunId;
@@ -3624,16 +3629,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         options?.latestRunEnded === true && failedRun?.status === "failed"
           ? failedRun.id
           : options?.failedRunId;
-      const failureClass =
-        failedRun && failedRunId !== undefined && failedRun.id === failedRunId
-          ? latestRootProviderFailure(failedRun, projection.turnItems)?.class
-          : undefined;
-      const worktreeMissing =
-        endedRunId !== undefined &&
-        failedRun?.id === endedRunId &&
-        failedRun.startedAt === null &&
-        failedRun.workspacePreparation?.type === "worktree" &&
-        projection.thread.worktreePath === null;
+      const handlingFailure = failedRunId !== undefined && failedRun?.id === failedRunId;
+      // Recovery can see checkout loss before the run-end subscriber commits the hold.
+      const failure =
+        handlingFailure || options?.recoveringQueue === true
+          ? latestRootProviderFailure(failedRun, projection.turnItems)
+          : null;
+      const workspaceUnavailable =
+        checkoutFailedBeforeStart(failedRun, failure) ||
+        (endedRunId !== undefined &&
+          failedRun?.id === endedRunId &&
+          failedRun.startedAt === null &&
+          failedRun.workspacePreparation?.type === "worktree" &&
+          projection.thread.worktreePath === null);
       const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
       const instanceDisabled = instanceDisabledForProject(
         settings,
@@ -3641,10 +3649,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         queuedRun.providerInstanceId,
       );
       const providerFailed =
-        failureClass !== undefined &&
-        failureClass !== "validation_error" &&
+        handlingFailure &&
+        failure !== null &&
+        failure.class !== "validation_error" &&
         failedRun?.providerInstanceId === queuedRun.providerInstanceId;
-      if (worktreeMissing || instanceDisabled || providerFailed) {
+      if (workspaceUnavailable || instanceDisabled || providerFailed) {
         if (options?.reviewed !== undefined)
           return yield* new OrchestratorDispatchError({
             commandId: options.reviewed.commandId,
@@ -3653,7 +3662,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         // Buffered provider notifications replay output rather than starting a prompt.
         const wakes =
-          worktreeMissing || instanceDisabled
+          workspaceUnavailable || instanceDisabled
             ? []
             : queuedRunsInDeliveryOrder(projection).filter((run) => {
                 const message = projection.messages.find(
@@ -5263,7 +5272,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     for (const threadId of threadIds) {
       const resumedThread = yield* Effect.gen(function* () {
         if (!(yield* projectionStore.canStartQueuedRun(threadId))) return false;
-        yield* threadDispatch.withLock(threadId, startNextQueuedRun(threadId));
+        yield* threadDispatch.withLock(
+          threadId,
+          startNextQueuedRun(threadId, { recoveringQueue: true }),
+        );
         return true;
       }).pipe(
         Effect.catch((cause) =>
@@ -6818,12 +6830,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         })
         .pipe(mapDispatchError(command));
       for (const session of liveSessions) {
-        if (yield* sessionHasBackgroundWork(session, providerThreads)) {
+        const pending = yield* sessionHasBackgroundWork(session, providerThreads);
+        if (pending) {
+          const handoff =
+            command.type === "thread.metadata.update" &&
+            (yield* ConversationPolicy.CurrentHandoffBinding) === command.commandId;
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
-            cause:
-              "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again.",
+            cause: handoff
+              ? new ConversationPolicy.HandoffBlocked({
+                  threadId: command.threadId,
+                  reason: pending === "unavailable" ? "unavailable" : "busy",
+                })
+              : ConversationPolicy.backgroundWorkRefusal,
           });
         }
       }
@@ -22994,6 +23014,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.catch((cause) =>
         Effect.gen(function* () {
           if (scopedStop !== undefined) return yield* cause;
+          // An issued checkout has one stable bind key. Recheck a temporary provider
+          // refusal on retry instead of permanently rejecting that handoff.
+          if (
+            cause._tag === "OrchestratorDispatchError" &&
+            ConversationPolicy.isHandoffBlocked(cause.cause)
+          )
+            return yield* cause;
           // A new cancel key can contribute its own Stop as soon as the task binds.
           if (cause._tag === "OrchestratorDispatchError" && cause.cause === unboundRemoteCancel)
             return yield* cause;

@@ -23,6 +23,28 @@ export function baselineIsNews(
 const failedCheck = (check: PullRequestCheck) =>
   check.status === "failure" || check.status === "cancelled" || check.status === "action-required";
 
+// Old watches and GraphQL fallbacks have names only. Resolve a name in either direction only
+// when it points to a single key. A partial read cannot choose between same-named suites.
+function watchIdentities(checks: ReadonlyArray<PullRequestCheck>, history: ReadonlyArray<string>) {
+  const aliases = new Map<string, string | null>();
+  const remember = (name: string, key: string) => {
+    const previous = aliases.get(name);
+    aliases.set(name, previous === undefined || previous === key ? key : null);
+  };
+  for (const check of checks) {
+    if (check.jonesWatchKey !== undefined) remember(check.name, check.jonesWatchKey);
+  }
+  for (const key of history) {
+    const name = /^(?:check:\d+:\d+|status):(.+)$/s.exec(key)?.[1];
+    if (name !== undefined) remember(name, key);
+  }
+  const previousKey = (name: string) => aliases.get(name) ?? name;
+  return {
+    previousKey,
+    watchKey: (check: PullRequestCheck) => check.jonesWatchKey ?? previousKey(check.name),
+  };
+}
+
 export function observationInFlight(observation: PullRequestCheckObservation | undefined): boolean {
   return (
     observation !== undefined &&
@@ -67,21 +89,31 @@ export function evaluateObservedChecks(input: {
   readonly baselineIsNews?: boolean;
 }) {
   const state = classifyCheckObservation(input.headSha, input.checks, input.observation);
-  const failures = state.sameHead ? input.checks.filter(failedCheck) : [];
-  const newlyFailed = failures.filter((check) => !input.failedChecks.includes(check.name));
-  // Absence in a partial read says nothing about a previously observed result.
+  const checks = state.sameHead ? input.checks : [];
+  const { previousKey, watchKey } = watchIdentities(
+    checks,
+    state.complete ? [] : [...input.failedChecks, ...input.passedChecks],
+  );
+  const previousFailures = new Set(input.failedChecks.map(previousKey));
+  const previousPasses = new Set(input.passedChecks.map(previousKey));
+  const failures = checks.filter(failedCheck);
+  const newlyFailed = failures.filter((check) => !previousFailures.has(watchKey(check)));
+  // Only an observed result can contradict a prior one during a partial read.
+  const visible = new Set(checks.map(watchKey));
+  const unfinished = new Set(
+    checks.filter((check) => check.status === "pending" || failedCheck(check)).map(watchKey),
+  );
   const failedChecks = state.complete
-    ? failures.map((check) => check.name)
-    : [...new Set([...input.failedChecks, ...failures.map((check) => check.name)])];
-  const names = input.checks
-    .filter((check) => check.status !== "pending")
-    .map((check) => check.name);
-  const grew = names.some((name) => !input.passedChecks.includes(name));
+    ? failures.map(watchKey)
+    : [...previousFailures].filter((key) => !visible.has(key)).concat(failures.map(watchKey));
+  // A failed advisory cannot consume the completion wake owed when it recovers.
+  const passedChecks = [...visible].filter((key) => !unfinished.has(key));
+  const grew = passedChecks.some((key) => !previousPasses.has(key));
   const pass: ObservedPass | undefined =
     state.ready && (!input.passed || grew)
       ? {
           kind: "checks-passed",
-          count: state.required ? state.gate.length : names.length,
+          count: state.required ? state.gate.length : passedChecks.length,
           required: state.required,
           observed: {
             successful: state.successful,
@@ -110,7 +142,8 @@ export function evaluateObservedChecks(input: {
   if (failures.length > 0 && !state.ready) {
     // A failure seen while other checks still run, or a failed check that ran again, owes one
     // wake once every check has finished: the first failure wake came before the full result.
-    const rerun = state.complete && input.failedChecks.some((name) => !failedChecks.includes(name));
+    const rerun =
+      state.complete && [...previousFailures].some((key) => !failedChecks.includes(key));
     if (!quiet) {
       if (input.owedChecks.length > 0 || rerun || newlyFailed.length > 0) owedChecks = failedChecks;
     } else if (input.owedChecks.length > 0 || rerun) {
@@ -123,7 +156,11 @@ export function evaluateObservedChecks(input: {
     pass,
     failedChecks,
     passed: state.ready ? true : settled || pending ? false : input.passed,
-    passedChecks: state.ready ? names : settled || pending ? [] : input.passedChecks,
+    passedChecks: state.ready
+      ? passedChecks
+      : settled || pending
+        ? []
+        : [...previousPasses].filter((key) => !unfinished.has(key)),
     owedChecks,
   };
 }

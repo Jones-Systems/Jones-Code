@@ -62,7 +62,10 @@ export interface RetirementRequest {
   observe: Effect.Effect<QualificationInput, RetirementError>;
   // Read-only revalidation, including durable settlement completion and checkpoint state.
   revalidate: Effect.Effect<void, RetirementError>;
-  finalizeOutputs: (receipt: RetirementReceipt) => Effect.Effect<void, RetirementError>;
+  finalizeOutputs: (
+    receipt: RetirementReceipt,
+    source: "removal" | "reconciliation",
+  ) => Effect.Effect<void, RetirementError>;
   // The owning server's native Git adapter may supply the exact unforced command.
   remove?: Effect.Effect<void, RetirementError>;
   // Offered only with the owner's Retire. A target whose every hold is preservable is then committed
@@ -578,7 +581,7 @@ export const retire = Effect.fn("WorkspaceRetirement.retire")(function* (
           }
           yield* finish;
           if (receipt.state === "retired")
-            yield* request.finalizeOutputs(receipt).pipe(
+            yield* request.finalizeOutputs(receipt, "removal").pipe(
               Effect.catch(() => {
                 receipt.reasons.push("output_finalization_pending");
                 return store.finish(receipt);
@@ -793,7 +796,7 @@ const reconcileInterrupted = Effect.fn("WorkspaceRetirement.reconcileInterrupted
   yield* store.finish(receipt);
   yield* io(request.worktree, () => releaseReservation(bound, record));
   if (receipt.state === "retired")
-    yield* request.finalizeOutputs(receipt).pipe(
+    yield* request.finalizeOutputs(receipt, "reconciliation").pipe(
       Effect.catch(() => {
         receipt.reasons.push("output_finalization_pending");
         return store.finish(receipt);

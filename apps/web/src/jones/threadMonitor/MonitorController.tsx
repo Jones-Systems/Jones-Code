@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAtomValue } from "@effect/atom-react";
 import type { ThreadId } from "@t3tools/contracts";
-import { buildMonitorCohort, monitorThreadKey } from "@t3tools/client-runtime/jones/thread-monitor";
+import { buildMonitorCohort, monitorDraftKey } from "@t3tools/client-runtime/jones/thread-monitor";
 import {
   seedUserInputDraftAnswers,
   derivePendingThreadRequests,
@@ -15,7 +15,7 @@ import { pendingDecisionRequestIds } from "./pendingDecisionRequestIds";
 import type { AppRouter } from "../../router";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { environmentThreadDetails } from "../../state/threads";
-import { monitorStore, refOf } from "./store";
+import { monitorStore, refOf, sameThread } from "./store";
 import { monitorInputsAtom, monitorInputFor } from "./inputs";
 import { MonitorActionController, monitorPlanUnavailableReason } from "./actions";
 import { monitorSnapshot } from "./snapshots";
@@ -341,8 +341,8 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
           reason ??
           (thread ? monitorPlanUnavailableReason(thread, projection) : "Thread is unavailable"),
         childAttention:
-          monitorStore.rows.find((row) => monitorThreadKey(row) === monitorThreadKey(selection))
-            ?.pendingChildAttention != null,
+          monitorStore.rows.find((row) => sameThread(row, selection))?.pendingChildAttention !=
+          null,
       });
       const pendingRequests =
         projection && reason === null ? derivePendingThreadRequests(projection) : null;
@@ -352,18 +352,7 @@ function NativeMonitorPublisher({ router }: { readonly router: AppRouter }) {
       );
       if (projection && reason === null) {
         const request = pendingRequests?.userInputs[0];
-        if (
-          request &&
-          !monitorStore.drafts.has(
-            JSON.stringify([
-              selection.publisherGeneration,
-              selection.environmentId,
-              selection.environmentEpoch,
-              selection.threadId,
-              request.requestId,
-            ]),
-          )
-        ) {
+        if (request && !monitorStore.drafts.has(monitorDraftKey(selection, request.requestId))) {
           const seeded = seedUserInputDraftAnswers(request.questions, {});
           const answers = Object.fromEntries(
             Object.entries(seeded).flatMap(([id, answer]) =>

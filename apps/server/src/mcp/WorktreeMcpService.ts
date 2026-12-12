@@ -3,7 +3,10 @@ import * as WorkspaceDuty from "../jones/workspaceRetirement/Duty.ts";
 import * as ConversationPolicy from "../jones/conversationWorkspace/ConversationPolicy.ts";
 import * as ProjectRootRecovery from "../jones/projectRootRecovery/ProjectRootRecovery.ts";
 import * as RepoFreshnessLaunch from "../jones/git/repoFreshnessLaunch.ts";
-import { resolveSource } from "../jones/conversationWorkspace/SourceBroker.ts";
+import {
+  inspectHandoffCheckout,
+  resolveSource,
+} from "../jones/conversationWorkspace/SourceBroker.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Stable legacy request identity; explicit clientRequestId remains preferred.
 import * as NodeCrypto from "node:crypto";
 import * as WorkspaceProvenance from "../jones/workspaceLifecycle/Provenance.ts";
@@ -643,7 +646,7 @@ export const make = Effect.gen(function* () {
     if (previous !== null && (previous.requestId !== requestId || previous.request !== request))
       return yield* failure(
         "invalid_request",
-        "Handoff request conflicts with the persisted original request.",
+        "A handoff already exists. Retry with the original clientRequestId, branch and other inputs.",
       );
     if (previous?.phase === "done")
       return previous.result ?? (yield* failure("operation_failed", "Handoff result is missing."));
@@ -768,7 +771,10 @@ export const make = Effect.gen(function* () {
           "handoff_unknown: checkout result does not match the persisted allocation path.",
         );
       record = yield* step({ phase: "checkout_created", path: created.worktree.path });
-    } else if (record.phase === "checkout_issued") {
+    } else if (
+      record.phase === "checkout_issued" ||
+      (record.phase === "checkout_created" && binding !== null)
+    ) {
       const refs = yield* gitWorkflow
         .listRefs({ cwd: project.workspaceRoot, query: input.branch, refKind: "local" })
         .pipe(asOperationFailed("Unable to reconcile checkout"));
@@ -779,18 +785,20 @@ export const make = Effect.gen(function* () {
           "handoff_unknown: checkout issuance has no proved result; preserve the request and reconcile its original operation.",
         );
       const observed = yield* Effect.tryPromise({
-        try: () => resolveSource(found.worktreePath!, "HEAD"),
+        try: () => inspectHandoffCheckout(found.worktreePath!),
         catch: () => failure("operation_failed", "Unable to verify issued checkout."),
       });
       if (
+        observed.baseRef !== `refs/heads/${input.branch}` ||
         observed.commit !== record.commit ||
         (binding !== null && observed.commonDirectory !== binding.commonDirectory)
       )
         return yield* failure(
           "operation_failed",
-          "handoff_unknown: issued checkout does not match the recorded source commit.",
+          "handoff_unknown: issued checkout does not match the recorded repository, branch and commit.",
         );
-      record = yield* step({ phase: "checkout_created", path: found.worktreePath });
+      if (record.phase === "checkout_issued")
+        record = yield* step({ phase: "checkout_created", path: found.worktreePath });
     }
     const worktreePath = record.path;
     if (worktreePath === null)
@@ -809,13 +817,32 @@ export const make = Effect.gen(function* () {
               const fresh = yield* loadThread({ thread: { threadId: memberId } });
               if (
                 fresh.thread.projectId !== project.id ||
-                (fresh.thread.worktreePath !== null && fresh.thread.worktreePath !== worktreePath)
+                (fresh.thread.worktreePath !== null &&
+                  (fresh.thread.worktreePath !== worktreePath ||
+                    fresh.thread.branch !== input.branch))
               )
                 return yield* failure(
                   "already_in_worktree",
                   "A shared thread binding changed during handoff.",
                 );
-              const commandId = CommandId.make(`${commandKey}:bind:${encodeURIComponent(member)}`);
+              const original = CommandId.make(`${commandKey}:bind:${encodeURIComponent(member)}`);
+              let commandId = original;
+              if (previous?.phase === "checkout_created" && binding !== null) {
+                // Only the old background-work refusal is recoverable. Leave
+                // every original receipt intact, including accepted siblings.
+                const prior = yield* threadManagement
+                  .getCommandReceipt(original)
+                  .pipe(asOperationFailed("Unable to check the original handoff binding"));
+                if (
+                  Option.isSome(prior) &&
+                  prior.value.commandId === original &&
+                  prior.value.threadId === memberId &&
+                  prior.value.commandType === "thread.metadata.update" &&
+                  prior.value.status === "rejected" &&
+                  prior.value.error === ConversationPolicy.backgroundWorkRefusal
+                )
+                  commandId = CommandId.make(`${original}:resume`);
+              }
               yield* threadManagement
                 .dispatch({
                   type: "thread.metadata.update",
@@ -827,7 +854,24 @@ export const make = Effect.gen(function* () {
                 })
                 .pipe(
                   Effect.provideService(ConversationPolicy.CurrentHandoffBinding, commandId),
-                  asOperationFailed("Unable to bind shared handoff checkout"),
+                  Effect.mapError((error) =>
+                    error._tag === "OrchestratorDispatchError" &&
+                    ConversationPolicy.isHandoffBlocked(error.cause)
+                      ? failure("handoff_in_progress", error.cause.message)
+                      : failure(
+                          "operation_failed",
+                          `Unable to bind shared handoff checkout: ${errorMessage(error)}`,
+                        ),
+                  ),
+                );
+              const bound = yield* loadThread({ thread: { threadId: memberId } });
+              if (
+                bound.thread.worktreePath !== worktreePath ||
+                bound.thread.branch !== input.branch
+              )
+                return yield* failure(
+                  "operation_failed",
+                  "The recorded handoff no longer matches the thread checkout.",
                 );
               yield* policy
                 .markAttached(member)

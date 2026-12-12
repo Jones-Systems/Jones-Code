@@ -51,7 +51,7 @@ function ciNotes(files, packages) {
   if (requiresFullQualification(files)) {
     notes.push(
       "  CI runs every job: this change touches scripts/jones/ci/, server-shard-weights/, " +
-        "the test progress reporter or a shared Vite task-cache helper",
+        "the test progress reporter, the laptop test guard or a shared Vite task-cache helper",
     );
   } else if (split.length > 0) {
     notes.push(`  Split CI jobs: ${split.join(", ")}`);

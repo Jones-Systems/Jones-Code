@@ -6,12 +6,12 @@ import {
 } from "@t3tools/client-runtime/jones/workstreams/personal";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
-import { activeThreadSortKey } from "@t3tools/client-runtime/state/thread-sort";
+import { activeThreadAnchorTimestampMs } from "@t3tools/client-runtime/state/thread-sort";
 
 type LanePosition = {
   readonly membership: string | null;
   readonly lanes: readonly string[];
-  readonly orderKey: string;
+  readonly orderKeyOrAnchor: string | number;
   readonly pinned: boolean;
   readonly snoozed: boolean;
 };
@@ -39,7 +39,8 @@ export function personalPlacementLanePositions(
             personalPlacementLane("visible", visiblePersonalWorkstreamId(visible, row)),
             personalPlacementLane("saved", visiblePersonalWorkstreamId(saved, row)),
           ],
-          orderKey: activeThreadSortKey(row),
+          // Keyless rows sort before stored keys, even a stored copy of the same implied key.
+          orderKeyOrAnchor: row.activeOrderKey ?? activeThreadAnchorTimestampMs(row),
           pinned: row.pinnedAt != null,
           snoozed: effectiveSnoozed(row, { now }) || hiddenByWorkstream(row),
         },
@@ -62,7 +63,7 @@ export function assertPersonalPlacementLanes(
       (after === undefined ||
         after.membership !== before.membership ||
         after.lanes.some((lane, index) => lane !== before.lanes[index]) ||
-        after.orderKey !== before.orderKey ||
+        after.orderKeyOrAnchor !== before.orderKeyOrAnchor ||
         after.pinned !== before.pinned ||
         after.snoozed !== before.snoozed)
     ) {

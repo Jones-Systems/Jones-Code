@@ -15,6 +15,7 @@ import {
   decodeMcpResponse,
   assertContinuity,
   assertFreshAdmission,
+  respondToSteer,
   selectionA,
   selectionB,
 } from "./thread-self-configure-support.mjs";
@@ -81,6 +82,50 @@ NodeTest.test(
       NodeAssert.throws(() => decodeMcpResponse(text, 7), /protocol response rejected/);
   },
 );
+
+NodeTest.test("the synthetic peer records one steer on A with the app's message ID", () => {
+  const frames = [];
+  const turn = { id: "turn-a", status: "inProgress", items: [] };
+  const params = {
+    threadId: "native-a",
+    expectedTurnId: turn.id,
+    clientUserMessageId: "composer-message",
+    input: [{ type: "text", text: "NATIVE_ORDINARY_FOLLOWUP" }],
+  };
+  const steer = (overrides = {}) =>
+    respondToSteer({
+      id: 7,
+      params: { ...params, ...overrides },
+      threadId: "native-a",
+      turn,
+      itemId: "native-item",
+      write: (frame) => frames.push(frame),
+    });
+  for (const invalid of [
+    { threadId: "native-b" },
+    { expectedTurnId: "other-turn" },
+    { clientUserMessageId: undefined },
+    { input: [{ type: "text", text: "NATIVE_FRESH_B" }] },
+  ])
+    NodeAssert.throws(() => steer(invalid), /synthetic steer/);
+  NodeAssert.deepEqual(frames, []);
+
+  steer();
+  NodeAssert.throws(() => steer(), /duplicate synthetic steer/);
+  const item = {
+    type: "userMessage",
+    id: "native-item",
+    clientId: "composer-message",
+    content: params.input,
+  };
+  const event = { threadId: "native-a", turnId: "turn-a", item };
+  NodeAssert.deepEqual(frames, [
+    { id: 7, result: { turnId: "turn-a" } },
+    { method: "item/started", params: { ...event, startedAtMs: 1000 } },
+    { method: "item/completed", params: { ...event, completedAtMs: 1000 } },
+  ]);
+  NodeAssert.deepEqual(turn.items, [item]);
+});
 
 function continuity() {
   const executionPrecondition = {
@@ -202,6 +247,9 @@ NodeTest.test(
     for (const mutate of [
       (v) => {
         v.projection.runs[1].modelSelection = selectionA;
+      },
+      (v) => {
+        v.projection.runs.splice(1, 0, { id: "requeued-steer", modelSelection: selectionA });
       },
       (v) => {
         v.trace[0].instance = "A";

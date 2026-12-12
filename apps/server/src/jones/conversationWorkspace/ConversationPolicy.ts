@@ -188,6 +188,28 @@ export const CurrentHandoffBinding = Context.Reference<CommandId | undefined>(
   { defaultValue: () => undefined },
 );
 
+// Older versions persisted this transient refusal as a final command receipt.
+export const backgroundWorkRefusal =
+  "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again.";
+
+export class HandoffBlocked extends Schema.TaggedError<
+  HandoffBlocked,
+  { readonly brand: unique symbol }
+>()("HandoffBlocked", {
+  threadId: Schema.String,
+  reason: Schema.Literals(["busy", "unavailable"]),
+}) {
+  override get message(): string {
+    const reason =
+      this.reason === "busy"
+        ? "The provider reports running background work."
+        : "The provider could not confirm whether background work has finished.";
+    return `Checkout preserved. Cannot attach thread ${this.threadId}. ${reason} Retry t3_worktree_handoff with the same clientRequestId and inputs once the session is idle.`;
+  }
+}
+
+export const isHandoffBlocked = Schema.is(HandoffBlocked);
+
 type TurnAttachment = (
   threadId: ThreadId,
   runId: string,
@@ -495,7 +517,7 @@ const make = Effect.gen(function* () {
       }
       return {
         binding: { ...turnBinding, ...snapshot },
-        context: `Conversation workspace: cwd ${turnBinding.path}. Source commit ${snapshot.commit} (base ${snapshot.baseRef}), recorded for run ${runId}. Read source with t3_source_read, t3_source_list, t3_source_search and t3_source_history. Root instructions at this commit: ${instructions.join(", ") || "none"}; read them through t3_source_read. Before writing or opening a terminal, call t3_worktree_handoff with a stable clientRequestId and continuationPrompt; it checks out this recorded commit and ends this turn. Project instructions and memory are not automatically loaded in this directory. This is not an OS or provider filesystem barrier.`,
+        context: `Conversation workspace: cwd ${turnBinding.path}. Source commit ${snapshot.commit} (base ${snapshot.baseRef}), recorded for run ${runId}. Read source with t3_source_read, t3_source_list, t3_source_search and t3_source_history. Root instructions at this commit: ${instructions.join(", ") || "none"}; read them through t3_source_read. Before writing or opening a terminal, call t3_worktree_handoff with a stable clientRequestId and continuationPrompt; it checks out this recorded commit and ends this turn. If background work blocks attachment, wait for it to finish and repeat the same request. You can delegate before attachment with a new child worktree (workspaceStrategy.type "worktree" or isolation "worktree"). Project instructions and memory are not automatically loaded in this directory. This is not an OS or provider filesystem barrier.`,
       };
     },
     (effect, threadId) => effect.pipe(wrap(threadId)),
