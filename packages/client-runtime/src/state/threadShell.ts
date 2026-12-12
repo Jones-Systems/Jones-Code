@@ -3,8 +3,6 @@ import type { M } from "gt-i18n";
 import {
   isDelegatedTaskShownUnderParent,
   pendingSubagentRequestsByThread,
-  sideChatRequest,
-  subagentRequest,
 } from "@t3tools/shared/jones/threadAttention";
 import type {
   EnvironmentId,
@@ -21,7 +19,11 @@ import { sameData } from "./sameData.ts";
 import type { EnvironmentThreadShell, PendingSubagentRequest } from "./models.ts";
 import { presentThreadShell, threadFollowsConnection, threadRuntimeIsActive } from "./models.ts";
 import { createQuietShellList } from "../jones/shellPublication/batchedPublication.ts";
-import { createDelegationInputsAtom } from "../jones/threadDelegation.ts";
+import {
+  asksParent,
+  childLinksByParent,
+  createDelegationInputsAtom,
+} from "../jones/threadDelegation.ts";
 import { hiddenThreadKeys, NO_HIDDEN_THREADS } from "./threadTagFilter.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
@@ -128,9 +130,6 @@ export function resolveListedAncestorThreadRef(
   }
   return ref;
 }
-
-const asksParent = (thread: OrchestrationV2ThreadShell) =>
-  subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
 
 const sameRequests = (
   left: ReadonlyMap<ThreadId, PendingSubagentRequest>,
@@ -551,11 +550,19 @@ export function createEnvironmentThreadShellAtoms(input: {
 
   const hasChildThreadInputsAtom = Atom.make((get) => {
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
-      const { tasks, children } = get(delegationInputsAtom(environmentId));
-      if (tasks.some((task) => task.request !== null) || children.some(asksParent)) return true;
+      if (get(delegationInputsAtom(environmentId)).children.some(asksParent)) return true;
     }
     return false;
   }).pipe(Atom.withLabel("environment-has-child-thread-inputs"));
+
+  // Share the ordered relationships across open parents. Read current shells only for
+  // children that need an answer, so a title change stays visible without rebuilding the graph.
+  const childLinksAtom = Atom.make((get) =>
+    childLinksByParent(
+      enabledEnvironmentIds(get(input.catalogValueAtom)),
+      (environmentId) => get(delegationInputsAtom(environmentId)).children,
+    ),
+  ).pipe(Atom.withLabel("environment-child-links"));
 
   // Child approvals and questions are hidden with their sidebar rows. Read their
   // shell summaries, without subscribing to every child transcript. A task
@@ -567,42 +574,19 @@ export function createEnvironmentThreadShellAtoms(input: {
         if (previous.length !== 0) previous = [];
         return previous;
       }
-      const children = new Map<
-        string,
-        Array<{ environmentId: EnvironmentId; thread: OrchestrationV2ThreadShell }>
-      >();
-      const addChild = (
-        parent: ScopedThreadRef,
-        environmentId: EnvironmentId,
-        thread: OrchestrationV2ThreadShell,
-      ) => {
-        const siblings = children.get(threadKey(parent));
-        if (siblings) siblings.push({ environmentId, thread });
-        else children.set(threadKey(parent), [{ environmentId, thread }]);
-      };
-      for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
-        for (const thread of get(environmentThreadsAtom(environmentId))) {
-          const parent = thread.lineage.parentThreadId;
-          if (
-            parent !== null &&
-            (thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true)
-          ) {
-            addChild({ environmentId, threadId: parent }, environmentId, thread);
-          } else if (thread.delegatedFrom !== undefined) {
-            addChild(thread.delegatedFrom, environmentId, thread);
-          }
-        }
-      }
+      const children = get(childLinksAtom);
       const seen = new Set<string>([key]);
       const pending = [key];
       const next: EnvironmentThreadShell[] = [];
       for (const parent of pending) {
-        for (const { environmentId, thread } of children.get(parent) ?? []) {
-          const childKey = threadKey({ environmentId, threadId: thread.id });
+        for (const { environmentId, threadId, asking } of children.get(parent) ?? []) {
+          const childKey = threadKey({ environmentId, threadId });
           if (seen.has(childKey)) continue;
           seen.add(childKey);
           pending.push(childKey);
-          if (asksParent(thread)) {
+          if (asking) {
+            const thread = get(environmentThreadIndexAtom(environmentId)).get(threadId);
+            if (thread === undefined) continue;
             next.push(
               scopedThread(
                 environmentId,

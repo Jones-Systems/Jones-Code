@@ -302,20 +302,27 @@ describe("delegated requests remain reachable", () => {
     const parent = threads.threadShellAtom({ environmentId, threadId: v2ThreadShell.id });
     const stopParent = registry.mount(parent);
     const stopMembership = registry.mount(threads.delegatedUnderParentAtom);
+    const inputs = threads.childThreadInputsAtom({ environmentId, threadId: v2ThreadShell.id });
+    const stopInputs = registry.mount(inputs);
     try {
       const before = registry.get(parent);
       const membership = registry.get(threads.delegatedUnderParentAtom);
       expect(before?.remoteWorking).toBe(true);
       expect(before?.pendingSubagentRequest).toBe("approval");
       expect(membership.size).toBe(1);
+      const pending = registry.get(inputs);
+      expect(pending.map((row) => row.id)).toEqual([task.id]);
       expect(reads).toBeGreaterThan(0);
       reads = 0;
       for (const itemCount of [2, 3, 4]) {
         publish({ ...task, itemCount });
         expect(registry.get(parent)).toBe(before);
         expect(registry.get(threads.delegatedUnderParentAtom)).toBe(membership);
+        expect(registry.get(inputs)).toBe(pending);
       }
       expect(reads).toBe(0);
+      publish({ ...task, title: "Updated while waiting" });
+      expect(registry.get(inputs).map((row) => row.title)).toEqual(["Updated while waiting"]);
 
       registry.set(connectionPhaseAtom(remoteEnvironmentId), "offline");
       expect(registry.get(parent)?.remoteWorking).toBe(false);
@@ -330,7 +337,9 @@ describe("delegated requests remain reachable", () => {
       expect(registry.get(parent)?.remoteWorking).toBe(false);
       expect(registry.get(parent)?.pendingSubagentRequest).toBeNull();
       expect(registry.get(threads.delegatedUnderParentAtom).size).toBe(0);
+      expect(registry.get(inputs)).toEqual([]);
     } finally {
+      stopInputs();
       stopMembership();
       stopParent();
       registry.dispose();

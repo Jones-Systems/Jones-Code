@@ -1,6 +1,7 @@
-import type { EnvironmentId, OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import { sideChatRequest, subagentRequest } from "@t3tools/shared/jones/threadAttention";
 import { Atom } from "effect/reactivity";
+import { threadKey } from "../state/entities.ts";
 import { delegatedChildIsWorking } from "../state/models.ts";
 
 type Thread = OrchestrationV2ThreadShell;
@@ -52,15 +53,16 @@ export function createDelegationInputsAtom(
       const tasks: DelegatedTask[] = [];
       const children: Thread[] = [];
       for (const thread of get(environmentThreadsAtom(environmentId))) {
-        // The request walk flags a parent before looking it up. Only subagents
-        // and side chats can supply another local hop, even for remote requests.
+        // Keep a single list in snapshot order for the child indicators. The local
+        // request walk follows only subagents and side chats within this list.
+        const parent = thread.delegatedFrom;
         if (
+          parent !== undefined ||
           thread.lineage.relationshipToParent === "subagent" ||
           thread.lineage.sideChat === true
         ) {
           children.push(thread);
         }
-        const parent = thread.delegatedFrom;
         if (parent === undefined) continue;
         let task = bySource.get(thread);
         if (task === undefined) {
@@ -89,4 +91,33 @@ export function createDelegationInputsAtom(
       return previous;
     }).pipe(Atom.withLabel(`environment-delegation-inputs:${environmentId}`));
   });
+}
+
+export const asksParent = (thread: Thread) =>
+  subagentRequest(thread) !== null || sideChatRequest(thread) !== null;
+
+export function childLinksByParent(
+  environmentIds: Iterable<EnvironmentId>,
+  childrenOf: (environmentId: EnvironmentId) => ReadonlyArray<Thread>,
+) {
+  const children = new Map<
+    string,
+    Array<{ environmentId: EnvironmentId; threadId: ThreadId; asking: boolean }>
+  >();
+  for (const environmentId of environmentIds) {
+    for (const thread of childrenOf(environmentId)) {
+      const { parentThreadId, relationshipToParent, sideChat } = thread.lineage;
+      const parent =
+        parentThreadId !== null && (relationshipToParent === "subagent" || sideChat === true)
+          ? { environmentId, threadId: parentThreadId }
+          : thread.delegatedFrom;
+      if (parent === undefined) continue;
+      const key = threadKey(parent);
+      const child = { environmentId, threadId: thread.id, asking: asksParent(thread) };
+      const siblings = children.get(key);
+      if (siblings) siblings.push(child);
+      else children.set(key, [child]);
+    }
+  }
+  return children;
 }
