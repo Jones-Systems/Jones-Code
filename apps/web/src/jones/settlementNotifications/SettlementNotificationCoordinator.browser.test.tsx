@@ -802,12 +802,18 @@ describe("persistent settlement notification", () => {
     expect(workstream.getBoundingClientRect().left).toBeGreaterThan(
       button(a.title).getBoundingClientRect().right,
     );
+    const dismiss = button(`Clear ${a.title} from settled threads`);
     expect(workstream.nextElementSibling).toBe(chevron);
-    expect(chevron.getBoundingClientRect().right).toBeCloseTo(
+    expect(chevron.nextElementSibling).toBe(dismiss);
+    expect(chevron.getBoundingClientRect().right).toBeLessThanOrEqual(
+      dismiss.getBoundingClientRect().left,
+    );
+    expect(dismiss.getBoundingClientRect().right).toBeCloseTo(
       button(a.title).parentElement!.getBoundingClientRect().right,
       0,
     );
-    expect(button(c.title).parentElement!.querySelectorAll("button")).toHaveLength(1);
+    // Only the title button and the row's far-right dismiss X: no Workstream or chevron.
+    expect(button(c.title).parentElement!.querySelectorAll("button")).toHaveLength(2);
     await act(async () => workstream.click());
     expect(state.focusWorkstream).toHaveBeenCalledExactlyOnceWith("saved-workstream");
     expect(chevron.getAttribute("aria-expanded")).toBe("true");
@@ -954,11 +960,7 @@ describe("persistent settlement notification", () => {
   it("clears one aggregate row from its hover X and acknowledges only that entry", async () => {
     await using _fixture = await setupTest();
     storage.clear();
-    await publish([
-      entry("a"),
-      { ...entry("b"), projectRemaining: ["Second task"] },
-      entry("c"),
-    ]);
+    await publish([entry("a"), { ...entry("b"), projectRemaining: ["Second task"] }, entry("c")]);
     await render();
     await act(async () => button("Show settled threads").click());
     const rowB = button("Thread b").closest<HTMLElement>('[data-slot="settlement-row"]')!;
