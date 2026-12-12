@@ -377,10 +377,12 @@ export function createScenarioContext({
       state.captures.push(capture);
       return capture;
     },
-    async completeOnboarding() {
+    async completeOnboarding(onStage) {
       // First run is one Welcome page; finish it with no agent and no project import.
+      onStage?.("welcome-heading");
       const heading = page.getByRole("heading", { level: 1, name: /^Welcome to / });
       if (!(await heading.isVisible())) return false;
+      onStage?.("project-import-opt-out");
       const importProjects = page
         .locator("label", { hasText: /^Import (\d+ )?projects? and their threads/ })
         .getByRole("checkbox");
@@ -388,6 +390,7 @@ export function createScenarioContext({
         await importProjects.click();
         ctx.assert(!(await importProjects.isChecked()), "First-run project import was declined");
       }
+      onStage?.("start-action");
       const withoutAgent = page.getByRole("button", {
         name: "Start without an agent",
         exact: true,
@@ -397,9 +400,11 @@ export function createScenarioContext({
           ? withoutAgent
           : page.getByRole("button", { name: "Start", exact: true })
       ).click();
+      onStage?.("welcome-dismissal");
       await heading.waitFor({
         state: "hidden",
       });
+      onStage?.("welcome-route-exit");
       await page.waitForFunction(
         () => location.pathname !== "/welcome" && !location.hash.includes("/welcome"),
       );

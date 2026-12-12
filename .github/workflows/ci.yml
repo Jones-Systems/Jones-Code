@@ -138,7 +138,7 @@ jobs:
       # the server shards start as soon as this job finishes.
       - name: Setup Vite+
         if: steps.detect.outputs.test_server != 'false'
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: false
@@ -253,13 +253,13 @@ jobs:
       # repeat; a changed lockfile or policy misses and is verified again.
       - &pnpm_lockfile_verification
         name: Restore pnpm lockfile verification
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/pnpm/lockfile-verified.jsonl
           key: pnpm-lockfile-verified-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json') }}
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: true
@@ -285,7 +285,7 @@ jobs:
       # electron's install.js (run by ensure:electron) reads this cache before it
       # downloads from GitHub. The key changes only with the Electron version.
       - name: Cache Electron download
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/electron
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
@@ -314,7 +314,7 @@ jobs:
 
       - name: Upload formatting repair patch
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: formatting-repair
           path: ${{ runner.temp }}/formatting-repair.patch
@@ -374,7 +374,7 @@ jobs:
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: true
@@ -383,7 +383,7 @@ jobs:
       # electron's install.js (run by ensure:electron) reads this cache before it
       # downloads from GitHub. The key changes only with the Electron version.
       - name: Cache Electron download
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/electron
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
@@ -452,7 +452,7 @@ jobs:
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: true
@@ -537,7 +537,7 @@ jobs:
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: true
@@ -546,7 +546,7 @@ jobs:
       # electron's install.js (run by ensure:electron) reads this cache before it
       # downloads from GitHub. The key changes only with the Electron version.
       - name: Cache Electron download
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/electron
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
@@ -658,7 +658,7 @@ jobs:
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: true
@@ -667,7 +667,7 @@ jobs:
       # electron's install.js (run by ensure:electron) reads this cache before it
       # downloads from GitHub. The key changes only with the Electron version.
       - name: Cache Electron download
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/electron
           key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('node_modules/.pnpm/electron@*/node_modules/electron/package.json') }}
@@ -758,7 +758,7 @@ jobs:
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: true
@@ -827,7 +827,7 @@ jobs:
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: true
@@ -897,7 +897,7 @@ jobs:
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: true
@@ -911,7 +911,7 @@ jobs:
 
       - name: Cache Chromium
         id: chromium_cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
@@ -1003,7 +1003,7 @@ jobs:
 
       - &server_setup_vp
         name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: true
@@ -1019,7 +1019,7 @@ jobs:
       - &server_chromium_cache
         name: Cache Chromium
         id: chromium_cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright_version.outputs.version }}
@@ -1117,7 +1117,7 @@ jobs:
         if: steps.result_cache.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         env:
           SEGMENT_DOWNLOAD_TIMEOUT_MINS: "1"
         with:
@@ -1212,7 +1212,7 @@ jobs:
                (github.event_name == 'push' && steps.result_seed.outcome == 'success' && steps.result_seed.outputs.save_cache == 'true')) }}
         continue-on-error: true
         timeout-minutes: 2
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ env.JONES_RESULT_CACHE_PATH }}
           key: ${{ steps.result_cache.outputs.key }}
@@ -1223,7 +1223,7 @@ jobs:
       # the same artifact; the weights combine step reads only the timings file.
       - name: Upload server shard timings
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: server-timings-a${{ github.run_attempt }}-s${{ matrix.shard }}-of-${{ strategy.job-total }}
           path: |
@@ -1257,7 +1257,7 @@ jobs:
 
       - name: Upload thread transfer result
         if: always() && steps.transfer_budget.outputs.present == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: thread-transfer-results
           overwrite: true
@@ -1307,7 +1307,7 @@ jobs:
 
       - name: Download the cold result receipt
         if: env.JONES_RESULT_CACHE_PHASE == 'warm'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: server-result-cache-cold-a${{ github.run_attempt }}
           path: ${{ env.JONES_RESULT_CACHE_DIR }}/cold
@@ -1317,7 +1317,7 @@ jobs:
 
       - name: Restore candidate task results
         if: env.JONES_RESULT_CACHE_PHASE == 'warm'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ env.VITE_CACHE_PATH }}
           key: ${{ steps.select.outputs.key }}
@@ -1340,21 +1340,21 @@ jobs:
 
       - name: Save successful cold task results
         if: env.JONES_RESULT_CACHE_PHASE == 'cold'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ${{ env.VITE_CACHE_PATH }}
           key: ${{ steps.select.outputs.key }}
 
       - name: Download the fresh case report
         if: env.JONES_RESULT_CACHE_PHASE == 'warm'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: test-cases-test_server-a${{ github.run_attempt }}-s${{ steps.select.outputs.index }}
           path: ${{ env.JONES_RESULT_CACHE_DIR }}/control
 
       - name: Download the fresh shard timings
         if: env.JONES_RESULT_CACHE_PHASE == 'warm'
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: server-timings-a${{ github.run_attempt }}-s${{ steps.select.outputs.shard }}-of-${{ env.JONES_RESULT_CACHE_SHARDS }}
           path: ${{ env.JONES_RESULT_CACHE_DIR }}/control
@@ -1365,7 +1365,7 @@ jobs:
 
       - name: Upload cache experiment evidence
         if: always() && env.JONES_RESULT_CACHE_DIR != ''
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: server-result-cache-${{ env.JONES_RESULT_CACHE_PHASE }}-a${{ github.run_attempt }}
           path: |
@@ -1407,7 +1407,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Require transfer measurements
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: thread-transfer-results
           path: ${{ runner.temp }}/thread-transfer
@@ -1467,7 +1467,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: false
@@ -1478,7 +1478,7 @@ jobs:
       - name: Download server shard timings
         if: needs.test_server.result == 'success'
         continue-on-error: true
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: server-timings-a${{ github.run_attempt }}-s*-of-${{ needs.linux_changes.outputs.server_shard_count }}
           path: ${{ runner.temp }}/server-timings
@@ -1498,7 +1498,7 @@ jobs:
       # Main pushes are the only runs later runs read weights from.
       - name: Upload server shard weights
         if: steps.combine.outputs.eligible == 'true'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: server-shard-weights-a${{ github.run_attempt }}
           path: ${{ runner.temp }}/server-shard-weights.json
@@ -1558,7 +1558,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt
 
@@ -1589,6 +1589,7 @@ jobs:
       mobile: ${{ steps.detect.outputs.mobile }}
       enrollment: ${{ steps.detect.outputs.enrollment }}
       darwin_server: ${{ steps.detect.outputs.darwin_server }}
+      darwin_checkout: ${{ steps.detect.outputs.darwin_checkout }}
     steps:
       - name: Detect native changes
         id: detect
@@ -1608,6 +1609,7 @@ jobs:
             echo "mobile=true" >> "$GITHUB_OUTPUT"
             echo "enrollment=true" >> "$GITHUB_OUTPUT"
             echo "darwin_server=true" >> "$GITHUB_OUTPUT"
+            echo "darwin_checkout=true" >> "$GITHUB_OUTPUT"
             exit 0
           }
 
@@ -1698,11 +1700,14 @@ jobs:
           detect enrollment "native enrollment sources or runtime configuration" \
             '^apps/server/src/jones/workstreams/enrollment/|^apps/server/src/environment/[Nn]ativeStoreAuthority|^packages/shared/src/nodeSqliteClient|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
 
-          # The Darwin-only worktree retirement and zsh idle-prompt cases, plus the
-          # manifests, Vitest configuration and server setup files they load.
-          # Linux runs the rest of these files on every server change.
+          # Share the existing retirement and runtime inputs. A zsh-only change
+          # still runs the original Darwin job without the extra Git fixtures.
+          checkout_inputs='^apps/server/src/jones/workspaceRetirement/|^apps/server/src/.*\.setup\.ts$|^apps/server/(package\.json|vite\.config\.ts)$|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
+          checkout_inputs+='|^apps/server/src/jones/workspaceLifecycle/(ManagedCleanup\.test|ManagedConsumer\.testkit)\.ts$|^apps/server/src/jones/workspaceRecreation/Native(\.test(kit)?)?\.ts$'
+          checkout_inputs+='|^apps/server/src/.*/ProviderTurnStartService\.test\.ts$|^apps/server/src/workspace/restoreMissingWorktree\.ts$'
+          detect darwin_checkout "Darwin settlement or checkout recovery inputs" "$checkout_inputs"
           detect darwin_server "Darwin server test sources or runtime configuration" \
-            '^apps/server/src/jones/workspaceRetirement/|^apps/server/src/jones/terminal/ShellIdlePrompt|^apps/server/src/.*\.setup\.ts$|^apps/server/(package\.json|vite\.config\.ts)$|^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|vite\.config\.ts)$|^\.github/workflows/ci\.yml$'
+            "$checkout_inputs|^apps/server/src/jones/terminal/ShellIdlePrompt"
 
   mobile_native_static_analysis:
     name: Mobile Native Static Analysis
@@ -1757,7 +1762,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: false
@@ -1834,7 +1839,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$JONES_CHECKOUT_SHA"
 
       - name: Install dependencies on the supported development runtime
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: ${{ runner.os != 'macOS' }}
@@ -1846,7 +1851,7 @@ jobs:
           node scripts/jones/tsrs/typecheck.ts --version
 
       - name: Setup the standalone CLI runtime
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ matrix.node }}
 
@@ -1915,7 +1920,7 @@ jobs:
       - *server_checkout
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: false
@@ -1964,6 +1969,54 @@ jobs:
             | tee "$RUNNER_TEMP/darwin-node-test.tap"
           grep -qx 'ok [0-9]* - native Darwin process probe is complete and detects a child cwd' "$RUNNER_TEMP/darwin-node-test.tap"
           grep -qx '# skipped 0' "$RUNNER_TEMP/darwin-node-test.tap"
+
+      # Keep the original modules unfiltered. Only these additional cases need
+      # a second run on Darwin, where Git and filesystem observations differ.
+      - name: Verify Darwin settlement and checkout recovery
+        if: ${{ !cancelled() && needs.native_changes.outputs.darwin_checkout != 'false' }}
+        run: |
+          node --input-type=module - "$RUNNER_TEMP/darwin-checkout.json" <<'NODE'
+          import { spawnSync } from "node:child_process";
+          import { globSync, readFileSync, rmSync } from "node:fs";
+          import { resolve } from "node:path";
+          if (process.platform !== "darwin" || process.arch !== "arm64") throw new Error("Expected Apple Silicon");
+          const provider = globSync("apps/server/src/**/ProviderTurnStartService.test.ts");
+          if (provider.length !== 1) throw new Error("Expected one provider turn start test module");
+          const native = "apps/server/src/jones/workspaceRecreation/Native.test.ts";
+          const required = [
+            ["apps/server/src/jones/workspaceLifecycle/ManagedCleanup.test.ts",
+              "settlement records exact native output duties with retirement disabled"],
+            ["apps/server/src/jones/workspaceRetirement/Qualification.test.ts",
+              "candidate reflog injected read failures retain bounded sanitized diagnostics"],
+            ["apps/server/src/jones/workspaceRetirement/LinuxInfrastructureEvidence.test.ts",
+              "Darwin never captures Linux anchors or invokes its proof helper"],
+            [provider[0], "recovers the local or newest pushed thread tip, else the current branch, remote default, or detached HEAD"],
+            [native, "manual deletion preserves reflog-only commits before removing exactly one missing registration"],
+            [native, "locked stale registration is held and every unrelated registration survives"],
+            [native, "missing saved branch detaches if its commit exists and unknown object never creates a checkout"],
+          ];
+          const files = new Set(required.map(([file]) => file));
+          const pattern = required.map(([, title]) => RegExp.escape(title)).join("|");
+          const output = process.argv[2];
+          const run = spawnSync("vp", [
+            "test", "run", ...files, "--testNamePattern", `^(?:${pattern})$`,
+            "--reporter=default", "--reporter=json", `--outputFile.json=${output}`,
+          ], { stdio: "inherit" });
+          if (run.error) throw run.error;
+          try {
+            const report = JSON.parse(readFileSync(output, "utf8"));
+            if (run.status !== 0 || report.numPassedTests !== required.length) process.exitCode = 1;
+            for (const [file, title] of required) {
+              const matches = report.testResults.filter((item) => resolve(item.name) === resolve(file))
+                .flatMap((item) => item.assertionResults).filter((test) => test.title === title);
+              const statuses = matches.map((test) => `${test.status} (${test.duration} ms)`);
+              console.log(`${title}: ${statuses.join(", ") || "missing"}`);
+              if (matches.length !== 1 || matches[0].status !== "passed") process.exitCode = 1;
+            }
+          } finally {
+            rmSync(output, { force: true });
+          }
+          NODE
 
       # Retirement holds when the runner's launchd readback fails. Record only each
       # domain's exit status, size, service count and duration, never definitions.
@@ -2032,7 +2085,7 @@ jobs:
       - *pnpm_lockfile_verification
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1
         with:
           node-version: 26.13.1
           cache: true

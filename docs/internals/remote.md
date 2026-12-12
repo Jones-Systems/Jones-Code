@@ -24,6 +24,11 @@ recovery file so concurrent or delayed initializers choose the same winner.
 Removing that recovery state as ordinary temporary-file cleanup can change the
 identity underneath an already-running server.
 
+Two Macs serving copies of the same home can both pass the environment ID
+check while writing to different databases. The [ownership lock](../../apps/server/src/serverOwnership.ts)
+protects one state directory. To move an identity to new hardware, follow
+[Replace a persistent macOS host](../operations/persistent-hosts.md#replace-a-persistent-macos-host).
+
 Advertised endpoints are reachability hints. Only the connecting device can
 prove that a route works. In particular, a host's loopback address refers to a
 different machine when another device opens it. Endpoint selection must not

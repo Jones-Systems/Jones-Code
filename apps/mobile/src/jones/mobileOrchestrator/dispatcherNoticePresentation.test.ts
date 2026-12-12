@@ -22,7 +22,6 @@ const defaults = {
   failed: false,
   needsInput: false,
   routing: [],
-  confirmed: false,
   status: "completed",
 } as const;
 
@@ -51,14 +50,13 @@ describe("dispatcher notice presentation", () => {
     expect(dispatcherNoticePresentation(defaults)).toEqual({ tile: "clear", notification: null });
   });
 
-  it("uses one lightweight sent notification when the route is confirmed", () => {
+  it("stays quiet when the route is confirmed", () => {
     expect(
       dispatcherNoticePresentation({
         ...defaults,
         routing: [{ kind: "routed", target: ref }],
-        confirmed: true,
       }),
-    ).toEqual({ tile: "clear", notification: "sent" });
+    ).toEqual({ tile: "clear", notification: null });
   });
 
   it.each([
@@ -66,7 +64,7 @@ describe("dispatcher notice presentation", () => {
     [{ needsInput: true }, "needs-input"],
     [{ status: "interrupted" }, "stopped"],
     [{ routing: [{ kind: "held" }] }, "held"],
-    [{ routing: [{ kind: "unknown" }], confirmed: true }, "unknown"],
+    [{ routing: [{ kind: "unknown" }] }, "unknown"],
     [{ retryUnconfirmed: true }, "unconfirmed"],
     [{ routingUnconfirmed: true }, "unconfirmed"],
   ] as const)("preserves an issue and its failure notification for %j", (updates, issue) => {

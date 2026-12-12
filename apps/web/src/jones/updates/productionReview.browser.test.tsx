@@ -15,6 +15,7 @@ import {
 } from "@t3tools/client-runtime/jones/updates";
 import { JONES_ACTION_JOURNAL_KEY } from "@t3tools/client-runtime/jones/updates/action-journal";
 import type { JonesUpdateState } from "@t3tools/contracts/jones/jonesUpdates";
+import type { JonesInstallPlanState } from "@t3tools/contracts/jones/installPlan";
 import type {
   JonesOperationReceipt,
   JonesOperationStartInput,
@@ -139,13 +140,19 @@ vi.mock("../../state/primaryEnvironment", async () => {
 });
 vi.mock("../../env", async (original) => ({
   ...(await original<typeof import("../../env")>()),
-  isElectron: false,
+  isElectron: true,
+}));
+vi.mock("../../branding", async (original) => ({
+  ...(await original<typeof import("../../branding")>()),
+  APP_VERSION: "0.1.14-preview.20261209.2.1",
+  APP_SOURCE_SHA: "a".repeat(40),
 }));
 vi.mock("../../lib/utils", async (original) => ({
   ...(await original<typeof import("../../lib/utils")>()),
   randomUUID: () => `${String(h.sequence++).padStart(8, "0")}-1111-4111-8111-111111111111`,
 }));
 import { JonesUpdateControls } from "./JonesUpdateControls";
+import { useClientUpdateBanners } from "./clientUpdateBanner";
 import { ProductionExactSourceUpdateAction } from "./ProductionExactSourceUpdateAction";
 
 import { webJonesJournal } from "../installStatus/executionJournal";
@@ -268,14 +275,18 @@ async function fixture() {
   return stack;
 }
 
-function nativeFixture(environmentId: EnvironmentId): Disposable {
+function nativeFixture(environmentId: EnvironmentId, now = Date.now) {
   h.native.mockResolvedValue({
     state: {
       schema: 1,
       current: null,
       last: null,
       clientCommands: 1,
-      laptop: { environmentId, observedAt: new Date().toISOString(), activationBlocked: false },
+      laptop: {
+        environmentId,
+        observedAt: new Date(now()).toISOString(),
+        activationBlocked: false,
+      },
       view: { complete: false },
     },
   });
@@ -297,11 +308,13 @@ function nativeFixture(environmentId: EnvironmentId): Disposable {
     host: unavailable,
     confirm: async () => true,
     chooseRecovery: async () => null,
-    now: Date.now,
+    now,
   };
-  const release = bindInstallPlanServices(services, createInstallStatusStore());
+  const store = createInstallStatusStore();
+  const release = bindInstallPlanServices(services, store);
   const bridge = stubGlobal("desktopBridge", services.bridge);
   return {
+    store,
     [Symbol.dispose]() {
       release();
       bridge[Symbol.dispose]();
@@ -309,7 +322,135 @@ function nativeFixture(environmentId: EnvironmentId): Disposable {
   };
 }
 
+function MismatchNotice({ environmentId }: { environmentId: EnvironmentId }) {
+  const notices = useClientUpdateBanners({
+    activeEnvironment: {
+      environmentId,
+      label: "Server",
+      serverConfig: {
+        environment: {
+          environmentId,
+          label: "Server",
+          platform: { os: "linux", arch: "x64" },
+          capabilities: { repositoryIdentity: true },
+          serverVersion: "0.1.14-preview.20261209.1.1",
+          jonesSource: { repository: "Jones-Systems/Jones-Code", sha: old, tree: old },
+        },
+      },
+    },
+    automaticEnvironment: false,
+    eligibleEnvironments: [],
+  });
+  return <>{notices[0]?.actions}</>;
+}
+
 describe("production web review authority", () => {
+  it.each([
+    "verified",
+    "changed generation",
+    "changed laptop",
+    "different source",
+    "stale",
+    "follower",
+  ] as const)(
+    "limits mismatch notice replacement to the exact running Laptop with no saved plan (%s)",
+    async (mode) => {
+      await using _fixture = await fixture();
+      const { a, b } = hosts();
+      const observedAt = "2026-12-09T12:00:00.000Z";
+      using native = nativeFixture(b, () => Date.parse(observedAt));
+      const generation = "c".repeat(64);
+      const plan: JonesInstallPlanState = {
+        schema: 1,
+        current: null,
+        last: null,
+        clientCommands: 1,
+        view: { complete: false, matchRunningLaptop: 1 },
+        laptop: {
+          environmentId: b,
+          observedAt,
+          activationBlocked: false,
+          committedTransactionId: "committed",
+          activeGeneration: generation,
+          activeSource: source,
+          activeTree: "e".repeat(40),
+          activeVersion: "0.1.14-preview.20261209.2.1",
+        },
+      };
+      native.store.update({
+        native: {
+          ...plan,
+          laptop: {
+            ...plan.laptop,
+            ...(mode === "different source" ? { activeSource: source.slice(0, -1) + "d" } : {}),
+            ...(mode === "stale" ? { observedAt: "2000-01-01T00:00:00Z" } : {}),
+          },
+        },
+      });
+      h.native.mockResolvedValue({ state: plan });
+      const installed = state(a, true);
+      const staged = source.slice(0, -1) + "f";
+      h.observations.set(a, {
+        freshness: "fresh",
+        state: {
+          ...installed,
+          capability: { ...installed.capability, exactSource: true, replaceStaged: true },
+          provenance: { ...installed.provenance!, sourceSha: staged },
+          ...(mode === "follower" ? { policy: { role: "follower", leaderSource: old } } : {}),
+        },
+      });
+      h.legacy.mockResolvedValue(success(installed));
+      await root.rerender(<MismatchNotice environmentId={a} />);
+      expect(h.native).not.toHaveBeenCalled();
+      expect(h.legacy).not.toHaveBeenCalled();
+      if (mode === "follower") {
+        expect(container.textContent).toContain("follows its laptop");
+        expect(container.querySelector("button")).toBeNull();
+      } else {
+        await click("Replace with aaaaaaa");
+        expect(h.legacy).not.toHaveBeenCalled();
+        const review = mode !== "different source" && mode !== "stale";
+        expect(h.confirmations, container.textContent ?? "").toHaveLength(review ? 1 : 0);
+        if (mode === "changed laptop")
+          native.store.update({
+            native: {
+              ...plan,
+              laptop: { ...plan.laptop, environmentId: EnvironmentId.make("other-laptop") },
+            },
+          });
+        if (mode === "changed generation")
+          h.native.mockResolvedValue({
+            state: {
+              ...plan,
+              laptop: { ...plan.laptop, activeGeneration: generation.slice(0, -1) + "d" },
+            },
+          });
+        if (review) await act(async () => h.confirmations[0]!(true));
+      }
+      if (mode === "verified") {
+        expect(h.legacy).toHaveBeenCalledExactlyOnceWith({
+          environmentId: a,
+          input: {
+            action: "downloadExact",
+            input: {
+              targetSource: source,
+              replace: {
+                environmentId: a,
+                currentVersion: installed.currentVersion,
+                expectedInstalledSource: old,
+                sourceSha: staged,
+                stagedHandle: installed.stagedHandle,
+                operationId: expect.any(String),
+              },
+            },
+          },
+        });
+      } else expect(h.legacy).not.toHaveBeenCalled();
+      expect(h.operation).not.toHaveBeenCalled();
+      expect(h.native.mock.calls.every(([request]) => request.type === "read")).toBe(true);
+    },
+  );
+
   it("revokes an exact-source control when its target changes within the same fresh environment", async () => {
     await using _fixture = await fixture();
     const { a } = hosts();

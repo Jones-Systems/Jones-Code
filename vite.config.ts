@@ -2,8 +2,11 @@ import "vite-plus/test/config";
 import { defineConfig } from "vite-plus";
 import * as NodeURL from "node:url";
 import { remoteCacheUrl } from "./infra/task-cache/src/remoteCache.ts";
+import { guardLaptopTests } from "./scripts/jones/laptop-test-guard.ts";
 import { cachedTestTasks } from "./scripts/lib/cached-tests.ts";
 import { cliTestFiles } from "./scripts/lib/cli-test-files.ts";
+
+guardLaptopTests("vite");
 
 const TEST_EXCLUDE = [
   "**/.repos/**",

@@ -443,6 +443,10 @@
       "types": "./src/HostProcess.ts",
       "import": "./src/HostProcess.ts"
     },
+    "./testing/antigravityLimitPresentation": {
+      "types": "./src/jones/antigravityLimitPresentation.fixture.ts",
+      "import": "./src/jones/antigravityLimitPresentation.fixture.ts"
+    },
     "./testing/gitRepositoryEnv": {
       "types": "./src/testing/gitRepositoryEnv.ts",
       "import": "./src/testing/gitRepositoryEnv.ts"

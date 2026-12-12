@@ -84,7 +84,7 @@ export function confirmedDestinations(
 export interface DispatcherReceiptProps {
   readonly thread: EnvironmentThreadShell;
   readonly latestSubmitted: MessageId | null;
-  readonly onOpenDispatcher: () => void;
+  readonly showReceipts?: boolean;
   readonly composerVisible?: boolean;
   readonly fallbackLabel?: string | undefined;
   readonly environmentLabel?: ((id: EnvironmentId) => string) | undefined;
@@ -135,17 +135,16 @@ export function DispatcherReceipt(
     status: receipt.status,
     failed: receipt.status === "failed",
     needsInput: receipt.waitingForInput,
-    confirmed: destinations.length > 0,
     routing,
     routingUnconfirmed: routing.includes(null),
   });
-  if (!presentation.notification && presentation.tile === "clear") return null;
+  if (presentation.tile === "clear" && (!props.showReceipts || !destinations.length)) return null;
   const issue = presentation.tile === "issue" ? presentation.issue : null;
   const title = issue
     ? dispatcherIssueTitle(issue, receipt.status, receipt.beforeStart, gt)
     : presentation.tile === "working"
       ? gt`Dispatcher is working`
-      : gt`Dispatcher sent`;
+      : gt`Routing receipt`;
   const failure =
     receipt.failure ?? dispatcherProviderFailure(receipt.run, [], props.thread.source).reason;
   return (
@@ -160,7 +159,6 @@ export function DispatcherReceipt(
       title={title}
       subtitle={props.thread.title}
       composerVisible={props.composerVisible}
-      tile={presentation.tile !== "clear"}
       notification={presentation.notification}
       detail={issue ? dispatcherIssueDetail(issue, failure, gt) : undefined}
       text={receipt.text}
@@ -184,7 +182,6 @@ export function DispatcherReceipt(
               gt,
             )
           : []),
-        { label: gt`Open dispatcher`, onPress: props.onOpenDispatcher },
       ]}
     />
   );

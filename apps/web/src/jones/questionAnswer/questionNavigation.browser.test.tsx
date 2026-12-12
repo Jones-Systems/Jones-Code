@@ -122,31 +122,41 @@ function threadWithQuestions(name: string, questions: UserInputQuestion[]): Fake
   };
 }
 
-const pressPrevious = () => userEvent.keyboard("{Meta>}{ArrowLeft}{/Meta}");
-const pressNext = () => userEvent.keyboard("{Meta>}{ArrowRight}{/Meta}");
+const path = (id: string) => `/${ENVIRONMENT_ID}/${id}`;
+const fiveQuestions = () => [1, 2, 3, 4, 5].map((n) => makeQuestion(n));
 
-it("navigates multi-question inputs with thread traversal hotkeys only while engaged in the card", async () => {
-  const fiveQuestions = [1, 2, 3, 4, 5].map((n) => makeQuestion(n));
-  const threadA = threadWithQuestions("thread-a-q5", fiveQuestions);
-  const threadB = threadWithHistory("thread-b-other", 1);
-  using _environment = installFakeEnvironment([threadA, threadB]);
-  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+// Batch consecutive shortcuts, releasing both keys each time. The card ignores key auto-repeat.
+const pressPrevious = (count = 1) => userEvent.keyboard("{Meta>}{ArrowLeft}{/Meta}".repeat(count));
+const pressNext = (count = 1) => userEvent.keyboard("{Meta>}{ArrowRight}{/Meta}".repeat(count));
+
+async function openThreads(threadA: FakeThread, threadB: FakeThread) {
+  await using stack = new AsyncDisposableStack();
+  stack.use(installFakeEnvironment([threadA, threadB]));
+  stack.use(vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel"));
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
   await page.viewport(1400, 900);
-  const path = (id: string) => `/${ENVIRONMENT_ID}/${id}`;
   const router = getRouter(createMemoryHistory({ initialEntries: [path(threadA.id)] }));
   await router.load();
-  await using _app = await render(<AppRoot router={router} />, { router: false });
+  stack.use(await render(<AppRoot router={router} />, { router: false }));
   await refreshFakeShell();
+  const resources = stack.move();
+  return { router, [Symbol.asyncDispose]: () => resources.disposeAsync() };
+}
+
+it("switches threads from the composer but clamps traversal at both ends of a focused question list", async () => {
+  const threadA = threadWithQuestions("thread-a-bounds", fiveQuestions());
+  const threadB = threadWithHistory("thread-b-other", 1);
+  await using app = await openThreads(threadA, threadB);
+  const { router } = app;
 
   await expect.element(page.getByText("Thread thread-b-other").first()).toBeVisible();
   await expect.element(page.getByText("Question prompt 1?")).toBeVisible();
   await expect.element(page.getByText("1/5")).toBeVisible();
 
-  // 1. Focused in the main composer (outside the question card): swaps threads as normal.
+  // Focused in the main composer (outside the question card): swaps threads as normal.
   const mainComposer = page.getByTestId("composer-editor");
   await userEvent.click(mainComposer);
   await pressNext();
@@ -157,7 +167,7 @@ it("navigates multi-question inputs with thread traversal hotkeys only while eng
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(threadA.id)));
   await expect.element(page.getByText("Question prompt 1?")).toBeVisible();
 
-  // 2. Click into the question card's response textarea: hotkeys step across questions.
+  // Click into the question card's response textarea: hotkeys step across questions.
   const answerField = page.getByLabelText("Your answer");
   await userEvent.click(answerField);
 
@@ -178,21 +188,27 @@ it("navigates multi-question inputs with thread traversal hotkeys only while eng
   // Step back to 2/5, then forward to 5/5 and confirm clamping at the end (no submit / no thread switch).
   await pressPrevious();
   await expect.element(page.getByText("2/5")).toBeVisible();
-  await pressNext();
-  await pressNext();
-  await pressNext();
+  await pressNext(3);
   await expect.element(page.getByText("5/5")).toBeVisible();
   await pressNext();
   expect(router.history.location.pathname).toBe(path(threadA.id));
   await expect.element(page.getByText("5/5")).toBeVisible();
 
-  // Go back to 1/5 and test persistence after clicking an answer option (auto-advances to 2/5).
-  await pressPrevious();
-  await pressPrevious();
-  await pressPrevious();
-  await pressPrevious();
+  await pressPrevious(4);
   await expect.element(page.getByText("1/5")).toBeVisible();
+  expect(router.history.location.pathname).toBe(path(threadA.id));
+  await expect.element(answerField).toHaveFocus();
+});
 
+it("keeps traversal in the card across answer controls until a timeline click or collapse restores thread switching", async () => {
+  const threadA = threadWithQuestions("thread-a-q5", fiveQuestions());
+  const threadB = threadWithHistory("thread-b-controls", 1);
+  await using app = await openThreads(threadA, threadB);
+  const { router } = app;
+
+  await expect.element(page.getByText("1/5")).toBeVisible();
+  await userEvent.click(page.getByLabelText("Your answer"));
+  // Selecting an answer auto-advances to 2/5.
   await userEvent.click(page.getByRole("button", { name: /Option 1A/ }));
   await expect.element(page.getByText("2/5")).toBeVisible();
   await expect.element(page.getByText("Question prompt 2?")).toBeVisible();
@@ -226,12 +242,12 @@ it("navigates multi-question inputs with thread traversal hotkeys only while eng
   expect(router.history.location.pathname).toBe(path(threadA.id));
   await expect.element(page.getByText("2/5")).toBeVisible();
 
-  // 3. Clicking non-focusable timeline text outside the card immediately restores thread switching.
+  // Clicking non-focusable timeline text outside the card immediately restores thread switching.
   await userEvent.click(page.getByText("Answer 0 for thread-a-q5."));
   await pressNext();
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(threadB.id)));
 
-  // 4. Return to thread A, engage the card, then collapse it: collapsed card restores thread switching.
+  // Return to thread A, engage the card, then collapse it: collapsed card restores thread switching.
   await pressPrevious();
   await vi.waitFor(() => expect(router.history.location.pathname).toBe(path(threadA.id)));
   await userEvent.click(page.getByLabelText("Your answer"));
@@ -245,18 +261,8 @@ it("navigates multi-question inputs with thread traversal hotkeys only while eng
 it("keeps thread traversal hotkeys switching threads when a prompt has only one question", async () => {
   const threadSingle = threadWithQuestions("thread-q1", [makeQuestion(1)]);
   const threadOther = threadWithHistory("thread-second", 1);
-  using _environment = installFakeEnvironment([threadSingle, threadOther]);
-  using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  await page.viewport(1400, 900);
-  const path = (id: string) => `/${ENVIRONMENT_ID}/${id}`;
-  const router = getRouter(createMemoryHistory({ initialEntries: [path(threadSingle.id)] }));
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, { router: false });
-  await refreshFakeShell();
+  await using app = await openThreads(threadSingle, threadOther);
+  const { router } = app;
 
   await expect.element(page.getByText("Question prompt 1?")).toBeVisible();
   await userEvent.click(page.getByLabelText("Your answer"));

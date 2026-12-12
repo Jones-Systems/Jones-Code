@@ -755,13 +755,18 @@ export const AntigravityDriver: ProviderDriver<
 
     const usage = yield* makeAntigravityUsageProbe({
       profileDirectory,
-      authMethod: auth.authMethod,
+      auth: {
+        authMethod: auth.authMethod,
+        gcpProject: auth.gcpProject,
+        gcpLocation: auth.gcpLocation,
+      },
       environment: processEnvironment,
       executable: installation.acquire(settings.binaryPath, processEnvironment),
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(Digest.Digest, digest),
     );
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
