@@ -1218,6 +1218,40 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
         }),
       );
 
+      // Jones: shell subscriptions read through ShellMaterialization. Upstream read the current
+      // shell from the projection, so this one does too and leaves the version to the event.
+      const layerShellMaterialization = Layer.unwrap(
+        Effect.gen(function* () {
+          const projections = yield* ProjectionStore.ProjectionStoreV2;
+          const read = (threadId: ThreadId) =>
+            projections.getThreadShell(threadId).pipe(Effect.orDie);
+          const readMany = (requests: ReadonlyArray<{ readonly threadId: ThreadId }>) =>
+            Effect.forEach(requests, ({ threadId }) =>
+              read(threadId).pipe(Effect.map((shell) => [threadId, shell] as const)),
+            ).pipe(Effect.map((entries) => new Map(entries)));
+          return Layer.succeed(ShellMaterialization.ShellMaterialization, {
+            forSubscription: Effect.succeed({
+              getMany: readMany,
+              getVersioned: (threadId: ThreadId) =>
+                read(threadId).pipe(Effect.map((shell) => ({ shell, version: undefined }))),
+              getManyVersioned: (requests: ReadonlyArray<{ readonly threadId: ThreadId }>) =>
+                readMany(requests).pipe(
+                  Effect.map(
+                    (shells) =>
+                      new Map(
+                        Array.from(shells, ([threadId, shell]) => [
+                          threadId,
+                          { shell, version: undefined },
+                        ]),
+                      ),
+                  ),
+                ),
+              get: read,
+            }),
+          });
+        }),
+      );
+
       const layerGitWorkflow = Layer.mock(GitWorkflowService.GitWorkflowService)({
         localStatus: () => Effect.sync(() => currentVcsLocalStatus),
         repositoryRoot: () => Effect.succeed(BENCH_WORKSPACE_ROOT),
@@ -1442,6 +1476,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
       const layerAllServices = Layer.mergeAll(
         layerUnusedServices,
         layerThreadManagement,
+        layerShellMaterialization,
         layerGitWorkflow,
         layerVcs,
         layerDesktopTelemetry,
@@ -1558,6 +1593,8 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
           markConnected: () => Effect.void,
           markDisconnected: () => Effect.void,
           awaitInvalidation: () => Effect.never,
+          // Jones records each client's surface and version when its socket upgrades.
+          recordClientConnection: () => Effect.void,
         }),
       ).pipe(Layer.provideMerge(layerConfigAndAuth));
 
@@ -2842,7 +2879,6 @@ const unexpectedCorePort = () =>
 const layerJonesServices = Layer.mergeAll(
   Layer.mock(PersonalWorkstreams.PersonalWorkstreams)({}),
   Layer.mock(WorkstreamFleetWorker)({}),
-  Layer.mock(ShellMaterialization.ShellMaterialization)({}),
   Layer.mock(QueueCompatibility.QueueCompatibility)({}),
   Layer.mock(TokenAccountingService.TokenAccountingService)({ isAvailable: Effect.succeed(false) }),
   ProcessAttribution.layer,

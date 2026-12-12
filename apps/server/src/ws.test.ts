@@ -4449,6 +4449,8 @@ it.effect("subscribeOrchestrationV2Thread emits text-deltas only when opted in",
       subscribeOrchestrationV2Thread({
         threadId,
         afterSequence: 0,
+        // Jones: only a compact-visit subscriber resumes from its cursor instead of a snapshot.
+        acceptCompactThreadVisits: true,
         acceptDedupedBodies: true,
         ...(acceptTextDeltas ? { acceptTextDeltas: true } : {}),
       }).pipe(
@@ -4540,6 +4542,8 @@ it.effect(
         subscribeOrchestrationV2Thread({
           threadId,
           afterSequence: 0,
+          // Jones: only a compact-visit subscriber resumes from its cursor instead of a snapshot.
+          acceptCompactThreadVisits: true,
           acceptDedupedBodies: true,
           acceptTextDeltas: true,
           acceptCompactItemBodies: true,
@@ -4755,6 +4759,8 @@ it.effect(
       const preDropItems = yield* subscribeOrchestrationV2Thread({
         threadId,
         afterSequence: 0,
+        // Jones: only a compact-visit subscriber resumes from its cursor instead of a snapshot.
+        acceptCompactThreadVisits: true,
         requestCompletionMarker: true,
         acceptDedupedBodies: true,
         acceptTextDeltas: true,
@@ -4843,6 +4849,8 @@ it.effect(
       const resumedItems = yield* subscribeOrchestrationV2Thread({
         threadId,
         afterSequence: dropSequence,
+        // Jones: only a compact-visit subscriber resumes from its cursor instead of a snapshot.
+        acceptCompactThreadVisits: true,
         requestCompletionMarker: true,
         acceptDedupedBodies: true,
         acceptTextDeltas: true,
@@ -4863,6 +4871,8 @@ it.effect(
       const legacyItems = yield* subscribeOrchestrationV2Thread({
         threadId,
         afterSequence: 0,
+        // Jones: only a compact-visit subscriber resumes from its cursor instead of a snapshot.
+        acceptCompactThreadVisits: true,
         requestCompletionMarker: true,
         acceptDedupedBodies: true,
       }).pipe(
@@ -5975,9 +5985,14 @@ it.effect("sends a settings update with the issues it was published with", () =>
         Effect.map((subscription) => Stream.fromSubscription(subscription)),
       ),
     });
-    const settingsUpdates = Stream.fromQueue(rpc.responses).pipe(
-      Stream.filter((event) => event.type === "settingsUpdated"),
-    );
+    // Each delivered chunk waits for its ACK, and a settings update may arrive in its own chunk.
+    const nextSettingsUpdate = Effect.gen(function* () {
+      while (true) {
+        const event = yield* Queue.take(rpc.responses);
+        yield* rpc.acknowledge;
+        if (event.type === "settingsUpdated") return event;
+      }
+    });
     assert.equal((yield* Queue.take(rpc.responses)).type, "snapshot");
     yield* rpc.acknowledge;
 
@@ -5989,9 +6004,8 @@ it.effect("sends a settings update with the issues it was published with", () =>
     yield* PubSub.publish(published, { settings, issues: [issue] });
     yield* PubSub.publish(published, { settings, issues: [] });
 
-    const [broken, repaired] = Array.from(
-      yield* settingsUpdates.pipe(Stream.take(2), Stream.runCollect),
-    );
+    const broken = yield* nextSettingsUpdate;
+    const repaired = yield* nextSettingsUpdate;
     assert.deepEqual(broken?.type === "settingsUpdated" && broken.payload.settingsIssues, [issue]);
     // An empty list is what clears an issue on the client.
     assert.deepEqual(repaired?.type === "settingsUpdated" && repaired.payload.settingsIssues, []);

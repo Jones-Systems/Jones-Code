@@ -808,6 +808,7 @@ describe("t3_worktree_status", () => {
         branch: "feature/existing",
       },
       projectNewWorktreesStartFromOrigin: true,
+      git: { currentBranch: () => Effect.succeed("feature/existing") },
     });
     return Effect.gen(function* () {
       const result = yield* runStatus(harness);
@@ -822,7 +823,10 @@ describe("t3_worktree_status", () => {
 });
 
 it.effect("native status survives optional provenance storage failure", () => {
-  const harness = makeHarness({ thread: { worktreePath: "/worktrees/existing", branch: "work" } });
+  const harness = makeHarness({
+    thread: { worktreePath: "/worktrees/existing", branch: "work" },
+    git: { currentBranch: () => Effect.succeed("work") },
+  });
   return Effect.gen(function* () {
     const result = yield* runStatus(harness);
     expect(result.attached).toBe(true);

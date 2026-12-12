@@ -240,7 +240,10 @@ describe("headlessServeOutput", () => {
           ),
         ),
       );
-      expect(text).toContain(`Pairing URL: ${servedUrl}/pair#token=FIXTURECODE1`);
+      // Jones: startup output names the Serve address but never carries a pairing credential.
+      expect(text).toContain(`Connection string: ${servedUrl}\n`);
+      expect(text).not.toContain("FIXTURECODE1");
+      expect(text).not.toContain("#token=");
     }),
   );
 
@@ -304,7 +307,7 @@ describe("headlessServeOutput", () => {
       yield* Deferred.succeed(published, true);
       const text = yield* Fiber.join(fiber);
       expect(text).toContain("Connection string: https://devbox.tail1234.ts.net:8443\n");
-      expect(text).toContain("Pairing URL: https://devbox.tail1234.ts.net:8443/pair#token=");
+      expect(text).not.toContain("#token=");
       expect(text).not.toContain("plain HTTP");
     }),
   );
@@ -314,7 +317,8 @@ describe("headlessServeOutput", () => {
       const { fiber, resolved } = yield* serveOutput(Effect.succeed(false));
       const text = yield* Fiber.join(fiber);
       expect(resolved()).toBe(0);
-      expect(text).toContain("Pairing URL: http://127.0.0.1:3773/pair#token=FIXTURECODE1");
+      expect(text).toContain("Connection string: http://127.0.0.1:3773\n");
+      expect(text).not.toContain("FIXTURECODE1");
     }),
   );
 

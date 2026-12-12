@@ -696,9 +696,22 @@ describe("CloudManagedEndpointRuntime", () => {
     withObservedOutput((observed) =>
       Effect.gen(function* () {
         const fixture = yield* makeTransportSpawner();
-        const runtime = yield* buildCloudManagedEndpointRuntime(fixture.spawner);
+        // Jones readiness restarts a connector whose metrics stay unhealthy for minutes, so this
+        // connector reports ready and only the QUIC stalls can move it to HTTP/2.
+        const ready = HttpClient.make((request) =>
+          Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null))),
+        );
+        const runtime = yield* buildCloudManagedEndpointRuntime(
+          fixture.spawner,
+          layerRelayClientAvailable,
+          ready,
+        );
         yield* runtime.applyConfig(tunnelConfig);
-        yield* fixture.observe(runtime, 0);
+        yield* fixture.observe(
+          runtime,
+          0,
+          "2026-12-08T09:59:59Z INF Starting metrics server on 127.0.0.1:20241/metrics\n",
+        );
         const send = (lines: string) =>
           fixture.emit(0, lines).pipe(Effect.andThen(awaitObserved(observed, lines)));
         // One connection that keeps dropping while the others stay up is not a QUIC stall.

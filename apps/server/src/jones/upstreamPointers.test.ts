@@ -24,10 +24,17 @@ const ALLOWED = new Map<string, string>([
   ],
 ]);
 
+/**
+ * Upstream's Story test harness: its builders and `*.story.ts` specs are imported only by
+ * tests, so its fixture repository names are not runtime pointers.
+ */
+const STORY_TEST_HARNESS = "apps/server/src/orchestration-v2/story/";
+
 const isRuntimeSource = (relativePath: string) =>
   /\.(?:ts|tsx|mts|cts)$/.test(relativePath) &&
   !/\.(?:test|integration|browser\.test|spec)\.[cm]?tsx?$/.test(relativePath) &&
-  !/(?:^|\/)(?:fixtures|testkit|__snapshots__)\//.test(relativePath);
+  !/(?:^|\/)(?:fixtures|testkit|__snapshots__)\//.test(relativePath) &&
+  !relativePath.startsWith(STORY_TEST_HARNESS);
 
 const collectRuntimeSources = (directory: string): ReadonlyArray<string> =>
   NodeFS.readdirSync(NodePath.join(REPOSITORY_ROOT, directory), { withFileTypes: true }).flatMap(

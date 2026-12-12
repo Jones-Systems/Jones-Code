@@ -71,7 +71,9 @@ import {
   validateLaunchModel,
 } from "../../../jones/mcp/launchModelSelection.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
+import * as SpawnGroup from "../../spawnGroup.ts";
 import {
+  type Caller,
   loadCaller,
   newCommandId,
   readCaller,
@@ -409,6 +411,17 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
   (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
 );
 
+/**
+ * Upstream's spawn grouping for a thread a launch just made here. A replay or a resumed launch
+ * leaves the thread's group to the user.
+ */
+const groupLaunchedThread = (context: Caller, threadId: ThreadId) =>
+  context.caller === undefined
+    ? Effect.void
+    : SpawnGroup.groupSpawnedThread(context.scope, context.threads, context.caller.id, (group) =>
+        SpawnGroup.joinSpawnGroup(context.threads, threadId, group),
+      );
+
 export const launchThread = Effect.fn("mcp.launchThread")(function* (
   input: Tool.Parameters<typeof ProjectToolkit.tools.t3_thread_launch>,
   gate: McpToolAccess.ThreadStartGate,
@@ -441,13 +454,15 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
     input.clientRequestId !== undefined &&
     modes.linkOrigin === undefined
   ) {
-    return yield* ClientLaunch.launch(
+    const launched = yield* ClientLaunch.launch(
       { ...input, clientRequestId: input.clientRequestId },
       keyedCaller,
       modes,
       gate,
       input.delegatedFrom !== undefined,
     );
+    if (!launched.replayed) yield* groupLaunchedThread(keyedCaller, launched.threadId);
+    return launched;
   }
   const { runtimeMode, interactionMode, linkOrigin } = modes;
 
@@ -778,6 +793,8 @@ export const launchThread = Effect.fn("mcp.launchThread")(function* (
   );
   const thread = result.projection.thread;
   const run = result.projection.runs.find((run) => run.userMessageId === messageId);
+  // One that raced the first call only shows as resumed.
+  if (!replaying && !result.resumed) yield* groupLaunchedThread(context, thread.id);
   const link = McpInvocationContext.threadLinkFor(scope, thread.id, thread.title);
   if (input.notifyOnCompletion === true && caller !== undefined && run !== undefined)
     yield* notifyWhenLaunchEnds({

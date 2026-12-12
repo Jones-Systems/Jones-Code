@@ -1765,7 +1765,7 @@ it.effect("a threadless OAuth client's explicit fence blocks a later linked laun
     const calls: string[] = [];
     const services = Layer.mergeAll(
       NodeCrypto.layer,
-      Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(true) }),
+      Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(true), disabled: undefined }),
       Layer.mock(PeerMcpClient.PeerMcpClient)({
         call: ({ tool }) => {
           calls.push(tool);
