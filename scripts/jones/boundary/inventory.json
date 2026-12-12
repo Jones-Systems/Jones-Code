@@ -5391,6 +5391,10 @@
     {
       "from": "packages/client-runtime/src/state/threadTriageOutbox.ts",
       "to": "packages/contracts/src/jones/guardedThreadSettlement.ts"
+    },
+    {
+      "from": "apps/web/src/state/entities.ts",
+      "to": "apps/web/src/state/threadUpdateHold.ts"
     }
   ]
 }
