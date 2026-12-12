@@ -84,7 +84,7 @@ export function ComposerSuperwhisperButton({
       label={reason ?? label}
       render={
         <span
-          className="inline-flex shrink-0 rounded-full focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex shrink-0 rounded-full focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
           tabIndex={reason ? 0 : undefined}
           aria-label={reason ? label : undefined}
           aria-disabled={reason ? true : undefined}
