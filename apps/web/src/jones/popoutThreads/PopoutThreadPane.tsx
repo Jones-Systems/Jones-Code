@@ -168,7 +168,18 @@ function PopoutPaneBreadcrumb(props: {
  * layout toggles. It drags the window in the desktop app, as the main header does, and it is a
  * drop target that swaps the pane's thread. Which slot it is shows in its accessible name only.
  */
-export function PopoutPaneHeader(props: {
+export function PopoutPaneHeader({
+  slot,
+  threadRef,
+  dropScope,
+  projectId,
+  title,
+  mountHeader,
+  leading,
+  drop,
+  onOpenInMain,
+  onClose,
+}: {
   readonly slot: PopoutSlotName;
   /** The thread the header names, or `null` for a pane that shows none, such as an empty Workstream. */
   readonly threadRef: ScopedThreadRef | null;
@@ -183,16 +194,12 @@ export function PopoutPaneHeader(props: {
   readonly onClose: () => void;
 }) {
   const gt = useGT();
-  const { attach, props: dropProps } = usePopoutSwapDrop<HTMLElement>(
-    props.dropScope,
-    "header",
-    props.drop,
-  );
+  const { attach, props: dropProps } = usePopoutSwapDrop<HTMLElement>(dropScope, "header", drop);
   return (
     <header
       ref={attach}
       {...dropProps}
-      aria-label={props.slot === "left" ? gt`Left pop-out` : gt`Right pop-out`}
+      aria-label={slot === "left" ? gt`Left pop-out` : gt`Right pop-out`}
       className={cn(
         "relative flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 bg-background",
         isElectron && "drag-region",
@@ -200,29 +207,25 @@ export function PopoutPaneHeader(props: {
       data-chat-header=""
       data-jones-popout-header=""
     >
-      {props.leading}
-      {props.mountHeader ? (
-        <div ref={props.mountHeader} data-jones-popout-chat-header="" className="contents" />
+      {leading}
+      {mountHeader ? (
+        <div ref={mountHeader} data-jones-popout-chat-header="" className="contents" />
       ) : (
-        <PopoutPaneBreadcrumb
-          threadRef={props.threadRef}
-          projectId={props.projectId}
-          title={props.title}
-        />
+        <PopoutPaneBreadcrumb threadRef={threadRef} projectId={projectId} title={title} />
       )}
       <div
         className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
         data-panel-layout-controls=""
         data-jones-popout-header-controls=""
       >
-        {props.onOpenInMain ? (
+        {onOpenInMain ? (
           <SharedTooltipTrigger
             render={
               <Button
                 variant="ghost"
                 size="icon-sm"
                 aria-label={gt`Open in main`}
-                onClick={props.onOpenInMain}
+                onClick={onOpenInMain}
               >
                 <ExternalLinkIcon className="size-4" />
               </Button>
@@ -233,12 +236,7 @@ export function PopoutPaneHeader(props: {
         ) : null}
         <SharedTooltipTrigger
           render={
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={gt`Close pop-out`}
-              onClick={props.onClose}
-            >
+            <Button variant="ghost" size="icon-sm" aria-label={gt`Close pop-out`} onClick={onClose}>
               <XIcon className="size-4" />
             </Button>
           }
@@ -416,10 +414,11 @@ export function PopoutThreadBody(props: {
   /** What a drop on a notice invites, where the default for a thread is not right. */
   readonly noticeHint?: string | undefined;
 }) {
-  const { threadRef, controller, drop } = props;
+  const { threadRef, controller, drop, noticeHint } = props;
+  const { live, panel, mountDetails, renderState } = controller;
   const gt = useGT();
   const dropScope = threadDropScope(threadRef);
-  if (controller.live && controller.panel !== null) {
+  if (live && panel !== null) {
     return (
       <BackgroundThreadContext value>
         <ComposerHandleContext value={null}>
@@ -431,10 +430,10 @@ export function PopoutThreadBody(props: {
                     environmentId={threadRef.environmentId}
                     threadId={threadRef.threadId}
                     routeKind="server"
-                    embedded={controller.panel}
+                    embedded={panel}
                   />
                 </div>
-                <div ref={controller.mountDetails} data-jones-popout-details="" />
+                <div ref={mountDetails} data-jones-popout-details="" />
               </div>
             </div>
           </PopoutPaneDropContext>
@@ -442,24 +441,24 @@ export function PopoutThreadBody(props: {
       </BackgroundThreadContext>
     );
   }
-  if (controller.renderState === "loading") {
+  if (renderState === "loading") {
     return (
       <PopoutPaneNotice
         kind="loading"
         dropScope={dropScope}
         drop={drop}
-        hint={props.noticeHint}
+        hint={noticeHint}
         title={gt`Loading the thread…`}
       />
     );
   }
-  if (controller.renderState === "unreachable") {
+  if (renderState === "unreachable") {
     return (
       <PopoutPaneNotice
         kind="unreachable"
         dropScope={dropScope}
         drop={drop}
-        hint={props.noticeHint}
+        hint={noticeHint}
         title={gt`Machine not connected`}
         description={gt`This thread's machine is not connected right now.`}
       />
@@ -470,7 +469,7 @@ export function PopoutThreadBody(props: {
       kind="missing"
       dropScope={dropScope}
       drop={drop}
-      hint={props.noticeHint}
+      hint={noticeHint}
       title={gt`Thread not found`}
       description={gt`This thread is no longer there.`}
     />

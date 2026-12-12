@@ -258,7 +258,7 @@ it("keeps details open alongside the chat and stacks them clear of narrow chats"
   expect(useRightPanelStore.getState().threadPanelVisibilityByThreadKey).toBe(mainDetails);
 });
 
-it("keeps both gutter placements while the real pop-out chats mount and unmount", async () => {
+it("restores the gutter draft and Details after the main panel takes over", async () => {
   await using _fixture = workspaceFixture();
   await page.viewport(1512, 982);
   using _environment = installFakeEnvironment([alpha, beta, gamma]);
@@ -268,6 +268,8 @@ it("keeps both gutter placements while the real pop-out chats mount and unmount"
   await page.elementLocator(gammaComposer()!).click();
   await cdp().send("Input.insertText", { text: "Gamma draft survives" });
   await expect.poll(() => gammaComposer()?.textContent).toContain("Gamma draft survives");
+  await toggleDetails("right").click();
+  await expect.poll(() => details("right")).not.toBeNull();
   const closedChat = chat()!.getBoundingClientRect().toJSON();
 
   await panelToggle().click();
@@ -299,6 +301,8 @@ it("keeps both gutter placements while the real pop-out chats mount and unmount"
   await panelToggle().click();
   await expect.poll(panelPlacement).toBe("none");
   await expect.poll(() => gammaComposer()?.textContent).toContain("Gamma draft survives");
+  await expect.poll(() => details("right")).not.toBeNull();
+  await expect.element(toggleDetails("right")).toHaveAttribute("aria-pressed", "true");
   expect(chat()!.getBoundingClientRect().toJSON()).toEqual(closedChat);
 });
 
