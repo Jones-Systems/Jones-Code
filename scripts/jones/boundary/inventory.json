@@ -962,6 +962,8 @@
     "apps/server/src/jones/peerTransport/PeerMcpTransport.prop.test.ts": "jones-owned",
     "apps/server/src/jones/peerTransport/PeerMcpTransport.ts": "jones-owned",
     "apps/server/src/jones/peerTransport/PeerSessionContext.test.ts": "jones-owned",
+    "apps/server/src/jones/peerTransport/PeerStatus.test.ts": "jones-owned",
+    "apps/server/src/jones/peerTransport/PeerStatus.ts": "jones-owned",
     "apps/server/src/jones/peerTransport/RequestContextSender.test.ts": "jones-owned",
     "apps/server/src/jones/peerTransport/RequestContextSender.ts": "jones-owned",
     "apps/server/src/jones/persistence/JonesMigrations.ts": "jones-owned",
