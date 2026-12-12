@@ -142,7 +142,7 @@ function linkTerminalAtMs(link: SettlementPullRequestLink): number {
 function settlementPullRequestLinks(
   links: ReadonlyArray<SettlementPullRequestLink>,
 ): ReadonlyArray<SettlementPullRequestLink> {
-  return visibleThreadPullRequests(links).filter((link) => {
+  return links.filter((link) => {
     if (link.snapshot === null || link.snapshot.state === "open") return true;
     const linkedAtMs = Date.parse(link.linkedAt);
     return Number.isNaN(linkedAtMs) || linkTerminalAtMs(link) >= linkedAtMs;
@@ -263,7 +263,8 @@ export function resolveAutoSettlementAt(input: AutoSettlementInput): DateTime.Ut
 function resolveAutoSettlement(input: AutoSettlementInput) {
   const { thread } = input;
   let pullRequest = input.pullRequest;
-  const links = settlementPullRequestLinks(thread.pullRequests ?? []);
+  const visibleLinks = visibleThreadPullRequests(thread.pullRequests ?? []);
+  const links = settlementPullRequestLinks(visibleLinks);
   if (links.some((link) => link.snapshot === null)) return null;
   // An open link means the pull request has not finished, so only inactivity
   // can settle the thread, never a merged or closed lookup.
@@ -286,6 +287,8 @@ function resolveAutoSettlement(input: AutoSettlementInput) {
   if (!isAutoSettlementCandidate(thread, input.nowMs)) return null;
   const activityAtMs = threadActivityAtMs(thread);
   if (pullRequest !== null && pullRequestSettles(thread, pullRequest, input.autoSettleOnMerge)) {
+    // A queued run hides the watch from the shell even while its final notification is owed.
+    if (visibleLinks.some((link) => link.watch !== undefined)) return null;
     // A live monitor keeps Jones threads waiting even without an explicit awaited flag.
     if (thread.pendingBackgroundTasks?.some((task) => task.kind === "monitor")) return null;
     return { settledAt: DateTime.makeUnsafe(activityAtMs), byPullRequest: true };
@@ -440,41 +443,65 @@ export const make = Effect.gen(function* () {
       )
         return false;
       // Settlement candidates omit goals, and a queued wake hides background work.
-      // Check the underlying records before allowing settlement to cancel a wake.
+      // A rewind hides its run's items even when a new follow-up binds to that run.
+      const queued = current.status === "queued";
       const records = yield* projections
-        .getThreadRecords(current.id, ["subagents", "providerThreads", "turnItems", "runs"], {
-          omitSettledSubagents: true,
-          omitSettledSubagentRecords: true,
-          turnItemTypes: ["command_execution"],
-          turnItemStatuses: ["pending", "running", "waiting"],
-          runStatuses: ["rolled_back"],
-        })
+        .getThreadRecords(
+          current.id,
+          queued
+            ? ["subagents", "providerThreads", "turnItems", "runs"]
+            : ["subagents", "providerThreads", "runs"],
+          {
+            omitSettledSubagents: true,
+            omitSettledSubagentRecords: true,
+            turnItemTypes: ["command_execution"],
+            turnItemStatuses: ["pending", "running", "waiting"],
+            runStatuses: ["rolled_back"],
+          },
+        )
         .pipe(backgroundRead);
-      const rolledBack = new Set(
-        records.runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
+      const rolledBack = new Map(
+        records.runs
+          .filter((run) => run.status === "rolled_back")
+          .map((run) => [run.id, run.completedAt]),
       );
+      const hasHiddenDelegate = records.subagents.some((task) => {
+        if (task.origin !== "app_owned") return false;
+        const rewind = task.runId === null ? undefined : rolledBack.get(task.runId);
+        // Otherwise the summary already accounts for runs with a reserved delivery.
+        if (!queued && rewind === undefined) return false;
+        // Rollback stamps completedAt. Keep a same-millisecond follow-up, but never
+        // count stale work from before the rewind or a cancelled follow-up.
+        if (
+          rewind !== undefined &&
+          (task.cancelledRunId !== undefined ||
+            task.completionDelivery?.state === "disposed" ||
+            (rewind !== null && DateTime.isLessThan(task.startedAt ?? task.updatedAt, rewind)))
+        )
+          return false;
+        return (
+          isOrchestrationV2WorkActive(task.status) ||
+          task.completionDelivery?.state === "pending" ||
+          task.completionDelivery?.state === "claimed"
+        );
+      });
+      if (hasHiddenDelegate) return false;
       const activeProvider = records.thread.activeProviderThreadId;
-      return !(
-        records.subagents.some(
-          (task) =>
-            task.origin === "app_owned" &&
-            (task.runId === null || !rolledBack.has(task.runId)) &&
-            (isOrchestrationV2WorkActive(task.status) ||
-              task.completionDelivery?.state === "pending" ||
-              task.completionDelivery?.state === "claimed"),
-        ) ||
+      if (
         records.providerThreads.some(
           (provider) =>
             (activeProvider === null || provider.id === activeProvider) &&
             ((provider.goal != null && provider.goal.status !== "complete") ||
               provider.pendingBackgroundTasks?.some((task) => task.kind === "monitor")),
-        ) ||
-        records.turnItems.some(
-          (item) =>
-            item.type === "command_execution" &&
-            item.monitor === true &&
-            (item.runId === null || !rolledBack.has(item.runId)),
         )
+      )
+        return false;
+      if (!queued) return true;
+      return !records.turnItems.some(
+        (item) =>
+          item.type === "command_execution" &&
+          item.monitor === true &&
+          (item.runId === null || !rolledBack.has(item.runId)),
       );
     },
   );
