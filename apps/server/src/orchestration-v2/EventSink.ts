@@ -575,6 +575,7 @@ export interface EventSinkV2Shape {
     readonly commandId: CommandId;
   }) => Stream.Stream<OrchestrationV2StoredEvent, EventSinkV2Error>;
   readonly commitRejectedCommand: (input: {
+    readonly remoteRejection?: RemoteSendReceipts.RejectionContext;
     readonly legacyGuardRejection?: {
       readonly rejection: DispatchGuardRejected;
       readonly events: readonly OrchestrationV2DomainEvent[];
@@ -3070,6 +3071,8 @@ const layerBase: Layer.Layer<
               (yield* eventStore.latestSequence({ threadId: input.threadId })),
           };
           yield* commandReceipts.upsert(receipt);
+          if (input.remoteRejection !== undefined && legacy === undefined)
+            yield* remoteSendReceipts.recordRejection(input.remoteRejection, receipt);
           yield* captureSettlementProof(receipt, storedEvents);
           if (legacy !== undefined)
             yield* LegacyTransaction.record(legacyStorage, legacy.context, receipt, storedEvents);
