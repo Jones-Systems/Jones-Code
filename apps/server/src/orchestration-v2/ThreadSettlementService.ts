@@ -442,13 +442,16 @@ export const make = Effect.gen(function* () {
         !resolveAutoSettlement({ ...input, thread: current })?.byPullRequest
       )
         return false;
-      // A queued wake hides background work. A rewind also hides its run's items from
-      // later summaries, even when a new follow-up binds to that run.
-      const queued = current.status === "queued";
+      // A queued or rolled-back latest run hides work from earlier runs too.
+      // Later summaries still omit follow-ups bound to a rewound run.
+      const latestRolledBack = current.status === "rolled_back";
+      const hidesBackgroundWork = current.status === "queued" || latestRolledBack;
       const records = yield* projections
         .getThreadRecords(
           current.id,
-          queued ? ["subagents", "providerThreads", "turnItems", "runs"] : ["subagents", "runs"],
+          hidesBackgroundWork
+            ? ["subagents", "providerThreads", "turnItems", "runs"]
+            : ["subagents", "runs"],
           {
             omitSettledSubagents: true,
             omitSettledSubagentRecords: true,
@@ -467,15 +470,15 @@ export const make = Effect.gen(function* () {
         if (task.origin !== "app_owned") return false;
         const rewind = task.runId === null ? undefined : rolledBack.get(task.runId);
         // Otherwise the summary already accounts for runs with a reserved delivery.
-        if (!queued && rewind === undefined) return false;
-        // Rollback stamps completedAt. Keep a same-millisecond follow-up, but never
-        // count stale work from before the rewind or a cancelled follow-up.
+        if (!hidesBackgroundWork && rewind === undefined) return false;
+        // Exclude cancelled work after a rewind. Only the task's own rollback
+        // invalidates its start time, and a same-millisecond follow-up still counts.
         if (
-          rewind !== undefined &&
-          (task.cancelledRunId !== undefined ||
-            task.completionDelivery?.state === "disposed" ||
-            (rewind !== null && DateTime.isLessThan(task.startedAt ?? task.updatedAt, rewind)))
+          (latestRolledBack || rewind !== undefined) &&
+          (task.cancelledRunId !== undefined || task.completionDelivery?.state === "disposed")
         )
+          return false;
+        if (rewind != null && DateTime.isLessThan(task.startedAt ?? task.updatedAt, rewind))
           return false;
         return (
           isOrchestrationV2WorkActive(task.status) ||
@@ -484,7 +487,7 @@ export const make = Effect.gen(function* () {
         );
       });
       if (hasHiddenDelegate) return false;
-      if (!queued) return true;
+      if (!hidesBackgroundWork) return true;
       const activeProvider = records.thread.activeProviderThreadId;
       return !(
         records.providerThreads.some(
