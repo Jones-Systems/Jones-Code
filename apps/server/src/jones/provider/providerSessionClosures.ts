@@ -1,6 +1,7 @@
 import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2ExecutionNode,
+  OrchestrationV2PrivateEvent,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
@@ -19,6 +20,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 
 import { PROVIDER_SCOPE_CLOSE_TIMEOUT_MS } from "../cloud/shutdownBudget.ts";
 
@@ -434,8 +436,10 @@ function ownsResumedCodexFork(
     return false;
   const registrationId = provider.forkedFrom.providerTurnId;
   const parentId = item?.providerTurnId ?? node?.providerTurnId;
-  if (previousNode !== undefined || parentId !== registrationId) {
-    // An unrelated fork cannot be explained by an earlier turn of another activity.
+  const moved = previousNode !== undefined || parentId !== registrationId;
+  // A restarted adapter can also repeat under its registration turn. Until
+  // the parent node is replaced it must describe the immediate predecessor.
+  if (moved || (witness.completedAt !== null && !matchesTerminalTurn(witness, turn))) {
     if (
       prior === undefined ||
       (item !== undefined && !sameTime(item.startedAt, task.startedAt)) ||
@@ -443,14 +447,15 @@ function ownsResumedCodexFork(
       witness.rootNodeId !== witness.parentNodeId ||
       (!matchesTerminalTurn(witness, prior) &&
         (previousNode !== undefined || !matchesTerminalTurn(witness, turn))) ||
-      !matchesCodexParentMove(
-        parentTurns,
-        provider,
-        task,
-        parentId,
-        witness,
-        previousNode !== undefined,
-      )
+      (moved &&
+        !matchesCodexParentMove(
+          parentTurns,
+          provider,
+          task,
+          parentId,
+          witness,
+          previousNode !== undefined,
+        ))
     )
       return false;
   }
@@ -480,7 +485,7 @@ export function identifyReleasedExecution(
   derive: IdAllocatorV2Derive,
   parentTurns: ReadonlyArray<Turn>,
 ) {
-  const { task, member, node } = records;
+  const { task, member, node, previousNode } = records;
   const roots = new Map<Node["id"], Node>();
   const nodes = new Map<Node["id"], Node>();
   for (const root of child?.nodes ?? []) {
@@ -502,7 +507,7 @@ export function identifyReleasedExecution(
       roots.set(root.id, root);
   }
   const verifyResume = child !== null && !ownsOriginalParent(records, child);
-  const turn = currentCodexTurn(
+  const candidate = currentCodexTurn(
     records,
     roots,
     nodes,
@@ -511,6 +516,18 @@ export function identifyReleasedExecution(
     verifyResume,
     derive,
   );
+  // At reopen the old terminal rows can be identical to a new answerless
+  // outcome, down to the second. A different previous parent node proves the
+  // move. Otherwise a resumed fork also needs the order of the durable writes.
+  const ambiguous =
+    candidate !== undefined &&
+    task.completedAt === null &&
+    task.result === null &&
+    sameTime(candidate.completedAt, task.startedAt) &&
+    roots.get(candidate.nodeId)?.completedAt != null &&
+    (node === undefined || node.completedAt !== null) &&
+    (!verifyResume || previousNode === undefined || matchesTerminalTurn(previousNode, candidate));
+  const turn = ambiguous && !verifyResume ? undefined : candidate;
   const completed = new Map<Turn["id"], Turn>();
   let prior: Turn | undefined;
   if (child !== null && turn !== undefined) {
@@ -519,7 +536,9 @@ export function identifyReleasedExecution(
       if (
         entry.providerThreadId === turn.providerThreadId &&
         entry.runAttemptId === null &&
-        entry.status === "completed" &&
+        (entry.status === "completed" ||
+          entry.status === "failed" ||
+          entry.status === "interrupted") &&
         entry.startedAt !== null &&
         entry.completedAt !== null &&
         DateTime.isLessThanOrEqualTo(entry.startedAt, entry.completedAt) &&
@@ -532,7 +551,9 @@ export function identifyReleasedExecution(
         matchesTerminalTurn(root, entry) &&
         isDerivedCodexTurn(task, entry, derive)
       ) {
-        completed.set(entry.id, entry);
+        // Any of these terminal turns can own the preceding parent node. Only
+        // a successful turn can leave a command running past its rounded end.
+        if (entry.status === "completed") completed.set(entry.id, entry);
         if (entry.ordinal === turn.ordinal - 1) prior = entry;
       }
     }
@@ -564,6 +585,7 @@ export function identifyReleasedExecution(
     nodes,
     commands,
     turn: unwritten ? undefined : turn,
+    checkTerminalOrder: ambiguous ? turn : undefined,
     unwrittenTurnId: unwritten ? turn.id : undefined,
   };
 }
@@ -571,7 +593,7 @@ export function identifyReleasedExecution(
 // Only a joined runless turn can supply an outcome ahead of the task. A running
 // turn can prove a start one write earlier, before its derived root exists.
 function currentCodexTurn(
-  { task, node, previousNode }: ReleasedNativeTask,
+  { task }: ReleasedNativeTask,
   roots: Roots,
   nodes: Roots,
   turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
@@ -622,27 +644,73 @@ function currentCodexTurn(
         (root.status !== current.status || !sameTime(root.completedAt, current.completedAt)))
     )
       return;
-    // A cleared answer can expose the preceding completed turn in the same
-    // second. A verified move must distinguish the old node from this outcome,
-    // or already have published this failure/interruption on the new parent.
-    if (
-      task.completedAt === null &&
-      task.result === null &&
-      root.completedAt !== null &&
-      (node === undefined || node.completedAt !== null) &&
-      sameTime(current.completedAt, task.startedAt)
-    ) {
-      const distinctOutcome =
-        previousNode !== undefined
-          ? !matchesTerminalTurn(previousNode, current)
-          : node !== undefined &&
-            (current.status === "failed" || current.status === "interrupted") &&
-            matchesTerminalTurn(node, current);
-      if (!verifyResume || !distinctOutcome) return;
-    }
   }
   return current;
 }
+
+// The task ID survives a reopen, the child turn ID does not. Compare the
+// latest task write with the first terminal for that exact turn across both
+// streams. A replay cannot move the original end past a later reopen.
+export const terminalFollowsTask = Effect.fn("ProviderSessionClosures.terminalFollowsTask")(
+  function* <E>(
+    task: Task,
+    turn: Turn,
+    read: (input: {
+      threadId: Task["threadId"];
+      eventType: "subagent.updated" | "provider-turn.updated";
+    }) => Stream.Stream<
+      { sequence: number; event: OrchestrationV2DomainEvent | OrchestrationV2PrivateEvent },
+      E
+    >,
+  ) {
+    if (task.childThreadId === null) return false;
+    const latest = yield* read({ threadId: task.threadId, eventType: "subagent.updated" }).pipe(
+      Stream.filter(
+        ({ event }) => event.type === "subagent.updated" && event.payload.id === task.id,
+      ),
+      Stream.runLast,
+    );
+    if (Option.isNone(latest)) return false;
+    const { event } = latest.value;
+    if (
+      event.type !== "subagent.updated" ||
+      event.payload.status !== task.status ||
+      event.payload.childThreadId !== task.childThreadId ||
+      event.payload.providerThreadId !== task.providerThreadId ||
+      event.payload.runId !== task.runId ||
+      event.payload.parentNodeId !== task.parentNodeId ||
+      !sameTime(event.payload.startedAt, task.startedAt) ||
+      !sameTime(event.payload.updatedAt, task.updatedAt)
+    )
+      return false;
+    const terminal = yield* read({
+      threadId: task.childThreadId,
+      eventType: "provider-turn.updated",
+    }).pipe(
+      Stream.filter(
+        ({ event }) =>
+          event.type === "provider-turn.updated" &&
+          event.payload.id === turn.id &&
+          event.payload.completedAt !== null,
+      ),
+      Stream.runHead,
+    );
+    // Projections can outlive the events. Missing or inconsistent history
+    // cannot prove that this execution ended.
+    if (Option.isNone(terminal) || latest.value.sequence >= terminal.value.sequence) return false;
+    const end = terminal.value.event;
+    return (
+      end.type === "provider-turn.updated" &&
+      end.payload.providerThreadId === turn.providerThreadId &&
+      end.payload.nodeId === turn.nodeId &&
+      end.payload.ordinal === turn.ordinal &&
+      end.payload.runAttemptId === null &&
+      end.payload.status === turn.status &&
+      sameTime(end.payload.startedAt, turn.startedAt) &&
+      sameTime(end.payload.completedAt, turn.completedAt)
+    );
+  },
+);
 
 // Codex turns use Unix seconds, while command positions use the local clock.
 // Only the exact turn's paired command may cross the rounded completion time.

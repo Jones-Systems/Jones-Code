@@ -7,6 +7,7 @@ import {
   ownsMuseParent,
   releasedParentTurnIds,
   releasedTaskOutcome,
+  terminalFollowsTask,
   type ReleasedNativeTask,
   matchesProviderSessionCredentials,
   type CredentialBinding,
@@ -2345,6 +2346,11 @@ export const layerWithOptions = (
                 })).providerTurns,
           );
           if (execution === undefined) continue;
+          if (
+            execution.checkTerminalOrder !== undefined &&
+            !(yield* terminalFollowsTask(task, execution.checkTerminalOrder, eventStore.read))
+          )
+            continue;
           const { roots, nodes, turn: currentTurn, commands } = execution;
           if (child !== null) {
             // Claude creates the fork and parent node, then the task, then the
