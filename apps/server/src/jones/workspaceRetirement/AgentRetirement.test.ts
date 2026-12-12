@@ -1078,19 +1078,23 @@ it.effect.each([
   "program",
   "spaced program",
   "argument",
+  "spaced argument",
+  "unrelated spaced argument",
+  "ambiguous argument",
   "launchd",
   "loop",
   "unrelated",
 ] as const)("checks projected inactive service dependencies before exact removal (%s)", (kind) =>
   Effect.gen(function* () {
     const f = yield* setup;
-    const alias = NodePath.join(f.base, kind === "spaced program" ? "service folder" : "service");
+    const alias = NodePath.join(f.base, kind.includes("spaced") ? "service folder" : "service");
+    const unrelated = kind.startsWith("unrelated");
     let path = alias;
     if (kind === "bridge") path = yield* bridgePath(f);
     else
       yield* Effect.promise(() =>
         NodeFSP.symlink(
-          kind === "unrelated"
+          unrelated || kind === "ambiguous argument"
             ? f.repo
             : kind === "loop"
               ? alias
@@ -1102,11 +1106,12 @@ it.effect.each([
       );
     const proposal = yield* f.propose();
     yield* f.answer(proposal, "Approve");
+    const options = kind === "ambiguous argument" ? "--quiet ".repeat(513) : "--quiet";
     const exec =
       kind === "program" || kind === "spaced program"
         ? `{ path=${path}/run ; argv[]=${path}/run ; }`
-        : kind === "argument"
-          ? `{ path=/bin/tool ; argv[]=/bin/tool --root=${path} ; }`
+        : kind.endsWith("argument")
+          ? `{ path=/bin/tool ; argv[]=/bin/tool --root=${path} ${options} ; }`
           : "";
     f.state.serviceProjection =
       kind === "launchd"
@@ -1115,8 +1120,8 @@ it.effect.each([
             platform: "linux",
             text: `Id=fixture.service\nLoadState=loaded\nWorkingDirectory=${exec ? "" : path}\nRootDirectory=\nExecStart=${exec}\nFragmentPath=\n`,
           };
-    expect((yield* f.retire(proposal)).state).toBe(kind === "unrelated" ? "retired" : "refused");
-    expect(f.calls).toHaveLength(kind === "unrelated" ? 1 : 0);
+    expect((yield* f.retire(proposal)).state).toBe(unrelated ? "retired" : "refused");
+    expect(f.calls).toHaveLength(unrelated ? 1 : 0);
   }),
 );
 

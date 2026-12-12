@@ -268,6 +268,23 @@ function projectServices(target: string, capture: ServiceCapture): Probe {
   };
 }
 
+// The serialized argv[] field has no reliable argument boundaries. A space
+// can separate words in a symlink name or start the next option. Check every
+// plausible absolute path up to each boundary, or hold on excessive ambiguity.
+function appendCommandPaths(line: string, paths: string[]) {
+  if (line.length > 65536) throw new Error("bound_exceeded");
+  let remaining = 512;
+  for (const field of line.split(" ; ")) {
+    for (const start of field.matchAll(/(?:^|[\s\0"'{};=:])\//gu)) {
+      const tail = field.slice(start.index + start[0].length - 1);
+      for (const end of tail.matchAll(/[\s\0"'{};:]|$/gu)) {
+        if (--remaining < 0) throw new Error("bound_exceeded");
+        paths.push(tail.slice(0, end.index));
+      }
+    }
+  }
+}
+
 // Keep the ordinary cached projection textual. Exact retirement checks the
 // current dependencies of the same projected fields, including links which
 // traverse a deletion root and resolve back outside it.
@@ -296,6 +313,7 @@ async function exactServices(
         if (field && value && !value.startsWith("/")) throw new Error("unresolved_path");
         const paths = field ? [value] : [value, ...value.split(/[\s\0"'{};=]+/u)];
         if (platform === "linux" && line.startsWith("ExecStart=")) {
+          appendCommandPaths(line, paths);
           // The path field has a delimiter independent of argv whitespace.
           for (const match of line.matchAll(/(?:^|[\s{;])path=([^;{}]*)/gu)) {
             const program = match[1]!.trim();
