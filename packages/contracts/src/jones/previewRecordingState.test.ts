@@ -1,10 +1,12 @@
-import { EnvironmentId, ThreadId, ProviderInstanceId, PreviewTabId } from "../index.ts";
+import * as Schema from "effect/Schema";
+import { expect, it } from "vite-plus/test";
+import { EnvironmentId, ThreadId } from "../baseSchemas.ts";
+import { PreviewTabId } from "../preview.ts";
 import {
   PreviewAutomationConnectionId,
   PreviewAutomationTimeoutError,
 } from "../previewAutomation.ts";
-import * as Schema from "effect/Schema";
-import { expect, it } from "vite-plus/test";
+import { ProviderInstanceId } from "../providerInstance.ts";
 import { PreviewRecordingState } from "./previewRecordingState.ts";
 
 it("decodes the server recorder states and only projects timestamps for active/stopping", () => {
