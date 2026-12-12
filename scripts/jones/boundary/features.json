@@ -1503,13 +1503,14 @@
     {
       "id": "runtime-census",
       "tests": [
+        "apps/server/src/jones/runtime/ProviderSessionResidency.test.ts",
         "apps/server/src/jones/runtime/RuntimeCensus.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/orchestration-v2/ProjectionStore.test.ts",
         "apps/server/src/orchestration-v2/ProjectionControlReads.test.ts",
         "apps/server/src/resourceTelemetry/ResourceTelemetry.test.ts"
       ],
-      "scope": "Coherent application candidate census and captured manager attachment observation with before/after revision validation. Native and external coverage remain explicitly unknown; observation does not create or stop a runtime."
+      "scope": "Coherent application candidate census and captured manager attachment observation with before/after revision validation. Separate bounded samples count resident sessions, sessions with busy turns and idle sessions with recorded pins. Native and external coverage remain explicitly unknown; observation does not create or stop a runtime."
     },
     {
       "id": "native-bootstrap-acceptance",
