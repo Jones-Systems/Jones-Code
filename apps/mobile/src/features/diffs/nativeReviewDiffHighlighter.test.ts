@@ -171,6 +171,40 @@ function completeDiffRows() {
 }
 
 describe("source context", () => {
+  it("keeps grammar state across inline comment rows", async () => {
+    const source = ["const message = `open", "closed`;", "export const answer = 42;"];
+    const rows = source.map((content, index) =>
+      makeLine({
+        id: `line-${index + 1}`,
+        content,
+        change: "add",
+        oldLineNumber: null,
+        newLineNumber: index + 1,
+      }),
+    );
+    rows.splice(1, 0, {
+      kind: "comment",
+      id: "comment-1",
+      fileId: TYPESCRIPT_FILE.id,
+      commentText: "Review note",
+    });
+
+    const result = await highlightNativeReviewDiffVisibleRows({
+      rows,
+      files: [TYPESCRIPT_FILE],
+      scheme: "dark",
+      firstRowIndex: 0,
+      lastRowIndex: rows.length - 1,
+      overscanRows: 0,
+    });
+    const [opening, closing, trailing] = authoritativeTokens(source);
+    expect(result.tokensByRowId).toEqual({
+      "line-1": opening,
+      "line-2": closing,
+      "line-3": trailing,
+    });
+  });
+
   it("matches full OLD/NEW source across replacement runs and shared multiline context", async () => {
     const rows = completeDiffRows();
     const oldTokens = await authoritativeTokens(OLD_SOURCE);
