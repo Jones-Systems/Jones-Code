@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Task-owned physical owner/SQLite fixtures only; no installed terminal or provider.
+// oxlint-disable effecttsgo/node-builtin-import -- Task-owned physical owner/SQLite fixtures only; no installed terminal or provider.
 import * as NodePath from "node:path";
 import { assert, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -209,6 +209,7 @@ const fixture = <A, E>(
             Effect.provideService(AgentScope, {
               wrap: ({ command, args }) => beforeWrap.pipe(Effect.as({ command, args })),
               oomKilled: () => Effect.succeed(false),
+              hold: () => Effect.void,
               controlGroups: Effect.undefined,
               stop: () => Effect.void,
               kill: () => Effect.succeed(false),

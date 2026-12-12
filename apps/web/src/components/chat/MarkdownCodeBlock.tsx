@@ -20,7 +20,11 @@ import {
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { HighlightedCodeLines } from "./HighlightedCodeLines";
-import { createHighlightCacheKey, estimateHighlightedSize } from "./MarkdownCodeBlock.logic";
+import {
+  createHighlightCacheKey,
+  estimateHighlightedSize,
+  highlighterLanguageOf,
+} from "./MarkdownCodeBlock.logic";
 import { reportMarkdownActionFailure } from "./markdownActionFailure";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
@@ -288,13 +292,14 @@ interface SuspenseShikiCodeBlockProps {
 }
 
 export function SuspenseShikiCodeBlock({
-  language,
+  language: fenceLanguage,
   code,
   themeName,
   isStreaming,
 }: SuspenseShikiCodeBlockProps) {
   const [hasStreamed, setHasStreamed] = useState(isStreaming);
   if (isStreaming && !hasStreamed) setHasStreamed(true);
+  const language = highlighterLanguageOf(fenceLanguage);
   const cacheKey = createHighlightCacheKey(code, language, themeName);
   // Once lines are mounted individually, keep that renderer when streaming
   // finishes so switching to cached HTML cannot clear an existing selection.

@@ -672,6 +672,10 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
 
     // Scopes close in reverse order. Forking this before the group kill is
     // registered forgets the ledger entry only once the group is stopped.
+    // Finalizers run in reverse order: reap detached work after terminating the server.
+    if (launch.unit !== undefined) {
+      yield* Scope.addFinalizer(runtimeScope, agentScope.stop(launch.unit));
+    }
     const ledgerScope = yield* Scope.fork(runtimeScope);
     const capture =
       input.creationHooks === undefined
@@ -718,6 +722,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
     // Registered before recording, so an interrupt while the ledger writes
     // still stops the group.
     yield* Scope.addFinalizer(runtimeScope, terminateChild);
+    if (launch.unit !== undefined) yield* agentScope.hold(launch.unit, Number(child.pid));
     const forgetServer = yield* serverLedger.track({ pid: Number(child.pid), port, args });
     yield* Scope.addFinalizer(ledgerScope, forgetServer);
 
@@ -983,7 +988,7 @@ const makeOpenCodeRuntime = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(OpenCodeRuntime, makeOpenCodeRuntime).pipe(
-  Layer.provide(Layer.merge(NetService.layer, SecureRandom.layerWebCrypto)),
+  Layer.provide(NetService.layer),
 );
 
 export type OpenCodeRuntimeShape = OpenCodeRuntime["Service"];

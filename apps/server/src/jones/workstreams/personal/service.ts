@@ -575,6 +575,7 @@ const make = Effect.gen(function* () {
     input: P.RequestPersonalWorkstreamOperation,
   ) {
     const valid = yield* decodeOperationRequest(input).pipe(
+      // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
       Effect.mapError(() => new P.WorkstreamsPersonalError({ code: "invalid_request" })),
     );
     return yield* write(
@@ -1015,6 +1016,7 @@ const make = Effect.gen(function* () {
   const put = Effect.fn("PersonalWorkstreams.put")(
     (w: P.PersonalWorkstream, expected?: P.PersonalWorkstream) =>
       decodeDefinition(w).pipe(
+        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
         Effect.mapError(() => new P.WorkstreamsPersonalError({ code: "invalid_request" })),
         Effect.flatMap((valid) => write(Effect.andThen(requireLegacy, merge(valid, expected)))),
       ),
@@ -1065,6 +1067,7 @@ const make = Effect.gen(function* () {
   const assign = Effect.fn("PersonalWorkstreams.assign")(
     (input: P.AssignPersonalWorkstreamInput, options?: AssignOptions) =>
       decodeAssignment(input).pipe(
+        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
         Effect.mapError(() => new P.WorkstreamsPersonalError({ code: "invalid_request" })),
         Effect.flatMap((valid) =>
           write(
@@ -1181,6 +1184,7 @@ const make = Effect.gen(function* () {
   const acknowledgeRouted = Effect.fn("PersonalWorkstreams.acknowledgeRouted")(
     (input: P.AcknowledgeRoutedPersonalWorkstreamInput) =>
       decodeRoutedAcknowledgment(input).pipe(
+        // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
         Effect.mapError(() => new P.WorkstreamsPersonalError({ code: "invalid_request" })),
         Effect.flatMap(({ arrivals }) =>
           write(

@@ -59,14 +59,6 @@
       "to": "apps/server/src/jones/workspaceLifecycle/NativeBoundary.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/workspaceLifecycle/WorkspaceLifecycle.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/workspaceLifecycle/Protocol.ts"
-    },
-    {
       "from": "apps/server/src/config.ts",
       "to": "apps/server/src/jones/workspaceLifecycle/Configuration.ts"
     },
@@ -143,14 +135,6 @@
       "to": "apps/server/src/jones/workspaceLifecycle/NativeSource.ts"
     },
     {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-      "to": "apps/server/src/jones/workspaceLifecycle/ActiveEffectClaim.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
-      "to": "apps/server/src/jones/workspaceLifecycle/ActiveEffectClaim.ts"
-    },
-    {
       "from": "apps/server/src/orchestration-v2/ThreadLaunchService.ts",
       "to": "apps/server/src/jones/workspaceLifecycle/Provenance.ts"
     },
@@ -180,10 +164,6 @@
     },
     {
       "from": "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
-      "to": "apps/server/src/jones/workspaceLifecycle/Provenance.ts"
-    },
-    {
-      "from": "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
       "to": "apps/server/src/jones/workspaceLifecycle/Provenance.ts"
     },
     {

@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { assert, describe, it } from "@effect/vitest";
 import {
   DESKTOP_SUPERWHISPER_CHANNELS as channels,

@@ -1,6 +1,6 @@
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
-// @effect-diagnostics nodeBuiltinImport:off - CLI integration uses temporary Node paths.
+// oxlint-disable effecttsgo/node-builtin-import -- CLI integration uses temporary Node paths.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -53,7 +53,12 @@ import { ProjectLiveServerUndeclaredStatusError } from "./project.ts";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 
-const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
+const layerCliRuntime = Layer.mergeAll(
+  NodeServices.layer,
+  NodeCrypto.layer,
+  NetService.layer,
+  FetchHttpClient.layer,
+);
 const runCli = (args: ReadonlyArray<string>) =>
   Command.runWith(cli, { version: "0.0.0" })(args).pipe(Effect.provide(layerCliRuntime));
 
@@ -583,6 +588,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         );
 
         assert.include(error.message, "not empty");
+        assert.include(error.message, "--force");
         assert.deepEqual(
           (yield* readProjects(baseDir)).projects.map((entry) => entry.id),
           [project.id],

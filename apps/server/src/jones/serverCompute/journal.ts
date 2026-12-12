@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off cryptoRandomUUID:off preferSchemaOverJson:off -- Durable bounded ownership metadata uses OS-exclusive files and explicit validation.
+// oxlint-disable effecttsgo/node-builtin-import -- Durable bounded ownership metadata uses OS-exclusive files and explicit validation.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeFS from "node:fs";
 import * as NodeCrypto from "node:crypto";
@@ -253,6 +253,7 @@ export class GenerationJournal {
       // A proved live-owner refusal changed no pool records. Unknown or interrupted recovery retains its guard.
       if (completed || refusedLiveOwner) {
         if (!sameInode(await NodeFSP.lstat(directory), dir))
+          // oxlint-disable-next-line eslint/no-unsafe-finally -- legacy Jones cleanup deliberately overrides the pending completion
           throw computeFailure("retirement-unknown");
         await unchanged(recovery, recoverySnapshot);
         await NodeFSP.unlink(recovery);

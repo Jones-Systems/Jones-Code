@@ -600,7 +600,7 @@ it.effect("batch generation drift retries only the invalidated member", () =>
             return Effect.succeed(batchSnapshot(options?.threadIds ?? []));
           }).pipe(
             Effect.tap(() => Deferred.succeed(entered, undefined)),
-            Effect.flatMap((decode) => Deferred.await(release).pipe(Effect.as(decode))),
+            Effect.tap(() => Deferred.await(release)),
           ),
       }).pipe(Layer.provideMerge(dependencyLayer));
       yield* Effect.gen(function* () {
@@ -779,7 +779,7 @@ it.effect(
                   return Effect.succeed(batchSnapshot(options?.threadIds ?? []));
                 }).pipe(
                   Effect.tap(() => Deferred.succeed(entered, undefined)),
-                  Effect.flatMap((decode) => Deferred.await(release).pipe(Effect.as(decode))),
+                  Effect.tap(() => Deferred.await(release)),
                   Effect.ensuring(
                     Effect.sync(() => {
                       finished = true;

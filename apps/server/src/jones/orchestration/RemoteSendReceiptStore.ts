@@ -21,7 +21,7 @@ import { threadSendIdentity } from "../threadResultDependencies/RemoteRequestPro
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { admissionRequestKey } from "../remoteAdmissionIntegration/RequestKey.ts";
 import { canonicalSendArguments } from "../remoteDelegation/shared.ts";
-// @effect-diagnostics nodeBuiltinImport:off -- Compare the persisted wire-argument fingerprint.
+// oxlint-disable effecttsgo/node-builtin-import -- Compare the persisted wire-argument fingerprint.
 import * as NodeCrypto from "node:crypto";
 
 const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));

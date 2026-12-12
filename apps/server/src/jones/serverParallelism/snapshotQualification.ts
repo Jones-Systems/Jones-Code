@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic snapshot codec qualification at an explicit runtime boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic snapshot codec qualification at an explicit runtime boundary.
 import * as NodeZlib from "node:zlib";
 import * as NodePerfHooks from "node:perf_hooks";
 import * as NodeTimers from "node:timers";
@@ -37,7 +37,7 @@ const snapshotFixture = Layer.unwrap(
 function startPhaseLoopTrace() {
   // Observe Node's timer turns directly, independently of the measured Effect scheduler.
   const trace = { ticksMs: [] as number[], overflow: false };
-  // @effect-diagnostics-next-line globalTimers:off -- Measure the native event loop independently of Effect scheduling.
+  // oxlint-disable-next-line effecttsgo/global-timers -- Measure the native event loop independently of Effect scheduling.
   const timer = NodeTimers.setInterval(() => {
     if (trace.ticksMs.length < maxPhaseLoopTicks) trace.ticksMs.push(performance.now());
     else trace.overflow = true;
@@ -93,7 +93,7 @@ export async function measureSnapshotPipeline(threadCount = 2_000) {
           });
           const projectionFinishedAt = performance.now();
           const encodedAt = performance.now();
-          // @effect-diagnostics-next-line preferSchemaOverJson:off -- Measure the actual synchronous wire stringify separately from schema projection.
+          // oxlint-disable-next-line effecttsgo/global-json-in-effect -- legacy Jones code serializes plain JSON values
           const bytes = JSON.stringify(projected);
           const encodeMs = performance.now() - encodedAt;
           // Match the WebSocket permessage-deflate path for the first frame of a connection.

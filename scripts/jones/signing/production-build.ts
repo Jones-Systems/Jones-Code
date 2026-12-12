@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// @effect-diagnostics nodeBuiltinImport:off - Build-only signing adapter; native credentials never enter application services.
+// oxlint-disable eslint/no-unsafe-finally -- Cleanup that cannot be proved complete deliberately fails the run from `finally`, even after an earlier result.
+// oxlint-disable effecttsgo/node-builtin-import -- Build-only signing adapter; native credentials never enter application services.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

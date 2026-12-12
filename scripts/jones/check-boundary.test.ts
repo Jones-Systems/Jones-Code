@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Synchronous fixtures verify source hashes and literal filesystem paths.
+// oxlint-disable effecttsgo/node-builtin-import -- Synchronous fixtures verify source hashes and literal filesystem paths.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

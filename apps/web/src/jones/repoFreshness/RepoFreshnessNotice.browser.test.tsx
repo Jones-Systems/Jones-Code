@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
 import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import type { RepoFreshnessProjectHealth } from "@t3tools/contracts/jones/repoFreshness";

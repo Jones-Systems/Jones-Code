@@ -685,6 +685,7 @@ export default async function twoServersOneClient(ctx) {
         await take(() =>
           NodeTimersPromises.setTimeout(Math.min(50, remaining), undefined, { signal: stepSignal }),
         );
+        // oxlint-disable-next-line eslint/no-constant-condition -- The loop exits through its deadline break.
       } while (true);
       await checkpoint();
       const windowEntries = trace.entries.filter(

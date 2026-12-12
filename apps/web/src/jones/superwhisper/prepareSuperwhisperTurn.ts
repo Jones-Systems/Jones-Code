@@ -95,7 +95,8 @@ async function prepareWorkspace(
           { reportFailure: false },
         )
       : null;
-  const isGitRepo = status?._tag === "Success" ? status.value.isRepo : !scratch;
+  const isGitRepo =
+    status?._tag === "Success" && !("omitted" in status.value) ? status.value.isRepo : !scratch;
   // An explicit New worktree choice must reach the server even when status is unavailable.
   const sendEnvMode =
     session.workspaceExplicit || session.worktreePath !== null
@@ -400,6 +401,7 @@ export async function prepareSuperwhisperTurn(args: {
 
   const fileBlock = fileAttachmentCapabilityBlockReason({
     files: snapshot.files,
+    environmentId,
     attachmentUploadsCapabilityKnown: true,
     supportsAttachmentUploads: true,
     maxFileAttachmentBytes: config.environment.capabilities.fileAttachments?.maxUploadBytes ?? null,

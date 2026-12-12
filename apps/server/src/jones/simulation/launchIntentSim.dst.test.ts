@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off - Gate receipts read the harness source and print JSON for the invoking run.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
+// oxlint-disable effecttsgo/node-builtin-import -- Gate receipts read the harness source and print JSON for the invoking run.
 import * as NodeConsole from "node:console";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
@@ -66,7 +67,7 @@ const SIMULATION = import.meta.dirname;
 
 /** Gate measurements are printed as JSON lines; `--silent=false` shows them on a passing run. */
 const receipt = (fields: Record<string, unknown>) =>
-  // @effect-diagnostics-next-line globalConsole:off - Raw JSON receipts must reach the invoking run, not Effect's TestConsole.
+  // oxlint-disable-next-line effecttsgo/global-console -- Raw JSON receipts must reach the invoking run, not Effect's TestConsole.
   NodeConsole.log(JSON.stringify({ suite: "W12 DST-3", ...fields }));
 
 /** Fault families the harness does not count itself, read from a history's trace. */

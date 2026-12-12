@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Exercises the native record's replacement, mode bits and bounds on an isolated real filesystem.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Exercises the native record's replacement, mode bits and bounds on an isolated real filesystem.
 import * as NodeFSP from "node:fs/promises";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Paths belong to the native filesystem fixture consumed by the Promise adapter.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Paths belong to the native filesystem fixture consumed by the Promise adapter.
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 import { EnvironmentId, ServerSelfUpdateError, type JonesUpdateState } from "@t3tools/contracts";

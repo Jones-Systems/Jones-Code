@@ -683,6 +683,7 @@ export const make = Effect.fn("SshDeviceHost.make")(function* (
       }).pipe(Effect.forkIn(parentScope));
       return next;
     }).pipe(
+      // oxlint-disable-next-line effecttsgo/on-exit-failure-to-on-error -- legacy Jones finalizer inspects the whole exit
       Effect.onExit((exit) =>
         exit._tag === "Failure"
           ? Effect.gen(function* () {

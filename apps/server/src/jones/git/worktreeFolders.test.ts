@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Directory junctions allow this fixture without Windows symlink privileges.
+// oxlint-disable effecttsgo/node-builtin-import -- Directory junctions allow this fixture without Windows symlink privileges.
 import * as NodeFS from "node:fs";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off - Deterministic synthetic native and host evidence; no real processes or install effects.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Deterministic synthetic native and host evidence; no real processes or install effects.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

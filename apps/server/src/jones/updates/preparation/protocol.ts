@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // The preparation worker runs outside any Effect runtime. Parent and worker share these
 // shapes and bounds; every value crossing the process boundary is decoded, never trusted.
 import * as NodeFS from "node:fs";

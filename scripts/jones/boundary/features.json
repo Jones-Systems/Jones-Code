@@ -266,7 +266,7 @@
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
         "packages/provider-core/src/server/failure.test.ts",
-        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts",
         "apps/server/src/jones/codexFailover/CodexFailover.integration.test.ts",
         "apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts",
         "apps/server/src/jones/mcp/clientLaunch/ClientLaunchHandlers.test.ts",
@@ -304,10 +304,10 @@
         "apps/server/src/mcp/OrchestratorMcpService.test.ts",
         "apps/server/src/peer/PeerForwarding.test.ts",
         "apps/server/src/jones/orchestration/SupersededTerminal.integration.test.ts",
-        "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderRuntimeRecoveryService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
-        "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts",
         "packages/provider-cursor/src/server/CursorAgentSdk.test.ts",
         "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
         "packages/provider-cursor/src/server/adapter.test.ts"
@@ -430,11 +430,12 @@
         "apps/server/src/jones/orchestration/SupersededTerminal.integration.test.ts",
         "apps/server/src/jones/orchestration/RestartPreparation.test.ts",
         "apps/server/src/jones/persistence/EventLogPruning.test.ts",
-        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
-        "apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderEventIngestor.test.ts",
         "apps/server/src/orchestration-v2/FoundationPersistence.test.ts",
         "packages/provider-core/src/server/jones/providerControlOutcome.test.ts",
-        "apps/server/src/orchestration-v2/CheckpointRestoreSafety.test.ts"
+        "apps/server/src/orchestration-v2/CheckpointRestoreSafety.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/CheckpointRollbackService.test.ts"
       ],
       "scope": "Preserve every captured-origin, runtime, native-turn, restart outbox/command and successor conjunct in HistoricalTerminalHistory while grouping stale/deferred refusals. The ProviderEventIngestor hook records ineligible terminal loss only after an unrecovered ordinary ingestion failure or a refused guarded write; successful empty logical-terminal normalization records no loss. Jones integration cases assert clear trace keys and no loss warnings after current or historical snapshot/logical sequences, and finite reasons after failed normalization and real current/owner guard refusals. A capped sink-owned process-local trace keys finite reasons by exact app thread, run, provider thread, provider turn and old attempt; it grants no authority. RestartPreparation reports the inner terminal stage and restart_terminal_unpersisted_<finite reason> (none_observed on missing trace), retaining the interrupt hold and 30-second deadline. Only ordinary snapshot normalization/publication errors offer the original HistoricalTerminalInput/event and historical write again. Refusal, ordinary or unavailable history preserves the original error; pure cancellation propagates. The history owner retains the exact selected event and reconciles an uncertain commit by event-ID and Schema-encoded facts; missing/pruned/unavailable/mismatched readback never proves absence or permits another commit. Initial historical failures and rejected-write fallback retain their existing owner. No cleanup bundle, provider operation, settlement, checkpoint, schema or timeout replay. Existing Jones history fixture/assertions are extracted once to a Jones testkit for reuse with the real RunExecutionService, sink, ingestor, restart intent and persisted-terminal waiter; no upstream test harness was changed. Tests use Deferred barriers and synthetic memory stores; three refused reads exhaust Lane2 admission retries before the new error fallback. Runtime-evidence-free and logical-only paths remain negative; no speculative locator reconstruction or logical-snapshot admission repair. Existing HistoricalTerminalHistory reader classification in EventLogPruning.test.ts was extended with exact owner authorization, preserving inventory assertions. Authored tests and type/format/boundary qualification require supported CI; local checks are static only."
     },
@@ -444,9 +445,9 @@
         "apps/server/src/jones/orchestration/AcceptedTerminalRecovery.prop.test.ts",
         "apps/server/src/jones/orchestration/AcceptedTerminalRecovery.test.ts",
         "apps/server/src/jones/persistence/EventLogPruning.test.ts",
-        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
-        "apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts",
-        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderEventIngestor.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
         "packages/provider-core/src/server/jones/providerControlOutcome.test.ts"
       ],
       "scope": "Retain only the exact origin/route-revalidated logical turn.terminal before ingestion, with its ingestion effect and fallback completion time. Jones AcceptedTerminalRecovery owns transient classification, two read-admission retries, one per-event original-finalization recovery owner before the same event stream unwinds, exponential 1s-30s delay and 10-minute warnings. Each actual pooled read inside ProviderEventIngestor is retried separately: subagent normalization/publication can write before its later model read, so ingestNormalized is never retried as a mid-run bundle. Successful terminal normalization is retained before publication so an empty fresh cleanup read cannot hide an uncertain original commit. Accepted terminal publication retains the original event batches and current-attempt atomic guards, tags each batch with a stable command identity, and reconciles an uncertain write through exact command/event readback before replay. Writer-owned turn-item ordinals and retained provider-thread identity are canonicalized explicitly for readback; no native identity/status/time/evidence is substituted. A successful finalization ownership read is retained with the original publication; its atomic writer guard still fences Stop/successors, and the false ownership branch retains interrupt-result pairing. Non-transient failures use terminal_finalization_failed while retaining accepted native settlement, snapshot and evidence, and write a separate local-error item so the native failure item is not overwritten. Recovery returns through the existing lifecycle and stop decisions, keeping the original subscription alive for active native children and background items. Jones regressions use the existing consumer harness with real memory-store child ingestion, Deferred-gated late completion/output, completed and failed-with-childTurnsContinue roots, and one-shot ingestion/ownership/write faults; they assert one root settlement and applicable checkpoint, original object identity and zero extra controls or stream starts. The harness still observes root finalization through its existing sink seam. No provider operation, checkpoint policy, historical terminal/restart guard, schema, failure class, client or adapter change. The existing RunExecutionService.test.ts adverse assertion now expects waiting after a transient terminal-write failure; its harness adds only driver/readback seams, two function exports for type-only harness reuse, and Jones test registration. This accepted shared-test exception preserves the real consumer harness and its existing preterminal/unknown-control assertions. Jones tests import the existing EventSink, stores, ingestor, memory SQLite, thread-command and Git ports; testkit imports the upstream harness types only. New cases are authored, not locally executed; required Check must run them plus strict boundary, focused lint and shared/server typechecks."
@@ -462,7 +463,7 @@
         "apps/server/src/jones/goals/continuity/GoalContinuity.test.ts",
         "apps/server/src/jones/goals/continuity/admission.test.ts",
         "apps/server/src/jones/threadConfiguration/prepareExecutionSession.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/orchestration-v2/UserFacingErrors.test.ts"
       ],
       "scope": "Finite tagged SQLite reader admission failures remain distinct from native SQLite errors, real continuity holds and run/selection mismatch. The bounded extractor inspects Effect Cause/reason/cause without text authority. UserFacingErrors adds one hook before its unchanged unknown-SQL fallback; RunExecutionService adds only three allowlisted failure-code constructor arguments and one import. ProviderTurnStartService hooks continuity read admission into the existing willRetry path, preserves real holds, maps only failed revalidation reads to unavailable and uses existing guarded settlement. GoalContinuityStore retains a non-enumerable runtime cause on the unchanged GoalContinuityError schema; requirementFor and reconstruction already pass it through. prepareExecutionSession records only completed detach events through the existing current-attempt guard when the following revalidation read fails, preserving completed retirement for retry; it never treats the pending retired-writer fence as completion and still guards replacement persistence. The existing ProviderTurnStartService.test.ts harness gains only injected continuity/read/retirement seams and a Jones test registration call; this accepted shared-test exception avoids copying its large harness. Jones readerAdmissionStart.testkit.ts imports ProjectionStoreReadError to inject realistic wrapped reads; readerAdmissionMessage.test.ts imports the existing dispatch renderer and persistence wrapper. New absent/required/exhaustion/hold/Stop/custody/read-vs-change/post-retirement/history cases are authored, not locally executed. Shared test harness and preparation tests preserve all existing assertions. No schema, pool, timeout, checkpoint, provider request, authentication or routing changes."
@@ -495,7 +496,7 @@
       "id": "provider-node-deduplication",
       "tests": [
         "apps/server/src/jones/orchestration/providerNodeDeduplication.test.ts",
-        "apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderEventIngestor.test.ts",
         "apps/server/src/orchestration-v2/FoundationPersistence.test.ts",
         "packages/shared/src/nodeSqliteClient.test.ts"
       ],
@@ -521,7 +522,7 @@
         "apps/server/src/jones/workspaceLifecycle/WorkspaceLifecycle.test.ts",
         "apps/server/src/jones/workspaceLifecycle/Provenance.test.ts",
         "apps/server/src/jones/workspaceLifecycle/Provenance.integration.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
         "apps/server/src/storageCleanup.test.ts",
@@ -568,7 +569,7 @@
         "apps/server/src/jones/workspaceRetirement/SettlementRecovery.test.ts",
         "apps/server/src/mcp/WorktreeMcpService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/orchestration-v2/RunMetrics.test.ts",
         "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
         "apps/server/src/orchestration-v2/ThreadSettlementService.test.ts",
@@ -661,7 +662,7 @@
         "packages/contracts/src/jones/orchestratorMcp.test.ts",
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
         "apps/server/src/jones/mcp/userResponseRequest/UserResponseRequestMcpService.test.ts",
-        "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts"
@@ -822,8 +823,8 @@
         "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/server/src/jones/workspaceLifecycle/NativeStart.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts",
         "packages/contracts/src/jones/goalContinuity.test.ts",
         "apps/server/src/jones/persistence/Migrations/115_JonesScheduledWebhookPendingRuns.test.ts",
         "apps/server/src/jones/mcp/registrationComposition.test.ts"
@@ -863,16 +864,16 @@
         "apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts",
         "packages/shared/src/t3McpToolPresentation.test.ts",
         "apps/server/src/jones/goals/stopTarget.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
-        "apps/server/src/orchestration-v2/ThreadStop.test.ts",
-        "apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnControlService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/SteeringCompletion.integration.test.ts",
         "apps/server/src/orchestration-v2/EffectWorker.test.ts",
-        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
         "apps/server/src/orchestration-v2/QueuedRunOrder.test.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "apps/server/src/orchestration-v2/pullRequestWatch.test.ts",
         "apps/server/src/jones/orchestration/QueuedSteerBatch.integration.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/jones/goals/GoalNotificationSteering.integration.test.ts"
       ],
       "scope": "Native Codex goal read, graceful pause/clear, objective-only replacement, guarded durable idle resume and session-bound idempotency through MCP. Claude exposes transcript projections and unsupported mutation. Optional detail/list fields preserve older decoding and the provider-goal HTTP contract remains unchanged. Adapter/MCP integration cases stay in existing upstream harnesses to verify real registration and goal-run settlement. Jones-owned goal notification policy steers eligible retained runs while preserving notification metadata, run model, Stop holds and definitive-versus-unknown delivery evidence. Existing orchestration and adapter harnesses qualify these lifecycle hooks. Goal resume observation admits only the proved parent follow-up trio through a small call in the existing Jones-owned CommandObservation module. Strong same-conversation identity evidence retains receipts across evidence-revision rebinding while rotating control tokens; changed ownership retires old keys. The goal-start in-memory fixture covers parent/child correlation and negative guards. The provider-start hook preserves established Codex native conversations even when projected goals are null or absent; resume failure cannot create a summary replacement. Goal resume, compaction and retained goals require native identity before dispatch. Explicit native forks keep their separate creation semantics. Policy tests stay in the Jones module; service integration cases stay in the upstream harness to verify no replacement or dispatch, original identity and goal preservation, visible failures, successful same-identity continuation, initial creation and non-Codex compatibility."
@@ -923,7 +924,7 @@
         "apps/server/src/jones/providerSwitchBeforeStart/providerSwitchBeforeStart.guards.test.ts",
         "apps/server/src/orchestration-v2/ProviderSwitchService.test.ts",
         "apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts",
-        "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts"
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts"
       ],
       "scope": "A Jones guard accepts only a recorded interruption before any provider start, with no native history or session. The existing shared Orchestrator hook and accepted-shared provider-switch service load candidate evidence and record ownership of the same pending provider thread through the existing event path. Saved model options, modes, terminal runs and messages remain unchanged. Started or uncertain histories retain the missing-cursor rejection. Jones integration tests exercise real dispatch after retiring the unused alias; no schema, migration, native resume or automatic execution change."
     },
@@ -938,10 +939,10 @@
         "apps/server/src/jones/orchestration/ThreadStallRecovery.integration.test.ts",
         "apps/server/src/jones/orchestration/QueuedSteerBatch.integration.test.ts",
         "apps/server/src/orchestration-v2/EffectWorker.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
-        "apps/server/src/orchestration-v2/SelectionRestart.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnControlService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/SelectionRestart.integration.test.ts",
         "apps/server/src/jones/runtime/RuntimeStop.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts"
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts"
       ],
       "scope": "Exact committed restart history preserves the old captured terminal while fencing replacement state. Codex steering has a bounded acknowledgement wait with producer-owned late reconciliation and conversation-scoped admission holds across accounts and generations. Unidentified creation also retains its original logical thread and producer. Independent conversations on the same producer remain eligible. Exact retained retirement observers reconcile restart and Stop holds without replaying control or inferring completion from missing runtime state. A detach caller deadline may await its retained exact retirement receipt for up to two additional minutes before failing the recorded successor; mismatched receipts and cancellation never start the successor. Server integration tests use synthetic state and native protocol fixtures. Current turn-start service fixtures prove dependency wiring; upstream explicitly removed the historical subprocess retention suite, and these checks do not claim equivalent garbage-collection evidence."
     },
@@ -960,13 +961,12 @@
         "packages/effect-codex-app-server/src/protocol.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
-        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
-        "apps/server/src/orchestration-v2/BackgroundWorkStop.integration.test.ts",
-        "apps/server/src/orchestration-v2/RestartContinuation.test.ts",
-        "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RestartContinuation.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderRuntimeRecoveryService.test.ts",
         "apps/server/src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts",
         "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
-        "apps/server/src/orchestration-v2/testkit/ThreadFork.integration.test.ts"
+        "apps/server/src/jones/orchestration-sync-53b686f2/ThreadFork.integration.test.ts"
       ],
       "scope": "Forward protocol termination through both Codex client factories, bound to the exact process generation. Process-exit handling uses existing adapter terminalization for active shared roots, native children, capacity retries and goal holds, then drains the event stream for manager-owned release. Exact draining-runtime subscriber eligibility preserves queued terminals across replacement while retaining producer-origin and live-pump guards. Goal holds can be consumed only by a producer context eligible to publish their terminal, preserving process-exit failure when a grace timer overlaps termination. No replay or quiet-turn timeout. The shared adapter owns these lifecycle maps; extracting them would duplicate its terminalization machinery. Optional client and replay callbacks preserve existing callers. Jones tests remain in the existing client and adapter harnesses to exercise real transport and scoped producer ownership. The shared session manager holds the removed runtime scope until terminal subscribers finish processing, preserves their original failure cause, and serializes registration with exact-entry removal. This private lifecycle repair preserves generation validation and lets a replacement open while shutdown can interrupt the wait. Existing manager and orchestration harnesses cover ingestion ordering, Stop behavior, runtime recovery and another provider. The delegated-task status replay keeps its shared process alive through final parent MCP queries; scope cleanup owns disposal after the assertions. The native-fork replay similarly retains its shared process through the live-generation projection assertions and leaves disposal to scope cleanup."
     },
@@ -1100,7 +1100,7 @@
     {
       "id": "provider-restart-identity",
       "tests": [
-        "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnControlService.test.ts",
         "apps/server/src/orchestration-v2/Adapters/AcpReplayStatusPublication.test.ts"
       ],
       "scope": "Exact committed restart replacements interrupt the old runtime with its session and instance identity while preserving native references and the replacement projection. The small shared service edit avoids duplicating control-target validation; the existing service integration harness is retained as a Jones test exception to cover same-instance parity and stale replacement rejection."
@@ -1224,7 +1224,7 @@
       "id": "provider-settlement",
       "tests": [
         "apps/server/src/orchestration-v2/EventSink.providerSettlement.test.ts",
-        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/jones/orchestration/CodexCapacityReplay.test.ts",
         "packages/client-runtime/src/state/threadExecution.test.ts",
@@ -1288,7 +1288,7 @@
         "packages/contracts/src/jones/providerRuntimeIdentity.test.ts",
         "packages/provider-core/src/server/failure.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
         "packages/contracts/src/jones/resourceTelemetry.test.ts"
@@ -1346,8 +1346,8 @@
         "apps/server/src/jones/workMode/Settlement.test.ts",
         "apps/server/src/jones/workMode/WorkMode.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-        "apps/server/src/orchestration-v2/RestartContinuation.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RestartContinuation.test.ts",
         "apps/server/src/orchestration-v2/ThreadSettlementService.test.ts",
         "apps/web/src/components/chat/MessagesTimeline.logic.test.ts",
         "apps/web/src/jones/workMode/SidebarWorkModePill.test.tsx",
@@ -1427,6 +1427,7 @@
         "apps/web/src/jones/workQueue/promptOrganize.test.ts",
         "apps/web/src/jones/workQueue/promptPresentation.test.ts",
         "apps/web/src/jones/workQueue/promptStageMemory.test.ts",
+        "apps/web/src/jones/workQueue/reviewTime.test.ts",
         "apps/web/src/jones/workQueue/PromptWorkstreamDetails.browser.test.tsx",
         "apps/web/src/jones/workQueue/promptWorkstreams.test.ts",
         "packages/contracts/src/jones/promptViewSettings.test.ts",
@@ -1557,7 +1558,7 @@
       "tests": [
         "apps/server/src/jones/runtime/RuntimeStop.test.ts",
         "apps/server/src/jones/orchestration/QueuedSteerBatch.integration.test.ts",
-        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
         "apps/server/src/jones/persistence/Migrations/103_JonesRuntimeStop.test.ts",
         "packages/contracts/src/jones/runtimeStop.test.ts",
         "packages/client-runtime/src/operations/currentRuntimeStop.test.ts",
@@ -1578,13 +1579,13 @@
       "tests": [
         "apps/server/src/jones/orchestration/NestedTaskCancellation.integration.test.ts",
         "apps/server/src/orchestration-v2/EffectWorker.test.ts",
-        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "apps/server/src/orchestration-v2/ClaudeAutomaticDelivery.integration.test.ts",
-        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
         "apps/server/src/orchestration-v2/ProviderContinuationService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
-        "apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/SteeringCompletion.integration.test.ts",
         "packages/provider-pi/src/server/adapter.test.ts"
       ],
       "scope": "Accepted shared edits keep steer receipt retries outside provider dispatch, retry the first acknowledgement ownership read under the existing Stop lock, and require a restart continuation to select its source provider conversation. Delegated wake settlement checks the original effect and its native acknowledgement or refusal. A claimed wake with unknown delivery preserves the result without another provider offer. Recovery records an outcome notice for an accepted answer whose live callback lost its process. Shared runtime, provider and orchestration fixtures exercise real command planning and synthetic provider events."
@@ -1632,8 +1633,8 @@
         "apps/server/src/jones/nativeCreation/NativeBootstrapDispatch.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts",
         "apps/server/src/orchestration-v2/EffectWorker.test.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
@@ -1849,7 +1850,7 @@
         "packages/provider-pi/src/server/mcpExtensionSource.test.ts",
         "apps/server/src/jones/mcp/organizationMetadata/OrganizationMetadataMcpService.test.ts",
         "packages/provider-pi/src/server/mcpInjection.test.ts",
-        "apps/server/src/orchestration-v2/testkit/ThreadFork.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ThreadFork.integration.test.ts",
         "apps/server/src/orchestration-v2/testkit/OrchestratorReplayRecovery.integration.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/jones/nativeCreation/NativeCreationProviderExecutor.test.ts",
@@ -1933,13 +1934,13 @@
         "apps/server/src/jones/orchestration/QueueHold.test.ts",
         "apps/server/src/orchestration-v2/RunCompletionReads.test.ts",
         "apps/server/src/jones/orchestration/runtimeLayer.jones.test.ts",
-        "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts",
         "apps/server/src/orchestration-v2/QueuedRunOrder.test.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "apps/server/src/jones/orchestration/Orchestrator.control-reads.jones.test.ts",
         "apps/server/src/jones/importedHistory/ImportedHistoryChoice.test.ts",
         "apps/server/src/jones/importedHistory/ImportedHistoryPlanner.test.ts",
-        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
         "apps/server/src/jones/orchestration/QueueHoldProvenance.test.ts",
         "apps/server/src/jones/orchestration/DelegatedNoticeDisposition.integration.test.ts"
       ],
@@ -1988,7 +1989,7 @@
         "apps/server/src/serverSettings.test.ts",
         "apps/server/src/orchestration-v2/ServerUpdateContinuationPolicy.test.ts",
         "apps/server/src/orchestration-v2/ServerUpdateContinuation.test.ts",
-        "apps/server/src/orchestration-v2/RestartContinuation.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RestartContinuation.test.ts",
         "apps/server/src/jones/updates/PlannedUpdateContinuity.test.ts",
         "apps/server/src/jones/updates/continuationPrompt.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
@@ -1997,7 +1998,7 @@
         "apps/server/src/jones/updates/plannedContinuityPolicy.test.ts",
         "apps/server/src/jones/updates/serverCapability.test.ts",
         "apps/server/src/jones/workMode/WorkMode.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/jones/updates/desktopInstall.test.ts",
         "apps/server/src/jones/cloud/shutdownBudget.test.ts",
         "apps/server/src/orchestration-v2/ProjectionRecovery.test.ts",
@@ -2387,8 +2388,8 @@
         "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
         "apps/server/src/orchestration-v2/ThreadManagementService.test.ts",
         "apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts",
-        "apps/server/src/orchestration-v2/ThreadStop.test.ts",
-        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
         "packages/contracts/src/jones/orchestrationCompatibility.test.ts",
         "apps/server/src/jones/platformCompatibility/mcp/OrchestratorMcpService.test.ts",
         "apps/server/src/jones/mcp/delegationComposition.test.ts"
@@ -2613,13 +2614,13 @@
         "apps/server/src/jones/remoteDelegation/FollowUp.test.ts",
         "apps/server/src/jones/remoteDelegation/SendIngress.test.ts",
         "apps/server/src/jones/orchestration/RemoteSendReceiptStore.test.ts",
-        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
         "apps/server/src/peer/RemoteDelegation.test.ts",
         "apps/server/src/orchestration-v2/RemoteDelegatedTask.test.ts",
         "apps/server/src/jones/remoteDelegation/IntentStore.test.ts",
         "apps/server/src/jones/remoteDelegation/Lifecycle.test.ts",
         "apps/server/src/orchestration-v2/ThreadManagementService.test.ts",
-        "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderRuntimeRecoveryService.test.ts",
         "apps/server/src/peer/PeerForwarding.test.ts",
         "apps/server/src/jones/remoteDelegation/FinalText.test.ts",
         "apps/server/src/jones/remoteDelegation/ChildProgress.test.ts",
@@ -2631,7 +2632,7 @@
         "apps/server/src/jones/remoteDelegation/shared.test.ts",
         "apps/server/src/jones/remoteDelegation/FollowerSupervision.test.ts",
         "apps/server/src/orchestration-v2/ThreadLaunchService.test.ts",
-        "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts",
         "apps/server/src/jones/persistence/Migrations/163_JonesRemoteSendReceipts.test.ts",
         "apps/server/src/jones/remoteDelegation/SendPreparation.test.ts",
         "packages/contracts/src/jones/remoteFollowUpReceipt.test.ts"
@@ -2886,7 +2887,7 @@
         "apps/server/src/jones/provider/codex/CodexLateStartRecovery.test.ts",
         "packages/effect-codex-app-server/src/protocol.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/jones/provider/codex/HistoryDeliveryOutcome.test.ts",
         "apps/server/src/orchestration-v2/ContextHandoffBudget.test.ts"
@@ -2923,14 +2924,14 @@
         "apps/server/src/mcp/McpToolAccess.race.test.ts",
         "apps/server/src/mcp/McpToolAccess.test.ts",
         "apps/server/src/mcp/toolkits/core.test.ts",
-        "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderRuntimeRecoveryService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/orchestration-v2/ProviderSwitchService.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/orchestration-v2/QueueCompatibility.test.ts",
         "apps/server/src/orchestration-v2/QueuedRunOrder.test.ts",
-        "apps/server/src/orchestration-v2/RestartContinuation.test.ts",
-        "apps/server/src/orchestration-v2/SelectionRestart.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RestartContinuation.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/SelectionRestart.integration.test.ts",
         "packages/provider-core/src/server/jones/ThreadSelfConfigurationInstructions.test.ts",
         "packages/provider-core/src/jones/orchestrationInstructions.test.ts",
         "packages/shared/src/t3McpToolPresentation.test.ts",
@@ -2950,7 +2951,7 @@
         "apps/server/src/jones/providerSwitchBeforeStart/providerSwitchBeforeStart.guards.test.ts",
         "apps/server/src/jones/provider/codex/CodexHandoffCompaction.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
-        "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts",
         "apps/server/src/jones/threadConfiguration/prepareExecutionSession.test.ts",
         "apps/server/src/orchestration-v2/ProjectionStore.test.ts",
         "packages/client-runtime/src/state/orchestrationV2Projection.test.ts",
@@ -2985,11 +2986,10 @@
         "apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.integration.test.ts",
         "apps/server/src/mcp/OrchestratorMcpToolkit.integration.test.ts",
         "apps/server/src/mcp/TaskCancelNativeSubagent.integration.test.ts",
-        "apps/server/src/orchestration-v2/BackgroundWorkStop.integration.test.ts",
         "apps/server/src/orchestration-v2/ClaudeAutomaticDelivery.integration.test.ts",
         "apps/server/src/orchestration-v2/OpenCode2OrchestratorV2.integration.test.ts",
-        "apps/server/src/orchestration-v2/SelectionRestart.integration.test.ts",
-        "apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/SelectionRestart.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/SteeringCompletion.integration.test.ts",
         "apps/server/src/orchestration-v2/legacy/LegacyV1Cutover.integration.test.ts",
         "apps/server/src/orchestration-v2/testkit/AcpRegistryReplayFixtures.integration.test.ts",
         "apps/server/src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts",
@@ -3000,9 +3000,8 @@
         "apps/server/src/orchestration-v2/testkit/PiReplayFixtures.integration.test.ts",
         "apps/server/src/orchestration-v2/testkit/OrchestratorReplayRecovery.integration.test.ts",
         "apps/server/src/orchestration-v2/testkit/OrchestratorReplayRestartBackgroundNote.integration.test.ts",
-        "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
-        "apps/server/src/orchestration-v2/testkit/ThreadFork.integration.test.ts",
-        "apps/server/src/orchestration-v2/testkit/ThreadMergeBack.integration.test.ts"
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ThreadFork.integration.test.ts"
       ],
       "scope": "The existing accepted-shared replayWorkspace helper drains bounded stderr concurrently with exit status and captures only owned synthetic Git metadata before existing cleanup. No fixture-layout rewrite, retry, skip or production Git change; CI Git2.55 root cause remains unproved by VPS Git2.47.3 passes."
     },
@@ -3178,7 +3177,7 @@
         "apps/server/src/jones/orchestration/threadReferenceTail.test.ts",
         "apps/server/src/jones/orchestration/threadReferenceCoherent.test.ts",
         "apps/server/src/relay/AgentAwarenessRelay.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts"
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnControlService.test.ts"
       ],
       "scope": "Read ordered reference message/activity selections from one canonical index and union payload transaction after writer-side transcript hydration. Preserve global snapshot provenance, source/ancestor visibility, cancellation, missing/deleted errors, exact excerpts and existing wire/history contracts. Existing relay/control test doubles implement the internal read service API."
     },
@@ -3197,7 +3196,7 @@
         "apps/server/src/jones/ordinaryCheckout/OrdinaryCheckout.test.ts",
         "apps/server/src/jones/ordinaryCheckout/CheckoutIntent.integration.test.ts",
         "apps/server/src/jones/ordinaryCheckout/CheckoutConflictIntegration.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
         "apps/server/src/orchestration-v2/EffectWorker.test.ts",
         "apps/server/src/jones/nativeCreation/NativeCreationProviderExecutor.test.ts",
@@ -3228,7 +3227,7 @@
         "apps/server/src/jones/nativeCreation/NativeEffectCompletion.test.ts",
         "apps/server/src/jones/nativeCreation/NativeCreationRepository.test.ts",
         "apps/server/src/jones/nativeCreation/NativeCreationExecutionTypes.test.ts",
-        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts",
         "apps/server/src/orchestration-v2/FoundationPersistence.test.ts",
         "apps/server/src/jones/orchestration/actionWorkerAdmission.test.ts",
         "apps/server/src/jones/orchestration/effectClaimTiming.test.ts",
@@ -3415,7 +3414,7 @@
         "apps/server/src/jones/taskContinuation/sourceBinding.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "packages/contracts/src/jones/taskContinuation.test.ts",
         "packages/provider-core/src/jones/orchestrationInstructions.test.ts",
@@ -3552,7 +3551,7 @@
         "apps/server/src/jones/nativeCreation/NativeCreationRepositoryMigration.test.ts",
         "apps/server/scripts/jones/currentFixtures.test.ts",
         "apps/mobile/src/state/thread-task-permissions.test.ts",
-        "apps/server/src/orchestration-v2/SelectionRestart.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/SelectionRestart.integration.test.ts",
         "apps/server/src/serverRuntimeStartup.autoPull.test.ts",
         "apps/web/src/components/files/AttachmentFilePreview.browser.test.tsx"
       ],
@@ -3856,7 +3855,6 @@
         "apps/server/src/jones/threadConfiguration/SharedSessionWorkspace.test.ts",
         "apps/server/src/jones/providerRetirement/accountTransferRetirement.test.ts",
         "apps/server/src/jones/providerRetirement/AccountTransferRetirement.integration.test.ts",
-        "apps/server/src/orchestration-v2/RunFinalizationQueue.test.ts",
         "apps/server/src/jones/codexFailover/CodexFailover.integration.test.ts",
         "apps/server/src/jones/provider/codex/CodexStartup.test.ts",
         "apps/server/src/jones/provider/codex/CodexStartup.integration.test.ts",
@@ -3865,15 +3863,15 @@
         "apps/server/src/jones/orchestration/LateSteer.test.ts",
         "apps/server/src/jones/threadConfiguration/prepareExecutionSession.test.ts",
         "apps/server/src/orchestration-v2/ProviderSessionManager.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnControlService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnControlService.test.ts",
         "apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.test.ts",
         "apps/server/src/orchestration-v2/EffectWorker.test.ts",
-        "apps/server/src/orchestration-v2/SelectionRestart.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/SelectionRestart.integration.test.ts",
         "apps/server/src/jones/threadConfiguration/ThreadSelfConfiguration.integration.test.ts",
-        "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts",
         "apps/server/src/jones/processPlacement/CapturedScopeRetirement.test.ts",
-        "apps/server/src/orchestration-v2/testkit/ThreadFork.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ThreadFork.integration.test.ts",
         "apps/server/src/jones/provider/claudeRetirement/retirement.test.ts",
         "packages/provider-core/src/server/jones/providerControlOutcome.test.ts",
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
@@ -3882,8 +3880,8 @@
         "packages/provider-cursor/src/server/CursorAgentSdk.test.ts",
         "packages/provider-cursor/src/server/CursorAgentSdkProcessRunner.test.ts",
         "packages/provider-cursor/src/server/driver.test.ts",
-        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
-        "apps/server/src/orchestration-v2/ProviderEventIngestor.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderEventIngestor.test.ts",
         "apps/server/src/jones/orchestration/HistoricalTerminalHistory.test.ts",
         "apps/server/src/orchestration-v2/ClaudeAutomaticDelivery.integration.test.ts",
         "apps/server/src/orchestration-v2/testkit/ClaudeReplayFixtures.integration.test.ts",
@@ -3996,7 +3994,7 @@
         "apps/server/src/jones/remoteAdmissionIntegration/registration.test.ts",
         "apps/server/src/jones/threadResultDependencies/AdmissionObservation.integration.test.ts",
         "apps/server/src/jones/workspaceLifecycle/NativeStart.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/peer/RemoteDelegation.test.ts",
         "apps/server/src/provider/ProviderAuthService.test.ts",
         "apps/server/src/provider/providerInstallation.test.ts",
@@ -4009,7 +4007,8 @@
         "apps/web/src/jones/pendingSends/planCreation.test.ts",
         "apps/server/src/jones/orchestration/planCreationReplay.integration.test.ts",
         "apps/mobile/src/jones/threadConfiguration/outboxSelectionDelivery.test.ts",
-        "apps/server/src/jones/provider/RetainedNativeLoads.test.ts"
+        "apps/server/src/jones/provider/RetainedNativeLoads.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ThreadFork.execution.test.ts"
       ],
       "scope": "Command-bound optional dispatch and compound launch evidence preserve accepted creation separately from initial-message delivery. Frozen prepared request serialization supports restart retries without recapturing provider selection, IDs or capabilities. Existing prepare/dispatch behavior and performance checks remain part of the maintained integration recipe. Catalog updates retain exact live-source authority through metadata mutation and cache rename, publish current aggregate state, and respect complete OpenCode empty option metadata. MCP automatic delivery uses the locked shared capability policy; accepted replay reconstructs immutable creation and task bindings before mutable validation; keyed and unkeyed fresh launches independently resolve omitted model and runtime defaults. Mobile persists possibly-issued prepared requests before RPC, replays immutable payloads before fresh validation, preserves legacy unknown outcomes, and restores rejected first messages into the proven created thread without erasing newer editor or explicit selection intent. Web and desktop renderer recover exact rejected sends, preserve uncertain frozen retries and accepted launch targets, retain explicit equal picker intent until matching acknowledgement, show unavailable saved providers, and capture plan/standalone selection before asynchronous work. Exact durable dispatch/launch receipts supply failure evidence at the V2 boundary; the public-intake lifecycle spine covers launch, subsequent sends, explicit switch, lost-response replay and idempotent Stop with real execution services. OpenCode loader completion provenance distinguishes settled empty options from partial/error/timeout progress; direct producer tests and producer-to-registry integration retain known variants until authoritative removal. Legacy existing-thread outbox rows reconcile only exact live accepted content; uncertain edits preserve durable retry ownership across editor and storage races. The mobile projection fixture import is a test-only integration exception reusing the existing canonical V2 projection; no runtime package export is added. Upstream edit/pencil hooks stay in their existing revision, draft, and UI owners. Audit 4.3 adds instance-owned bounded protocol freshness for new OpenCode session/text-generation admission, local executable identity and source-epoch fencing, while existing session handles remain unchanged. Driver/versionProbe test additions are shared harness integration exceptions; pure age/concurrency tests remain Jones-owned. Audit 5.2 separates bounded in-memory diagnostic admission from per-file drain and retention I/O, preserving FIFO, charged in-flight capacity, close and redaction. The held-file regression exercises another logger and real synthetic Codex protocol transport below the global buffer cap; EventNdjsonLogger test edits remain a shared harness exception. C2-OBS-01 persists frozen two-stage plan launch identities before transport and retains accepted target linkage for explicit recovery."
     },
@@ -4119,7 +4118,7 @@
         "apps/web/src/hooks/useHandleNewThread.test.ts",
         "apps/server/src/jones/mcp/clientLaunch/ClientLaunchIdentity.test.ts",
         "apps/server/src/jones/platformCompatibility/mcp/toolkits/worktree/registration.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/mobile/src/features/settings/scheduledTaskDraft.test.ts",
         "apps/web/src/components/settings/scheduledTasksSettings.logic.test.ts",
         "apps/web/src/components/settings/ScheduledTasksSettings.browser.test.tsx"
@@ -4192,7 +4191,7 @@
       "tests": [
         "apps/server/src/jones/orchestration/EventSink.runtimeIdentity.jones.test.ts",
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts",
-        "apps/server/src/orchestration-v2/RunExecutionService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RunExecutionService.test.ts",
         "apps/server/src/orchestration-v2/EffectWorker.test.ts",
         "apps/server/src/orchestration-v2/Orchestrator.control-reads.test.ts"
       ],
@@ -4218,8 +4217,8 @@
         "apps/server/src/jones/orchestration/OrphanedRunRecords.integration.test.ts",
         "apps/server/src/jones/updates/plannedContinuityPolicy.test.ts",
         "apps/server/src/jones/updates/PlannedUpdateContinuity.test.ts",
-        "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
-        "apps/server/src/orchestration-v2/RestartContinuation.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderRuntimeRecoveryService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RestartContinuation.test.ts",
         "apps/server/src/jones/mcp/userResponseRequest/UserResponseRequestMcpService.test.ts"
       ],
       "scope": "Startup recovery closes provider turns, nodes and their open turn items still pending or running under runs that already ended, or under a provider-native subagent's ended runless root turn, as interrupted. A Jones service selects candidates with Jones-owned read queries over upstream projection tables (live-node partial index, item node/provider-turn/run indexes) and commits one receipt per thread through EventSink.commitCommand with the command:runtime-reconcile:orphaned-records identity, so existing reactors ignore the closures and planned update continuity exempts the exact receipt. Anything under a run that has not ended stays open, including queued and held runs; async questions with pending message requests, todo lists, proposed plans, active subagent rows and background-capable items stay with their owners; deleted threads are skipped. The accepted-shared ProviderRuntimeRecoveryService gains one optional serviceOption hook after its startup loop; the runtimeLayer hook provides the service. Best effort, idempotent, no schema, index, payload or wire change."
@@ -4232,9 +4231,9 @@
         "apps/server/src/jones/orchestration/QueueHold.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
-        "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.test.ts",
-        "apps/server/src/orchestration-v2/RestartContinuation.test.ts",
-        "apps/server/src/orchestration-v2/ThreadStop.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderRuntimeRecoveryService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/RestartContinuation.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ThreadStop.test.ts",
         "apps/server/src/jones/workMode/WorkMode.test.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts"
       ],
@@ -4314,10 +4313,10 @@
         "apps/server/src/jones/startRefusal/Store.test.ts",
         "apps/server/src/jones/startRefusal/Orchestrator.integration.test.ts",
         "apps/server/src/jones/startRefusal/Probe.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/orchestration-v2/EventSink.providerSettlement.test.ts",
-        "apps/server/src/orchestration-v2/DelegatedCompletionDelivery.test.ts",
-        "apps/server/src/orchestration-v2/SteeringCompletion.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/DelegatedCompletionDelivery.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/SteeringCompletion.integration.test.ts",
         "apps/server/src/orchestration-v2/runtimeLayer.test.ts",
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
@@ -4377,7 +4376,7 @@
       "tests": [
         "apps/server/src/jones/provider/startFailureMessage.test.ts",
         "apps/server/src/jones/provider/startFailureDiagnostics.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts"
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts"
       ],
       "scope": "Provider start failures preserve nonblank nested error and string messages. Blank RuntimeUseError messages use the reviewed diagnostic code to supply safe refusal text. Other blank causes use the app-authored start error text. The ProviderTurnStartService hooks select the message and fill only a null failure.code with one of 42 reviewed reasons or a fixed fallback, without exposing raw reasons or causes. The upstream service test stays in the private integration harness to prove safe text and classification, failed run and attempt, and zero native dispatch. No wire, persistence, provider execution or transport behavior changes."
     },
@@ -4578,7 +4577,7 @@
       "tests": [
         "packages/provider-core/src/server/jones/startRefusal.test.ts",
         "apps/server/src/jones/provider/prePromptStartRetry.test.ts",
-        "apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderSwitch.integration.test.ts",
         "apps/server/src/orchestration-v2/Adapters/ClaudeAdapterV2.test.ts"
       ],
       "scope": "A Claude turn start that the adapter proves offered no prompt (the failure came before the turn attached) and whose cause clears within seconds, such as a continued session still busy with a background task, a query that ended before the turn, or a rejected live model, settings or permission-mode change, is started once more in the same attempt after a 2 s delay, with no new dispatch or command. A guarded task continuation never retries a refusal that would need a new Claude process. A stop request, a stopped attempt or a failed admission check during the delay prevents the retry. For a session busy with background work the main improvement is the truthful message; the single retry only helps when that work finishes within the delay. Named start refusals, and a Claude session that cannot start a new process until the previous one is confirmed stopped, show truthful messages instead of the generic retry text."
@@ -4618,7 +4617,7 @@
         "apps/server/src/jones/persistence/Migrations.test.ts",
         "apps/server/src/jones/persistence/UpstreamIsolation.test.ts",
         "apps/server/src/jones/updates/migrationPlan.test.ts",
-        "apps/server/src/orchestration-v2/ProviderTurnStartService.test.ts",
+        "apps/server/src/jones/orchestration-sync-53b686f2/ProviderTurnStartService.test.ts",
         "apps/server/src/mcp/WorktreeMcpService.test.ts",
         "apps/server/src/jones/orchestration/ThreadLaunchService.jones.test.ts"
       ],
@@ -4957,6 +4956,16 @@
         "apps/server/src/jones/simulation/wakeSettleSim.dst.test.ts"
       ],
       "scope": "Deterministic simulations under apps/server/src/jones/simulation. Remote launch intents (W12 DST-3). The harness in apps/server/src/jones/simulation drives the real IntentStore, Lifecycle and OriginLookup on SQLite under Effect TestClock with a seeded PRNG. It simulates only the network, the receiving server, the local orchestrator port, owner decisions and crashes. Each history injects pre-send failures, lost replies, delayed and out-of-order replies, duplicate and mismatched retries, restarts that reopen SQLite, retention expiry, racing cancels and refusals after an earlier attempt, and checks at-most-once launch, honest disposition, payload binding, restart durability and convergence after every step. The suite runs 1,000 fixed seeds inside a 30-second budget, requires identical digests over 20 runs, keeps the harness within 700 lines and requires a planted fault for each invariant to fail. Result wakes and guarded settlement (W12 DST-2): the harness drives the real event sink, dependency store, dependency reactor, request watch and both settle guards on migrated SQLite under TestClock, and simulates only the orchestrator port, the waiting and receiving agents, settle attempts and crashes. Each history injects refused, late and duplicated wake dispatches, lost and slow dispatch replies, delayed, repeated and lost change publications, late run acknowledgements, restarts, releases, racing settles and sends that race a settle, and checks durability, at-most-once wakes, wake binding, settle safety, the outbox and convergence after every step. The suite runs 1,000 fixed seeds inside a 30-second budget on a developer machine (a wider ceiling on CI runners), requires identical digests over 20 runs, keeps its harness within 700 lines and requires seven planted faults to fail with their own invariant. Test-only: no new dependency and no production wiring."
+    },
+    {
+      "id": "connection-setup-latency",
+      "tests": [
+        "apps/server/src/jones/auth/connectionBookkeeping.test.ts",
+        "apps/server/src/jones/auth/SessionPresentation.test.ts",
+        "apps/server/src/auth/SessionStore.test.ts",
+        "apps/server/src/ws.test.ts"
+      ],
+      "scope": "An authenticated /ws upgrade no longer waits for the single SQLite writer. SessionStore.markConnected counts the socket in memory and returns; the socket's client presentation hints, last-connected time and presence upsert run afterwards in a fiber owned by the store's scope, tracked per session by apps/server/src/jones/auth/connectionBookkeeping.ts. markDisconnected decrements the count, then waits for that session's unfinished connect bookkeeping before it publishes, so a disconnect never precedes its connect's presence update. SessionPresentation.overlay reads one snapshot on a reader instead of taking the writer. Authentication, scopes, expiry, revocation and awaitInvalidation are unchanged; a hint write refused for an ended session is logged and the socket is closed by awaitInvalidation. The ws.test.ts case is a recorded Jones exception: only that file's /ws harness can serve the real store, and it holds the writer while a real socket upgrades. connectionBookkeeping.test.ts holds the writer of an on-disk store and covers presence ordering, concurrent sockets, revoked sessions and scope shutdown. No schema, wire, client or provider change."
     }
   ]
 }

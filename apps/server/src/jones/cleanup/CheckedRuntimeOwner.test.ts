@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Synthetic native ownership and inode-race fixtures exercise real handles and a separate process.
+// oxlint-disable effecttsgo/node-builtin-import -- Synthetic native ownership and inode-race fixtures exercise real handles and a separate process.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

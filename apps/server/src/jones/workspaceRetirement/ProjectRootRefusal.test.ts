@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- A disposable linked worktree and a symlink alias exercise the real qualification adapter.
+// oxlint-disable effecttsgo/node-builtin-import -- A disposable linked worktree and a symlink alias exercise the real qualification adapter.
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import { expect, it } from "vite-plus/test";

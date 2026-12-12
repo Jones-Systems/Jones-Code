@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 import * as InProcessMcp from "../../mcp/McpHttpServer.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { expect, it } from "@effect/vitest";
@@ -150,6 +151,7 @@ function fixture(
         }),
     }),
     Layer.mock(PeerLinks.PeerLinks)({
+      disabled: undefined,
       enabled: Effect.succeed(true),
       get: () => Effect.succeedNone,
     }),
@@ -349,6 +351,7 @@ it.effect.each(["retry", "link first", "unlink first", "handoff first"] as const
                   getById: () => Effect.succeedNone,
                 }),
                 Layer.mock(PeerLinks.PeerLinks)({
+                  disabled: undefined,
                   enabled: Effect.succeed(true),
                   get: () => Effect.succeedNone,
                 }),
@@ -651,7 +654,7 @@ it.effect.each(["denied", "cancelled"] as const)(
     const conflict = "The same request key was used with different content.";
     const remoteAdmission = { id: "admission", bindingDigest: "b".repeat(64), status };
     const decodeSend = Schema.decodeUnknownSync(OrchestratorMcpThreadSendInput);
-    const sends: (typeof OrchestratorMcpThreadSendInput.Type)[] = [];
+    const sends: OrchestratorMcpThreadSendInput[] = [];
     let title = "Original origin";
     const f = fixture(undefined, {
       originTitle: () => title,
@@ -775,6 +778,7 @@ it.effect("preserves production blocked-send refusal locally and through forward
               threads,
               Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
               Layer.mock(PeerLinks.PeerLinks)({
+                disabled: undefined,
                 enabled: Effect.succeed(true),
                 get: () => Effect.succeedNone,
               }),
@@ -1119,6 +1123,7 @@ it.effect("a retained linked handoff replays after its origin thread is renamed"
     Layer.mock(Orchestrator.OrchestratorMcpService)({}),
     Layer.mock(Launch.HandoffLaunch)({}),
     Layer.mock(PeerLinks.PeerLinks)({
+      disabled: undefined,
       enabled: Effect.succeed(true),
       get: () => Effect.succeedNone,
     }),
@@ -1335,6 +1340,7 @@ it.effect("S3: a handoff to an existing thread keeps one send identity across cr
             threads,
             Layer.mock(Projects.ProjectService)({ getById: () => Effect.succeedNone }),
             Layer.mock(PeerLinks.PeerLinks)({
+              disabled: undefined,
               enabled: Effect.succeed(true),
               get: () => Effect.succeedNone,
             }),

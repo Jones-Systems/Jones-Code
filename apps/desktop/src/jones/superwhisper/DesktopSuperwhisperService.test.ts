@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The synthetic recordings use real inode and birth-time metadata.
+/* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test */
+// oxlint-disable effecttsgo/node-builtin-import -- The synthetic recordings use real inode and birth-time metadata.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

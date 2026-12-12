@@ -64,6 +64,7 @@ export function question(input: {
   };
 }
 
+// oxlint-disable-next-line effecttsgo/prefer-schema-tagged-error -- legacy Jones error class predates schema tagged errors
 class RecoveryFailure extends Data.TaggedError("CheckoutRecoveryFailure")<{
   readonly message: string;
   readonly cause?: unknown;

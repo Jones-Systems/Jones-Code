@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Owns captured synthetic children and retained custody evidence.
+// oxlint-disable effecttsgo/node-builtin-import -- Owns captured synthetic children and retained custody evidence.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -32,6 +32,7 @@ type FixtureCustody = {
   errors: string[];
 };
 
+// oxlint-disable-next-line effecttsgo/extends-native-error -- Jones boundary error with an established instanceof and field contract; migrating it is outside this upstream sync.
 export class FixtureCustodyError extends Error {
   readonly custody: FixtureCustody;
   readonly evidencePath: string;
@@ -49,7 +50,7 @@ export function ownChild(child: NodeChildProcess.ChildProcess, directory: string
     pid: child.pid ?? null,
     executable: child.spawnfile,
     arguments: [...child.spawnargs],
-    // @effect-diagnostics-next-line globalDate:off -- Capture native child custody wall time outside an Effect runtime; the controlled fixture uses the same fake clock.
+    // oxlint-disable-next-line effecttsgo/global-date -- Capture native child custody wall time outside an Effect runtime; the controlled fixture uses the same fake clock.
     capturedAt: new Date().toISOString(),
   };
   const errors: string[] = [];
@@ -71,7 +72,7 @@ export function ownChild(child: NodeChildProcess.ChildProcess, directory: string
     readyResolve = resolve;
     readyReject = reject;
   });
-  // @effect-diagnostics-next-line globalTimers:off -- This native IPC readiness deadline shares the fixture's fake timers and is cleared on readiness, failure or exit.
+  // oxlint-disable-next-line effecttsgo/global-timers -- This native IPC readiness deadline shares the fixture's fake timers and is cleared on readiness, failure or exit.
   const readyTimer = setTimeout(() => readyReject(new Error("Fixture readiness timed out")), 8_000);
   let closeObserved = false;
   const closed = new Promise<void>((resolve) =>
@@ -123,7 +124,7 @@ export function ownChild(child: NodeChildProcess.ChildProcess, directory: string
     } catch (error) {
       remember(error);
     }
-    // @effect-diagnostics-next-line globalTimers:off -- Escalation belongs to the captured native child; controlled custody tests advance this same timer.
+    // oxlint-disable-next-line effecttsgo/global-timers -- Escalation belongs to the captured native child; controlled custody tests advance this same timer.
     const timer = setTimeout(() => {
       if (closeObserved || child.exitCode !== null || child.signalCode !== null) return;
       try {
@@ -137,7 +138,7 @@ export function ownChild(child: NodeChildProcess.ChildProcess, directory: string
       const outcome = await Promise.race([
         closed.then(() => "closed" as const),
         new Promise<"deadline">((resolve) => {
-          // @effect-diagnostics-next-line globalTimers:off -- Bound native close observation without treating deadline expiry as reaping or granting scratch cleanup.
+          // oxlint-disable-next-line effecttsgo/global-timers -- Bound native close observation without treating deadline expiry as reaping or granting scratch cleanup.
           deadline = setTimeout(() => resolve("deadline"), 5_000);
         }),
       ]);
@@ -177,7 +178,13 @@ export function ownChild(child: NodeChildProcess.ChildProcess, directory: string
           mode: 0o600,
         });
       } catch (error) {
-        throw new AggregateError([unresolved, error], "Could not persist unresolved child custody");
+        throw new AggregateError(
+          [unresolved, error],
+          "Could not persist unresolved child custody",
+          {
+            cause: error,
+          },
+        );
       }
       throw unresolved;
     } finally {
@@ -190,7 +197,7 @@ export function ownChild(child: NodeChildProcess.ChildProcess, directory: string
     call: (command: object) =>
       new Promise<unknown>((resolve, reject) => {
         const current = ++id;
-        // @effect-diagnostics-next-line globalTimers:off -- Native IPC calls use the fixture's controllable timer queue and clear each deadline on settlement.
+        // oxlint-disable-next-line effecttsgo/global-timers -- Native IPC calls use the fixture's controllable timer queue and clear each deadline on settlement.
         const timer = setTimeout(() => {
           pending.delete(current);
           reject(new Error("Fixture operation timed out"));

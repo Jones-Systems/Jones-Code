@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- server code uses Node built-ins directly
 // Native adoption preserves the old setup evidence without loading the server runtime.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

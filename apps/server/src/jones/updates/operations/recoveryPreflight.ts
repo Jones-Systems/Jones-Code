@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalDate:off -- Promise adapter shares the existing target updater.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-date -- Promise adapter shares the existing target updater.
 import * as NodeCrypto from "node:crypto";
 import type {
   JonesRecoveryPreflight,

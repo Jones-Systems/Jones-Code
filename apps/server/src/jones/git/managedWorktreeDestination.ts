@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Directory replacement checks require bigint device and inode observations.
+// oxlint-disable effecttsgo/node-builtin-import -- Directory replacement checks require bigint device and inode observations.
 import * as NodeFSP from "node:fs/promises";
 import { GitCommandError } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";

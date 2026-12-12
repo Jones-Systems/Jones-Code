@@ -1,4 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Private finite Git/SQLite fixtures exercise durable records without an app or compiler.
+// oxlint-disable effecttsgo/node-builtin-import -- Private finite Git/SQLite fixtures exercise durable records without an app or compiler.
+// oxlint-disable effecttsgo/run-of-exit-to-run-exit -- The node-test Effect seam provides runPromise and exit, not runPromiseExit.
 import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";

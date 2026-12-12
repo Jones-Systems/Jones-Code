@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Bounded Git and filesystem adapter for one project root; callers own the Effect lifetime.
+// oxlint-disable effecttsgo/node-builtin-import -- Bounded Git and filesystem adapter for one project root; callers own the Effect lifetime.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -47,6 +47,7 @@ export type Recreated =
     };
 
 /** A refusal or failed Git step. The message is bounded and carries no credentials. */
+// oxlint-disable-next-line effecttsgo/extends-native-error -- legacy Jones error class crosses a Promise or host boundary
 class CheckoutRecoveryError extends Error {
   override readonly name = "CheckoutRecoveryError";
 }

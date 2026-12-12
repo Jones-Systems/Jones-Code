@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Mint opaque receipt identities synchronously inside the SQL transaction.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Mint opaque receipt identities synchronously inside the SQL transaction.
 import * as NodeCrypto from "node:crypto";
 import * as C from "@t3tools/contracts";
 import type {
@@ -75,6 +75,7 @@ export class GoalContinuity extends Context.Service<
     readonly requirementFor: (
       environmentId: C.EnvironmentId,
       threadId: C.ThreadId,
+      mode?: "probe",
     ) => Effect.Effect<ContinuityRequirement, C.GoalContinuityError>;
     readonly context: (capability: C.ContinuityRecoveryCapability) => GoalContinuityContext;
     readonly recordRecoveryTransition: GoalContinuityContext["recordRecoveryTransition"];
@@ -499,8 +500,10 @@ const make = Effect.gen(function* () {
   });
   const requirementFor: GoalContinuity["Service"]["requirementFor"] = Effect.fn(
     "GoalContinuity.requirementFor",
-  )(function* (environmentId, threadId) {
-    yield* reconstructUnfinished(environmentId, threadId);
+  )(function* (environmentId, threadId, mode) {
+    // gateFor already holds orphaned dispatches as unknown. Only actual admission
+    // should persist their reconstruction and advance the delivery fence.
+    if (mode !== "probe") yield* reconstructUnfinished(environmentId, threadId);
     return yield* store.readOnly(
       Effect.gen(function* () {
         const gate = yield* gateFor({ environmentId, threadId });
@@ -698,6 +701,7 @@ const make = Effect.gen(function* () {
             ? ({ outcome: "receipt", receipt, replayed: true } as const)
             : refused("request_key_conflict");
         }
+        // oxlint-disable-next-line effecttsgo/nested-effect-gen-yield -- legacy Jones control flow keeps its nested generator
         const result = yield* Effect.gen(function* () {
           let result: C.ContinuityMutationOutcome = refused("invalid_request");
           const gate = yield* gateFor(caller.owner);

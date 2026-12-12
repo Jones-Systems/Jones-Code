@@ -10,7 +10,7 @@ export {
   preflightJonesCandidateStartupGate,
   requireStableMacAppPath,
 } from "./jonesMacStagingChecks.ts";
-// @effect-diagnostics nodeBuiltinImport:off - Native archive and detached-helper boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- Native archive and detached-helper boundary.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";

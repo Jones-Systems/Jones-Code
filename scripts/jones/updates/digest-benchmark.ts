@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalTimers:off - Standalone benchmark owns its load timer through the enclosing finally.
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-timers -- Standalone benchmark owns its load timer through the enclosing finally.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

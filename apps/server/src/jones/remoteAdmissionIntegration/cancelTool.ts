@@ -20,6 +20,7 @@ export const handlers = McpToolAccess.toLayer(toolkit, {
       return yield* intake.withdraw(input, scope.client.sessionId).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- legacy Jones error keeps its context in the message
             new OrchestratorMcpFailure({
               code: "request_conflict",
               message: "This remote request cannot be withdrawn by this connection.",

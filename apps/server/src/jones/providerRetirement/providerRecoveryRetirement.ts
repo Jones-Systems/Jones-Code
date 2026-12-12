@@ -28,9 +28,7 @@ export function makeProviderRecoveryRetirements() {
       const completion = Deferred.makeUnsafe<RuntimeRetirementReceipt>();
       const handle = {
         binding,
-        awaitRetired: Deferred.await(completion).pipe(
-          Effect.flatMap((receipt) => cleanup.pipe(Effect.as(receipt))),
-        ),
+        awaitRetired: Deferred.await(completion).pipe(Effect.tap(() => cleanup)),
       };
       observers.push({ binding, completion, handle });
       return handle;

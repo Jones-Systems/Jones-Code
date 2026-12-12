@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Owner absence uses native process identity/session metadata, never PID existence alone or process arguments.
+// oxlint-disable effecttsgo/node-builtin-import -- Owner absence uses native process identity/session metadata, never PID existence alone or process arguments.
 import * as NodeProcess from "node:process";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFSP from "node:fs/promises";

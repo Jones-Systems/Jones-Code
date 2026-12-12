@@ -1,4 +1,4 @@
-// @effect-diagnostics anyUnknownInErrorContext:off -- HTTP client failures surface as rejected promises to the plan runner, as in the client.
+// oxlint-disable effecttsgo/any-unknown-in-error-context -- HTTP client failures surface as rejected promises to the plan runner, as in the client.
 import { EnvironmentHttpApi, type EnvironmentId, type JonesUpdateState } from "@t3tools/contracts";
 import type { FleetHostStatus } from "@t3tools/contracts/jones/fleet-updates";
 import type {
