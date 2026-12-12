@@ -24,7 +24,7 @@ one tool, sorted by name:
 ## Provenance
 
 Generated on 2026-12-12 using the write mode of `ToolCatalog.golden.test.ts`
-from `7b53b43384` plus the linked SEND receipt change.
+from `d37163adbe` plus the optional linked SEND receipt version selector.
 
 The catalog comes from the registrations of `McpHttpServer.layer`, which the
 test mirrors: `layerTools`, the workstream fleet peer tools, delegated launch

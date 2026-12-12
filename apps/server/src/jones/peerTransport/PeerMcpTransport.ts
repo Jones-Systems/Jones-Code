@@ -1,4 +1,5 @@
 import {
+  type LINKED_SEND_RECEIPT_VERSION,
   OrchestratorMcpFailure,
   PeerLinkError,
   type EnvironmentId,
@@ -43,6 +44,7 @@ export interface SendReceiptLookupInput<S extends Schema.Decoder<unknown>> {
     /** The exact forwarded key captured for SEND, not a new caller key. */
     readonly clientRequestId: string;
     readonly requestDigest: string;
+    readonly receiptVersion?: typeof LINKED_SEND_RECEIPT_VERSION;
   };
   readonly success: S;
 }
@@ -71,6 +73,9 @@ export const lookupSendReceipt = Effect.fn("PeerMcpTransport.lookupSendReceipt")
       threadId: input.request.threadId,
       clientRequestId: input.request.clientRequestId,
       requestDigest: input.request.requestDigest,
+      ...(input.request.receiptVersion === undefined
+        ? {}
+        : { receiptVersion: input.request.receiptVersion }),
     },
     limits: input.limits,
     origin: input.origin,

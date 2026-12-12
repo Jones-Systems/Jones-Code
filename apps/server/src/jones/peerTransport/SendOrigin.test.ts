@@ -2,6 +2,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  LINKED_SEND_RECEIPT_VERSION,
+  LinkedSendPeerReceipt,
   LinkedSendReceiptInput,
   MessageId,
   OrchestratorMcpFailure,
@@ -33,6 +35,7 @@ import * as Sqlite from "../../persistence/Sqlite.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import { forwardedRequestId } from "../mcp/callerKeyNamespace.ts";
 import { makeRemoteSendReceiptStore } from "../orchestration/RemoteSendReceiptStore.ts";
+import linkedSendRejections from "../persistence/Migrations/194_JonesLinkedSendRejections.ts";
 import { makeJonesTablePresence } from "../persistence/JonesTablePresence.ts";
 import { writeAcceptedSendReceipt } from "../remoteAdmissionIntegration/receiver.testkit.ts";
 import {
@@ -90,6 +93,7 @@ const failure = new OrchestratorMcpFailure({
   message: "Synthetic peer failure",
 });
 const decodeInput = Schema.decodeUnknownSync(LinkedSendReceiptInput);
+const decodeLinkedReply = Schema.decodeUnknownEffect(LinkedSendPeerReceipt);
 const decodeReply = Schema.decodeUnknownEffect(OrchestratorMcpThreadSendReceiptLookupResult);
 
 it("rejects namespace, digest and routing overrides in caller selectors", () => {
@@ -107,6 +111,7 @@ const fixture = Effect.gen(function* () {
       Links.PeerLinks["Service"]["currentGeneration"]
     >,
     supported: true,
+    linkedVersion: undefined as string | undefined,
     preflightFailure: false,
     dispatch: Effect.void as Effect.Effect<unknown, OrchestratorMcpFailure>,
     reply: undefined as unknown,
@@ -144,10 +149,18 @@ const fixture = Effect.gen(function* () {
       if (invocation.tool === "orchestrator_capabilities")
         return {
           features: peer.supported
-            ? { remoteFollowUpReceiptVersion: REMOTE_FOLLOW_UP_RECEIPT_VERSION }
+            ? {
+                remoteFollowUpReceiptVersion: REMOTE_FOLLOW_UP_RECEIPT_VERSION,
+                linkedSendReceiptVersion: peer.linkedVersion,
+              }
             : {},
         } as never;
       assert.equal(invocation.tool, "t3_thread_send_receipt_lookup");
+      if (peer.linkedVersion === LINKED_SEND_RECEIPT_VERSION) {
+        assert.deepEqual(invocation.arguments, { ...request, receiptVersion: peer.linkedVersion });
+        assert.isTrue(Object.is(invocation.success, LinkedSendPeerReceipt));
+        return (yield* decodeLinkedReply(peer.reply).pipe(Effect.mapError(() => failure))) as never;
+      }
       assert.deepEqual(invocation.arguments, request);
       if (peer.reply === undefined) return yield* failure;
       assert.isTrue(Object.is(invocation.success, OrchestratorMcpThreadSendReceiptLookupResult));
@@ -252,6 +265,11 @@ it.effect("a denied retry cannot rule out late acceptance of an unscreened SEND"
     const receiver = yield* Layer.build(receiverP1Layer);
     const { sql, intake } = yield* p1Services.pipe(Effect.provide(receiver));
     const receipts = makeRemoteSendReceiptStore(sql, makeJonesTablePresence(sql));
+    // The minimal admission fixture predates the receiver's ordinary SEND proof table.
+    assert.isFalse(yield* receipts.linked.available);
+    yield* linkedSendRejections.pipe(Effect.provideService(SqlClient.SqlClient, sql));
+    yield* sql`CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, created_at TEXT)`;
+    assert.isTrue(yield* receipts.linked.available);
     const sender = {
       ...p1Scope,
       environmentId: input.environmentId,
@@ -280,15 +298,30 @@ it.effect("a denied retry cannot rule out late acceptance of an unscreened SEND"
       () => Effect.succeed({ receiverResolvedTarget: "synthetic" }),
     );
     f.peer.dispatch = intake.invoke("t3_thread_send", wire, sender);
-    const lookup = Effect.gen(function* () {
-      const receipt = yield* receipts.lookup({
-        ...request,
-        originNamespace: sender.requestNamespace,
-        linkSessionId: sender.client.sessionId,
+    const lookup = (version?: typeof LINKED_SEND_RECEIPT_VERSION) =>
+      Effect.gen(function* () {
+        const query = {
+          ...request,
+          originNamespace: sender.requestNamespace,
+          linkSessionId: sender.client.sessionId,
+        };
+        f.peer.linkedVersion = version;
+        const receipt =
+          version === undefined
+            ? yield* receipts.lookup(query)
+            : yield* receipts.linked.lookup(query, {
+                linkSessionId: sender.client.sessionId,
+                sourceEnvironmentId: sender.client.remoteOrigin.environmentId,
+                sourceThreadId: scope.thread.threadId,
+                destinationId: input.environmentId,
+              });
+        f.peer.reply = {
+          ...accepted,
+          ...receipt,
+          version: version ?? REMOTE_FOLLOW_UP_RECEIPT_VERSION,
+        };
+        return yield* f.lookup();
       });
-      f.peer.reply = { ...accepted, ...receipt };
-      return yield* f.lookup();
-    });
 
     yield* sql`UPDATE jones_remote_admission_policy SET policy_json=json_set(policy_json,'$.enabled',json('false'))`;
     const first = yield* f.send.pipe(Effect.forkChild);
@@ -299,10 +332,13 @@ it.effect("a denied retry cannot rule out late acceptance of an unscreened SEND"
     const { id, bindingDigest } = held.remoteAdmission!;
     const denied = yield* intake.decide({ id, bindingDigest, decision: "deny" }, p1Owner);
     assert.equal(denied.status, "denied");
-    const pending = yield* lookup;
+    const pending = yield* lookup();
+    const pendingV2 = yield* lookup(LINKED_SEND_RECEIPT_VERSION);
     yield* Deferred.succeed(release, undefined);
     assert.equal((yield* Fiber.join(first)).code, "orchestration_error");
-    const recovered = yield* lookup;
+    const recovered = yield* lookup();
+    assert.deepEqual(pendingV2, unknown);
+    assert.deepEqual(yield* lookup(LINKED_SEND_RECEIPT_VERSION), recovered);
     assert.deepEqual(pending, unknown);
     assert.deepEqual(recovered, {
       outcome: "accepted",
@@ -389,6 +425,47 @@ it.effect("keeps missing, stale and mismatched evidence unknown without replay",
     assert.isTrue(
       f.calls.every(
         (name) => name === "orchestrator_capabilities" || name === "t3_thread_send_receipt_lookup",
+      ),
+    );
+  }).pipe(Effect.provide(Sqlite.layerMemory)),
+);
+
+it.effect("requires negotiated message-only proof and never resends after refusal", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture;
+    yield* f.send;
+    f.calls.length = 0;
+    const version = LINKED_SEND_RECEIPT_VERSION;
+    const rejected = { ...accepted, version, outcome: "rejected", sent: null };
+    f.peer.reply = rejected;
+    assert.deepEqual(yield* f.lookup(), unknown);
+    f.peer.linkedVersion = version;
+    assert.deepEqual(yield* f.lookup(), {
+      outcome: "rejected",
+      sent: null,
+      notice:
+        "This message was permanently rejected and was never delivered. Workspace changes or other work may have occurred. Do not resend.",
+    });
+    for (const reply of [
+      { ...rejected, version: REMOTE_FOLLOW_UP_RECEIPT_VERSION },
+      { ...rejected, requestDigest: "b".repeat(64) },
+      { ...rejected, clientRequestId: "other" },
+      { ...rejected, environmentId: "other" },
+      { ...rejected, threadId: "other" },
+      { ...rejected, sent },
+      { ...rejected, unrecognized: true },
+    ]) {
+      f.peer.reply = reply;
+      assert.deepEqual(yield* f.lookup(), unknown);
+    }
+    f.peer.reply = { ...accepted, version };
+    assert.deepEqual(yield* f.lookup(), { outcome: "accepted", sent });
+    f.peer.reply = rejected;
+    f.peer.generation = Effect.succeedSome("new-link");
+    assert.deepEqual(yield* f.lookup(), unknown);
+    assert.isTrue(
+      f.calls.every(
+        (tool) => tool === "orchestrator_capabilities" || tool === "t3_thread_send_receipt_lookup",
       ),
     );
   }).pipe(Effect.provide(Sqlite.layerMemory)),

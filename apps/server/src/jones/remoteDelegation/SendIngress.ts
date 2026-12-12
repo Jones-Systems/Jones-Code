@@ -4,10 +4,10 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadSendInput,
   OrchestratorMcpThreadSendReceiptLookupInput,
-  OrchestratorMcpThreadSendReceiptLookupResult,
+  PeerSendReceiptResult,
+  LINKED_SEND_RECEIPT_VERSION,
   REMOTE_FOLLOW_UP_RECEIPT_VERSION,
   type OrchestratorMcpThreadSendResult,
-  type ThreadId,
 } from "@t3tools/contracts";
 import * as Digest from "effect/crypto/Digest";
 import * as Hex from "effect/encoding/Hex";
@@ -21,28 +21,24 @@ import {
 } from "./SendPreparation.ts";
 import { canonicalSendArguments } from "./shared.ts";
 import { callerKeyNamespace } from "../mcp/callerKeyNamespace.ts";
-import type { ReceiptLookup, ReceiptOutcome } from "../orchestration/RemoteSendReceiptStore.ts";
+import type {
+  ReceiptLookup,
+  ReceiptOutcome,
+  RemoteSendReceiptPorts,
+  SendCapture,
+} from "../orchestration/RemoteSendReceiptStore.ts";
 const encodeSendInput = Schema.encodeUnknownEffect(OrchestratorMcpThreadSendInput);
 const decodeLookupInput = Schema.decodeEffect(OrchestratorMcpThreadSendReceiptLookupInput);
-const decodeLookupResult = Schema.decodeEffect(OrchestratorMcpThreadSendReceiptLookupResult);
+const decodeLookupResult = Schema.decodeEffect(PeerSendReceiptResult);
 const receiptVersion = REMOTE_FOLLOW_UP_RECEIPT_VERSION;
 
 export type SendInput = OrchestratorMcpThreadSendInput;
 export type ReceiptLookupInput = OrchestratorMcpThreadSendReceiptLookupInput;
-export interface SendCapture {
-  readonly originNamespace: string;
-  readonly clientRequestId: string;
-  readonly requestDigest: string;
-  readonly threadId: ThreadId;
-  readonly messageId: MessageId;
-  readonly expectedThreadCreatedAt?: string;
-  readonly mode?: NonNullable<SendInput["mode"]>;
-  readonly freshContext?: boolean;
-  readonly link?: string;
-}
+export type { SendCapture };
 export interface SendIngressPorts {
   readonly remoteSendReceipts?: NonNullable<SendPreparationPorts["remoteSendReceipts"]> & {
     readonly available?: Effect.Effect<boolean, RemoteSendReceiptError>;
+    readonly linked?: RemoteSendReceiptPorts["linked"];
     readonly withSendCommit: <A, E, R>(
       capture: SendCapture,
       operation: Effect.Effect<A, E, R>,
@@ -73,6 +69,19 @@ const namespace = (scope: McpInvocationScope) => {
     : undefined;
 };
 
+// Session and namespace are authenticated by the receiver. The peer labels supplement
+// that binding and cannot substitute for it, even when a forwarded key matches.
+const linkedPeer = (scope: McpInvocationScope) => {
+  const origin = scope.client?.remoteOrigin;
+  if (namespace(scope) === undefined || origin === undefined) return undefined;
+  return {
+    linkSessionId: origin.linkSessionId,
+    sourceEnvironmentId: origin.environmentId,
+    sourceThreadId: origin.thread?.threadId ?? null,
+    destinationId: scope.environmentId,
+  };
+};
+
 export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIngressPorts) {
   const digest = yield* Digest.Digest;
   return {
@@ -82,7 +91,11 @@ export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIn
       const available = owner.remoteSendReceipts?.available;
       if (namespace(scope) === undefined || available === undefined) return {};
       if (!(yield* available.pipe(Effect.orElseSucceed(() => false)))) return {};
+      const linked = owner.remoteSendReceipts?.linked;
+      const proofs =
+        linked !== undefined && (yield* linked.available.pipe(Effect.orElseSucceed(() => false)));
       return {
+        ...(proofs ? { linkedSendReceiptVersion: LINKED_SEND_RECEIPT_VERSION } : {}),
         remoteFollowUpSendVersion: receiptVersion,
         remoteFollowUpReceiptVersion: receiptVersion,
       } as const;
@@ -127,6 +140,13 @@ export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIn
           .digest(Digest.sha256, new TextEncoder().encode(canonicalSendArguments(encoded)))
           .pipe(Effect.mapError(failed)),
       );
+      // Delegated follow-ups carry a target creation fence. Leave their v1 protocol intact.
+      const peer =
+        input.expectedThreadCreatedAt === undefined &&
+        input.clientRequestId !== undefined &&
+        /^fwd:[0-9a-f]{64}$/.test(input.clientRequestId)
+          ? linkedPeer(scope)
+          : undefined;
       return yield* owner.remoteSendReceipts
         .withSendCommit(
           {
@@ -136,6 +156,7 @@ export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIn
             threadId: input.threadId,
             messageId: identity.messageId,
             link: identity.link,
+            ...(peer === undefined ? {} : { linkedPeer: peer }),
             ...(input.expectedThreadCreatedAt === undefined
               ? {}
               : { expectedThreadCreatedAt: input.expectedThreadCreatedAt }),
@@ -168,11 +189,17 @@ export const make = Effect.fn("RemoteSendIngress.make")(function* (owner: SendIn
           code: "invalid_request",
           message: "Exact command key and SHA-256 digest are required.",
         });
-      const receipt = yield* owner.remoteSendReceipts
-        .lookup({ ...input, originNamespace, linkSessionId })
-        .pipe(Effect.mapError(failed));
+      const request = { ...input, originNamespace, linkSessionId };
+      const peer = linkedPeer(scope);
+      const { linked, lookup } = owner.remoteSendReceipts;
+      const receipt =
+        input.receiptVersion === LINKED_SEND_RECEIPT_VERSION
+          ? peer === undefined || linked === undefined
+            ? { outcome: "unknown" as const, sent: null }
+            : yield* linked.lookup(request, peer)
+          : yield* lookup(request).pipe(Effect.mapError(failed));
       return yield* decodeLookupResult({
-        version: receiptVersion,
+        version: input.receiptVersion ?? receiptVersion,
         environmentId: scope.environmentId,
         threadId: input.threadId,
         clientRequestId: input.clientRequestId,

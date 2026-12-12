@@ -3,7 +3,7 @@ import {
   EnvironmentId,
   ThreadId,
   OrchestratorMcpThreadSendReceiptLookupInput,
-  OrchestratorMcpThreadSendReceiptLookupResult,
+  PeerSendReceiptResult,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -20,7 +20,7 @@ import { OrchestratorToolkit, ThreadSendReceiptLookupTool } from "./tools.ts";
 import { handlers } from "./handlers.ts";
 
 const decodeLookupInput = Schema.decodeUnknownSync(OrchestratorMcpThreadSendReceiptLookupInput);
-const decodeLookupResult = Schema.decodeUnknownSync(OrchestratorMcpThreadSendReceiptLookupResult);
+const decodeLookupResult = Schema.decodeUnknownSync(PeerSendReceiptResult);
 const sendWire = Schema.fromJsonString(OrchestratorToolkit.tools.t3_thread_send.parametersSchema);
 const decodeSendWire = Schema.decodeSync(sendWire);
 const encodeSendWire = Schema.encodeSync(sendWire);
@@ -29,7 +29,7 @@ it("registers the read-only receipt declaration with shared strict boundary deco
   const tool = OrchestratorToolkit.tools.t3_thread_send_receipt_lookup;
   assert.strictEqual(tool, ThreadSendReceiptLookupTool);
   assert.strictEqual(tool.parametersSchema, OrchestratorMcpThreadSendReceiptLookupInput);
-  assert.strictEqual(tool.successSchema, OrchestratorMcpThreadSendReceiptLookupResult);
+  assert.strictEqual(tool.successSchema, PeerSendReceiptResult);
   assert.strictEqual(handlers.t3_thread_send_receipt_lookup, lookupSendReceiptHandler);
   assert.throws(() =>
     decodeLookupInput({
