@@ -3070,6 +3070,83 @@ describe("AcpRegistryAdapterV2", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live("settles a dispatched Claude continuation when its agent exits before start", () =>
+    Effect.gen(function* () {
+      const gate = makeProviderReplayGate(["wake"]);
+      const session = yield* openClaudeReplaySession(
+        [
+          ...claudeFrames.open,
+          ...claudeFrames.prompt(1),
+          claudeFrames.idle("end_turn"),
+          {
+            ...claudeFrames.update(CLAUDE_ROOT_SESSION, {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "retired output" },
+            }),
+            label: "wake",
+          },
+          claudeFrames.idle("end_turn"),
+          claudeMarker("wake buffered"),
+        ],
+        gate,
+        true,
+        "claude-acp",
+        [
+          ...claudeFrames.open,
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "session/resume", params: "<any>" },
+          },
+          {
+            type: "emit_inbound",
+            frame: { kind: "response", method: "session/resume", result: {} },
+          },
+          ...claudeFrames.prompt(3),
+          claudeFrames.idle("end_turn"),
+          claudeFrames.closeRequest,
+          claudeFrames.closed,
+        ],
+      );
+      yield* session.runtime.startTurn(session.turnInput(1));
+      assert.equal((yield* session.terminal).status, "completed");
+      gate.release("wake");
+      yield* Queue.take(session.offered);
+      yield* session.throughMarker("wake buffered");
+      const dispatched = yield* session.offers[0]!.dispatchIfCurrent!(Effect.void);
+      assert.isTrue(Option.isSome(dispatched));
+      yield* session.terminate();
+      yield* session.runtime.startTurn(session.turnInput(2, { continuation: true }));
+      const continuation = yield* session
+        .until((event) => event.type === "turn.terminal")
+        .pipe(Effect.timeout("2 seconds"));
+      const terminal = continuation.at(-1);
+      if (terminal?.type !== "turn.terminal") return assert.fail("missing continuation terminal");
+      assert.equal(terminal.runOrdinal, 2);
+      assert.equal(terminal.status, "failed");
+      assert.equal(terminal.failure?.class, "transport_error");
+      assert.isFalse(yield* session.runtime.hasPendingBackgroundWork!);
+      yield* session.runtime.startTurn(session.turnInput(3));
+      const following = yield* session.until((event) => event.type === "turn.terminal");
+      const next = following.at(-1);
+      if (next?.type !== "turn.terminal") return assert.fail("missing next turn terminal");
+      assert.equal(next.runOrdinal, 3);
+      assert.equal(next.status, "completed");
+      assert.notInclude(JSON.stringify([...continuation, ...following]), "retired output");
+      const sent = yield* Queue.takeAll(session.outgoing);
+      assert.lengthOf(
+        sent.filter(
+          (frame) =>
+            typeof frame === "object" &&
+            frame !== null &&
+            "method" in frame &&
+            frame.method === "session/prompt",
+        ),
+        2,
+      );
+      assert.lengthOf(session.offers, 1);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.effect("fails active Claude work and releases its children when the process exits", () =>
     Effect.gen(function* () {
       const session = yield* openClaudeReplaySession([

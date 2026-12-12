@@ -3124,6 +3124,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const runtimeCallbackGeneration = yield* Ref.make(0);
         const runtimeCallbackGenerationCounter = yield* Ref.make(0);
         let terminatedGeneration: number | undefined;
+        const currentRuntimeTerminated = () =>
+          terminatedGeneration === Ref.getUnsafe(runtimeCallbackGeneration);
         const sessionEventProducer = ProviderEventOrigin.makeProviderEventProducer({
           driver,
           instanceId: options.instanceId,
@@ -3530,6 +3532,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
         const detachBackgroundCommands = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
           yield* Ref.update(detachedBackgroundCommands, (current) => {
+            if (currentRuntimeTerminated()) return current;
             const next = new Map(current);
             for (const taskId of context.backgroundCommands.keys()) next.set(taskId, context);
             const ended = [...next].filter(([taskId, turn]) => {
@@ -3545,6 +3548,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           });
           if (context.unawaitedToolCallIds.size > 0) {
             yield* Ref.update(detachedUnawaitedTools, (current) => {
+              if (currentRuntimeTerminated()) return current;
               const next = new Map(current);
               for (const toolCallId of context.unawaitedToolCallIds) {
                 if (context.tools.has(toolCallId)) next.set(toolCallId, context);
@@ -3752,14 +3756,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           const active = yield* Ref.get(activeTurn);
           const owners = new Map(yield* Ref.getAndSet(detachedUnawaitedTools, new Map()));
-          // A failing turn projects its own tools, including released ones.
-          if (active !== null && terminalStatus === "interrupted") {
+          // A failing turn projects its own tools. Completion skips released
+          // commands and can suspend before they transfer to the detached maps.
+          if (
+            active !== null &&
+            (terminalStatus === "interrupted" || active.finalizedStatus === "completed")
+          ) {
             for (const toolCallId of active.unawaitedToolCallIds) owners.set(toolCallId, active);
           }
-          for (const [taskId, owner] of yield* Ref.getAndSet(
-            detachedBackgroundCommands,
-            new Map(),
-          )) {
+          const commands = new Map(yield* Ref.getAndSet(detachedBackgroundCommands, new Map()));
+          if (active?.finalizedStatus === "completed") {
+            for (const taskId of active.backgroundCommands.keys()) commands.set(taskId, active);
+          }
+          for (const [taskId, owner] of commands) {
             const toolCallId = owner.toolCallIdsByBackgroundTaskId.get(taskId);
             if (toolCallId !== undefined) owners.set(toolCallId, owner);
           }
@@ -10912,11 +10921,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               });
             }
           }
-          yield* Ref.set(activeTurn, null);
-          yield* reportRuntimeGone;
           if (settledStatus === "completed" && !directStopQuarantine) {
             yield* detachBackgroundCommands(context);
           }
+          yield* Ref.set(activeTurn, null);
+          yield* reportRuntimeGone;
           steerInjections.clear();
           if (
             postSettleContinuationEnabled &&
@@ -11331,7 +11340,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* restartAcpRuntime(threadId).pipe(
             Effect.onError(() => reportStartupPhase(undefined)),
           );
-          yield* Ref.set(runtimeRestartRequired, false);
+          // The new generation can exit while its handlers are being registered.
+          yield* Ref.update(runtimeRestartRequired, currentRuntimeTerminated);
           yield* Ref.set(activeSessionId, null);
           yield* Ref.set(activeSessionSetup, null);
           yield* resetPublishedCatalogKey;
@@ -12052,7 +12062,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             // Either reject the start or install a turn the termination handler can settle.
             yield* runtimeCallbackPermit.withPermit(
               Effect.gen(function* () {
-                if (terminatedGeneration === (yield* Ref.get(runtimeCallbackGeneration)))
+                if (currentRuntimeTerminated())
                   return yield* bindingFailure("The ACP turn lost its captured native producer.");
                 yield* Ref.set(activeTurn, context);
                 yield* Ref.set(stoppedRunQuarantine, false);
@@ -12145,7 +12155,26 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* runtimeCallbackPermit.withPermit(
                   Effect.gen(function* () {
                     const liveWork = agentWork;
-                    yield* Effect.forEach(yield* takeWakeBuffer, handleSessionUpdate, {
+                    const buffered = yield* takeWakeBuffer;
+                    // Dispatch can outlive the agent that offered this wake. A fresh
+                    // agent received no prompt and owes us no idle notification.
+                    if (
+                      !continuationWasRequested &&
+                      liveWork === null &&
+                      buffered.length === 0 &&
+                      agentRequests.size === 0
+                    ) {
+                      return yield* finalizeTurn(
+                        context,
+                        "failed",
+                        makeProviderFailure({
+                          class: "transport_error",
+                          message:
+                            "The ACP agent no longer has work to resume for this continuation.",
+                        }),
+                      );
+                    }
+                    yield* Effect.forEach(buffered, handleSessionUpdate, {
                       discard: true,
                     });
                     agentWork = liveWork;

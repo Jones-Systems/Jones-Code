@@ -5899,6 +5899,39 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
+  it.live("replaces an ACP agent that exits during handler registration", () =>
+    Effect.gen(function* () {
+      const retired = yield* Queue.unbounded<void>();
+      const harness = yield* makePromptInactivityHarness({
+        environment: () => ({}),
+        wrapTermination: (notify) => (error) =>
+          notify(error).pipe(Effect.andThen(Queue.offer(retired, undefined)), Effect.asVoid),
+        wrapRuntime: (runtime, ordinal) =>
+          ordinal !== 2
+            ? runtime
+            : {
+                ...runtime,
+                handleSessionUpdate: (handler) =>
+                  runtime
+                    .handleSessionUpdate(handler)
+                    .pipe(
+                      Effect.andThen(runtime.notify("_test/exit", { code: 19 })),
+                      Effect.orDie,
+                      Effect.andThen(Queue.take(retired)),
+                    ),
+              },
+      });
+      yield* harness.natives[0]!.notify("_test/exit", { code: 18 });
+      yield* Queue.take(retired);
+      const failed = yield* Effect.result(harness.startTurn(1));
+      assert.equal(failed._tag, "Failure");
+      const next = yield* Effect.result(harness.startTurn(2));
+      assert.lengthOf(harness.natives, 3);
+      assert.equal(next._tag, "Success");
+      assert.equal((yield* harness.terminals(1))[0]?.status, "completed");
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.live("rejects a turn if its ACP session terminates during start admission", () =>
     Effect.gen(function* () {
       const retired = yield* Deferred.make<void>();

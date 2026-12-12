@@ -2644,6 +2644,50 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect("fails a released command once when the agent exits during finalization", () =>
+    Effect.gen(function* () {
+      const reached = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const run = yield* openSessionWithRunningCommand(
+        { WaitMsBeforeAsync: 10000 },
+        undefined,
+        undefined,
+        {
+          finalizeGate: { reached, release },
+        },
+      );
+      yield* run.startTurn(1, false);
+      const original = (yield* run.throughPromptSettled).findLast(
+        (event) =>
+          event.type === "turn_item.updated" &&
+          event.turnItem.nativeItemRef?.nativeId === run.command.toolCallId,
+      );
+      if (original?.type !== "turn_item.updated") return assert.fail("missing running command");
+      assert.equal(original.turnItem.status, "running");
+      const taskIds = ["mock-session-1/task-2"];
+      const released = yield* run.session.awaitBackgroundTasks!({
+        providerThread: run.providerThread,
+        taskIds,
+        awaited: false,
+      });
+      assert.deepEqual(released.matched, taskIds);
+      yield* TestClock.adjust("5 seconds");
+      yield* Deferred.await(reached);
+      yield* run.runtimeDies;
+      yield* Deferred.succeed(release, undefined);
+      const events = yield* run.throughTerminal;
+      assert.deepEqual(
+        events.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.id === original.turnItem.id
+            ? [event.turnItem.status]
+            : [],
+        ),
+        ["failed"],
+      );
+      assert.lengthOf(run.offers, 0);
+    }).pipe(Effect.provide(layerSession)),
+  );
+
   // `waiting=false` lets the run end while the command keeps running, as with a daemon.
   it.effect("ends the run when t3_background_wait releases a running command", () =>
     Effect.gen(function* () {
