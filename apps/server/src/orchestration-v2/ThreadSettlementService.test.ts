@@ -8,14 +8,19 @@ import {
   ProjectId,
   EventId,
   NodeId,
+  ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
   MessageId,
   RuntimeRequestId,
   RunAttemptId,
   RunId,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Notification,
   type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
   ThreadId,
+  TurnItemId,
   type OrchestrationProjectShell,
   type OrchestrationV2AppThread,
   type OrchestrationV2Command,
@@ -215,6 +220,24 @@ describe("isAutoSettlementCandidate", () => {
 });
 
 describe("resolveAutoSettlementAt", () => {
+  it("holds a finished PR for a live monitor without changing inactivity settlement", () => {
+    const input = {
+      thread: shell({ pendingBackgroundTasks: [{ taskId: "progress", kind: "monitor" }] }),
+      nowMs: NOW_MS,
+      autoSettleOnMerge: true,
+      autoSettleAfterDays: 7,
+    };
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({
+        ...input,
+        pullRequest: { state: "closed", closedAt: DateTime.formatIso(at(-1)) },
+      }),
+    ).toBeNull();
+    expect(
+      ThreadSettlementService.resolveAutoSettlementAt({ ...input, pullRequest: null }),
+    ).toEqual(input.thread.createdAt);
+  });
+
   it("keeps threads with a PR from inactivity settlement only when asked", () => {
     const input = {
       thread: shell({
@@ -602,6 +625,13 @@ const makeHarness = Effect.fn("makeThreadSettlementHarness")(function* (options:
         ),
     }),
     Layer.mock(ProjectionStore.ProjectionStoreV2)({
+      getThreadRecords: (id) =>
+        Effect.succeed(
+          ProjectionStore.emptyProjection({
+            payload: appThread(id, null),
+            occurredAt: DateTime.makeUnsafe(NOW),
+          }),
+        ),
       getThreadsWithPullRequests: (_threadId, readOptions) =>
         Ref.get(snapshots).pipe(
           Effect.map((snapshot) =>
@@ -1379,6 +1409,787 @@ describe("ThreadSettlementServiceV2 worker", () => {
           expect(yield* Ref.get(fixture.summaryCalls)).toEqual([]);
         }).pipe(Effect.provide(fixture.layer));
       }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect("rechecks each thread's live work after a shared PR lookup", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(NOW));
+      const linkedPullRequest = {
+        projectId: PROJECT_ID,
+        repository: "owner/repository",
+        number: 42,
+        url: "https://example.test/owner/repository/pull/42",
+      };
+      const parent = makeThread("parent", { linkedPullRequest });
+      const monitored = makeThread("monitored", { linkedPullRequest });
+      const watched = makeThread("watched", { linkedPullRequest });
+      const gone = makeThread("no-longer-eligible", { linkedPullRequest });
+      const idle = makeThread("idle", { linkedPullRequest });
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([parent, monitored, watched, gone, idle]),
+        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+        pullRequestSummary: (input): Effect.Effect<PullRequestSummary> =>
+          Ref.set(
+            fixture.snapshots,
+            makeSnapshot([
+              {
+                ...parent,
+                pendingBackgroundTasks: [
+                  { taskId: "delegate", kind: "subagent", childThreadId: ThreadId.make("child") },
+                ],
+              },
+              { ...monitored, pendingBackgroundTasks: [{ taskId: "progress", kind: "monitor" }] },
+              {
+                ...watched,
+                pendingBackgroundTasks: [{ taskId: "checks", kind: "monitor", awaited: true }],
+              },
+              { ...idle, pendingBackgroundTasks: [{ taskId: "dev", kind: "command" }] },
+            ]),
+          ).pipe(
+            Effect.as({ ...makePullRequestSummary({ ...input, state: "merged" }), mergedAt: NOW }),
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        expect(yield* Ref.get(fixture.summaryCalls)).toHaveLength(1);
+        expect((yield* Ref.get(fixture.commands)).map((command) => command.threadId)).toEqual([
+          idle.id,
+        ]);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  );
+
+  const mergedParent = Effect.fn("mergedParent")(function* (wake: "watch" | "delegate" | null) {
+    yield* TestClock.setTime(Date.parse(NOW));
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const earlier = DateTime.makeUnsafe("2026-08-20T00:00:00.000Z");
+    const link = persistedLink("open", earlier);
+    const merged = {
+      ...link,
+      snapshot: { ...link.snapshot!, state: "merged" as const, mergedAt: NOW },
+    };
+    const thread = {
+      ...appThread("result-parent", null),
+      createdAt: earlier,
+      updatedAt: earlier,
+      pullRequests: [merged],
+    };
+    const threadId = thread.id;
+    const runId = RunId.make("parent-run");
+    const taskId = NodeId.make("delegate");
+    const messageId = MessageId.make("result-wake");
+    yield* store.apply({
+      id: EventId.make("created"),
+      type: "thread.created",
+      threadId,
+      occurredAt: earlier,
+      payload: thread,
+    });
+    const run: OrchestrationV2Run = {
+      id: runId,
+      threadId,
+      ordinal: 1,
+      providerInstanceId: thread.providerInstanceId,
+      modelSelection: thread.modelSelection,
+      providerThreadId: null,
+      userMessageId: MessageId.make("parent-message"),
+      rootNodeId: NodeId.make("parent-node"),
+      activeAttemptId: null,
+      status: "completed",
+      requestedAt: earlier,
+      startedAt: earlier,
+      completedAt: earlier,
+      checkpointId: null,
+      contextHandoffId: null,
+      delegatedCompletion:
+        wake === "delegate"
+          ? {
+              disposition: "open",
+              nextGeneration: 2,
+              delivery: { generation: 1, messageId, taskIds: [taskId] },
+            }
+          : undefined,
+    };
+    yield* store.apply({
+      id: EventId.make("completed"),
+      type: "run.updated",
+      threadId,
+      occurredAt: earlier,
+      payload: run,
+    });
+    const wakeAt = DateTime.add(earlier, { hours: 3 });
+    const queueWake = Effect.fn("queueWake")(function* (
+      ordinal = 2,
+      notification?: OrchestrationV2Notification,
+      delegatedCompletion?: OrchestrationV2ConversationMessage["delegatedCompletion"],
+    ) {
+      const wakeId = RunId.make(`wake-${ordinal}`);
+      const userMessageId =
+        ordinal === 2 || delegatedCompletion
+          ? messageId
+          : MessageId.make(`wake-message-${ordinal}`);
+      yield* store.apply({
+        id: EventId.make(`wake-message-${ordinal}`),
+        type: "message.updated",
+        threadId,
+        occurredAt: wakeAt,
+        payload: {
+          id: userMessageId,
+          threadId,
+          runId: wakeId,
+          nodeId: null,
+          role: "user",
+          createdBy: "agent",
+          creationSource: "server",
+          text: "Background update",
+          notification,
+          delegatedCompletion,
+          attachments: [],
+          streaming: false,
+          createdAt: wakeAt,
+          updatedAt: wakeAt,
+        },
+      });
+      const queued: OrchestrationV2Run = {
+        ...run,
+        id: wakeId,
+        ordinal,
+        userMessageId,
+        rootNodeId: null,
+        delegatedCompletion: undefined,
+        status: "queued",
+        requestedAt: wakeAt,
+        startedAt: null,
+        completedAt: null,
+      };
+      yield* store.apply({
+        id: EventId.make(`queued-wake-${ordinal}`),
+        type: "run.updated",
+        threadId,
+        occurredAt: wakeAt,
+        payload: queued,
+      });
+      return queued;
+    });
+    const task = {
+      threadId,
+      runId,
+      origin: "app_owned" as const,
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: thread.providerInstanceId,
+      providerThreadId: null,
+      childThreadId: ThreadId.make("result-child"),
+      prompt: "Check the result",
+      title: null,
+      status: "completed" as const,
+      result: "done",
+      startedAt: earlier,
+      completedAt: earlier,
+      updatedAt: earlier,
+    };
+    const delegate = {
+      ...task,
+      id: taskId,
+      parentNodeId: NodeId.make("parent-node"),
+      createdBy: "agent" as const,
+      nativeTaskRef: null,
+      model: null,
+    };
+    const resultItem = {
+      ...task,
+      type: "subagent" as const,
+      id: TurnItemId.make("result-item"),
+      nodeId: taskId,
+      subagentId: taskId,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+    };
+    const laterAt = DateTime.add(earlier, { hours: 1 });
+    const laterRun = {
+      ...run,
+      id: RunId.make("later"),
+      ordinal: 2,
+      userMessageId: MessageId.make("later-message"),
+      rootNodeId: NodeId.make("later-root"),
+      requestedAt: laterAt,
+      startedAt: laterAt,
+      completedAt: laterAt,
+      delegatedCompletion: undefined,
+    };
+    const rewindLaterRun = Effect.gen(function* () {
+      yield* store.apply({
+        id: EventId.make("later-completed"),
+        type: "run.updated",
+        threadId,
+        occurredAt: laterAt,
+        payload: laterRun,
+      });
+      const rewind = DateTime.add(laterAt, { hours: 1 });
+      yield* store.apply({
+        id: EventId.make("later-rewound"),
+        type: "run.updated",
+        threadId,
+        occurredAt: rewind,
+        payload: { ...laterRun, status: "rolled_back", completedAt: rewind },
+      });
+    });
+    const settlements = Effect.gen(function* () {
+      const fixture = yield* makeHarness({
+        snapshot: makeSnapshot([]),
+        projections: store,
+        settings: { ...DEFAULT_SERVER_SETTINGS, sidebarAutoSettleAfterDays: null },
+      });
+      return yield* Effect.gen(function* () {
+        const service = yield* ThreadSettlementService.ThreadSettlementServiceV2;
+        yield* startHarness(service, fixture.activation, fixture.snapshotReads);
+        return (yield* Ref.get(fixture.commands)).map((command) => command.threadId);
+      }).pipe(Effect.provide(fixture.layer));
+    }).pipe(Effect.scoped);
+    return {
+      store,
+      earlier,
+      merged,
+      thread,
+      threadId,
+      run,
+      messageId,
+      resultItem,
+      delegate,
+      laterRun,
+      rewindLaterRun,
+      queueWake,
+      settlements,
+    };
+  });
+
+  const finishedWatch = (startedAt: string) => ({
+    startedAt,
+    headSha: null,
+    failedChecks: [],
+    passed: true,
+    passedChecks: [],
+    checksPending: false,
+    remarksThrough: startedAt,
+    remarkIds: [],
+    conflicting: false,
+    wakes: 1,
+  });
+
+  it.effect("a queued wake past grace cannot hide a persisted PR watch from settlement", () =>
+    Effect.gen(function* () {
+      const { store, earlier, merged, thread, threadId, queueWake, settlements } =
+        yield* mergedParent("watch");
+      const watch = finishedWatch(merged.linkedAt);
+      yield* store.apply({
+        id: EventId.make("watching"),
+        type: "thread.pull-request-synced",
+        threadId,
+        occurredAt: earlier,
+        payload: { ...thread, pullRequests: [{ ...merged, watch }] },
+      });
+      yield* queueWake();
+      expect(yield* store.getSettlementCandidates(threadId)).toMatchObject([
+        { status: "queued", pendingBackgroundTasks: [], pullRequests: [{ watch }] },
+      ]);
+      expect(yield* settlements).toEqual([]);
+      yield* store.apply({
+        id: EventId.make("watch-ended"),
+        type: "thread.pull-request-synced",
+        threadId,
+        occurredAt: earlier,
+        payload: {
+          ...thread,
+          pullRequests: [
+            { ...merged, endedWatch: watch },
+            { ...merged, number: 43, source: "stack-dismissed", watch },
+          ],
+        },
+      });
+      expect(yield* settlements).toEqual([threadId]);
+    }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect.each(["cancelled", "replaced"] as const)(
+    "a merged PR waits past grace for a held final watch notice until %s",
+    (release) =>
+      Effect.gen(function* () {
+        const { store, earlier, merged, thread, threadId, laterRun, queueWake, settlements } =
+          yield* mergedParent("watch");
+        const mergedAt = DateTime.add(earlier, { hours: 2 });
+        const ended = {
+          ...merged,
+          snapshot: { ...merged.snapshot, mergedAt: DateTime.formatIso(mergedAt) },
+          endedWatch: finishedWatch(merged.linkedAt),
+        };
+        const dismissed = { ...ended, number: 43, source: "stack-dismissed" as const };
+        yield* store.apply({
+          id: EventId.make("watch-ended"),
+          type: "thread.pull-request-synced",
+          threadId,
+          occurredAt: mergedAt,
+          payload: { ...thread, pullRequests: [ended, dismissed] },
+        });
+        const stamp = {
+          host: ended.host,
+          repository: ended.repository,
+          number: ended.number,
+          watchStartedAt: ended.endedWatch.startedAt,
+          headSha: null,
+          watchEnded: true,
+        };
+        const stale = yield* queueWake(3, {
+          source: { kind: "monitor", pullRequest: { ...stamp, watchEnded: false } },
+          outcome: "updated",
+          summary: "Checks passed",
+        });
+        const notice = yield* queueWake(4, {
+          source: {
+            kind: "monitor",
+            ...(release === "cancelled"
+              ? { pullRequest: stamp }
+              : {
+                  pullRequest: { ...stamp, number: dismissed.number },
+                  otherPullRequests: [stamp],
+                }),
+          },
+          outcome: "completed",
+          summary: "Merged, stopped watching",
+        });
+        const other = yield* queueWake(5);
+        const failedAt = DateTime.add(notice.requestedAt, { minutes: 1 });
+        yield* store.apply({
+          id: EventId.make("provider-failed"),
+          type: "run.updated",
+          threadId,
+          occurredAt: failedAt,
+          payload: { ...laterRun, status: "failed", completedAt: failedAt },
+        });
+        for (const queued of [stale, notice, other]) {
+          yield* store.apply({
+            id: EventId.make(`held-${queued.id}`),
+            type: "run.updated",
+            threadId,
+            occurredAt: failedAt,
+            payload: { ...queued, queueHeld: true },
+          });
+        }
+        expect(yield* settlements).toEqual([]);
+        // The latest run can leave the queue while the final notice is still held.
+        yield* store.apply({
+          id: EventId.make("other-cancelled"),
+          type: "run.updated",
+          threadId,
+          occurredAt: failedAt,
+          payload: { ...other, status: "cancelled", completedAt: failedAt },
+        });
+        expect(yield* settlements).toEqual([]);
+        const releasedAt = DateTime.add(failedAt, { hours: 1 });
+        if (release === "cancelled") {
+          yield* store.apply({
+            id: EventId.make("notice-cancelled"),
+            type: "run.updated",
+            threadId,
+            occurredAt: releasedAt,
+            payload: { ...notice, status: "cancelled", completedAt: releasedAt },
+          });
+        } else {
+          const replacement = finishedWatch(DateTime.formatIso(releasedAt));
+          yield* store.apply({
+            id: EventId.make("watch-replaced"),
+            type: "thread.pull-request-synced",
+            threadId,
+            occurredAt: releasedAt,
+            payload: {
+              ...thread,
+              pullRequests: [{ ...ended, endedWatch: replacement }, dismissed],
+            },
+          });
+        }
+        expect(yield* settlements).toEqual([threadId]);
+      }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect.each(["running", "pending", "claimed"] as const)(
+    "a partial rewind keeps earlier delegated work from settling with the PR (%s)",
+    (state) =>
+      Effect.gen(function* () {
+        const { store, earlier, threadId, delegate, resultItem, rewindLaterRun, settlements } =
+          yield* mergedParent(state === "running" ? null : "delegate");
+        const active = { status: "running" as const, completedAt: null, result: null };
+        yield* store.apply({
+          id: EventId.make("original-task"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: earlier,
+          payload: {
+            ...delegate,
+            ...(state === "running"
+              ? active
+              : { completionDelivery: { state, observedByRunId: null } }),
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("original-item"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: earlier,
+          payload: { ...resultItem, ...(state === "running" ? active : {}) },
+        });
+        expect(yield* store.getSettlementCandidates(threadId)).toMatchObject([
+          { status: "completed", pendingBackgroundTasks: [{ kind: "subagent" }] },
+        ]);
+        yield* rewindLaterRun;
+        expect(yield* store.getSettlementCandidates(threadId)).toMatchObject([
+          { status: "rolled_back", pendingBackgroundTasks: [] },
+        ]);
+        expect(yield* settlements).toEqual([]);
+
+        const endedAt = DateTime.add(earlier, { hours: 3 });
+        yield* store.apply({
+          id: EventId.make("original-ended"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: endedAt,
+          payload: {
+            ...delegate,
+            ...(state === "running"
+              ? { ...active, cancelledRunId: RunId.make("cancelled-child") }
+              : { completionDelivery: { state: "delivered", observedByRunId: null } }),
+            updatedAt: endedAt,
+          },
+        });
+        expect(yield* settlements).toEqual([threadId]);
+      }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect("a partial rewind preserves an earlier monitor and drops the rewound one", () =>
+    Effect.gen(function* () {
+      const { store, threadId, run, laterRun, rewindLaterRun, settlements } =
+        yield* mergedParent(null);
+      const monitor = (owner: OrchestrationV2Run) => ({
+        id: TurnItemId.make(`monitor-${owner.id}`),
+        threadId,
+        runId: owner.id,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        type: "command_execution" as const,
+        status: "running" as const,
+        monitor: true,
+        input: "watch progress",
+        title: null,
+        startedAt: owner.startedAt,
+        completedAt: null,
+        updatedAt: owner.requestedAt,
+      });
+      for (const owner of [run, laterRun]) {
+        yield* store.apply({
+          id: EventId.make(`started-${owner.id}`),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: owner.requestedAt,
+          payload: monitor(owner),
+        });
+      }
+      yield* rewindLaterRun;
+      expect(yield* settlements).toEqual([]);
+      const endedAt = DateTime.add(laterRun.requestedAt, { hours: 2 });
+      yield* store.apply({
+        id: EventId.make("monitor-ended"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: endedAt,
+        payload: { ...monitor(run), status: "completed", completedAt: endedAt, updatedAt: endedAt },
+      });
+      expect(yield* settlements).toEqual([threadId]);
+    }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect.each(["running", "pending", "claimed"] as const)(
+    "a merged PR waits for a follow-up after rewind (%s)",
+    (state) =>
+      Effect.gen(function* () {
+        const { store, earlier, threadId, run, delegate, queueWake, settlements } =
+          yield* mergedParent("delegate");
+        const rewind = DateTime.add(earlier, { hours: 1 });
+        const startedAt = state === "running" ? rewind : DateTime.add(rewind, { hours: 1 });
+        // A rewind leaves the old cohort in storage. Its earlier pending sibling is obsolete.
+        yield* store.apply({
+          id: EventId.make("obsolete-task"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: earlier,
+          payload: {
+            ...delegate,
+            id: NodeId.make("before-rewind"),
+            completionDelivery: { state: "pending", observedByRunId: null },
+          },
+        });
+        yield* store.apply({
+          id: EventId.make("rewind"),
+          type: "run.updated",
+          threadId,
+          occurredAt: rewind,
+          payload: { ...run, status: "rolled_back", completedAt: rewind },
+        });
+        const task = {
+          ...delegate,
+          completionWake: "always" as const,
+          startedAt,
+          updatedAt: startedAt,
+        };
+        yield* store.apply({
+          id: EventId.make("follow-up"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: startedAt,
+          payload: {
+            ...task,
+            status: state === "running" ? "running" : "completed",
+            result: state === "running" ? null : "done",
+            completedAt: state === "running" ? null : startedAt,
+            completionDelivery: {
+              state: state === "claimed" ? "claimed" : "pending",
+              observedByRunId: null,
+            },
+          },
+        });
+        if (state === "claimed") yield* queueWake();
+        if (state === "pending") {
+          // A later parent turn does not make the rewound run's items visible again.
+          yield* store.apply({
+            id: EventId.make("later-turn"),
+            type: "run.updated",
+            threadId,
+            occurredAt: startedAt,
+            payload: {
+              ...run,
+              id: RunId.make("later"),
+              ordinal: 2,
+              userMessageId: MessageId.make("later-message"),
+              rootNodeId: NodeId.make("later-root"),
+              requestedAt: startedAt,
+              startedAt,
+              completedAt: startedAt,
+              delegatedCompletion: undefined,
+            },
+          });
+        }
+        expect(yield* settlements).toEqual([]);
+        yield* store.apply({
+          id: EventId.make("follow-up-ended"),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: startedAt,
+          payload: {
+            ...task,
+            status: state === "running" ? "cancelled" : "completed",
+            result: state === "running" ? null : "done",
+            completedAt: startedAt,
+            completionDelivery: {
+              state: state === "running" ? "disposed" : "delivered",
+              observedByRunId: null,
+            },
+          },
+        });
+        expect(yield* settlements).toEqual([threadId]);
+      }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  const queueResultAfterRewind = Effect.fn("queueResultAfterRewind")(function* () {
+    const {
+      store,
+      earlier,
+      threadId,
+      run,
+      laterRun,
+      delegate,
+      resultItem,
+      messageId,
+      queueWake,
+      settlements,
+    } = yield* mergedParent(null);
+    const updateRun = (id: string, occurredAt: DateTime.Utc, payload: OrchestrationV2Run) =>
+      store.apply({ id: EventId.make(id), type: "run.updated", threadId, occurredAt, payload });
+    const updateTask = (id: string, payload: OrchestrationV2Subagent) =>
+      store.apply({
+        id: EventId.make(id),
+        type: "subagent.updated",
+        threadId,
+        occurredAt: payload.updatedAt,
+        payload,
+      });
+    const pending = { state: "pending" as const, observedByRunId: null };
+    yield* updateTask("child-started", {
+      ...delegate,
+      status: "running",
+      completedAt: null,
+      result: null,
+      completionDelivery: pending,
+    });
+    yield* updateTask("obsolete-sibling", {
+      ...delegate,
+      id: NodeId.make("obsolete"),
+      childThreadId: ThreadId.make("obsolete-child"),
+      completionDelivery: pending,
+    });
+    const rewind = DateTime.add(earlier, { minutes: 30 });
+    const owner = { ...run, status: "rolled_back" as const, completedAt: rewind };
+    yield* updateRun("rewound", rewind, owner);
+    yield* updateRun("running", laterRun.requestedAt, {
+      ...laterRun,
+      status: "running",
+      completedAt: null,
+    });
+
+    // The child finishes during the next turn, retaining its pre-rewind start and parent.
+    const finished = DateTime.add(earlier, { hours: 3 });
+    const task = {
+      ...delegate,
+      completedAt: finished,
+      updatedAt: finished,
+      completionDelivery: { state: "claimed" as const, observedByRunId: null },
+    };
+    yield* updateTask("child-finished", task);
+    const delivery = { messageId, generation: 1, taskIds: [task.id] };
+    const cohort = { disposition: "open" as const, nextGeneration: 2, delivery };
+    yield* updateRun("reserved", finished, { ...owner, delegatedCompletion: cohort });
+    yield* store.apply({
+      id: EventId.make("child-result"),
+      type: "turn-item.updated",
+      threadId,
+      occurredAt: finished,
+      payload: { ...resultItem, completedAt: finished, updatedAt: finished },
+    });
+    const queued = yield* queueWake(3, undefined, {
+      parentRunId: owner.id,
+      generation: delivery.generation,
+      taskIds: delivery.taskIds,
+    });
+    const failedAt = DateTime.add(finished, { minutes: 1 });
+    yield* updateRun("failed", failedAt, { ...laterRun, status: "failed", completedAt: failedAt });
+    yield* updateRun("held", failedAt, { ...queued, queueHeld: true });
+    expect(yield* store.getSettlementCandidates(threadId)).toMatchObject([
+      { status: "queued", latestRunId: queued.id, pendingBackgroundTasks: [] },
+    ]);
+    return {
+      store,
+      threadId,
+      task,
+      owner,
+      queued,
+      cohort,
+      failedAt,
+      updateRun,
+      updateTask,
+      settlements,
+    };
+  });
+
+  it.effect.each(["delivered", "disposed", "acknowledged"] as const)(
+    "a merged PR waits past grace for a pre-rewind child's queued result until %s",
+    (state) =>
+      Effect.gen(function* () {
+        const { threadId, task, failedAt, updateTask, settlements } =
+          yield* queueResultAfterRewind();
+        expect(yield* settlements).toEqual([]);
+        // Even a matching queue entry no longer owns a result once the task is accounted for.
+        yield* updateTask(state, {
+          ...task,
+          updatedAt: DateTime.add(failedAt, { hours: 1 }),
+          completionDelivery: { state, observedByRunId: null },
+        });
+        expect(yield* settlements).toEqual([threadId]);
+      }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect("a stale queued wake cannot revive a rewound child's claim", () =>
+    Effect.gen(function* () {
+      const { store, threadId, owner, queued, cohort, failedAt, updateRun, settlements } =
+        yield* queueResultAfterRewind();
+      const { delivery } = cohort;
+      for (const [reason, stale] of [
+        ["disposed", { ...cohort, disposition: "disposed" }],
+        ["generation", { ...cohort, delivery: { ...delivery, generation: 2 } }],
+        ["message", { ...cohort, delivery: { ...delivery, messageId: MessageId.make("other") } }],
+        ["task", { ...cohort, delivery: { ...delivery, taskIds: [NodeId.make("obsolete")] } }],
+      ] as const) {
+        yield* updateRun(reason, failedAt, { ...owner, delegatedCompletion: stale });
+        expect(yield* settlements, reason).toEqual([threadId]);
+      }
+      yield* updateRun("restored", failedAt, { ...owner, delegatedCompletion: cohort });
+      const message = (yield* store.getMessagesById(threadId, [queued.userMessageId])).get(
+        queued.userMessageId,
+      )!;
+      const wake = message.delegatedCompletion!;
+      for (const [reason, stale] of [
+        ["wrong-run", { ...message, runId: owner.id }],
+        ["wrong-parent", { ...message, delegatedCompletion: { ...wake, parentRunId: queued.id } }],
+        [
+          "wrong-task",
+          { ...message, delegatedCompletion: { ...wake, taskIds: [NodeId.make("obsolete")] } },
+        ],
+      ] as const) {
+        yield* store.apply({
+          id: EventId.make(reason),
+          type: "message.updated",
+          threadId,
+          occurredAt: failedAt,
+          payload: stale,
+        });
+        expect(yield* settlements, reason).toEqual([threadId]);
+      }
+      yield* store.apply({
+        id: EventId.make("restored-message"),
+        type: "message.updated",
+        threadId,
+        occurredAt: failedAt,
+        payload: message,
+      });
+      expect(yield* settlements).toEqual([]);
+      yield* updateRun("cancelled", failedAt, {
+        ...queued,
+        status: "cancelled",
+        completedAt: failedAt,
+      });
+      expect(yield* settlements).toEqual([threadId]);
+    }).pipe(Effect.provide(projectionStoreSql)),
+  );
+
+  it.effect("a merged PR waits for a delegated result even when its wake is queued", () =>
+    Effect.gen(function* () {
+      const { store, earlier, threadId, resultItem, delegate, queueWake, settlements } =
+        yield* mergedParent("delegate");
+      yield* store.apply({
+        id: EventId.make("result-item"),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: earlier,
+        payload: resultItem,
+      });
+      for (const state of ["pending", "claimed", "delivered"] as const) {
+        yield* store.apply({
+          id: EventId.make(`result-${state}`),
+          type: "subagent.updated",
+          threadId,
+          occurredAt: earlier,
+          payload: {
+            ...delegate,
+            completionDelivery: { state, observedByRunId: null },
+          },
+        });
+        if (state === "claimed") yield* queueWake();
+        // Keep the queue in place as a control. Once the result is accounted for, the
+        // existing queued-turn grace period, which has expired here, still applies.
+        expect(yield* settlements, state).toEqual(state === "delivered" ? [threadId] : []);
+      }
+    }).pipe(Effect.provide(projectionStoreSql)),
   );
 
   it.effect("reevaluates immediately after a pull request merge", () =>

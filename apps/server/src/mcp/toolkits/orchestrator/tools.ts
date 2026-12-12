@@ -1,4 +1,5 @@
 import { DocumentSectionsTool } from "../../../jones/documentSections/tool.ts";
+import { LinkedSendReceiptTool } from "../../../jones/peerTransport/SendOriginTool.ts";
 import { GoalContinuityTool } from "../../../jones/goals/continuity/tool.ts";
 import { ThreadGoalTool } from "../../../jones/goals/tool.ts";
 import { TaskContinueTool } from "../../../jones/taskContinuation/tool.ts";
@@ -62,7 +63,7 @@ import {
   OrchestratorMcpThreadSettleInput,
   OrchestratorMcpThreadSettleResult,
   OrchestratorMcpThreadSendReceiptLookupInput,
-  OrchestratorMcpThreadSendReceiptLookupResult,
+  PeerSendReceiptResult,
   OrchestratorMcpThreadWaitInput,
   OrchestratorMcpThreadWaitResult,
   ThreadMetadataMcpUpdateInput,
@@ -331,9 +332,9 @@ const ThreadUpdateTool = Tool.make("t3_thread_update", {
 
 export const ThreadSendReceiptLookupTool = Tool.make("t3_thread_send_receipt_lookup", {
   description:
-    "Read the original authenticated SEND receipt by exact thread, command key and digest. Missing or pruned evidence is unknown. Never retries SEND.",
+    "Peer only. Read by exact thread, forwarded key and digest. Agents use t3_thread_send_receipt with the original clientRequestId.",
   parameters: OrchestratorMcpThreadSendReceiptLookupInput,
-  success: OrchestratorMcpThreadSendReceiptLookupResult,
+  success: PeerSendReceiptResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",
   dependencies,
@@ -497,6 +498,7 @@ export const OrchestratorToolkit = Toolkit.make(
   ThreadReadTool,
   ThreadUpdateTool,
   ThreadSendTool,
+  LinkedSendReceiptTool,
   ThreadSendReceiptLookupTool,
   ThreadWaitTool,
   ThreadInterruptTool,

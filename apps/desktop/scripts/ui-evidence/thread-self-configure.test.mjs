@@ -12,6 +12,7 @@ import {
   assertContinuity,
   assertFreshAdmission,
   respondToSteer,
+  syntheticThreadLoads,
   selectionA,
   selectionB,
 } from "./thread-self-configure-support.mjs";
@@ -122,6 +123,44 @@ NodeTest.test("the synthetic peer records one steer on A with the app's message 
   ]);
   NodeAssert.deepEqual(turn.items, [item]);
 });
+
+NodeTest.test(
+  "synthetic retirement lists only this peer's writers and closes the idle target once",
+  () => {
+    const frames = [];
+    let active = "native-a";
+    const loads = syntheticThreadLoads(
+      (frame) => frames.push(frame),
+      () => active,
+    );
+    loads.load("native-a");
+    NodeAssert.deepEqual(loads.status("native-a"), { type: "active", activeFlags: [] });
+    NodeAssert.throws(() => loads.unsubscribe(1, "native-a"), /active synthetic unsubscribe/);
+    NodeAssert.deepEqual(frames, []);
+
+    active = undefined;
+    loads.list(2);
+    NodeAssert.deepEqual(loads.status("native-a"), { type: "idle" });
+    loads.listTerminals(3, "native-a");
+    loads.load("sibling");
+    loads.list(4);
+    loads.unsubscribe(5, "unknown");
+    loads.unsubscribe(6, "native-a");
+    loads.unsubscribe(7, "native-a");
+    NodeAssert.deepEqual(loads.status("native-a"), { type: "notLoaded" });
+    loads.list(8);
+    NodeAssert.deepEqual(frames, [
+      { id: 2, result: { data: ["native-a"], nextCursor: null } },
+      { id: 3, result: { data: [], nextCursor: null } },
+      { id: 4, result: { data: ["native-a", "sibling"], nextCursor: null } },
+      { id: 5, result: { status: "notLoaded" } },
+      { id: 6, result: { status: "unsubscribed" } },
+      { method: "thread/closed", params: { threadId: "native-a" } },
+      { id: 7, result: { status: "notLoaded" } },
+      { id: 8, result: { data: ["sibling"], nextCursor: null } },
+    ]);
+  },
+);
 
 function continuity() {
   const executionPrecondition = {
