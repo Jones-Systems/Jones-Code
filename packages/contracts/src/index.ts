@@ -3,6 +3,7 @@ export * from "./jones/taskContinuation.ts";
 export * from "./jones/delegatedTaskNativeSession.ts";
 export * from "./jones/delegatedTaskLiveness.ts";
 export * from "./jones/taskRoster.ts";
+export * from "./jones/linkedSendReceipt.ts";
 export * from "./jones/slotPool.ts";
 export * from "./assistantCitations.ts";
 export * from "./composerContext.ts";

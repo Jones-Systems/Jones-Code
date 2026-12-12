@@ -908,6 +908,62 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
+it.effect("looks up an ordinary linked SEND by the original caller key without sending again", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const seen = yield* Ref.make<Seen>(nothingSeen);
+      const session = yield* Ref.make("");
+      const receiver = yield* serveBox(seen, session);
+      const sender = yield* makeLaptop;
+      yield* linkTo(sender.links, receiver, "auto");
+      yield* Ref.set(session, (yield* receiver.linkedSessions)[0]!.sessionId);
+      const caller = "thread:laptop-full";
+      const request = {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        clientRequestId: "lost-response",
+      };
+      const lookup = (who: string, input = request) =>
+        sender.call(who, "t3_thread_send_receipt", input);
+      const original = yield* sender.call(caller, "t3_thread_send", {
+        ...request,
+        message: "Synthetic message",
+      });
+      expect(original.isError).toBe(false);
+      const before = yield* Ref.get(seen);
+      expect(before.sends).toHaveLength(1);
+      const recovered = yield* lookup(caller);
+      const result = original.structuredContent;
+      if (!result || typeof result !== "object" || !("messageId" in result))
+        return yield* Effect.die("Expected a send receipt");
+      expect(recovered.structuredContent).toEqual({
+        outcome: "accepted",
+        sent: {
+          messageId: result.messageId,
+          runId: boxRun,
+          status: "running",
+          delivery: "started",
+        },
+      });
+      const unknown = { outcome: "unknown", sent: null };
+      expect((yield* lookup("thread:laptop-other")).structuredContent).toEqual(unknown);
+      expect(
+        (yield* lookup(caller, { ...request, threadId: usersThread })).structuredContent,
+      ).toEqual(unknown);
+      expect(
+        (yield* lookup(caller, { ...request, clientRequestId: "absent" })).structuredContent,
+      ).toEqual(unknown);
+      expect(yield* Ref.get(seen)).toEqual(before);
+      const conflict = yield* sender.call(caller, "t3_thread_send", {
+        ...request,
+        message: "Different message",
+      });
+      expect(failureOf(conflict)?.code).toBe("request_conflict");
+      expect((yield* Ref.get(seen)).sends).toHaveLength(1);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
 it.effect("launches in a linked environment with the caller's modes, retry-safe", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1285,7 +1341,13 @@ it.effect(
       Effect.provide(
         PeerForwarding.layer.pipe(
           Layer.provide(NodeCrypto.layer),
-          Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ enabled: Effect.succeed(true) })),
+          Layer.provide(Sqlite.layerMemory),
+          Layer.provide(
+            Layer.mock(PeerLinks.PeerLinks)({
+              enabled: Effect.succeed(true),
+              currentGeneration: () => Effect.succeedSome("original-link"),
+            }),
+          ),
           Layer.provide(
             Layer.mock(ProjectService.ProjectService)({
               getById: (id) => Effect.succeedSome({ id, title: "Source project" } as never),
@@ -1294,6 +1356,7 @@ it.effect(
           Layer.provide(
             Layer.mock(ThreadManagement.ThreadManagementService)({
               getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+              getThreadRecords: (id) => Effect.succeed(idleThreadProjection(liveThreadShell(id))),
             }),
           ),
           Layer.provide(

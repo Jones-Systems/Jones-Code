@@ -2,6 +2,8 @@ import { DISPATCHER_SLOT_VERSION, INSTALL_STATUS_TOOL } from "@t3tools/contracts
 import * as JonesForwarding from "../jones/peerTransport/Forwarding.ts";
 import {
   type EnvironmentId,
+  type LinkedSendReceiptInput,
+  type LinkedSendReceiptResult,
   OrchestratorMcpFailure,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -60,6 +62,10 @@ export class PeerForwarding extends Context.Service<
         readonly handoffFingerprintInput?: string;
       },
     ) => Effect.Effect<Tool.Success<T>, OrchestratorMcpFailure>;
+    readonly lookupSendReceipt: (
+      scope: Scope,
+      input: LinkedSendReceiptInput,
+    ) => Effect.Effect<LinkedSendReceiptResult, OrchestratorMcpFailure>;
     /** `t3_thread_read` there. */
     readonly readThread: (
       scope: Scope,
@@ -132,7 +138,7 @@ const make = Effect.gen(function* () {
       Effect.provideService(ThreadManagement.ThreadManagementService, threads),
     );
 
-  const forward = yield* JonesForwarding.make;
+  const { forward, lookupSendReceipt } = yield* JonesForwarding.make;
 
   const readThread: PeerForwarding["Service"]["readThread"] = (
     scope,
@@ -350,6 +356,7 @@ const make = Effect.gen(function* () {
 
   return PeerForwarding.of({
     call,
+    lookupSendReceipt,
     readThread,
     interruptThread,
     waitForThread,

@@ -120,6 +120,7 @@ import JonesMigration0188 from "./Migrations/188_JonesAccountRoutingProvenance.t
 import JonesMigration0189 from "./Migrations/189_JonesDispatcherFailover.ts";
 import JonesMigration0190 from "./Migrations/190_JonesUsageLimitRecovery.ts";
 import JonesMigration0191 from "./Migrations/191_JonesHistoryMirrorControlPlane.ts";
+import JonesMigration0193 from "./Migrations/193_JonesLinkedSendOrigins.ts";
 
 export const jonesMigrationEntries = [
   [1, "WorktreeOwnershipLeases", JonesMigration0001],
@@ -214,6 +215,7 @@ export const jonesMigrationEntries = [
   [189, "DispatcherFailover", JonesMigration0189],
   [190, "UsageLimitRecovery", JonesMigration0190],
   [191, "HistoryMirrorControlPlane", JonesMigration0191],
+  [193, "LinkedSendOrigins", JonesMigration0193],
 ] as const;
 
 export const runMigrations = Effect.fn("JonesMigrations.runMigrations")(function* () {

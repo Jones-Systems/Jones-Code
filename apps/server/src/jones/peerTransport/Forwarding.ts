@@ -23,6 +23,7 @@ import {
   ThreadRequestObservation,
   ThreadId,
   LinkedThreadOriginLink,
+  type LinkedSendReceiptInput,
 } from "@t3tools/contracts";
 import * as LinkedThreads from "../linkedThreads/LinkedThreads.ts";
 import { actorFromCaller } from "../linkedThreads/authorization.ts";
@@ -40,6 +41,7 @@ import * as PeerLinks from "../../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../../peer/PeerMcpClient.ts";
 import type { LinkedMessageOrigin } from "./LinkedMessageOrigin.ts";
 import * as RequestContextSender from "./RequestContextSender.ts";
+import * as SendOrigin from "./SendOrigin.ts";
 import * as ProjectService from "../../project/ProjectService.ts";
 import * as OriginDelivery from "../remoteAdmissionOrigin/OriginDelivery.ts";
 import { REMOTE_ADMISSION_OBSERVATION_VERSION } from "@t3tools/contracts/jones/remoteAdmissionReview";
@@ -71,6 +73,9 @@ export const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const dependencySql = yield* Effect.serviceOption(SqlClient.SqlClient);
+  const sendOrigins = Option.isSome(dependencySql)
+    ? yield* SendOrigin.make.pipe(Effect.provideService(SqlClient.SqlClient, dependencySql.value))
+    : undefined;
   const dependencyChanges = yield* Effect.serviceOption(DependencyChanges.DependencyChanges);
   const dependencies = Option.isSome(dependencySql)
     ? makeDependencyStore(dependencySql.value, makeJonesTablePresence(dependencySql.value))
@@ -107,6 +112,28 @@ export const make = Effect.gen(function* () {
       Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
       Effect.provideService(ThreadManagement.ThreadManagementService, threads),
     );
+
+  const lookupSendReceipt = Effect.fn("PeerForwarding.lookupSendReceipt")(function* (
+    scope: Scope,
+    input: LinkedSendReceiptInput,
+  ) {
+    const caller = yield* forwardingCaller(scope);
+    if (
+      scope.client?.linked === true ||
+      (scope.thread === undefined) === (scope.client === undefined) ||
+      scope.requestNamespace.length === 0 ||
+      scope.linkedEnvironments === false ||
+      !(yield* links.enabled)
+    )
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message:
+          "This caller cannot read linked send receipts. The original outcome is unknown. Do not resend.",
+      });
+    if (sendOrigins === undefined || input.environmentId === scope.environmentId)
+      return { outcome: "unknown", sent: null } as const;
+    return yield* sendOrigins.lookup(caller, input);
+  });
 
   /** Tool and contract schemas are plain data: they encode and decode without services. */
   const forward = Effect.fn("PeerForwarding.forward")(function* <A>(
@@ -343,6 +370,25 @@ export const make = Effect.gen(function* () {
       yield* delivery.assertUnfenced(caller, callerKey);
     let origin: LinkedMessageOrigin | undefined;
     let tracked: Dependency | undefined;
+    let sendGeneration = expectedGeneration;
+    if (toolName === "t3_thread_send" && callerKey !== undefined) {
+      const current = yield* links
+        .currentGeneration(environmentId)
+        .pipe(Effect.mapError(unavailable));
+      if (
+        Option.isNone(current) ||
+        (sendGeneration !== undefined && current.value !== sendGeneration)
+      )
+        return yield* unavailable();
+      sendGeneration = current.value;
+    }
+    const prepareOrigin = Effect.gen(function* () {
+      if (toolName !== "t3_thread_send" || callerKey === undefined || sendGeneration === undefined)
+        return undefined;
+      if (sendOrigins === undefined) return yield* unavailable();
+      return yield* sendOrigins.prepare(caller, callerKey, environmentId, sendGeneration, args);
+    });
+    let ordinary: Effect.Success<typeof prepareOrigin>;
     const transfersAttachments =
       toolName === "t3_thread_send" && args.forwardedAttachments !== undefined;
     if (transfersAttachments) {
@@ -351,11 +397,12 @@ export const make = Effect.gen(function* () {
           code: "capability_denied",
           message: "Attachment forwarding is unavailable on this environment.",
         });
-      yield* attachmentSend.checkCapability(environmentId, limits, expectedGeneration);
+      yield* attachmentSend.checkCapability(environmentId, limits, sendGeneration);
     }
     if (toolName === "t3_thread_send") {
       const observed = yield* peers.call({
         environmentId,
+        ...(sendGeneration === undefined ? {} : { expectedGeneration: sendGeneration }),
         tool: "t3_thread_read",
         arguments: { threadId: args.threadId, limit: 1, maxCharsPerItem: 1 },
         limits,
@@ -400,6 +447,7 @@ export const make = Effect.gen(function* () {
           });
         const capabilities = yield* peers.call({
           environmentId,
+          ...(sendGeneration === undefined ? {} : { expectedGeneration: sendGeneration }),
           tool: "orchestrator_capabilities",
           arguments: {},
           limits,
@@ -463,45 +511,53 @@ export const make = Effect.gen(function* () {
               Effect.andThen(publishDependencyChanges(caller.caller!.id)),
             ),
         );
-        tracked = yield* dependencySql.value
+        const prepareDependency = dependencies.prepare({
+          dependencyId,
+          operationId: dependencyId,
+          waiterThreadId: caller.caller.id,
+          waiterRunId:
+            records.runs
+              .filter(ThreadManagement.isActiveRun)
+              .toSorted((a, b) => b.ordinal - a.ordinal)[0]?.id ?? null,
+          targetEnvironmentId: environmentId,
+          targetThreadId: ThreadId.make(String(args.threadId)),
+          targetLabel: observed.thread.title,
+          scope: {
+            environmentId: scope.environmentId,
+            requestNamespace: scope.requestNamespace,
+            thread: scope.thread,
+          },
+          forwardedRequestKey: String(args.clientRequestId),
+          waiterGeneration,
+          requestDigest: Hex.encode(
+            yield* digest
+              .digest(Digest.sha256, new TextEncoder().encode(encodeDependencyRequest(args)))
+              .pipe(Effect.orDie),
+          ),
+        });
+        // The finalized wire request includes the operation ID. Commit its binding
+        // with the wait so a conflicting key cannot strand a dependency.
+        [tracked, ordinary] = yield* dependencySql.value
           .withTransaction(
-            dependencies.prepare({
-              dependencyId,
-              operationId: dependencyId,
-              waiterThreadId: caller.caller.id,
-              waiterRunId:
-                records.runs
-                  .filter(ThreadManagement.isActiveRun)
-                  .toSorted((a, b) => b.ordinal - a.ordinal)[0]?.id ?? null,
-              targetEnvironmentId: environmentId,
-              targetThreadId: ThreadId.make(String(args.threadId)),
-              targetLabel: observed.thread.title,
-              scope: {
-                environmentId: scope.environmentId,
-                requestNamespace: scope.requestNamespace,
-                thread: scope.thread,
-              },
-              forwardedRequestKey: String(args.clientRequestId),
-              waiterGeneration,
-              requestDigest: Hex.encode(
-                yield* digest
-                  .digest(Digest.sha256, new TextEncoder().encode(encodeDependencyRequest(args)))
-                  .pipe(Effect.orDie),
-              ),
+            Effect.gen(function* () {
+              const dependency = yield* prepareDependency;
+              if (dependency.state === "released") {
+                return yield* new OrchestratorMcpFailure({
+                  code: "request_conflict",
+                  message: "This result dependency was released; it cannot be sent again.",
+                });
+              }
+              delete args.awaitResult;
+              args.resultRequest = {
+                schemaVersion: "t3.thread-result-request/v1",
+                operationId: dependency.operationId,
+              };
+              const binding = yield* prepareOrigin;
+              if (binding !== undefined && !binding.existing) yield* binding.bind;
+              return [dependency, binding] as const;
             }),
           )
           .pipe(Effect.mapError((error) => (isMcpFailure(error) ? error : unavailable())));
-        if (tracked.state === "released") {
-          return yield* new OrchestratorMcpFailure({
-            code: "request_conflict",
-            message: "This result dependency was released; it cannot be sent again.",
-          });
-        }
-        delete args.awaitResult;
-        args.resultRequest = {
-          schemaVersion: "t3.thread-result-request/v1",
-          operationId: tracked.operationId,
-        };
       }
       origin = {
         schemaVersion: "t3.linked-message-origin/v1",
@@ -550,8 +606,10 @@ export const make = Effect.gen(function* () {
     }).pipe(Effect.provideService(ProjectService.ProjectService, projects));
     let followUpIntent: FollowUpIntent | undefined;
     let replayedSend: OrchestratorMcpThreadSendResult | undefined;
+    if (tracked === undefined) ordinary = yield* prepareOrigin;
     if (
       toolName === "t3_thread_send" &&
+      !ordinary?.existing &&
       scope.thread !== undefined &&
       origin?.thread !== undefined &&
       followUpTarget !== undefined
@@ -582,7 +640,7 @@ export const make = Effect.gen(function* () {
           ...(scope.registryIssued && callerKey !== undefined
             ? {
                 directSend: {
-                  requestDigest: yield* sendDigest(args),
+                  requestDigest: ordinary?.requestDigest ?? (yield* sendDigest(args)),
                   legacyFollowUpKey: forwardedRequestId(scope.requestNamespace, callerKey),
                 },
               }
@@ -605,7 +663,15 @@ export const make = Effect.gen(function* () {
         else followUpIntent = prepared;
       }
     }
-    const generation = launchGeneration ?? expectedGeneration;
+    if (
+      tracked === undefined &&
+      ordinary !== undefined &&
+      !ordinary.existing &&
+      followUpIntent === undefined &&
+      replayedSend === undefined
+    )
+      yield* ordinary.bind;
+    const generation = launchGeneration ?? sendGeneration;
     const sendToPeer = (
       sendArgs: Record<string, unknown>,
       sendLimits: typeof limits,
@@ -819,5 +885,5 @@ export const make = Effect.gen(function* () {
     return finalResult;
   }, Effect.scoped);
 
-  return forward;
+  return { forward, lookupSendReceipt };
 });
