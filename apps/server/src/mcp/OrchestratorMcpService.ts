@@ -2818,7 +2818,7 @@ const make = Effect.gen(function* () {
       ...(observation === undefined ? {} : { remoteObservation: observation }),
       providerInstanceId: task.providerInstanceId,
       model: task.model,
-      options: [],
+      options: task.modelSelection?.options ?? [],
       executedModel: task.executedModel ?? null,
       // While admission there is pending, its progress says why.
       summary: task.result ?? (task.status === "waiting" ? (task.progress ?? null) : null),

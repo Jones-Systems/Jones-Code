@@ -1918,14 +1918,16 @@ it.effect.each([
           target: { environmentId: box.environmentId },
         });
         expect(result.isError, JSON.stringify(result.content)).toBe(false);
+        const expectedOptions = keepsMode ? [effort, mode] : [effort];
         expect((yield* Ref.get(thread.launchedWith))?.modelSelection.options).toEqual(
-          keepsMode ? [effort, mode] : [effort],
+          expectedOptions,
         );
+        expect(result.structuredContent).toMatchObject({ options: expectedOptions });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a task naming another driver there never runs its model on the parent's instance", () =>
+it.effect("a task naming another driver launches and reports its remote instance and options", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const thread = yield* makeBoxThread;
@@ -1944,12 +1946,20 @@ it.effect("a task naming another driver there never runs its model on the parent
           environmentId: box.environmentId,
           driverKind: "claudeAgent",
           model: "claude-sonnet-4-6",
+          options: { effort: "high" },
         },
       });
       expect(result.isError).toBe(false);
-      expect((yield* Ref.get(thread.launchedWith))?.modelSelection.instanceId).toBe(
-        boxClaude.instanceId,
-      );
+      const options = [{ id: "effort", value: "high" }];
+      expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+        instanceId: boxClaude.instanceId,
+        model: "claude-sonnet-4-6",
+        options,
+      });
+      const delegated = yield* decodeOrchestratorMcpDelegateTaskResult(result.structuredContent);
+      expect(delegated).toMatchObject({ providerInstanceId: boxClaude.instanceId, options });
+      const status = yield* a.call("task_status", { taskId: delegated.taskId });
+      expect(status.structuredContent).toMatchObject({ taskId: delegated.taskId, options });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
