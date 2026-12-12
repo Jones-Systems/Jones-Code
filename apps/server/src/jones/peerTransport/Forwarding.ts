@@ -390,7 +390,11 @@ export const make = Effect.gen(function* () {
       if (sendOrigins === undefined) return yield* unavailable();
       return yield* sendOrigins.prepare(caller, callerKey, environmentId, sendGeneration, args);
     });
-    let ordinary: Effect.Success<typeof prepareOrigin>;
+    let commitWait:
+      | ((
+          binding: Effect.Success<typeof prepareOrigin>,
+        ) => Effect.Effect<Dependency, OrchestratorMcpFailure>)
+      | undefined;
     const transfersAttachments =
       toolName === "t3_thread_send" && args.forwardedAttachments !== undefined;
     if (transfersAttachments) {
@@ -537,29 +541,34 @@ export const make = Effect.gen(function* () {
               .pipe(Effect.orDie),
           ),
         });
-        // The finalized wire request includes the operation ID. Commit its binding
-        // with the wait so a conflicting key cannot strand a dependency.
-        [tracked, ordinary] = yield* dependencySql.value
-          .withTransaction(
-            Effect.gen(function* () {
-              const dependency = yield* prepareDependency;
-              if (dependency.state === "released") {
-                return yield* new OrchestratorMcpFailure({
-                  code: "request_conflict",
-                  message: "This result dependency was released; it cannot be sent again.",
-                });
-              }
-              delete args.awaitResult;
-              args.resultRequest = {
-                schemaVersion: "t3.thread-result-request/v1",
-                operationId: dependency.operationId,
-              };
-              const binding = yield* prepareOrigin;
-              if (binding !== undefined && !binding.existing) yield* binding.bind;
-              return [dependency, binding] as const;
-            }),
-          )
-          .pipe(Effect.mapError((error) => (isMcpFailure(error) ? error : unavailable())));
+        // Finalize the wire request for ownership checks without committing a
+        // wait. A delegated follow-up may already own this key on another target.
+        delete args.awaitResult;
+        args.resultRequest = {
+          schemaVersion: "t3.thread-result-request/v1",
+          operationId: dependencyId,
+        };
+        commitWait = (binding) =>
+          dependencySql.value
+            .withTransaction(
+              Effect.gen(function* () {
+                const dependency = yield* prepareDependency;
+                if (dependency.operationId !== dependencyId)
+                  return yield* new OrchestratorMcpFailure({
+                    code: "request_conflict",
+                    message: "This result dependency is bound to a different operation.",
+                  });
+                if (dependency.state === "released") {
+                  return yield* new OrchestratorMcpFailure({
+                    code: "request_conflict",
+                    message: "This result dependency was released; it cannot be sent again.",
+                  });
+                }
+                if (binding !== undefined && !binding.existing) yield* binding.bind;
+                return dependency;
+              }),
+            )
+            .pipe(Effect.mapError((error) => (isMcpFailure(error) ? error : unavailable())));
       }
       origin = {
         schemaVersion: "t3.linked-message-origin/v1",
@@ -608,7 +617,7 @@ export const make = Effect.gen(function* () {
     }).pipe(Effect.provideService(ProjectService.ProjectService, projects));
     let followUpIntent: FollowUpIntent | undefined;
     let replayedSend: OrchestratorMcpThreadSendResult | undefined;
-    if (tracked === undefined) ordinary = yield* prepareOrigin;
+    const ordinary = yield* prepareOrigin;
     if (
       toolName === "t3_thread_send" &&
       !ordinary?.existing &&
@@ -665,14 +674,10 @@ export const make = Effect.gen(function* () {
         else followUpIntent = prepared;
       }
     }
-    if (
-      tracked === undefined &&
-      ordinary !== undefined &&
-      !ordinary.existing &&
-      followUpIntent === undefined &&
-      replayedSend === undefined
-    )
-      yield* ordinary.bind;
+    if (followUpIntent === undefined && replayedSend === undefined) {
+      if (commitWait !== undefined) tracked = yield* commitWait(ordinary);
+      else if (ordinary !== undefined && !ordinary.existing) yield* ordinary.bind;
+    }
     const generation = launchGeneration ?? sendGeneration;
     const sendToPeer = (
       sendArgs: Record<string, unknown>,
