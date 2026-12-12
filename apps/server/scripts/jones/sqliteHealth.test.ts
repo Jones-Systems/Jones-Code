@@ -94,12 +94,16 @@ async function withFixture(
     });
     database = new NodeSqlite.DatabaseSync(permit.canonicalPath);
     database.exec("PRAGMA journal_mode = DELETE");
+    // Commit the common seed once. Case-specific changes still run after the
+    // baseline rows are durable, including cases that introduce sidecars.
+    database.exec("BEGIN");
     for (const [, table] of countTables) {
       database.exec(`CREATE TABLE "${table}" (id INTEGER PRIMARY KEY, payload TEXT NOT NULL)`);
       database
         .prepare(`INSERT INTO "${table}" (id, payload) VALUES (?, ?)`)
         .run(1, payloadSentinel);
     }
+    database.exec("COMMIT");
     configure?.(database, permit.canonicalPath);
     const dbstat = !!database
       .prepare("SELECT 1 FROM pragma_module_list WHERE name = 'dbstat'")
@@ -372,7 +376,7 @@ const readyCode =
 // Cancellation may follow the ready marker immediately; arm resistance before publishing it.
 const blockedCode = `process.on('SIGTERM',()=>{});${readyCode}Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0);`;
 
-describe("jones-sqlite-health — closed fixture integration", () => {
+describe.concurrent("jones-sqlite-health — closed fixture integration", () => {
   it("refuses the old HOME/.t3/worktrees scratch shape before inspecting its absent parent", () => {
     const syntheticHome = NodePath.join(
       NodeOS.tmpdir(),
@@ -696,7 +700,7 @@ describe("jones-sqlite-health — closed fixture integration", () => {
   });
 });
 
-describe("jones-sqlite-health — d-readonly", () => {
+describe.concurrent("jones-sqlite-health — d-readonly", () => {
   it("attributes V2 counts to shared events and command receipts despite conflicting obsolete tables", async () => {
     await withFixture(
       async (fixture) => {
@@ -1016,7 +1020,7 @@ describe("jones-sqlite-health — d-readonly", () => {
   });
 });
 
-describe("jones-sqlite-health — d-deadline", () => {
+describe.concurrent("jones-sqlite-health — d-deadline", () => {
   it("ends a stdin stream that never reaches EOF within the total deadline", async () => {
     await withFixture(async (fixture) => {
       const result = await cli(

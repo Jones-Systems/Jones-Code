@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-mock-soup-in-tests -- legacy Jones test written with service mocks before this rule */
 // oxlint-disable effecttsgo/node-builtin-import -- Test fixture manages temporary Git repositories and worktrees.
+import * as NodeAsyncHooks from "node:async_hooks";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -13,7 +14,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
-import { afterEach, describe, expect, vi } from "vite-plus/test";
+import { aroundAll, aroundEach, describe, expect, vi } from "vite-plus/test";
 
 import * as ServerConfig from "../../config.ts";
 import * as Sqlite from "../../persistence/Sqlite.ts";
@@ -23,14 +24,17 @@ import { makeWorktreePublishStore } from "./WorktreePublishStore.ts";
 
 // Fault seam: the common-directory digest that keys takeover fences reports "unknown" (null)
 // when Git cannot resolve it, as it does under a timeout. Everything else is the real module.
-const gitFaults = vi.hoisted(() => ({ commonDirDigestUnavailable: false }));
+const testFixture = new NodeAsyncHooks.AsyncLocalStorage<{
+  commonDirDigestUnavailable: boolean;
+  cleanups: Array<() => void>;
+}>();
 
 vi.mock("./publishGit.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./publishGit.ts")>();
   return {
     ...actual,
     computeCommonDirDigest: (root: string) =>
-      gitFaults.commonDirDigestUnavailable
+      testFixture.getStore()?.commonDirDigestUnavailable
         ? Promise.resolve(null)
         : actual.computeCommonDirDigest(root),
   };
@@ -49,18 +53,52 @@ function runGit(cwd: string, args: readonly string[]): string {
   }).trim();
 }
 
-const cleanups: Array<() => void> = [];
+aroundEach(async (runTest) => {
+  const scope = { commonDirDigestUnavailable: false, cleanups: [] as Array<() => void> };
+  try {
+    await testFixture.run(scope, runTest);
+  } finally {
+    for (const cleanup of scope.cleanups.reverse()) cleanup();
+  }
+});
 
-afterEach(() => {
-  gitFaults.commonDirDigestUnavailable = false;
-  while (cleanups.length > 0) {
-    cleanups.pop()?.();
+let template: { root: string; taskHead: string };
+aroundAll(async (runSuite) => {
+  const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-wt-publish-template-"));
+  try {
+    const remote = NodePath.join(root, "remote.git");
+    const repo = NodePath.join(root, "repo");
+    const worktree = NodePath.join(root, "seed");
+    runGit(root, ["init", "--bare", remote]);
+    runGit(root, ["init", "-b", "main", repo]);
+    runGit(repo, ["config", "user.name", "Test Owner"]);
+    runGit(repo, ["config", "user.email", "owner@example.com"]);
+    runGit(repo, ["remote", "add", "origin", remote]);
+
+    NodeFS.writeFileSync(NodePath.join(repo, ".gitignore"), ".env\n*.ignored\n");
+    NodeFS.writeFileSync(NodePath.join(repo, "app.ts"), "export const v = 1;\n");
+    runGit(repo, ["add", ".gitignore", "app.ts"]);
+    runGit(repo, ["commit", "-m", "initial commit"]);
+    runGit(repo, ["push", "-u", "origin", "main"]);
+
+    // Keep the unpublished commit object without leaving a branch or worktree registration.
+    runGit(repo, ["worktree", "add", "--detach", worktree, "main"]);
+    NodeFS.writeFileSync(NodePath.join(worktree, "app.ts"), "export const v = 2;\n");
+    runGit(worktree, ["add", "app.ts"]);
+    runGit(worktree, ["commit", "-m", "feat: bump v to 2"]);
+    const taskHead = runGit(worktree, ["rev-parse", "HEAD"]);
+    runGit(repo, ["worktree", "remove", worktree]);
+    template = { root, taskHead };
+    await runSuite();
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
   }
 });
 
 function setupRepoFixture(branchName = "feat/demo-work") {
+  const scope = testFixture.getStore()!;
   const tmpDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "jones-wt-publish-test-"));
-  cleanups.push(() => NodeFS.rmSync(tmpDir, { recursive: true, force: true }));
+  scope.cleanups.push(() => NodeFS.rmSync(tmpDir, { recursive: true, force: true }));
 
   const remoteDir = NodePath.join(tmpDir, "remote.git");
   const repoDir = NodePath.join(tmpDir, "repo");
@@ -68,23 +106,10 @@ function setupRepoFixture(branchName = "feat/demo-work") {
   const stateDir = NodePath.join(tmpDir, "state");
   NodeFS.mkdirSync(stateDir, { recursive: true });
   const dbPath = NodePath.join(stateDir, "statev2.sqlite");
-
-  runGit(tmpDir, ["init", "--bare", remoteDir]);
-  runGit(tmpDir, ["init", "-b", "main", repoDir]);
-  runGit(repoDir, ["config", "user.name", "Test Owner"]);
-  runGit(repoDir, ["config", "user.email", "owner@example.com"]);
-  runGit(repoDir, ["remote", "add", "origin", remoteDir]);
-
-  NodeFS.writeFileSync(NodePath.join(repoDir, ".gitignore"), ".env\n*.ignored\n");
-  NodeFS.writeFileSync(NodePath.join(repoDir, "app.ts"), "export const v = 1;\n");
-  runGit(repoDir, ["add", ".gitignore", "app.ts"]);
-  runGit(repoDir, ["commit", "-m", "initial commit"]);
-  runGit(repoDir, ["push", "-u", "origin", "main"]);
-
-  runGit(repoDir, ["worktree", "add", "-b", branchName, worktreeDir, "main"]);
-  NodeFS.writeFileSync(NodePath.join(worktreeDir, "app.ts"), "export const v = 2;\n");
-  runGit(worktreeDir, ["add", "app.ts"]);
-  runGit(worktreeDir, ["commit", "-m", "feat: bump v to 2"]);
+  NodeFS.cpSync(NodePath.join(template.root, "remote.git"), remoteDir, { recursive: true });
+  NodeFS.cpSync(NodePath.join(template.root, "repo"), repoDir, { recursive: true });
+  runGit(repoDir, ["remote", "set-url", "origin", remoteDir]);
+  runGit(repoDir, ["worktree", "add", "-b", branchName, worktreeDir, template.taskHead]);
 
   const projectId = ProjectId.make("proj-worktree-publish-1");
   const threadId = ThreadId.make("thread-worktree-publish-1");
@@ -248,7 +273,7 @@ const handOverAndRelease = Effect.fn("test.handOverAndRelease")(function* (
   return { requestId, fenceId, handoffSha, releaseSha, generation: released.generation };
 });
 
-describe("WorktreePublishService", () => {
+describe.concurrent("WorktreePublishService", () => {
   it.effect(
     "keeps peer view opaque before approval, supports idempotency, and pushes clean unpushed commits on owner approval",
     () => {
@@ -576,7 +601,7 @@ describe("WorktreePublishService", () => {
   );
 });
 
-describe("WorktreePublishService takeover reclaim fencing", () => {
+describe.concurrent("WorktreePublishService takeover reclaim fencing", () => {
   it.effect(
     "rejects a stale-generation reclaim before any Git change, leaving HEAD, refs and the fence untouched",
     () => {
@@ -682,7 +707,7 @@ describe("WorktreePublishService takeover reclaim fencing", () => {
   );
 });
 
-describe("WorktreePublishService takeover restart recovery", () => {
+describe.concurrent("WorktreePublishService takeover restart recovery", () => {
   it.effect(
     "does not report a transferred takeover when a crash left an executing request without a fence",
     () => {
@@ -1028,7 +1053,7 @@ function expectRefused(
   }
 }
 
-describe("takeover fence push guard", () => {
+describe.concurrent("takeover fence push guard", () => {
   it.effect("refuses a push when the fence key cannot be computed, and allows it otherwise", () => {
     const branch = "feat/guard-digest";
     const fx = setupRepoFixture(branch);
@@ -1042,7 +1067,7 @@ describe("takeover fence push guard", () => {
       );
       expect(unfenced._tag).toBe("Success");
 
-      gitFaults.commonDirDigestUnavailable = true;
+      testFixture.getStore()!.commonDirDigestUnavailable = true;
       const guarded = yield* Effect.result(
         assertBranchNotFenced(Option.some(sql), fx.worktreeDir, branch),
       );
@@ -1096,7 +1121,7 @@ describe("takeover fence push guard", () => {
   });
 });
 
-describe("WorktreePublishService branch publication fencing", () => {
+describe.concurrent("WorktreePublishService branch publication fencing", () => {
   it.effect.each(BRANCH_PUBLISH_MODES)(
     "%s: refuses to publish over an existing takeover fence",
     (mode) => {
@@ -1130,7 +1155,7 @@ describe("WorktreePublishService branch publication fencing", () => {
           mode,
           `req-digest-${mode}`,
           Effect.sync(() => {
-            gitFaults.commonDirDigestUnavailable = true;
+            testFixture.getStore()!.commonDirDigestUnavailable = true;
           }),
         );
 
@@ -1195,7 +1220,7 @@ describe("WorktreePublishService branch publication fencing", () => {
   });
 });
 
-describe("WorktreePublishService failed push cleanup", () => {
+describe.concurrent("WorktreePublishService failed push cleanup", () => {
   it.effect(
     "aborts the fence and fails the request when a rejected push left the remote unchanged",
     () => {

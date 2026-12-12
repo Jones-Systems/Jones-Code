@@ -42,6 +42,7 @@ import { runMigrations } from "../../persistence/Migrations.ts";
 import * as Settings from "../../serverSettings.ts";
 import { peerTransportFailures } from "../peerTransport/PeerMcpTransport.ts";
 import { runMigrations as runJonesMigrations } from "../persistence/JonesMigrations.ts";
+import { makeMigrationTemplate } from "../persistence/migrationTemplate.ts";
 import { makePeerLinkSourceReadGrants } from "../persistence/PeerLinkSourceReadGrants.ts";
 import { makeHistoryMirrorControl } from "./controlStore.ts";
 import * as HistoryMirror from "./HistoryMirror.ts";
@@ -58,6 +59,12 @@ const P1 = ProjectId.make("project-alpha");
 const P2 = ProjectId.make("project-private");
 const WEBHOOK_SECRET = "SyntheticHookToken123";
 const SIDECHAT_CANARY = "SIDECHAT_CANARY_TEXT";
+
+// Migrate and verify an empty database once. Restore only its schema and migration
+// seed rows into each node's private in-memory database before seeding the scenario.
+const migrateDatabase = makeMigrationTemplate().wrap(
+  Effect.andThen(runMigrations(), runJonesMigrations()),
+);
 
 interface Network {
   readonly handlers: Map<
@@ -170,8 +177,7 @@ const makeNode = Effect.fn("test.makeNode")(function* (name: string, network: Ne
   );
   const run = <A, E>(effect: Effect.Effect<A, E, NodeServicesR>) =>
     Effect.provideContext(effect, context);
-  yield* run(runMigrations());
-  yield* run(runJonesMigrations());
+  yield* run(migrateDatabase);
   const web = yield* Effect.acquireRelease(
     Effect.sync(() =>
       HttpRouter.toWebHandler(
