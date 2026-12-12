@@ -83,7 +83,6 @@ export const belongsToReleasedTask = (
 const sameTime = (a: DateTime.Utc | null, b: DateTime.Utc | null) =>
   a !== null && b !== null && DateTime.toEpochMillis(a) === DateTime.toEpochMillis(b);
 
-// A Codex resume moves the task onto the new parent run or runless root.
 // The previous parent node stays terminal until the new child turn ends.
 function previousCodexNode(
   task: Task,
@@ -107,7 +106,11 @@ function previousCodexNode(
   )
     return false;
   if (parentRoots === undefined)
-    return task.runId !== null && node.runId !== null && node.runId !== task.runId;
+    return (
+      task.runId !== null &&
+      node.runId !== null &&
+      (node.runId !== task.runId || node.parentNodeId === task.parentNodeId)
+    );
   const previous = parentRoots.get(node.rootNodeId);
   return (
     previous !== undefined &&
@@ -159,7 +162,14 @@ export function identifyReleasedTask(
       (node.startedAt !== null && !belongsToReleasedTask(task, node.startedAt, releasedAt))
     )
       return;
-    if (node.runId !== task.runId || node.parentNodeId !== task.parentNodeId) {
+    // A /goal successor can advance just the parent turn, keeping the run and root.
+    const changedTurn =
+      task.driver === "codex" &&
+      task.runId !== null &&
+      item?.providerTurnId != null &&
+      node.providerTurnId !== null &&
+      item.providerTurnId !== node.providerTurnId;
+    if (node.runId !== task.runId || node.parentNodeId !== task.parentNodeId || changedTurn) {
       if (!previousCodexNode(task, node, parentProviderId, parentRoots)) return;
       records = { ...records, previousNode: node, node: undefined };
     } else if (
@@ -306,15 +316,22 @@ export function isDerivedCodexTurn(
   );
 }
 
+// The original fork identifies the task even during partial writes. When only
+// the parent turn changed, the shared run cannot resolve conflicting turn IDs.
+function ownsOriginalFork({ task, previousNode }: ReleasedNativeTask, child: ChildRecords) {
+  const fork = child.thread.forkedFrom;
+  return (
+    fork?.type === "node" &&
+    fork.nodeId === task.id &&
+    (task.runId === null || previousNode?.runId !== task.runId)
+  );
+}
+
 // Codex registers the provider fork once per adapter. Only a move to another
 // parent turn needs the parent's persisted turns to corroborate that registration.
-export function releasedParentTurnIds(
-  { task, node, previousNode, item }: ReleasedNativeTask,
-  child: ChildRecords | null,
-) {
-  if (child === null || task.driver !== "codex") return [];
-  const fork = child.thread.forkedFrom;
-  if (fork?.type !== "node" || fork.nodeId === task.id) return [];
+export function releasedParentTurnIds(records: ReleasedNativeTask, child: ChildRecords | null) {
+  const { task, node, previousNode, item } = records;
+  if (child === null || task.driver !== "codex" || ownsOriginalFork(records, child)) return [];
   const provider = child.providerThreads.find((entry) => entry.id === task.providerThreadId);
   const registrationId = provider?.forkedFrom?.providerTurnId;
   const parentId = item?.providerTurnId ?? node?.providerTurnId;
@@ -362,7 +379,7 @@ function matchesCodexParentMove(
   );
 }
 
-function ownsReleasedFork(
+function ownsResumedCodexFork(
   { task, node, previousNode, item }: ReleasedNativeTask,
   child: ChildRecords,
   parentProviderId: ProviderThreadId | null,
@@ -373,7 +390,6 @@ function ownsReleasedFork(
 ) {
   const fork = child.thread.forkedFrom;
   if (fork?.type !== "node") return false;
-  if (fork.nodeId === task.id) return true;
 
   // Codex's interacted activity after restart gets a new task ID. createOnly
   // keeps the app thread's original fork while the provider records the new parent.
@@ -413,6 +429,7 @@ function ownsReleasedFork(
     // An unrelated fork cannot be explained by an earlier turn of another activity.
     if (
       prior === undefined ||
+      (previousNode !== undefined && !sameTime(item?.startedAt ?? null, task.startedAt)) ||
       witness.nativeItemRef.nativeId !== nativeItemId ||
       witness.rootNodeId !== witness.parentNodeId ||
       (!matchesTerminalTurn(witness, prior) &&
@@ -475,7 +492,14 @@ export function identifyReleasedExecution(
     )
       roots.set(root.id, root);
   }
-  const turn = currentCodexTurn(records, roots, child?.providerTurns ?? [], releasedAt);
+  const verifyResume = child !== null && !ownsOriginalFork(records, child);
+  const turn = currentCodexTurn(
+    records,
+    roots,
+    child?.providerTurns ?? [],
+    releasedAt,
+    verifyResume ? records.previousNode : undefined,
+  );
   const completed = new Map<Turn["id"], Turn>();
   let prior: Turn | undefined;
   if (child !== null && turn !== undefined) {
@@ -503,8 +527,8 @@ export function identifyReleasedExecution(
     }
   }
   if (
-    child !== null &&
-    !ownsReleasedFork(records, child, parentProviderId, turn, prior, parentTurns, derive)
+    verifyResume &&
+    !ownsResumedCodexFork(records, child, parentProviderId, turn, prior, parentTurns, derive)
   )
     return;
   const commands = new Map<Node["id"], OrchestrationV2TurnItem["id"]>();
@@ -532,6 +556,7 @@ function currentCodexTurn(
   roots: Roots,
   turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
   releasedAt: DateTime.Utc,
+  previousNode: Node | undefined,
 ) {
   if (task.driver !== "codex" || task.providerThreadId === null) return;
   let current: OrchestrationV2ProviderTurn | undefined;
@@ -566,14 +591,16 @@ function currentCodexTurn(
         (root.status !== current.status || !sameTime(root.completedAt, current.completedAt)))
     )
       return;
-    // Reopening clears the result. At equal second-resolution timestamps a
-    // completed prior node and root alone cannot certify that new execution.
+    // Reopening clears the result. Keep a same-second candidate only if the
+    // old node cannot be its own terminal snapshot. ownsResumedCodexFork must
+    // still join that node to the preceding child ordinal and earlier parent.
     if (
       task.completedAt === null &&
       task.result === null &&
       root.completedAt !== null &&
       (node === undefined || node.completedAt !== null) &&
-      sameTime(current.completedAt, task.startedAt)
+      sameTime(current.completedAt, task.startedAt) &&
+      (previousNode === undefined || matchesTerminalTurn(previousNode, current))
     )
       return;
   }
