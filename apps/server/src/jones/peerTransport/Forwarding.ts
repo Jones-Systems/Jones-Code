@@ -478,11 +478,7 @@ export const make = Effect.gen(function* () {
               task.remoteChild.threadId === args.threadId,
           )
         )
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message:
-              "Follow-ups to a finished delegated child return a new task handle. Use task_status instead of awaitResult.",
-          });
+          return yield* RemoteFollowUp.invalidResultRequest();
         if (
           records.subagents.some(
             (task) =>
@@ -648,14 +644,8 @@ export const make = Effect.gen(function* () {
           scope,
           environmentId,
           hasStableClientRequestId,
-          ...(scope.registryIssued && callerKey !== undefined
-            ? {
-                directSend: {
-                  requestDigest: ordinary?.requestDigest ?? (yield* sendDigest(args)),
-                  legacyFollowUpKey: forwardedRequestId(scope.requestNamespace, callerKey),
-                },
-              }
-            : {}),
+          ...(ordinary === undefined ? {} : { ordinaryBound: ordinary.recheck }),
+          ...(scope.registryIssued && ordinary !== undefined ? { directSend: ordinary } : {}),
           targetModes: followUpTarget,
           targetCreatedAt: followUpTarget.createdAt,
           requestDigest: yield* sendDigest({

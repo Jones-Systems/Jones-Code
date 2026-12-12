@@ -21,6 +21,7 @@ import { type Caller, unavailable } from "../../mcp/threadAccess.ts";
 import * as Links from "../../peer/PeerLinks.ts";
 import * as Peers from "../../peer/PeerMcpClient.ts";
 import { callerKeyNamespace, forwardedRequestId } from "../mcp/callerKeyNamespace.ts";
+import { findFollowUpOwner } from "../remoteDelegation/IntentStore.ts";
 import { canonicalJson, canonicalSendArguments } from "../remoteDelegation/shared.ts";
 import type { LinkedMessageOrigin } from "./LinkedMessageOrigin.ts";
 
@@ -112,22 +113,35 @@ export const make = Effect.gen(function* () {
       existing.link_generation === binding.link_generation &&
       existing.request_digest === binding.request_digest;
 
-    // An existing ordinary SEND must not turn into a follow-up reservation on retry.
-    const previous = yield* read(key.forwarded_key).pipe(NodeSqliteClient.readOnly);
-    if (previous !== undefined && !check(previous)) return yield* conflict();
+    // The initial read selects the retry path. Both kinds of reservation must
+    // check ownership again in their write transaction after any peer probes.
+    const recheck = Effect.gen(function* () {
+      const existing = yield* read(key.forwarded_key);
+      if (existing !== undefined && !check(existing)) return yield* conflict();
+      return existing !== undefined;
+    });
+    const existing = yield* recheck.pipe(NodeSqliteClient.readOnly);
+    const legacyFollowUpKey = forwardedRequestId(caller.scope.requestNamespace, clientRequestId);
     const bind = sql
       .withTransaction(
         Effect.gen(function* () {
-          const existing = yield* read(key.forwarded_key);
-          if (existing !== undefined) {
-            if (!check(existing)) return yield* conflict();
-            return;
-          }
+          if (yield* recheck) return;
+          if (
+            caller.caller !== undefined &&
+            (yield* findFollowUpOwner(
+              sql,
+              caller.scope.environmentId,
+              caller.caller.id,
+              key.forwarded_key,
+              legacyFollowUpKey,
+            )) !== undefined
+          )
+            return yield* conflict();
           yield* sql`INSERT INTO jones_linked_send_origins ${sql.insert(binding)}`;
         }),
       )
       .pipe(Effect.catchTags({ SqlError: () => Effect.fail(unavailable()) }));
-    return { existing: previous !== undefined, requestDigest: binding.request_digest, bind };
+    return { existing, recheck, legacyFollowUpKey, requestDigest: binding.request_digest, bind };
   });
 
   const lookup = Effect.fn("LinkedSendOrigin.lookup")(

@@ -451,6 +451,27 @@ const followUpRow = (row: Row): FollowUpIntent => {
   };
 };
 
+// A destination is part of the immutable request, never part of the caller's
+// key namespace. Older envelopes used the credential-scoped key on the wire.
+export const findFollowUpOwner = (
+  sql: SqlClient.SqlClient,
+  originEnvironmentId: EnvironmentId,
+  parentThreadId: ThreadId,
+  forwardedKey: string,
+  legacyKey: string,
+) =>
+  sql<{ command_id: CommandId; local_key: string | null }>`
+    SELECT command_id, json_extract(request_json, '$.arguments.clientRequestId') AS local_key
+    FROM jones_remote_delegation_intents
+    WHERE json_extract(envelope_json, '$.kind') = 'remote-followup/v1'
+      AND json_extract(envelope_json, '$.scope.environmentId') = ${originEnvironmentId}
+      AND json_extract(envelope_json, '$.request.parentThreadId') = ${parentThreadId}
+      AND json_extract(envelope_json, '$.send.arguments.clientRequestId') IN (${forwardedKey}, ${legacyKey})
+    ORDER BY created_at, command_id LIMIT 1`.pipe(
+    Effect.map((rows) => rows[0]),
+    Effect.mapError(storageFailure),
+  );
+
 export const makeFollowUps = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const get = (commandId: CommandId) =>
@@ -487,15 +508,13 @@ export const makeFollowUps = Effect.gen(function* () {
       request: FollowUpRequest,
     ) {
       // The wire key survives credential renewal. The stored request retains its original local key.
-      const [row] = yield* sql<{ command_id: CommandId; local_key: string | null }>`
-        SELECT command_id, json_extract(request_json, '$.arguments.clientRequestId') AS local_key
-        FROM jones_remote_delegation_intents
-        WHERE json_extract(envelope_json, '$.kind') = 'remote-followup/v1'
-          AND json_extract(envelope_json, '$.scope.environmentId') = ${originEnvironmentId}
-          AND json_extract(envelope_json, '$.request.parentThreadId') = ${parentThreadId}
-          AND json_extract(envelope_json, '$.environmentId') = ${request.environmentId}
-          AND json_extract(envelope_json, '$.send.arguments.clientRequestId') = ${forwardedKey}
-        ORDER BY created_at, command_id LIMIT 1`.pipe(Effect.mapError(storageFailure));
+      const row = yield* findFollowUpOwner(
+        sql,
+        originEnvironmentId,
+        parentThreadId,
+        forwardedKey,
+        request.arguments.clientRequestId,
+      );
       if (row === undefined) return undefined;
       if (typeof row.local_key !== "string") return yield* storageFailure();
       return yield* find(row.command_id, {
