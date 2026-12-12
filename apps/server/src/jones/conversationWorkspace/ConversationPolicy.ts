@@ -188,6 +188,22 @@ export const CurrentHandoffBinding = Context.Reference<CommandId | undefined>(
   { defaultValue: () => undefined },
 );
 
+// Older versions persisted this transient refusal as a final command receipt.
+export const backgroundWorkRefusal =
+  "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again.";
+
+export class HandoffBlocked extends Schema.TaggedError<HandoffBlocked>()("HandoffBlocked", {
+  threadId: Schema.String,
+  reason: Schema.Literals(["busy", "unavailable"]),
+}) {
+  override get message(): string {
+    const reason = this.reason === "busy"
+      ? "The provider reports running background work."
+      : "The provider could not confirm whether background work has finished.";
+    return `Checkout preserved. Cannot attach thread ${this.threadId}. ${reason} Retry t3_worktree_handoff with the same clientRequestId and inputs once the session is idle.`;
+  }
+}
+
 type TurnAttachment = (
   threadId: ThreadId,
   runId: string,

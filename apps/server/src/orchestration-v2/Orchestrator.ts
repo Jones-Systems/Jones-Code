@@ -2500,7 +2500,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           );
     for (const probe of probes) {
       // A failed probe cannot confirm that the work ended.
-      if (yield* probe.pipe(Effect.catchCause(() => Effect.succeed(true)))) return true;
+      const pending = yield* probe.pipe(Effect.catchCause(() => Effect.succeed("unavailable" as const)));
+      if (pending) return pending;
     }
     return false;
   });
@@ -6818,12 +6819,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         })
         .pipe(mapDispatchError(command));
       for (const session of liveSessions) {
-        if (yield* sessionHasBackgroundWork(session, providerThreads)) {
+        const pending = yield* sessionHasBackgroundWork(session, providerThreads);
+        if (pending) {
+          const handoff =
+            command.type === "thread.metadata.update" &&
+            (yield* ConversationPolicy.CurrentHandoffBinding) === command.commandId;
           return yield* new OrchestratorDispatchError({
             commandId: command.commandId,
             commandType: command.type,
-            cause:
-              "The current session is still running background agents or commands, and this change would end them. Wait for them to finish, or press Stop, then try again.",
+            cause: handoff
+              ? new ConversationPolicy.HandoffBlocked({
+                  threadId: command.threadId,
+                  reason: pending === "unavailable" ? "unavailable" : "busy",
+                })
+              : ConversationPolicy.backgroundWorkRefusal,
           });
         }
       }
@@ -22994,6 +23003,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       Effect.catch((cause) =>
         Effect.gen(function* () {
           if (scopedStop !== undefined) return yield* cause;
+          // An issued checkout has one stable bind key. Recheck a temporary provider
+          // refusal on retry instead of permanently rejecting that handoff.
+          if (
+            cause._tag === "OrchestratorDispatchError" &&
+            cause.cause instanceof ConversationPolicy.HandoffBlocked
+          ) return yield* cause;
           // A new cancel key can contribute its own Stop as soon as the task binds.
           if (cause._tag === "OrchestratorDispatchError" && cause.cause === unboundRemoteCancel)
             return yield* cause;

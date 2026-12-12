@@ -74,6 +74,13 @@ export const handlers = {
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       return yield* service.delegateTask(scope, input);
     }),
+    {
+      // A new checkout cannot share the parent's pending worktree. Existing
+      // worktree paths and implicit sharing still require attachment.
+      allowUnattachedConversation: (input) =>
+        (input.workspaceStrategy?.type === "worktree" && input.isolation === undefined) ||
+        (input.isolation === "worktree" && input.workspaceStrategy === undefined),
+    },
   ),
   task_status: McpToolAccess.actsAsCaller(({ taskId }) =>
     Effect.gen(function* () {
@@ -81,6 +88,7 @@ export const handlers = {
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       return yield* service.taskStatus(scope, taskId);
     }),
+    { allowUnattachedConversation: true },
   ),
   t3_delegate_task_lookup: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
@@ -95,6 +103,7 @@ export const handlers = {
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       return yield* service.cancelTask(scope, input);
     }),
+    { allowUnattachedConversation: true },
   ),
   t3_workflow_stop: McpToolAccess.writesThreads(
     (input) => [input.threadId],

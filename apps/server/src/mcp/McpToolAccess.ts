@@ -152,7 +152,7 @@ const assertCheckoutAttached = Effect.fn("McpToolAccess.assertCheckoutAttached")
         () =>
           new OrchestratorMcpFailure({
             code: "attach_required",
-            message: "attach_required: call t3_worktree_handoff before T3 MCP writes.",
+            message: "attach_required: call t3_worktree_handoff before this operation. For isolated delegation, request a new worktree.",
           }),
       ),
     );
@@ -225,13 +225,13 @@ export const actsAsCallerWithReceipt = <P, A, E, R>(
 
 export const actsAsCaller = <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
-  options?: { readonly allowUnattachedConversation?: true },
+  options?: { readonly allowUnattachedConversation?: true | ((params: P) => boolean) },
 ) => {
-  const callerCheck = options?.allowUnattachedConversation ? writingCallerBase : writingCaller;
+  const allow = options?.allowUnattachedConversation;
   return declare(
     (params: P) =>
       requireThreadCaller.pipe(
-        Effect.andThen(callerCheck),
+        Effect.andThen(allow === true || allow?.(params) ? writingCallerBase : writingCaller),
         Effect.flatMap(() => handle(params)),
       ),
     undefined,

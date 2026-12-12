@@ -125,6 +125,23 @@ const call = (name: string, args: Record<string, unknown> = {}) =>
     Effect.provideService(McpSchema.McpServerClient, client),
   );
 
+const callJson = (
+  name: string,
+  callerScope: Invocation.McpInvocationScope,
+  args: Record<string, unknown>,
+) =>
+  McpServer.McpServer.pipe(
+    Effect.flatMap((mcp) => mcp.callTool({ name, arguments: args })),
+    Effect.map(
+      ({ content }) =>
+        JSON.parse(
+          content.map((part) => (part.type === "text" ? part.text : "")).join(""),
+        ) as Record<string, unknown>,
+    ),
+    Effect.provideService(Invocation.McpInvocationContext, callerScope),
+    Effect.provideService(McpSchema.McpServerClient, client),
+  );
+
 type Services =
   | Mcp.OrchestratorMcpService
   | Orchestrator.OrchestratorV2
@@ -267,10 +284,23 @@ const scenario = <E>(
           refreshInstance: () => Ref.get(catalog),
           refreshWorkspaceSnapshot: () => Ref.get(catalog),
         }),
-        Layer.mock(Launch.ThreadLaunchService)({}),
+        Layer.mock(Launch.ThreadLaunchService)({ checkWorktreeBase: () => Effect.void }),
         Layer.mock(Git.GitVcsDriver)({}),
         Layer.mock(Projects.ProjectService)({
           workspaceScanDirectory: (path) => Effect.succeed(path),
+          getById: (id) => Effect.succeedSome({
+            id,
+            title: "Delegation fixture",
+            workspaceRoot: cwd,
+            repositoryIdentity: null,
+            faviconPath: null,
+            defaultModelSelection: f.parent.thread.modelSelection,
+            defaultThreadEnvMode: null,
+            scripts: [],
+            createdAt: "2026-11-12T00:00:00Z",
+            updatedAt: "2026-11-12T00:00:00Z",
+            deletedAt: null,
+          }),
         }),
         Layer.mock(Scheduled.ScheduledTaskService)({}),
         Layer.mock(Secrets.SecretRequests)({}),
@@ -281,7 +311,7 @@ const scenario = <E>(
     }),
   ).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodeCrypto.layer)));
 
-const startParent = (cwd: string) =>
+const startParent = (cwd: string | null) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     yield* orchestrator.dispatch({
@@ -397,6 +427,55 @@ it.effect(
         }).pipe(Effect.provide(server));
       }),
     ),
+);
+
+it.effect("an unattached caller can launch and manage only independently provisioned children", () =>
+  scenario(({ cwd }) =>
+    Effect.gen(function* () {
+      yield* startParent(null);
+      const policy = yield* Conversation.ConversationPolicy;
+      yield* policy.allocate({
+        threadId: scope.thread!.threadId,
+        projectId: f.parent.thread.projectId,
+        projectRoot: cwd,
+      });
+      yield* policy.startTurn(scope.thread!.threadId, "composition:turn");
+      const server = Http.layerOrchestratorToolkit.pipe(
+        Layer.provideMerge(Http.layerInProcessMcpServer),
+        Layer.provide(HandoffTestkit.layerUnused),
+        Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+        Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+        Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+      );
+      yield* Effect.gen(function* () {
+        const launch = (request: Record<string, unknown>) =>
+          callJson("delegate_task", scope, { task: "Read the source.", mode: "async", ...request });
+        for (const blocked of [
+          {},
+          { isolation: "shared" },
+          { workspaceStrategy: { type: "existing_worktree", worktreePath: cwd } },
+        ]) assert.equal((yield* launch(blocked)).code, "attach_required");
+        const threads = yield* Threads.ThreadManagementService;
+        assert.isEmpty((yield* threads.getThreadProjection(scope.thread!.threadId)).subagents);
+        for (const request of [
+          { clientRequestId: "composition:isolated", isolation: "worktree" },
+          { clientRequestId: "composition:explicit", workspaceStrategy: { type: "worktree", branch: "test/child", baseRef: "main" } },
+        ]) {
+          const child = yield* launch(request);
+          assert.isString(child.taskId, JSON.stringify(child));
+          assert.equal((yield* launch(request)).taskId, child.taskId);
+          const status = yield* callJson("task_status", scope, { taskId: child.taskId });
+          assert.equal(status.taskId, child.taskId);
+          const cancel = yield* callJson("task_cancel", scope, { taskId: child.taskId });
+          assert.equal(cancel.taskId, child.taskId);
+        }
+        const parent = yield* threads.getThreadProjection(scope.thread!.threadId);
+        assert.isNull(parent.thread.worktreePath);
+        assert.lengthOf(parent.subagents, 2);
+        assert.equal((yield* policy.lookup(parent.thread.id))?.state, "conversation");
+      }).pipe(Effect.provide(server));
+    }),
+  ),
 );
 
 it.effect("task_status exposes captured attempt provenance after the provider row changes", () =>
@@ -868,23 +947,6 @@ it.effect(
             Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
             Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
           );
-
-          const callJson = (
-            name: string,
-            callerScope: Invocation.McpInvocationScope,
-            args: Record<string, unknown>,
-          ) =>
-            McpServer.McpServer.pipe(
-              Effect.flatMap((mcp) => mcp.callTool({ name, arguments: args })),
-              Effect.map(
-                ({ content }) =>
-                  JSON.parse(
-                    content.map((part) => (part.type === "text" ? part.text : "")).join(""),
-                  ) as Record<string, unknown>,
-              ),
-              Effect.provideService(Invocation.McpInvocationContext, callerScope),
-              Effect.provideService(McpSchema.McpServerClient, client),
-            );
 
           yield* Effect.gen(function* () {
             // Other MCP writes still refuse the unattached conversation caller.
