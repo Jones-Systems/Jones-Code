@@ -33,6 +33,7 @@ import type {
 import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { Atom } from "effect/reactivity";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { useHoldableAtomValue } from "./threadUpdateHold";
 import { environmentProjects } from "./projects";
 import { environmentPresentations } from "./presentation";
 import { environmentServerConfigsAtom } from "./server";
@@ -197,7 +198,7 @@ export function useThreadProjection(ref: ScopedThreadRef | null): EnvironmentThr
 export function useQuietThreadProjection(
   ref: ScopedThreadRef | null,
 ): EnvironmentThreadStructure | null {
-  return useAtomValue(
+  return useHoldableAtomValue(
     ref === null ? EMPTY_THREAD_PROJECTION_ATOM : environmentThreadDetails.quietThreadAtom(ref),
   );
 }
@@ -247,7 +248,7 @@ export function resolveThreadDetailRef(
 export function useThreadVisibleTurnItems(
   ref: ScopedThreadRef | null,
 ): ReadonlyArray<OrchestrationV2ProjectedTurnItem> {
-  return useAtomValue(
+  return useHoldableAtomValue(
     ref === null
       ? EMPTY_VISIBLE_TURN_ITEMS_ATOM
       : environmentThreadDetails.visibleTurnItemsAtom(ref),
@@ -258,7 +259,7 @@ export function useThreadVisibleTurnItems(
 export function useTimelineVisibleTurnItems(
   ref: ScopedThreadRef | null,
 ): ReadonlyArray<OrchestrationV2ProjectedTurnItem> {
-  return useAtomValue(
+  return useHoldableAtomValue(
     ref === null
       ? EMPTY_VISIBLE_TURN_ITEMS_ATOM
       : environmentThreadDetails.timelineVisibleTurnItemsAtom(ref),
@@ -270,7 +271,7 @@ export function useAssistantMessageText(
   ref: ScopedThreadRef | null,
   itemId: string | undefined,
 ): string | null {
-  return useAtomValue(
+  return useHoldableAtomValue(
     ref === null || itemId === undefined
       ? EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
       : environmentThreadDetails.assistantMessageTextAtom(ref, itemId),
@@ -281,7 +282,7 @@ export function useAssistantMessageText(
 export function useQuietThreadVisibleTurnItems(
   ref: ScopedThreadRef | null,
 ): ReadonlyArray<ThreadStructureVisibleTurnItem> {
-  return useAtomValue(
+  return useHoldableAtomValue(
     ref === null
       ? EMPTY_VISIBLE_TURN_ITEMS_ATOM
       : environmentThreadDetails.quietVisibleTurnItemsAtom(ref),

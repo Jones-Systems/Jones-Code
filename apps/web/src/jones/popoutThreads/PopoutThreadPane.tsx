@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { isThreadWorking } from "@t3tools/client-runtime/state/thread-inbox";
 import type { EnvironmentId, ProjectId, ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
@@ -14,7 +15,7 @@ import {
   XIcon,
   type LucideIcon,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useState, type FocusEvent, type ReactNode } from "react";
 
 import ChatView from "../../components/ChatView";
 import { BackgroundThreadContext } from "../../components/chat/backgroundThread";
@@ -37,6 +38,7 @@ import { environmentUnreachableAtom } from "../../state/presentation";
 import { useProject, useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentShellStatus } from "../../state/shell";
 import { useEnvironmentThread } from "../../state/threads";
+import { ThreadUpdatesHeldContext } from "../../state/threadUpdateHold";
 import { textDirection } from "../../textDirection";
 import {
   buildThreadRouteParams,
@@ -403,6 +405,27 @@ export function usePopoutThreadController(slot: PopoutSlotName, threadRef: Scope
 type PopoutThreadController = ReturnType<typeof usePopoutThreadController>;
 
 /**
+ * Whether the user is attending to a pane: the pointer is over it or focus is inside it. Hovering
+ * is enough, so reading a pane shows it live without a click.
+ */
+function usePaneAttention() {
+  const [pointerInside, setPointerInside] = useState(false);
+  const [focusInside, setFocusInside] = useState(false);
+  return {
+    active: pointerInside || focusInside,
+    handlers: {
+      onPointerEnter: () => setPointerInside(true),
+      onPointerLeave: () => setPointerInside(false),
+      onFocus: () => setFocusInside(true),
+      onBlur: (event: FocusEvent<HTMLDivElement>) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node) || !event.currentTarget.contains(next)) setFocusInside(false);
+      },
+    },
+  };
+}
+
+/**
  * The live chat of a pop-out thread, or the notice that stands in for it while the thread loads, is
  * unreachable or is gone. Every notice stays a drop target for the pane.
  */
@@ -415,23 +438,49 @@ export function PopoutThreadBody(props: {
   readonly noticeHint?: string | undefined;
 }) {
   const { threadRef, controller, drop, noticeHint } = props;
-  const { live, panel, mountDetails, renderState } = controller;
+  const { live, panel, mountDetails, renderState, shell } = controller;
   const gt = useGT();
   const dropScope = threadDropScope(threadRef);
+  const attention = usePaneAttention();
+  // An unattended pane holds its transcript while the thread works and catches up in one update.
+  // isThreadWorking is false once the turn ends or the thread waits on an approval or an answer.
+  const held = !attention.active && shell !== null && isThreadWorking(shell);
   if (live && panel !== null) {
     return (
       <BackgroundThreadContext value>
         <ComposerHandleContext value={null}>
           <PopoutPaneDropContext value={drop}>
-            <div className="flex min-h-0 min-w-0 flex-1" data-jones-popout-body="">
+            <div
+              className="relative flex min-h-0 min-w-0 flex-1"
+              data-jones-popout-body=""
+              data-jones-popout-updates={held ? "held" : "live"}
+              {...attention.handlers}
+            >
+              {held ? (
+                <div
+                  className="pointer-events-none absolute inset-x-0 top-2 z-20 flex justify-center"
+                  data-jones-popout-held=""
+                  role="status"
+                >
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-background/95 px-2.5 py-1 text-2xs text-muted-foreground shadow-xs/5">
+                    <LoaderCircleIcon
+                      aria-hidden
+                      className="size-3 animate-spin motion-reduce:animate-none"
+                    />
+                    {gt`Working…`}
+                  </span>
+                </div>
+              ) : null}
               <div data-jones-popout-layout="">
                 <div className="flex min-h-0 min-w-0 flex-1" data-jones-popout-chat="">
-                  <ChatView
-                    environmentId={threadRef.environmentId}
-                    threadId={threadRef.threadId}
-                    routeKind="server"
-                    embedded={panel}
-                  />
+                  <ThreadUpdatesHeldContext value={held}>
+                    <ChatView
+                      environmentId={threadRef.environmentId}
+                      threadId={threadRef.threadId}
+                      routeKind="server"
+                      embedded={panel}
+                    />
+                  </ThreadUpdatesHeldContext>
                 </div>
                 <div ref={mountDetails} data-jones-popout-details="" />
               </div>
