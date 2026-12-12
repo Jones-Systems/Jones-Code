@@ -5348,6 +5348,157 @@ it.effect("draining a failed stream alone cannot end native work with an empty r
   }),
 );
 
+const seedCodexDescendants = (
+  thread: OrchestrationV2AppThread,
+  providerSessionId: ProviderSessionId,
+  root: OrchestrationV2ExecutionNode,
+  agent: OrchestrationV2Subagent,
+  now: DateTime.Utc,
+) =>
+  Effect.gen(function* () {
+    const ids = yield* IdAllocator.IdAllocatorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const scope = { threadId: thread.id, occurredAt: now };
+    const driver = CODEX_DRIVER;
+
+    yield* sink.write({
+      events: [
+        { ...scope, type: "node.updated", id: yield* ids.allocate.event(scope), payload: root },
+        {
+          ...scope,
+          type: "provider-turn.updated",
+          id: yield* ids.allocate.event(scope),
+          payload: {
+            id: root.providerTurnId!,
+            providerThreadId: root.providerThreadId!,
+            nodeId: root.id,
+            runAttemptId: null,
+            nativeTurnRef: { driver, nativeId: "child-turn", strength: "strong" },
+            ordinal: 1,
+            status: root.status === "completed" ? "completed" : "running",
+            startedAt: now,
+            completedAt: root.completedAt,
+          },
+        },
+      ],
+    });
+    for (const title of ["owned", "replacement", "app-owned", "unrelated root"]) {
+      const childThreadId = ThreadId.make("grandchild-" + title);
+      const provider = makeProviderThread({
+        idAllocator: ids,
+        threadId: childThreadId,
+        providerSessionId:
+          title === "replacement" ? ProviderSessionId.make("other") : providerSessionId,
+        nativeThreadId: title,
+        now,
+      });
+      const id = NodeId.make("node-" + title);
+      const childRoot = NodeId.make("root-" + title);
+      const parentNodeId = title === "unrelated root" ? NodeId.make("different-root") : root.id;
+      const nativeTaskRef = { driver, nativeId: title, strength: "strong" } as const;
+      const task = {
+        ...agent,
+        id,
+        title,
+        threadId: thread.id,
+        runId: null,
+        parentNodeId,
+        nativeTaskRef,
+        childThreadId,
+        providerThreadId: provider.id,
+        origin: title === "app-owned" ? ("app_owned" as const) : ("provider_native" as const),
+      };
+      const childScope = { threadId: childThreadId, occurredAt: now };
+      const base = {
+        ...root,
+        nativeItemRef: nativeTaskRef,
+        providerThreadId: provider.id,
+        status: "running",
+        completedAt: null,
+      } as const;
+      yield* sink.write({
+        events: [
+          {
+            ...childScope,
+            id: yield* ids.allocate.event(childScope),
+            type: "thread.created",
+            payload: makeSubagentChildThread({
+              parentThread: thread,
+              childThreadId,
+              parentNodeId: id,
+              activeProviderThreadId: provider.id,
+              providerInstanceId: agent.providerInstanceId,
+              modelSelection,
+              title,
+              now,
+              createdBy: "agent",
+              creationSource: "provider",
+            }),
+          },
+          {
+            ...scope,
+            id: yield* ids.allocate.event(scope),
+            type: "node.updated",
+            payload: { ...base, kind: "subagent", id, parentNodeId, rootNodeId: parentNodeId },
+          },
+          {
+            ...childScope,
+            id: yield* ids.allocate.event(childScope),
+            type: "node.updated",
+            payload: {
+              ...base,
+              threadId: childThreadId,
+              id: childRoot,
+              rootNodeId: childRoot,
+              providerTurnId: null,
+            },
+          },
+          {
+            ...childScope,
+            id: yield* ids.allocate.event(childScope),
+            type: "provider-thread.updated",
+            payload: provider,
+          },
+          {
+            ...scope,
+            id: yield* ids.allocate.event(scope),
+            type: "subagent.updated",
+            payload: task,
+          },
+          {
+            ...scope,
+            id: yield* ids.allocate.event(scope),
+            type: "turn-item.updated",
+            payload: {
+              id: ids.derive.turnItemFromProviderItem({ driver, nativeItemId: title }),
+              threadId: thread.id,
+              runId: null,
+              nodeId: id,
+              providerThreadId: provider.id,
+              providerTurnId: root.providerTurnId,
+              nativeItemRef: nativeTaskRef,
+              parentItemId: null,
+              ordinal: 102,
+              status: "running",
+              title,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+              type: "subagent",
+              subagentId: id,
+              origin: task.origin,
+              driver,
+              providerInstanceId: task.providerInstanceId,
+              childThreadId,
+              prompt: task.prompt,
+              result: null,
+            },
+          },
+        ],
+      });
+    }
+  });
+
 const workflowMembers = [
   "running",
   "completed",
@@ -5357,6 +5508,10 @@ const workflowMembers = [
   "different-root",
   "later",
   "unlisted",
+  "coordinator-completed",
+  "coordinator-failed",
+  "node-completed",
+  "leaf-completed",
 ] as const;
 const nativeWorkflow = workflowMembers.map((label, index) => ({
   index,
@@ -5391,6 +5546,9 @@ const seedWorkflowMembers = (
             : now;
       const completedAt = status === "completed" ? now : null;
       const node = { ...root, status, startedAt, completedAt, nativeItemRef: ref } as const;
+      // The coordinator publishes its snapshot, then each member node, leaf root and task.
+      const terminalNode = { ...node, status: "completed", completedAt: now } as const;
+      const nodeWritten = member.label === "node-completed" || member.label === "leaf-completed";
       const memberThread = makeSubagentChildThread({
         parentThread: childThread,
         childThreadId: member.childThreadId,
@@ -5419,7 +5577,12 @@ const seedWorkflowMembers = (
             threadId: childThreadId,
             nodeId: id,
             occurredAt: now,
-            payload: { ...node, id, parentNodeId: root.id, kind: "subagent" },
+            payload: {
+              ...(nodeWritten ? terminalNode : node),
+              id,
+              parentNodeId: root.id,
+              kind: "subagent",
+            },
           },
           {
             id: yield* idAllocator.allocate.event({ threadId: memberThread.id }),
@@ -5428,7 +5591,7 @@ const seedWorkflowMembers = (
             nodeId: memberRootId,
             occurredAt: now,
             payload: {
-              ...node,
+              ...(member.label === "leaf-completed" ? terminalNode : node),
               threadId: memberThread.id,
               id: memberRootId,
               rootNodeId: memberRootId,
@@ -5477,12 +5640,37 @@ it.effect.each([
   { driver: "claudeAgent", owner: "replacement", terminal: "completed" },
   { driver: "claudeAgent", owner: "newer item", terminal: "completed" },
   { driver: "claudeAgent", owner: "original", workflow: true },
+  { driver: "claudeAgent", owner: "original", gap: "before root" },
+  { driver: "claudeAgent", owner: "another task", gap: "before root" },
+  { driver: "claudeAgent", owner: "replacement", gap: "before root" },
+  { driver: "claudeAgent", owner: "wrong ref", gap: "before root" },
+  { driver: "muse", owner: "original", gap: "revealed agent" },
+  { driver: "muse", owner: "original", gap: "revealed child" },
+  { driver: "muse", owner: "original", gap: "updated node" },
+  { driver: "muse", owner: "other child", gap: "revealed child" },
+  { driver: "muse", owner: "other turn", gap: "revealed child" },
+  { driver: "muse", owner: "newer item", gap: "revealed child" },
+  { driver: "codex", owner: "original", gap: "reopened task" },
+  { driver: "codex", owner: "original", gap: "reopened turn" },
+  { driver: "codex", owner: "original", tree: true },
+  { driver: "codex", owner: "original", tree: true, terminal: "completed" },
+  { driver: "codex", owner: "replacement", tree: true },
+  { driver: "codex", owner: "original", gap: "reopened item" },
+  { driver: "codex", owner: "replacement", gap: "reopened item" },
+  { driver: "codex", owner: "active node", gap: "reopened item" },
+  { driver: "codex", owner: "newer node", gap: "reopened item" },
 ] as const)(
   "native close only settles a completed root's child on its original session %j",
   (scenario) =>
     Effect.gen(function* () {
       const { driver: kind, owner } = scenario;
       const terminal = "terminal" in scenario ? scenario.terminal : undefined;
+      const gap = "gap" in scenario ? scenario.gap : undefined;
+      const previousRoot = gap === "reopened task" || gap === "reopened turn";
+      const reopened = previousRoot || gap === "reopened item";
+      const priorMuse = kind === "muse" && gap !== undefined;
+      const beforeRoot = gap === "before root";
+      const tree = "tree" in scenario;
       const state = yield* Ref.make(emptyState);
       yield* Effect.gen(function* () {
         const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
@@ -5518,18 +5706,38 @@ it.effect.each([
         const childNodeId = NodeId.make("native-child-root");
         const childProviderId = transcript ? null : child.id;
         const members = "workflow" in scenario ? nativeWorkflow : [];
+        const prior = DateTime.subtract(now, { seconds: 1 });
+        const previousRunId = idAllocator.derive.run({ threadId, ordinal: 0 });
+        const oldRef = { ...nativeTaskRef, nativeId: "before-reveal" };
+        const parentTurnId = ProviderTurnId.make("parent-turn");
+        const childId = gap === "revealed agent" ? null : childThreadId;
         const task = {
           ...agent,
           driver,
           nativeTaskRef,
-          childThreadId,
+          childThreadId: childId,
           providerThreadId: kind === "muse" ? providerThreads[0]!.id : childProviderId,
           ...(members.length === 0
             ? {}
             : {
                 workflow: {
                   phases: [],
-                  agents: members.filter((member) => member.label !== "unlisted"),
+                  agents: members
+                    .filter((member) => member.label !== "unlisted")
+                    .map((member) =>
+                      member.label.startsWith("coordinator-") || member.label.endsWith("-completed")
+                        ? {
+                            ...member,
+                            state:
+                              member.label === "coordinator-failed"
+                                ? ("failed" as const)
+                                : ("completed" as const),
+                            startedAt: DateTime.toEpochMillis(now),
+                            completedAt: DateTime.toEpochMillis(now),
+                            result: "recorded by coordinator",
+                          }
+                        : member,
+                    ),
                 },
               }),
         };
@@ -5555,7 +5763,7 @@ it.effect.each([
           status: "running",
           countsForRun: false,
           providerThreadId: childProviderId,
-          providerTurnId: null,
+          providerTurnId: tree ? ProviderTurnId.make("child-turn") : null,
           nativeItemRef: nativeTaskRef,
           runtimeRequestId: null,
           checkpointScopeId: null,
@@ -5588,26 +5796,54 @@ it.effect.each([
                 ...root,
                 id: agent.id,
                 threadId,
-                runId,
-                parentNodeId: agent.parentNodeId,
-                rootNodeId: agent.parentNodeId,
+                runId: reopened ? previousRunId : runId,
+                parentNodeId: reopened
+                  ? idAllocator.derive.rootNode({ runId: previousRunId })
+                  : agent.parentNodeId,
+                rootNodeId: reopened
+                  ? idAllocator.derive.rootNode({ runId: previousRunId })
+                  : agent.parentNodeId,
                 kind: "subagent",
+                startedAt: reopened ? prior : now,
+                providerTurnId: parentTurnId,
+                nativeItemRef:
+                  owner === "wrong ref" || (priorMuse && gap !== "updated node")
+                    ? oldRef
+                    : nativeTaskRef,
                 providerThreadId:
                   owner === "rebound node"
                     ? providerThreads[1]!.id
                     : (childProviderId ?? providerThreads[0]!.id),
-                status: terminal ?? "running",
-                completedAt: terminal === undefined ? null : now,
+                status: reopened && owner !== "active node" ? "completed" : (terminal ?? "running"),
+                completedAt:
+                  owner === "newer node"
+                    ? DateTime.add(now, { milliseconds: 1 })
+                    : reopened && owner !== "active node"
+                      ? prior
+                      : terminal === undefined
+                        ? null
+                        : now,
               },
             },
-            {
-              id: yield* idAllocator.allocate.event({ threadId: childThreadId }),
-              type: "node.updated",
-              threadId: childThreadId,
-              nodeId: childNodeId,
-              occurredAt: now,
-              payload: root,
-            },
+            ...(beforeRoot || childId === null
+              ? []
+              : [
+                  {
+                    id: yield* idAllocator.allocate.event({ threadId: childThreadId }),
+                    type: "node.updated" as const,
+                    threadId: childThreadId,
+                    nodeId: childNodeId,
+                    occurredAt: now,
+                    payload: previousRoot
+                      ? {
+                          ...root,
+                          status: "completed" as const,
+                          startedAt: prior,
+                          completedAt: prior,
+                        }
+                      : root,
+                  },
+                ]),
           ],
         });
         if (!transcript || owner === "replacement") {
@@ -5630,8 +5866,16 @@ it.effect.each([
             ],
           });
         }
-        if (transcript) {
-          // Claude and Cursor attach tools to their own runless node below the transcript root.
+        if (tree)
+          yield* seedCodexDescendants(
+            childThread,
+            providerSessionId,
+            terminal === undefined ? root : { ...root, status: terminal, completedAt: now },
+            task,
+            now,
+          );
+        if ((transcript && !beforeRoot && childId !== null) || tree) {
+          // Tools have a separate runless node below the child root.
           const nodeId = NodeId.make("native-child-tool");
           const nativeItemRef = { ...nativeTaskRef, nativeId: "child-tool" };
           const scope = { threadId: childThreadId, nodeId, driver, occurredAt: now };
@@ -5661,8 +5905,8 @@ it.effect.each([
                   threadId: childThreadId,
                   runId: null,
                   nodeId,
-                  providerThreadId: null,
-                  providerTurnId: null,
+                  providerThreadId: childProviderId,
+                  providerTurnId: root.providerTurnId,
                   nativeItemRef,
                   parentItemId: null,
                   ordinal: 101,
@@ -5684,30 +5928,65 @@ it.effect.each([
           driver,
           nativeItemId: "native-child-item",
         });
-        yield* writeToolCall({
-          id: itemId,
-          threadId,
-          runId,
-          nodeId: agent.id,
-          providerThreadId: providerThreads[0]!.id,
-          providerTurnId: null,
-          nativeItemRef: nativeTaskRef,
-          parentItemId: null,
-          ordinal: 3,
-          status: "running",
-          title: null,
-          startedAt: owner === "newer item" ? DateTime.add(now, { milliseconds: 50 }) : now,
-          completedAt: null,
-          updatedAt: now,
-          type: "subagent",
-          subagentId: agent.id,
-          origin: "provider_native",
-          driver,
-          providerInstanceId: modelSelection.instanceId,
-          childThreadId,
-          prompt: agent.prompt,
-          result: null,
-        });
+        const itemWritten = !beforeRoot && gap !== "reopened task" && !(tree && terminal);
+        if (itemWritten)
+          yield* writeToolCall({
+            id: itemId,
+            threadId,
+            runId,
+            nodeId: agent.id,
+            providerThreadId: reopened || tree ? child.id : providerThreads[0]!.id,
+            providerTurnId:
+              owner === "other turn" ? ProviderTurnId.make("other-turn") : parentTurnId,
+            nativeItemRef: priorMuse ? oldRef : nativeTaskRef,
+            parentItemId: null,
+            ordinal: 3,
+            status: "running",
+            title: null,
+            startedAt: owner === "newer item" ? DateTime.add(now, { milliseconds: 50 }) : now,
+            completedAt: null,
+            updatedAt: now,
+            type: "subagent",
+            subagentId: agent.id,
+            origin: "provider_native",
+            driver,
+            providerInstanceId: modelSelection.instanceId,
+            childThreadId:
+              owner === "other child" ? ThreadId.make("other-child") : priorMuse ? null : childId,
+            prompt: agent.prompt,
+            result: null,
+          });
+        if (gap === "reopened turn") {
+          // Codex commits the runless turn before its node. Only the exact turn's
+          // derived root can bridge that gap, even with the same start timestamp.
+          for (const nativeTurnId of ["resumed", "other"]) {
+            yield* sink.write({
+              events: [
+                {
+                  id: yield* idAllocator.allocate.event({ threadId: childThreadId }),
+                  type: "provider-turn.updated",
+                  threadId: childThreadId,
+                  occurredAt: now,
+                  payload: {
+                    id: idAllocator.derive.providerTurn({ driver, nativeTurnId }),
+                    providerThreadId: child.id,
+                    nodeId: idAllocator.derive.nodeFromProviderItem({
+                      driver,
+                      nativeItemId:
+                        nativeTurnId === "resumed" ? "resumed:thread-root" : "unrelated",
+                    }),
+                    runAttemptId: null,
+                    nativeTurnRef: { driver, nativeId: nativeTurnId, strength: "strong" },
+                    ordinal: nativeTurnId === "resumed" ? 2 : 3,
+                    status: "running",
+                    startedAt: now,
+                    completedAt: null,
+                  },
+                },
+              ],
+            });
+          }
+        }
         if (terminal !== undefined) {
           // Claude emits the terminal task before the child root and parent item.
           yield* sink.write({
@@ -5723,6 +6002,7 @@ it.effect.each([
           });
           yield* TestClock.adjust(100);
         }
+        if (members.length > 0 || gap !== undefined) yield* TestClock.adjust(100);
         yield* manager.close(providerSessionId);
         const expected = owner === "original" ? "interrupted" : "running";
         const taskStatus = owner === "original" ? (terminal ?? expected) : expected;
@@ -5737,15 +6017,22 @@ it.effect.each([
           ["completed", "queued"],
         );
         assert.equal(yield* nativeSubagentStatus, terminal ?? expected);
+        const taskNode = parent.nodes.find((entry) => entry.id === agent.id);
         assert.equal(
-          parent.nodes.find((entry) => entry.id === agent.id)?.status,
-          terminal ?? expected,
+          taskNode?.status,
+          reopened && owner !== "active node" ? "completed" : (terminal ?? expected),
         );
+        if (reopened && owner === "original") {
+          assert.deepEqual(taskNode?.completedAt, prior);
+          assert.equal(taskNode?.runId, previousRunId);
+        }
         const item = parent.turnItems.find((item) => item.id === itemId);
-        assert.equal(item?.status, taskStatus);
+        assert.equal(item?.status, itemWritten ? taskStatus : undefined);
         if (terminal !== undefined) {
           assert.equal(parent.subagents[0]?.result, "native outcome");
           assert.deepEqual(parent.subagents[0]?.completedAt, now);
+        }
+        if (terminal !== undefined && itemWritten) {
           assert.equal(
             item?.type === "subagent" && item.result,
             owner === "original" ? "native outcome" : null,
@@ -5756,30 +6043,68 @@ it.effect.each([
           "nodes",
           "turnItems",
           "subagents",
+          "providerTurns",
         ]);
+        if (gap === "reopened turn") {
+          assert.deepStrictEqual(
+            after.providerTurns.map((turn) => [turn.nativeTurnRef?.nativeId, turn.status]),
+            [
+              ["resumed", "interrupted"],
+              ["other", "running"],
+            ],
+          );
+        }
+        if (tree) {
+          assert.equal(after.providerTurns[0]?.status, taskStatus);
+          assert.lengthOf(after.subagents, 4);
+          for (const nested of after.subagents) {
+            const status = nested.title === "owned" ? expected : "running";
+            assert.equal(nested.status, status, nested.title ?? "");
+            assert.equal(after.nodes.find((node) => node.id === nested.id)?.status, status);
+            assert.equal(after.turnItems.find((item) => item.nodeId === nested.id)?.status, status);
+            const leaf = yield* store.getThreadRecords(nested.childThreadId!, ["nodes"]);
+            assert.equal(leaf.nodes[0]?.status, status);
+          }
+        }
         for (const member of members) {
           const nested = after.subagents.find(
             (entry) => entry.childThreadId === member.childThreadId,
           );
-          const expectedMember =
-            member.label === "running"
+          const recorded =
+            member.label.startsWith("coordinator-") || member.label.endsWith("-completed");
+          const expectedMember = recorded
+            ? member.label === "coordinator-failed"
+              ? "failed"
+              : "completed"
+            : member.label === "running"
               ? "interrupted"
               : member.state === "queued"
                 ? "pending"
                 : member.state;
           assert.equal(nested?.status, expectedMember, member.label);
-          assert.equal(nested?.result, member.state === "completed" ? "done" : null);
+          assert.equal(
+            nested?.result,
+            recorded ? "recorded by coordinator" : member.state === "completed" ? "done" : null,
+          );
+          if (recorded) assert.deepEqual(nested?.completedAt, now);
           assert.equal(after.nodes.find((node) => node.id === nested?.id)?.status, expectedMember);
           const leaf = yield* store.getThreadRecords(member.childThreadId, ["nodes"]);
           assert.equal(leaf.nodes[0]?.status, expectedMember, member.label);
         }
+        if (beforeRoot || childId === null) {
+          assert.isEmpty(after.nodes);
+          assert.isEmpty(after.turnItems);
+          return;
+        }
         assert.deepStrictEqual(
           after.nodes.filter((node) => node.kind !== "subagent").map((node) => node.status),
-          transcript ? [taskStatus, expected] : [taskStatus],
+          previousRoot ? ["completed"] : transcript || tree ? [taskStatus, expected] : [taskStatus],
         );
         assert.deepStrictEqual(
-          after.turnItems.map((item) => item.status),
-          transcript ? [expected] : [],
+          after.turnItems
+            .filter((item) => !tree || item.type !== "subagent")
+            .map((item) => item.status),
+          transcript || tree ? [expected] : [],
         );
       }).pipe(Effect.provide(layerTest({ state, idleTimeoutMs: 60_000 })));
     }),

@@ -1,11 +1,16 @@
 import type {
   OrchestrationV2DomainEvent,
+  OrchestrationV2ExecutionNode,
+  OrchestrationV2Subagent,
+  OrchestrationV2TurnItem,
+  OrchestrationV2WorkflowAgent,
   OrchestrationV2ProviderThread,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
 } from "@t3tools/contracts";
 import type { ProviderAuthController } from "@t3tools/provider-core/server/auth";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -13,6 +18,166 @@ import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 
 import { PROVIDER_SCOPE_CLOSE_TIMEOUT_MS } from "../cloud/shutdownBudget.ts";
+
+type Task = OrchestrationV2Subagent;
+type TaskItem = Extract<OrchestrationV2TurnItem, { type: "subagent" }>;
+
+export interface ReleasedNativeTask {
+  readonly task: Task;
+  readonly node: OrchestrationV2ExecutionNode | undefined;
+  readonly item: TaskItem | undefined;
+  readonly member?: OrchestrationV2WorkflowAgent;
+}
+
+export function releasedTaskOutcome({ task, member, node }: ReleasedNativeTask, now: DateTime.Utc) {
+  const { status, completedAt, result } = task;
+  if (
+    status === "completed" ||
+    status === "failed" ||
+    status === "cancelled" ||
+    status === "interrupted"
+  )
+    return { status, completedAt: completedAt ?? now, result } as const;
+  // Claude publishes the coordinator snapshot before the member node, leaf root and task.
+  // A Stop can turn a failed workflow tick into a cancelled member.
+  if (member?.state === "completed" || member?.state === "failed") {
+    return {
+      status:
+        member.state === "failed" && node?.status === "cancelled" ? "cancelled" : member.state,
+      completedAt:
+        member.completedAt === undefined
+          ? (node?.completedAt ?? now)
+          : DateTime.makeUnsafe(member.completedAt),
+      result: member.result ?? result,
+    } as const;
+  }
+  return { status: "interrupted", completedAt: now } as const;
+}
+
+export const belongsToReleasedTask = (
+  task: Task,
+  startedAt: DateTime.Utc,
+  releasedAt: DateTime.Utc,
+) =>
+  DateTime.isLessThanOrEqualTo(startedAt, releasedAt) &&
+  (task.completedAt === null || DateTime.isLessThanOrEqualTo(startedAt, task.completedAt));
+
+const sameTime = (a: DateTime.Utc | null, b: DateTime.Utc | null) =>
+  a !== null && b !== null && DateTime.toEpochMillis(a) === DateTime.toEpochMillis(b);
+
+// The task is the durable link. An item and node may lag it by one adapter publication.
+// Never treat a missing row as a wildcard for an unrelated live row.
+export function matchesReleasedTask(
+  { task, node, item, member }: ReleasedNativeTask,
+  owner: Pick<OrchestrationV2ProviderThread, "driver" | "providerInstanceId">,
+  parentProviderId: ProviderThreadId | null,
+  releasedAt: DateTime.Utc,
+) {
+  if (
+    task.origin !== "provider_native" ||
+    task.remoteChild !== undefined ||
+    task.driver !== owner.driver ||
+    task.providerInstanceId !== owner.providerInstanceId ||
+    task.status === "idle" ||
+    (task.childThreadId === null &&
+      task.providerThreadId !== null &&
+      task.providerThreadId !== parentProviderId) ||
+    DateTime.isGreaterThan(task.startedAt ?? task.updatedAt, releasedAt)
+  )
+    return false;
+
+  if (
+    member !== undefined &&
+    (member.state === "queued" ||
+      member.childThreadId !== task.childThreadId ||
+      task.providerThreadId !== null ||
+      task.startedAt === null ||
+      task.nativeTaskRef?.nativeId !== `${task.threadId}:agent:${member.index}` ||
+      (member.startedAt !== undefined &&
+        member.startedAt !== DateTime.toEpochMillis(task.startedAt)) ||
+      (member.completedAt !== undefined &&
+        member.completedAt < DateTime.toEpochMillis(task.startedAt)) ||
+      node === undefined ||
+      node.nativeItemRef?.driver !== task.driver ||
+      node.nativeItemRef.nativeId !== task.nativeTaskRef.nativeId ||
+      !sameTime(node.startedAt, task.startedAt))
+  )
+    return false;
+
+  if (node !== undefined) {
+    if (
+      node.kind !== "subagent" ||
+      (node.providerThreadId !== parentProviderId &&
+        node.providerThreadId !== task.providerThreadId) ||
+      (node.startedAt !== null && !belongsToReleasedTask(task, node.startedAt, releasedAt))
+    )
+      return false;
+    // A Codex resume moves the task and item onto the new run. Its node keeps the
+    // prior result until the new turn ends. Leave that completed snapshot untouched.
+    if (
+      node.runId !== task.runId &&
+      !(
+        task.driver === "codex" &&
+        task.childThreadId !== null &&
+        task.providerThreadId !== null &&
+        task.providerThreadId !== parentProviderId &&
+        task.runId !== null &&
+        node.runId !== null &&
+        node.providerThreadId === task.providerThreadId &&
+        node.nativeItemRef?.driver === task.driver &&
+        node.nativeItemRef.nativeId !== null &&
+        node.nativeItemRef.nativeId === task.nativeTaskRef?.nativeId &&
+        node.status === "completed" &&
+        node.completedAt !== null &&
+        task.startedAt !== null &&
+        DateTime.isLessThanOrEqualTo(node.completedAt, task.startedAt)
+      )
+    )
+      return false;
+  }
+
+  if (item === undefined) return true;
+  if (
+    item.origin !== "provider_native" ||
+    item.remoteChild !== undefined ||
+    item.driver !== task.driver ||
+    item.providerInstanceId !== task.providerInstanceId ||
+    item.runId !== task.runId ||
+    item.nodeId !== task.id ||
+    item.providerThreadId === null ||
+    (item.providerThreadId !== parentProviderId &&
+      item.providerThreadId !== task.providerThreadId) ||
+    item.nativeItemRef?.driver !== task.nativeTaskRef?.driver ||
+    !belongsToReleasedTask(task, item.startedAt ?? item.updatedAt, releasedAt)
+  )
+    return false;
+  if (
+    item.childThreadId === task.childThreadId &&
+    item.nativeItemRef?.nativeId === task.nativeTaskRef?.nativeId
+  )
+    return true;
+
+  // Muse derives both stable row IDs from the turn and original item. It reveals
+  // the agent ID, then the child session ID, writing task, node and item in order.
+  return (
+    task.driver === "muse" &&
+    task.providerThreadId === parentProviderId &&
+    item.childThreadId === null &&
+    item.nativeItemRef?.driver === task.driver &&
+    item.nativeItemRef.nativeId !== null &&
+    task.nativeTaskRef?.nativeId != null &&
+    node !== undefined &&
+    node.parentNodeId === task.parentNodeId &&
+    node.providerTurnId !== null &&
+    node.providerTurnId === item.providerTurnId &&
+    node.nativeItemRef?.driver === task.driver &&
+    (node.nativeItemRef.nativeId === task.nativeTaskRef.nativeId ||
+      node.nativeItemRef.nativeId === item.nativeItemRef.nativeId) &&
+    sameTime(item.startedAt, task.startedAt) &&
+    sameTime(node.startedAt, task.startedAt) &&
+    DateTime.isLessThanOrEqualTo(item.updatedAt, task.updatedAt)
+  );
+}
 
 export type CredentialBinding = NonNullable<ProviderAuthController["credentialBinding"]>;
 

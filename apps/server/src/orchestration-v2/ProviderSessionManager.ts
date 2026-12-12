@@ -1,6 +1,10 @@
 import * as RetirementAdmission from "../jones/providerRetirement/admissionWait.ts";
 import {
+  belongsToReleasedTask,
   makeProviderSessionClosures,
+  matchesReleasedTask,
+  releasedTaskOutcome,
+  type ReleasedNativeTask,
   matchesProviderSessionCredentials,
   type CredentialBinding,
   type ProviderSessionClosureMatch,
@@ -134,10 +138,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
-import {
-  endOrphanedNativeSubagent,
-  endRunlessRootTurns,
-} from "@t3tools/provider-core/server/subagentProjection";
+import { endOrphanedNativeSubagent } from "@t3tools/provider-core/server/subagentProjection";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -2189,31 +2190,10 @@ export const layerWithOptions = (
         });
       });
 
-      // Claude can persist a terminal task before its root and turn item. Only work
-      // without an outcome needs a synthetic interruption on process exit.
-      const releasedTaskOutcome = (task: OrchestrationV2Subagent, now: DateTime.Utc) => {
-        const { status, completedAt, result } = task;
-        return status === "completed" ||
-          status === "failed" ||
-          status === "cancelled" ||
-          status === "interrupted"
-          ? ({ status, completedAt: completedAt ?? now, result } as const)
-          : ({ status: "interrupted", completedAt: now } as const);
-      };
-
-      // A reopened task can reuse its node and item IDs. A recorded end also
-      // bounds which projections can belong to that execution.
-      const belongsToReleasedTask = (
-        task: OrchestrationV2Subagent,
-        startedAt: DateTime.Utc,
-        releasedAt: DateTime.Utc,
-      ) =>
-        DateTime.isLessThanOrEqualTo(startedAt, releasedAt) &&
-        (task.completedAt === null || DateTime.isLessThanOrEqualTo(startedAt, task.completedAt));
-
       const readReleasedChild = Effect.fn("ProviderSessionManager.readReleasedChild")(function* (
         childThreadId: ThreadId,
-        workflow?: OrchestrationV2Subagent["workflow"],
+        task: OrchestrationV2Subagent,
+        linkedProviderId: ProviderThreadId | null,
       ) {
         return yield* projectionStore
           .getThreadRecords(
@@ -2222,400 +2202,386 @@ export const layerWithOptions = (
             {
               turnItemRunIds: [null],
               turnItemStatuses: activeTurnItemStatuses,
-              subagentChildThreadIds:
-                workflow?.agents.flatMap((member) =>
-                  member.state === "running" && member.childThreadId !== undefined
-                    ? [member.childThreadId]
-                    : [],
-                ) ?? [],
+              ...(linkedProviderId !== null
+                ? {}
+                : {
+                    subagentChildThreadIds:
+                      task.workflow?.agents.flatMap((member) =>
+                        member.state !== "queued" && member.childThreadId !== undefined
+                          ? [member.childThreadId]
+                          : [],
+                      ) ?? [],
+                  }),
             },
           )
           .pipe(
-            Effect.catchTags({
-              ProjectionStoreThreadNotFoundError: () => Effect.succeed(null),
-            }),
+            Effect.catchTags({ ProjectionStoreThreadNotFoundError: () => Effect.succeed(null) }),
           );
       });
 
-      // A transcript has no provider of its own. A later independent session or
-      // a different fork breaks the link to the native task.
-      const endReleasedTranscript = Effect.fn("ProviderSessionManager.endReleasedTranscript")(
-        function* (
-          child: ProjectionStore.ProjectionRecords<"providerThreads" | "nodes" | "turnItems">,
-          task: OrchestrationV2Subagent,
-          providerSessionId: ProviderSessionId,
-          releasedAt: DateTime.Utc,
-          now: DateTime.Utc,
-        ) {
-          const { thread } = child;
-          if (
-            thread.lineage.relationshipToParent !== "subagent" ||
-            thread.lineage.parentThreadId !== task.threadId ||
-            thread.forkedFrom?.type !== "node" ||
-            thread.forkedFrom.nodeId !== task.id ||
-            thread.creationSource !== "provider" ||
-            thread.providerInstanceId !== task.providerInstanceId ||
-            thread.activeProviderThreadId !== null ||
-            child.providerThreads.some((provider) => provider.appThreadId === thread.id) ||
-            task.nativeTaskRef?.driver !== task.driver ||
-            task.nativeTaskRef.nativeId === null
-          )
-            return undefined;
+      type ChildProjection = NonNullable<Effect.Success<ReturnType<typeof readReleasedChild>>>;
+      type TaskNode = OrchestrationV2ExecutionNode;
+      // Codex starts each resumed turn with a new root derived from its native
+      // turn ID. Two live turns can have the same timestamp.
+      const isUnwrittenCodexRoot = (
+        task: OrchestrationV2Subagent,
+        turn: ChildProjection["providerTurns"][number],
+      ) => {
+        const { driver } = task;
+        const nativeTurnId = turn.nativeTurnRef?.nativeId;
+        return (
+          driver === "codex" &&
+          turn.ordinal > 1 &&
+          turn.nativeTurnRef?.driver === driver &&
+          nativeTurnId != null &&
+          task.startedAt !== null &&
+          turn.startedAt !== null &&
+          DateTime.toEpochMillis(task.startedAt) === DateTime.toEpochMillis(turn.startedAt) &&
+          turn.id === idAllocator.derive.providerTurn({ driver, nativeTurnId }) &&
+          turn.nodeId ===
+            idAllocator.derive.nodeFromProviderItem({
+              driver,
+              nativeItemId: `${nativeTurnId}:thread-root`,
+            })
+        );
+      };
 
-          const nodes = child.nodes.filter(
-            (node) =>
-              node.runId === null &&
-              node.providerThreadId === null &&
-              node.providerTurnId === null &&
-              node.startedAt !== null &&
-              belongsToReleasedTask(task, node.startedAt, releasedAt),
+      const ownsChild = (
+        child: ChildProjection,
+        task: OrchestrationV2Subagent,
+        linkedProviderId: ProviderThreadId | null,
+        released: ReleasedProviderThread,
+        captured: ReadonlyMap<ProviderThreadId, ReleasedProviderThread>,
+      ) => {
+        const { thread } = child;
+        if (
+          thread.lineage.relationshipToParent !== "subagent" ||
+          thread.lineage.parentThreadId !== task.threadId ||
+          thread.forkedFrom?.type !== "node" ||
+          thread.forkedFrom.nodeId !== task.id ||
+          thread.creationSource !== "provider" ||
+          thread.providerInstanceId !== task.providerInstanceId ||
+          task.nativeTaskRef?.driver !== task.driver ||
+          task.nativeTaskRef.nativeId === null
+        )
+          return false;
+        if (linkedProviderId === null) {
+          // Transcript-only children can acquire an independent session later.
+          return (
+            thread.activeProviderThreadId === null &&
+            !child.providerThreads.some((provider) => provider.appThreadId === thread.id)
           );
-          const root = nodes.find(
-            (node) =>
-              node.kind === "root_turn" &&
-              node.rootNodeId === node.id &&
-              node.nativeItemRef?.driver === task.driver &&
-              node.nativeItemRef.nativeId === task.nativeTaskRef?.nativeId,
-          );
-          if (root === undefined) return undefined;
+        }
+        const current = child.providerThreads.find((provider) => provider.id === linkedProviderId);
+        const previous = captured.get(linkedProviderId);
+        return (
+          current !== undefined &&
+          current.appThreadId === thread.id &&
+          (thread.activeProviderThreadId === null ||
+            thread.activeProviderThreadId === current.id) &&
+          current.providerInstanceId === task.providerInstanceId &&
+          current.driver === task.driver &&
+          current.providerSessionId === released.providerSessionId &&
+          (previous === undefined
+            ? current.runtimeIdentity?.runtimeGeneration === undefined
+            : matchesReleasedThread(current, previous))
+        );
+      };
 
-          const outcome = releasedTaskOutcome(task, now);
-          const events: Array<OrchestrationV2DomainEvent> = [];
-          const scope = {
-            threadId: thread.id,
-            providerInstanceId: task.providerInstanceId,
-            occurredAt: now,
-          };
-          const allocateEventId = () =>
-            idAllocator.allocate.event({ threadId: thread.id, providerSessionId });
-          const owned = new Set([root.id]);
-          const memberNodes = new Map<
-            OrchestrationV2Subagent["id"],
-            OrchestrationV2ExecutionNode
-          >();
-          for (const node of nodes) {
-            if (
-              node.kind === "subagent" &&
-              node.rootNodeId === root.id &&
-              node.parentNodeId === root.id
-            ) {
-              memberNodes.set(node.id, node);
-              continue;
+      const taskItems = (items: ReadonlyArray<OrchestrationV2TurnItem>) =>
+        new Map(
+          items.flatMap((item) =>
+            item.type === "subagent" ? [[item.subagentId, item] as const] : [],
+          ),
+        );
+
+      // Follow the durable ownership tree, including completed ancestors. A runless
+      // task needs a proven parent root and its own fork. The parent cannot confer
+      // ownership of a rebound child, a queued member or an app-owned delegation.
+      const releasedTreeEvents = Effect.fn("ProviderSessionManager.releasedTreeEvents")(function* (
+        initial: ReleasedNativeTask,
+        released: ReleasedProviderThread,
+        captured: ReadonlyMap<ProviderThreadId, ReleasedProviderThread>,
+        releasedAt: DateTime.Utc,
+      ) {
+        const { providerSessionId, providerInstanceId } = released;
+        const events: Array<OrchestrationV2DomainEvent> = [];
+        const now = yield* DateTime.now;
+        const pending: Array<{
+          records: ReleasedNativeTask;
+          parentProviderId: ProviderThreadId | null;
+        }> = [{ records: initial, parentProviderId: released.providerThreadId }];
+        const visited = new Set<ThreadId>([initial.task.threadId]);
+        for (const { records, parentProviderId } of pending) {
+          if (!matchesReleasedTask(records, released, parentProviderId, releasedAt)) continue;
+          const { task, node, item } = records;
+          const outcome = releasedTaskOutcome(records, now);
+          const childId = task.childThreadId;
+          // Muse writes the parent provider ID on transcript-only tasks. Codex
+          // writes the child's provider ID on both the task and the parent's item.
+          const linkedId =
+            task.providerThreadId === parentProviderId ? null : task.providerThreadId;
+          const child =
+            childId === null || visited.has(childId)
+              ? null
+              : yield* readReleasedChild(childId, task, linkedId);
+          const roots = new Map<TaskNode["id"], TaskNode>();
+          if (childId !== null) {
+            if (child === null || !ownsChild(child, task, linkedId, released, captured)) continue;
+            for (const root of child.nodes) {
+              if (
+                root.kind === "root_turn" &&
+                root.runId === null &&
+                root.rootNodeId === root.id &&
+                root.providerThreadId === linkedId &&
+                (linkedId !== null || root.providerTurnId === null) &&
+                root.nativeItemRef?.driver === task.driver &&
+                root.nativeItemRef.nativeId === task.nativeTaskRef?.nativeId &&
+                root.startedAt !== null &&
+                belongsToReleasedTask(task, root.startedAt, releasedAt)
+              )
+                roots.set(root.id, root);
             }
+            // Claude creates the fork and parent node, then the task, then the
+            // transcript root. An empty fork is distinct from a conflicting root.
             if (
-              node.id !== root.id &&
-              (node.rootNodeId !== root.id ||
-                (node.kind !== "tool_call" &&
-                  node.kind !== "assistant_message" &&
-                  node.kind !== "reasoning"))
+              roots.size === 0 &&
+              !(
+                task.driver === "claudeAgent" &&
+                linkedId === null &&
+                task.runId !== null &&
+                item === undefined &&
+                node !== undefined &&
+                node.parentNodeId === task.parentNodeId &&
+                node.startedAt !== null &&
+                task.startedAt !== null &&
+                DateTime.toEpochMillis(node.startedAt) === DateTime.toEpochMillis(task.startedAt) &&
+                node.providerThreadId === parentProviderId &&
+                node.nativeItemRef?.driver === task.driver &&
+                node.nativeItemRef.nativeId === task.nativeTaskRef?.nativeId &&
+                child.nodes.length === 0 &&
+                child.turnItems.length === 0 &&
+                child.providerTurns.length === 0
+              )
             )
               continue;
-            owned.add(node.id);
-            if (!isOrchestrationV2WorkActive(node.status)) continue;
+            visited.add(childId);
+          }
+          events.push(
+            ...(yield* endOrphanedNativeSubagent({
+              projection: {
+                subagents: [task],
+                nodes: node === undefined || node.runId !== task.runId ? [] : [node],
+                turnItems: item === undefined ? [] : [item],
+              },
+              subagentId: task.id,
+              ...outcome,
+              now,
+              emitted: [],
+              allocateEventId: () =>
+                idAllocator.allocate.event({ threadId: task.threadId, providerSessionId }),
+            })),
+          );
+          if (child === null) continue;
+
+          const threadId = child.thread.id;
+          const scope = { threadId, providerInstanceId, occurredAt: now };
+          const allocateEventId = () => idAllocator.allocate.event({ threadId, providerSessionId });
+          const owned = new Map(roots);
+          const nodes = new Map(child.nodes.map((entry) => [entry.id, entry]));
+          for (const entry of child.nodes) {
+            const root = roots.get(entry.rootNodeId);
+            if (root === undefined) continue;
+            if (entry.id !== root.id) {
+              if (
+                entry.runId !== null ||
+                entry.providerThreadId !== linkedId ||
+                entry.providerTurnId !== root.providerTurnId ||
+                (entry.kind !== "tool_call" &&
+                  entry.kind !== "assistant_message" &&
+                  entry.kind !== "reasoning") ||
+                entry.startedAt === null ||
+                !belongsToReleasedTask(task, entry.startedAt, releasedAt)
+              )
+                continue;
+              owned.set(entry.id, entry);
+            }
+            if (!isOrchestrationV2WorkActive(entry.status)) continue;
             const { status, completedAt } =
-              node.id === root.id ? outcome : { status: "interrupted" as const, completedAt: now };
+              entry.id === root.id ? outcome : { status: "interrupted" as const, completedAt: now };
             events.push({
               ...scope,
               id: yield* allocateEventId(),
               type: "node.updated",
-              nodeId: node.id,
-              payload: { ...node, status, completedAt },
+              nodeId: entry.id,
+              payload: { ...entry, status, completedAt },
             });
           }
-          for (const item of child.turnItems) {
+          for (const turn of child.providerTurns) {
             if (
-              item.nodeId === null ||
-              !owned.has(item.nodeId) ||
-              item.providerThreadId !== null ||
-              item.providerTurnId !== null ||
-              (item.type !== "assistant_message" &&
-                item.type !== "reasoning" &&
-                !releasedToolCallTypes.includes(item.type)) ||
-              !belongsToReleasedTask(task, item.startedAt ?? item.updatedAt, releasedAt)
+              linkedId === null ||
+              turn.providerThreadId !== linkedId ||
+              turn.runAttemptId !== null ||
+              !isOrchestrationV2WorkActive(turn.status) ||
+              turn.startedAt === null ||
+              !belongsToReleasedTask(task, turn.startedAt, releasedAt)
+            )
+              continue;
+            const root = roots.get(turn.nodeId);
+            // Codex publishes the runless provider turn immediately before its root.
+            if (
+              root === undefined
+                ? nodes.has(turn.nodeId) || !isUnwrittenCodexRoot(task, turn)
+                : root.providerTurnId !== null && root.providerTurnId !== turn.id
+            )
+              continue;
+            events.push({
+              ...scope,
+              id: yield* allocateEventId(),
+              type: "provider-turn.updated",
+              nodeId: turn.nodeId,
+              payload: { ...turn, status: outcome.status, completedAt: outcome.completedAt },
+            });
+          }
+          for (const work of child.turnItems) {
+            const owner = work.nodeId === null ? undefined : owned.get(work.nodeId);
+            if (
+              owner === undefined ||
+              work.providerThreadId !== linkedId ||
+              work.providerTurnId !== owner.providerTurnId ||
+              (work.type !== "assistant_message" &&
+                work.type !== "reasoning" &&
+                !releasedToolCallTypes.includes(work.type)) ||
+              !belongsToReleasedTask(task, work.startedAt ?? work.updatedAt, releasedAt)
             )
               continue;
             events.push({
               ...scope,
               id: yield* allocateEventId(),
               type: "turn-item.updated",
-              nodeId: item.nodeId,
+              nodeId: owner.id,
               payload: {
-                ...item,
-                ...("streaming" in item ? { streaming: false } : {}),
+                ...work,
+                ...("streaming" in work ? { streaming: false } : {}),
                 status: "interrupted",
                 completedAt: now,
                 updatedAt: now,
               },
             });
           }
-          return { events, memberNodes };
-        },
-      );
 
-      // Claude records workflow members one level below the coordinator, with
-      // neither a run nor a turn item. Follow only its listed member threads and
-      // prove each fork independently before ending the member and its transcript.
-      const endReleasedWorkflowMembers = Effect.fn(
-        "ProviderSessionManager.endReleasedWorkflowMembers",
-      )(function* (
-        members: ReadonlyArray<OrchestrationV2Subagent>,
-        memberNodes: ReadonlyMap<OrchestrationV2Subagent["id"], OrchestrationV2ExecutionNode>,
-        released: ReleasedProviderThread,
-        releasedAt: DateTime.Utc,
-        now: DateTime.Utc,
-      ) {
-        const events: Array<OrchestrationV2DomainEvent> = [];
-        const { providerSessionId, driver, providerInstanceId } = released;
-        for (const member of members) {
-          const node = memberNodes.get(member.id);
-          if (
-            member.origin !== "provider_native" ||
-            member.remoteChild !== undefined ||
-            member.driver !== driver ||
-            member.providerInstanceId !== providerInstanceId ||
-            member.runId !== null ||
-            member.providerThreadId !== null ||
-            member.childThreadId === null ||
-            member.startedAt === null ||
-            DateTime.isGreaterThan(member.startedAt, releasedAt) ||
-            !isOrchestrationV2WorkActive(member.status) ||
-            node === undefined ||
-            node.parentNodeId !== member.parentNodeId ||
-            node.nativeItemRef?.driver !== driver ||
-            node.nativeItemRef.nativeId !== member.nativeTaskRef?.nativeId
-          )
-            continue;
-          const leaf = yield* readReleasedChild(member.childThreadId);
-          if (leaf === null) continue;
-          const transcript = yield* endReleasedTranscript(
-            leaf,
-            member,
-            providerSessionId,
-            releasedAt,
-            now,
-          );
-          if (transcript === undefined) continue;
-          events.push(
-            ...(yield* endOrphanedNativeSubagent({
-              projection: { subagents: [member], nodes: [node], turnItems: [] },
-              subagentId: member.id,
-              status: "interrupted",
-              now,
-              emitted: [],
-              allocateEventId: () =>
-                idAllocator.allocate.event({ threadId: member.threadId, providerSessionId }),
-            })),
-            ...transcript.events,
-          );
+          const items = taskItems(child.turnItems);
+          for (const nested of child.subagents) {
+            if (
+              nested.runId !== null ||
+              nested.childThreadId === null ||
+              nested.startedAt === null ||
+              !roots.has(nested.parentNodeId)
+            )
+              continue;
+            const nestedNode = nodes.get(nested.id);
+            if (
+              nestedNode === undefined ||
+              nestedNode.providerTurnId !== roots.get(nested.parentNodeId)?.providerTurnId ||
+              nestedNode.rootNodeId !== nested.parentNodeId ||
+              nestedNode.parentNodeId !== nested.parentNodeId
+            )
+              continue;
+            const member = task.workflow?.agents.find(
+              (agent) => agent.childThreadId === nested.childThreadId,
+            );
+            if (
+              linkedId === null
+                ? member === undefined
+                : nested.providerThreadId === null || nested.providerThreadId === linkedId
+            )
+              continue;
+            pending.push({
+              records: {
+                task: nested,
+                node: nestedNode,
+                item: items.get(nested.id),
+                ...(member === undefined ? {} : { member }),
+              },
+              parentProviderId: linkedId,
+            });
+          }
         }
         return events;
       });
 
-      // Background native subagents die with the process too, often after their run completed,
-      // so run finalization does not end them. One started or resumed after the release belongs
-      // to a replacement session.
       const writeReleasedSubagentEvents = Effect.fn(
         "ProviderSessionManager.writeReleasedSubagentEvents",
-      )(function* (released: ReleasedProviderThread, releasedAt: DateTime.Utc) {
-        const { threadId, providerSessionId, providerThreadId, driver } = released;
-        const unconfirmedChildren = new Set<OrchestrationV2Subagent["id"]>();
-        const readCutOff = Effect.gen(function* () {
-          const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
-            turnItemTypes: ["subagent"],
-            turnItemStatuses: activeTurnItemStatuses,
-          });
-          const items = new Map(
-            turnItems.flatMap((item) =>
-              item.type === "subagent" ? [[item.subagentId, item] as const] : [],
-            ),
+      )(function* (
+        released: ReleasedProviderThread,
+        captured: ReadonlyMap<ProviderThreadId, ReleasedProviderThread>,
+        releasedAt: DateTime.Utc,
+      ) {
+        const { threadId, providerThreadId } = released;
+        // The parent projection also exposes its children's provider threads.
+        // Start from its own provider and validate each linked thread in the walk.
+        if (released.appThreadId !== threadId) return;
+        const { turnItems } = yield* projectionStore.getThreadRecords(threadId, ["turnItems"], {
+          turnItemTypes: ["subagent"],
+          turnItemStatuses: activeTurnItemStatuses,
+        });
+        const items = taskItems(turnItems);
+        const { subagents } = yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
+          omitSettledSubagents: items.size === 0 ? true : { except: [...items.keys()] },
+        });
+        const candidates = subagents.filter(
+          (task) =>
+            task.origin === "provider_native" &&
+            task.remoteChild === undefined &&
+            task.providerInstanceId === released.providerInstanceId &&
+            task.driver === released.driver &&
+            (isOrchestrationV2WorkActive(task.status) ||
+              items.has(task.id) ||
+              task.childThreadId !== null),
+        );
+        if (candidates.length === 0) return;
+        const { runs, nodes } = yield* projectionStore.getThreadRecords(
+          threadId,
+          ["runs", "nodes"],
+          {
+            runIds: candidates.flatMap((task) => (task.runId === null ? [] : [task.runId])),
+            nodeIds: candidates.map((task) => task.id),
+          },
+        );
+        const owners = new Map(runs.map((run) => [run.id, run]));
+        const nodesById = new Map(nodes.map((node) => [node.id, node]));
+        for (const task of candidates) {
+          const item = items.get(task.id);
+          const run = task.runId === null ? undefined : owners.get(task.runId);
+          // An itemless task or an item naming a child provider needs the
+          // launching run as independent proof of the parent session.
+          if (
+            run === undefined
+              ? item?.providerThreadId !== providerThreadId
+              : run.providerThreadId !== providerThreadId ||
+                run.providerInstanceId !== released.providerInstanceId
+          )
+            continue;
+          const events = yield* releasedTreeEvents(
+            { task, item, node: nodesById.get(task.id) },
+            released,
+            captured,
+            releasedAt,
           );
-          const { subagents } = yield* projectionStore.getThreadRecords(threadId, ["subagents"], {
-            omitSettledSubagents: items.size === 0 ? true : { except: [...items.keys()] },
-          });
-          // An itemless agent can share its driver and instance with another
-          // session. Its run must still identify the released provider thread.
-          const runIds = subagents.flatMap((agent) =>
-            agent.origin === "provider_native" &&
-            isOrchestrationV2WorkActive(agent.status) &&
-            agent.runId !== null &&
-            !items.has(agent.id)
-              ? [agent.runId]
-              : [],
-          );
-          const owners =
-            runIds.length === 0
-              ? []
-              : (yield* projectionStore.getThreadRecords(threadId, ["runs"], { runIds })).runs;
-          const cutOff = subagents.filter((subagent) => {
-            if (
-              subagent.origin !== "provider_native" ||
-              unconfirmedChildren.has(subagent.id) ||
-              subagent.remoteChild !== undefined ||
-              subagent.driver !== driver ||
-              subagent.providerInstanceId !== released.providerInstanceId ||
-              subagent.status === "idle" ||
-              DateTime.isGreaterThan(subagent.startedAt ?? subagent.updatedAt, releasedAt)
-            ) {
-              return false;
-            }
-            const item = items.get(subagent.id);
-            if (item === undefined) {
-              return (
-                isOrchestrationV2WorkActive(subagent.status) &&
-                owners.some(
-                  (run) =>
-                    run.id === subagent.runId &&
-                    run.providerInstanceId === released.providerInstanceId &&
-                    run.providerThreadId === providerThreadId,
-                )
+          if (events.length > 0) {
+            const committed = yield* eventSink.writeIfSubagentUnchanged({ expected: task, events });
+            if (!committed) {
+              yield* Effect.logWarning(
+                "orchestration-v2.provider-session-release-subagent-conflict",
+                {
+                  providerSessionId: released.providerSessionId,
+                  providerThreadId,
+                  subagentId: task.id,
+                },
               );
             }
-            return (
-              item.origin === "provider_native" &&
-              item.remoteChild === undefined &&
-              item.driver === driver &&
-              item.providerInstanceId === released.providerInstanceId &&
-              item.providerThreadId === providerThreadId &&
-              item.runId === subagent.runId &&
-              item.nodeId === subagent.id &&
-              item.childThreadId === subagent.childThreadId &&
-              item.nativeItemRef?.driver === subagent.nativeTaskRef?.driver &&
-              item.nativeItemRef?.nativeId === subagent.nativeTaskRef?.nativeId &&
-              belongsToReleasedTask(subagent, item.startedAt ?? item.updatedAt, releasedAt)
-            );
-          });
-          return { subagents: cutOff, items };
-        });
-        let pending = yield* readCutOff;
-        for (let pass = 0; pass < 3 && pending.subagents.length > 0; pass++) {
-          const { nodes } = yield* projectionStore.getThreadRecords(threadId, ["nodes"], {
-            nodeIds: pending.subagents.map((subagent) => subagent.id),
-          });
-          const nodesById = new Map(nodes.map((node) => [node.id, node]));
-          for (const subagent of pending.subagents) {
-            const item = pending.items.get(subagent.id);
-            const node = nodesById.get(subagent.id);
-            if (
-              node !== undefined &&
-              (node.kind !== "subagent" ||
-                node.runId !== subagent.runId ||
-                (node.providerThreadId !== providerThreadId &&
-                  node.providerThreadId !== subagent.providerThreadId) ||
-                (node.startedAt !== null &&
-                  !belongsToReleasedTask(subagent, node.startedAt, releasedAt)))
-            ) {
-              unconfirmedChildren.add(subagent.id);
-              continue;
-            }
-            const now = yield* DateTime.now;
-            const allocateEventId = () =>
-              idAllocator.allocate.event({ threadId, providerSessionId });
-            const outcome = releasedTaskOutcome(subagent, now);
-            const events = yield* endOrphanedNativeSubagent({
-              projection: {
-                subagents: [subagent],
-                nodes: node === undefined ? [] : [node],
-                turnItems: item === undefined ? [] : [item],
-              },
-              subagentId: subagent.id,
-              ...outcome,
-              now,
-              emitted: [],
-              allocateEventId,
-            });
-            if (subagent.childThreadId !== null) {
-              const child = yield* readReleasedChild(subagent.childThreadId, subagent.workflow);
-              if (child === null) {
-                unconfirmedChildren.add(subagent.id);
-                continue;
-              }
-              // Muse records the parent's provider thread on a transcript-only
-              // task. A distinct provider thread still requires the linked session.
-              if (
-                subagent.providerThreadId === null ||
-                (subagent.providerThreadId === providerThreadId &&
-                  released.appThreadId === threadId)
-              ) {
-                const transcript = yield* endReleasedTranscript(
-                  child,
-                  subagent,
-                  providerSessionId,
-                  releasedAt,
-                  now,
-                );
-                if (transcript === undefined) {
-                  unconfirmedChildren.add(subagent.id);
-                  continue;
-                }
-                events.push(...transcript.events);
-                if (child.subagents.length > 0) {
-                  events.push(
-                    ...(yield* endReleasedWorkflowMembers(
-                      child.subagents,
-                      transcript.memberNodes,
-                      released,
-                      releasedAt,
-                      now,
-                    )),
-                  );
-                }
-              } else {
-                // The child can resume independently of its completed parent.
-                if (
-                  !child.providerThreads.some(
-                    (thread) =>
-                      thread.id === subagent.providerThreadId &&
-                      thread.appThreadId === subagent.childThreadId &&
-                      thread.providerInstanceId === subagent.providerInstanceId &&
-                      thread.driver === driver &&
-                      thread.providerSessionId === providerSessionId,
-                  )
-                ) {
-                  unconfirmedChildren.add(subagent.id);
-                  continue;
-                }
-                events.push(
-                  ...(yield* endRunlessRootTurns({
-                    threadId: subagent.childThreadId,
-                    providerInstanceId: subagent.providerInstanceId,
-                    projection: {
-                      ...child,
-                      nodes: child.nodes.filter(
-                        (node) =>
-                          node.providerThreadId === subagent.providerThreadId &&
-                          node.startedAt !== null &&
-                          belongsToReleasedTask(subagent, node.startedAt, releasedAt) &&
-                          (isOrchestrationV2WorkActive(subagent.status) ||
-                            (node.nativeItemRef?.driver === driver &&
-                              node.nativeItemRef.nativeId !== null &&
-                              node.nativeItemRef.nativeId === subagent.nativeTaskRef?.nativeId)),
-                      ),
-                      turnItems: child.turnItems.filter(
-                        (item) =>
-                          item.type !== "subagent" ||
-                          (item.origin === "provider_native" && item.remoteChild === undefined),
-                      ),
-                    },
-                    status: outcome.status,
-                    completedAt: outcome.completedAt,
-                    now,
-                    emitted: events,
-                    allocateEventId,
-                  })),
-                );
-              }
-            }
-            // A late update from the dead session's queued events or a resume rejects only this write.
-            yield* eventSink.writeIfSubagentUnchanged({ expected: subagent, events });
           }
-          pending = yield* readCutOff;
         }
-        if (pending.subagents.length === 0) return;
-        yield* Effect.logWarning("orchestration-v2.provider-session-release-subagent-conflict", {
-          providerSessionId,
-          providerThreadId,
-          openSubagents: pending.subagents.length,
-        });
       });
 
       // Like restart recovery: an unexpected exit records the work it cancelled on the run that
@@ -2716,6 +2682,7 @@ export const layerWithOptions = (
             // Publication of a replacement under the same id takes this lock too.
             const generation = latestOpenGeneration.get(sessionKey(sessionId));
             if (generation !== undefined && generation !== entry.openGeneration) return;
+            const captured = new Map(released.map((thread) => [thread.providerThreadId, thread]));
             for (const thread of released) {
               if (shutdownSignal.received) return;
               // Revalidate the owner and all affected rows on one writer snapshot. A
@@ -2734,7 +2701,7 @@ export const layerWithOptions = (
                   const lostTasks =
                     phase === "release" ? yield* writeReleasedRosterEvents(thread) : [];
                   yield* writeReleasedToolCallEvents(thread, releasedAt);
-                  yield* writeReleasedSubagentEvents(thread, releasedAt);
+                  yield* writeReleasedSubagentEvents(thread, captured, releasedAt);
                   if (phase === "release" && thread.noteLostWork) {
                     yield* writeReleasedWorkNote({ ...thread, lostTasks, releasedAt });
                   }
