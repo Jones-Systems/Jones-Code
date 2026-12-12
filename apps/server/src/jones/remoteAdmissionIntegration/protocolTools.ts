@@ -6,7 +6,7 @@ import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 import * as Invocation from "../../mcp/McpInvocationContext.ts";
 import * as Access from "../../mcp/McpToolAccess.ts";
-import { type makePeerProtocol } from "./PeerProtocol.ts";
+import type { makePeerProtocol } from "./PeerProtocol.ts";
 import { ReceiverInspection } from "./Inspection.ts";
 
 // MCP requires an object root. Keep the contract's exact field schemas and decode
